@@ -1516,6 +1516,231 @@ pub fn rawtochar_primitive(
     Ok(heap.alloc(RObject::String(vec![interned])))
 }
 
+/// Encode one already validated Unicode scalar exactly as GNU's inttomb:
+/// RFC3629's one-to-four byte lattice, with U+0000 contributing no byte in
+/// the single-string arrangement.
+fn encode_utf8_scalar(cp: i32, out: &mut Vec<u8>) {
+    if cp == 0 {
+        return;
+    }
+    let cp = cp as u32;
+    if cp <= 0x7f {
+        out.push(cp as u8);
+    } else if cp <= 0x7ff {
+        out.push((0xc0 | (cp >> 6)) as u8);
+        out.push((0x80 | (cp & 0x3f)) as u8);
+    } else if cp <= 0xffff {
+        out.push((0xe0 | (cp >> 12)) as u8);
+        out.push((0x80 | ((cp >> 6) & 0x3f)) as u8);
+        out.push((0x80 | (cp & 0x3f)) as u8);
+    } else {
+        out.push((0xf0 | (cp >> 18)) as u8);
+        out.push((0x80 | ((cp >> 12) & 0x3f)) as u8);
+        out.push((0x80 | ((cp >> 6) & 0x3f)) as u8);
+        out.push((0x80 | (cp & 0x3f)) as u8);
+    }
+}
+
+fn utf8_scalar_len(cp: i32) -> usize {
+    if cp == 0 {
+        0
+    } else if cp <= 0x7f {
+        1
+    } else if cp <= 0x7ff {
+        2
+    } else if cp <= 0xffff {
+        3
+    } else {
+        4
+    }
+}
+
+/// GNU asLogical for the intToUtf8 flag pair: the first element decides,
+/// length zero or NA is the named TRUE/FALSE error rather than a generic
+/// scalar coercion diagnostic.
+fn inttoutf8_flag(heap: &Heap, value: ValueId, name: &str) -> Result<bool, EvalError> {
+    let invalid = || EvalError::Condition(format!("argument '{name}' must be TRUE or FALSE"));
+    if vector_length(heap, value).unwrap_or(0) < 1 {
+        return Err(invalid());
+    }
+    let answer = match heap.object(value) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+            let value = vals[0];
+            if value == r_core::object::NA_INTEGER {
+                None
+            } else {
+                Some(value != 0)
+            }
+        }
+        Some(RObject::Real(vals)) => {
+            let value = vals[0];
+            if value.is_nan() {
+                None
+            } else {
+                Some(value != 0.0)
+            }
+        }
+        Some(RObject::Raw(vals)) => Some(vals[0] != 0),
+        _ => None,
+    };
+    answer.ok_or_else(invalid)
+}
+
+/// utf8ToInt — validate the complete authoritative byte sequence before
+/// decoding exactly as GNU's raw.c lattice. Overlong forms, surrogates,
+/// truncated sequences, isolated continuations and pre-RFC3629 five/six
+/// byte forms answer NA rather than decoding partially.
+pub fn utf8toint_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands[0];
+    let vals = match heap.object(x) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => {
+            return Err(EvalError::Condition(
+                "argument must be a character vector of length 1".to_string(),
+            )
+            .into());
+        }
+    };
+    if vals.is_empty() {
+        return Err(EvalError::Condition(
+            "argument must be a character vector of length 1".to_string(),
+        )
+        .into());
+    }
+    if vals.len() > 1 {
+        signal_warning(
+            heap,
+            interner,
+            "argument should be a character vector of length 1\nall but the first element will be ignored",
+            caller_env,
+        )?;
+    }
+    let bytes = interner.string_bytes(vals[0]);
+    if bytes == b"\0NA" {
+        return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER])));
+    }
+    if bytes.is_empty() {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER])));
+    };
+    let out: Vec<i32> = text.chars().map(|ch| ch as u32 as i32).collect();
+    Ok(heap.alloc(RObject::Integer(out)))
+}
+
+/// intToUtf8 — GNU's vectorized RFC3629 encoder. multiple=TRUE returns one
+/// string per input scalar; the single-string form omits U+0000, voids the
+/// whole string on any invalid scalar, and combines high/low surrogate
+/// pairs only under allow_surrogate_pairs=TRUE.
+pub fn inttoutf8_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let coerced = coerce_integer(heap, interner, operands[0])?;
+    let cps = match heap.object(coerced) {
+        Some(RObject::Integer(vals)) => vals.clone(),
+        _ => {
+            return Err(
+                EvalError::Condition("argument 'x' must be an integer vector".to_string()).into(),
+            );
+        }
+    };
+    let multiple = inttoutf8_flag(heap, operands[1], "multiple")?;
+    let surrogate_pairs = inttoutf8_flag(heap, operands[2], "allow_surrogate_pairs")?;
+    let na_string = interner.intern_string("\0NA");
+    if multiple {
+        if surrogate_pairs {
+            signal_warning(
+                heap,
+                interner,
+                "allow_surrogate_pairs = TRUE is incompatible with multiple = TRUE and will be ignored",
+                caller_env,
+            )?;
+        }
+        let mut encoded = Vec::new();
+        let out: Vec<r_core::intern::InternedStr> = cps
+            .iter()
+            .map(|&cp| {
+                if cp == r_core::object::NA_INTEGER
+                    || cp < 0
+                    || (0xd800..=0xdfff).contains(&cp)
+                    || cp > 0x10ffff
+                {
+                    na_string
+                } else {
+                    encoded.clear();
+                    encode_utf8_scalar(cp, &mut encoded);
+                    interner.intern_bytes_marked(&encoded, r_core::intern::EncMark::Utf8)
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::String(out)));
+    }
+
+    // GNU validates the complete input before encoding: any invalid scalar
+    // voids the whole answer, and surrogate-pair consumption is part of the
+    // validation lattice rather than a post hoc decode convenience.
+    let mut valid = true;
+    let mut byte_len = 0usize;
+    let mut index = 0usize;
+    while index < cps.len() {
+        let cp = cps[index];
+        if cp == r_core::object::NA_INTEGER
+            || cp < 0
+            || (0xdc00..=0xdfff).contains(&cp)
+            || cp > 0x10ffff
+        {
+            valid = false;
+            break;
+        }
+        if (0xd800..=0xdbff).contains(&cp) {
+            if !surrogate_pairs || index + 1 >= cps.len() {
+                valid = false;
+                break;
+            }
+            let next = cps[index + 1];
+            if !(0xdc00..=0xdfff).contains(&next) {
+                valid = false;
+                break;
+            }
+            byte_len += 4;
+            index += 2;
+        } else {
+            byte_len += utf8_scalar_len(cp);
+            index += 1;
+        }
+    }
+    if !valid {
+        return Ok(heap.alloc(RObject::String(vec![na_string])));
+    }
+
+    let mut encoded = Vec::with_capacity(byte_len);
+    let mut index = 0usize;
+    while index < cps.len() {
+        let mut cp = cps[index];
+        if surrogate_pairs && (0xd800..=0xdbff).contains(&cp) {
+            let next = cps[index + 1];
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+            index += 2;
+        } else {
+            index += 1;
+        }
+        encode_utf8_scalar(cp, &mut encoded);
+    }
+    let text = interner.intern_bytes_marked(&encoded, r_core::intern::EncMark::Utf8);
+    Ok(heap.alloc(RObject::String(vec![text])))
+}
+
 /// validUTF8/validEnc exactly as GNU's validity lattice — char vectors
 /// only, one unnamed logical per element, NA answering true. validUTF8
 /// runs the strict UTF-8 validator over the authoritative bytes —

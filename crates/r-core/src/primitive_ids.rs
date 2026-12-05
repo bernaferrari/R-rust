@@ -897,4 +897,8 @@ pub enum PrimitiveId {
     /// GNU's internal-only args() entry — closure argument-display shell
     /// construction exactly as builtin.c arranges.
     ARGS = 9034,
+    /// GNU's internal UTF-8 decode/encode entries from raw.c, reached
+    /// through their base wrappers exactly as .Internal arranges.
+    UTF8TOINT = 9035,
+    INTTOUTF8 = 9036,
 }

@@ -1126,6 +1126,8 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "besselJ" => Some(BESSEL_J),
         "besselK" => Some(BESSEL_K),
         "besselY" => Some(BESSEL_Y),
+        "utf8ToInt" => Some(UTF8TOINT),
+        "intToUtf8" => Some(INTTOUTF8),
         "validUTF8" => Some(VALIDUTF8),
         "validEnc" => Some(VALIDENC),
         "Encoding" => Some(ENCODING_FN),

@@ -1936,6 +1936,15 @@ for (bad in c("\xf4\x91\x84\x91", "\xf8\x80\x80\x80\x81", "\xfc\x90\x80\x80\x80\
     stopifnot(is.na(utf8ToInt(bad)))
 stopifnot(identical(utf8ToInt("\xf4\x8f\xbf\xbf"), 1114111L))
 stopifnot(identical(utf8ToInt("oké"), c(111L, 107L, 233L)))
+stopifnot(identical(intToUtf8(c(65L, 0L, 66L)), "AB"))
+multi <- intToUtf8(c(65L, 0L, 233L, 0x10FFFF, NA_integer_, -1L, 0xD800L, 0x110000L), multiple=TRUE)
+stopifnot(length(multi) == 8L, identical(multi[1:3], c("A", "", "é")),
+          identical(utf8ToInt(multi[4]), 1114111L), all(is.na(multi[5:8])))
+plane <- 0x10000:(0x10000 + 1023L)
+shifted <- plane - 0x10000
+pairs <- as.vector(rbind(0xD800 + shifted %/% 1024L, 0xDC00 + shifted %% 1024L))
+encoded <- intToUtf8(pairs, allow_surrogate_pairs=TRUE)
+stopifnot(identical(utf8ToInt(encoded), plane))
 Encoding(x) <- 'bytes'
 Encoding(y) <- 'latin1'
 stopifnot(validEnc(x), validEnc(y))
