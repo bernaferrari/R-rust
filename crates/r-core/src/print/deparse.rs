@@ -39,6 +39,7 @@ struct DeparseCtx {
     control: u32,
     incurly: u32,
     inlist: u32,
+    skip_s4: bool,
 }
 
 impl DeparseCtx {
@@ -47,7 +48,13 @@ impl DeparseCtx {
             control,
             incurly: 0,
             inlist: 0,
+            skip_s4: false,
         }
+    }
+
+    fn without_skip_s4(mut self) -> DeparseCtx {
+        self.skip_s4 = false;
+        self
     }
 
     fn enter_curly(mut self) -> DeparseCtx {
@@ -928,9 +935,10 @@ fn deparse_base_ignoring_names(
 ) -> String {
     if let Some(RObject::List(items)) = heap.object(value) {
         let items = items.clone();
+        let item_ctx = ctx.without_skip_s4();
         let parts: Vec<String> = items
             .iter()
-            .map(|item| deparse_at_depth(ctx, heap, interner, *item, depth + 1))
+            .map(|item| deparse_at_depth(item_ctx, heap, interner, *item, depth + 1))
             .collect();
         return format!("list({})", parts.join(", "));
     }
@@ -939,7 +947,7 @@ fn deparse_base_ignoring_names(
         if items.is_empty() {
             return "expression()".to_string();
         }
-        let mut expr_ctx = ctx;
+        let mut expr_ctx = ctx.without_skip_s4();
         expr_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES);
         let parts: Vec<String> = items
             .iter()
@@ -992,7 +1000,10 @@ fn deparse_attributed(
     // S4 objects own their rendering entirely — the new() construction
     // already accounts for class and slots, so the generic attribute
     // wrap never applies exactly as GNU's object-aware deparse arranges.
-    if !atomic || entries.is_empty() || s4_class_of(heap, interner, value).is_some() {
+    if !atomic
+        || entries.is_empty()
+        || (!ctx.skip_s4 && s4_class_of(heap, interner, value).is_some())
+    {
         return deparse_base(ctx, heap, interner, value, depth);
     }
     // GNU's control matrix exactly as deparse.c documents it:
@@ -1228,46 +1239,71 @@ fn deparse_base(
     }
 
     // S4 objects deparse as their constructing new() call exactly as GNU —
-    // class name first, slots in definition order with deparsed values.
-    if let Some(class_text) = s4_class_of(heap, interner, value)
-        && let Some(RObject::List(items)) = heap.object(value)
+    // class name first, slots in attribute order (or legacy positional list
+    // slots), plus `.Data = <payload>` (or positional payload for .S3Class
+    // wrappers) when the object is not a pure S4Object.
+    if !ctx.skip_s4
+        && let Some(class_text) = s4_class_of(heap, interner, value)
     {
-        let items = items.clone();
-        let slot_names: Vec<String> = crate::attrib::attrib_names(heap, interner, value);
-        let mut parts: Vec<String> = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            let name = slot_names.get(index).cloned().unwrap_or_default();
-            let value_text = deparse_at_depth(ctx, heap, interner, *item, depth + 1);
-            if name.is_empty() {
-                parts.push(value_text);
-            } else {
-                parts.push(format!("{} = {}", name, value_text));
+        let child_ctx = ctx.without_skip_s4();
+        let mut attr_slots: Vec<(String, ValueId)> = Vec::new();
+        let mut cursor = heap
+            .get(value)
+            .map(|slot| slot.attrib)
+            .unwrap_or(crate::id::ValueId::NIL);
+        for _ in 0..1000 {
+            if cursor == crate::id::ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => {
+                    if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                        let attr_name = interner.symbol_name(*name).to_string();
+                        if attr_name != "class" && attr_name != "srcref" {
+                            attr_slots.push((attr_name, *car));
+                        }
+                    }
+                    cursor = *cdr;
+                }
+                _ => break,
             }
         }
-        // GNU's .Data discipline exactly: a class containing list
-        // carries its payload as the object's own elements, rendered
-        // back through the .Data pseudo-slot as a list() call.
-        let contains_list = {
-            let mut current = Some(class_text.clone());
-            let mut found = false;
-            while let Some(name) = current {
-                if name == "list" {
-                    found = true;
-                    break;
-                }
-                current = match heap.eval.s4_classes.get(&name) {
-                    Some((_, parent, _validity)) => parent.clone(),
-                    None => None,
-                };
+        let is_pure_s4 = matches!(heap.object(value), Some(RObject::S4Object));
+        let has_s3_class = attr_slots.iter().any(|(n, _)| n == ".S3Class");
+        let mut parts: Vec<String> = Vec::new();
+        if !is_pure_s4 && !has_s3_class {
+            let mut payload_ctx = child_ctx;
+            payload_ctx.skip_s4 = true;
+            let payload_text =
+                deparse_base_ignoring_names(payload_ctx, heap, interner, value, depth);
+            parts.push(format!(".Data = {payload_text}"));
+        }
+        for (slot_name, slot_val) in &attr_slots {
+            if !is_pure_s4
+                && slot_name == "names"
+                && matches!(heap.object(value), Some(RObject::List(_)))
+            {
+                continue;
             }
-            found
-        };
-        if contains_list && !items.is_empty() && slot_names.iter().all(|n| n.is_empty()) {
-            let element_text: Vec<String> = items
-                .iter()
-                .map(|item| deparse_at_depth(ctx, heap, interner, *item, depth + 1))
-                .collect();
-            parts = vec![format!(".Data = list({})", element_text.join(", "))];
+            if has_s3_class && slot_name == ".Environment" {
+                continue;
+            }
+            let val_text = if matches!(
+                heap.object(*slot_val),
+                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}"
+            ) {
+                "NULL".to_string()
+            } else {
+                deparse_at_depth(child_ctx, heap, interner, *slot_val, depth + 1)
+            };
+            parts.push(format!("{} = {}", deparse_name(slot_name), val_text));
+        }
+        if !is_pure_s4 && has_s3_class {
+            let mut payload_ctx = child_ctx;
+            payload_ctx.skip_s4 = true;
+            let payload_text =
+                deparse_base_ignoring_names(payload_ctx, heap, interner, value, depth);
+            parts.push(payload_text);
         }
         return format!(
             "new(\"{}\"{}{})",
@@ -1585,6 +1621,7 @@ fn deparse_base(
         // GNU's environment rendering exactly as deparse.c arranges — the
         // placeholder never reconstructs, the sourceable flag dropping.
         Some(RObject::Environment { .. }) => "<environment>".to_string(),
+        Some(RObject::S4Object) => "getClass(\"S4\")@prototype".to_string(),
         _ => "?".to_string(),
     }
 }
@@ -1915,11 +1952,17 @@ fn deparse_closure_body(
     deparse_at_depth(ctx, heap, interner, body, depth + 1)
 }
 
-/// The object's class when it names a registered S4 class — the slice's
-/// S4-bit reading exactly as the isS4 predicate computes it.
+/// The object's class when it names an S4 object — honoring the S4 flag
+/// first (matching GNU's IS_S4_OBJECT) and falling back to registered S4
+/// classes.
 fn s4_class_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<String> {
     let attrib = crate::attrib::get_attrib_public(heap, interner, value, "class")?;
     if let Some(RObject::String(vals)) = heap.object(attrib) {
+        if heap.get(value).is_some_and(|slot| slot.flags.s4)
+            && let Some(first) = vals.first()
+        {
+            return Some(interner.string_text(*first).to_string());
+        }
         for v in vals.iter() {
             let text = interner.string_text(*v).to_string();
             if heap.eval.s4_classes.contains_key(&text) {

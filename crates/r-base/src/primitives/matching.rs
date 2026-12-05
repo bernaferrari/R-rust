@@ -497,7 +497,7 @@ pub fn unique_primitive(
     }
 
     match heap.object(value) {
-        Some(RObject::Nil) => Ok(ValueId::NIL),
+        None | Some(RObject::Nil) => Ok(ValueId::NIL),
         Some(RObject::Real(values)) => {
             dedup!(Real, values, |v: &f64| v.is_nan(), |a: &f64, b: &f64| {
                 // Bitwise equality: NaN payloads compare by bits so
@@ -513,6 +513,14 @@ pub fn unique_primitive(
         Some(RObject::List(values)) => {
             dedup!(
                 List,
+                values,
+                |_: &ValueId| false,
+                |a: &ValueId, b: &ValueId| { structural_identical(heap, interner, *a, *b) }
+            );
+        }
+        Some(RObject::Expression(values)) => {
+            dedup!(
+                Expression,
                 values,
                 |_: &ValueId| false,
                 |a: &ValueId, b: &ValueId| { structural_identical(heap, interner, *a, *b) }
@@ -540,6 +548,29 @@ pub fn unique_primitive(
                 values,
                 |v: &r_core::intern::InternedStr| interner.string_text(*v) == "\0NA",
                 |a: &r_core::intern::InternedStr, b: &r_core::intern::InternedStr| a == b
+            );
+        }
+        Some(RObject::Raw(values)) => {
+            dedup!(Raw, values, |_: &u8| false, |a: &u8, b: &u8| a == b);
+        }
+        Some(RObject::Complex(values)) => {
+            dedup!(
+                Complex,
+                values,
+                |v: &r_core::object::RComplex| v.r.is_nan() || v.i.is_nan(),
+                |a: &r_core::object::RComplex, b: &r_core::object::RComplex| {
+                    let r_eq = if a.r.is_nan() && b.r.is_nan() {
+                        a.r.to_bits() == b.r.to_bits()
+                    } else {
+                        a.r == b.r
+                    };
+                    let i_eq = if a.i.is_nan() && b.i.is_nan() {
+                        a.i.to_bits() == b.i.to_bits()
+                    } else {
+                        a.i == b.i
+                    };
+                    r_eq && i_eq
+                }
             );
         }
         _ => Err(EvalError::TypeError("unique requires an atomic vector").into()),

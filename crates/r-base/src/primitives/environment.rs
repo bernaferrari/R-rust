@@ -542,9 +542,42 @@ pub fn dollar_assign_primitive(
             });
             Ok(result)
         }
+        Some(RObject::Pairlist { .. }) => {
+            let name_sym = interner.intern_symbol(&name);
+            let removal = value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil));
+            let mut cells = collect_pairlist_cells(heap, object);
+            let mut replaced = false;
+            for cell in cells.iter_mut() {
+                let tag_name = match heap.object(cell.1) {
+                    Some(RObject::Symbol { name: tn, .. }) => Some(*tn),
+                    _ => None,
+                };
+                if tag_name == Some(name_sym) {
+                    replaced = true;
+                    if removal {
+                        cell.2 = false;
+                    } else {
+                        cell.0 = value;
+                    }
+                }
+            }
+            cells.retain(|c| c.2);
+            if !replaced && !removal {
+                cells.push((value, name_sym_obj(heap, interner, name_sym), true));
+            }
+            let mut newlist = ValueId::NIL;
+            for (cval, ctag, _) in cells.iter().rev() {
+                newlist = heap.alloc(RObject::Pairlist {
+                    car: *cval,
+                    cdr: newlist,
+                    tag: *ctag,
+                });
+            }
+            Ok(newlist)
+        }
         // GNU's NULL promotion exactly: assigning into the null object
         // materializes a fresh list carrying the single named element.
-        _ if object == ValueId::NIL || heap.object(object).is_none() => {
+        _ if object == ValueId::NIL || matches!(heap.object(object), None | Some(RObject::Nil)) => {
             let result = heap.alloc(RObject::List(vec![value]));
             let names_vec = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
             copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from)
