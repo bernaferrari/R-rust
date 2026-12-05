@@ -1959,14 +1959,48 @@ pub(super) fn as_pairlist_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // List-to-chain conversion — the names attribute becomes the
+    // List/vector-to-pairlist conversion — the names attribute becomes the
     // node tags exactly as GNU.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let items: Vec<ValueId> = match heap.object(operands[0]) {
-        Some(RObject::List(vals)) => vals.clone(),
+    let obj = operands[0];
+    if obj == ValueId::NIL || matches!(heap.object(obj), Some(RObject::Nil)) {
+        return Ok(ValueId::NIL);
+    }
+    if matches!(heap.object(obj), Some(RObject::Pairlist { .. })) {
+        return Ok(obj);
+    }
+    if let Some(RObject::Language { car, cdr, tag }) = heap.object(obj).cloned() {
+        return Ok(heap.alloc(RObject::Pairlist { car, cdr, tag }));
+    }
+    let items: Vec<ValueId> = match heap.object(obj).cloned() {
+        Some(RObject::List(vals)) | Some(RObject::Expression(vals)) => vals,
+        Some(RObject::Logical(vals)) => vals
+            .into_iter()
+            .map(|v| heap.alloc(RObject::Logical(vec![v])))
+            .collect(),
+        Some(RObject::Integer(vals)) => vals
+            .into_iter()
+            .map(|v| heap.alloc(RObject::Integer(vec![v])))
+            .collect(),
+        Some(RObject::Real(vals)) => vals
+            .into_iter()
+            .map(|v| heap.alloc(RObject::Real(vec![v])))
+            .collect(),
+        Some(RObject::Complex(vals)) => vals
+            .into_iter()
+            .map(|v| heap.alloc(RObject::Complex(vec![v])))
+            .collect(),
+        Some(RObject::String(vals)) => vals
+            .into_iter()
+            .map(|v| heap.alloc(RObject::String(vec![v])))
+            .collect(),
+        Some(RObject::Raw(vals)) => vals
+            .into_iter()
+            .map(|v| heap.alloc(RObject::Raw(vec![v])))
+            .collect(),
         _ => return Err(EvalError::TypeError("as.pairlist requires a list").into()),
     };
-    Ok(named_vector_to_pairlist(heap, interner, operands[0], items))
+    Ok(named_vector_to_pairlist(heap, interner, obj, items))
 }
 
 fn named_vector_to_pairlist(

@@ -1827,6 +1827,9 @@ fn subset_replace_core(
             match (heap.object(object), heap.object(value)) {
                 (Some(RObject::$variant(target)), Some(RObject::$variant(replacements))) => {
                     if replacements.is_empty() {
+                        if positions.is_empty() {
+                            return Ok(object);
+                        }
                         return Err(EvalError::TypeError("replacement has length zero").into());
                     }
                     let mut out = target.clone();
@@ -1886,6 +1889,9 @@ fn subset_replace_core(
         (heap.object(object), heap.object(value))
     {
         if replacements.is_empty() {
+            if positions.is_empty() {
+                return Ok(object);
+            }
             return Err(EvalError::TypeError("replacement has length zero"));
         }
         let mut out = target.clone();
@@ -1962,6 +1968,9 @@ fn subset_replace_core(
             }
         };
         if elements.is_empty() {
+            if positions.is_empty() {
+                return Ok(object);
+            }
             return Err(EvalError::TypeError("replacement has length zero"));
         }
         let mut out = target.clone();

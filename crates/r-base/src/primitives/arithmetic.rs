@@ -3538,6 +3538,21 @@ pub fn as_complex_vec(
                 }
             })
             .collect()),
+        Some(RObject::Nil) => Ok(Vec::new()),
+        Some(RObject::List(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let sub = as_complex_vec(heap, interner, *item)?;
+                if sub.len() != 1 {
+                    return Err(EvalError::Condition(
+                        "'list' object cannot be coerced to type 'complex'".to_string(),
+                    ));
+                }
+                out.push(sub[0]);
+            }
+            Ok(out)
+        }
+        None if value == ValueId::NIL => Ok(Vec::new()),
         _ => Err(EvalError::TypeError(
             "non-numeric argument to binary operator",
         )),

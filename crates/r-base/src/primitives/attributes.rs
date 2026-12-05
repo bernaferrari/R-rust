@@ -1101,6 +1101,47 @@ pub fn length_assign_primitive(
             v.resize(target, ValueId::NIL);
             RObject::List(v)
         }
+        RObject::Expression(mut v) => {
+            v.resize(target, ValueId::NIL);
+            RObject::Expression(v)
+        }
+        RObject::Nil => {
+            if target == 0 {
+                return Ok(ValueId::NIL);
+            }
+            RObject::List(vec![ValueId::NIL; target])
+        }
+        RObject::Pairlist { .. } => {
+            if target == 0 {
+                return Ok(ValueId::NIL);
+            }
+            let mut cells: Vec<(ValueId, ValueId)> = Vec::with_capacity(target);
+            let mut cursor = operands[0];
+            while cells.len() < target {
+                match pairlist_parts(heap, cursor) {
+                    Some((car, next, tag)) => {
+                        cells.push((car, tag));
+                        if next == ValueId::NIL {
+                            break;
+                        }
+                        cursor = next;
+                    }
+                    None => break,
+                }
+            }
+            while cells.len() < target {
+                cells.push((ValueId::NIL, ValueId::NIL));
+            }
+            let mut chain = ValueId::NIL;
+            for (car, tag) in cells.into_iter().rev() {
+                chain = heap.alloc(RObject::Pairlist {
+                    car,
+                    cdr: chain,
+                    tag,
+                });
+            }
+            return Ok(chain);
+        }
         RObject::Complex(mut v) => {
             v.resize(
                 target,

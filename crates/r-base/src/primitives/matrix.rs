@@ -1291,11 +1291,16 @@ pub fn matrix_ops_primitive(
     };
 
     if op == MAXCOL {
-        let operands = eval_args(heap, interner, args, caller_env, 2)?;
+        let operands = eval_args_up_to(heap, interner, args, caller_env, 2)?;
+        if operands.is_empty() {
+            return Err(EvalError::TypeError("max.col requires a matrix").into());
+        }
         let (nr, nc) = dims_of(heap, interner, operands[0])
             .ok_or(EvalError::TypeError("max.col requires a matrix"))?;
         let vals = reals_of(heap, operands[0]);
-        let ties_last = string_operand(heap, interner, operands[1])
+        let ties_last = operands
+            .get(1)
+            .and_then(|v| string_operand(heap, interner, *v))
             .map(|s| s == "last")
             .unwrap_or(false);
         let mut out = Vec::with_capacity(nr);
