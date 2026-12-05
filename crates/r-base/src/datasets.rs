@@ -20,7 +20,8 @@ const FRAMES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dataset-frames.r
 const FRAME_BOUNDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dataset-frame-bounds.bin"));
 
 fn dataset_frame(index: usize) -> Option<&'static [u8]> {
-    let entry = FRAME_BOUNDS.chunks_exact(16).nth(index)?;
+    let (entries, _) = FRAME_BOUNDS.as_chunks::<16>();
+    let entry = entries.get(index)?;
     let start = u64::from_le_bytes(entry[..8].try_into().ok()?) as usize;
     let end = u64::from_le_bytes(entry[8..].try_into().ok()?) as usize;
     FRAMES.get(start..end)
