@@ -20,3 +20,37 @@ callCC <- function(fun) {
     fun(function(v) { value <<- v; throw })
 }
 
+within <- function(data, expr, ...) UseMethod("within")
+
+within.data.frame <- function(data, expr, ...)
+{
+    parent <- parent.frame()
+    e <- evalq(environment(), data, parent)
+    eval(substitute(expr), e)
+    l <- as.list(e, all.names = TRUE)
+    l <- l[!vapply(l, is.null, NA, USE.NAMES = FALSE)]
+    nl <- names(l)
+    del <- setdiff(names(data), nl)
+    data[nl] <- l
+    data[del] <- NULL
+    data
+}
+
+within.list <- function(data, expr, keepAttrs = TRUE, ...)
+{
+    parent <- parent.frame()
+    e <- evalq(environment(), data, parent)
+    eval(substitute(expr), e)
+    if (keepAttrs) {
+        l <- as.list(e, all.names = TRUE)
+        nl <- names(l)
+        del <- setdiff(names(data), nl)
+        data[nl] <- l
+        data[del] <- NULL
+        data
+    } else {
+        as.list(e, all.names = TRUE)
+    }
+}
+
+

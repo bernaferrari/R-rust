@@ -354,6 +354,7 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
             "invalid 'expressions' parameter, allowed 25...500000"
         }
         "max.print" if integer < 1 => "invalid value for 'max.print'",
+        "warn" if integer == r_core::object::NA_INTEGER => "invalid value for 'warn'",
         "warning.length" if !(100..=8170).contains(&integer) => {
             "invalid value for 'warning.length'"
         }

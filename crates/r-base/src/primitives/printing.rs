@@ -2697,8 +2697,12 @@ pub(super) fn format_builtin(
             let text = r_core::print::deparse(heap, interner, operands[0]);
             return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
         }
-        Some(RObject::Language { .. }) | Some(RObject::Symbol { .. }) => {
+        Some(RObject::Language { .. }) => {
             let text = r_core::print::deparse(heap, interner, operands[0]);
+            return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
+        }
+        Some(RObject::Symbol { name, .. }) => {
+            let text = interner.symbol_name(*name).to_string();
             return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
         }
         Some(RObject::Environment { .. }) => {

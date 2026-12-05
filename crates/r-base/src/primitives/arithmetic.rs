@@ -2199,6 +2199,31 @@ pub fn logic_elementwise(
         ))
         .into());
     }
+    if matches!(heap.object(operands[0]), Some(RObject::Raw(_)))
+        && matches!(heap.object(operands[1]), Some(RObject::Raw(_)))
+    {
+        let lefts = match heap.object(operands[0]) {
+            Some(RObject::Raw(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        let rights = match heap.object(operands[1]) {
+            Some(RObject::Raw(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        let len = if lefts.is_empty() || rights.is_empty() {
+            0
+        } else {
+            lefts.len().max(rights.len())
+        };
+        let mut out = Vec::with_capacity(len);
+        for i in 0..len {
+            let a = lefts[i % lefts.len()];
+            let b = rights[i % rights.len()];
+            out.push(if op == AND { a & b } else { a | b });
+        }
+        let result = heap.alloc(RObject::Raw(out));
+        return finalize_array_binary_result(heap, interner, operands[0], operands[1], result);
+    }
     let a = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let b = logicals_of_value(heap, operands[1]).map_err(RSignal::from)?;
     let na = r_core::object::NA_INTEGER;
@@ -3547,6 +3572,7 @@ pub fn is_na_primitive(
             .map(|x| (interner.string_text(*x) == "\0NA") as i32)
             .collect(),
         Some(RObject::Nil) | Some(RObject::Environment { .. }) => Vec::new(),
+        None if value == ValueId::NIL => Vec::new(),
         Some(RObject::Raw(v)) => vec![0; v.len()],
         Some(RObject::Expression(items)) => vec![0; items.len()],
         // GNU's data-frame vs generic list lattice: data frames map every

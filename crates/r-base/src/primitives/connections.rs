@@ -3335,14 +3335,14 @@ pub(super) fn text_connection(
     let values = eval_args(heap, names, args, env, 5)?;
     let description = string_operand(heap, names, values[0]).unwrap_or_default();
     let mode = string_operand(heap, names, values[2]).unwrap_or_default();
-    let readable = matches!(mode.as_str(), "" | "r");
+    let readable = mode.is_empty() || mode.starts_with('r');
     let mut target = None;
     let lines = if readable {
         if !matches!(heap.object(values[1]), Some(RObject::String(_))) {
             return Err(EvalError::TypeError("invalid 'text' argument").into());
         }
         string_vec(heap, names, values[1])
-    } else if mode == "w" || mode == "a" {
+    } else if mode.starts_with('w') || mode.starts_with('a') {
         if values[1] != ValueId::NIL {
             let label = string_operand(heap, names, values[1])
                 .ok_or(EvalError::TypeError("invalid 'text' argument"))?;
@@ -3351,7 +3351,7 @@ pub(super) fn text_connection(
         }
         target
             .and_then(|(env, sym)| r_core::env::lookup_in_frame(heap, env, sym))
-            .filter(|_| mode == "a")
+            .filter(|_| mode.starts_with('a'))
             .map(|b| string_vec(heap, names, b.value))
             .unwrap_or_default()
     } else {

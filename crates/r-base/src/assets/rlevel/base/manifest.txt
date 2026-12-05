@@ -147,3 +147,4 @@ trace.R
 s3extensions.R
 traceback.R
 taskCallback.R
+pmax.R

@@ -9,3 +9,4 @@ readtable.part02.R
 glob2rx.R
 widgets.R
 example.R
+head.R

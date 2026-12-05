@@ -2651,6 +2651,49 @@ pub(super) fn grdevices_create_at_vector_native_adapter(
     Ok(heap.alloc(RObject::Real(at)))
 }
 
+pub(super) fn stats_bindist_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 5 {
+        return Err(incorrect_foreign_count("BinDist", values.len(), 5));
+    }
+    let x = coerce_to_real_vec(heap, interner, values[0]);
+    let w = coerce_to_real_vec(heap, interner, values[1]);
+    let xlo = first_real(heap, values[2])?;
+    let xhi = first_real(heap, values[3])?;
+    let n_f = first_real(heap, values[4])?;
+    if !n_f.is_finite() || (n_f as i32) <= 0 {
+        return Err(EvalError::Condition("invalid 'n' argument".to_string()).into());
+    }
+    let n = n_f as usize;
+    let mut y = vec![0.0_f64; 2 * n];
+    let ixmax = (n as i32) - 2;
+    let xdelta = (xhi - xlo) / ((n - 1) as f64);
+    for (i, &xi) in x.iter().enumerate() {
+        if xi.is_finite() {
+            let xpos = (xi - xlo) / xdelta;
+            if xpos > i32::MAX as f64 || xpos < i32::MIN as f64 {
+                continue;
+            }
+            let ix = xpos.floor() as i32;
+            let fx = xpos - (ix as f64);
+            let wi = w.get(i).copied().unwrap_or(0.0);
+            if (0..=ixmax).contains(&ix) {
+                let u = ix as usize;
+                y[u] += (1.0 - fx) * wi;
+                y[u + 1] += fx * wi;
+            } else if ix == -1 {
+                y[0] += fx * wi;
+            } else if ix == ixmax + 1 {
+                y[ix as usize] += (1.0 - fx) * wi;
+            }
+        }
+    }
+    Ok(heap.alloc(RObject::Real(y)))
+}
+
 #[cfg(test)]
 mod tests {
     use r_core::locale::NativeEncoding;

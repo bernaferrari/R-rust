@@ -927,6 +927,36 @@ pub(super) fn message_builtin(
     message_roots.protect(caller_env);
     message_roots.protect(msg_call);
     let raw = raw_args(heap, args);
+    if raw.len() == 1 {
+        let evaluated = eval(heap, interner, raw[0], caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        if is_condition(heap, interner, v) {
+            if r_core::apply::has_condition_handlers(heap)
+                && signal_with_muffle(heap, interner, v, caller_env, "muffleMessage")?
+            {
+                heap.eval.visible = false;
+                return Ok(ValueId::NIL);
+            }
+            if heap.conditions.message_suppressed == 0 {
+                let text = condition_text(heap, interner, v);
+                heap.io.emit_message(&text);
+                if !text.ends_with('\n') {
+                    heap.io.emit_message("\n");
+                }
+            }
+            heap.eval.visible = false;
+            return Ok(ValueId::NIL);
+        }
+        let mut text = String::new();
+        for piece in string_vec(heap, interner, v) {
+            if piece != "\0NA" {
+                text.push_str(&piece);
+            }
+        }
+        signal_simple_message_text(heap, interner, &text, caller_env, Some(msg_call))?;
+        heap.eval.visible = false;
+        return Ok(ValueId::NIL);
+    }
     let mut text = String::new();
     for expr in &raw {
         let evaluated = eval(heap, interner, *expr, caller_env)?;

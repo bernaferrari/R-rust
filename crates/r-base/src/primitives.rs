@@ -3661,6 +3661,9 @@ fn call_primitive_cold(
                     }
                     ("stats", "ARIMA_CSS") => arima_css_native_adapter(heap, interner, &values),
                     ("stats", "TSconv") => tsconv_native_adapter(heap, interner, &values),
+                    ("stats", "BinDist") => {
+                        foreign::stats_bindist_native_adapter(heap, interner, &values)
+                    }
                     ("tools", "package_dependencies_scan") if values.len() == 1 => {
                         package_dependencies_scan_result(heap, interner, values[0])
                     }

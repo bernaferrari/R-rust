@@ -1254,6 +1254,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("useFancyQuotes", RObject::Logical(vec![1])),
             ("show.error.messages", RObject::Logical(vec![1])),
             ("catch.script.errors", RObject::Logical(vec![0])),
+            ("check.bounds", RObject::Logical(vec![0])),
             ("show.coef.Pvalues", RObject::Logical(vec![1])),
             ("show.signif.stars", RObject::Logical(vec![1])),
             ("add.smooth", RObject::Logical(vec![1])),

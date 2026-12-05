@@ -66,6 +66,14 @@ fn subset_drop_truth(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     }
 }
 
+fn is_missing_arg(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> bool {
+    id == ValueId::MISSING
+        || matches!(
+            heap.object(id),
+            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty()
+        )
+}
+
 fn prepare_subset_call(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -86,13 +94,17 @@ fn prepare_subset_call(
             object = car;
         } else if tag_is_drop && !drop_seen {
             drop_seen = true;
-            if car != ValueId::MISSING {
+            if !is_missing_arg(heap, interner, car) {
                 let value = eval(heap, interner, car, caller_env)?;
                 let value = force_if_promise(heap, interner, value)?;
                 drop = subset_drop_truth(heap, interner, value);
             }
         } else {
-            subscripts.push(car);
+            subscripts.push(if is_missing_arg(heap, interner, car) {
+                ValueId::MISSING
+            } else {
+                car
+            });
         }
         if cdr == ValueId::NIL {
             break;
@@ -804,7 +816,7 @@ pub fn data_frame_matrix_subset(
                    extent: usize,
                    names: &[String]|
      -> Result<(Vec<usize>, bool), RSignal> {
-        if raw_index == ValueId::MISSING {
+        if is_missing_arg(heap, interner, raw_index) {
             return Ok(((0..extent).collect(), false));
         }
         let evaluated = eval(heap, interner, raw_index, caller_env)?;
@@ -905,7 +917,7 @@ pub fn data_frame_matrix_subset(
         },
         None => Vec::new(),
     };
-    let row_subscript_missing = raw[1] == ValueId::MISSING;
+    let row_subscript_missing = is_missing_arg(heap, interner, raw[1]);
     let (rows_raw, _) = resolve(heap, interner, raw[1], nrow, &row_name_texts)?;
     let rows = complement(rows_raw, nrow);
     let (cols_raw, cols_character) = resolve(heap, interner, raw[2], ncol, &col_names)?;
@@ -929,7 +941,7 @@ pub fn data_frame_matrix_subset(
     // drop semantics: an explicit third margin argument drop=FALSE keeps
     // the frame exactly as GNU.
     let drop = match raw.get(3) {
-        Some(expr) if *expr != ValueId::MISSING => {
+        Some(expr) if !is_missing_arg(heap, interner, *expr) => {
             let evaluated = eval(heap, interner, *expr, caller_env)?;
             let evaluated = force_if_promise(heap, interner, evaluated)?;
             !matches!(heap.object(evaluated), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 0)
@@ -1091,7 +1103,8 @@ pub fn data_frame_matrix_subset(
         if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
             let name = interner.symbol_name(*name).to_owned();
             if name == "class"
-                || (raw[2] == ValueId::MISSING && !matches!(name.as_str(), "names" | "row.names"))
+                || (is_missing_arg(heap, interner, raw[2])
+                    && !matches!(name.as_str(), "names" | "row.names"))
             {
                 frame = copy_with_attrib(heap, interner, frame, &name, value)?;
             }
@@ -1279,7 +1292,7 @@ pub fn matrix_subset(
             }
         }
         let first = raw.get(1).copied().unwrap_or(ValueId::MISSING);
-        if first == ValueId::MISSING {
+        if is_missing_arg(heap, interner, first) {
             if drop_levels {
                 return droplevels_impl(heap, interner, object);
             }
@@ -1418,7 +1431,7 @@ pub fn matrix_subset(
                       interner: &mut SymbolInterner,
                       raw_index: ValueId|
      -> Result<Option<ValueId>, RSignal> {
-        if raw_index == ValueId::MISSING {
+        if is_missing_arg(heap, interner, raw_index) {
             return Ok(None);
         }
         let evaluated = eval(heap, interner, raw_index, caller_env)?;
@@ -2296,7 +2309,7 @@ fn prepare_extract_call(
             let tag_name = extract_tag_name(heap, interner, tag);
             if tag_name == Some("exact") && !exact_seen {
                 exact_seen = true;
-                if car == ValueId::MISSING {
+                if is_missing_arg(heap, interner, car) {
                     exact = r_core::object::NA_INTEGER;
                 } else {
                     let value = eval_extract_operand(heap, interner, car, caller_env)?;
@@ -2312,13 +2325,13 @@ fn prepare_extract_call(
                 }
             } else if tag_name == Some("drop") && !drop_seen {
                 drop_seen = true;
-                if car != ValueId::MISSING {
+                if !is_missing_arg(heap, interner, car) {
                     // `[[` accepts and evaluates drop, although extraction of
                     // exactly one element never uses the flag. Evaluation is
                     // still observable, so keep it in the argument lattice.
                     let _ = eval_extract_operand(heap, interner, car, caller_env)?;
                 }
-            } else if car == ValueId::MISSING {
+            } else if is_missing_arg(heap, interner, car) {
                 subscripts.push(ValueId::MISSING);
             } else {
                 subscripts.push(eval_extract_operand(heap, interner, car, caller_env)?);

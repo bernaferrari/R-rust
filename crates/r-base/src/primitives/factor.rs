@@ -196,13 +196,45 @@ pub fn factor_primitive(
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
             tagged_levels = if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                Some(
-                    strings_of_value(heap, interner, v)
+                Some(match heap.object(v) {
+                    Some(RObject::Integer(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if *x == r_core::object::NA_INTEGER {
+                                "\0NA".to_string()
+                            } else {
+                                x.to_string()
+                            }
+                        })
+                        .collect(),
+                    Some(RObject::Real(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if x.to_bits() == r_core::object::NA_REAL_BITS {
+                                "\0NA".to_string()
+                            } else {
+                                r_core::print::format_real_scalar_d(*x, 15)
+                            }
+                        })
+                        .collect(),
+                    Some(RObject::Logical(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if *x == r_core::object::NA_INTEGER {
+                                "\0NA".to_string()
+                            } else if *x != 0 {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            }
+                        })
+                        .collect(),
+                    _ => strings_of_value(heap, interner, v)
                         .map_err(RSignal::from)?
                         .iter()
                         .map(|id| interner.string_text(*id).to_string())
                         .collect(),
-                )
+                })
             } else {
                 None
             };
@@ -287,7 +319,7 @@ pub fn factor_primitive(
     let mut levels: Vec<String> = match tagged_levels {
         Some(ls) => ls
             .into_iter()
-            .filter(|s| s != "\0NA" && !exclude_set.contains(s))
+            .filter(|s| !exclude_set.contains(s))
             .collect(),
         None => {
             // GNU orders the unique input before character coercion. In
@@ -389,10 +421,18 @@ pub fn factor_primitive(
             ls
         }
     };
-    if na_included && texts.iter().any(|s| s == "\0NA") {
+    if na_included && texts.iter().any(|s| s == "\0NA") && !levels.iter().any(|s| s == "\0NA") {
         levels.push("\0NA".to_string());
     }
-    let codes: Vec<i32> = texts
+    // Check explicit levels for duplicates before labels remapping (GNU factor.R).
+    for j in 1..levels.len() {
+        if levels[..j].contains(&levels[j]) {
+            return Err(
+                EvalError::Condition(format!("factor level [{}] is duplicated", j + 1)).into(),
+            );
+        }
+    }
+    let mut codes: Vec<i32> = texts
         .iter()
         .map(|s| {
             levels
@@ -403,12 +443,26 @@ pub fn factor_primitive(
         })
         .collect();
     // GNU's labels lattice exactly: one label is a stem suffixed by the
-    // level index; otherwise the width must equal the level width. Codes
-    // still reference the original level positions while the levels
-    // attribute carries the labels.
+    // level index; otherwise the width must equal the level width. Duplicate
+    // labels collapse levels (via levels(f) <- labels in GNU factor.R).
     let output_levels = if let Some(labels) = labels_arg {
         if labels.len() == levels.len() {
-            labels
+            let mut unique_labels: Vec<String> = Vec::with_capacity(labels.len());
+            let mut remap: Vec<i32> = Vec::with_capacity(labels.len());
+            for label in &labels {
+                if let Some(pos) = unique_labels.iter().position(|u| u == label) {
+                    remap.push(pos as i32 + 1);
+                } else {
+                    unique_labels.push(label.clone());
+                    remap.push(unique_labels.len() as i32);
+                }
+            }
+            for code in &mut codes {
+                if *code != r_core::object::NA_INTEGER {
+                    *code = remap[(*code - 1) as usize];
+                }
+            }
+            unique_labels
         } else if labels.len() == 1 {
             (1..=levels.len())
                 .map(|i| format!("{}{}", labels[0], i))
@@ -554,6 +608,8 @@ pub fn levels_assign_primitive(
     for name in new_names_raw.iter() {
         if name == "\0NA" || name == "NA" && !old_levels.contains(name) {
             position_map.push(None);
+        } else if let Some(existing) = surviving.iter().position(|s| s == name) {
+            position_map.push(Some(existing));
         } else {
             position_map.push(Some(surviving.len()));
             surviving.push(name.clone());
