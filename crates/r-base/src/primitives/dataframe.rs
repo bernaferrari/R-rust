@@ -1587,6 +1587,16 @@ pub fn as_data_frame_primitive(
             let rn = heap.alloc(RObject::String(interned));
             return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
         }
+        // GNU's as.data.frame.matrix always attaches .set_row_names(nrows),
+        // even when zero columns leave build_data_frame without a column
+        // from which to infer the row extent.
+        if nc == 0 && nr > 0 {
+            let rn = heap.alloc(RObject::Integer(vec![
+                r_core::object::NA_INTEGER,
+                -(nr as i32),
+            ]));
+            return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
+        }
         return Ok(frame);
     }
     // List path: each element a column exactly as as.data.frame.list.
