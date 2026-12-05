@@ -992,7 +992,11 @@ pub fn is_matrix_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x"])?;
+    let probe = dispatch_or_eval_probe(heap, interner, "is.matrix", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let slots = eval_matched_args(heap, interner, probe.promised_args, caller_env, &["x"])?;
     let answer = slots[0].is_some_and(|x| match get_attrib(heap, interner, x, "dim") {
         Some(dim_id) => match heap.object(dim_id) {
             Some(RObject::Integer(values)) => values.len() == 2,

@@ -478,7 +478,11 @@ pub fn levels_assign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let probe = dispatch_or_eval_probe(heap, interner, "levels<-", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 2)?;
     let object = operands[0];
     let value = operands[1];
     let is_factor = match get_attrib(heap, interner, object, "class") {

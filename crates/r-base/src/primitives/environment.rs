@@ -1311,7 +1311,11 @@ pub(super) fn as_environment_builtin(
     // GNU's search path — position 1 the user environment, the
     // chain end base; character names match .GlobalEnv and
     // package:base.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let probe = dispatch_or_eval_probe(heap, interner, "as.environment", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
     if matches!(heap.object(operands[0]), Some(RObject::Environment { .. })) {
         return Ok(operands[0]);
     }

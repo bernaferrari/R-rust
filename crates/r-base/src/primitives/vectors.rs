@@ -2114,13 +2114,15 @@ pub fn collect_variadic_inputs(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
-) -> Result<(Vec<ValueId>, bool), RSignal> {
+) -> Result<(Vec<ValueId>, bool, Vec<ValueId>), RSignal> {
     let mut inputs: Vec<ValueId> = Vec::new();
+    let mut evaluated_args: Vec<ValueId> = Vec::new();
     let mut na_rm = false;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        evaluated_args.push(value);
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
@@ -2138,7 +2140,7 @@ pub fn collect_variadic_inputs(
         }
         cursor = cdr;
     }
-    Ok((inputs, na_rm))
+    Ok((inputs, na_rm, evaluated_args))
 }
 
 /// sequence(nvec, from, by) — concatenated per-element sequences exactly

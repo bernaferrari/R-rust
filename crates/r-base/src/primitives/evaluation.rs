@@ -1668,7 +1668,11 @@ pub(super) fn as_call_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let value = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let probe = dispatch_or_eval_probe(heap, interner, "as.call", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let value = eval_args(heap, interner, probe.promised_args, caller_env, 1)?[0];
     let (head, tail) = match heap.object(value) {
         Some(RObject::Language { .. }) => return Ok(value),
         Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),

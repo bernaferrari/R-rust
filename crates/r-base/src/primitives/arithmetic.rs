@@ -3643,10 +3643,17 @@ pub fn seq_int_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's seq.int is internally generic on methods for "seq" (not
+    // "seq.int"): the first supplied argument probes seq.<class> before
+    // the primitive sequence lattice binds the same promise cells.
+    let probe = dispatch_or_eval_probe(heap, interner, "seq", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
     let bound = bind_formals(
         heap,
         interner,
-        args,
+        probe.promised_args,
         caller_env,
         &["from", "to", "by", "length.out"],
     )?;
@@ -3758,7 +3765,22 @@ pub fn range_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (inputs, na_rm) = collect_variadic_inputs(heap, interner, args, caller_env)?;
+    let (inputs, na_rm, evaluated_args) =
+        collect_variadic_inputs(heap, interner, args, caller_env)?;
+    // GNU's range is a Summary-group internal generic: method dispatch
+    // follows argument evaluation and na.rm fixup, before the numeric
+    // fallback interprets the concatenated inputs.
+    if let Some(value) = dispatch::group_method(
+        heap,
+        interner,
+        "Summary",
+        RANGE_FN,
+        args,
+        caller_env,
+        &evaluated_args,
+    )? {
+        return Ok(value);
+    }
     if inputs.is_empty() {
         return Err(EvalError::TypeError("range requires input").into());
     }
@@ -3810,7 +3832,7 @@ pub fn pminmax_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (inputs, na_rm) = collect_variadic_inputs(heap, interner, args, caller_env)?;
+    let (inputs, na_rm, _) = collect_variadic_inputs(heap, interner, args, caller_env)?;
     if inputs.is_empty() {
         return Err(EvalError::TypeError("pmin/pmax require input").into());
     }
@@ -5313,6 +5335,7 @@ pub(super) fn any_builtin(
     // logical input, and na.rm strips missing values before the
     // quantification rather than propagating them.
     let mut inputs: Vec<ValueId> = Vec::new();
+    let mut evaluated_args: Vec<ValueId> = Vec::new();
     let mut na_rm = false;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -5322,6 +5345,7 @@ pub(super) fn any_builtin(
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
+        evaluated_args.push(v);
         if tag_name.as_deref() == Some("na.rm") {
             na_rm = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == 1);
         } else {
@@ -5331,6 +5355,20 @@ pub(super) fn any_builtin(
             break;
         }
         cursor = cdr;
+    }
+    // GNU's all/any are Summary-group internal generics: after na.rm
+    // fixup a classed leading argument dispatches before the logical
+    // reduction interprets the concatenated inputs.
+    if let Some(value) = dispatch::group_method(
+        heap,
+        interner,
+        "Summary",
+        id,
+        args,
+        caller_env,
+        &evaluated_args,
+    )? {
+        return Ok(value);
     }
     // The inputs concatenate exactly as c() arranges — logicals
     // and numerics alike reduce to their logical reading.
@@ -6123,6 +6161,14 @@ pub(super) fn cumsum_builtin(
     // cummin/cummax preserve integer type (logical lifts to
     // integer), cumprod is always double.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    // GNU's cumulative forms are Math-group internal generics exactly as
+    // the elementary unary lattice: classed inputs dispatch before the
+    // numeric cumulative fallback consumes them.
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
     if id == CUMVAR {
         if matches!(heap.object(operands[0]), Some(RObject::Complex(_))) {
             return Err(EvalError::TypeError("'cumvar' not defined for complex numbers").into());
@@ -6321,7 +6367,16 @@ pub(super) fn is_finite_builtin(
     // is.nan is TRUE for NaN but FALSE for NA — the low-word payload
     // distinction exactly as R_IsNA/R_IsNaN arrange. Complex values
     // classify componentwise exactly as do_isnan/do_isfinite/do_isinfinite.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let generic = match id {
+        IS_FINITE => "is.finite",
+        IS_INFINITE => "is.infinite",
+        _ => "is.nan",
+    };
+    let probe = dispatch_or_eval_probe(heap, interner, generic, args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
     let x = operands[0];
     let classify = |v: f64| -> (bool, bool, bool) {
         // (finite, infinite, nan)

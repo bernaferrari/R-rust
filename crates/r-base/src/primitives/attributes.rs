@@ -362,7 +362,11 @@ pub fn names_assign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let probe = dispatch_or_eval_probe(heap, interner, "names<-", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 2)?;
     names_assign_core(heap, interner, operands[0], operands[1]).map_err(RSignal::from)
 }
 
@@ -502,7 +506,17 @@ pub fn attrib_getter(
     caller_env: ValueId,
     attr: &str,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let mut effective_args = args;
+    if attr == "dimnames" {
+        // dimnames is one of GNU's internal generic primitives; tsp and
+        // levels share this attribute helper but are not generic here.
+        let probe = dispatch_or_eval_probe(heap, interner, "dimnames", args, caller_env)?;
+        if let Some(dispatched) = probe.dispatched {
+            return Ok(dispatched);
+        }
+        effective_args = probe.promised_args;
+    }
+    let operands = eval_args(heap, interner, effective_args, caller_env, 1)?;
     match get_attrib(heap, interner, operands[0], attr) {
         Some(v) => Ok(v),
         None => Ok(ValueId::NIL),
@@ -518,7 +532,15 @@ pub fn attrib_replacement(
     caller_env: ValueId,
     attr: &str,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let mut effective_args = args;
+    if attr == "dimnames" {
+        let probe = dispatch_or_eval_probe(heap, interner, "dimnames<-", args, caller_env)?;
+        if let Some(dispatched) = probe.dispatched {
+            return Ok(dispatched);
+        }
+        effective_args = probe.promised_args;
+    }
+    let operands = eval_args(heap, interner, effective_args, caller_env, 2)?;
     // class<- and oldClass<- both normalize character(0) to removal in
     // GNU; leaving a zero-length attribute behind makes class() itself
     // zero-length instead of the object's implicit class.
@@ -1225,7 +1247,11 @@ pub fn dim_assign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let probe = dispatch_or_eval_probe(heap, interner, "dim<-", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 2)?;
     dim_assign_core(heap, interner, operands[0], operands[1])
 }
 

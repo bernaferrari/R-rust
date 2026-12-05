@@ -1040,7 +1040,11 @@ pub(super) fn as_raw_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let probe = dispatch_or_eval_probe(heap, interner, "as.raw", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
+    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
     let out: Vec<u8> = match heap.object(operands[0]) {
         Some(RObject::Real(vals)) => vals
             .iter()

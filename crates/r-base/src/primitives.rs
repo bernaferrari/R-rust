@@ -2089,7 +2089,14 @@ fn call_primitive_cold(
         PARENT_ENV_SET => parent_env_set(heap, interner, args, caller_env),
         EMPTYENV => Ok(ValueId::EMPTY_ENV),
         AS_INTEGER => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            // do_asatomic is internally generic exactly as as.logical and
+            // as.double: the shared first promise probes as.integer.<class>
+            // before the primitive coercion fallback.
+            let probe = dispatch_or_eval_probe(heap, interner, "as.integer", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
+                return Ok(dispatched);
+            }
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             coerce_integer(heap, interner, operands[0])
         }
         AS_NUMERIC => {
@@ -3497,7 +3504,11 @@ fn call_primitive_cold(
         PTUKEY => ptukey_primitive(heap, interner, args, caller_env),
         COMPLEX_CTOR => complex_ctor(heap, interner, args, caller_env),
         AS_COMPLEX => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            let probe = dispatch_or_eval_probe(heap, interner, "as.complex", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
+                return Ok(dispatched);
+            }
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
             Ok(heap.alloc(RObject::Complex(vals)))
         }
@@ -3621,7 +3632,11 @@ fn call_primitive_cold(
         XTABS => xtabs_primitive(heap, interner, args, caller_env),
         FORMAT => printing::format_builtin(heap, interner, args, caller_env),
         IS_ARRAY => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            let probe = dispatch_or_eval_probe(heap, interner, "is.array", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
+                return Ok(dispatched);
+            }
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             let is = get_attrib(heap, interner, operands[0], "dim").is_some();
             Ok(heap.alloc(RObject::Logical(vec![if is { 1 } else { 0 }])))
         }
@@ -3666,7 +3681,11 @@ fn call_primitive_cold(
         }
         MATRIX => matrix_primitive(heap, interner, args, caller_env),
         DIM => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            let probe = dispatch_or_eval_probe(heap, interner, "dim", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
+                return Ok(dispatched);
+            }
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             // data.frames synthesize dim from the column shape exactly as
             // GNU's implicit dims.
             if let Some((nr, nc)) = data_frame_shape(heap, interner, operands[0]) {
