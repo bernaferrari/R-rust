@@ -2261,6 +2261,32 @@ pub(super) fn tilde_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's do_tilde first asks whether the call being evaluated is
+    // already an object.  Terms objects are formula-shaped calls carrying
+    // class, predvars, and dataClasses attributes; re-evaluating one while
+    // model.frame.lm reconstructs a call must duplicate that object as-is,
+    // not manufacture a fresh bare formula and drop the prediction lattice.
+    let primitive_call = heap.eval.primitive_call;
+    let is_tilde_call = match heap.object(primitive_call) {
+        Some(RObject::Language { car, .. }) => match heap.object(*car) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name) == "~",
+            _ => false,
+        },
+        _ => false,
+    };
+    if is_tilde_call && get_attrib(heap, interner, primitive_call, "class").is_some() {
+        let (body, attrib, flags) = match heap.get(primitive_call) {
+            Some(slot) => (slot.body.clone(), slot.attrib, slot.flags),
+            None => return Err(EvalError::UnsupportedForm("dangling formula call").into()),
+        };
+        let duplicate = heap.alloc(body);
+        if let Some(slot) = heap.get_mut(duplicate) {
+            slot.attrib = attrib;
+            slot.flags = flags;
+        }
+        return Ok(duplicate);
+    }
+
     // The formula constructor captures both sides unevaluated as a
     // language object, stamped with the formula class and the
     // calling environment exactly as GNU's ~ evaluation.

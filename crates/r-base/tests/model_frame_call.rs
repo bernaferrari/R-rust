@@ -15,6 +15,13 @@ cat(identical(model.frame(fm1), model.frame(fm2)), identical(model.frame(fm1), m
 cl <- quote(ns(height, 3)); at <- list(knots=1, Boundary.knots=2, intercept=FALSE)
 cl <- cl[1:2]; cl[names(at)] <- at
 cat(paste(deparse(cl), collapse=' '), '|', paste(names(cl), collapse=','), '\n')
+library(splines)
+fm <- lm(weight ~ ns(height, 3), data = women)
+m1 <- model.frame(fm)[1:3, ]
+m2 <- model.frame(fm, data = women[1:3, ])
+tt <- terms(fm)
+e <- eval(tt)
+cat(identical(as.vector(m1[, 2]), as.vector(m2[, 2])), identical(e, tt), paste(class(e), collapse=','), identical(attr(e,'predvars'), attr(tt,'predvars')), '\n')
 "#,
         )
         .expect("model.frame probe");
@@ -22,7 +29,8 @@ cat(paste(deparse(cl), collapse=' '), '|', paste(names(cl), collapse=','), '\n')
         output,
         concat!(
             "TRUE TRUE TRUE \n",
-            "ns(height, knots = 1, Boundary.knots = 2, intercept = FALSE) | ,,knots,Boundary.knots,intercept \n"
+            "ns(height, knots = 1, Boundary.knots = 2, intercept = FALSE) | ,,knots,Boundary.knots,intercept \n",
+            "TRUE TRUE terms,formula TRUE \n"
         )
     );
 }
