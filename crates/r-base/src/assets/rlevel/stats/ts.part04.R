@@ -3,6 +3,7 @@
 arima.sim <- function(model, n, rand.gen = rnorm, innov = rand.gen(n),
                       n.start = NA, start.innov = rand.gen(n.start)) {
     if (!is.list(model)) stop("'model' must be list")
+    if (n <= 0L) stop("'n' must be strictly positive")
     p <- length(model$ar)
     if (p) {
         minroots <- min(Mod(polyroot(c(1, -model$ar))))
