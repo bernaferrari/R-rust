@@ -669,6 +669,35 @@ fn apser(a: f64, b: f64, x: f64, eps: f64) -> f64 {
     -a * (c + s)
 }
 
+/// C's `%g` formatting exactly as MATHLIB_WARNING3 arranges — six
+/// significant digits, trailing zeros stripped, scientific notation below
+/// 1e-4 or at 1e6 exactly as printf arranges.
+fn format_c_g(v: f64) -> String {
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let exp = v.abs().log10().floor() as i32;
+    if !(-4..6).contains(&exp) {
+        let raw = format!("{:.5e}", v);
+        let (mantissa, exponent) = raw.split_once('e').unwrap();
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        let exp_num: i32 = exponent.parse().unwrap_or(0);
+        return format!(
+            "{}e{}{:02}",
+            mantissa,
+            if exp_num < 0 { "-" } else { "+" },
+            exp_num.abs()
+        );
+    }
+    let decimals = (6 - exp - 1).max(0) as usize;
+    let raw = format!("{:.*}", decimals, v);
+    if raw.contains('.') {
+        raw.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        raw
+    }
+}
+
 fn bpser(
     a: f64,
     b: f64,
@@ -787,7 +816,12 @@ fn bpser(
         } else {
             if ans > ML_NEGINF {
                 crate::error::ml_warn_message_to(
-                    "pbeta(*, log.p=TRUE) -> bpser() underflow to -Inf",
+                    &format!(
+                        "pbeta(*, log.p=TRUE) -> bpser(a={}, b={}, x={},...) underflow to -Inf",
+                        format_c_g(a),
+                        format_c_g(b),
+                        format_c_g(x)
+                    ),
                     warnings,
                 );
             }

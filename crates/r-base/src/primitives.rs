@@ -1119,7 +1119,20 @@ fn call_delegated_primitive(
         RANK_FN => rank_internal_primitive(heap, interner, args, caller_env),
         ORDERED_FN => ordered_primitive(heap, interner, args, caller_env),
         NA_OMIT | NA_EXCLUDE => na_action_primitive(heap, interner, id, args, caller_env),
-        PRINT_DEFERRED_WARNINGS => Ok(ValueId::NIL),
+        PRINT_DEFERRED_WARNINGS => {
+            // GNU's R_PrintDeferredWarnings exactly: pending warnings drain
+            // under the `In addition: ` header the moment try() renders its
+            // caught error, exactly as errors.c arranges.
+            if !heap.conditions.pending_warnings.is_empty() {
+                let pending = std::mem::take(&mut heap.conditions.pending_warnings);
+                let block = format!(
+                    "In addition: {}",
+                    crate::session::format_warning_block(&pending)
+                );
+                heap.io.emit_message(&block);
+            }
+            Ok(ValueId::NIL)
+        }
         SAVE => save_primitive(heap, interner, args, caller_env),
         LOAD => load_primitive(heap, interner, args, caller_env),
         DATA_FN => data_primitive(heap, interner, args, caller_env),
@@ -3158,7 +3171,20 @@ fn call_primitive_cold(
             );
             Ok(heap.alloc(RObject::Logical(vec![if is { 1 } else { 0 }])))
         }
-        PRINT_DEFERRED_WARNINGS => Ok(ValueId::NIL),
+        PRINT_DEFERRED_WARNINGS => {
+            // GNU's R_PrintDeferredWarnings exactly: pending warnings drain
+            // under the `In addition: ` header the moment try() renders its
+            // caught error, exactly as errors.c arranges.
+            if !heap.conditions.pending_warnings.is_empty() {
+                let pending = std::mem::take(&mut heap.conditions.pending_warnings);
+                let block = format!(
+                    "In addition: {}",
+                    crate::session::format_warning_block(&pending)
+                );
+                heap.io.emit_message(&block);
+            }
+            Ok(ValueId::NIL)
+        }
         IS_PRIMITIVE => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             // rport implements many base closures as primitive ids for

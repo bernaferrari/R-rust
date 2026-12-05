@@ -1363,6 +1363,9 @@ fn dim_assign_core(
     if raw_dims.iter().any(|d| d.is_nan()) {
         return Err(EvalError::Condition("the dims contain missing values".to_string()).into());
     }
+    if raw_dims.iter().any(|d| *d < 0.0) {
+        return Err(EvalError::Condition("the dims contain negative values".to_string()).into());
+    }
     let dims: Vec<i64> = raw_dims.iter().map(|d| d.trunc() as i64).collect();
     let length = if matches!(heap.object(object), Some(RObject::Pairlist { .. })) {
         let mut count = 0i64;

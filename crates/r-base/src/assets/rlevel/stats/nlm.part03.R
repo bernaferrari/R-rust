@@ -101,26 +101,11 @@ uniroot <- function(f, interval, ...,
     ## one less because the endpoint/initial state is iteration zero.
     ## Iteration callbacks pass through GNU's fcn2 replacement lattice: a
     ## non-finite result keeps its sign where possible so Brent's bracketing
-    ## arithmetic remains finite.
-    zeroin_value <- function(x) {
-        value <- f(x, ...)
-        if(!is.numeric(value) || length(value) != 1L)
-            stop("invalid function value in 'zeroin'")
-        if(anyNA(value)) {
-            warning(if(is.integer(value)) "NA replaced by maximum positive value"
-                    else "NA/NaN replaced by maximum positive value")
-            return(.Machine$double.xmax)
-        }
-        if(!is.finite(value)) {
-            if(value < 0) {
-                warning("-Inf replaced by maximally negative value")
-                return(-.Machine$double.xmax)
-            }
-            warning("Inf replaced by maximum positive value")
-            return(.Machine$double.xmax)
-        }
-        value
-    }
+    ## arithmetic remains finite. GNU's C_zeroin2 evaluates the callback
+    ## through .External2 — a builtin context getCurrentCall skips — so its
+    ## replacement warnings surface attributed to the uniroot invocation;
+    ## inlining the replacement lattice here reproduces that attribution
+    ## exactly since the warnings fire inside uniroot's own frame.
     a <- lower
     b <- upper
     c <- a
@@ -185,7 +170,24 @@ uniroot <- function(f, interval, ...,
             a <- b
             fa <- fb
             b <- b + new_step
-            fb <- zeroin_value(b)
+            fb <- {
+                value <- f(b, ...)
+                if(!is.numeric(value) || length(value) != 1L)
+                    stop("invalid function value in 'zeroin'")
+                if(anyNA(value)) {
+                    warning(if(is.integer(value)) "NA replaced by maximum positive value"
+                            else "NA/NaN replaced by maximum positive value")
+                    .Machine$double.xmax
+                } else if(!is.finite(value)) {
+                    if(value < 0) {
+                        warning("-Inf replaced by maximally negative value")
+                        -.Machine$double.xmax
+                    } else {
+                        warning("Inf replaced by maximum positive value")
+                        .Machine$double.xmax
+                    }
+                } else value
+            }
             if((fb > 0 && fc > 0) || (fb < 0 && fc < 0)) {
                 c <- a
                 fc <- fa

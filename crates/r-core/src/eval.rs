@@ -1332,9 +1332,16 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
     {
         let name = interner.symbol_name(*name);
         if name.starts_with(".rbg_")
+            || name.starts_with(".rport")
             || matches!(
                 name,
                 ".Internal"
+                    | ".External"
+                    | ".External2"
+                    | ".C"
+                    | ".Call"
+                    | ".Fortran"
+                    | ".Primitive"
                     | "{"
                     | "("
                     | "if"

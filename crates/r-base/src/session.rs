@@ -898,7 +898,7 @@ pub struct FullEval {
 
 /// GNU's end-of-task warning block exactly as the session renderers shape
 /// it — singular and plural headers with optional call attribution.
-fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
+pub(crate) fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
     // GNU's PrintWarnings lattice exactly as errors.c arranges — the
     // single warning rendering `In <call> : <msg>` on one line unless
     // six plus the call width plus the message's first line exceeds

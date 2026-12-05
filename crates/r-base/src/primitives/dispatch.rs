@@ -2210,6 +2210,62 @@ pub fn nextmethod_primitive(
     let (generic, object, remaining) = match heap.eval.s3_dispatch.last().cloned() {
         Some(entry) => entry,
         None => {
+            // GNU objects.c's context walk exactly: the innermost function
+            // frame whose call is not symbol-headed — do.call's closure
+            // application or get()() — answers the anonymous-function error
+            // before the S3 dispatch variables are ever consulted.
+            // GNU objects.c's context lattice exactly: no enclosing closure
+            // frame answers the outside-a-function error; the enclosing
+            // closure's own call — do.call's verbatim construction carrying
+            // the closure object rather than a symbol in head position —
+            // answers the anonymous-function error before the S3 dispatch
+            // variables are ever consulted.
+            // The public NextMethod wrapper closure never counts exactly as
+            // GNU's sysparent walk arranges — the frame that matters is the
+            // wrapper's caller.
+            let is_nextmethod_wrapper = |closure: ValueId| match heap.object(closure) {
+                Some(RObject::Closure { formals, .. }) => {
+                    let names: Vec<String> = nextmethod_chain_cells(heap, *formals)
+                        .iter()
+                        .filter_map(|(_, tag)| nextmethod_tag_text(heap, interner, *tag))
+                        .collect();
+                    names == ["generic", "object", "..."]
+                }
+                _ => false,
+            };
+            let closure_frame = heap
+                .eval
+                .contexts
+                .iter()
+                .rev()
+                .filter(|ctx| matches!(heap.object(ctx.closure), Some(RObject::Closure { .. })))
+                .find(|ctx| !is_nextmethod_wrapper(ctx.closure));
+            match closure_frame {
+                None => {
+                    return Err(EvalError::Condition(
+                        "'NextMethod' called from outside a function".to_string(),
+                    )
+                    .into());
+                }
+                Some(ctx) => {
+                    // Anonymous exactly as TYPEOF(CAR(cptr->call)) != SYMSXP:
+                    // do.call's verbatim construction embeds the closure
+                    // object in head position, and direct anonymous
+                    // application carries no symbol-headed call either.
+                    let symbol_headed = match heap.object(ctx.call) {
+                        Some(RObject::Language { car, .. }) => {
+                            matches!(heap.object(*car), Some(RObject::Symbol { .. }))
+                        }
+                        _ => false,
+                    };
+                    if !symbol_headed {
+                        return Err(EvalError::Condition(
+                            "'NextMethod' called from an anonymous function".to_string(),
+                        )
+                        .into());
+                    }
+                }
+            }
             return Err(
                 EvalError::Condition("NextMethod called outside S3 dispatch".to_string()).into(),
             );
