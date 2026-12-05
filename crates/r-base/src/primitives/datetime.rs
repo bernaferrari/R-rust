@@ -519,14 +519,90 @@ pub fn strptime_primitive(
             cdr: node,
             tag: ValueId::NIL,
         });
-        let attribution = r_core::print::deparse(heap, interner, call);
+        let saved_override = heap.conditions.warning_call_override;
+        heap.conditions.warning_call_override = call;
+        let mut warn_res = Ok(());
         for text in scan_warnings {
-            heap.conditions
-                .pending_warnings
-                .push((text, Some(attribution.clone())));
+            if let Err(err) =
+                signal_warning_conditional_newline(heap, interner, &text, caller_env, false)
+            {
+                warn_res = Err(err);
+                break;
+            }
         }
+        heap.conditions.warning_call_override = saved_override;
+        warn_res?;
     }
-    Ok(crate::strptime::assemble(heap, interner, &rows, &zone))
+    let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+    Ok(posixlt_carry_names_recycled(
+        heap,
+        interner,
+        assembled,
+        operands[0],
+        rows.len(),
+    ))
+}
+
+/// GNU's names propagation with recycling for `strptime`: copies `names(input)`
+/// onto the `year` component of `lt`, recycling to `target_len` when `format`
+/// is longer than `input`.
+fn posixlt_carry_names_recycled(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    lt: ValueId,
+    input: ValueId,
+    target_len: usize,
+) -> ValueId {
+    let Some(names_id) = get_attrib(heap, interner, input, "names") else {
+        return lt;
+    };
+    let effective_names = match heap.object(names_id).cloned() {
+        Some(RObject::String(nms)) if !nms.is_empty() && target_len > nms.len() => {
+            let recycled: Vec<_> = (0..target_len).map(|j| nms[j % nms.len()]).collect();
+            heap.alloc(RObject::String(recycled))
+        }
+        _ => names_id,
+    };
+    if let Some(RObject::List(fields)) = heap.object(lt).cloned() {
+        let names_attr = get_attrib(heap, interner, lt, "names").unwrap_or(ValueId::NIL);
+        let component_names: Vec<String> = match heap.object(names_attr) {
+            Some(RObject::String(vals)) => vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut updated = Vec::with_capacity(fields.len());
+        for (index, field) in fields.iter().enumerate() {
+            if component_names
+                .get(index)
+                .is_some_and(|name| name == "year")
+                && matches!(
+                    heap.object(*field),
+                    Some(RObject::Real(_)) | Some(RObject::Integer(_))
+                )
+            {
+                match copy_with_attrib(heap, interner, *field, "names", effective_names) {
+                    Ok(v) => updated.push(v),
+                    Err(_) => updated.push(*field),
+                }
+            } else {
+                updated.push(*field);
+            }
+        }
+        let body = heap.alloc(RObject::List(updated));
+        let mut out = body;
+        for key in ["names", "class", "tzone", "balanced"] {
+            if let Some(val) = get_attrib(heap, interner, lt, key)
+                && let Ok(v) = copy_with_attrib(heap, interner, out, key, val)
+            {
+                out = v;
+            }
+        }
+        out
+    } else {
+        lt
+    }
 }
 
 /// as.POSIXlt — character input parses through the strptime machinery with

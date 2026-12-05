@@ -78,6 +78,17 @@ length.POSIXlt <- function(x) max(lengths(unclass(x)))
     r
 }
 
+## Exists only to update|remove the "balanced" attribute, matching GNU base/R/datetime.R
+`$<-.POSIXlt` <- function(x, name, value) {
+    r <- unclass(x)
+    r[[name]] <- value
+    class(r) <- oldClass(x)
+    attr(r, "tzone"   ) <- attr(x, "tzone")
+    attr(r, "balanced") <- if(isTRUE(attr(x, "balanced")) &&
+                              length(value) == length(x)) NA
+    r
+}
+
 ## GNU's names lattice exactly as datetime.R arranges — the time-point
 ## names riding the year component exactly as the lattice arranges.
 names.POSIXlt <- function(x) names(x$year)
@@ -131,14 +142,213 @@ rep.POSIXct <- function(x, ...) {
 # GNU's balance lattice exactly — unbalanced components recycle to the
 # lattice length exactly as the conversion arrangement recycles them,
 # the extraction reading the balanced lattice exactly as lapply arranges.
+# GNU's balancePOSIXlt(x, fill.only = FALSE, classed = TRUE) exactly as
+# src/main/datetime.c arranges: fast-returning already balanced (or filled
+# when fill.only) objects, validating structure/types/tzone, recycling all
+# components and names(x$year) to max component length, and when !fill.only
+# normalizing civil fields and recomputing wday/yday.
+balancePOSIXlt <- function(x, fill.only = FALSE, classed = TRUE) {
+    fill.only <- as.logical(fill.only)[1L]
+    if (is.na(fill.only)) stop("invalid 'fill.only' argument")
+    classed <- as.logical(classed)[1L]
+    if (is.na(classed)) stop("invalid 'classed' argument")
+
+    bal <- attr(x, "balanced")
+    is_bal <- isTRUE(bal)
+    is_fill <- is.logical(bal) && length(bal) == 1L && is.na(bal)
+    if (is_bal || (fill.only && is_fill)) {
+        if (!classed) class(x) <- NULL
+        return(x)
+    }
+
+    xc <- unclass(x)
+    n_comp <- length(xc)
+    if (!is.list(xc) || n_comp < 9L)
+        stop('a valid "POSIXlt" object is a list of at least 9 elements')
+    ltnames <- c("sec", "min", "hour", "mday", "mon", "year",
+                 "wday", "yday", "isdst", "zone", "gmtoff")
+    nms <- names(xc)
+    if (length(nms) < 9L)
+        stop('a valid "POSIXlt" object has names')
+    n_check <- min(n_comp, 11L)
+    for (k in seq_len(n_check)) {
+        if (!identical(nms[k], ltnames[k]))
+            stop(sprintf('a valid "POSIXlt" object has element %d with name \'%s\' which should be \'%s\'',
+                         k, nms[k], ltnames[k]))
+    }
+    for (k in seq_len(min(9L, n_check))) {
+        if (!is.numeric(xc[[k]]))
+            stop(sprintf('a valid "POSIXlt" object has a numeric element %s', ltnames[k]))
+    }
+    if (n_check >= 10L && !is.character(xc[[10L]]))
+        stop('a valid "POSIXlt" object has a character element zone')
+    if (n_check >= 11L && !is.numeric(xc[[11L]]))
+        stop('a valid "POSIXlt" object has a numeric element gmtoff')
+
+    tz <- attr(x, "tzone")
+    if (!is.null(tz)) {
+        if (!is.character(tz))
+            stop("invalid 'attr(x, \"tzone\")'")
+        if (length(tz) != 1L && length(tz) != 3L)
+            stop('attr(x, "tzone") should have length 1 or 3')
+    }
+
+    nm_year <- names(xc[[6L]])
+    if (!is.double(xc[[1L]])) xc[[1L]] <- as.double(xc[[1L]])
+    for (k in 2L:n_check) {
+        if (k == 10L) next
+        if (!is.integer(xc[[k]])) {
+            coerced <- as.integer(xc[[k]])
+            if (k == 6L && !is.null(nm_year)) names(coerced) <- nm_year
+            xc[[k]] <- coerced
+        }
+    }
+
+    nlen <- lengths(xc)
+    n <- max(nlen)
+    need_fill <- any(nlen != n)
+    if (fill.only && !need_fill) {
+        out <- xc
+        attributes(out) <- attributes(x)
+        attr(out, "balanced") <- NA
+        if (!classed) class(out) <- NULL
+        return(out)
+    }
+
+    if (!inherits(x, "POSIXlt"))
+        stop('\'x\' is not a "POSIXlt"')
+    if (n > 0L) {
+        z <- which(nlen == 0L)
+        if (length(z))
+            stop(sprintf('zero-length component [[%d]] in non-empty "POSIXlt" structure', z[1L]))
+    }
+
+    set_nm <- (nlen[6L] < n || !fill.only) && !is.null(nm_year)
+
+    if (fill.only) {
+        out <- xc
+        for (k in seq_len(n_comp)) {
+            ni <- nlen[k]
+            if (ni != n) {
+                idx <- (seq_len(n) - 1L) %% ni + 1L
+                out[[k]] <- xc[[k]][idx]
+                if (k == 6L && set_nm) {
+                    names(out[[6L]]) <- nm_year[(seq_len(n) - 1L) %% length(nm_year) + 1L]
+                }
+            }
+        }
+        attributes(out) <- attributes(x)
+        if (!classed) class(out) <- NULL
+        attr(out, "balanced") <- NA
+        return(out)
+    }
+
+    have_10 <- n_comp >= 10L
+    have_11 <- n_comp >= 11L
+    sec <- numeric(n)
+    min <- integer(n)
+    hour <- integer(n)
+    mday <- integer(n)
+    mon <- integer(n)
+    year <- integer(n)
+    wday <- integer(n)
+    yday <- integer(n)
+    isdst <- integer(n)
+    if (have_10) zone <- character(n)
+    if (have_11) gmtoff <- integer(n)
+
+    c_sec <- xc[[1L]]
+    c_min <- xc[[2L]]
+    c_hour <- xc[[3L]]
+    c_mday <- xc[[4L]]
+    c_mon <- xc[[5L]]
+    c_year <- xc[[6L]]
+    c_isdst <- xc[[9L]]
+    if (have_10) c_zone <- xc[[10L]]
+    if (have_11) c_gmtoff <- xc[[11L]]
+
+    for (i in seq_len(n)) {
+        s <- c_sec[(i - 1L) %% nlen[1L] + 1L]
+        mi <- c_min[(i - 1L) %% nlen[2L] + 1L]
+        hr <- c_hour[(i - 1L) %% nlen[3L] + 1L]
+        md <- c_mday[(i - 1L) %% nlen[4L] + 1L]
+        mo <- c_mon[(i - 1L) %% nlen[5L] + 1L]
+        yr <- c_year[(i - 1L) %% nlen[6L] + 1L]
+        isd <- c_isdst[(i - 1L) %% nlen[9L] + 1L]
+
+        valid <- is.finite(s) && !is.na(mi) && !is.na(hr) &&
+                 !is.na(md) && !is.na(mo) && !is.na(yr)
+        if (valid) {
+            fsecs <- floor(s)
+            frac <- s - fsecs
+            fixed <- .rportValidateTm(fsecs, mi, hr, md, mo, yr)
+            if (!isTRUE(fixed$fatal)) {
+                cy <- 1900 + fixed$year
+                days <- .rportDaysFromCivil(cy, fixed$mon + 1, fixed$mday)
+                jan1 <- .rportDaysFromCivil(cy, 1, 1)
+                sec[i] <- fixed$sec + frac
+                min[i] <- as.integer(fixed$min)
+                hour[i] <- as.integer(fixed$hour)
+                mday[i] <- as.integer(fixed$mday)
+                mon[i] <- as.integer(fixed$mon)
+                year[i] <- as.integer(fixed$year)
+                wday[i] <- as.integer((days + 4) %% 7)
+                yday[i] <- as.integer(days - jan1)
+                isdst[i] <- isd
+            } else {
+                sec[i] <- s
+                min[i] <- mi
+                hour[i] <- hr
+                mday[i] <- md
+                mon[i] <- mo
+                year[i] <- yr
+                wday[i] <- xc[[7L]][(i - 1L) %% nlen[7L] + 1L]
+                yday[i] <- xc[[8L]][(i - 1L) %% nlen[8L] + 1L]
+                isdst[i] <- isd
+            }
+        } else {
+            sec[i] <- if (is.finite(s)) NA_real_ else s
+            min[i] <- NA_integer_
+            hour[i] <- NA_integer_
+            mday[i] <- NA_integer_
+            mon[i] <- NA_integer_
+            year[i] <- NA_integer_
+            wday[i] <- NA_integer_
+            yday[i] <- NA_integer_
+            isdst[i] <- -1L
+        }
+        if (have_10) {
+            zone[i] <- if (valid && !is.na(isd) && isd >= 0L)
+                c_zone[(i - 1L) %% nlen[10L] + 1L]
+            else ""
+        }
+        if (have_11) {
+            gmtoff[i] <- if (valid) c_gmtoff[(i - 1L) %% nlen[11L] + 1L] else NA_integer_
+        }
+    }
+
+    if (set_nm) {
+        names(year) <- if (n > 0L) {
+            nm_year[(seq_len(n) - 1L) %% length(nm_year) + 1L]
+        } else character(0)
+    }
+
+    ans <- list(sec = sec, min = min, hour = hour, mday = mday, mon = mon,
+                year = year, wday = wday, yday = yday, isdst = isdst)
+    if (have_10) ans$zone <- zone
+    if (have_11) ans$gmtoff <- gmtoff
+    if (n_comp > 11L) {
+        for (k in 12L:n_comp) ans[[k]] <- xc[[k]]
+        names(ans) <- nms
+    }
+    if (classed) class(ans) <- c("POSIXlt", "POSIXt")
+    if (!is.null(tz)) attr(ans, "tzone") <- tz
+    attr(ans, "balanced") <- TRUE
+    ans
+}
+
 .balancePOSIXlt <- function(x) {
-    lens <- lengths(unclass(x))
-    n <- max(lens)
-    out <- lapply(unclass(x), function(comp) {
-        if (length(comp) == n) comp else comp[rep_len(seq_len(length(comp)), n)]
-    })
-    attributes(out) <- attributes(x)[c("names", "class", "tzone")]
-    out
+    balancePOSIXlt(x, fill.only = TRUE, classed = TRUE)
 }
 
 `[.POSIXlt` <- function(x, i, ...) {
@@ -776,6 +986,11 @@ format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...)
         }
         ans[i] <- out
     }
+    nm <- names(xc[[6L]])
+    if (!is.null(nm)) {
+        length(nm) <- n
+        names(ans) <- nm[(seq_len(N) - 1L) %% n + 1L]
+    }
     ans
 }
 
@@ -829,7 +1044,7 @@ print.POSIXlt <- function(x, tz = "", usetz = TRUE, max = NULL,
     FORM <- if(missing(tz))
              function(z) format(z,        usetz=usetz, digits=digits)
         else function(z) format(z, tz=tz, usetz=usetz, digits=digits)
-    n <- if(inherits(x, "POSIXlt")) length(x$sec) else length(x)
+    n <- if(inherits(x, "POSIXlt")) max(lengths(unclass(x))) else length(x)
     if(max < n) {
         print(FORM(x[seq_len(max)]), max=max+1, ...)
         cat(" [ reached 'max' / getOption(\"max.print\") -- omitted",
@@ -842,10 +1057,12 @@ print.POSIXlt <- function(x, tz = "", usetz = TRUE, max = NULL,
 }
 
 
-# GNU's is.na.POSIXlt exactly — missingness mapping through the POSIXct
-# conversion exactly as datetime.R arranges, the row-level mask answering
-# one logical per entry rather than the component lattice.
+# GNU's is.na / is.nan / is.finite / is.infinite / anyNA for POSIXlt.
 is.na.POSIXlt <- function(x) is.na(as.POSIXct(x))
+is.nan.POSIXlt <- function(x) is.nan(as.POSIXct(x))
+is.finite.POSIXlt <- function(x) is.finite(as.POSIXct(x))
+is.infinite.POSIXlt <- function(x) is.infinite(as.POSIXct(x))
+anyNA.POSIXlt <- function(x, recursive = FALSE) anyNA(as.POSIXct(x))
 
 
 Sys.timezone <- function(location = TRUE) {

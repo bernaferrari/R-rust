@@ -329,6 +329,17 @@ pub fn dollar_assign_primitive(
     };
     let value = eval(heap, interner, raw[2], caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
+    let name_val = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
+    if let Some(dispatched) = try_method_dispatch_evaluated(
+        heap,
+        interner,
+        "$<-",
+        args,
+        &[object, name_val, value],
+        caller_env,
+    )? {
+        return Ok(dispatched);
+    }
     // GNU's data.frame column discipline exactly — the replacement
     // recycles to the frame's row count or rejects with GNU's row error;
     // plain lists pass through untouched.

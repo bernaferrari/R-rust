@@ -1631,7 +1631,7 @@ pub fn rep_dispatch(
         let evaluated = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
         match tag_name.as_deref() {
-            Some("length.out") => {
+            Some(tag) if !tag.is_empty() && "length.out".starts_with(tag) => {
                 length_out = match heap.object(v) {
                     Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
                         vals.first().copied().map(|x| x as usize)
@@ -1640,7 +1640,7 @@ pub fn rep_dispatch(
                     _ => None,
                 };
             }
-            Some("times") => {
+            Some(tag) if !tag.is_empty() && "times".starts_with(tag) => {
                 times_hint = match heap.object(v) {
                     Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
                         vals.first().copied().unwrap_or(1) as usize
@@ -1649,7 +1649,7 @@ pub fn rep_dispatch(
                     _ => 1,
                 };
             }
-            Some("each") => {
+            Some(tag) if !tag.is_empty() && "each".starts_with(tag) => {
                 each_hint = match heap.object(v) {
                     Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
                         vals.first().copied().unwrap_or(1) as usize
