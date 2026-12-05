@@ -4,6 +4,8 @@ as.character.Date <- function(x, ...) {
     lt <- as.POSIXlt(days * 86400, tz = "GMT")
     result <- paste(sprintf("%04d", lt$year + 1900), sprintf("%02d", lt$mon + 1), sprintf("%02d", lt$mday), sep = "-")
     result[is.na(days)] <- NA_character_
+    result[is.nan(days)] <- "NaN"
+    result[is.infinite(days)] <- ifelse(days[is.infinite(days)] > 0, "Inf", "-Inf")
     names(result) <- names(x)
     result
 }

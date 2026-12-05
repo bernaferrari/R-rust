@@ -546,12 +546,27 @@ pub fn posixlt_carry_names(
         None => return lt,
     };
     if let Some(RObject::List(fields)) = heap.object(lt).cloned() {
+        let names_attr = get_attrib(heap, interner, lt, "names").unwrap_or(ValueId::NIL);
+        let component_names: Vec<String> = match heap.object(names_attr) {
+            Some(RObject::String(vals)) => vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut updated = Vec::with_capacity(fields.len());
-        for field in &fields {
-            if matches!(
-                heap.object(*field),
-                Some(RObject::Real(_)) | Some(RObject::Integer(_))
-            ) {
+        for (index, field) in fields.iter().enumerate() {
+            // GNU's POSIXlt names lattice carries the time-point names on
+            // the year component alone — names.POSIXlt reads names(x$year)
+            // exactly as datetime.R arranges.
+            if component_names
+                .get(index)
+                .is_some_and(|name| name == "year")
+                && matches!(
+                    heap.object(*field),
+                    Some(RObject::Real(_)) | Some(RObject::Integer(_))
+                )
+            {
                 match copy_with_attrib(heap, interner, *field, "names", names) {
                     Ok(v) => updated.push(v),
                     Err(_) => updated.push(*field),
@@ -639,10 +654,14 @@ pub fn as_posixlt_primitive(
     // to the scalar spelling after strptime's expanded triple exactly as
     // GNU's method arranges.
     let explicit_zone = zone.clone();
+    let date_input = is_date_classed(heap, interner, operands[0]);
+    let explicit_tz_operand = operands.get(1).is_some();
     // GNU's object-zone lattice exactly as as.POSIXlt.POSIXct arranges —
     // absent an explicit zone the input's own tzone answers before the
-    // session arrangement.
-    if zone.is_empty()
+    // session arrangement. Date input is different: its method defaults
+    // to UTC rather than inheriting either object metadata or the session.
+    if !date_input
+        && zone.is_empty()
         && let Some(tzone) = get_attrib(heap, interner, operands[0], "tzone")
     {
         let zones = string_vec(heap, interner, tzone);
@@ -653,10 +672,16 @@ pub fn as_posixlt_primitive(
         }
     }
     if zone.is_empty() {
-        zone = match crate::strptime::session_zone(heap) {
-            v if !v.is_empty() => v,
-            _ => "UTC".to_string(),
-        };
+        if date_input {
+            if !explicit_tz_operand {
+                zone = "UTC".to_string();
+            }
+        } else {
+            zone = match crate::strptime::session_zone(heap) {
+                v if !v.is_empty() => v,
+                _ => "UTC".to_string(),
+            };
+        }
     }
     match heap.object(operands[0]) {
         Some(RObject::String(_)) => {
@@ -673,23 +698,60 @@ pub fn as_posixlt_primitive(
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
         Some(RObject::Real(values)) => {
-            // GNU's Date lattice exactly — a Date input reads its day
-            // count at midnight exactly as the conversion arranges.
+            // GNU's Date lattice exactly — a Date input is a calendar
+            // reading, not an instant to shift through the target zone.
+            // The broken-down fields read midnight on the floor of the day
+            // count, gmtoff staying zero and the requested zone spelling
+            // riding the element exactly as Date2POSIXlt arranges.
             let is_date = is_date_classed(heap, interner, operands[0]);
-            let scale = if is_date { 86400.0 } else { 1.0 };
             let rows: Vec<crate::strptime::Broken> = values
                 .iter()
                 .map(|&v| {
+                    if is_date {
+                        if !v.is_finite() {
+                            return crate::strptime::broken_from_epoch(v);
+                        }
+                        let days = v.floor();
+                        if days.abs() > 1_000_000_000_000.0 {
+                            let mut row = crate::strptime::broken_from_epoch(f64::NAN);
+                            row.sec = v;
+                            return row;
+                        }
+                        let days_i = days as i64;
+                        let (y, m, d) = r_core::civil::civil_from_days(days_i);
+                        let year1900 = y - 1900;
+                        if !((i32::MIN as i64 + 1)..=i32::MAX as i64).contains(&year1900) {
+                            let mut row = crate::strptime::broken_from_epoch(f64::NAN);
+                            row.sec = v;
+                            return row;
+                        }
+                        let jan1 = r_core::civil::days_from_civil(y, 1, 1);
+                        return crate::strptime::Broken {
+                            sec: 0.0,
+                            min: 0,
+                            hour: 0,
+                            mday: d as i64,
+                            mon: m as i64 - 1,
+                            year: year1900,
+                            wday: r_core::civil::weekday_of(days_i) as i64,
+                            yday: days_i - jan1,
+                            isdst: 0,
+                            gmtoff: 0.0,
+                            zone_override: Some(if zone.is_empty() {
+                                "UTC".to_string()
+                            } else {
+                                zone.clone()
+                            }),
+                            valid: true,
+                            has_date: true,
+                        };
+                    }
                     // The clock reading lands in the zone exactly as GNU's
                     // localtime arranges — the instant plus its DST-aware zone
                     // offset reading the civil components, gmtoff carrying the
                     // instant's own offset exactly as the tz lattice arranges.
-                    let scaled = if v.is_finite() { v * scale } else { v };
-                    let offset = if is_date {
-                        0.0
-                    } else {
-                        crate::strptime::tz_offset_at(&zone, scaled)
-                    };
+                    let scaled = v;
+                    let offset = crate::strptime::tz_offset_at(&zone, scaled);
                     let mut row = crate::strptime::broken_from_epoch(if scaled.is_finite() {
                         scaled + offset
                     } else {
@@ -716,7 +778,14 @@ pub fn as_posixlt_primitive(
                     row
                 })
                 .collect();
-            let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+            let mut assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+            if is_date && explicit_tz_operand {
+                let scalar = heap.alloc(RObject::String(vec![
+                    interner.intern_string(&explicit_zone),
+                ]));
+                assembled = copy_with_attrib(heap, interner, assembled, "tzone", scalar)
+                    .map_err(RSignal::from)?;
+            }
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
         Some(RObject::Integer(values)) => {
@@ -1150,7 +1219,7 @@ pub(super) fn as_posixct_builtin(
     };
     let mut value = heap.alloc(RObject::Real(out));
     // Names ride the conversion exactly as GNU's lattice arranges
-    // — POSIXlt input carrying its seconds component names onto
+    // — POSIXlt input carrying its year-component names onto
     // the instant vector, plain input keeping its own.
     if let Some(RObject::List(fields)) = heap.object(operands[0]).cloned() {
         let names_attr = get_attrib(heap, interner, operands[0], "names").unwrap_or(ValueId::NIL);
@@ -1161,7 +1230,7 @@ pub(super) fn as_posixct_builtin(
                 .collect(),
             _ => Vec::new(),
         };
-        if let Some(si) = comp_names.iter().position(|n| n == "sec")
+        if let Some(si) = comp_names.iter().position(|n| n == "year")
             && let Some(elem_names) = get_attrib(heap, interner, fields[si], "names")
         {
             value = copy_with_attrib(heap, interner, value, "names", elem_names)

@@ -124,7 +124,10 @@ as.Date.POSIXlt <- function(x, ...) {
         if (ok[i]) .rportDaysFromCivil(ny[i], nm[i], 1) else NA_real_
     }, numeric(1))
     out <- first + dd - 1
-    out[!ok] <- NA_real_
+    bad <- !ok
+    out[bad] <- NA_real_
+    special <- !is.finite(lt$sec)
+    out[special] <- lt$sec[special]
     out <- structure(out, class = "Date")
     names(out) <- names(x)
     out

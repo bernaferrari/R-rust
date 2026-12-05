@@ -717,6 +717,10 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     // the element's integer gmtoff, while a non-UTC target leaves the zone
     // component empty exactly as GNU's strptime lattice arranges.
     if let Some(off) = raw.gmtoff {
+        if off.abs() > 14 * 3600 {
+            warnings.push("values for %z outside +/-1400 are an error".to_string());
+            return invalid;
+        }
         if has_date {
             let days = r_core::civil::days_from_civil(
                 year.unwrap(),
@@ -1368,8 +1372,42 @@ pub fn broken_from_epoch(seconds: f64) -> Broken {
         };
     }
     let days = (seconds / 86400.0).floor() as i64;
+    if days.abs() > 1_000_000_000_000 {
+        return Broken {
+            sec: seconds,
+            min: NA_I,
+            hour: NA_I,
+            mday: NA_I,
+            mon: NA_I,
+            year: NA_I,
+            wday: NA_I,
+            yday: NA_I,
+            isdst: NA_I,
+            gmtoff: NA_F,
+            zone_override: None,
+            valid: false,
+            has_date: false,
+        };
+    }
     let rem = seconds - days as f64 * 86400.0;
     let (y, m, d) = r_core::civil::civil_from_days(days);
+    if !((i32::MIN as i64 + 1)..=i32::MAX as i64).contains(&(y - 1900)) {
+        return Broken {
+            sec: seconds,
+            min: NA_I,
+            hour: NA_I,
+            mday: NA_I,
+            mon: NA_I,
+            year: NA_I,
+            wday: NA_I,
+            yday: NA_I,
+            isdst: NA_I,
+            gmtoff: NA_F,
+            zone_override: None,
+            valid: false,
+            has_date: false,
+        };
+    }
     let hour = (rem / 3600.0).floor() as i64;
     let min = ((rem - hour as f64 * 3600.0) / 60.0).floor() as i64;
     let sec = rem - hour as f64 * 3600.0 - min as f64 * 60.0;

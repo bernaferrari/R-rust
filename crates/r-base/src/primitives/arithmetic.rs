@@ -155,7 +155,7 @@ pub fn arithmetic(
             && let Some(epochs) = posixlt_to_epochs(heap, interner, original)?
         {
             // Names ride the conversion exactly as the attribute
-            // lattice arranges — the sec component's names carrying
+            // lattice arranges — the year component's names carrying
             // onto the instant vector.
             let mut ct = heap.alloc(RObject::Real(epochs));
             let class = heap.alloc(RObject::String(vec![
@@ -189,7 +189,7 @@ pub fn arithmetic(
                         .collect(),
                     _ => Vec::new(),
                 };
-                if let Some(si) = comp_names.iter().position(|n| n == "sec")
+                if let Some(si) = comp_names.iter().position(|n| n == "year")
                     && let Some(elem_names) = get_attrib(heap, interner, fields[si], "names")
                 {
                     ct = copy_with_attrib(heap, interner, ct, "names", elem_names)
@@ -1333,6 +1333,51 @@ fn comparison_inner(
         }
         *operand = heap.alloc(RObject::String(vec![interner.intern_string(&spelling)]));
     }
+    // GNU's Ops.POSIXt conversion exactly — POSIXlt operands compare
+    // through their instants exactly as the group method arranges.
+    for operand in &mut operands {
+        let original = *operand;
+        if is_posixlt_classed(heap, interner, original)
+            && let Some(epochs) = posixlt_to_epochs(heap, interner, original)?
+        {
+            let mut ct = heap.alloc(RObject::Real(epochs));
+            let class = heap.alloc(RObject::String(vec![
+                interner.intern_string("POSIXct"),
+                interner.intern_string("POSIXt"),
+            ]));
+            ct = copy_with_attrib(heap, interner, ct, "class", class).map_err(RSignal::from)?;
+            if let Some(tzone) = get_attrib(heap, interner, original, "tzone") {
+                let zones = string_vec(heap, interner, tzone);
+                if let Some(first) = zones.into_iter().next()
+                    && !first.is_empty()
+                {
+                    let tz_scalar =
+                        heap.alloc(RObject::String(vec![interner.intern_string(&first)]));
+                    ct = copy_with_attrib(heap, interner, ct, "tzone", tz_scalar)
+                        .map_err(RSignal::from)?;
+                }
+            }
+            if let Some(RObject::List(fields)) = heap.object(original).cloned() {
+                let names_attr =
+                    get_attrib(heap, interner, original, "names").unwrap_or(ValueId::NIL);
+                let comp_names: Vec<String> = match heap.object(names_attr) {
+                    Some(RObject::String(vals)) => vals
+                        .iter()
+                        .map(|v| interner.string_text(*v).to_string())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if let Some(yi) = comp_names.iter().position(|n| n == "year")
+                    && let Some(elem_names) = get_attrib(heap, interner, fields[yi], "names")
+                {
+                    ct = copy_with_attrib(heap, interner, ct, "names", elem_names)
+                        .map_err(RSignal::from)?;
+                }
+            }
+            *operand = ct;
+        }
+    }
+
     // GNU's Ops.factor routing exactly — comparisons on a factor dispatch
     // to the group method exactly as the class lattice arranges.
     {
