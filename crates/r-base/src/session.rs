@@ -1989,9 +1989,9 @@ stopifnot(inherits(try(rawConnection(raw(), 'bogus'), silent = TRUE), 'try-error
 stopifnot(inherits(try(rawConnection(raw(), 'r+'), silent = TRUE), 'try-error'))
 err <- tryCatch(rawConnectionValue(rd <- rawConnection(raw(2), 'rb')), error = function(e) conditionMessage(e))
 stopifnot(err == "'con' is not an output rawConnection")
-# caller-visible invisibility: invisible for connections, visible raw for NULL
+# caller-visible visibility: NULL prints for connections, raw prints for NULL
 w3 <- rawConnection(raw(), 'wb')
-stopifnot(!withVisible(serialize(1L, w3))$visible)
+stopifnot(withVisible(serialize(1L, w3))$visible)
 close(w3)
 stopifnot(withVisible(serialize(1L, NULL))$visible)
 # the pre-existing native graph round trips independently of wire shape
