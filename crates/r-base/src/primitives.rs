@@ -2055,6 +2055,32 @@ fn call_primitive_cold(
                                     }
                                     return Ok(calls);
                                 }
+                                "traceback" => {
+                                    let skip = eval_args(heap, interner, inner_args, caller_env, 1)
+                                        .ok()
+                                        .and_then(|v| first_real(heap, v[0]).ok())
+                                        .map(|x| (x as usize).saturating_add(1))
+                                        .unwrap_or(1);
+                                    let calls: Vec<ValueId> = heap
+                                        .eval
+                                        .contexts
+                                        .iter()
+                                        .rev()
+                                        .skip(skip)
+                                        .map(|ctx| ctx.call)
+                                        .filter(|call| *call != ValueId::NIL)
+                                        .collect();
+                                    let mut items = Vec::with_capacity(calls.len());
+                                    for call in calls {
+                                        let dep = r_core::print::deparse(heap, interner, call);
+                                        let lines: Vec<_> = dep
+                                            .lines()
+                                            .map(|l| interner.intern_string(l))
+                                            .collect();
+                                        items.push(heap.alloc(RObject::String(lines)));
+                                    }
+                                    return Ok(heap.alloc(RObject::List(items)));
+                                }
                                 "textConnection" => {
                                     return connections::text_connection(
                                         heap, interner, inner_args, caller_env,
@@ -3631,6 +3657,112 @@ fn call_primitive_cold(
                         tools_delim_match_native_adapter(heap, interner, &values)
                     }
                     ("graphics", "C_contourDef") => Ok(heap.alloc(RObject::Logical(vec![1]))),
+                    ("grDevices", "R_GAxisPars") if values.len() == 3 => {
+                        let usr = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+                        if usr.len() != 2 {
+                            return Err(EvalError::Condition(
+                                "'usr' must be numeric of length 2".to_string(),
+                            )
+                            .into());
+                        }
+                        let log_flag =
+                            gnu_boolean_scalar(heap, interner, values[1]).map_err(RSignal::from)?;
+                        let mut n = first_real(heap, values[2]).map_err(RSignal::from)? as i32;
+                        let mut min = usr[0];
+                        let mut max = usr[1];
+                        let swap = min > max;
+                        if swap {
+                            std::mem::swap(&mut min, &mut max);
+                        }
+                        let min_o = min;
+                        let max_o = max;
+                        let ge_pretty = |lo: &mut f64, up: &mut f64, ndiv: &mut i32| {
+                            let res = r_core::graphics::pretty::r_pretty(
+                                *lo,
+                                *up,
+                                (*ndiv).max(1),
+                                1,
+                                0.75,
+                                1.5,
+                                2.75,
+                                2.0e-10,
+                                0,
+                            );
+                            *lo = res.lo;
+                            *up = res.up;
+                            *ndiv = res.ndiv;
+                        };
+                        if log_flag {
+                            if max > 308.0 {
+                                max = 308.0;
+                                if min > max {
+                                    min = max;
+                                }
+                            }
+                            if min < -307.0 {
+                                min = -307.0;
+                                if max < min {
+                                    max = min;
+                                }
+                            }
+                            min = 10f64.powf(min);
+                            max = 10f64.powf(max);
+                            let mut p1 = min.log10().ceil() as i32;
+                            let mut p2 = max.log10().floor() as i32;
+                            if p2 <= p1 && max / min > 10.0 {
+                                p1 = (min.log10() - 0.5).ceil() as i32;
+                                p2 = (max.log10() + 0.5).floor() as i32;
+                            }
+                            if p2 <= p1 {
+                                ge_pretty(&mut min, &mut max, &mut n);
+                                n = -n;
+                            } else {
+                                min = 10f64.powi(p1);
+                                max = 10f64.powi(p2);
+                                n = if p2 - p1 <= 2 {
+                                    3
+                                } else if p2 - p1 <= 3 {
+                                    2
+                                } else {
+                                    1
+                                };
+                            }
+                        } else {
+                            ge_pretty(&mut min, &mut max, &mut n);
+                        }
+                        let t_ = max.abs().max(min.abs());
+                        let mut tf = if t_ > 1.0 {
+                            (t_ * f64::EPSILON) * 16.0
+                        } else {
+                            (t_ * 16.0) * f64::EPSILON
+                        };
+                        if tf == 0.0 {
+                            tf = f64::MIN_POSITIVE;
+                        }
+                        if (max - min).abs() <= tf {
+                            min = min_o;
+                            max = max_o;
+                            let eps = 0.005 * (max - min);
+                            min += eps;
+                            max -= eps;
+                            if log_flag {
+                                min = 10f64.powf(min);
+                                max = 10f64.powf(max);
+                            }
+                            n = 1;
+                        }
+                        if swap {
+                            std::mem::swap(&mut min, &mut max);
+                        }
+                        let axp = heap.alloc(RObject::Real(vec![min, max]));
+                        let n_val = heap.alloc(RObject::Integer(vec![n]));
+                        let out = heap.alloc(RObject::List(vec![axp, n_val]));
+                        let names = heap.alloc(RObject::String(vec![
+                            interner.intern_string("axp"),
+                            interner.intern_string("n"),
+                        ]));
+                        copy_with_attrib(heap, interner, out, "names", names).map_err(RSignal::from)
+                    }
                     ("utils", "octsize") if values.len() == 1 => {
                         let mut s = first_real(heap, values[0])?;
                         if !s.is_finite() || s < 0.0 {

@@ -62,6 +62,27 @@ pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
             .iter()
             .map(|&b| numeric_match_key(f64::from(b)))
             .collect(),
+        Some(RObject::Complex(vals)) => vals
+            .iter()
+            .map(|z| {
+                let na_bits = r_core::object::NA_REAL_BITS;
+                if z.r.to_bits() == na_bits || z.i.to_bits() == na_bits {
+                    // GNU unique.c: any complex value with an NA real or imag part
+                    // hashes as NA_complex_, matching both other NA_complex_ and NA.
+                    "n:NA".to_string()
+                } else {
+                    let part = |v: f64| -> String {
+                        if v.is_nan() {
+                            "NAN".to_string()
+                        } else {
+                            let canon = if v == 0.0 { 0.0 } else { v };
+                            canon.to_bits().to_string()
+                        }
+                    };
+                    format!("c:{}:{}", part(z.r), part(z.i))
+                }
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }

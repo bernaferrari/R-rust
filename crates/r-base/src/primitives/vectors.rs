@@ -1669,7 +1669,7 @@ pub fn seq_primitive(
             let by_is_int = by_opt
                 .map(|b| matches!(heap.object(b), Some(RObject::Integer(_))))
                 .unwrap_or(true);
-            if from_is_int && by_is_int && length_out_is_int && out.iter().all(|v| in_i32(*v)) {
+            if from_is_int && by_is_int && out.iter().all(|v| in_i32(*v)) {
                 let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
                 return Ok(heap.alloc(RObject::Integer(ints)));
             }
@@ -1697,7 +1697,8 @@ pub fn seq_primitive(
         let by_is_int = by_opt
             .map(|b| matches!(heap.object(b), Some(RObject::Integer(_))))
             .unwrap_or(true);
-        if to_is_int && by_is_int && length_out_is_int && out.iter().all(|v| in_i32(*v)) {
+        let _ = length_out_is_int;
+        if to_is_int && by_is_int && out.iter().all(|v| in_i32(*v)) {
             let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
             return Ok(heap.alloc(RObject::Integer(ints)));
         }
