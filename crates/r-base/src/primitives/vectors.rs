@@ -1015,6 +1015,21 @@ pub fn unlist_primitive(
                     }
                     continue;
                 }
+                if vector_length(heap, *item).is_none() {
+                    // Non-vector leaves (closures, environments, symbols and
+                    // similar objects) are not atomized at all: GNU carries
+                    // the object intact, which also makes the whole unlist
+                    // answer a list even when recursion is enabled.
+                    if *item != ValueId::NIL
+                        && !matches!(heap.object(*item), Some(RObject::Nil) | None)
+                    {
+                        out.push(Leaf::Intact {
+                            value: *item,
+                            name: item_prefix,
+                        });
+                    }
+                    continue;
+                }
                 let len = vector_length(heap, *item).unwrap_or(0);
                 if len == 0 {
                     // GNU's coercion lattice reads zero-length atomic leaves
@@ -1118,7 +1133,11 @@ pub fn unlist_primitive(
     // recursive=FALSE atomizes exactly like recursive=TRUE when no sublist
     // boundary was crossed — the shallow shape only appears once list
     // structure actually participates, exactly as GNU.
-    if !recursive && crossed_list {
+    if leaves
+        .iter()
+        .any(|leaf| matches!(leaf, Leaf::Intact { .. }))
+        || (!recursive && crossed_list)
+    {
         let mut items = Vec::new();
         let mut names = Vec::new();
         for leaf in &leaves {
