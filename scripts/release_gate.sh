@@ -204,6 +204,10 @@ else
     echo "Skipped by --no-wasm. Do not use this mode for release signoff."
 fi
 
+# Evidence reporters require fresh output directories; stale artifacts from
+# a previous gate run must not make a re-run infeasible.
+rm -rf "$REPORT_DIR" "$UPSTREAM_REPORT_DIR" "$PERFORMANCE_REPORT_DIR" "$PACKAGE_CORPUS_REPORT_DIR"
+
 section "Conformance report"
 run env RPORT_REQUIRE_PINNED_ORACLE=1 \
     scripts/conformance_parity.sh --check --strict --report "$REPORT_DIR"
