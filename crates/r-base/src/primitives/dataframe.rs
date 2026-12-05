@@ -3049,14 +3049,18 @@ pub fn bind_internal(
         first_as_integer(heap, integer)
     };
     let data_args = crate::primitives::splice_internal_dots(heap, interner, rest, caller_env);
-    bind_primitive_with_deparse_level(
+    let result = bind_primitive_with_deparse_level(
         heap,
         interner,
         op,
         data_args,
         caller_env,
         Some((deparse_level, dl_missing)),
-    )
+    )?;
+    // GNU do_bind returns visibly exactly — assignment operands
+    // clearing the flag along the way never sticking past the call.
+    heap.eval.visible = true;
+    Ok(result)
 }
 
 /// `cbind`/`rbind` — atomic operands recycle to the longest length and
@@ -3069,7 +3073,9 @@ pub fn bind_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    bind_primitive_with_deparse_level(heap, interner, op, args, caller_env, None)
+    let result = bind_primitive_with_deparse_level(heap, interner, op, args, caller_env, None)?;
+    heap.eval.visible = true;
+    Ok(result)
 }
 
 fn bind_primitive_with_deparse_level(
