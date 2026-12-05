@@ -15,3 +15,12 @@ rle <- function(x) {
 inverse.rle <- function(x) {
     rep(x$values, x$lengths)
 }
+# GNU's print.rle exactly as base/R/rle.R arranges.
+print.rle <- function(x, digits = getOption("digits"), prefix = "", ...) {
+    if (is.null(digits)) digits <- getOption("digits")
+    cat("", "Run Length Encoding\n", "  lengths:", sep = prefix)
+    utils::str(x$lengths, ...)
+    cat("", "  values :", sep = prefix)
+    utils::str(x$values, digits.d = digits, ...)
+    invisible(x)
+}

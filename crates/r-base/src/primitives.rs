@@ -1746,7 +1746,7 @@ fn call_primitive_cold(
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
-            let result = is_na_primitive(heap, interner, operands[0])?;
+            let result = is_na_primitive(heap, interner, operands[0], caller_env)?;
             // GNU's attribute propagation exactly — names and dimensions
             // ride the logical result untouched, class never crossing.
             let mut result = result;
@@ -3982,7 +3982,7 @@ fn call_primitive_cold(
                 && registration.package == "graphics"
                 && matches!(
                     registration.symbol,
-                    "C_contour" | "C_filledcontour" | "C_image"
+                    "C_contour" | "C_filledcontour" | "C_image" | "C_plotXY"
                 )
             {
                 let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");

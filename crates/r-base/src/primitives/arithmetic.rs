@@ -3302,8 +3302,25 @@ pub fn is_na_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
     let na_int = r_core::object::NA_INTEGER;
+    let non_vec_type: Option<&'static str> = match heap.object(value) {
+        Some(RObject::Expression(_)) => Some("expression"),
+        Some(RObject::Language { .. }) => Some("language"),
+        Some(RObject::Symbol { .. }) => Some("symbol"),
+        Some(RObject::Closure { .. }) => Some("closure"),
+        Some(RObject::Primitive(_)) => Some("builtin"),
+        Some(RObject::Environment { .. }) => Some("environment"),
+        _ => None,
+    };
+    if let Some(ty) = non_vec_type {
+        let msg = format!("is.na() applied to non-(list or vector) of type '{ty}'");
+        let call = heap.eval.primitive_call;
+        crate::primitives::conditions::signal_warning_with_call(
+            heap, interner, &msg, caller_env, call,
+        )?;
+    }
     let out: Vec<i32> = match heap.object(value) {
         Some(RObject::Logical(v)) => v.iter().map(|x| (*x == na_int) as i32).collect(),
         Some(RObject::Integer(v)) => v.iter().map(|x| (*x == na_int) as i32).collect(),
@@ -3318,7 +3335,7 @@ pub fn is_na_primitive(
             .iter()
             .map(|x| (interner.string_text(*x) == "\0NA") as i32)
             .collect(),
-        Some(RObject::Nil) => Vec::new(),
+        Some(RObject::Nil) | Some(RObject::Environment { .. }) => Vec::new(),
         Some(RObject::Raw(v)) => vec![0; v.len()],
         Some(RObject::Expression(items)) => vec![0; items.len()],
         // GNU's data-frame vs generic list lattice: data frames map every
@@ -3333,7 +3350,7 @@ pub fn is_na_primitive(
                     .map(|(r, _)| r)
                     .unwrap_or(0);
                 for col in &items {
-                    let inner = is_na_primitive(heap, interner, *col)?;
+                    let inner = is_na_primitive(heap, interner, *col, caller_env)?;
                     match heap.object(inner) {
                         Some(RObject::Logical(v)) => {
                             nrow = v.len().max(nrow);
@@ -4944,7 +4961,8 @@ pub fn summary_primitive(
         .base_env_id
         .and_then(|base| r_core::env::lookup_in_frame(heap, base, table_sym))
         .map(|binding| binding.value);
-    for class in class_vector(heap, interner, value) {
+    let classes = class_vector(heap, interner, value);
+    for (idx, class) in classes.iter().enumerate() {
         let method_sym = interner.intern_symbol(&format!("summary.{class}"));
         let mut found =
             dispatch::lookup_method_function_in_chain(heap, interner, caller_env, method_sym)?;
@@ -4954,22 +4972,24 @@ pub fn summary_primitive(
         {
             found = dispatch::lookup_method_function_in_chain(heap, interner, genv, method_sym)?;
         }
-        if found.is_none() {
-            found = base_table
-                .and_then(|table| r_core::env::lookup_in_frame(heap, table, method_sym))
-                .map(|binding| binding.value)
-                .filter(|method| {
-                    matches!(
-                        heap.object(*method),
-                        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
-                    )
-                });
+        if found.is_none()
+            && let Some(table) = base_table
+            && let Some(binding) = r_core::env::lookup_in_frame(heap, table, method_sym)
+        {
+            let candidate = force_if_promise(heap, interner, binding.value)?;
+            if matches!(
+                heap.object(candidate),
+                Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+            ) {
+                found = Some(candidate);
+            }
         }
         if let Some(method) = found {
             let method = force_if_promise(heap, interner, method)?;
+            let remaining = classes[idx + 1..].to_vec();
             heap.eval
                 .s3_dispatch
-                .push(("summary".to_string(), value, Vec::new()));
+                .push(("summary".to_string(), value, remaining));
             let result = dispatch::s3_apply_args(heap, interner, method, promised_args, caller_env);
             heap.eval.s3_dispatch.pop();
             return result;

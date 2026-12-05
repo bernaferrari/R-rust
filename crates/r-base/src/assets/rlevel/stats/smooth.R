@@ -118,25 +118,83 @@
         y <- r2$y
         iter <- iter + r2$iter
     }
-    list(y = y, iter = iter + as.numeric(sp$chg))
+    list(y = y, iter = as.integer(iter + as.integer(sp$chg)))
+}
+.sm_3RSS <- function(x, n, end_rule, split_ends) {
+    r <- .sm_3R(x, n, end_rule)
+    y <- r$y
+    iter <- r$iter
+    sp1 <- .sm_split3(y, n, split_ends)
+    if (sp1$chg) {
+        sp2 <- .sm_split3(sp1$y, n, split_ends)
+        y <- sp2$y
+        iter <- iter + 1L + as.integer(sp2$chg)
+    }
+    list(y = y, iter = as.integer(iter))
+}
+.sm_3RSR <- function(x, n, end_rule, split_ends) {
+    r <- .sm_3R(x, n, end_rule)
+    y <- r$y
+    iter <- r$iter
+    repeat {
+        iter <- iter + 1L
+        sp <- .sm_split3(y, n, split_ends)
+        if (!sp$chg) break
+        r2 <- .sm_3R(sp$y, n, end_rule)
+        y <- r2$y
+        iter <- iter + r2$iter
+    }
+    list(y = y, iter = as.integer(iter))
 }
 smooth <- function(x, kind = c("3RS3R", "3RSS", "3RSR", "3R", "3", "S"),
                    twiceit = FALSE,
                    endrule = c("Tukey", "copy"), do.ends = FALSE) {
-    endrule <- match.arg(endrule, c("Tukey", "copy"))
+    if (!is.numeric(x))
+        stop("attempt to smooth non-numeric values")
+    if (anyNA(x))
+        stop("attempt to smooth NA values")
+    endrule <- match.arg(endrule)
     rules <- c("copy", "Tukey")
-    iend <- pmatch(endrule, rules)
-    kind <- match.arg(kind, c("3RS3R", "3RSS", "3RSR", "3R", "3", "S"))
-    if (startsWith(kind, "3RS") && !do.ends) iend <- -iend
-    split_ends <- iend < 0
-    erule <- abs(iend)
+    if (is.na(iend <- pmatch(endrule, rules)))
+        stop("invalid 'endrule' argument")
+    kind <- match.arg(kind)
+    erule <- iend
+    split_ends <- isTRUE(do.ends)
     n <- length(x)
-    x <- as.numeric(x)
-    r <- .sm_3RS3R(x, n, erule, split_ends)
-    structure(r$y, kind = kind, twiced = twiceit,
-              iter = r$iter,
-              endrule = if (startsWith(kind, "3")) rules[abs(iend)],
-              class = "tukeysmooth")
+    xd <- as.double(x)
+    smo <- switch(kind,
+        "3RS3R" = .sm_3RS3R(xd, n, erule, split_ends),
+        "3RSS"  = .sm_3RSS(xd, n, erule, split_ends),
+        "3RSR"  = .sm_3RSR(xd, n, erule, split_ends),
+        "3R"    = {
+            r <- .sm_3R(xd, n, erule)
+            list(y = r$y, iter = as.integer(r$iter))
+        },
+        "3"     = {
+            r <- .sm_3(xd, n, erule)
+            list(y = r$y, iter = as.integer(r$chg))
+        },
+        "S"     = {
+            r <- .sm_split3(xd, n, split_ends)
+            list(y = r$y, changed = isTRUE(r$chg))
+        }
+    )
+    if (twiceit) {
+        r <- smooth(x - smo$y, kind = kind, twiceit = FALSE,
+                    endrule = endrule, do.ends = do.ends)
+        smo$y <- smo$y + r
+        if (!is.null(smo$iter))
+            smo$iter <- smo$iter + attr(r, "iter")
+        if (!is.null(smo$changed))
+            smo$changed <- smo$changed || attr(r, "changed")
+    }
+    if (is.ts(x))
+        smo$y <- ts(smo$y, start = start(x), frequency = frequency(x))
+    structure(smo$y, kind = kind, twiced = twiceit,
+              iter = smo$iter, changed = smo$changed,
+              endrule = if (startsWith(kind, "3")) rules[erule],
+              call = match.call(),
+              class = c("tukeysmooth", if (is.ts(x)) "ts"))
 }
 
 

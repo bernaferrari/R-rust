@@ -3126,23 +3126,199 @@ pub(super) fn head_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // First/last n elements with names sliced in parallel exactly
-    // as GNU's vector and list forms — n defaults to 6 exactly as
-    // the usage line arranges, so the argument count is one or two.
-    let operands = eval_args(heap, interner, args, caller_env, 2)
-        .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default());
-    if operands.is_empty() {
-        return Err(EvalError::TypeError("head/tail require an object").into());
-    }
-    let x = operands[0];
-    let n = match operands.get(1) {
-        Some(v) => first_real(heap, *v).map_err(RSignal::from)? as i64,
-        None => 6,
+    // First/last n elements (or rows/margins for matrices, arrays, and
+    // data.frames) exactly as GNU's utils::head / utils::tail.
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "n", "keepnums", "addrownums"],
+    )?;
+    let x = match bound[0] {
+        Some(v) => v,
+        None => return Err(EvalError::TypeError("head/tail require an object").into()),
+    };
+    let n_vec: Vec<Option<i64>> = match bound[1] {
+        Some(v) => match heap.object(v) {
+            Some(RObject::Integer(vals)) => vals
+                .iter()
+                .map(|&k| {
+                    if k == r_core::object::NA_INTEGER {
+                        None
+                    } else {
+                        Some(k as i64)
+                    }
+                })
+                .collect(),
+            Some(RObject::Real(vals)) => vals
+                .iter()
+                .map(|&f| if f.is_nan() { None } else { Some(f as i64) })
+                .collect(),
+            _ => vec![Some(first_real(heap, v).map_err(RSignal::from)? as i64)],
+        },
+        None => vec![Some(6)],
+    };
+    let keepnums = match bound[2].or(bound[3]) {
+        Some(v) => logical_scalar(heap, v),
+        None => true,
     };
     let is_classed = get_attrib(heap, interner, x, "class").is_some();
     let is_df = class_contains(heap, interner, x, "data.frame");
-    let has_dim = get_attrib(heap, interner, x, "dim").is_some();
-    if is_classed && !is_df && !has_dim {
+    let dims: Option<Vec<i32>> =
+        get_attrib(heap, interner, x, "dim").and_then(|d| match heap.object(d) {
+            Some(RObject::Integer(v)) if !v.is_empty() => Some(v.clone()),
+            _ => None,
+        });
+    if let Some(dims) = dims
+        && dims.len() >= 2
+    {
+        let mut sels: Vec<Option<Vec<i32>>> = Vec::with_capacity(dims.len());
+        for (k, &di_i32) in dims.iter().enumerate() {
+            let di = di_i32.max(0) as i64;
+            if let Some(Some(ni)) = n_vec.get(k).copied() {
+                let count = if ni < 0 {
+                    (di + ni).max(0)
+                } else {
+                    ni.min(di).max(0)
+                } as usize;
+                let sel: Vec<i32> = if id == HEAD_FN {
+                    (1..=count as i32).collect()
+                } else {
+                    let start = (di as usize).saturating_sub(count) + 1;
+                    (start as i32..=di as i32).collect()
+                };
+                sels.push(Some(sel));
+            } else {
+                sels.push(None);
+            }
+        }
+        // Build `x[sel_1, sel_2, ..., drop = FALSE]`
+        let drop_sym = interner.intern_symbol("drop");
+        let drop_tag = heap.alloc(RObject::Symbol {
+            name: drop_sym,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        });
+        let drop_false = heap.alloc(RObject::Logical(vec![0]));
+        let mut tail_args = heap.alloc(RObject::Pairlist {
+            car: drop_false,
+            cdr: ValueId::NIL,
+            tag: drop_tag,
+        });
+        for sel in sels.iter().rev() {
+            let idx_val = match sel {
+                Some(indices) => heap.alloc(RObject::Integer(indices.clone())),
+                None => ValueId::MISSING,
+            };
+            tail_args = heap.alloc(RObject::Pairlist {
+                car: idx_val,
+                cdr: tail_args,
+                tag: ValueId::NIL,
+            });
+        }
+        let sub_args = heap.alloc(RObject::Pairlist {
+            car: x,
+            cdr: tail_args,
+            tag: ValueId::NIL,
+        });
+        let mut ans = call_primitive(heap, interner, SUBSET, sub_args, caller_env)?;
+        if id == TAIL_FN && keepnums {
+            let existing_dn: Vec<ValueId> = match get_attrib(heap, interner, ans, "dimnames") {
+                Some(dn_id) => match heap.object(dn_id) {
+                    Some(RObject::List(parts)) => parts.clone(),
+                    _ => vec![ValueId::NIL; dims.len()],
+                },
+                None => vec![ValueId::NIL; dims.len()],
+            };
+            let mut new_dn = existing_dn;
+            if new_dn.len() < dims.len() {
+                new_dn.resize(dims.len(), ValueId::NIL);
+            }
+            let mut changed = false;
+            for (k, sel) in sels.iter().enumerate() {
+                if let Some(indices) = sel
+                    && drop_value_is_null(heap, new_dn[k])
+                {
+                    let raw_labels: Vec<String> = match k {
+                        0 => {
+                            let raw: Vec<String> =
+                                indices.iter().map(|i| format!("[{i},]")).collect();
+                            let max_w = raw.iter().map(|s| s.len()).max().unwrap_or(0);
+                            raw.into_iter().map(|s| format!("{s:>max_w$}")).collect()
+                        }
+                        1 => indices.iter().map(|i| format!("[,{i}]")).collect(),
+                        _ => indices.iter().map(|i| i.to_string()).collect(),
+                    };
+                    let interned: Vec<_> = raw_labels
+                        .iter()
+                        .map(|s| interner.intern_string(s))
+                        .collect();
+                    new_dn[k] = heap.alloc(RObject::String(interned));
+                    changed = true;
+                }
+            }
+            if changed {
+                let dn_obj = heap.alloc(RObject::List(new_dn));
+                ans = copy_with_attrib(heap, interner, ans, "dimnames", dn_obj)
+                    .map_err(RSignal::from)?;
+            }
+        }
+        return Ok(ans);
+    }
+    if is_df {
+        let nrow = match heap.object(x) {
+            Some(RObject::List(cols)) if !cols.is_empty() => {
+                vector_length(heap, cols[0]).unwrap_or(0) as i64
+            }
+            _ => get_attrib(heap, interner, x, "row.names")
+                .and_then(|rn| vector_length(heap, rn))
+                .unwrap_or(0) as i64,
+        };
+        let n = n_vec.first().copied().flatten().unwrap_or(6);
+        let count = if n < 0 {
+            (nrow + n).max(0)
+        } else {
+            n.min(nrow).max(0)
+        } as usize;
+        let sel: Vec<i32> = if id == HEAD_FN {
+            (1..=count as i32).collect()
+        } else {
+            let start = (nrow as usize).saturating_sub(count) + 1;
+            (start as i32..=nrow as i32).collect()
+        };
+        let drop_sym = interner.intern_symbol("drop");
+        let drop_tag = heap.alloc(RObject::Symbol {
+            name: drop_sym,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        });
+        let drop_false = heap.alloc(RObject::Logical(vec![0]));
+        let drop_node = heap.alloc(RObject::Pairlist {
+            car: drop_false,
+            cdr: ValueId::NIL,
+            tag: drop_tag,
+        });
+        let col_node = heap.alloc(RObject::Pairlist {
+            car: ValueId::MISSING,
+            cdr: drop_node,
+            tag: ValueId::NIL,
+        });
+        let row_val = heap.alloc(RObject::Integer(sel));
+        let row_node = heap.alloc(RObject::Pairlist {
+            car: row_val,
+            cdr: col_node,
+            tag: ValueId::NIL,
+        });
+        let sub_args = heap.alloc(RObject::Pairlist {
+            car: x,
+            cdr: row_node,
+            tag: ValueId::NIL,
+        });
+        return call_primitive(heap, interner, SUBSET, sub_args, caller_env);
+    }
+    let n = n_vec.first().copied().flatten().unwrap_or(6);
+    if is_classed {
         let len_arg = heap.alloc(RObject::Pairlist {
             car: x,
             cdr: ValueId::NIL,

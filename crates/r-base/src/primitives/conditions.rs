@@ -882,10 +882,14 @@ fn signal_simple_message_text(
     interner: &mut SymbolInterner,
     text: &str,
     caller_env: ValueId,
+    explicit_call: Option<ValueId>,
 ) -> Result<(), RSignal> {
     let condition_text = format!("{text}\n");
     if r_core::apply::has_condition_handlers(heap) {
-        let call = r_core::apply::condition_call(heap, interner);
+        let call = match explicit_call {
+            Some(c) if c != ValueId::NIL => c,
+            _ => r_core::apply::condition_call(heap, interner),
+        };
         let condition = r_core::apply::make_condition(
             heap,
             interner,
@@ -914,10 +918,14 @@ pub(super) fn message_builtin(
     // message(...) concatenates paste0-style and writes one line to
     // the message stream immediately — the harness merges streams
     // in order, so direct output exactly matches GNU's interleave.
-    // Transparent-extent rooting exactly as warning's arm arranges.
+    // Capture the message(...) call before evaluating nested argument
+    // expressions so conditionCall() matches GNU's `sys.call()` inside
+    // base::message().
+    let msg_call = heap.eval.primitive_call;
     let message_roots = heap.eval.eval_roots.frame();
     message_roots.protect(args);
     message_roots.protect(caller_env);
+    message_roots.protect(msg_call);
     let raw = raw_args(heap, args);
     let mut text = String::new();
     for expr in &raw {
@@ -929,7 +937,7 @@ pub(super) fn message_builtin(
             }
         }
     }
-    signal_simple_message_text(heap, interner, &text, caller_env)?;
+    signal_simple_message_text(heap, interner, &text, caller_env, Some(msg_call))?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -1187,6 +1195,7 @@ pub(super) fn global_handlers(
                 names,
                 &format!("pushing duplicate `{class}` handler on top of the stack"),
                 caller_env,
+                None,
             )?;
             emitted_classes.push(class.clone());
         }

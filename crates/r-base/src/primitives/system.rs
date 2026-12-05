@@ -952,13 +952,20 @@ pub(super) fn sys_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -
     let nodename = run_command_output("uname", &["-n"]).unwrap_or_else(|_| "unknown".to_string());
     let machine = run_command_output("uname", &["-m"]).unwrap_or_else(|_| "unknown".to_string());
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".to_string());
+    // GNU R reads `login` from getlogin() (exposed portably via `logname`),
+    // falling back to "unknown" when no login session is attached.
+    let login = run_command_output("logname", &[])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
     let fields = [
         ("sysname", sysname),
         ("release", release),
         ("version", version),
         ("nodename", nodename),
         ("machine", machine),
-        ("login", user.clone()),
+        ("login", login),
         ("user", user.clone()),
         ("effective_user", user),
     ];
