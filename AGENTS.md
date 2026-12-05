@@ -14,6 +14,21 @@ Commit and push small verified milestones throughout long tasks. Concurrent
 agents edit only assigned files; repository-wide restores and formatting can
 erase another agent's unfinished work.
 
+## Merge discipline (v0.1 freeze forward)
+
+Before merging any branch or worktree state to `main`, ALL of these must pass
+on the exact tree being merged — not on a parent or a neighbor:
+
+1. `scripts/cargo_dev.sh clippy --workspace --all-targets` — zero warnings
+   (never add `#[allow]` suppressions; fix the lint properly)
+2. `cargo fmt --all --check` — clean
+3. `scripts/cargo_dev.sh test -p r-core -p r-base` — green
+4. For behavior-touching changes: the relevant conformance cases or
+   oracle probes byte-verified
+
+The December regression burst (1285 → 1266 conformance in 82 commits) happened
+because gates ran on pre-merge states. Measure the merge, not the pieces.
+
 ## Quick Reference
 
 ```bash
