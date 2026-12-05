@@ -683,8 +683,8 @@ fn array_margin_replacement(
         flat.push((position + 1) as i32);
     }
     let index_obj = heap.alloc(RObject::Integer(flat));
-    let replaced =
-        subset_replace(heap, interner, object, index_obj, value).map_err(RSignal::from)?;
+    let replaced = subset_replace(heap, interner, object, index_obj, value, caller_env)
+        .map_err(RSignal::from)?;
     // Dimensions and dimnames ride replacement untouched exactly as GNU's
     // structural metadata discipline arranges.
     let mut out = replaced;
@@ -753,7 +753,8 @@ pub fn subset_assign_primitive(
     let value = eval(heap, interner, raw[2], caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
     let value = materialize_operand(heap, value)?;
-    let result = subset_replace(heap, interner, object, index, value).map_err(RSignal::from)?;
+    let result =
+        subset_replace(heap, interner, object, index, value, caller_env).map_err(RSignal::from)?;
     // GNU's class preservation exactly — the object's class and levels
     // ride the replacement result unchanged, the factor lattice surviving
     // element assignment exactly as do_subassign arranges.
@@ -1073,7 +1074,8 @@ pub fn subset2_assign_primitive(
     // for exactly one position.
     let length = vector_length(heap, object);
     if length.is_some() {
-        return subset_replace_core(heap, interner, object, index, value).map_err(RSignal::from);
+        return subset_replace_core(heap, interner, object, index, value, caller_env)
+            .map_err(RSignal::from);
     }
 
     Err(EvalError::TypeError("[[<- requires a list, vector or environment").into())
@@ -1109,8 +1111,9 @@ pub fn subset_replace(
     object: ValueId,
     index: ValueId,
     value: ValueId,
+    caller_env: ValueId,
 ) -> Result<ValueId, EvalError> {
-    let result = subset_replace_core(heap, interner, object, index, value)?;
+    let result = subset_replace_core(heap, interner, object, index, value, caller_env)?;
     let mut out = result;
     // GNU's structural preservation exactly — the object's shape and
     // labels ride the replacement result unchanged: dim and dimnames
@@ -1208,15 +1211,52 @@ fn subset_replace_core(
     object: ValueId,
     index: ValueId,
     value: ValueId,
+    caller_env: ValueId,
 ) -> Result<ValueId, EvalError> {
     // GNU treats a call as its tagged generic-vector decomposition for
     // replacement. Character indices therefore append genuinely named
     // arguments rather than positional trailing cells.
     if matches!(heap.object(object), Some(RObject::Language { .. })) {
         let tagged = language_to_tagged_list(heap, interner, object)?;
-        let replaced = subset_replace_core(heap, interner, tagged, index, value)?;
+        let replaced = subset_replace_core(heap, interner, tagged, index, value, caller_env)?;
         return language_from_subset_list(heap, interner, replaced);
     }
+    // Pairlist replacement uses the same generic-vector decomposition as
+    // pairlist subsetting exactly as GNU: tags become names, replacement
+    // answers a list rather than reconstructing a dotted-pair spine.
+    let object = if matches!(heap.object(object), Some(RObject::Pairlist { .. })) {
+        let mut elements = Vec::new();
+        let mut tag_texts = Vec::new();
+        let mut cursor = object;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+                break;
+            };
+            elements.push(car);
+            tag_texts.push(match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => String::new(),
+            });
+            cursor = cdr;
+        }
+        let list_form = heap.alloc(RObject::List(elements));
+        if tag_texts.iter().any(|name| !name.is_empty()) {
+            let interned: Vec<_> = tag_texts
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect();
+            let names_obj = heap.alloc(RObject::String(interned));
+            copy_with_attrib(heap, interner, list_form, "names", names_obj)
+                .map_err(|_e| EvalError::TypeError("names attach"))?
+        } else {
+            list_form
+        }
+    } else {
+        object
+    };
     // Coordinate-matrix replacement resolves through the shared matrix
     // index discipline exactly as GNU — the positions then flowing
     // through the ordinary typed machinery.
@@ -1237,7 +1277,7 @@ fn subset_replace_core(
             })
             .collect();
         let rewritten_id = heap.alloc(RObject::Integer(rewritten));
-        return subset_replace_core(heap, interner, object, rewritten_id, value);
+        return subset_replace_core(heap, interner, object, rewritten_id, value, caller_env);
     }
     // GNU's character replacement exactly: indices resolve against the
     // names attribute progressively — each unmatched name extends the
@@ -1286,7 +1326,7 @@ fn subset_replace_core(
             }
         }
         let rewritten = heap.alloc(RObject::Integer(positions));
-        let result = subset_replace(heap, interner, object, rewritten, value)?;
+        let result = subset_replace(heap, interner, object, rewritten, value, caller_env)?;
         if grew {
             let interned: Vec<r_core::intern::InternedStr> =
                 names.iter().map(|n| interner.intern_string(n)).collect();
@@ -1366,7 +1406,7 @@ fn subset_replace_core(
                 })
                 .collect();
             let truncated = heap.alloc(RObject::Integer(truncs));
-            return subset_replace(heap, interner, object, truncated, value);
+            return subset_replace(heap, interner, object, truncated, value, caller_env);
         }
         // GNU's NULL index exactly — subscript.c's null subscript selects
         // nothing, the replacement a no-op returning the target unchanged.
@@ -1510,6 +1550,35 @@ fn subset_replace_core(
                 heap.alloc(RObject::String(out))
             }
             _ => value,
+        }
+    }
+    // VectorAssign coerces a non-vector replacement through as.vector()
+    // before the type lattice. This is observable for S4 objects with an
+    // as.vector.<class> method: the method's data vector supplies the
+    // replacement cells rather than the opaque object host. The primitive
+    // lattice is entered with a pre-forced promise exactly as as.vector's
+    // internal generic expects; method lookup starts at the global frame
+    // for the user-visible implicit-method arrangement.
+    let mut value = value;
+    if rank(heap, object).is_some()
+        && rank(heap, value).is_none()
+        && get_attrib(heap, interner, value, "class").is_some()
+    {
+        let method_env = caller_env;
+        let cell = heap.alloc(RObject::Promise {
+            expr: value,
+            env: method_env,
+            value,
+        });
+        let node = heap.alloc(RObject::Pairlist {
+            car: cell,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        if let Ok(coerced) =
+            crate::primitives::coercion::as_vector_builtin(heap, interner, node, method_env)
+        {
+            value = coerced;
         }
     }
     let (target_rank, replacement_rank) = match (rank(heap, object), rank(heap, value)) {
@@ -1752,12 +1821,12 @@ fn subset_replace_core(
             let named = copy_with_attrib(heap, interner, list_form, "names", names_obj)?;
             let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
             let rewritten = heap.alloc(RObject::Integer(integer_positions));
-            let replaced = subset_replace(heap, interner, named, rewritten, value)?;
+            let replaced = subset_replace(heap, interner, named, rewritten, value, caller_env)?;
             return language_from_subset_list(heap, interner, replaced);
         }
         let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
         let rewritten = heap.alloc(RObject::Integer(integer_positions));
-        let replaced = subset_replace(heap, interner, list_form, rewritten, value)?;
+        let replaced = subset_replace(heap, interner, list_form, rewritten, value, caller_env)?;
         return language_from_subset_list(heap, interner, replaced);
     }
     // List replacement exactly as GNU: positions replace or extend

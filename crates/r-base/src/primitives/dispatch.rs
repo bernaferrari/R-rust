@@ -1325,7 +1325,8 @@ fn nextmethod_primitive_extraction(
             let index_v = force_if_promise(heap, interner, operands[1])?;
             let value = force_if_promise(heap, interner, operands[2])?;
             let mut out = if generic == "[<-" {
-                subset_replace(heap, interner, object, index_v, value).map_err(RSignal::from)?
+                subset_replace(heap, interner, object, index_v, value, caller_env)
+                    .map_err(RSignal::from)?
             } else {
                 // [[<- — the single-element default arrangement reaches
                 // the same lattice through the unclassed host exactly as

@@ -62,6 +62,51 @@ pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
     }
 }
 
+/// Coerce one atomic vector into match()'s character keyspace exactly as
+/// GNU's common-type lattice arranges when either side is character.
+fn character_match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    let key = |text: String| format!("s:{text}");
+    match heap.object(value) {
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| key(interner.string_text(*v).to_string()))
+            .collect(),
+        Some(RObject::Integer(vals)) => vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    key("\0NA".to_string())
+                } else {
+                    key(v.to_string())
+                }
+            })
+            .collect(),
+        Some(RObject::Logical(vals)) => vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    key("\0NA".to_string())
+                } else {
+                    key(if *v != 0 { "TRUE" } else { "FALSE" }.to_string())
+                }
+            })
+            .collect(),
+        Some(RObject::Real(vals)) => vals
+            .iter()
+            .map(|v| {
+                if v.to_bits() == r_core::object::NA_REAL_BITS {
+                    key("\0NA".to_string())
+                } else if v.is_nan() {
+                    key("NaN".to_string())
+                } else {
+                    key(r_core::print::format_real(*v))
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The shared match engine — bitwise key equality, incomparables never
 /// matching, nomatch filling exactly as GNU.
 pub fn match_positions(
@@ -72,8 +117,22 @@ pub fn match_positions(
     nomatch: i32,
     incomparables: &[String],
 ) -> Vec<i32> {
-    let lhs = match_keys(heap, interner, left);
-    let table = match_keys(heap, interner, right);
+    // GNU first coerces both operands to the higher type in the atomic
+    // hierarchy. In particular an integer needle matches a character
+    // table through as.character() exactly as table-name membership does.
+    let character_family = matches!(heap.object(left), Some(RObject::String(_)))
+        || matches!(heap.object(right), Some(RObject::String(_)));
+    let (lhs, table) = if character_family {
+        (
+            character_match_keys(heap, interner, left),
+            character_match_keys(heap, interner, right),
+        )
+    } else {
+        (
+            match_keys(heap, interner, left),
+            match_keys(heap, interner, right),
+        )
+    };
     lhs.iter()
         .map(|v| {
             if incomparables.iter().any(|inc| inc == v) {
@@ -98,7 +157,7 @@ pub fn match_primitive(
 ) -> EvalResult {
     let mut positional: Vec<ValueId> = Vec::new();
     let mut nomatch = r_core::object::NA_INTEGER;
-    let mut incomparables: Vec<String> = Vec::new();
+    let mut incomparables_value: Option<ValueId> = None;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let tag_name = match heap.object(tag) {
@@ -120,7 +179,7 @@ pub fn match_primitive(
                 };
             }
             Some("incomparables") => {
-                incomparables = match_keys(heap, interner, v);
+                incomparables_value = Some(v);
             }
             _ => positional.push(v),
         }
@@ -144,9 +203,23 @@ pub fn match_primitive(
             _ => nomatch,
         };
     }
-    if positional.len() > 3 && incomparables.is_empty() {
-        incomparables = match_keys(heap, interner, positional[3]);
+    if positional.len() > 3 && incomparables_value.is_none() {
+        incomparables_value = Some(positional[3]);
     }
+    // Incomparables enter the same coerced keyspace as the operands:
+    // a numeric 1 excludes character "1" when character matching is in
+    // effect, exactly as GNU's common-type coercion arranges.
+    let character_family = matches!(heap.object(positional[0]), Some(RObject::String(_)))
+        || matches!(heap.object(positional[1]), Some(RObject::String(_)));
+    let incomparables: Vec<String> = incomparables_value
+        .map(|v| {
+            if character_family {
+                character_match_keys(heap, interner, v)
+            } else {
+                match_keys(heap, interner, v)
+            }
+        })
+        .unwrap_or_default();
     let positions = match_positions(
         heap,
         interner,

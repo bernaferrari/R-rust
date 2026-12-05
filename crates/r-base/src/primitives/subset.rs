@@ -1833,6 +1833,41 @@ pub fn subset_impl(
         let selected = subset_impl(heap, interner, list_form, index)?;
         return language_from_subset_list(heap, interner, selected).map_err(RSignal::from);
     }
+    // Pairlists subset as generic vectors exactly as GNU: `[` answers a
+    // list of the selected cars, the node tags becoming the names lattice.
+    // (`[[` has the separate pairlist extraction path below.)
+    if matches!(heap.object(source), Some(RObject::Pairlist { .. })) {
+        let mut elements = Vec::new();
+        let mut tag_texts = Vec::new();
+        let mut cursor = source;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+                break;
+            };
+            elements.push(car);
+            tag_texts.push(match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => String::new(),
+            });
+            cursor = cdr;
+        }
+        let list_form = heap.alloc(RObject::List(elements));
+        let list_form = if tag_texts.iter().any(|name| !name.is_empty()) {
+            let interned: Vec<_> = tag_texts
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect();
+            let names_obj = heap.alloc(RObject::String(interned));
+            copy_with_attrib(heap, interner, list_form, "names", names_obj)
+                .map_err(RSignal::from)?
+        } else {
+            list_form
+        };
+        return subset_impl(heap, interner, list_form, index);
+    }
     let source_length = vector_length(heap, source)
         .ok_or(EvalError::TypeError("subscript requires a vector"))
         .map_err(RSignal::from)?;
