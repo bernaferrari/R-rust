@@ -1,31 +1,65 @@
-# GNU's stack exactly — the list columns concatenating exactly as the
-# indicator arrangement arranges.
-stack <- function(x, ...) {
-    if (is.data.frame(x) || (is.list(x) && !is.data.frame(x))) {
-        keep <- vapply(x, is.vector, NA)
-        if(!any(keep)) stop("no vector columns were selected")
-        if(!all(keep)) warning("non-vector columns will be ignored")
-        x <- x[, keep, drop = FALSE]
-        vals <- unlist(unname(x), use.names = FALSE)
-        ind <- factor(rep(names(x), lengths(x)), levels = unique(names(x)))
-        return(data.frame(values = vals, ind = ind,
-                          stringsAsFactors = FALSE))
+# GNU's frametools.R verbatim -- stack/unstack S3 method lattice exactly
+# as GNU arranges (r-source/src/library/utils/R/frametools.R).
+stack <- function(x, ...) UseMethod("stack")
+
+stack.data.frame <- function(x, select, drop=FALSE, ...)
+{
+    if (!missing(select)) {
+	nl <- as.list(1L:ncol(x))
+	names(nl) <- names(x)
+	vars <- eval(substitute(select),nl, parent.frame())
+        x <- x[, vars, drop=FALSE]
     }
-    x
+    keep <- vapply(x, is.vector, NA)
+    if(!any(keep)) stop("no vector columns were selected")
+    if(!all(keep)) warning("non-vector columns will be ignored")
+    x <- x[, keep, drop = FALSE]
+    ind <- rep.int(factor(names(x), unique(names(x))), lengths(x))
+    if (drop) {
+        ind <- droplevels(ind)
+    }
+    data.frame(values = unlist(unname(x)),
+               ind,
+               stringsAsFactors = FALSE)
 }
-unstack <- function(x, form, ...) {
-    if (is.data.frame(x)) {
-        ind <- x[[2]]
-        vals <- x[[1]]
-        out <- split(vals, ind)
-        ## GNU's frame lattice exactly — equal-length columns answering a
-        ## data.frame exactly as unstack arranges, ragged groups staying
-        ## a list exactly as the arrangement.
-        lens <- lengths(out)
-        if (length(lens) > 0 && length(unique(lens)) == 1) {
-            return(as.data.frame(out))
-        }
-        return(out)
+
+stack.default <- function(x, drop=FALSE, ...)
+{
+    x <- as.list(x)
+    keep <- unlist(lapply(x, is.vector))
+    if(!sum(keep)) stop("at least one vector element is required")
+    if(!all(keep)) warning("non-vector elements will be ignored")
+    x <- x[keep]
+    ind <- rep.int(factor(names(x), unique(names(x))), lengths(x))
+    if (drop) {
+        ind <- droplevels(ind)
     }
-    x
+    data.frame(values = unlist(unname(x)),
+               ind,
+               stringsAsFactors = FALSE)
+}
+
+unstack <- function(x, ...) UseMethod("unstack")
+
+unstack.data.frame <- function(x, form, ...)
+{
+    form <- if(missing(form)) stats::formula(x) else stats::as.formula(form)
+    if (length(form) < 3)
+        stop("'form' must be a two-sided formula")
+    res <- c(tapply(eval(form[[2L]], x), eval(form[[3L]], x), as.vector))
+    if (length(res) >= 2L && any(diff(lengths(res)) != 0L))
+        return(res)
+    data.frame(res, stringsAsFactors = FALSE)
+}
+
+unstack.default <- function(x, form, ...)
+{
+    x <- as.list(x)
+    form <- stats::as.formula(form)
+    if ((length(form) < 3) || (length(all.vars(form))>2))
+        stop("'form' must be a two-sided formula with one term on each side")
+    res <- c(tapply(eval(form[[2L]], x), eval(form[[3L]], x), as.vector))
+    if (length(res) >= 2L && any(diff(lengths(res)) != 0L))
+        return(res)
+    data.frame(res, stringsAsFactors = FALSE)
 }

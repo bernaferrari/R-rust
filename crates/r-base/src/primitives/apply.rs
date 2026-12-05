@@ -1956,6 +1956,8 @@ pub(super) fn tapply_builtin(
     let total: usize = dims.iter().product();
     let mut result_values: Vec<f64> = Vec::with_capacity(total);
     let mut result_int = true;
+    let mut scalar_lattice = true;
+    let mut cell_results: Vec<Option<ValueId>> = vec![None; total];
     for flat in 0..total {
         // Decode the flat index column-major: first dimension fastest.
         let mut rem = flat;
@@ -1981,18 +1983,55 @@ pub(super) fn tapply_builtin(
         }
         let sub = extract_positions(heap, interner, x, &positions)?;
         let applied = apply_fun_to(heap, interner, fun, sub, caller_env)?;
+        cell_results[flat] = Some(applied);
         match heap.object(applied) {
-            Some(RObject::Real(v)) if !v.is_empty() => {
+            Some(RObject::Real(v)) if v.len() == 1 => {
                 result_values.push(v[0]);
                 result_int = false;
             }
-            Some(RObject::Integer(v)) if !v.is_empty() => {
+            Some(RObject::Integer(v)) if v.len() == 1 => {
                 result_values.push(v[0] as f64);
             }
             _ => {
-                return Err(EvalError::TypeError("tapply FUN must return scalar numeric").into());
+                scalar_lattice = false;
+                result_values.push(0.0);
             }
         }
+    }
+    // GNU's list-array lattice exactly — when any group's answer is not a
+    // scalar numeric, the array is a list whose cells hold each group's
+    // full result exactly as GNU's vector("list") arrangement arranges,
+    // empty combinations staying NULL exactly as the lattice arranges.
+    if !scalar_lattice {
+        let cells: Vec<ValueId> = cell_results
+            .iter()
+            .map(|cell| cell.unwrap_or(ValueId::NIL))
+            .collect();
+        let values: ValueId = heap.alloc(RObject::List(cells));
+        let dn_inners: Vec<ValueId> = col_levels
+            .iter()
+            .map(|levels| {
+                let interned: Vec<r_core::intern::InternedStr> =
+                    levels.iter().map(|s| interner.intern_string(s)).collect();
+                heap.alloc(RObject::String(interned))
+            })
+            .collect();
+        let dn_list = heap.alloc(RObject::List(dn_inners));
+        let dn_list = if !index_names.is_empty() {
+            let nm: Vec<r_core::intern::InternedStr> = index_names
+                .iter()
+                .map(|s| interner.intern_string(s))
+                .collect();
+            let names_obj = heap.alloc(RObject::String(nm));
+            copy_with_attrib(heap, interner, dn_list, "names", names_obj).map_err(RSignal::from)?
+        } else {
+            dn_list
+        };
+        let dim_vec = heap.alloc(RObject::Integer(dims.iter().map(|&d| d as i32).collect()));
+        let with_dim =
+            copy_with_attrib(heap, interner, values, "dim", dim_vec).map_err(RSignal::from)?;
+        return copy_with_attrib(heap, interner, with_dim, "dimnames", dn_list)
+            .map_err(RSignal::from);
     }
     let values: ValueId = if result_int {
         heap.alloc(RObject::Integer(

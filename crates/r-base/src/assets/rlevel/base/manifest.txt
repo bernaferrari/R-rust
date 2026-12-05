@@ -40,6 +40,7 @@ character.part04.R
 datetime.part01.R
 dates.part01.R
 datetime.R
+rep.R
 dates.part02.R
 stop.R
 rle.R

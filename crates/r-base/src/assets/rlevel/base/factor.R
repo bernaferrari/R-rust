@@ -162,3 +162,18 @@ print.factor <- function (x, quote = FALSE, max.levels = NULL,
     ## 'else'	ok :
     TRUE
 }
+
+droplevels <- function(x, ...) UseMethod("droplevels")
+## default 'exclude' matches `[.factor` (drop=TRUE)
+droplevels.factor <- function(x, exclude = if(anyNA(levels(x))) NULL else NA, ...)
+    factor(x, exclude = exclude)
+
+droplevels.data.frame <- function(x, except = NULL, exclude, ...)
+  {
+    ix <- vapply(x, is.factor, NA)
+    if (!is.null(except)) ix[except] <- FALSE
+    x[ix] <- if(missing(exclude))
+		  lapply(x[ix], droplevels)
+	     else lapply(x[ix], droplevels, exclude=exclude)
+    x
+  }

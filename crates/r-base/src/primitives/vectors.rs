@@ -188,6 +188,49 @@ pub fn concat_primitive_inner(
                     .collect::<Vec<_>>(),
                 _ => Vec::new(),
             });
+        // GNU's getAttrib(x, R_NamesSymbol) fallthrough exactly — a
+        // one-dimensional array with no literal names attribute reads its
+        // first dimnames entry as the names vector, so c() concatenating
+        // a tapply lattice still carries the level names.
+        let one_dimensional = matches!(
+            get_attrib(heap, interner, *operand, "dim"),
+            Some(dim) if matches!(
+                heap.object(dim),
+                Some(RObject::Integer(vals)) if vals.len() == 1
+            ) || matches!(
+                heap.object(dim),
+                Some(RObject::Real(vals)) if vals.len() == 1
+            )
+        );
+        let first_dimnames = if one_dimensional {
+            match get_attrib(heap, interner, *operand, "dimnames") {
+                Some(dn) => match heap.object(dn) {
+                    Some(RObject::List(parts)) => {
+                        parts.first().copied().filter(|part| *part != ValueId::NIL)
+                    }
+                    _ => None,
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        if own_names.as_ref().map(|n| n.is_empty()).unwrap_or(true)
+            && let Some(first) = first_dimnames
+            && let Some(RObject::String(vals)) = heap.object(first)
+        {
+            own_names = Some(
+                vals.iter()
+                    .map(|v| {
+                        if interner.string_text(*v) == "\0NA" {
+                            String::new()
+                        } else {
+                            interner.string_text(*v).to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
         // GNU's NULL discipline exactly: both NIL representations drop
         // out of concatenation — the sentinel never reaching the object
         // match at all.
@@ -875,7 +918,8 @@ pub fn unlist_primitive(
     }
     fn rank_of(heap: &Heap, v: ValueId) -> u8 {
         match heap.object(v) {
-            Some(RObject::Logical(_)) | Some(RObject::Raw(_)) => 1,
+            Some(RObject::Raw(_)) => 0,
+            Some(RObject::Logical(_)) => 1,
             Some(RObject::Integer(_)) => 2,
             Some(RObject::Real(_)) => 3,
             Some(RObject::Complex(_)) => 4,
@@ -1033,6 +1077,7 @@ pub fn unlist_primitive(
                         5 => heap.alloc(RObject::String(vec![
                             text.unwrap_or_else(|| interner.intern_string("")),
                         ])),
+                        0 => heap.alloc(RObject::Raw(vec![*int as u8])),
                         1 | 2 => {
                             if *rank == 2 {
                                 heap.alloc(RObject::Integer(vec![*int]))
@@ -1102,6 +1147,15 @@ pub fn unlist_primitive(
         )),
         3 => heap.alloc(RObject::Real(
             scalars.clone().map(|scalar| scalar.real).collect(),
+        )),
+        // GNU's lattice exactly — raw leaves answering raw only when no
+        // higher leaf participates, pure-logical unlists staying logical
+        // exactly as the coercion hierarchy arranges.
+        0 => heap.alloc(RObject::Raw(
+            scalars.clone().map(|scalar| scalar.int as u8).collect(),
+        )),
+        1 => heap.alloc(RObject::Logical(
+            scalars.clone().map(|scalar| scalar.int).collect(),
         )),
         _ => heap.alloc(RObject::Integer(
             scalars.clone().map(|scalar| scalar.int).collect(),
@@ -2092,6 +2146,49 @@ pub fn sequence_primitive(
 /// rep.int(x, times) — pairwise element recycling with names dropped
 /// exactly as GNU's internal repetition (unlike rep, which preserves them).
 pub fn rep_int_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let result = rep_int_inner(heap, interner, args, caller_env)?;
+    // GNU's do_rep_int factor stamping exactly — a factor source re-wraps
+    // the repeated payload in the factor (or ordered/factor) class and the
+    // original levels lattice, while non-factor attributes never carry.
+    let Ok(operands) = eval_args(heap, interner, args, caller_env, 2) else {
+        return Ok(result);
+    };
+    let source = operands[0];
+    if !is_factor(heap, interner, source) {
+        return Ok(result);
+    }
+    let ordered = matches!(
+        get_attrib(heap, interner, source, "class"),
+        Some(id) if matches!(
+            heap.object(id),
+            Some(RObject::String(vals)) if vals.iter().any(|v| interner.string_text(*v) == "ordered")
+        )
+    );
+    let interned: Vec<r_core::intern::InternedStr> = if ordered {
+        vec![
+            interner.intern_string("ordered"),
+            interner.intern_string("factor"),
+        ]
+    } else {
+        vec![interner.intern_string("factor")]
+    };
+    let class_obj = heap.alloc(RObject::String(interned));
+    let stamped = copy_with_attrib(heap, interner, result, "class", class_obj)
+        .map_err(RSignal::from)?;
+    if let Some(levels) = get_attrib(heap, interner, source, "levels") {
+        let stamped = copy_with_attrib(heap, interner, stamped, "levels", levels)
+            .map_err(RSignal::from)?;
+        return Ok(stamped);
+    }
+    Ok(stamped)
+}
+
+fn rep_int_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
