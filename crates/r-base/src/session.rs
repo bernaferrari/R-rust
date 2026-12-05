@@ -440,7 +440,27 @@ impl Session {
                     | Some(RObject::Primitive(_))
                     | Some(RObject::S4Object)
             );
-        if !object_bit {
+        // GNU's PrintValueEnv never bypasses PrintDispatch: even an
+        // unclassed root prints its nested elements through the print()
+        // recursion exactly as PrintGenericVector's per-element
+        // PrintDispatch arranges. The structural fast path is therefore
+        // sound only for unattributed atomic vectors, whose storage can
+        // hold no nested classed object at any depth.
+        let atomic_plain = !object_bit
+            && matches!(
+                self.heap.object(value),
+                Some(RObject::Logical(_))
+                    | Some(RObject::Integer(_))
+                    | Some(RObject::Real(_))
+                    | Some(RObject::String(_))
+                    | Some(RObject::Complex(_))
+                    | Some(RObject::Raw(_))
+            )
+            && self
+                .heap
+                .get(value)
+                .is_some_and(|slot| slot.attrib == ValueId::NIL);
+        if atomic_plain {
             let text = r_core::print::format_value(&self.heap, &self.interner, value);
             self.heap.emit(&text);
             self.heap.emit("\n");

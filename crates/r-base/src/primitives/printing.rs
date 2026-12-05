@@ -2714,49 +2714,153 @@ pub(super) fn format_builtin(
         if let Some(RObject::Complex(zvals)) = heap.object(operands[0]) {
             let zvals = zvals.clone();
             let na_bits = r_core::object::NA_REAL_BITS;
-            let render_re = |z: r_core::object::RComplex| -> String {
-                if z.r.to_bits() == na_bits {
-                    "NA".to_string()
-                } else if z.r.is_nan() {
-                    "NaN".to_string()
-                } else {
-                    r_core::print::format_real(z.r)
+            // GNU's formatComplex arrangement (R >= 4.4): the real parts
+            // and the imaginary magnitudes format as two independent
+            // formatReal vectors sharing the call's digits, nsmall and
+            // scipen controls — nsmall widening the fixed decimal count
+            // exactly as formatReal arranges.
+            let mut digits = lookup_option(heap, interner, "digits")
+                .and_then(|value| match heap.object(value) {
+                    Some(RObject::Integer(vals)) => {
+                        vals.first().copied().and_then(|d| usize::try_from(d).ok())
+                    }
+                    Some(RObject::Real(vals)) => vals
+                        .first()
+                        .and_then(|d| (!d.is_nan()).then_some(*d as usize)),
+                    _ => None,
+                })
+                .unwrap_or(7)
+                .clamp(1, 22);
+            let mut nsmall = 0usize;
+            let mut scientific_arg: Option<i32> = None;
+            let mut cursor = args;
+            let mut pos_seen = 0usize;
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                pos_seen += 1;
+                if pos_seen > 1 {
+                    let tag_name = match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => {
+                            Some(interner.symbol_name(*name).to_string())
+                        }
+                        _ => None,
+                    };
+                    let evaluated = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, evaluated)?;
+                    match tag_name.as_deref().and_then(format_control_tag) {
+                        Some("digits") => {
+                            if let Some(RObject::Real(vals)) = heap.object(v)
+                                && let Some(&d) = vals.first()
+                            {
+                                digits = (d as usize).clamp(1, 22);
+                            }
+                            if let Some(RObject::Integer(vals)) = heap.object(v)
+                                && let Some(&d) = vals.first()
+                            {
+                                digits = (d as usize).clamp(1, 22);
+                            }
+                        }
+                        Some("nsmall") => {
+                            if let Some(RObject::Real(vals)) = heap.object(v)
+                                && let Some(&d) = vals.first()
+                            {
+                                nsmall = (d as usize).min(20);
+                            }
+                            if let Some(RObject::Integer(vals)) = heap.object(v)
+                                && let Some(&d) = vals.first()
+                            {
+                                nsmall = (d as usize).min(20);
+                            }
+                        }
+                        Some("scientific") => {
+                            scientific_arg = match heap.object(v) {
+                                Some(RObject::Logical(vals)) => vals.first().and_then(|&x| {
+                                    if x == r_core::object::NA_INTEGER {
+                                        None
+                                    } else if x != 0 {
+                                        Some(-99)
+                                    } else {
+                                        Some(310)
+                                    }
+                                }),
+                                Some(RObject::Integer(vals)) => vals
+                                    .first()
+                                    .and_then(|&x| (x != r_core::object::NA_INTEGER).then_some(x)),
+                                Some(RObject::Real(vals)) => vals
+                                    .first()
+                                    .and_then(|&x| (!x.is_nan()).then_some(x as i32)),
+                                _ => None,
+                            };
+                        }
+                        _ => {}
+                    }
                 }
-            };
-            let render_im = |z: r_core::object::RComplex| -> String {
-                if z.i.to_bits() == na_bits {
-                    "NA".to_string()
-                } else if z.i.is_nan() {
-                    "NaN".to_string()
-                } else {
-                    r_core::print::format_real(z.i)
+                if cdr == ValueId::NIL {
+                    break;
                 }
-            };
-            let res: Vec<String> = zvals.iter().map(|z| render_re(*z)).collect();
-            let ims: Vec<String> = zvals.iter().map(|z| render_im(*z)).collect();
-            // GNU excludes NA elements from the width computation
-            // entirely — their bare rendering pads into the total.
-            let finite_idx: Vec<usize> = zvals
+                cursor = cdr;
+            }
+            let session_scipen = heap
+                .eval
+                .options
+                .iter()
+                .find(|(name, _)| name == "scipen")
+                .and_then(|(_, id)| match heap.object(*id) {
+                    Some(RObject::Real(vals)) => vals.first().map(|x| *x as i32),
+                    Some(RObject::Integer(vals)) => vals.first().copied(),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            let scipen = scientific_arg.unwrap_or(session_scipen);
+            // NA elements leave both width vectors entirely — GNU's
+            // formatReal reads only the finite entries, the bare NA
+            // padding into the combined width afterward.
+            let finite: Vec<usize> = zvals
                 .iter()
                 .enumerate()
-                .filter(|(_, z)| z.r.to_bits() != na_bits && z.i.to_bits() != na_bits)
+                .filter(|(_, z)| {
+                    z.r.to_bits() != na_bits
+                        && z.i.to_bits() != na_bits
+                        && !z.r.is_nan()
+                        && !z.i.is_nan()
+                })
                 .map(|(i, _)| i)
                 .collect();
-            let rew = finite_idx
-                .iter()
-                .map(|&i| res[i].chars().count())
-                .max()
-                .unwrap_or(0);
-            let imw = finite_idx
-                .iter()
-                .map(|&i| ims[i].trim_start_matches('-').chars().count())
-                .max()
-                .unwrap_or(0);
-            let total = rew + 1 + imw + 1;
+            let re_vals: Vec<f64> = finite.iter().map(|&i| zvals[i].r).collect();
+            let im_vals: Vec<f64> = finite.iter().map(|&i| zvals[i].i.abs()).collect();
+            let (wr, dr, er, _, _) = format_real_vector_params(&re_vals, digits, nsmall, scipen);
+            let (wi, di, ei, _, _) = format_real_vector_params(&im_vals, digits, nsmall, scipen);
+            let render_part = |v: f64, decimals: usize, exp_mode: i32| -> String {
+                if v.to_bits() == na_bits {
+                    "NA".to_string()
+                } else if v.is_nan() {
+                    "NaN".to_string()
+                } else if v.is_infinite() {
+                    if v > 0.0 {
+                        "Inf".to_string()
+                    } else {
+                        "-Inf".to_string()
+                    }
+                } else if exp_mode != 0 {
+                    r_core::print::encode_real(v, 0, decimals, 1)
+                } else {
+                    format!("{:.*}", decimals, if v == 0.0 { 0.0 } else { v })
+                }
+            };
+            // The rendered widths never shrink below the Inf/NaN spellings
+            // exactly as formatComplex's floor arranges — the NA bit
+            // pattern itself counting as neither, its bare letters padded
+            // into the combined width instead.
+            let has_nan = zvals.iter().any(|z| {
+                (z.r.is_nan() && z.r.to_bits() != na_bits)
+                    || (z.i.is_nan() && z.i.to_bits() != na_bits)
+            });
+            let has_inf = zvals.iter().any(|z| z.r.is_infinite() || z.i.is_infinite());
+            let wr = wr.max(if has_nan || has_inf { 3 } else { 0 });
+            let wi = wi.max(if has_nan || has_inf { 3 } else { 0 });
+            let total = wr + 1 + wi + 1;
             let out: Vec<r_core::intern::InternedStr> = zvals
                 .iter()
-                .enumerate()
-                .map(|(idx, z)| {
+                .map(|z| {
                     // GNU's NA discipline exactly: either part
                     // NA-bits renders the whole element as the
                     // bare NA string right-justified to the full
@@ -2765,12 +2869,11 @@ pub(super) fn format_builtin(
                         let pad = total.saturating_sub(2);
                         return interner.intern_string(&format!("{}NA", " ".repeat(pad)));
                     }
-                    let re = &res[idx];
-                    let im = &ims[idx];
-                    let re_pad = rew.saturating_sub(re.chars().count());
-                    let im_negative = im.starts_with('-');
-                    let im_digits = im.trim_start_matches('-');
-                    let im_pad = imw.saturating_sub(im_digits.chars().count());
+                    let re = render_part(z.r, dr, er);
+                    let im_negative = z.i.is_sign_negative() && !z.i.is_nan();
+                    let im = render_part(z.i.abs(), di, ei);
+                    let re_pad = wr.saturating_sub(re.chars().count());
+                    let im_pad = wi.saturating_sub(im.chars().count());
                     let sign = if im_negative { "-" } else { "+" };
                     interner.intern_string(&format!(
                         "{}{}{}{}{}i",
@@ -2778,7 +2881,7 @@ pub(super) fn format_builtin(
                         re,
                         sign,
                         " ".repeat(im_pad),
-                        im_digits
+                        im
                     ))
                 })
                 .collect();

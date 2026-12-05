@@ -248,9 +248,28 @@ fn format_list_items(
                         _ => None,
                     });
                 format_list_items(heap, interner, &inner, inner_names.as_deref(), &header, out);
+                // GNU's PrintGenericVector arrangement exactly — a nested
+                // list's own attribute blocks follow its components, the
+                // tagbuf reset rule inside dropping the list path. The
+                // components already end with their separator blank; the
+                // attribute block's leading newline reinstates exactly
+                // that blank, so one trailing newline drops here.
+                let attr_blocks =
+                    format_attribute_blocks_in_context(heap, interner, *item, &header);
+                if !attr_blocks.is_empty() && out.ends_with('\n') {
+                    out.pop();
+                }
+                out.push_str(&attr_blocks);
                 // GNU's group separator exactly — a nested list's own
-                // blank line following its components.
+                // blank line following its components. printList's
+                // trailing newline after printAttributes arranges one
+                // further line end when attribute blocks closed the
+                // object, their value text carrying no newline of its
+                // own.
                 out.push('\n');
+                if !attr_blocks.is_empty() {
+                    out.push('\n');
+                }
             }
             None => {
                 out.push_str(&format_value_in_context(heap, interner, *item, &header));
@@ -341,14 +360,48 @@ fn format_value_in_context(
         return "<object>".to_string();
     };
     let object = object_read.as_object();
+    // GNU's PrintDispatch recursion resets tagbuf for every classed
+    // object: reaching print() again — even when no method exists and the
+    // object falls through to print.default — restarts the attribute
+    // lattice from an empty context exactly as do_printdefault's tagbuf
+    // reset arranges.
+    let tag_context = if crate::attrib::get_attrib(heap, interner, value, "class").is_some() {
+        ""
+    } else {
+        tag_context
+    };
     // print.default is structurally class-blind exactly as PrintValueRec:
     // the method-shaped renderings below belong to print()'s dispatch
     // surface, never to the default renderer's atomic storage walk.
     let class_blind = logical_option(heap, "print.class_blind");
     // Language objects and bare symbols print deparsed — the source
     // reconstruction exactly as GNU's print.language, no [1] prefix.
+    // PrintValueRec still walks the attribute chain afterward, so a
+    // classed call carries its attr(,) blocks exactly as GNU arranges.
     if matches!(object, RObject::Language { .. } | RObject::Symbol { .. }) {
-        return printed_language(heap, interner, value);
+        let mut text = printed_language(heap, interner, value);
+        text.push_str(&format_attribute_blocks_in_context(
+            heap,
+            interner,
+            value,
+            tag_context,
+        ));
+        return text;
+    }
+    // Builtin and special primitives print through GNU's PrintSpecial
+    // lattice: the formals prototype out of base's .ArgsEnv (then
+    // .GenericArgsEnv) deparsed first-line, one space, then the
+    // .Primitive("name") suffix — nameless entries like `if` printing
+    // the suffix alone.
+    if let RObject::Primitive(id) = object {
+        let mut text = format_primitive_value(heap, interner, *id);
+        text.push_str(&format_attribute_blocks_in_context(
+            heap,
+            interner,
+            value,
+            tag_context,
+        ));
+        return text;
     }
     // Expression vectors print inside the expression() wrapper with each
     // element deparsed comma-separated exactly as GNU's print.expression.
@@ -1773,14 +1826,44 @@ fn format_gnu_matrix(
     cn: Option<&str>,
     options: ArrayPrintOptions,
 ) -> String {
-    let maximum = numeric_option(heap, "max.print")
-        .unwrap_or(99999.0)
-        .max(0.0) as usize;
-    let cols_shown = ncol.min(maximum);
-    let mut rows_shown = nrow.min(maximum.checked_div(ncol).unwrap_or(nrow));
-    if cols_shown < ncol && nrow > 0 {
-        rows_shown = rows_shown.max(1);
-    }
+    format_gnu_matrix_trunc(
+        heap, interner, object, offset, nrow, ncol, row_names, col_names, rn, cn, options, None,
+    )
+}
+
+/// printMatrix with caller-controlled truncation. `forced` carries
+/// printArray's per-slice (rows, columns) budget exactly as the use_nr /
+/// use_nc lattice arranges — the matrix-level max.print walk and the
+/// omission message both belong to the calling slice loop then, never to
+/// the individual matrix.
+#[allow(clippy::too_many_arguments)]
+fn format_gnu_matrix_trunc(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    object: &RObject,
+    offset: usize,
+    nrow: usize,
+    ncol: usize,
+    row_names: Option<&[String]>,
+    col_names: Option<&[String]>,
+    rn: Option<&str>,
+    cn: Option<&str>,
+    options: ArrayPrintOptions,
+    forced: Option<(usize, usize)>,
+) -> String {
+    let (rows_shown, cols_shown) = if let Some((rows, cols)) = forced {
+        (rows.min(nrow), cols.min(ncol))
+    } else {
+        let maximum = numeric_option(heap, "max.print")
+            .unwrap_or(99999.0)
+            .max(0.0) as usize;
+        let cols_shown = ncol.min(maximum);
+        let mut rows_shown = nrow.min(maximum.checked_div(ncol).unwrap_or(nrow));
+        if cols_shown < ncol && nrow > 0 {
+            rows_shown = rows_shown.max(1);
+        }
+        (rows_shown, cols_shown)
+    };
     if nrow == 0 && ncol == 0 {
         return "<0 x 0 matrix>\n".to_string();
     }
@@ -2050,7 +2133,7 @@ fn format_gnu_matrix(
         }
         out.push('\n');
     }
-    if rows_shown < nrow || cols_shown < ncol {
+    if forced.is_none() && (rows_shown < nrow || cols_shown < ncol) {
         let mut omitted = Vec::new();
         for (count, unit) in [(nrow - rows_shown, "row"), (ncol - cols_shown, "column")] {
             if count > 0 {
@@ -2314,8 +2397,35 @@ pub fn format_array_value(
     // only the two-dimensional printMatrix path honors print(right=).
     let mut slice_options = options;
     slice_options.right = false;
+    // GNU printArray's max.print budget exactly: the slices share one
+    // element budget, the final printed slice absorbing the remainder as
+    // truncated columns first and truncated rows after.
+    let maximum = numeric_option(heap, "max.print")
+        .unwrap_or(99999.0)
+        .max(0.0) as usize;
+    let b = slice_len;
+    let nb = nslices;
+    let max_reached = b > 0 && maximum / b < nb;
+    let (nb_pr, nc_last, nr_last) = if max_reached {
+        let mut nb_pr = maximum.div_ceil(b);
+        let ne_last = maximum - b * (nb_pr - 1);
+        let mut nc_last = if ne_last < ncol { ne_last } else { ncol };
+        let mut nr_last = if ne_last < ncol {
+            1
+        } else {
+            ne_last / ncol.max(1)
+        };
+        if nr_last == 0 {
+            nb_pr -= 1;
+            nc_last = ncol;
+            nr_last = nrow;
+        }
+        (nb_pr, nc_last, nr_last)
+    } else {
+        (if nb > 0 { nb } else { 1 }, ncol, nrow)
+    };
     let mut out = String::new();
-    for slice in 0..nslices.max(1) {
+    for slice in 0..nb_pr {
         if nslices > 0 {
             out.push_str(", ");
             let mut stride = 1usize;
@@ -2348,7 +2458,10 @@ pub fn format_array_value(
                     .join(" x ")
             ));
         }
-        out.push_str(&format_gnu_matrix(
+        let i_last = slice == nb_pr - 1;
+        let use_nc = if i_last { nc_last } else { ncol };
+        let use_nr = if i_last { nr_last } else { nrow };
+        out.push_str(&format_gnu_matrix_trunc(
             heap,
             interner,
             object,
@@ -2360,8 +2473,32 @@ pub fn format_array_value(
             rn,
             cn,
             slice_options,
+            Some((use_nr, use_nc)),
         ));
         out.push('\n');
+    }
+    if max_reached {
+        out.push_str(" [ reached 'max' / getOption(\"max.print\") -- omitted");
+        if nb_pr < nb {
+            let count = nb - nb_pr;
+            out.push_str(&format!(
+                " {count} slice{}",
+                if count == 1 { "" } else { "s" }
+            ));
+        } else if nb_pr == nb {
+            let rows = nrow.saturating_sub(nr_last);
+            let cols = ncol.saturating_sub(nc_last);
+            if rows > 0 {
+                out.push_str(&format!(" {rows} row{}", if rows == 1 { "" } else { "s" }));
+            }
+            if cols > 0 {
+                out.push_str(&format!(
+                    " {cols} column{}",
+                    if cols == 1 { "" } else { "s" }
+                ));
+            }
+        }
+        out.push_str(" ] \n");
     }
     // printMatrix already ended the last row with one newline and the
     // slice separator adds another. Drop the final separator newline so
@@ -2681,6 +2818,66 @@ fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
         },
         None => false,
     }
+}
+
+/// GNU PrintSpecial's primitive surface: the name is whichever base
+/// binding carries this primitive id, the formals prototype comes out of
+/// base's `.ArgsEnv` (then `.GenericArgsEnv`) exactly as do_args arranges.
+/// A prototype's deparsed first line — `function (...) ` with its trailing
+/// space — gains one more space before the `.Primitive("name")` suffix;
+/// primitives without a prototype (`if`, `for`, `{`) print the suffix
+/// alone.
+fn format_primitive_value(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    id: crate::primitive_ids::PrimitiveId,
+) -> String {
+    let Some(base_id) = heap.packages.base_env_id else {
+        return "<object>".to_string();
+    };
+    // The primitive's R name is the base binding holding this exact id.
+    let mut found_name: Option<String> = None;
+    if let Some(RObject::Environment { frame, .. }) = heap.object(base_id) {
+        let mut check = |sym, val| {
+            if found_name.is_none()
+                && matches!(heap.object(val), Some(RObject::Primitive(pid)) if *pid == id)
+            {
+                found_name = Some(interner.symbol_name(sym).to_string());
+            }
+        };
+        match frame {
+            crate::object::EnvFrame::Hash(map) => {
+                for (sym, binding) in map.entries() {
+                    check(sym, binding.value);
+                }
+            }
+            other => {
+                if let Some(entries) = other.ordered_bindings() {
+                    for (sym, binding) in entries {
+                        check(*sym, binding.value);
+                    }
+                }
+            }
+        }
+    }
+    let Some(name) = found_name else {
+        return "<object>".to_string();
+    };
+    // The formals prototype lives in `.ArgsEnv` first, then
+    // `.GenericArgsEnv` — both frames hang off the base environment.
+    for table in [".ArgsEnv", ".GenericArgsEnv"] {
+        let Some(table_env) = frame_value_by_name(heap, interner, base_id, table) else {
+            continue;
+        };
+        if let Some(prototype) = frame_value_by_name(heap, interner, table_env, &name)
+            && matches!(heap.object(prototype), Some(RObject::Closure { .. }))
+        {
+            let flat = deparse(heap, interner, prototype);
+            let first_line = flat.split('\n').next().unwrap_or("");
+            return format!("{first_line} .Primitive(\"{name}\")");
+        }
+    }
+    format!(".Primitive(\"{name}\")")
 }
 
 /// `[1] b a b c` over unquoted labels, then `Levels: a b c` — NA codes

@@ -64,9 +64,27 @@ fn method(
     value: ValueId,
     env: ValueId,
 ) -> Option<ValueId> {
-    if heap.get(value).is_some_and(|s| s.flags.s4) {
+    // S4 detection mirrors isS4's lattice exactly: the object bit, the
+    // bare S4 object shape, or a class registered in the session's S4
+    // class table — an instance whose bit was lost through a copy still
+    // answers as S4.
+    let object_class = match get_attrib(heap, names, value, "class") {
+        Some(id) => match heap.object(id) {
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                names.string_text(vals[0]).to_string()
+            }
+            _ => String::new(),
+        },
+        None => String::new(),
+    };
+    let is_s4 = heap.get(value).is_some_and(|s| s.flags.s4)
+        || matches!(heap.object(value), Some(RObject::S4Object))
+        || (!object_class.is_empty() && heap.eval.s4_classes.contains_key(&object_class));
+    if is_s4 {
         let sym = names.intern_symbol("show");
-        return r_core::env::lookup(heap, env, sym).map(|(_, b)| b.value);
+        if let Some((_, binding)) = r_core::env::lookup(heap, env, sym) {
+            return Some(binding.value);
+        }
     }
     let classes = get_attrib(heap, names, value, "class")?;
     for class in string_vec(heap, names, classes) {
@@ -247,7 +265,15 @@ fn render_node(
         } else {
             continue;
         };
-        let path = format!("{prefix}attr(,\u{22}{name}\u{22})");
+        // GNU printAttributes' reset rule exactly — the list path is
+        // dropped unless it already names an attribute, its trailing ')'
+        // concatenating nested attribute headers alone.
+        let base = if prefix.is_empty() || prefix.ends_with(')') {
+            prefix
+        } else {
+            ""
+        };
+        let path = format!("{base}attr(,\u{22}{name}\u{22})");
         heap.emit(&path);
         heap.emit("\n");
         render_node(heap, names, attr, env, settings, &path, true)?;

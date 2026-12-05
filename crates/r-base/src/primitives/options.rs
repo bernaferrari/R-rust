@@ -163,11 +163,14 @@ pub fn options_primitive(
         // the following error.
         for (name, value) in &supplied {
             if name == "max.print" && real_outside_integer_range(heap, *value) {
-                signal_warning(
+                // GNU's findCall attribution exactly — the primitive's own
+                // invocation names the warning, not the innermost context.
+                crate::primitives::conditions::signal_warning_with_call(
                     heap,
                     interner,
                     "NAs introduced by coercion to integer range",
                     caller_env,
+                    heap.eval.primitive_call,
                 )?;
             }
         }

@@ -5087,9 +5087,15 @@ pub fn summary_primitive(
             // counts, NAs column only when missing values exist.
             let mut cells = vec!["logical".to_string()];
             let mut names = vec!["Mode".to_string()];
-            if false_count > 0 || true_count > 0 || na_count == 0 {
+            // GNU table(object, exclude = NULL) lattice exactly: a count
+            // column appears only for values actually present in the
+            // input — table never reports the zero-count unused level of
+            // a logical vector.
+            if false_count > 0 {
                 names.push("FALSE".to_string());
                 cells.push(false_count.to_string());
+            }
+            if true_count > 0 {
                 names.push("TRUE".to_string());
                 cells.push(true_count.to_string());
             }

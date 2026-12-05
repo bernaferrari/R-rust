@@ -177,3 +177,15 @@ droplevels.data.frame <- function(x, except = NULL, exclude, ...)
 	     else lapply(x[ix], droplevels, exclude=exclude)
     x
   }
+
+## GNU's is.na replacement for factors exactly — missing codes are written
+## directly while levels/class survive intact, so an explicit NA level is
+## never matched for genuinely missing entries.
+`is.na<-.factor` <- function(x, value)
+{
+    lx <- levels(x)
+    cx <- oldClass(x)
+    class(x) <- NULL
+    x[value] <- NA
+    structure(x, levels = lx, class = cx)
+}

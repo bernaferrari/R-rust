@@ -13,14 +13,12 @@ summary.default <- function (object, ..., digits, quantile.type = 7)
         else return(summary.matrix(object, digits = digits, quantile.type = quantile.type,
             ...))
     }
-    value <- if (is.logical(object))
-        c(Mode = "logical", {
-            tb <- table(object, exclude = NULL)
-            if (!is.null(dim(tb))) {
-                dimnames(tb)[[1L]] <- c("FALSE", "TRUE", "NA's")
-            }
-            tb
-        })
+    value <- if (is.logical(object)) {
+        tb <- table(object, exclude = NULL, useNA = "ifany")
+        if (!is.null(n <- dimnames(tb)[[1L]]) && any(iN <- is.na(n)))
+            dimnames(tb)[[1L]][iN] <- "NAs"
+        c(Mode = "logical", tb)
+    }
     else if (is.numeric(object)) {
         nas <- is.na(object)
         object <- object[!nas]

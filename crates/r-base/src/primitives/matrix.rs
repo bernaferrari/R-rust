@@ -993,9 +993,32 @@ pub fn transpose_primitive(
         _ => return Ok(x),
     };
     let _ = data_len;
-    // dim becomes c(ncol, nrow) exactly.
+    // dim becomes c(ncol, nrow) exactly, the dimnames swapping margins
+    // exactly as GNU's do_transpose — the row names answering first.
     let dim_id = heap.alloc(RObject::Integer(vec![ncol as i32, nrow as i32]));
-    copy_with_attrib(heap, interner, result, "dim", dim_id).map_err(RSignal::from)
+    let result = copy_with_attrib(heap, interner, result, "dim", dim_id)?;
+    let dimnames = get_attrib(heap, interner, x, "dimnames");
+    if let Some(dn) = dimnames
+        && let Some(RObject::List(items)) = heap.object(dn).cloned()
+        && items.len() == 2
+    {
+        let first = items[0];
+        let second = items[1];
+        let swapped = heap.alloc(RObject::List(vec![second, first]));
+        // names(dimnames) ride the transpose exactly as the list
+        // structure arranges.
+        if let Some(slot) = heap.get(dn)
+            && slot.attrib != ValueId::NIL
+        {
+            let attrib = slot.attrib;
+            if let Some(out) = heap.get_mut(swapped) {
+                out.attrib = attrib;
+            }
+        }
+        return copy_with_attrib(heap, interner, result, "dimnames", swapped)
+            .map_err(RSignal::from);
+    }
+    Ok(result)
 }
 
 /// The shape helper transpose and as.matrix share: (len, nrow, ncol)
