@@ -493,19 +493,18 @@ pub fn coerce_integer(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
+    let double_to_int = |v: f64| -> i32 {
+        let t = v.trunc();
+        if !t.is_finite() || t > i32::MAX as f64 || t <= i32::MIN as f64 {
+            r_core::object::NA_INTEGER
+        } else {
+            t as i32
+        }
+    };
     let out: Vec<i32> = match heap.object(value) {
         Some(RObject::Integer(values)) => values.clone(),
         Some(RObject::Logical(values)) => values.clone(),
-        Some(RObject::Real(values)) => values
-            .iter()
-            .map(|v| {
-                if v.is_nan() || v.is_infinite() || *v > i32::MAX as f64 || *v < i32::MIN as f64 {
-                    r_core::object::NA_INTEGER
-                } else {
-                    v.trunc() as i32
-                }
-            })
-            .collect(),
+        Some(RObject::Real(values)) => values.iter().map(|v| double_to_int(*v)).collect(),
         Some(RObject::String(values)) => values
             .iter()
             .map(|v| {
@@ -513,28 +512,15 @@ pub fn coerce_integer(
                 if text == "\0NA" {
                     r_core::object::NA_INTEGER
                 } else {
-                    text.trim()
-                        .parse::<i32>()
+                    parse_gnu_double(text)
+                        .map(double_to_int)
                         .unwrap_or(r_core::object::NA_INTEGER)
                 }
             })
             .collect(),
         Some(RObject::Raw(values)) => values.iter().map(|v| *v as i32).collect(),
         // Complex drops the imaginary part exactly as GNU's coercion.
-        Some(RObject::Complex(values)) => values
-            .iter()
-            .map(|z| {
-                if z.r.is_nan()
-                    || z.r.is_infinite()
-                    || z.r > i32::MAX as f64
-                    || z.r < i32::MIN as f64
-                {
-                    r_core::object::NA_INTEGER
-                } else {
-                    z.r.trunc() as i32
-                }
-            })
-            .collect(),
+        Some(RObject::Complex(values)) => values.iter().map(|z| double_to_int(z.r)).collect(),
         _ => Vec::new(),
     };
     Ok(heap.alloc(RObject::Integer(out)))

@@ -120,5 +120,5 @@ resid.default <- function(object, ...) object$residuals
     xlev[!vapply(xlev, is.null, NA)]
 }
 
-deparse2 <- function(x) paste(deparse(x, width.cutoff = 500L), collapse = "")
+deparse2 <- function(x) paste(deparse(x, width.cutoff = 500L, backtick = !is.symbol(x) && is.language(x)), collapse = " ")
 

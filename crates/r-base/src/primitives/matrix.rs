@@ -67,12 +67,27 @@ pub fn matrix_primitive(
         }
         cursor = cdr;
     }
+    const MATRIX_FORMALS: [&str; 5] = ["data", "nrow", "ncol", "byrow", "dimnames"];
     let lookup = |name: &str, position: usize| -> Option<ValueId> {
-        named
+        if let Some(v) = named.iter().find(|(n, _)| n == name).map(|(_, v)| *v) {
+            return Some(v);
+        }
+        if let Some(v) = named
             .iter()
-            .find(|(n, _)| n == name)
+            .find(|(n, _)| {
+                !n.is_empty()
+                    && name.starts_with(n.as_str())
+                    && MATRIX_FORMALS
+                        .iter()
+                        .filter(|f| f.starts_with(n.as_str()))
+                        .count()
+                        == 1
+            })
             .map(|(_, v)| *v)
-            .or_else(|| positional.get(position).copied())
+        {
+            return Some(v);
+        }
+        positional.get(position).copied()
     };
     // GNU's matrix(data = NA, ...) default exactly — an omitted payload is
     // one logical NA before recycling, so zero-column shapes remain typed
@@ -208,11 +223,21 @@ pub fn matrix_primitive(
             };
             heap.alloc(RObject::List(out))
         }
+        Some(RObject::Expression(values)) => {
+            let out = if values.is_empty() {
+                vec![ValueId::NIL; total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
+            heap.alloc(RObject::Expression(out))
+        }
         _ => return Err(EvalError::TypeError("matrix data must be atomic").into()),
     };
     let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
     let with_dim = copy_with_attrib(heap, interner, result, "dim", dims).map_err(RSignal::from)?;
-    match lookup("dimnames", 3) {
+    match lookup("dimnames", 4) {
         Some(dn) => {
             // GNU's normalize_dimnames discipline exactly: every component
             // coerces to character before installation, integer sequences

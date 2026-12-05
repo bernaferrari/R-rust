@@ -1819,6 +1819,9 @@ pub struct ConnState {
     /// Buffered payload for write pipes. rport materializes the pipe at
     /// close rather than streaming bytes into the child incrementally.
     pub pipe_buf: Vec<u8>,
+    /// Exit status captured when a read pipe completes (or updated on close
+    /// for write pipes), returned invisibly by `close(pipe_con)`.
+    pub pipe_status: Option<i32>,
     /// Compressed-connection codec and level when this is a gzfile,
     /// bzfile, or xzfile write stream.
     pub compression: Option<(CompressionCodec, i32)>,
@@ -2100,6 +2103,7 @@ pub fn open_file_connection(
         kind: ConnKind::File,
         mode,
         pipe_buf: Vec::new(),
+        pipe_status: None,
         compression: None,
         compression_buf: Vec::new(),
     };
@@ -2578,15 +2582,15 @@ pub fn pipe_primitive(
         .and_then(|v| string_operand(heap, interner, *v))
         .unwrap_or_else(|| "r".to_string());
     let readable = mode.starts_with('r');
-    let read_buf = if readable {
+    let (read_buf, pipe_status) = if readable {
         let output = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(&command)
             .output()
             .map_err(|e| EvalError::Condition(format!("cannot open the connection: {e}")))?;
-        output.stdout
+        (output.stdout, Some(output.status.code().unwrap_or(0)))
     } else {
-        Vec::new()
+        (Vec::new(), Some(0))
     };
     let state = ConnState {
         description: command.clone(),
@@ -2599,6 +2603,7 @@ pub fn pipe_primitive(
         kind: ConnKind::Pipe,
         mode,
         pipe_buf: Vec::new(),
+        pipe_status,
         compression: None,
         compression_buf: Vec::new(),
     };
@@ -2697,17 +2702,18 @@ pub fn close_primitive(
     finish_compressed_write(heap, operands[0])?;
     let outcome = with_conn(heap, operands[0], |state| {
         state.open = false;
-        if state.kind == ConnKind::Pipe && !state.readable {
+        let pipe_write = if state.kind == ConnKind::Pipe && !state.readable {
             Some((
                 state.path.clone().unwrap_or_default(),
                 std::mem::take(&mut state.pipe_buf),
             ))
         } else {
             None
-        }
+        };
+        (pipe_write, state.pipe_status)
     });
     match outcome {
-        Some(pipe_write) => {
+        Some((pipe_write, mut pipe_status)) => {
             if let Some((command, payload)) = pipe_write {
                 let child = std::process::Command::new("/bin/sh")
                     .arg("-c")
@@ -2720,7 +2726,9 @@ pub fn close_primitive(
                             use std::io::Write;
                             let _ = input.write_all(&payload);
                         }
-                        let _ = child.wait();
+                        if let Ok(status) = child.wait() {
+                            pipe_status = Some(status.code().unwrap_or(0));
+                        }
                     }
                     Err(e) => {
                         return Err(EvalError::Condition(format!(
@@ -2737,7 +2745,11 @@ pub fn close_primitive(
                 heap.io.connection_table[index] = None;
             }
             heap.eval.visible = false;
-            Ok(ValueId::NIL)
+            if let Some(status) = pipe_status {
+                Ok(heap.alloc(RObject::Integer(vec![status])))
+            } else {
+                Ok(ValueId::NIL)
+            }
         }
         None => Err(EvalError::TypeError("invalid connection").into()),
     }
@@ -3185,6 +3197,7 @@ pub fn rawconnection_primitive(
         kind: ConnKind::Raw,
         mode,
         pipe_buf: Vec::new(),
+        pipe_status: None,
         compression: None,
         compression_buf: Vec::new(),
     };
@@ -3346,6 +3359,7 @@ pub(super) fn text_connection(
         kind: ConnKind::Text,
         path: None,
         pipe_buf: Vec::new(),
+        pipe_status: None,
         compression: None,
         compression_buf: Vec::new(),
         positions: FilePositions::default(),

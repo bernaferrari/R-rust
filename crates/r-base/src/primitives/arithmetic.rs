@@ -4018,6 +4018,40 @@ pub fn range_primitive(
     preserve_range_attributes(heap, interner, result, source)
 }
 
+/// Copy GNU's `mostattributes(mmm) <- attributes(elts[[1L]])` onto a pmin/pmax
+/// result: preserves `dim` (and `dimnames`) when the product matches `len`,
+/// `names` when its length matches `len`, and other non-structural attributes.
+fn copy_pminmax_attributes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    result: ValueId,
+    source: ValueId,
+    len: usize,
+) -> Result<ValueId, RSignal> {
+    let mut out = result;
+    let mut dim_ok = false;
+    if let Some(dim) = get_attrib(heap, interner, source, "dim")
+        && let Some(RObject::Integer(dims)) = heap.object(dim)
+    {
+        let prod: i64 = dims.iter().map(|d| *d as i64).product();
+        if prod == len as i64 {
+            out = copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)?;
+            dim_ok = true;
+            if let Some(dn) = get_attrib(heap, interner, source, "dimnames") {
+                out =
+                    copy_with_attrib(heap, interner, out, "dimnames", dn).map_err(RSignal::from)?;
+            }
+        }
+    }
+    if !dim_ok
+        && let Some(names) = get_attrib(heap, interner, source, "names")
+        && vector_length(heap, names) == Some(len)
+    {
+        out = copy_with_attrib(heap, interner, out, "names", names).map_err(RSignal::from)?;
+    }
+    Ok(out)
+}
+
 /// pmin/pmax — elementwise extrema across the input vectors with recycling.
 /// NA poisons a position unless na.rm strips it; integer inputs stay integer.
 pub fn pminmax_primitive(
@@ -4107,7 +4141,8 @@ pub fn pminmax_primitive(
                 out.push(interner.intern_string(&text));
             }
         }
-        return Ok(heap.alloc(RObject::String(out)));
+        let res = heap.alloc(RObject::String(out));
+        return copy_pminmax_attributes(heap, interner, res, inputs[0], len);
     }
     let all_int = inputs.iter().all(|v| {
         matches!(
@@ -4159,7 +4194,8 @@ pub fn pminmax_primitive(
                 acc.unwrap_or(r_core::object::NA_INTEGER)
             });
         }
-        return Ok(heap.alloc(RObject::Integer(out)));
+        let res = heap.alloc(RObject::Integer(out));
+        return copy_pminmax_attributes(heap, interner, res, inputs[0], len);
     }
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
@@ -4186,7 +4222,8 @@ pub fn pminmax_primitive(
             acc.unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS))
         });
     }
-    Ok(heap.alloc(RObject::Real(out)))
+    let res = heap.alloc(RObject::Real(out));
+    copy_pminmax_attributes(heap, interner, res, inputs[0], len)
 }
 
 /// sin/cos/tan and the log10/log2/gamma family — GNU's do_math1 and

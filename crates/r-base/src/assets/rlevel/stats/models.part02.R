@@ -39,7 +39,7 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
     varnames <- character(max(0L, length(vars) - 1L))
     if (length(vars) >= 2L) {
         for (i in 2L:length(vars)) {
-            varnames[i - 1L] <- paste(deparse(vars[[i]]), collapse = " ")
+            varnames[i - 1L] <- deparse2(vars[[i]])
         }
     }
     names(variables) <- varnames
