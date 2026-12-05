@@ -1750,11 +1750,20 @@ pub(super) fn environment_assign_builtin(
             if env_is_null {
                 return Err(EvalError::TypeError("use of NULL environment is defunct").into());
             }
-            Ok(heap.alloc(RObject::Closure {
+            let (orig_attrib, orig_flags) = heap
+                .get(operands[0])
+                .map(|s| (s.attrib, s.flags))
+                .unwrap_or((ValueId::NIL, Default::default()));
+            let result = heap.alloc(RObject::Closure {
                 formals,
                 body,
                 env: operands[1],
-            }))
+            });
+            if let Some(slot) = heap.get_mut(result) {
+                slot.attrib = orig_attrib;
+                slot.flags = orig_flags;
+            }
+            Ok(result)
         }
         None if operands[0] == ValueId::NIL => {
             if env_is_null {
@@ -1787,6 +1796,8 @@ pub(super) fn rm_builtin(
     // forms with locked-environment errors surfacing.
     let _raw = raw_args(heap, args);
     let mut target_env = caller_env;
+    let mut explicit_envir = false;
+    let mut pos_val: Option<ValueId> = None;
     let mut list_names: Vec<String> = Vec::new();
     let mut positional_exprs: Vec<ValueId> = Vec::new();
     let mut cursor = args;
@@ -1806,6 +1817,14 @@ pub(super) fn rm_builtin(
             Some("envir") => {
                 let v = eval(heap, interner, car, caller_env)?;
                 target_env = force_if_promise(heap, interner, v)?;
+                explicit_envir = true;
+            }
+            Some("pos") => {
+                let v = eval(heap, interner, car, caller_env)?;
+                pos_val = Some(force_if_promise(heap, interner, v)?);
+            }
+            Some("inherits") => {
+                let _ = eval(heap, interner, car, caller_env)?;
             }
             Some("list") => {
                 let v = eval(heap, interner, car, caller_env)?;
@@ -1815,6 +1834,18 @@ pub(super) fn rm_builtin(
             _ => positional_exprs.push(car),
         }
         cursor = next;
+    }
+    if !explicit_envir && let Some(pv) = pos_val {
+        if matches!(heap.object(pv), Some(RObject::Environment { .. })) {
+            target_env = pv;
+        } else {
+            let as_env_args = heap.alloc(RObject::Pairlist {
+                car: pv,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            target_env = as_environment_builtin(heap, interner, as_env_args, caller_env)?;
+        }
     }
     let removal = |heap: &mut Heap, sym| -> Result<(), EvalError> {
         match r_core::env::remove(heap, target_env, sym) {

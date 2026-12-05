@@ -213,3 +213,168 @@ defaultPrototype <- function() {
     attributes(x) <- NULL
     x
 }
+
+## Wrap `value` (an SClassExtension S4 object) in list() before combining
+## with `contains` list slices so c() preserves list concatenation semantics.
+`.newDirectSuperclass<-` <- function(contains, class2, superclasses2, value) {
+    superclasses <- names(contains)
+    if (length(superclasses2) == 0 || length(superclasses) == 0 ||
+        all(is.na(match(superclasses2, superclasses))))
+        contains[[class2]] <- value
+    else {
+        sq <- seq_along(superclasses)
+        before <- (sq[match(superclasses, superclasses2, 0L) > 0L])[[1L]]
+        contains <- c(contains[sq < before], list(value), contains[sq >= before])
+        superclasses <- c(superclasses[sq < before], class2,
+                          superclasses[sq >= before])
+        names(contains) <- superclasses
+    }
+    contains
+}
+
+## GNU verbatim methods::isGeneric from src/library/methods/R/Methods.R.
+isGeneric <- function(f, where = topenv(parent.frame()), fdef = NULL, getName = FALSE)
+{
+    if (is.null(fdef) && missing(where)) {
+        fdef <- .getGenericFromCache(f, where)
+        if (!is.null(fdef))
+            return(if (getName) fdef@generic else TRUE)
+    }
+    if (is.null(fdef))
+        fdef <- getFunction(f, where = where, mustFind = FALSE)
+    if (is.null(fdef))
+        return(FALSE)
+    if (is.primitive(fdef)) {
+        gen <- genericForBasic(.primname(fdef), mustFind = FALSE)
+        return(
+            if (is.function(gen) && length(names(.getMethodsTable(gen))) > 1L)
+                if (getName) gen@generic else TRUE
+            else FALSE)
+    }
+    if (!is(fdef, "genericFunction"))
+        return(FALSE)
+    gen <- fdef@generic
+    if (missing(f) || .identC(gen, f)) {
+        if (getName) gen else TRUE
+    } else {
+        warning(gettextf(
+            "fdef appears to be a generic function, but with generic name %s instead of %s",
+            sQuote(gen), sQuote(f)),
+            domain = NA)
+        FALSE
+    }
+}
+
+## GNU verbatim methods::slotNames — handles classRepresentation objects,
+## character class names, and S4/S3 instances uniformly (including S4 classes
+## whose .Data part is character, such as "signature").
+.rportSlotNames <- function(x) {
+    if (is(x, "classRepresentation"))
+        classDef <- x
+    else if (is.character(x) && length(x) == 1L && !isS4(x))
+        classDef <- getClassDef(x)
+    else
+        classDef <- getClassDef(class(x)[[1L]])
+    if (is.null(classDef))
+        character()
+    else
+        as.character(names(classDef@slots))
+}
+
+## GNU verbatim methods::validObject — checks slots, superclass validity
+## methods, own validity method, test=, and complete=.
+.rportValidObject <- function(object, test = FALSE, complete = FALSE) {
+    Class <- class(object)
+    classDef <- getClassDef(Class)
+    if (is.null(classDef))
+        return(TRUE)
+    where <- .classEnv(classDef)
+    anyStrings <- function(x) if (isTRUE(x)) character() else x
+    errors <- character()
+    slotTypes <- classDef@slots
+    slotNames <- names(slotTypes)
+    attrNames <- c(".Data", ".S3Class", names(attributes(object)))
+    if (anyNA(idx <- match(slotNames, attrNames))) {
+        badSlots <- is.na(idx)
+        errors <-
+            c(errors,
+              paste("slots in class definition but not in object:",
+                    paste0('"', slotNames[badSlots], '"', collapse = ", ")))
+        slotTypes <- slotTypes[!badSlots]
+        slotNames <- slotNames[!badSlots]
+    }
+    for (i in seq_along(slotTypes)) {
+        classi <- slotTypes[[i]]
+        classDefi <- getClassDef(classi, where = where)
+        if (is.null(classDefi)) {
+            errors <- c(errors,
+                        paste0("undefined class for slot \"", slotNames[[i]],
+                               "\" (\"", classi, "\")"))
+            next
+        }
+        namei <- slotNames[[i]]
+        sloti <- try(switch(namei,
+                            .S3Class = S3Class(object),
+                            slot(object, namei)
+                            ), silent = TRUE)
+        if (inherits(sloti, "try-error")) {
+            errors <- c(errors, sloti)
+            next
+        }
+        ok <- possibleExtends(class(sloti), classi, ClassDef2 = classDefi)
+        if (isFALSE(ok)) {
+            errors <- c(errors,
+                        paste0("invalid object for slot \"", slotNames[[i]],
+                               "\" in class \"", Class,
+                               "\": got class \"", class(sloti)[[1L]],
+                               "\", should be or extend class \"", classi, "\""))
+            next
+        }
+        if (!complete)
+            next
+        errori <- anyStrings(Recall(sloti, TRUE, TRUE))
+        if (length(errori)) {
+            errori <- paste0("In slot \"", slotNames[[i]],
+                             "\" of class \"", class(sloti), "\": ", errori)
+            errors <- c(errors, errori)
+        }
+    }
+    extends <- rev(classDef@contains)
+    for (i in seq_along(extends)) {
+        exti <- extends[[i]]
+        superClass <- exti@superClass
+        if (!exti@simple && !is(object, superClass))
+            next
+        superDef <- getClassDef(superClass)
+        if (is.null(superDef)) {
+            errors <- c(errors,
+                        paste0("superclass \"", superClass,
+                               "\" not defined in the environment of the object's class"))
+            break
+        }
+        validityMethod <- superDef@validity
+        if (is.function(validityMethod)) {
+            errors <- c(errors, anyStrings(validityMethod(as(object, superClass))))
+            if (length(errors))
+                break
+        }
+    }
+    validityMethod <- classDef@validity
+    if (length(errors) == 0L && is.function(validityMethod)) {
+        errors <- c(errors, anyStrings(validityMethod(object)))
+    }
+    if (length(errors)) {
+        if (test)
+            errors
+        else {
+            msg <- gettextf("invalid class %s object", dQuote(Class))
+            if (length(errors) > 1L)
+                stop(paste(paste0(msg, ":"),
+                           paste(seq_along(errors), errors, sep = ": "),
+                           collapse = "\n"), domain = NA)
+            else stop(msg, ": ", errors, domain = NA)
+        }
+    } else {
+        TRUE
+    }
+}

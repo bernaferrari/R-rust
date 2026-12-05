@@ -1549,9 +1549,6 @@ pub fn apply_closure_with_bindings(
     bindings: &[(crate::intern::SymId, ValueId)],
 ) -> EvalResult {
     let frame = env::new_environment(heap, closure_env);
-    for &(symbol, value) in bindings {
-        let _ = env::define(heap, frame, symbol, value);
-    }
     // A closure activation owns more state than the heap context records
     // before its body starts (and again after the context pops for on.exit):
     // the fresh frame, the incoming argument chain, and the closure pieces
@@ -1577,6 +1574,9 @@ pub fn apply_closure_with_bindings(
     // machinery's vectors on every level.
     let (supplied, nargs) =
         bind_closure_arguments(heap, interner, formals, args, caller_env, frame)?;
+    for &(symbol, value) in bindings {
+        let _ = env::define(heap, frame, symbol, value);
+    }
 
     // The context entry GNU's sys.* family reads — pushed for the body
     // evaluation exactly as GNU's context stack, popped on every exit.

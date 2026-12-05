@@ -142,9 +142,16 @@ pub fn setclass_primitive(
                         Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}"
                     )
             });
-            heap.eval
-                .s4_classes
-                .insert(class_name, (slots, contains_first, validity));
+            let is_virtual = get_attrib(heap, interner, def, "virtual")
+                .and_then(|v| first_as_logical(heap, v))
+                .is_some_and(|b| b != 0);
+            if is_virtual {
+                heap.eval.s4_classes.remove(&class_name);
+            } else {
+                heap.eval
+                    .s4_classes
+                    .insert(class_name, (slots, contains_first, validity));
+            }
         }
     }
     heap.eval.visible = false;
@@ -405,21 +412,31 @@ pub fn s4_slot_get(
     let internal_names_metadata = positional_slots
         .as_ref()
         .is_some_and(|slots| slots.as_slice() == names_attribute.as_slice());
-    if heap.get(obj).is_some_and(|s| s.flags.s4) {
-        if let Some(value) = get_attrib(heap, interner, obj, slot_name)
-            && !(slot_name == "names" && internal_names_metadata)
+    if (heap.get(obj).is_some_and(|s| s.flags.s4)
+        || get_attrib(heap, interner, obj, "class").is_some())
+        && let Some(value) = get_attrib(heap, interner, obj, slot_name)
+        && !(slot_name == "names" && internal_names_metadata)
+        && !(slot_name == "class" && !heap.get(obj).is_some_and(|s| s.flags.s4))
+    {
+        return Ok(
+            if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
+            {
+                ValueId::NIL
+            } else {
+                value
+            },
+        );
+    }
+    // GNU's .Data pseudo-slot exactly: a class containing a data part reads
+    // its payload with structural vector attributes preserved and S4 class/slot
+    // attributes stripped.
+    if slot_name == ".Data" {
+        if get_attrib(heap, interner, obj, "class").is_none()
+            && !heap.get(obj).is_some_and(|slot| slot.flags.s4)
         {
-            return Ok(
-                if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
-                {
-                    ValueId::NIL
-                } else {
-                    value
-                },
-            );
+            return Ok(obj);
         }
-        if slot_name == ".Data"
-            && let Some(body) = heap.object(obj).cloned()
+        if let Some(body) = heap.object(obj).cloned()
             && !matches!(body, RObject::S4Object)
         {
             let mut kept: Vec<(ValueId, ValueId)> = Vec::new();
@@ -451,39 +468,6 @@ pub fn s4_slot_get(
                 slot.attrib = attrib;
             }
             return Ok(result);
-        }
-    }
-    // GNU's .Data pseudo-slot exactly: a class containing list reads its
-    // data part — the object's own payload elements — rather than any
-    // named slot, the class attribute stripping from the answer.
-    if slot_name == ".Data" {
-        // methods::getDataPart answers the object itself when no class
-        // definition carries slots; this is the ordinary unclassed atomic
-        // vector lattice (`letters@.Data` is exactly `letters`).
-        if get_attrib(heap, interner, obj, "class").is_none()
-            && !heap.get(obj).is_some_and(|slot| slot.flags.s4)
-        {
-            return Ok(obj);
-        }
-        let class_name = match get_attrib(heap, interner, obj, "class") {
-            Some(id) => match heap.object(id) {
-                Some(RObject::String(vals)) if !vals.is_empty() => {
-                    interner.string_text(vals[0]).to_string()
-                }
-                _ => String::new(),
-            },
-            None => String::new(),
-        };
-        if !class_name.is_empty() && s4_inherits(heap, &class_name, "list") {
-            let cloned = match heap.object(obj) {
-                Some(RObject::List(items)) => items.clone(),
-                _ => Vec::new(),
-            };
-            // The payload answers as a plain list: element names carry,
-            // the S4 class does not — mutating the fresh object's chain
-            // exactly as copy-on-write arranges.
-            let payload = heap.alloc(RObject::List(cloned));
-            return Ok(payload);
         }
     }
     // Positional S4 objects resolve through the class definition rather
@@ -669,10 +653,61 @@ pub fn s4_slot_set(
                 .object(value)
                 .cloned()
                 .ok_or(EvalError::TypeError("invalid data part"))?;
-            let attrs = heap.get(obj).unwrap().attrib;
+            // Preserve S4 slots/class from `obj`, while updating structural
+            // data-part attributes (`names`, `dim`, `dimnames`, `tsp`) from
+            // `value` matching GNU's set_data_part().
+            let mut val_struct: Vec<(String, ValueId, ValueId)> = Vec::new();
+            let mut vcursor = heap.get(value).map(|s| s.attrib).unwrap_or(ValueId::NIL);
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, vcursor) {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                    let aname = interner.symbol_name(*name).to_string();
+                    if matches!(aname.as_str(), "dim" | "dimnames" | "names" | "tsp") {
+                        val_struct.push((aname, tag, car));
+                    }
+                }
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                vcursor = cdr;
+            }
+            let mut entries: Vec<(ValueId, ValueId)> = Vec::new();
+            let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut ocursor = heap.get(obj).map(|s| s.attrib).unwrap_or(ValueId::NIL);
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, ocursor) {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                    let aname = interner.symbol_name(*name).to_string();
+                    if let Some((_, vtag, vcar)) = val_struct.iter().find(|(n, _, _)| n == &aname) {
+                        entries.push((*vtag, *vcar));
+                        used.insert(aname);
+                    } else if matches!(aname.as_str(), "dim" | "dimnames" | "tsp") {
+                        // Drop stale structural dims from the old data part.
+                    } else {
+                        entries.push((tag, car));
+                    }
+                } else {
+                    entries.push((tag, car));
+                }
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                ocursor = cdr;
+            }
+            for (aname, vtag, vcar) in val_struct {
+                if !used.contains(&aname) {
+                    entries.push((vtag, vcar));
+                }
+            }
+            let mut new_attrib = ValueId::NIL;
+            for (tag, car) in entries.into_iter().rev() {
+                new_attrib = heap.alloc(RObject::Pairlist {
+                    car,
+                    cdr: new_attrib,
+                    tag,
+                });
+            }
             let result = heap.alloc(body);
             let slot = heap.get_mut(result).unwrap();
-            slot.attrib = attrs;
+            slot.attrib = new_attrib;
             slot.flags.s4 = true;
             return Ok(result);
         }
@@ -728,8 +763,9 @@ pub fn s4_slot_set(
     Err(EvalError::TypeError("slot does not exist").into())
 }
 
-/// slotNames(x) — definition-order slot names: the character form reads
-/// the registry, the object form identical through its class.
+/// slotNames(x) — delegate to GNU's methods:::.rportSlotNames so baked
+/// classes, classRepresentation objects, character names, and instances all
+/// match GNU R.
 pub fn slotnames_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -737,23 +773,26 @@ pub fn slotnames_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let class_name = if let Some(name) = string_operand(heap, interner, operands[0]) {
-        name
-    } else {
-        match get_attrib(heap, interner, operands[0], "class") {
-            Some(c) => string_vec(heap, interner, c)
-                .into_iter()
-                .next()
-                .unwrap_or_default(),
-            None => String::new(),
-        }
-    };
-    let slots = s4_all_slots(heap, &class_name);
-    let out: Vec<r_core::intern::InternedStr> = slots
-        .iter()
-        .map(|(n, _)| interner.intern_string(n))
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
+    let ns = heap.packages.package_registry["methods"];
+    let helper = interner.intern_symbol(".rportSlotNames");
+    let binding = r_core::env::lookup_in_frame(heap, ns, helper)
+        .ok_or(EvalError::TypeError("missing methods .rportSlotNames"))?;
+    let prom = heap.alloc(RObject::Promise {
+        expr: operands[0],
+        env: caller_env,
+        value: operands[0],
+    });
+    let cdr = heap.alloc(RObject::Pairlist {
+        car: prom,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let call = heap.alloc(RObject::Language {
+        car: binding.value,
+        cdr,
+        tag: ValueId::NIL,
+    });
+    eval(heap, interner, call, caller_env)
 }
 
 pub(super) fn validobject_builtin(
@@ -762,44 +801,65 @@ pub(super) fn validobject_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's validObject exactly: the class validity closure
-    // invokes with the object — TRUE answers valid, a character
-    // vector errors carrying its messages.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let class_name = match get_attrib(heap, interner, operands[0], "class") {
-        Some(id) => match heap.object(id) {
-            Some(RObject::String(vals)) if !vals.is_empty() => {
-                interner.string_text(vals[0]).to_string()
+    let roots = heap.eval.eval_roots.frame();
+    let mut forwarded: Vec<(Option<String>, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                let s = interner.symbol_name(*name).to_string();
+                if s.is_empty() { None } else { Some(s) }
             }
-            _ => String::new(),
-        },
-        None => String::new(),
-    };
-    let validity = heap
-        .eval
-        .s4_classes
-        .get(&class_name)
-        .and_then(|(_, _, v)| *v);
-    match validity {
-        Some(fun) => {
-            let verdict = apply_closure_value(heap, interner, fun, &[operands[0]], caller_env)?;
-            match heap.object(verdict) {
-                Some(RObject::Logical(vals)) if vals.first().copied() == Some(1) => {
-                    Ok(heap.alloc(RObject::Logical(vec![1])))
-                }
-                Some(RObject::String(vals)) => {
-                    let messages: Vec<String> = vals
-                        .iter()
-                        .map(|v| interner.string_text(*v).to_string())
-                        .collect();
-                    Err(EvalError::Condition(messages.join("\n")).into())
-                }
-                _ => Err(EvalError::Condition("invalid object".to_string()).into()),
-            }
+            _ => None,
+        };
+        if car == ValueId::MISSING {
+            forwarded.push((tag_name, ValueId::MISSING));
+        } else {
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, evaluated)?;
+            roots.protect(v);
+            forwarded.push((tag_name, v));
         }
-        // No validity method: the object is valid exactly as GNU.
-        None => Ok(heap.alloc(RObject::Logical(vec![1]))),
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
     }
+    let mut call_args = ValueId::NIL;
+    for (name, value) in forwarded.into_iter().rev() {
+        let tag = match name {
+            Some(ref s) => {
+                let sym = interner.intern_symbol(s);
+                evaluation::name_sym_obj(heap, interner, sym)
+            }
+            None => ValueId::NIL,
+        };
+        let car = if value == ValueId::MISSING {
+            ValueId::MISSING
+        } else {
+            heap.alloc(RObject::Promise {
+                expr: value,
+                env: caller_env,
+                value,
+            })
+        };
+        call_args = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: call_args,
+            tag,
+        });
+    }
+    roots.protect(call_args);
+    let ns = heap.packages.package_registry["methods"];
+    let helper = interner.intern_symbol(".rportValidObject");
+    let binding = r_core::env::lookup_in_frame(heap, ns, helper)
+        .ok_or(EvalError::TypeError("missing methods .rportValidObject"))?;
+    let call = heap.alloc(RObject::Language {
+        car: binding.value,
+        cdr: call_args,
+        tag: ValueId::NIL,
+    });
+    eval(heap, interner, call, caller_env)
 }
 
 /// Resolve an `@.<class>` S3 method through the user-visible chain and
@@ -1385,8 +1445,13 @@ pub(super) fn standard_generic(
                 cdr,
                 tag: ValueId::NIL,
             });
-            let cval = eval(heap, interner, dots_call, caller_env)
-                .map_err(|err| wrap_arg_err("...", err))?;
+            let saved_handlers = std::mem::take(&mut heap.conditions.calling_handlers);
+            let eval_res = eval(heap, interner, dots_call, caller_env);
+            heap.conditions.calling_handlers = saved_handlers;
+            let cval = eval_res.map_err(|err| {
+                heap.conditions.error_signaled = false;
+                wrap_arg_err("...", err)
+            })?;
             let cstr = string_operand(heap, interner, cval).unwrap_or_else(|| "missing".into());
             (cval, cstr)
         } else {
@@ -1397,8 +1462,13 @@ pub(super) fn standard_generic(
                     if b.value != ValueId::MISSING
                         && !heap.eval.missing_formals.contains(&(caller_env, sym)) =>
                 {
-                    let object = read_binding(heap, interner, b, caller_env)
-                        .map_err(|err| wrap_arg_err(arg, err))?;
+                    let saved_handlers = std::mem::take(&mut heap.conditions.calling_handlers);
+                    let eval_res = read_binding(heap, interner, b, caller_env);
+                    heap.conditions.calling_handlers = saved_handlers;
+                    let object = eval_res.map_err(|err| {
+                        heap.conditions.error_signaled = false;
+                        wrap_arg_err(arg, err)
+                    })?;
                     let class = attributes::data_class(heap, interner, object);
                     let cstr =
                         string_operand(heap, interner, class).unwrap_or_else(|| "NULL".into());

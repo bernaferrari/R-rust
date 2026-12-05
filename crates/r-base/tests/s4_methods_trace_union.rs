@@ -78,3 +78,83 @@ cat("ok\n")
         .expect("S4 methods trace/union/sealed/callNextMethod checks");
     assert_eq!(output, "[1] \"f\"\n[1] \"g\"\nok\n");
 }
+
+#[test]
+fn s4_generic_trace_s3_fun_trace_valid_object_is_generic_and_arg_err_match_gnu() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            r#"
+library(methods)
+
+## trace on a generic modifies formal bindings seen by the dispatched method
+f <- function(x, y) c(x, y)
+xy <- 0
+setGeneric("f")
+setMethod("f", c("character", "character"), function(x, y) paste(x, y))
+invisible(trace("f", quote(x <- c("A", x)), exit = quote(xy <<- c(x, "Z")), print = FALSE))
+stopifnot(identical(f(4, 5), c("A", 4, 5)), identical(xy, c("A", 4, "Z")))
+stopifnot(identical(f("B", "C"), paste(c("A", "B"), "C")), identical(xy, c("A", "B", "Z")))
+removeGeneric("f")
+
+## trace() on S3-classed functions preserves class, slots, and invocation
+setOldClass(c("myfun", "function"))
+sf <- structure(function(x) x, class = c("myfun", "function"))
+n <- 0
+suppressMessages(invisible(trace("sf", quote(n <<- n + 1), print = FALSE)))
+sf1 <- sf(1)
+untrace("sf")
+stopifnot(identical(sf1, 1), identical(n, 1), identical(class(sf), c("myfun", "function")),
+          identical(sf(2), 2), identical(n, 1))
+
+## trace(coerce) + untrace restores identical method definition including signature names
+trr <- quote(list(.Generic, .Method, .defined, .target))
+sig <- c("ANY", "logical")
+m0 <- selectMethod(coerce, signature = sig)
+a0 <- as(0, "logical")
+invisible(trace(coerce, tracer = trr, signature = sig))
+m1 <- selectMethod(coerce, signature = sig)
+a1 <- as(0, "logical")
+untrace(coerce, signature = sig)
+m2 <- selectMethod(coerce, signature = sig)
+stopifnot(is(m0, "MethodDefinition"), !is(m0, "MethodDefinitionWithTrace"),
+          is(m1, "MethodDefinitionWithTrace"), identical(m0, m2), identical(a0, a1))
+
+## removeClass removes sealed class via rm(..., pos = env)
+setClass("RemFoo", slots = c(name = "character"), sealed = TRUE)
+stopifnot(isSealedClass("RemFoo"), removeClass("RemFoo"))
+setClass("RemFoo")
+sealClass("RemFoo")
+stopifnot(isSealedClass("RemFoo"), removeClass("RemFoo"))
+
+## isGeneric with where= and show(`body<-`)
+stopifnot(isGeneric("body<-", getNamespace("methods")))
+stopifnot(any(grepl("showMethods(`body<-`)", utils::capture.output(show(`body<-`)), fixed = TRUE)))
+
+## setGeneric preserves standardGeneric S4 class across environment<-
+setGeneric("myQQ", function(x, y, ...) standardGeneric("myQQ"))
+stopifnot(is(myQQ, "standardGeneric"), identical(myQQ@signature, c("x", "y")))
+
+## slotNames on S4 character subclass ("signature") and validObject on factor
+sg <- new("signature", x = "numeric")
+stopifnot(all(c("package", "names") %in% slotNames(sg)))
+good_f <- factor(c("a", "b"))
+stopifnot(identical(slot(good_f, "levels"), c("a", "b")), isTRUE(validObject(good_f)))
+bad_f <- structure(1:2, levels = 1:2, class = "factor")
+bad_err <- tryCatch(validObject(bad_f), error = conditionMessage)
+stopifnot(is.character(bad_err), nzchar(bad_err))
+
+## argument evaluation errors during method selection carry GNU's wrapper
+eg <- function(x) x
+setGeneric("eg")
+setMethod("eg", signature("NULL"), function(x) NULL)
+err <- tryCatch(eg(stop("this is mentioned")), error = identity)
+stopifnot(identical(err$message,
+    "error in evaluating the argument 'x' in selecting a method for function 'eg': this is mentioned"))
+
+cat("ok2\n")
+"#,
+        )
+        .expect("S4 Milestone 3 regression checks");
+    assert!(output.ends_with("ok2\n"), "unexpected output: {output:?}");
+}
