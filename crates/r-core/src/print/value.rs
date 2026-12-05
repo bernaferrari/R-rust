@@ -778,6 +778,12 @@ fn format_value_in_context(
             ));
             return out;
         }
+        RObject::External(payload) => {
+            return format!(
+                "<pointer: 0x{:x}>",
+                std::rc::Rc::as_ptr(payload) as *const () as usize
+            );
+        }
         _ => return "<object>".to_string(),
     };
     // Zero-extent tables have no printable cells; print.table's descriptive

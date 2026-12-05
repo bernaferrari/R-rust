@@ -69,7 +69,7 @@ str.default <- function(object, ..., give.head = TRUE) {
             } else if (typeof(z) == "character") {
                 paste(ifelse(is.na(vals), "NA", paste0('"', vals, '"')), collapse = " ")
             } else {
-                paste(format(vals, trim = TRUE), collapse = " ")
+                paste(format(vals, trim = TRUE, digits = 3, drop0trailing = TRUE), collapse = " ")
             }
             rng <- if (n > 1) paste0("[1:", n, "] ") else ""
             paste0(typ, " ", rng, body)
@@ -192,7 +192,7 @@ str.default <- function(object, ..., give.head = TRUE) {
                     } else if (typeof(x) == "character") {
                         paste(ifelse(is.na(vals), "NA", paste0('"', vals, '"')), collapse = " ")
                     } else {
-                        paste(format(vals, trim = TRUE), collapse = " ")
+                        paste(format(vals, trim = TRUE, digits = 3, drop0trailing = TRUE), collapse = " ")
                     }
                     cat(body, "\n", sep = "")
                 } else {

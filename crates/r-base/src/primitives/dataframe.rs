@@ -1609,14 +1609,32 @@ pub fn as_data_frame_primitive(
         return build_data_frame(heap, interner, items, names);
     }
     // Atomic vector: one column named exactly as GNU's deparse of the
-    // argument — the simple forms use the vector itself unnamed.
+    // argument — as.data.frame.vector's keyword-only nm override wins.
     let len = vector_length(heap, x).unwrap_or(0);
     if len > 0 {
-        let mut column_name = if raw != ValueId::NIL {
-            r_core::print::deparse(heap, interner, raw)
-        } else {
-            "x".to_string()
-        };
+        let mut nm_override = None;
+        let mut cursor = args;
+        let mut position = 0usize;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            position += 1;
+            let tagged_nm = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "nm");
+            if position > 1 && tagged_nm {
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let value = force_if_promise(heap, interner, evaluated)?;
+                nm_override = string_operand(heap, interner, value);
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        let mut column_name = nm_override.unwrap_or_else(|| {
+            if raw != ValueId::NIL {
+                r_core::print::deparse(heap, interner, raw)
+            } else {
+                "x".to_string()
+            }
+        });
         if column_name.is_empty() {
             column_name = "x".to_string();
         }

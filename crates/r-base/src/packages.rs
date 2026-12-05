@@ -377,7 +377,7 @@ pub(crate) fn builtin_package_path(
     name: &str,
 ) -> ValueId {
     heap.alloc(RObject::String(vec![
-        interner.intern_string(&format!("<builtin:{name}>")),
+        interner.intern_string(&format!("{}/{name}", crate::assets::BAKED_LIBRARY_ROOT)),
     ]))
 }
 

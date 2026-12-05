@@ -1,5 +1,6 @@
 # GNU's aov exactly — the lm arrangement with the aov class lattice.
 aov <- function(formula, data, ...) {
+    Call <- match.call()
     Terms <- if (missing(data)) terms(formula, "Error") else terms(formula, "Error", data = data)
     variables <- attr(Terms, "variables")
     errorterm <- NULL
@@ -45,6 +46,7 @@ aov <- function(formula, data, ...) {
     } else {
         fit <- if (missing(data)) lm(formula) else lm(formula, data)
     }
+    fit$call <- Call
     class(fit) <- if (inherits(fit, "mlm")) c("maov", "aov", "mlm", "lm") else c("aov", "lm")
     fit
 }
