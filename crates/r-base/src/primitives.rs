@@ -1587,6 +1587,9 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "Recall" => {
+                                    return evaluation::recall_builtin(heap, interner, caller_env);
+                                }
                                 "readDCF" => {
                                     return read_dcf_primitive(
                                         heap, interner, inner_args, caller_env,

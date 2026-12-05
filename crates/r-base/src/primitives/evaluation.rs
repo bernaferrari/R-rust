@@ -1662,6 +1662,44 @@ pub(super) fn withvisible_builtin(
     copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
 }
 
+/// GNU's .Internal(Recall(...)) lattice. The public Recall closure's own
+/// activation supplies the replacement argument promises; the closure
+/// activation immediately beneath it is the recursive target.
+pub(super) fn recall_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    _caller_env: ValueId,
+) -> EvalResult {
+    let recall_error = || {
+        RSignal::Error(EvalError::Condition(
+            "'Recall' called from outside a closure".to_string(),
+        ))
+    };
+    let len = heap.eval.contexts.len();
+    if len < 2 {
+        return Err(recall_error());
+    }
+    let recall_ctx = heap.eval.contexts[len - 1];
+    let target_ctx = heap.eval.contexts[len - 2];
+    let Some(RObject::Closure { formals, body, env }) = heap.object(target_ctx.closure).cloned()
+    else {
+        return Err(recall_error());
+    };
+    r_core::eval::apply_closure_with_bindings(
+        heap,
+        interner,
+        formals,
+        body,
+        env,
+        recall_ctx.supplied,
+        target_ctx.callenv,
+        target_ctx.call,
+        target_ctx.closure,
+        Some(target_ctx.callenv),
+        &[],
+    )
+}
+
 /// GNU Exec(expr, envir) without a tail-call jump target: evaluate the
 /// call expression in the requested environment exactly as the non-jump
 /// fallback in do_tailcall arranges.

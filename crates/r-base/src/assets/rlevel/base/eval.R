@@ -6,3 +6,7 @@
 # wrapper, and eval.parent/evalq ride the eval envir machinery.
 force <- function(x) x
 
+# GNU base/R/eval.R exactly: recursive self-calls route through the
+# internal recall machinery rather than a named self reference.
+Recall <- function(...) .Internal(Recall(...))
+
