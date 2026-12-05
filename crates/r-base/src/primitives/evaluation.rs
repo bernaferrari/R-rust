@@ -1399,15 +1399,21 @@ pub fn substitute_in_tree(
             let new_cdr = substitute_in_tree(heap, interner, cdr, env);
             let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
             for (dot_car, dot_tag) in cells {
-                let substituted = match heap.object(dot_car) {
-                    Some(RObject::Promise {
-                        expr: promise_expr, ..
-                    }) if *promise_expr != ValueId::MISSING => {
-                        substitute_in_tree(heap, interner, *promise_expr, env)
+                // GNU's substituteList(h, R_NilValue) (`coerce.c:2866`):
+                // splice each dot promise's unevaluated expression directly
+                // without re-substituting in `env` (which would recurse
+                // infinitely when a dot expression itself contains `...`).
+                let mut value = dot_car;
+                while let Some(RObject::Promise {
+                    expr: promise_expr, ..
+                }) = heap.object(value)
+                {
+                    if *promise_expr == ValueId::MISSING {
+                        break;
                     }
-                    _ => substitute_in_tree(heap, interner, dot_car, env),
-                };
-                expanded.push((substituted, dot_tag));
+                    value = *promise_expr;
+                }
+                expanded.push((value, dot_tag));
             }
             let mut tail = new_cdr;
             for (expanded_car, expanded_tag) in expanded.iter().rev() {

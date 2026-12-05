@@ -130,57 +130,82 @@ pub fn matrix_primitive(
         }
     };
     // Recycle the data vector to the matrix extent — same-type copying.
-    let result = match heap.object(data) {
+    // Empty data with positive target extent fills with GNU's type-specific
+    // missing value (NA / 0x00 / NULL) rather than indexing empty slices.
+    let result = match heap.object(data).cloned() {
         Some(RObject::Real(values)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(values[src_pos(i) % values.len().max(1)]);
-            }
+            let out = if values.is_empty() {
+                vec![f64::from_bits(r_core::object::NA_REAL_BITS); total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
             heap.alloc(RObject::Real(out))
         }
         Some(RObject::Integer(values)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(values[src_pos(i) % values.len().max(1)]);
-            }
+            let out = if values.is_empty() {
+                vec![r_core::object::NA_INTEGER; total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
             heap.alloc(RObject::Integer(out))
         }
         Some(RObject::Logical(values)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(values[src_pos(i) % values.len().max(1)]);
-            }
+            let out = if values.is_empty() {
+                vec![r_core::object::NA_INTEGER; total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
             heap.alloc(RObject::Logical(out))
         }
         Some(RObject::String(values)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(values[src_pos(i) % values.len().max(1)]);
-            }
+            let out = if values.is_empty() {
+                let na = interner.intern_string("\0NA");
+                vec![na; total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
             heap.alloc(RObject::String(out))
         }
         Some(RObject::Complex(values)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(values[src_pos(i) % values.len().max(1)]);
-            }
+            let out = if values.is_empty() {
+                let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+                vec![r_core::object::RComplex { r: na, i: na }; total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
             heap.alloc(RObject::Complex(out))
         }
         Some(RObject::Raw(values)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(values[src_pos(i) % values.len().max(1)]);
-            }
+            let out = if values.is_empty() {
+                vec![0u8; total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
             heap.alloc(RObject::Raw(out))
         }
         Some(RObject::List(values)) => {
             // GNU treats a list as a vector payload here exactly as
             // matrix(list(...)) requires — recycling the cell references
             // rather than rejecting the payload as non-atomic.
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(values[src_pos(i) % values.len().max(1)]);
-            }
+            let out = if values.is_empty() {
+                vec![ValueId::NIL; total]
+            } else {
+                (0..total)
+                    .map(|i| values[src_pos(i) % values.len()])
+                    .collect()
+            };
             heap.alloc(RObject::List(out))
         }
         _ => return Err(EvalError::TypeError("matrix data must be atomic").into()),
