@@ -115,8 +115,15 @@ as.Date.POSIXlt <- function(x, ...) {
     ok <- is.finite(total) & is.finite(dd)
     ny <- ifelse(ok, total %/% 12, 1970)
     nm <- ifelse(ok, total %% 12 + 1, 1)
-    first <- as.Date(sprintf("%04d-%02d-01", ny, nm))
-    out <- as.numeric(first) + dd - 1
+    ## POSIXlt2Date is a civil arithmetic conversion, not a character
+    ## round-trip: signed and wider-than-four-digit years are valid here
+    ## even though as.Date.character deliberately rejects their ambiguous
+    ## textual form. datetime.R's proleptic civil helper supplies GNU's
+    ## epoch-day lattice exactly.
+    first <- vapply(seq_along(ny), function(i) {
+        if (ok[i]) .rportDaysFromCivil(ny[i], nm[i], 1) else NA_real_
+    }, numeric(1))
+    out <- first + dd - 1
     out[!ok] <- NA_real_
     out <- structure(out, class = "Date")
     names(out) <- names(x)

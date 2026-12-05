@@ -685,15 +685,26 @@ pub fn as_posixlt_primitive(
                     // offset reading the civil components, gmtoff carrying the
                     // instant's own offset exactly as the tz lattice arranges.
                     let scaled = if v.is_finite() { v * scale } else { v };
-                    let offset = crate::strptime::tz_offset_at(&zone, scaled);
+                    let offset = if is_date {
+                        0.0
+                    } else {
+                        crate::strptime::tz_offset_at(&zone, scaled)
+                    };
                     let mut row = crate::strptime::broken_from_epoch(if scaled.is_finite() {
                         scaled + offset
                     } else {
                         scaled
                     });
                     row.gmtoff = offset;
-                    row.isdst = i64::from(crate::strptime::zone_isdst_at(&zone, scaled));
-                    if scaled.is_finite()
+                    row.isdst = if is_date {
+                        0
+                    } else {
+                        i64::from(crate::strptime::zone_isdst_at(&zone, scaled))
+                    };
+                    if is_date {
+                        row.zone_override =
+                            Some(if zone.is_empty() { "UTC" } else { &zone }.to_string());
+                    } else if scaled.is_finite()
                         && let Some(abbrev) = crate::strptime::zone_abbrev_at(&zone, scaled)
                     {
                         // The era-aware element zone exactly as GNU's

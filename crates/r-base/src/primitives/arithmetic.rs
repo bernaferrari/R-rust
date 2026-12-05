@@ -1206,7 +1206,10 @@ fn fold_real_arithmetic(op: PrimitiveId, a: &[f64], b: &[f64]) -> Vec<f64> {
             if y == 0.0 {
                 f64::NAN
             } else {
-                x - y * (x / y).trunc()
+                // GNU defines real %% through the floor lattice exactly as
+                // the documentation arranges — unlike C fmod, the remainder
+                // carries the divisor's sign for opposing signs.
+                x - y * (x / y).floor()
             }
         }),
         _ => fold_real(a, b, |x, y| x / y),
