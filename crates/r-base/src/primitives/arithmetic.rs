@@ -1,6 +1,40 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Evaluate every actual operand of an Ops call before entering the
+/// primitive body. GNU builtins evaluate the whole actual-argument spine;
+/// do_arith/do_relop then attempt group dispatch before checking binary
+/// arity. That ordering is observable because a one-argument dispatched
+/// method can simply leave its second formal missing.
+fn eval_ops_operands(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<Vec<ValueId>, RSignal> {
+    let mut operands = Vec::new();
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        let (car, cdr) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+            _ => break,
+        };
+        if car == ValueId::MISSING {
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
+            );
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        operands.push(materialize_operand(heap, forced)?);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    Ok(operands)
+}
+
 pub fn arithmetic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -94,14 +128,21 @@ pub fn arithmetic(
             }
         };
     }
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let left_classed = get_attrib(heap, interner, operands[0], "class").is_some();
-    let right_classed = get_attrib(heap, interner, operands[1], "class").is_some();
+    let operands = eval_ops_operands(heap, interner, args, caller_env)?;
+    let left_classed = operands
+        .first()
+        .is_some_and(|&v| get_attrib(heap, interner, v, "class").is_some());
+    let right_classed = operands
+        .get(1)
+        .is_some_and(|&v| get_attrib(heap, interner, v, "class").is_some());
     if (left_classed || right_classed)
         && let Some(value) =
             dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
     {
         return Ok(value);
+    }
+    if operands.len() != 2 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
     }
     // GNU's Ops.POSIXt conversion exactly — POSIXlt operands read their
     // instants through the ct conversion exactly as the method arranges,
@@ -1207,53 +1248,58 @@ pub fn comparison(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let raw = raw_args(heap, args);
-    if raw.len() == 2 {
-        let operands = eval_args(heap, interner, args, caller_env, 2)?;
-        if let Some(value) =
+    // GNU do_relop evaluates the actual-argument spine, tries Ops group
+    // dispatch, and only then enforces binary arity. The order is visible
+    // for calls such as `!=`(x) whose dispatched method never uses e2.
+    let operands = eval_ops_operands(heap, interner, args, caller_env)?;
+    let classed = operands
+        .iter()
+        .take(2)
+        .any(|&v| get_attrib(heap, interner, v, "class").is_some());
+    if classed
+        && let Some(value) =
             dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
+    if operands.len() != 2 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
+    }
+    let left = operands[0];
+    let right = operands[1];
+    let result = comparison_inner(heap, interner, op, args, caller_env, operands)?;
+    // GNU's attribute lattice exactly — comparisons carry the matrix
+    // dimensions, dimnames and element names of the longer operand,
+    // class never propagating through the logical result.
+    let mut out = result;
+    let left_len = vector_length(heap, left).unwrap_or(0);
+    let right_len = vector_length(heap, right).unwrap_or(0);
+    let source = if left_len >= right_len { left } else { right };
+    let alt = if left_len >= right_len { right } else { left };
+    if get_attrib(heap, interner, out, "dim").is_none() {
+        let dim_source = if get_attrib(heap, interner, source, "dim").is_some() {
+            source
+        } else {
+            alt
+        };
+        if let Some(dim) = get_attrib(heap, interner, dim_source, "dim")
+            && vector_length(heap, out).unwrap_or(0) == vector_length(heap, dim_source).unwrap_or(0)
         {
-            return Ok(value);
-        }
-        let left = operands[0];
-        let right = operands[1];
-        let result = comparison_inner(heap, interner, op, args, caller_env, operands)?;
-        // GNU's attribute lattice exactly — comparisons carry the matrix
-        // dimensions, dimnames and element names of the longer operand,
-        // class never propagating through the logical result.
-        let mut out = result;
-        let left_len = vector_length(heap, left).unwrap_or(0);
-        let right_len = vector_length(heap, right).unwrap_or(0);
-        let source = if left_len >= right_len { left } else { right };
-        let alt = if left_len >= right_len { right } else { left };
-        if get_attrib(heap, interner, out, "dim").is_none() {
-            let dim_source = if get_attrib(heap, interner, source, "dim").is_some() {
-                source
-            } else {
-                alt
-            };
-            if let Some(dim) = get_attrib(heap, interner, dim_source, "dim")
-                && vector_length(heap, out).unwrap_or(0)
-                    == vector_length(heap, dim_source).unwrap_or(0)
-            {
-                out = copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)?;
-                if let Some(dn) = get_attrib(heap, interner, dim_source, "dimnames") {
-                    out = copy_with_attrib(heap, interner, out, "dimnames", dn)
-                        .map_err(RSignal::from)?;
-                }
+            out = copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)?;
+            if let Some(dn) = get_attrib(heap, interner, dim_source, "dimnames") {
+                out =
+                    copy_with_attrib(heap, interner, out, "dimnames", dn).map_err(RSignal::from)?;
             }
         }
-        if get_attrib(heap, interner, out, "names").is_none()
-            && get_attrib(heap, interner, out, "dim").is_none()
-            && let Some(nm) = get_attrib(heap, interner, source, "names")
-            && vector_length(heap, out).unwrap_or(0) == vector_length(heap, source).unwrap_or(0)
-        {
-            out = copy_with_attrib(heap, interner, out, "names", nm).map_err(RSignal::from)?;
-        }
-        return Ok(out);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    comparison_inner(heap, interner, op, args, caller_env, operands)
+    if get_attrib(heap, interner, out, "names").is_none()
+        && get_attrib(heap, interner, out, "dim").is_none()
+        && let Some(nm) = get_attrib(heap, interner, source, "names")
+        && vector_length(heap, out).unwrap_or(0) == vector_length(heap, source).unwrap_or(0)
+    {
+        out = copy_with_attrib(heap, interner, out, "names", nm).map_err(RSignal::from)?;
+    }
+    Ok(out)
 }
 
 fn comparison_inner(
