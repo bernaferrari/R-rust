@@ -1468,7 +1468,26 @@ pub(super) fn tsp_assign_builtin(
     // series parameter discipline; NULL removes the attribute.
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
     if matches!(heap.object(operands[1]), Some(RObject::Nil)) || operands[1] == ValueId::NIL {
-        return remove_attrib(heap, interner, operands[0], "tsp").map_err(RSignal::from);
+        let mut out = remove_attrib(heap, interner, operands[0], "tsp").map_err(RSignal::from)?;
+        if let Some(cls) = get_attrib(heap, interner, out, "class")
+            && let Some(RObject::String(names)) = heap.object(cls).cloned()
+        {
+            let kept: Vec<_> = names
+                .into_iter()
+                .filter(|s| {
+                    let t = interner.string_text(*s);
+                    t != "ts" && t != "mts"
+                })
+                .collect();
+            if kept.is_empty() {
+                out = remove_attrib(heap, interner, out, "class").map_err(RSignal::from)?;
+            } else {
+                let new_cls = heap.alloc(RObject::String(kept));
+                out = copy_with_attrib(heap, interner, out, "class", new_cls)
+                    .map_err(RSignal::from)?;
+            }
+        }
+        return Ok(out);
     }
     // GNU validates the time series parameters: numeric of length
     // three, and frequency and ordering sane — NA and NaN slip

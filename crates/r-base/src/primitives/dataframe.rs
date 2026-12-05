@@ -1879,10 +1879,14 @@ pub fn merge_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let probe = dispatch_or_eval_probe(heap, interner, "merge", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
     let positional = eval_matched_args(
         heap,
         interner,
-        args,
+        probe.promised_args,
         caller_env,
         &[
             "x",

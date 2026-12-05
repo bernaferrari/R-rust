@@ -159,6 +159,15 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
     if (row_name_offset == 1L) {
         row_labels <- vapply(rows, function(r) if (length(r) >= 1L) r[1] else "", character(1))
     }
+    if (!is.null(names(colClasses))) {
+        cc <- rep(NA_character_, ncols)
+        m <- match(names(colClasses), col_names)
+        ok <- !is.na(m)
+        cc[m[ok]] <- colClasses[ok]
+        colClasses <- cc
+    } else if (length(colClasses) > 0L) {
+        colClasses <- rep_len(colClasses, ncols)
+    }
     for (j in seq_len(ncols)) {
         raw <- vapply(rows, function(r) {
             k <- j + row_name_offset

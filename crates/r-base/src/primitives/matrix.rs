@@ -1384,7 +1384,13 @@ pub fn matrix_ops_primitive(
         ))?;
         let ((ar, ac), (br, bc)) = match (d1, d2) {
             (Some(a), Some(b)) => (a, b),
-            (None, None) => ((1, n1), (n2, 1)),
+            (None, None) => {
+                if n1 == 1 && n2 != 1 {
+                    ((1, 1), (1, n2))
+                } else {
+                    ((1, n1), (n2, 1))
+                }
+            }
             (None, Some((braw, bcaw))) => {
                 if n1 == braw {
                     ((1, n1), (braw, bcaw))
@@ -1407,6 +1413,70 @@ pub fn matrix_ops_primitive(
         if ac != br {
             return Err(EvalError::TypeError("non-conformable arguments").into());
         }
+        let attach_matmul_dimnames = |heap: &mut Heap,
+                                      interner: &mut SymbolInterner,
+                                      shaped: ValueId,
+                                      lhs: ValueId,
+                                      rhs: ValueId,
+                                      d1_some: bool,
+                                      d2_some: bool|
+         -> EvalResult {
+            let extract_margin = |heap: &Heap,
+                                  interner: &SymbolInterner,
+                                  v: ValueId,
+                                  margin: usize|
+             -> (Option<ValueId>, Option<String>) {
+                let Some(dn) = get_attrib(heap, interner, v, "dimnames") else {
+                    return (None, None);
+                };
+                let el = match heap.object(dn) {
+                    Some(RObject::List(parts)) => {
+                        let c = parts.get(margin).copied().unwrap_or(ValueId::NIL);
+                        if c != ValueId::NIL && !matches!(heap.object(c), Some(RObject::Nil)) {
+                            Some(c)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let nm =
+                    get_attrib(heap, interner, dn, "names").and_then(|ns| match heap.object(ns) {
+                        Some(RObject::String(vals)) => vals
+                            .get(margin)
+                            .map(|s| interner.string_text(*s).to_string())
+                            .filter(|s| !s.is_empty()),
+                        _ => None,
+                    });
+                (el, nm)
+            };
+            let (rn, r_dn_name) = if d1_some {
+                extract_margin(heap, interner, lhs, 0)
+            } else {
+                (None, None)
+            };
+            let (cn, c_dn_name) = if d2_some {
+                extract_margin(heap, interner, rhs, 1)
+            } else {
+                (None, None)
+            };
+            if rn.is_none() && cn.is_none() && r_dn_name.is_none() && c_dn_name.is_none() {
+                return Ok(shaped);
+            }
+            let mut dn = heap.alloc(RObject::List(vec![
+                rn.unwrap_or(ValueId::NIL),
+                cn.unwrap_or(ValueId::NIL),
+            ]));
+            if r_dn_name.is_some() || c_dn_name.is_some() {
+                let dn_names = heap.alloc(RObject::String(vec![
+                    interner.intern_string(r_dn_name.as_deref().unwrap_or("")),
+                    interner.intern_string(c_dn_name.as_deref().unwrap_or("")),
+                ]));
+                dn = copy_with_attrib(heap, interner, dn, "names", dn_names)
+                    .map_err(RSignal::from)?;
+            }
+            copy_with_attrib(heap, interner, shaped, "dimnames", dn).map_err(RSignal::from)
+        };
         // GNU's complex domain exactly: either operand complex lifts the
         // whole product into complex arithmetic, real parts reading zero
         // for real operands exactly as the widening lattice arranges.
@@ -1437,7 +1507,17 @@ pub fn matrix_ops_primitive(
             }
             let result = heap.alloc(RObject::Complex(out));
             let dim_vec = heap.alloc(RObject::Integer(vec![ar as i32, bc as i32]));
-            return copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(Into::into);
+            let shaped =
+                copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
+            return attach_matmul_dimnames(
+                heap,
+                interner,
+                shaped,
+                operands[0],
+                operands[1],
+                d1.is_some(),
+                d2.is_some(),
+            );
         }
         let a = reals_of(heap, operands[0]);
         let b = reals_of(heap, operands[1]);
@@ -1453,7 +1533,17 @@ pub fn matrix_ops_primitive(
         }
         let result = heap.alloc(RObject::Real(out));
         let dim_vec = heap.alloc(RObject::Integer(vec![ar as i32, bc as i32]));
-        return copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(Into::into);
+        let shaped =
+            copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
+        return attach_matmul_dimnames(
+            heap,
+            interner,
+            shaped,
+            operands[0],
+            operands[1],
+            d1.is_some(),
+            d2.is_some(),
+        );
     }
 
     // crossprod(x) = t(x) %*% x ; tcrossprod(x) = x %*% t(x)

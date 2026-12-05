@@ -1,11 +1,15 @@
-# GNU's dendrapply exactly — the post-order recursion applying FUN to
-# each node after its children.
+# GNU's dendrapply (from src/library/stats/R/dendrogram.R).
 dendrapply <- function(X, FUN, ...) {
+    FUN <- match.fun(FUN)
     if (!inherits(X, "dendrogram")) stop("'X' is not a dendrogram")
-    if (!is.leaf(X)) {
-        X <- lapply(X, function(node) dendrapply(node, FUN, ...))
-        class(X) <- "dendrogram"
+    Napply <- function(d) {
+        r <- FUN(d, ...)
+        if (!is.leaf(d)) {
+            if (!is.list(r)) r <- as.list(r)
+            if (length(r) < (n <- length(d))) r[seq_len(n)] <- vector("list", n)
+            r[] <- lapply(d, Napply)
+        }
+        r
     }
-    FUN(X, ...)
+    Napply(X)
 }
-

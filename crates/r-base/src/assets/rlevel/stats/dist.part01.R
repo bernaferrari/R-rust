@@ -14,7 +14,10 @@ dist <- function(x, method = "euclidean", diag = FALSE, upper = FALSE, p = 2) {
             }
         }
     }
-    structure(d, class = "dist", Size = n, Diag = diag, Upper = upper,
+    out <- structure(d, class = "dist", Size = n, Diag = diag, Upper = upper,
         method = method)
+    labs <- dimnames(x)[[1L]]
+    if (!is.null(labs)) attr(out, "Labels") <- labs
+    out
 }
 
