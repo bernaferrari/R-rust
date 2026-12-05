@@ -1622,7 +1622,27 @@ pub(super) fn missing_builtin(
             } else {
                 break;
             };
-            if value == ValueId::MISSING
+            // GNU's R_MissingArg lattice exactly — the empty-name
+            // symbol itself counting as missing wherever it lands,
+            // directly or inside an already-forced promise, exactly
+            // as methods::elNamed surfacing formals without defaults.
+            let value_is_missing = |value: ValueId| {
+                if value == ValueId::MISSING {
+                    return true;
+                }
+                if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+                {
+                    return true;
+                }
+                if let Some(RObject::Promise { value: pval, .. }) = heap.object(value)
+                    && *pval != ValueId::UNBOUND
+                {
+                    return *pval == ValueId::MISSING
+                        || matches!(heap.object(*pval), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
+                }
+                false
+            };
+            if value_is_missing(value)
                 || ((frame, name) == (caller_env, sym)
                     && heap.eval.missing_formals.contains(&(frame, name)))
             {
