@@ -1278,8 +1278,10 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
         heap.eval.options = seeded;
     }
     // .GlobalEnv resolves to the user environment itself — the global
-    // exactly as GNU's top-level reference.
-    let user = env::new_environment(heap, base);
+    // exactly as GNU's top-level reference. GNU creates it through
+    // R_NewHashedEnv(R_BaseEnv, 0), so its bindings enumerate in PJW
+    // hash-bucket order rather than frame order.
+    let user = env::new_hashed_environment(heap, base, 0);
     // The serialization codec recognizes both identities — closures
     // capture them by value and the wire carries them as pseudo-
     // references exactly as GNU's globalenv/baseenv items.
