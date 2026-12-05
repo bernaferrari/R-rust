@@ -990,7 +990,9 @@ pub fn parse_primitive(
         _ => None,
     };
     // explicit NULL or character srcfile suppresses metadata even with
-    // keep.source TRUE exactly as GNU's srcfile argument arranges.
+    // keep.source TRUE exactly as GNU's srcfile argument arranges — GNU
+    // distinguishes at the R wrapper level, where a missing srcfile is
+    // minted into a srcfilecopy before reaching the internal parse.
     let suppress_env = matches!(slots[5], Some(v) if v == ValueId::NIL || matches!(heap.object(v), Some(RObject::String(_))));
     let srcfile = if let Some(env) = given_env {
         Some(env)

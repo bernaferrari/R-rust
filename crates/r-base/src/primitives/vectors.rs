@@ -1902,6 +1902,12 @@ pub fn rep_dispatch(
     let mut length_out: Option<usize> = None;
     let mut times_hint: usize = 1;
     let mut each_hint: usize = 1;
+    // GNU's per-element times vector rides the names replication exactly
+    // as it rides the payload: element i's name travels with element i's
+    // copies — the alist(x, , drop=FALSE) construction head.array relies
+    // on keeping the `drop` tag aligned with its own element.
+    let mut times_value: Option<ValueId> = None;
+    let mut positional_values: Vec<ValueId> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let tag_name = match heap.object(tag) {
@@ -1910,6 +1916,9 @@ pub fn rep_dispatch(
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
+        if tag_name.as_deref().is_none_or(|t| t.is_empty()) {
+            positional_values.push(v);
+        }
         match tag_name.as_deref() {
             Some(tag) if !tag.is_empty() && "length.out".starts_with(tag) => {
                 length_out = match heap.object(v) {
@@ -1921,6 +1930,7 @@ pub fn rep_dispatch(
                 };
             }
             Some(tag) if !tag.is_empty() && "times".starts_with(tag) => {
+                times_value = Some(v);
                 times_hint = match heap.object(v) {
                     Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
                         vals.first().copied().unwrap_or(1) as usize
@@ -1945,6 +1955,20 @@ pub fn rep_dispatch(
         }
         cursor = cdr;
     }
+    // Positional times exactly as the formals ordering arranges — the
+    // second untagged argument binds times when no tagged argument did.
+    if times_value.is_none() {
+        times_value = positional_values.get(1).copied();
+    }
+    let times_schedule: Option<Vec<usize>> = times_value.and_then(|tv| match heap.object(tv) {
+        Some(RObject::Integer(values)) if values.len() > 1 => {
+            Some(values.iter().map(|v| (*v).max(0) as usize).collect())
+        }
+        Some(RObject::Real(values)) if values.len() > 1 => {
+            Some(values.iter().map(|v| (*v as i32).max(0) as usize).collect())
+        }
+        _ => None,
+    });
     if result == ValueId::NIL {
         if length_out.is_some_and(|length| length > 0) {
             super::conditions::signal_warning_with_call(
@@ -1978,7 +2002,17 @@ pub fn rep_dispatch(
             let out_len = vector_length(heap, result).unwrap_or(0);
             let src_len = source_names.len();
             let mut replicated: Vec<String> = Vec::new();
-            if each_hint > 1 {
+            if let Some(schedule) = &times_schedule {
+                // Per-element times vector: element i's name repeats
+                // schedule[i] times contiguously exactly as its payload
+                // copies do, each multiplying the contiguity.
+                for (i, name) in source_names.iter().enumerate() {
+                    let count = schedule.get(i).copied().unwrap_or(0) * each_hint;
+                    for _ in 0..count {
+                        replicated.push(name.clone());
+                    }
+                }
+            } else if each_hint > 1 {
                 // each: every name contiguous, the whole pattern times times.
                 for _ in 0..times_hint {
                     for name in &source_names {
