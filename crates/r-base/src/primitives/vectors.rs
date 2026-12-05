@@ -1882,11 +1882,12 @@ pub fn rep_dispatch(
     }
     if result == ValueId::NIL {
         if length_out.is_some_and(|length| length > 0) {
-            signal_warning(
+            super::conditions::signal_warning_with_call(
                 heap,
                 interner,
                 "'x' is NULL so the result will be NULL",
                 caller_env,
+                heap.eval.primitive_call,
             )?;
         }
         return Ok(ValueId::NIL);

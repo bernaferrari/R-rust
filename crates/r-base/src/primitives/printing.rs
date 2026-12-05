@@ -2336,7 +2336,7 @@ pub(super) fn format_info_builtin(
 /// "exact" expanding to their bit families with the mutual-exclusion
 /// errors preserved, the final bitmap summing 2^(position - 2). The
 /// .Internal integer form passes through directly.
-fn deparse_control_bits(
+pub(crate) fn deparse_control_bits(
     heap: &Heap,
     interner: &SymbolInterner,
     control: ValueId,

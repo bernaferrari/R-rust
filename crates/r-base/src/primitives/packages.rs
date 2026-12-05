@@ -655,6 +655,132 @@ fn srcref_line_span(heap: &Heap, srcref: ValueId) -> Option<(usize, usize)> {
     }
 }
 
+/// GNU's source() deparse-echo lattice exactly — the expression deparsed
+/// as a length-one expression vector so the outer expression() frame
+/// shapes the width-break indentation, the frame itself stripped by
+/// character position exactly as substr(dep, 12L, 1e6L) arranges, the
+/// prompt and continuation prefixes applied before the max.deparse.length
+/// truncation exactly as base::source arranges.
+struct EchoConfig<'a> {
+    prompt: &'a str,
+    continue_prompt: &'a str,
+    width_cutoff: usize,
+    control: u32,
+    max_deparse_length: usize,
+    spaced: bool,
+}
+
+fn echo_deparsed_expression(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    config: &EchoConfig<'_>,
+) {
+    let wrapped = heap.alloc(RObject::Expression(vec![expr]));
+    let flat = r_core::print::deparse_with_width_control(
+        heap,
+        interner,
+        wrapped,
+        false,
+        config.width_cutoff,
+        config.control,
+    );
+    let dep: String = flat.chars().skip(11).collect();
+    let mut prefixed = String::with_capacity(dep.len() + config.prompt.len() + 2);
+    prefixed.push_str(config.prompt);
+    prefixed.push_str(&dep.replace('\n', &format!("\n{}", config.continue_prompt)));
+    let nd = prefixed.chars().count().saturating_sub(1);
+    let do_trunc = nd > config.max_deparse_length;
+    let take = if do_trunc {
+        config.max_deparse_length
+    } else {
+        nd
+    };
+    let shown: String = prefixed.chars().take(take).collect();
+    if config.spaced {
+        heap.emit("\n");
+    }
+    heap.emit(&shown);
+    if do_trunc {
+        // GNU's oddsd lattice exactly — an odd delimiter count inside the
+        // truncated text closes the open string before the truncation
+        // marker exactly as base::source arranges.
+        let quotes = shown.chars().filter(|c| *c == '"').count();
+        if quotes % 2 == 1 {
+            heap.emit(" ...\\\" ... [TRUNCATED] ");
+        } else {
+            heap.emit(" .... [TRUNCATED] ");
+        }
+    }
+    heap.emit("\n");
+}
+
+/// The echo-control arguments source() and withAutoprint() share:
+/// width.cutoff defaulting to 60 exactly as base::source, deparseCtrl
+/// defaulting to bare showAttributes, max.deparse.length defaulting to
+/// 150 with Inf arranging no truncation.
+fn echo_control_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(usize, u32, usize), RSignal> {
+    let mut width_cutoff = 60usize;
+    let mut control: u32 = r_core::print::SHOWATTRIBUTES;
+    let mut max_deparse_length = 150usize;
+    let mut cursor = args;
+    for _ in 0..10_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let parts = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+            _ => None,
+        };
+        match parts {
+            Some((car, cdr, tag)) => {
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => {
+                        Some(interner.symbol_name(*name).to_string())
+                    }
+                    _ => None,
+                };
+                match tag_name.as_deref() {
+                    Some("width.cutoff") => {
+                        let v = eval(heap, interner, car, caller_env)?;
+                        let v = force_if_promise(heap, interner, v)?;
+                        if let Ok(n) = first_real(heap, v)
+                            && n.is_finite()
+                        {
+                            width_cutoff = (n as usize).max(1);
+                        }
+                    }
+                    Some("max.deparse.length") => {
+                        let v = eval(heap, interner, car, caller_env)?;
+                        let v = force_if_promise(heap, interner, v)?;
+                        if let Ok(n) = first_real(heap, v) {
+                            max_deparse_length = if n.is_finite() {
+                                (n as usize).min(1_000_000_000)
+                            } else {
+                                usize::MAX / 2
+                            };
+                        }
+                    }
+                    Some("deparseCtrl") => {
+                        let v = eval(heap, interner, car, caller_env)?;
+                        let v = force_if_promise(heap, interner, v)?;
+                        control = super::printing::deparse_control_bits(heap, interner, v)?;
+                    }
+                    _ => {}
+                }
+                cursor = cdr;
+            }
+            _ => break,
+        }
+    }
+    Ok((width_cutoff, control, max_deparse_length))
+}
+
 /// source/sys.source — parse the file through the native parser and
 /// evaluate each expression in sequence, output visibility suppressed
 /// exactly as GNU. sys.source targets the explicit environment.
@@ -672,6 +798,7 @@ pub fn source_primitive(
     let mut expr_input: Option<ValueId> = None;
     let mut echo = false;
     let mut print_eval: Option<bool> = None;
+    let mut exprs_local: Option<ValueId> = None;
     {
         let mut cursor = args;
         for _ in 0..10_000 {
@@ -704,6 +831,10 @@ pub fn source_primitive(
                             print_eval = Some(
                                 matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0),
                             );
+                        } else if tname == "local" {
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            let evaluated = force_if_promise(heap, interner, evaluated)?;
+                            exprs_local = Some(evaluated);
                         }
                     }
                     cursor = cdr;
@@ -734,34 +865,52 @@ pub fn source_primitive(
             };
         let prompt = option_text(heap, interner, "prompt", "> ");
         let continue_prompt = option_text(heap, interner, "continue", "+ ");
+        let (width_cutoff, deparse_control, max_deparse_length) =
+            echo_control_args(heap, interner, args, caller_env)?;
+        // GNU's envir lattice exactly — isTRUE(local) evaluating in the
+        // caller, an environment in place, and every other shape in the
+        // global environment exactly as base::source arranges.
+        let target_env = match exprs_local {
+            Some(v) if matches!(heap.object(v), Some(RObject::Environment { .. })) => v,
+            Some(v) if matches!(heap.object(v), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) != 0) => {
+                caller_env
+            }
+            _ => {
+                let global_sym = interner.intern_symbol(".GlobalEnv");
+                r_core::env::lookup(heap, caller_env, global_sym)
+                    .map(|(_, b)| b.value)
+                    .unwrap_or(caller_env)
+            }
+        };
         let mut last = ValueId::NIL;
+        let mut last_visible = false;
+        let mut ran_any = false;
         for expr in exprs {
             if echo {
-                let flat = r_core::print::deparse(heap, interner, expr);
-                let mut lines_iter = flat.split('\n');
-                if let Some(first) = lines_iter.next() {
-                    heap.emit(&format!("{prompt}{first}"));
-                    heap.emit(
-                        "
-",
-                    );
-                }
-                for line in lines_iter {
-                    heap.emit(&format!("{continue_prompt}{line}"));
-                    heap.emit(
-                        "
-",
-                    );
-                }
+                echo_deparsed_expression(
+                    heap,
+                    interner,
+                    expr,
+                    &EchoConfig {
+                        prompt: &prompt,
+                        continue_prompt: &continue_prompt,
+                        width_cutoff,
+                        control: deparse_control,
+                        max_deparse_length,
+                        spaced: false,
+                    },
+                );
             }
-            last = eval(heap, interner, expr, caller_env)?;
+            ran_any = true;
+            last = eval(heap, interner, expr, target_env)?;
             if let Ok(forced) = force_if_promise(heap, interner, last) {
                 last = forced;
             }
-            if echo && heap.eval.visible {
+            last_visible = heap.eval.visible;
+            if print_eval && heap.eval.visible {
                 let forced = heap.alloc(RObject::Promise {
                     expr: last,
-                    env: caller_env,
+                    env: target_env,
                     value: last,
                 });
                 let print_args = heap.alloc(RObject::Pairlist {
@@ -769,11 +918,22 @@ pub fn source_primitive(
                     cdr: ValueId::NIL,
                     tag: ValueId::NIL,
                 });
-                let _ = call_primitive(heap, interner, PRINT, print_args, caller_env)?;
+                let _ = call_primitive(heap, interner, PRINT, print_args, target_env)?;
             }
         }
         heap.eval.visible = false;
-        return Ok(last);
+        // GNU's invisible(yy) exactly — source answers the final
+        // withVisible() pair as a named list, NULL when no expression ran.
+        if !ran_any {
+            return Ok(ValueId::NIL);
+        }
+        let vis = heap.alloc(RObject::Logical(vec![i32::from(last_visible)]));
+        let pair = heap.alloc(RObject::List(vec![last, vis]));
+        let names_obj = heap.alloc(RObject::String(vec![
+            interner.intern_string("value"),
+            interner.intern_string("visible"),
+        ]));
+        return copy_with_attrib(heap, interner, pair, "names", names_obj).map_err(Into::into);
     }
     let bound = bind_formals(heap, interner, args, caller_env, &["file", "envir"])?;
     let file_val = bound[0]
@@ -992,6 +1152,8 @@ pub fn source_primitive(
         continue_echo_arg.unwrap_or_else(|| option_text(heap, interner, "continue", "+ "));
     let mut result: Result<ValueId, RSignal> = Ok(ValueId::NIL);
     let mut last = ValueId::NIL;
+    let mut last_visible = false;
+    let mut ran_any = false;
     let mut lastshown = skip_echo;
     let iterations = expressions.len() + usize::from(echo);
     for index in 0..iterations {
@@ -1017,9 +1179,21 @@ pub fn source_primitive(
                     lastshown = lastl;
                 }
             } else if !tail {
-                let flat = r_core::print::deparse(heap, interner, expressions[index]);
-                let dep: Vec<String> = flat.split('\n').map(str::to_string).collect();
-                emit_source_echo_lines(heap, &dep, 1, &prompt, &continue_prompt, true);
+                let (width_cutoff, deparse_control, max_deparse_length) =
+                    echo_control_args(heap, interner, args, caller_env)?;
+                echo_deparsed_expression(
+                    heap,
+                    interner,
+                    expressions[index],
+                    &EchoConfig {
+                        prompt: &prompt,
+                        continue_prompt: &continue_prompt,
+                        width_cutoff,
+                        control: deparse_control,
+                        max_deparse_length,
+                        spaced: true,
+                    },
+                );
             }
         }
         if tail {
@@ -1031,6 +1205,8 @@ pub fn source_primitive(
                 if let Ok(forced) = force_if_promise(heap, interner, last) {
                     last = forced;
                 }
+                last_visible = heap.eval.visible;
+                ran_any = true;
                 if echo && print_eval && heap.eval.visible {
                     let forced = heap.alloc(RObject::Promise {
                         expr: last,
@@ -1060,7 +1236,20 @@ pub fn source_primitive(
     heap.eval.visible = false;
     match result {
         Err(sig) => Err(sig),
-        Ok(_) => Ok(last),
+        Ok(_) => {
+            // GNU's invisible(yy) exactly — the final withVisible() pair
+            // as a named list, NULL when no expression ran.
+            if !ran_any {
+                return Ok(ValueId::NIL);
+            }
+            let vis = heap.alloc(RObject::Logical(vec![i32::from(last_visible)]));
+            let pair = heap.alloc(RObject::List(vec![last, vis]));
+            let names_obj = heap.alloc(RObject::String(vec![
+                interner.intern_string("value"),
+                interner.intern_string("visible"),
+            ]));
+            copy_with_attrib(heap, interner, pair, "names", names_obj).map_err(Into::into)
+        }
     }
 }
 

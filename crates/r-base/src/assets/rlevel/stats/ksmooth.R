@@ -3,6 +3,8 @@
 # NA discipline of BDRksmooth.
 ksmooth <- function(x, y, kernel = c("box", "normal"), bandwidth = 0.5,
                     range.x = range(x), n.points = max(100, length(x)), x.points) {
+    if (missing(y) || is.null(y))
+        stop("numeric y must be supplied.\nFor density estimation use density()")
     kernel <- match.arg(kernel, c("box", "normal"))
     if (missing(x.points)) {
         x.points <- seq(range.x[1], range.x[2], length.out = n.points)

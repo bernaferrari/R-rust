@@ -576,6 +576,17 @@ pub fn switch_primitive(
     let selector = force_if_promise(heap, interner, selector_evaluated)?;
     let alternatives = &entries[1..];
     if alternatives.is_empty() {
+        // GNU's warningcall lattice exactly — the bare-selector switch
+        // warns with the primitive's own attribution exactly as do_switch
+        // arranges, answering NULL invisibly.
+        super::conditions::signal_warning_with_call(
+            heap,
+            interner,
+            "'switch' with no alternatives",
+            caller_env,
+            heap.eval.primitive_call,
+        )?;
+        heap.eval.visible = false;
         return Ok(ValueId::NIL);
     }
     let selected: Option<usize> = match heap.object(selector) {

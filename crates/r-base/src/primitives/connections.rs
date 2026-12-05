@@ -2477,6 +2477,15 @@ pub fn gzcon_primitive(
         if !state.open {
             return Err(EvalError::Condition("connection is not open".to_owned()));
         }
+        // GNU's PR#14237 lattice exactly — a writable text connection
+        // fails with its specific guidance ahead of the generic binary
+        // mode check exactly as do_gzcon arranges.
+        if state.kind == ConnKind::Text && state.mode.starts_with('w') {
+            return Err(EvalError::Condition(
+                "cannot create a 'gzcon' connection from a writable textConnection; maybe use rawConnection"
+                    .to_owned(),
+            ));
+        }
         if !state.binary() {
             return Err(EvalError::Condition(
                 "can only use read- or write- binary connections".to_owned(),
