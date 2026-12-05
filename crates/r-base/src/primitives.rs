@@ -1669,7 +1669,9 @@ fn call_primitive_cold(
                                 "rportGlobalHandlers" => {
                                     let list =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
-                                    return conditions::global_handlers(heap, interner, list);
+                                    return conditions::global_handlers(
+                                        heap, interner, list, caller_env,
+                                    );
                                 }
                                 "sys.calls" => {
                                     let mut calls = ValueId::NIL;

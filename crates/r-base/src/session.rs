@@ -5054,6 +5054,31 @@ options(warn=0)
         assert!(full.error.is_none());
     }
 
+    /// GNU's globalCallingHandlers duplicate discipline: registering an
+    /// equivalent handler moves it to the top and emits exactly one
+    /// simpleMessage naming the duplicated class, while the surviving stack
+    /// contains only the new handler closure.
+    #[test]
+    fn global_calling_handlers_report_duplicate_replacement_like_gnu() {
+        let mut session = Session::new();
+        let full = session.eval_full(
+            r#"
+hnd1 <- structure(function(...) { NULL })
+hnd2 <- structure(function(...) { NULL })
+globalCallingHandlers(NULL)
+globalCallingHandlers(error = hnd1)
+globalCallingHandlers(error = hnd2)
+stopifnot(identical(globalCallingHandlers(), list(error = hnd2)))
+globalCallingHandlers(NULL)
+"#,
+        );
+        assert_eq!(
+            full.stderr,
+            "pushing duplicate `error` handler on top of the stack\n"
+        );
+        assert!(full.error.is_none());
+    }
+
     #[test]
     fn eval_full_exposes_user_emissions_without_warning_diagnostics() {
         let mut session = Session::new();

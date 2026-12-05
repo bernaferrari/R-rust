@@ -802,6 +802,37 @@ pub(super) fn warning_builtin(
     Ok(heap.alloc(RObject::String(vec![interned])))
 }
 
+/// Signal GNU's simpleMessage/default-action pair for text already
+/// concatenated by message(). The condition carries the trailing newline;
+/// an un-muffled, unsuppressed message writes the visible line immediately.
+fn signal_simple_message_text(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &str,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    let condition_text = format!("{text}\n");
+    if r_core::apply::has_condition_handlers(heap) {
+        let call = r_core::apply::condition_call(heap, interner);
+        let condition = r_core::apply::make_condition(
+            heap,
+            interner,
+            &condition_text,
+            call,
+            &["simpleMessage", "message", "condition"],
+            None,
+        )?;
+        if signal_with_muffle(heap, interner, condition, caller_env, "muffleMessage")? {
+            return Ok(());
+        }
+    }
+    if heap.conditions.message_suppressed == 0 {
+        heap.io.emit_message(text);
+        heap.io.emit_message("\n");
+    }
+    Ok(())
+}
+
 pub(super) fn message_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -826,28 +857,7 @@ pub(super) fn message_builtin(
             }
         }
     }
-    // GNU's simpleMessage carries the newline that message()
-    // appends — conditionMessage answers text + "\n" exactly.
-    let condition_text = format!("{}\n", text);
-    if r_core::apply::has_condition_handlers(heap) {
-        let call = r_core::apply::condition_call(heap, interner);
-        let condition = r_core::apply::make_condition(
-            heap,
-            interner,
-            &condition_text,
-            call,
-            &["simpleMessage", "message", "condition"],
-            None,
-        )?;
-        if signal_with_muffle(heap, interner, condition, caller_env, "muffleMessage")? {
-            heap.eval.visible = false;
-            return Ok(ValueId::NIL);
-        }
-    }
-    if heap.conditions.message_suppressed == 0 {
-        heap.io.emit_message(&text);
-        heap.io.emit_message("\n");
-    }
+    signal_simple_message_text(heap, interner, &text, caller_env)?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -1014,6 +1024,7 @@ pub(super) fn global_handlers(
     heap: &mut Heap,
     names: &mut SymbolInterner,
     list: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
     let Some(RObject::List(values)) = heap.object(list) else {
         return Err(EvalError::TypeError("expected a handler list").into());
@@ -1041,7 +1052,7 @@ pub(super) fn global_handlers(
     if let [single] = values.as_slice()
         && matches!(heap.object(*single), Some(RObject::List(_)))
     {
-        return global_handlers(heap, names, *single);
+        return global_handlers(heap, names, *single, caller_env);
     }
     let labels = get_attrib(heap, names, list, "names")
         .map(|v| string_vec(heap, names, v))
@@ -1061,8 +1072,16 @@ pub(super) fn global_handlers(
     }) {
         return Err(EvalError::TypeError("condition handlers must be functions").into());
     }
+    let mut duplicate_classes: Vec<String> = Vec::new();
     for (class, handler) in labels.iter().zip(values).rev() {
         let class_name = names.intern_string(class);
+        let duplicate = heap.conditions.global_handlers.iter().any(|e| {
+            e.class_name == class_name
+                && crate::primitives::types::default_identical(heap, names, e.handler, handler)
+        });
+        if duplicate && !duplicate_classes.iter().any(|known| known == class) {
+            duplicate_classes.push(class.clone());
+        }
         let retained: Vec<_> = heap
             .conditions
             .global_handlers
@@ -1083,6 +1102,22 @@ pub(super) fn global_handlers(
                 handler,
                 class_name,
             });
+    }
+    // GNU emits one simpleMessage for each class whose older duplicate was
+    // discarded while rebuilding the global stack (conditions.R:401-426).
+    let mut emitted_classes: Vec<String> = Vec::new();
+    for class in &labels {
+        if duplicate_classes.iter().any(|known| known == class)
+            && !emitted_classes.iter().any(|known| known == class)
+        {
+            signal_simple_message_text(
+                heap,
+                names,
+                &format!("pushing duplicate `{class}` handler on top of the stack"),
+                caller_env,
+            )?;
+            emitted_classes.push(class.clone());
+        }
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)
