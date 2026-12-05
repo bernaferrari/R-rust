@@ -325,6 +325,11 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         xreg <- cbind(intercept = rep(1, n), if (ncxreg > 0) xreg)
         ncxreg <- ncxreg + 1
     }
+    if (method == "CSS-ML") {
+        anyna <- anyNA(x)
+        if (ncxreg) anyna <- anyna || anyNA(xreg)
+        if (anyna) method <- "ML"
+    }
     if (method == "CSS" || method == "CSS-ML") {
         ncond <- order[2] + seasonal$order[2] * seasonal$period
         ncond1 <- order[1] + seasonal$period * seasonal$order[1]
@@ -358,16 +363,20 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             dxreg <- diff(dxreg, seasonal$period, seasonal$order[2])
         }
         # GNU's lm arrangement exactly — the LINPACK QR decomposition
-        # path's rounding exactly as lm(dx ~ dxreg - 1) arranges the
-        # initial coefficients and their standard errors.
-        if (length(dx) > ncol(dxreg)) {
-            fit <- .linpack_lsq(dxreg, dx)
+        # path's rounding exactly as lm(dx ~ dxreg - 1, na.action = na.omit)
+        # arranges the initial coefficients and their standard errors.
+        ok <- !is.na(dx)
+        if (anyNA(dxreg)) ok <- ok & apply(dxreg, 1L, function(r) !anyNA(r))
+        dx_ok <- dx[ok]
+        dxreg_ok <- dxreg[ok, , drop = FALSE]
+        if (length(dx_ok) > ncol(dxreg_ok)) {
+            fit <- .linpack_lsq(dxreg_ok, dx_ok)
             cf <- fit$coefficients
             rss <- sum(fit$residuals^2)
-            rdf <- length(dx) - fit$rank
+            rdf <- length(dx_ok) - fit$rank
             resvar <- rss / rdf
-            ses <- numeric(ncol(dxreg))
-            for (j in seq_len(ncol(dxreg))) {
+            ses <- numeric(ncol(dxreg_ok))
+            for (j in seq_len(ncol(dxreg_ok))) {
                 Rjj <- fit$qr[j, j]
                 ses[j] <- sqrt(resvar * (1 / Rjj^2))
             }
@@ -665,5 +674,16 @@ makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = c("Gardner1980", 
     list(phi = phi, theta = theta, Delta = Delta, Z = Z, a = a, P = P, T = T, V = V,
          h = h, Pn = Pn)
 }
+
+logLik.Arima <- function(object, ...) {
+    res <- if (is.na(object$aic)) NA else object$loglik
+    class(res) <- "logLik"
+    attr(res, "df") <- sum(object$mask) + 1
+    attr(res, "nobs") <- object$nobs
+    res
+}
+
+nobs.Arima <- function(object, ...) object$nobs
+
 
 

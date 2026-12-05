@@ -1,24 +1,70 @@
-# GNU's AIC/BIC exactly — the information criteria over the logLik lattice
-# exactly as the penalty arrangements arrange.
+# GNU's AIC/BIC (ported from src/library/stats/R/AIC.R).
+
 AIC <- function(object, ..., k = 2) UseMethod("AIC")
-AIC.logLik <- function(object, ..., k = 2) {
-    df <- attr(object, "df")
-    -2 * as.numeric(object) + k * df
-}
+
+AIC.logLik <- function(object, ..., k = 2)
+    -2 * as.numeric(object) + k * attr(object, "df")
+
 AIC.default <- function(object, ..., k = 2) {
-    ll <- logLik(object)
-    df <- attr(ll, "df")
-    -2 * as.numeric(ll) + k * df
+    ll <- logLik
+    if (!missing(...)) {
+        lls <- lapply(list(object, ...), ll)
+        vals <- vapply(lls,
+                       function(el) {
+                           c(as.numeric(el),
+                             attr(el, "df"),
+                             attr(el, "nobs") %||% NA_integer_)
+                       },
+                       numeric(3L))
+        val <- data.frame(df = vals[2L, ], ll = vals[1L, ])
+        nos <- na.omit(vals[3L, ])
+        if (length(nos) && any(nos != nos[1L]))
+            warning("models are not all fitted to the same number of observations")
+        val <- data.frame(df = val$df, AIC = -2 * val$ll + k * val$df)
+        Call <- match.call()
+        Call$k <- NULL
+        row.names(val) <- as.character(Call[-1L])
+        val
+    } else {
+        lls <- ll(object)
+        -2 * as.numeric(lls) + k * attr(lls, "df")
+    }
 }
+
 BIC <- function(object, ...) UseMethod("BIC")
-BIC.logLik <- function(object, ...) {
-    df <- attr(object, "df")
-    nobs <- attr(object, "nobs")
-    -2 * as.numeric(object) + log(nobs) * df
-}
+
+BIC.logLik <- function(object, ...)
+    -2 * as.numeric(object) + attr(object, "df") * log(nobs(object))
+
 BIC.default <- function(object, ...) {
-    ll <- logLik(object)
-    df <- attr(ll, "df")
-    nobs <- attr(ll, "nobs")
-    -2 * as.numeric(ll) + log(nobs) * df
+    ll <- logLik
+    Nobs <- nobs
+    if (!missing(...)) {
+        lls <- lapply(list(object, ...), ll)
+        vals <- vapply(lls,
+                       function(el) {
+                           c(as.numeric(el),
+                             attr(el, "df"),
+                             attr(el, "nobs") %||% NA_integer_)
+                       },
+                       numeric(3L))
+        val <- data.frame(df = vals[2L, ], ll = vals[1L, ], nobs = vals[3L, ])
+        nos <- na.omit(val$nobs)
+        if (length(nos) && any(nos != nos[1L]))
+            warning("models are not all fitted to the same number of observations")
+        unknown <- is.na(val$nobs)
+        if (any(unknown))
+            val$nobs[unknown] <-
+                vapply(list(object, ...)[unknown],
+                       function(x) tryCatch(Nobs(x), error = function(e) NA_real_),
+                       0)
+        val <- data.frame(df = val$df, BIC = -2 * val$ll + log(val$nobs) * val$df)
+        row.names(val) <- as.character(match.call()[-1L])
+        val
+    } else {
+        lls <- ll(object)
+        nos <- attr(lls, "nobs") %||%
+            tryCatch(Nobs(object), error = function(e) NA_real_)
+        -2 * as.numeric(lls) + log(nos) * attr(lls, "df")
+    }
 }

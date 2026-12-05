@@ -1,24 +1,21 @@
-# GNU's mode replacement exactly — the storage conversion preserving
-# every attribute exactly as the mode lattice arranges.
+# GNU's mode<- replacement preserving attributes without re-evaluating x.
 `mode<-` <- function(x, value) {
-    # GNU's storage conversion exactly — attributes survive the retyping
-    # precisely as the in-place mode lattice arranges
+    if (value == mode(x)) return(x)
     attrs <- attributes(x)
-    out <- if (value == "double" || value == "numeric") {
-        as.numeric(x)
-    } else if (value == "integer") {
-        as.integer(x)
-    } else if (value == "character") {
-        as.character(x)
-    } else if (value == "logical") {
-        as.logical(x)
-    } else {
-        x
-    }
+    out <- switch(value,
+                  double = , real = , numeric = as.double(x),
+                  integer = as.integer(x),
+                  character = as.character(x),
+                  logical = as.logical(x),
+                  complex = as.complex(x),
+                  raw = as.raw(x),
+                  list = as.list(x),
+                  expression = as.expression(x),
+                  name = , symbol = as.symbol(x),
+                  call = as.call(x),
+                  eval(call(paste0("as.", value), quote(x))))
     if (!is.null(attrs)) {
         attributes(out) <- attrs
     }
     out
 }
-
-

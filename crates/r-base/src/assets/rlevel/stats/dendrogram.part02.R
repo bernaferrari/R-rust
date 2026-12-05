@@ -7,7 +7,7 @@ dendrapply <- function(X, FUN, ...) {
         if (!is.leaf(d)) {
             if (!is.list(r)) r <- as.list(r)
             if (length(r) < (n <- length(d))) r[seq_len(n)] <- vector("list", n)
-            r[] <- lapply(d, Napply)
+            r[] <- lapply(seq_along(d), function(i) Napply(d[[i]]))
         }
         r
     }

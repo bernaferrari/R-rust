@@ -127,12 +127,67 @@ pub fn dollar_primitive(
     let object = force_if_promise(heap, interner, object)?;
     // GNU's exact rule — the name argument is never evaluated: symbols
     // answer their name directly and string constants their value,
-    // anything else an error.
+    // anything else an error (pre-forced string promises from NextMethod also
+    // resolve to their string value).
     let wanted = match heap.object(parts[1]) {
         Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
         Some(RObject::String(x)) if x.len() == 1 => interner.string_text(x[0]).to_string(),
+        Some(RObject::Promise { .. }) => {
+            let forced = force_if_promise(heap, interner, parts[1])?;
+            match heap.object(forced) {
+                Some(RObject::String(x)) if x.len() == 1 => interner.string_text(x[0]).to_string(),
+                _ => return Err(EvalError::TypeError("$ name must be a symbol").into()),
+            }
+        }
         _ => return Err(EvalError::TypeError("$ name must be a symbol").into()),
     };
+    if let Some(class_attr) = get_attrib(heap, interner, object, "class") {
+        let classes = string_vec(heap, interner, class_attr);
+        for (index, cls) in classes.iter().enumerate() {
+            let sym = interner.intern_symbol(&format!("$.{cls}"));
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                let method = force_if_promise(heap, interner, binding.value)?;
+                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    let obj_prom = heap.alloc(RObject::Promise {
+                        expr: object,
+                        env: caller_env,
+                        value: object,
+                    });
+                    let name_val =
+                        heap.alloc(RObject::String(vec![interner.intern_string(&wanted)]));
+                    let name_prom = heap.alloc(RObject::Promise {
+                        expr: name_val,
+                        env: caller_env,
+                        value: name_val,
+                    });
+                    let tail = heap.alloc(RObject::Pairlist {
+                        car: name_prom,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    let call_args = heap.alloc(RObject::Pairlist {
+                        car: obj_prom,
+                        cdr: tail,
+                        tag: ValueId::NIL,
+                    });
+                    let remaining = classes[index + 1..].to_vec();
+                    heap.eval
+                        .s3_dispatch
+                        .push(("$".to_string(), object, remaining));
+                    let res = dispatch::s3_apply_args_named(
+                        heap,
+                        interner,
+                        method,
+                        call_args,
+                        caller_env,
+                        Some(sym),
+                    );
+                    heap.eval.s3_dispatch.pop();
+                    return res;
+                }
+            }
+        }
+    }
     // Language and pairlist objects extract through their tagged spine
     // exactly as GNU's pairlist-rooted `$` — the tagged cell's car answers.
     let pairlist_root = match heap.object(object) {
@@ -330,15 +385,66 @@ pub fn dollar_assign_primitive(
     let value = eval(heap, interner, raw[2], caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
     let name_val = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
-    if let Some(dispatched) = try_method_dispatch_evaluated(
-        heap,
-        interner,
-        "$<-",
-        args,
-        &[object, name_val, value],
-        caller_env,
-    )? {
-        return Ok(dispatched);
+    if let Some(class_attr) = get_attrib(heap, interner, object, "class") {
+        let classes = string_vec(heap, interner, class_attr);
+        for (index, cls) in classes.iter().enumerate() {
+            let sym = interner.intern_symbol(&format!("$<-.{cls}"));
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                let method = force_if_promise(heap, interner, binding.value)?;
+                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    let obj_prom = heap.alloc(RObject::Promise {
+                        expr: object,
+                        env: caller_env,
+                        value: object,
+                    });
+                    let name_prom = heap.alloc(RObject::Promise {
+                        expr: name_val,
+                        env: caller_env,
+                        value: name_val,
+                    });
+                    let val_prom = heap.alloc(RObject::Promise {
+                        expr: value,
+                        env: caller_env,
+                        value,
+                    });
+                    let val_sym = interner.intern_symbol("value");
+                    let val_tag = heap.alloc(RObject::Symbol {
+                        name: val_sym,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    });
+                    let node3 = heap.alloc(RObject::Pairlist {
+                        car: val_prom,
+                        cdr: ValueId::NIL,
+                        tag: val_tag,
+                    });
+                    let node2 = heap.alloc(RObject::Pairlist {
+                        car: name_prom,
+                        cdr: node3,
+                        tag: ValueId::NIL,
+                    });
+                    let call_args = heap.alloc(RObject::Pairlist {
+                        car: obj_prom,
+                        cdr: node2,
+                        tag: ValueId::NIL,
+                    });
+                    let remaining = classes[index + 1..].to_vec();
+                    heap.eval
+                        .s3_dispatch
+                        .push(("$<-".to_string(), object, remaining));
+                    let res = dispatch::s3_apply_args_named(
+                        heap,
+                        interner,
+                        method,
+                        call_args,
+                        caller_env,
+                        Some(sym),
+                    );
+                    heap.eval.s3_dispatch.pop();
+                    return res;
+                }
+            }
+        }
     }
     // GNU's data.frame column discipline exactly — the replacement
     // recycles to the frame's row count or rejects with GNU's row error;

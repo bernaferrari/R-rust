@@ -159,7 +159,7 @@ smooth <- function(x, kind = c("3RS3R", "3RSS", "3RSR", "3R", "3", "S"),
         stop("invalid 'endrule' argument")
     kind <- match.arg(kind)
     erule <- iend
-    split_ends <- isTRUE(do.ends)
+    split_ends <- if (kind == "S") isTRUE(do.ends) else !isTRUE(do.ends)
     n <- length(x)
     xd <- as.double(x)
     smo <- switch(kind,

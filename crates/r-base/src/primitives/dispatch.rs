@@ -112,23 +112,44 @@ pub fn dispatch_or_eval_probe(
         result
     };
 
-    for (index, class) in classes.iter().enumerate() {
-        let sym = interner.intern_symbol(&format!("{generic}.{class}"));
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let base_table = heap
+        .packages
+        .base_env_id
+        .and_then(|env| r_core::env::lookup_in_frame(heap, env, table_sym))
+        .map(|b| b.value);
+    let lookup_s3 = |heap: &mut Heap,
+                     interner: &mut SymbolInterner,
+                     sym: r_core::intern::SymId|
+     -> Result<Option<ValueId>, RSignal> {
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
             let method = force_if_promise(heap, interner, binding.value)?;
             if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                let result = apply(heap, interner, method, sym, &classes, index)?;
-                return Ok(finish(Some(result)));
+                return Ok(Some(method));
             }
+        }
+        if let Some(table) = base_table
+            && let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym)
+        {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                return Ok(Some(method));
+            }
+        }
+        Ok(None)
+    };
+
+    for (index, class) in classes.iter().enumerate() {
+        let sym = interner.intern_symbol(&format!("{generic}.{class}"));
+        if let Some(method) = lookup_s3(heap, interner, sym)? {
+            let result = apply(heap, interner, method, sym, &classes, index)?;
+            return Ok(finish(Some(result)));
         }
     }
     let default_sym = interner.intern_symbol(&format!("{generic}.default"));
-    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym) {
-        let method = force_if_promise(heap, interner, binding.value)?;
-        if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-            let result = apply(heap, interner, method, default_sym, &classes, classes.len())?;
-            return Ok(finish(Some(result)));
-        }
+    if let Some(method) = lookup_s3(heap, interner, default_sym)? {
+        let result = apply(heap, interner, method, default_sym, &classes, classes.len())?;
+        return Ok(finish(Some(result)));
     }
     Ok(finish(None))
 }
@@ -1238,7 +1259,7 @@ fn nextmethod_primitive_extraction(
     generic: &str,
     caller_env: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
-    if generic != "[" && generic != "[[" && generic != "[<-" && generic != "[[<-" {
+    if !matches!(generic, "[" | "[[" | "[<-" | "[[<-" | "$" | "$<-") {
         return Ok(None);
     }
     let method_context = heap
@@ -1283,7 +1304,7 @@ fn nextmethod_primitive_extraction(
     // preserves the attributes across element assignment, so the
     // replacement walk keeps the object whole and answers the default
     // lattice directly rather than re-entering the dispatching entry.
-    let replacement = generic == "[<-" || generic == "[[<-";
+    let replacement = matches!(generic, "[<-" | "[[<-" | "$<-");
     let stripped = if replacement {
         first
     } else {
@@ -1309,6 +1330,7 @@ fn nextmethod_primitive_extraction(
     let result = match generic {
         "[" => subset_primitive(heap, interner, rebuilt, caller_env, false)?,
         "[[" => extract_primitive(heap, interner, rebuilt, caller_env)?,
+        "$" => dollar_primitive(heap, interner, rebuilt, caller_env)?,
         _ => {
             let operands = eval_args_up_to(heap, interner, rebuilt, caller_env, 3)?;
             if operands.len() < 3 {
@@ -1320,6 +1342,47 @@ fn nextmethod_primitive_extraction(
             let mut out = if generic == "[<-" {
                 subset_replace(heap, interner, object, index_v, value, caller_env)
                     .map_err(RSignal::from)?
+            } else if generic == "$<-" {
+                let bare = copy_with_attrib(heap, interner, object, "class", ValueId::NIL)
+                    .map_err(RSignal::from)?;
+                let bare_prom = heap.alloc(RObject::Promise {
+                    expr: bare,
+                    env: caller_env,
+                    value: bare,
+                });
+                let val_prom = heap.alloc(RObject::Promise {
+                    expr: value,
+                    env: caller_env,
+                    value,
+                });
+                let node3 = {
+                    let mut node = heap.alloc(RObject::Pairlist {
+                        car: val_prom,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    node = heap.alloc(RObject::Pairlist {
+                        car: index_v,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    });
+                    heap.alloc(RObject::Pairlist {
+                        car: bare_prom,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    })
+                };
+                let inner = dollar_assign_primitive(heap, interner, node3, caller_env)?;
+                let mut restored = inner;
+                for aname in ["tsp", "class", "levels"] {
+                    if get_attrib(heap, interner, restored, aname).is_none()
+                        && let Some(avalue) = get_attrib(heap, interner, object, aname)
+                    {
+                        restored = copy_with_attrib(heap, interner, restored, aname, avalue)
+                            .unwrap_or(restored);
+                    }
+                }
+                return Ok(Some(restored));
             } else {
                 // [[<- — the single-element default arrangement reaches
                 // the same lattice through the unclassed host exactly as

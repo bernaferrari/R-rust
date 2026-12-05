@@ -9,6 +9,10 @@ ecdf <- function(x) {
     f <- function(v) {
         out <- numeric(length(v))
         for (i in seq_along(v)) {
+            if (is.na(v[i])) {
+                out[i] <- v[i]
+                next
+            }
             idx <- sum(vals <= v[i])
             out[i] <- if (idx == 0) 0 else cum[idx]
         }

@@ -2127,11 +2127,18 @@ pub(super) fn addmargins_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Sum margins appended exactly as GNU's default — one extra
-    // row and column carrying margin totals, the corner the grand
-    // total; output always double.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let dims: Vec<usize> = match get_attrib(heap, interner, operands[0], "dim") {
+    // Sum margins appended over the requested margins (default 1:2 for
+    // matrices), attaching "Sum" labels on every extended margin exactly as
+    // GNU's stats::addmargins.
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["A", "margin", "FUN", "quiet"],
+    )?;
+    let a = bound[0].ok_or(EvalError::TypeError("addmargins requires a matrix"))?;
+    let dims: Vec<usize> = match get_attrib(heap, interner, a, "dim") {
         Some(d) => match heap.object(d) {
             Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
             Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
@@ -2142,23 +2149,79 @@ pub(super) fn addmargins_builtin(
     if dims.len() != 2 {
         return Err(EvalError::TypeError("addmargins requires a matrix").into());
     }
-    let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let margins: Vec<usize> = match bound[1] {
+        Some(m) => match heap.object(m) {
+            Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
+            Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
+            _ => vec![1, 2],
+        },
+        None => vec![1, 2],
+    };
+    let add_row = margins.contains(&1);
+    let add_col = margins.contains(&2);
+    let values = reals_of_value(heap, a).map_err(RSignal::from)?;
     let (nrow, ncol) = (dims[0], dims[1]);
-    let mut out = vec![0.0f64; (nrow + 1) * (ncol + 1)];
+    let out_nr = nrow + usize::from(add_row);
+    let out_nc = ncol + usize::from(add_col);
+    let mut out = vec![0.0f64; out_nr * out_nc];
     let at = |r: usize, c: usize| c * nrow + r;
-    let out_at = |r: usize, c: usize| c * (nrow + 1) + r;
+    let out_at = |r: usize, c: usize| c * out_nr + r;
     for c in 0..ncol {
         for r in 0..nrow {
             let v = values.get(at(r, c)).copied().unwrap_or(0.0);
             out[out_at(r, c)] = v;
-            out[out_at(r, ncol)] += v;
-            out[out_at(nrow, c)] += v;
-            out[out_at(nrow, ncol)] += v;
+            if add_col {
+                out[out_at(r, ncol)] += v;
+            }
+            if add_row {
+                out[out_at(nrow, c)] += v;
+            }
+            if add_row && add_col {
+                out[out_at(nrow, ncol)] += v;
+            }
         }
     }
     let result = heap.alloc(RObject::Real(out));
-    let dim_obj = heap.alloc(RObject::Integer(vec![(nrow + 1) as i32, (ncol + 1) as i32]));
-    copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)
+    let dim_obj = heap.alloc(RObject::Integer(vec![out_nr as i32, out_nc as i32]));
+    let shaped = copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)?;
+    let existing_dn: (ValueId, ValueId) = match get_attrib(heap, interner, a, "dimnames") {
+        Some(dn) => match heap.object(dn) {
+            Some(RObject::List(parts)) => (
+                parts.first().copied().unwrap_or(ValueId::NIL),
+                parts.get(1).copied().unwrap_or(ValueId::NIL),
+            ),
+            _ => (ValueId::NIL, ValueId::NIL),
+        },
+        None => (ValueId::NIL, ValueId::NIL),
+    };
+    let extend_names = |heap: &mut Heap,
+                        interner: &mut SymbolInterner,
+                        cur: ValueId,
+                        base_len: usize,
+                        extend: bool|
+     -> ValueId {
+        if !extend {
+            return cur;
+        }
+        let mut labels: Vec<r_core::intern::InternedStr> =
+            if cur != ValueId::NIL && !matches!(heap.object(cur), Some(RObject::Nil)) {
+                match heap.object(cur) {
+                    Some(RObject::String(s)) => s.clone(),
+                    _ => vec![interner.intern_string(""); base_len],
+                }
+            } else {
+                vec![interner.intern_string(""); base_len]
+            };
+        labels.push(interner.intern_string("Sum"));
+        heap.alloc(RObject::String(labels))
+    };
+    let rn = extend_names(heap, interner, existing_dn.0, nrow, add_row);
+    let cn = extend_names(heap, interner, existing_dn.1, ncol, add_col);
+    if rn != ValueId::NIL || cn != ValueId::NIL {
+        let dn = heap.alloc(RObject::List(vec![rn, cn]));
+        return copy_with_attrib(heap, interner, shaped, "dimnames", dn).map_err(RSignal::from);
+    }
+    Ok(shaped)
 }
 
 pub(super) fn asplit_builtin(

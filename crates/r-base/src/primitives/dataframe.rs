@@ -1813,6 +1813,20 @@ pub fn as_data_frame_primitive(
         };
         let mut frame = build_data_frame(heap, interner, vec![col], col_names)?;
         if let Some(rn) = derived_rn {
+            let compact = matches!(
+                heap.object(rn),
+                Some(RObject::Integer(vals))
+                    if vals.len() == 2 && vals[0] == r_core::object::NA_INTEGER
+            );
+            if !compact {
+                let rn_len = vector_length(heap, rn).unwrap_or(0);
+                if rn_len != len {
+                    return Err(EvalError::Condition(format!(
+                        "invalid 'row.names' length: supplied {rn_len} for {len} rows"
+                    ))
+                    .into());
+                }
+            }
             frame =
                 copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from)?;
         }
