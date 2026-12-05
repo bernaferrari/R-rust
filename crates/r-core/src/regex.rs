@@ -1115,8 +1115,7 @@ mod tests {
     #[test]
     fn posix_approximate_repetition_validation_oracle_lattice() {
         for pattern in [
-            "a{2}", "a{2,}", "a{2,4}", "a{,4}", "a{1-}", "a{0,1+}", "a{1,+}",
-            "a{1<1}",
+            "a{2}", "a{2,}", "a{2,4}", "a{,4}", "a{1-}", "a{0,1+}", "a{1,+}", "a{1<1}",
         ] {
             assert_eq!(validate_posix_ere(pattern), Ok(()), "{pattern}");
         }

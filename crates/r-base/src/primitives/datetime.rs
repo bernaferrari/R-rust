@@ -285,11 +285,7 @@ pub fn seq_datetime(
             // then normalizes the overflow rather than clamping it:
             // January 31 plus one month reads March 2nd/3rd exactly as
             // the oracle arranges.
-            let month_start = r_core::civil::days_from_civil(
-                target_y,
-                target_m0 as u32 + 1,
-                1,
-            );
+            let month_start = r_core::civil::days_from_civil(target_y, target_m0 as u32 + 1, 1);
             month_start + d as i64 - 1
         };
         if posix {
@@ -1050,11 +1046,12 @@ pub(super) fn as_posixct_builtin(
     // as mktime arranges: unbalanced components recycle, out-of-range
     // civil fields normalize, and the explicit or inherited tz argument
     // governs the seasonal reading.
-    let posixlt_seconds: Option<Vec<f64>> = if matches!(heap.object(operands[0]), Some(RObject::List(_))) {
-        posixlt_to_epochs_in_zone(heap, interner, operands[0], &tz)?
-    } else {
-        None
-    };
+    let posixlt_seconds: Option<Vec<f64>> =
+        if matches!(heap.object(operands[0]), Some(RObject::List(_))) {
+            posixlt_to_epochs_in_zone(heap, interner, operands[0], &tz)?
+        } else {
+            None
+        };
     let out: Vec<f64> = if let Some(converted) = posixlt_seconds {
         converted
     } else {

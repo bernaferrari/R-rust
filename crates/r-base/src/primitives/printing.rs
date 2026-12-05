@@ -817,7 +817,20 @@ pub fn sprintf_primitive(
                     }
                     if !matches!(
                         original.conversion,
-                        'd' | 'i' | 'o' | 'x' | 'X' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' | 's' | 'n' | 'q'
+                        'd' | 'i'
+                            | 'o'
+                            | 'x'
+                            | 'X'
+                            | 'f'
+                            | 'e'
+                            | 'E'
+                            | 'g'
+                            | 'G'
+                            | 'a'
+                            | 'A'
+                            | 's'
+                            | 'n'
+                            | 'q'
                     ) {
                         return Err(EvalError::Condition(format!(
                             "unrecognised format specification '{}'",

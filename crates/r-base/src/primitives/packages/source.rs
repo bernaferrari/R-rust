@@ -228,11 +228,7 @@ struct S3MethodDirective {
     method: Option<String>,
 }
 
-fn namespace_atom_text(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    value: ValueId,
-) -> Option<String> {
+fn namespace_atom_text(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<String> {
     match heap.object(value) {
         Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_owned()),
         Some(RObject::String(strings)) if strings.len() == 1 => {
@@ -285,7 +281,10 @@ fn directives(
             result.dynlibs.push(DynlibDirective { registration });
             continue;
         }
-        if !matches!(directive.as_str(), "export" | "import" | "importFrom" | "S3method") {
+        if !matches!(
+            directive.as_str(),
+            "export" | "import" | "importFrom" | "S3method"
+        ) {
             continue;
         }
         let mut names = Vec::new();
@@ -334,9 +333,7 @@ fn install_dynlib_registrations(
     namespace: ValueId,
     directives: Option<&Directives>,
 ) -> Result<(), RSignal> {
-    if !directives
-        .is_some_and(|directives| directives.dynlibs.iter().any(|lib| lib.registration))
-    {
+    if !directives.is_some_and(|directives| directives.dynlibs.iter().any(|lib| lib.registration)) {
         return Ok(());
     }
     for registration in crate::native_inventory::native_inventory_for_package(package) {
@@ -378,12 +375,17 @@ fn register_s3_directives(
             continue;
         };
         let generic_sym = interner.intern_symbol(&row.generic);
-        let defenv = if matches!(row.generic.as_str(), "Math" | "Ops" | "matrixOps" | "Summary" | "Complex") {
+        let defenv = if matches!(
+            row.generic.as_str(),
+            "Math" | "Ops" | "matrixOps" | "Summary" | "Complex"
+        ) {
             base
         } else if let Some((_, generic_binding)) = env::lookup(heap, namespace, generic_sym) {
             let generic = force_if_promise(heap, interner, generic_binding.value)?;
             match heap.object(generic) {
-                Some(RObject::Closure { env: closure_env, .. }) => *closure_env,
+                Some(RObject::Closure {
+                    env: closure_env, ..
+                }) => *closure_env,
                 _ => base,
             }
         } else {
@@ -633,13 +635,7 @@ fn load(
             .map_err(|_| EvalError::TypeError("cannot define namespace metadata"))?;
     }
 
-    install_dynlib_registrations(
-        heap,
-        interner,
-        package,
-        namespace,
-        directives.as_ref(),
-    )?;
+    install_dynlib_registrations(heap, interner, package, namespace, directives.as_ref())?;
 
     let use_lazy_database = crate::lazyload::has_code_database(heap, dir, package);
     if use_lazy_database {
@@ -731,7 +727,8 @@ fn load(
         let _ = env::lock_environment(heap, frame);
     }
     let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
-    let own_s3_table = env::lookup_in_frame(heap, namespace, table_sym).map(|binding| binding.value);
+    let own_s3_table =
+        env::lookup_in_frame(heap, namespace, table_sym).map(|binding| binding.value);
     let runtime = heap
         .packages
         .namespace_runtime

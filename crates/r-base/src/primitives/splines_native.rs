@@ -131,8 +131,7 @@ impl<'a> SplineState<'a> {
             for j in 0..=level {
                 let lindex = level - j;
                 let rindex = j;
-                self.a[j] = (self.a[j + 1] * self.ldel[lindex]
-                    + self.a[j] * self.rdel[rindex])
+                self.a[j] = (self.a[j + 1] * self.ldel[lindex] + self.a[j] * self.rdel[rindex])
                     / (self.rdel[rindex] + self.ldel[lindex]);
             }
             outer = level;

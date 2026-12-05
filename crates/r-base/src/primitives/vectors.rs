@@ -714,9 +714,7 @@ pub fn colon_primitive(
         return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
     }
     let n = (span + 1.0 + f32::EPSILON as f64) as usize;
-    let integral_start = from.fract() == 0.0
-        && from >= i32::MIN as f64
-        && from <= i32::MAX as f64;
+    let integral_start = from.fract() == 0.0 && from >= i32::MIN as f64 && from <= i32::MAX as f64;
     if integral_start {
         let start = from as i64;
         let last = if from <= to {
@@ -732,7 +730,11 @@ pub fn colon_primitive(
     }
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        out.push(if from <= to { from + i as f64 } else { from - i as f64 });
+        out.push(if from <= to {
+            from + i as f64
+        } else {
+            from - i as f64
+        });
     }
     Ok(heap.alloc(RObject::Real(out)))
 }
@@ -1118,9 +1120,7 @@ pub fn unlist_primitive(
                 .clone()
                 .map(|scalar| {
                     if scalar.rank == 5 {
-                        return scalar
-                            .text
-                            .unwrap_or_else(|| interner.intern_string(""));
+                        return scalar.text.unwrap_or_else(|| interner.intern_string(""));
                     }
                     let text = match scalar.rank {
                         1 | 2 => scalar.int.to_string(),
@@ -1188,8 +1188,8 @@ fn posixlt_as_posixct_for_seq(
         interner.intern_string("POSIXct"),
         interner.intern_string("POSIXt"),
     ]));
-    let classed = copy_with_attrib(heap, interner, converted, "class", class)
-        .map_err(RSignal::from)?;
+    let classed =
+        copy_with_attrib(heap, interner, converted, "class", class).map_err(RSignal::from)?;
     let zone = get_attrib(heap, interner, value, "tzone")
         .map(|tz| string_vec(heap, interner, tz))
         .and_then(|zones| zones.into_iter().find(|zone| !zone.is_empty()))
@@ -1395,14 +1395,7 @@ pub fn seq_primitive(
             if is_date_classed(heap, interner, seq_from)
                 || is_posixct_classed(heap, interner, seq_from)
             {
-                return seq_datetime(
-                    heap,
-                    interner,
-                    seq_from,
-                    seq_to,
-                    &spec,
-                    length_out_value,
-                );
+                return seq_datetime(heap, interner, seq_from, seq_to, &spec, length_out_value);
             }
         }
     }
@@ -2178,11 +2171,11 @@ pub fn rep_int_primitive(
         vec![interner.intern_string("factor")]
     };
     let class_obj = heap.alloc(RObject::String(interned));
-    let stamped = copy_with_attrib(heap, interner, result, "class", class_obj)
-        .map_err(RSignal::from)?;
+    let stamped =
+        copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)?;
     if let Some(levels) = get_attrib(heap, interner, source, "levels") {
-        let stamped = copy_with_attrib(heap, interner, stamped, "levels", levels)
-            .map_err(RSignal::from)?;
+        let stamped =
+            copy_with_attrib(heap, interner, stamped, "levels", levels).map_err(RSignal::from)?;
         return Ok(stamped);
     }
     Ok(stamped)
@@ -2773,11 +2766,9 @@ pub(super) fn gl_builtin(
     let active_labels: Vec<&String> = labels.iter().take(n_levels).collect();
     for j in 1..active_labels.len() {
         if active_labels[..j].contains(&active_labels[j]) {
-            return Err(EvalError::Condition(format!(
-                "factor level [{}] is duplicated",
-                j + 1
-            ))
-            .into());
+            return Err(
+                EvalError::Condition(format!("factor level [{}] is duplicated", j + 1)).into(),
+            );
         }
     }
     let interned: Vec<_> = active_labels

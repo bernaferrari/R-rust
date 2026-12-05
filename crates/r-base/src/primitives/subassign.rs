@@ -1174,11 +1174,15 @@ fn language_to_tagged_list(
         });
         let mut cursor = cdr;
         for _ in 0..100_000 {
-            if cursor == ValueId::NIL { break; }
+            if cursor == ValueId::NIL {
+                break;
+            }
             match heap.object(cursor) {
                 Some(RObject::Pairlist { tag, cdr: next, .. }) => {
                     tag_texts.push(match heap.object(*tag) {
-                        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                        Some(RObject::Symbol { name, .. }) => {
+                            interner.symbol_name(*name).to_string()
+                        }
                         _ => String::new(),
                     });
                     cursor = *next;
@@ -1188,7 +1192,10 @@ fn language_to_tagged_list(
         }
     }
     if tag_texts.iter().any(|name| !name.is_empty()) {
-        let interned: Vec<_> = tag_texts.iter().map(|name| interner.intern_string(name)).collect();
+        let interned: Vec<_> = tag_texts
+            .iter()
+            .map(|name| interner.intern_string(name))
+            .collect();
         let names_obj = heap.alloc(RObject::String(interned));
         return copy_with_attrib(heap, interner, list_form, "names", names_obj);
     }

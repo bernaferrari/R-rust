@@ -36,36 +36,34 @@ pub fn native(
         n = 1;
     }
 
-    let dims = match get_attrib(heap, interner, values[2], "dim")
-        .and_then(|dim| match heap.object(dim) {
+    let dims = match get_attrib(heap, interner, values[2], "dim").and_then(|dim| {
+        match heap.object(dim) {
             Some(RObject::Integer(values)) if values.len() == 2 => {
                 Some((values[0].max(0) as usize, values[1].max(0) as usize))
             }
             _ => None,
-        }) {
+        }
+    }) {
         Some(dims) => dims,
         None => {
-            return Err(EvalError::Condition(
-                "'scal' must be a square, real matrix".to_string(),
-            )
-            .into());
+            return Err(
+                EvalError::Condition("'scal' must be a square, real matrix".to_string()).into(),
+            );
         }
     };
     let sigma = match heap.object(values[2]) {
         Some(RObject::Real(values)) => values.clone(),
         _ => {
-            return Err(EvalError::Condition(
-                "'scal' must be a square, real matrix".to_string(),
-            )
-            .into());
+            return Err(
+                EvalError::Condition("'scal' must be a square, real matrix".to_string()).into(),
+            );
         }
     };
     let p = dims.0;
     if dims.0 != dims.1 {
-        return Err(EvalError::Condition(
-            "'scal' must be a square, real matrix".to_string(),
-        )
-        .into());
+        return Err(
+            EvalError::Condition("'scal' must be a square, real matrix".to_string()).into(),
+        );
     }
     if p == 0 || !(nu.is_finite() && nu >= p as f64) {
         return Err(EvalError::Condition(
@@ -74,10 +72,14 @@ pub fn native(
         .into());
     }
     let psqr = p.checked_mul(p).ok_or_else(|| {
-        RSignal::Error(EvalError::Condition("rWishart dimension overflow".to_string()))
+        RSignal::Error(EvalError::Condition(
+            "rWishart dimension overflow".to_string(),
+        ))
     })?;
     let total = psqr.checked_mul(n as usize).ok_or_else(|| {
-        RSignal::Error(EvalError::Condition("rWishart allocation overflow".to_string()))
+        RSignal::Error(EvalError::Condition(
+            "rWishart allocation overflow".to_string(),
+        ))
     })?;
     heap.check_allocation(total, size_of::<f64>())?;
 
@@ -118,12 +120,9 @@ pub fn native(
             let rng = &mut heap.rng;
             let mut unif = move || rng.unif();
             for j in 0..p {
-                z[j * (p + 1)] = r_math::dist::chisq::rchisq_inner(
-                    &mut unif,
-                    &mut heap.math,
-                    nu - j as f64,
-                )
-                .sqrt();
+                z[j * (p + 1)] =
+                    r_math::dist::chisq::rchisq_inner(&mut unif, &mut heap.math, nu - j as f64)
+                        .sqrt();
                 for i in 0..j {
                     z[i + j * p] = r_math::dist::normal::norm_rand(&mut unif);
                 }

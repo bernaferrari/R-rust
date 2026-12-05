@@ -947,9 +947,7 @@ fn bytes_as_regex_text(bytes: &[u8]) -> String {
 }
 
 fn bytes_regex_is_literal(bytes: &[u8]) -> bool {
-    !bytes
-        .iter()
-        .any(|b| b".^$*+?()[]{}|\\".contains(b))
+    !bytes.iter().any(|b| b".^$*+?()[]{}|\\".contains(b))
 }
 
 fn escape_literal_bytes_regex(bytes: &[u8]) -> String {
@@ -1070,9 +1068,9 @@ fn posix_bytes_substitute(
         let mut matched_any = false;
         let mut missing = false;
         while cursor <= mapped.len() {
-            let Some(found) = regex
-                .find_captures(&mapped, cursor)
-                .map_err(|_| EvalError::Condition("regular expression is too complex".to_string()))?
+            let Some(found) = regex.find_captures(&mapped, cursor).map_err(|_| {
+                EvalError::Condition("regular expression is too complex".to_string())
+            })?
             else {
                 break;
             };

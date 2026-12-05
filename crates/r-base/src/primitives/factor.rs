@@ -77,7 +77,11 @@ pub fn factor_primitive(
             .filter(|&value| interner.string_bytes(value) != b"\0NA" && seen.insert(value))
             .collect();
         labels.sort_unstable_by(|&left, &right| {
-            gnu_collate_cmp_bytes(heap, interner.string_bytes(left), interner.string_bytes(right))
+            gnu_collate_cmp_bytes(
+                heap,
+                interner.string_bytes(left),
+                interner.string_bytes(right),
+            )
         });
         let positions: std::collections::HashMap<_, _> = labels
             .iter()
@@ -442,11 +446,9 @@ fn finish_factor(
     // duplicated label, the first repeated position naming the error.
     for j in 1..interned.len() {
         if interned[..j].contains(&interned[j]) {
-            return Err(EvalError::Condition(format!(
-                "factor level [{}] is duplicated",
-                j + 1
-            ))
-            .into());
+            return Err(
+                EvalError::Condition(format!("factor level [{}] is duplicated", j + 1)).into(),
+            );
         }
     }
     let obj = heap.alloc(RObject::Integer(codes));

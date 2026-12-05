@@ -283,7 +283,9 @@ pub fn weighted_mean_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default();
     if ws.len() != xs.len() {
-        return Err(EvalError::Condition("'x' and 'w' must have the same length".to_string()).into());
+        return Err(
+            EvalError::Condition("'x' and 'w' must have the same length".to_string()).into(),
+        );
     }
     if na_rm {
         let mut kept_x = Vec::with_capacity(xs.len());

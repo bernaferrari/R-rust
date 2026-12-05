@@ -533,7 +533,11 @@ pub fn arithmetic(
 /// Read one object's attribute chain in chain order as `(name, value)`
 /// entries. GNU's attribute store is a tagged pairlist; order is observable
 /// through `attributes()` and through copyMostAttrib's replacement lattice.
-fn attribute_entries(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<(String, ValueId)> {
+fn attribute_entries(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Vec<(String, ValueId)> {
     let mut entries = Vec::new();
     let mut cursor = heap
         .get(value)
@@ -726,9 +730,7 @@ fn arithmetic_warning(
         frame.protect(*operand);
     }
     let call = heap.eval.primitive_call;
-    crate::primitives::conditions::signal_warning_with_call(
-        heap, interner, text, caller_env, call,
-    )
+    crate::primitives::conditions::signal_warning_with_call(heap, interner, text, caller_env, call)
 }
 
 /// GNU R_binary's shape prelude. Length-one arrays in array/vector
@@ -792,8 +794,7 @@ fn prepare_binary_operands(
     // ERROR_TSVEC_MISMATCH lattice arranges.
     let left_ts = get_attrib(heap, interner, left, "tsp").is_some();
     let right_ts = get_attrib(heap, interner, right, "tsp").is_some();
-    if left_ts && !right_ts && left_len < right_len
-        || right_ts && !left_ts && right_len < left_len
+    if left_ts && !right_ts && left_len < right_len || right_ts && !left_ts && right_len < left_len
     {
         return Err(EvalError::Condition("time-series/vector length mismatch".to_string()).into());
     }
@@ -916,9 +917,7 @@ pub fn propagate_arithmetic_attributes(
     }
     let either_s4 = heap.get(left).is_some_and(|slot| slot.flags.s4)
         || heap.get(right).is_some_and(|slot| slot.flags.s4);
-    if either_s4
-        && let Some(slot) = heap.get_mut(result)
-    {
+    if either_s4 && let Some(slot) = heap.get_mut(result) {
         slot.flags.s4 = true;
     }
     result
@@ -1718,8 +1717,7 @@ fn comparison_inner(
                 out.push(r_core::object::NA_INTEGER);
                 continue;
             }
-            let ordering =
-                r_core::locale::scollate_cmp_text(&collate, a.as_str(), b.as_str());
+            let ordering = r_core::locale::scollate_cmp_text(&collate, a.as_str(), b.as_str());
             let result = match op {
                 LT => ordering == std::cmp::Ordering::Less,
                 GT => ordering == std::cmp::Ordering::Greater,

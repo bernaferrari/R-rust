@@ -1607,9 +1607,8 @@ fn deparse_base(
                     "~" => 2,
                     _ => unreachable!("operator membership checked above"),
                 };
-                let operand = deparse_operand(
-                    ctx, heap, interner, items[0], unary_prec, false, depth,
-                );
+                let operand =
+                    deparse_operand(ctx, heap, interner, items[0], unary_prec, false, depth);
                 return format!("{}{}", op_text, operand);
             }
             if op_text == "(" {

@@ -967,11 +967,7 @@ pub fn parent_env_set(
 /// Canonical environments answer their identity names before consulting
 /// attributes — a user attribute on .GlobalEnv never renames R_GlobalEnv —
 /// while ordinary and attachment environments use their `name` attribute.
-pub(crate) fn environment_name_of(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    env: ValueId,
-) -> String {
+pub(crate) fn environment_name_of(heap: &Heap, interner: &SymbolInterner, env: ValueId) -> String {
     if Some(env) == heap.packages.global_env_id {
         return "R_GlobalEnv".to_string();
     }
@@ -1209,10 +1205,7 @@ pub(super) fn ls_builtin(
                 (value.r != 0.0 || value.i != 0.0) && !value.r.is_nan() && !value.i.is_nan()
             }),
             Some(RObject::String(values)) => values.first().is_some_and(|value| {
-                matches!(
-                    interner.string_text(*value),
-                    "T" | "True" | "TRUE" | "true"
-                )
+                matches!(interner.string_text(*value), "T" | "True" | "TRUE" | "true")
             }),
             Some(RObject::Raw(values)) => values.first().is_some_and(|value| *value != 0),
             _ => false,
@@ -1540,10 +1533,7 @@ pub(super) fn detach_builtin(
     if pos == 1 {
         return Err(EvalError::Condition("invalid 'pos' argument".to_string()).into());
     }
-    if pos == r_core::object::NA_INTEGER
-        || pos < 0
-        || pos as usize > search_names.len()
-        || pos == 0
+    if pos == r_core::object::NA_INTEGER || pos < 0 || pos as usize > search_names.len() || pos == 0
     {
         return Err(EvalError::Condition("subscript out of bounds".to_string()).into());
     }

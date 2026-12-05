@@ -953,7 +953,6 @@ pub(super) fn named_list_element(
         .and_then(|index| items.get(index).copied())
 }
 
-
 /// GNU stats permdist.c's two-sample Streitberg-Röhmel shift algorithm.
 /// `scores` is the integer-scaled rank vector and `m` the size of the sample
 /// whose leading-score sum is distributed. The returned density starts at

@@ -267,9 +267,7 @@ pub fn data_frame_primitive(
                 Some("check.names") => {
                     check_names = data_frame_control_flag(heap, value, check_names)
                 }
-                Some("check.rows") => {
-                    check_rows = data_frame_control_flag(heap, value, check_rows)
-                }
+                Some("check.rows") => check_rows = data_frame_control_flag(heap, value, check_rows),
                 Some("fix.empty.names") => {
                     fix_empty_names = data_frame_control_flag(heap, value, fix_empty_names)
                 }
@@ -1928,14 +1926,13 @@ pub fn merge_primitive(
         // matrix row with NA while preserving the matrix shape. GNU reaches
         // this through y[[i]][zap, ] <- NA; scalar extraction here would
         // otherwise flatten the column and lose dim.
-        let matrix_shape = get_attrib(heap, interner, template, "dim").and_then(|dim| {
-            match heap.object(dim) {
+        let matrix_shape =
+            get_attrib(heap, interner, template, "dim").and_then(|dim| match heap.object(dim) {
                 Some(RObject::Integer(values)) if values.len() == 2 => {
                     Some((values[0].max(0) as usize, values[1].max(0) as usize))
                 }
                 _ => None,
-            }
-        });
+            });
         if let Some((source_nrow, matrix_ncol)) = matrix_shape {
             let row_count = pairs.len();
             let total = row_count * matrix_ncol;
@@ -2004,10 +2001,7 @@ pub fn merge_primitive(
                 }
                 _ => na_column_like(heap, interner, template, total),
             };
-            let dim = heap.alloc(RObject::Integer(vec![
-                row_count as i32,
-                matrix_ncol as i32,
-            ]));
+            let dim = heap.alloc(RObject::Integer(vec![row_count as i32, matrix_ncol as i32]));
             let mut shaped = copy_with_attrib(heap, interner, result, "dim", dim)
                 .map_err(RSignal::from)
                 .unwrap_or(result);
@@ -2689,9 +2683,7 @@ fn bind_language_cell(heap: &Heap, operand: ValueId, index: usize) -> Option<Val
 /// regression suite exercises — are byte-exact.
 fn bind_deparse1line_abbrev(heap: &Heap, interner: &SymbolInterner, expr: ValueId) -> String {
     const MAX_CUTOFF: usize = 500; // GNU deparse.c: BUFSIZE (512) - 12.
-    let text = r_core::print::deparse_with_width_control(
-        heap, interner, expr, true, MAX_CUTOFF, 0,
-    );
+    let text = r_core::print::deparse_with_width_control(heap, interner, expr, true, MAX_CUTOFF, 0);
     if text.len() <= 10 {
         return text;
     }
@@ -2897,8 +2889,7 @@ pub fn bind_primitive(
             && vector_length(heap, rn).unwrap_or(0) == nrows
             && nrows > 0
         {
-            return copy_with_attrib(heap, interner, frame, "row.names", rn)
-                .map_err(RSignal::from);
+            return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
         }
         return Ok(frame);
     }
@@ -2924,8 +2915,8 @@ pub fn bind_primitive(
         // GNU's row-name lattice exactly — the frame's own row names ride
         // first, each contributing operand's names appending in order.
         let leading_row_names = get_attrib(heap, interner, frame, "row.names");
-        let leading_automatic_row_names = leading_row_names.is_some_and(|id| {
-            match heap.object(id) {
+        let leading_automatic_row_names =
+            leading_row_names.is_some_and(|id| match heap.object(id) {
                 Some(RObject::Integer(values)) if values.len() == 2 => {
                     values[0] == r_core::object::NA_INTEGER && values[1] == -(frame_rows as i32)
                 }
@@ -2937,8 +2928,7 @@ pub fn bind_primitive(
                             .all(|(index, value)| *value == index as i32 + 1)
                 }
                 _ => false,
-            }
-        });
+            });
         let mut row_names: Vec<String> = leading_row_names
             .map(|id| string_vec(heap, interner, id))
             .filter(|v| !v.is_empty())
@@ -3129,15 +3119,15 @@ pub fn bind_primitive(
             // scalar cells; calls and pairlists measure their chains.
             Some(
                 RObject::Symbol { .. }
-                    | RObject::Pairlist { .. }
-                    | RObject::Language { .. }
-                    | RObject::Closure { .. }
-                    | RObject::Environment { .. }
-                    | RObject::Primitive(_)
-                    | RObject::Bytecode(_)
-                    | RObject::External(_)
-                    | RObject::WeakRef { .. }
-                    | RObject::S4Object,
+                | RObject::Pairlist { .. }
+                | RObject::Language { .. }
+                | RObject::Closure { .. }
+                | RObject::Environment { .. }
+                | RObject::Primitive(_)
+                | RObject::Bytecode(_)
+                | RObject::External(_)
+                | RObject::WeakRef { .. }
+                | RObject::S4Object,
             ) => 7,
             _ => 0,
         });
@@ -3245,7 +3235,11 @@ pub fn bind_primitive(
                     // part; NA_TO_COMPLEX_NA is not defined in GNU's build.
                     r_core::object::RComplex { r, i: 0.0 },
                     v.max(0).min(u8::MAX as i32) as u8,
-                    if missing { "NA".to_string() } else { v.to_string() },
+                    if missing {
+                        "NA".to_string()
+                    } else {
+                        v.to_string()
+                    },
                 )
             }
             Some(RObject::Real(vals)) => {
@@ -3262,13 +3256,7 @@ pub fn bind_primitive(
             }
             Some(RObject::Complex(vals)) => {
                 let z = vals.get(idx).copied().unwrap_or(nan_complex);
-                (
-                    0,
-                    z.r,
-                    z,
-                    0,
-                    r_core::print::format_complex(z),
-                )
+                (0, z.r, z, 0, r_core::print::format_complex(z))
             }
             Some(RObject::Raw(vals)) => {
                 let v = vals.get(idx).copied().unwrap_or(0);

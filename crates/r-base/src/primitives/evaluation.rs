@@ -2066,9 +2066,9 @@ pub(super) fn cstack_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner
         .unwrap_or(r_core::eval::DEFAULT_EVAL_STACK_BUDGET);
     let size = match heap.limits.eval_stack_thread_remaining {
         0 => configured,
-        remaining => configured.min(
-            remaining.saturating_sub(r_core::eval::EVAL_STACK_THREAD_MARGIN),
-        ),
+        remaining => {
+            configured.min(remaining.saturating_sub(r_core::eval::EVAL_STACK_THREAD_MARGIN))
+        }
     };
     let clamp = |value: usize| i32::try_from(value).unwrap_or(i32::MAX);
     let entries: [(&str, i32); 4] = [

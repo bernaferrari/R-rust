@@ -20,9 +20,8 @@ pub fn pretty_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 8)?;
-    let invalid = |name: &str| {
-        RSignal::Error(EvalError::Condition(format!("invalid '{name}' argument")))
-    };
+    let invalid =
+        |name: &str| RSignal::Error(EvalError::Condition(format!("invalid '{name}' argument")));
     let lo = first_real(heap, operands[0]).map_err(|_| invalid("l"))?;
     if !lo.is_finite() {
         return Err(invalid("l"));

@@ -234,11 +234,7 @@ fn factor_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> boo
         .unwrap_or(false)
 }
 
-fn decode_factor_labels(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    value: ValueId,
-) -> ValueId {
+fn decode_factor_labels(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> ValueId {
     let levels = get_attrib(heap, interner, value, "levels")
         .and_then(|id| match heap.object(id) {
             Some(RObject::String(vals)) => Some(vals.clone()),
@@ -276,9 +272,7 @@ pub fn simplify_sapply(
     // Factor-classed results decode to their character labels before the
     // homogeneous assembly exactly as GNU's unlist/as.vector lattice
     // arranges — a factor never reaches the matrix as integer codes.
-    let all_factors = results
-        .iter()
-        .all(|r| factor_classed(heap, interner, *r));
+    let all_factors = results.iter().all(|r| factor_classed(heap, interner, *r));
     let results = if all_factors {
         results
             .iter()

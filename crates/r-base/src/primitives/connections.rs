@@ -2110,8 +2110,7 @@ fn compress_mem_bytes(bytes: &[u8], codec: i32) -> Result<Vec<u8>, EvalError> {
         1 => Ok(bytes.to_vec()),
         2 => Ok(zlib_bitexact_rs::zlib_compress_level6(bytes)),
         3 => {
-            let mut encoder =
-                bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
+            let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
             encoder
                 .write_all(bytes)
                 .and_then(|()| encoder.finish())
@@ -2197,9 +2196,7 @@ fn inflate_bzip2_mem(input: &[u8]) -> Result<Vec<u8>, EvalError> {
     bzip2::read::BzDecoder::new(input)
         .read_to_end(&mut out)
         .map_err(|_| {
-            EvalError::Condition(
-                "internal error -5 in memDecompress(type = \"bzip2\")".to_string(),
-            )
+            EvalError::Condition("internal error -5 in memDecompress(type = \"bzip2\")".to_string())
         })
         .map(|_| out)
 }
@@ -2209,7 +2206,11 @@ fn inflate_xz_mem(input: &[u8]) -> Result<Vec<u8>, EvalError> {
     let mut out = Vec::new();
     lzma_rust2::XzReader::new(input, true)
         .read_to_end(&mut out)
-        .map_err(|_| EvalError::Condition("internal error 7 in memDecompress(type = \"xz\") at 1".to_string()))
+        .map_err(|_| {
+            EvalError::Condition(
+                "internal error 7 in memDecompress(type = \"xz\") at 1".to_string(),
+            )
+        })
         .map(|_| out)
 }
 

@@ -145,9 +145,7 @@ pub fn extract_s3_dispatch(
         } else {
             None
         };
-        let selected = chained
-            .map(|(_, binding)| binding.value)
-            .or(registered);
+        let selected = chained.map(|(_, binding)| binding.value).or(registered);
         if let Some(method) = selected {
             if matches!(heap.object(method), Some(RObject::Closure { .. })) {
                 // GNU's primitive-method dispatch exactly: `[` and `[[`

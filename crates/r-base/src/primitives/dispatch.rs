@@ -702,9 +702,7 @@ fn usemethod_dispatch_object(
         let formal_name = interner.symbol_name(formal).to_string();
         let tag_name = |heap: &Heap, tag: ValueId| -> Option<String> {
             match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => {
-                    Some(interner.symbol_name(*name).to_string())
-                }
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
                 _ => None,
             }
         };
@@ -878,8 +876,7 @@ fn graphics_s3_probe(
                 continue;
             }
             let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-            let mut method =
-                lookup_method_function_in_chain(heap, interner, caller_env, sym)?;
+            let mut method = lookup_method_function_in_chain(heap, interner, caller_env, sym)?;
             if method.is_none() {
                 method = registered_graphics_method(heap, interner, generic, sym)?;
             }
@@ -1045,14 +1042,16 @@ pub fn usemethod_primitive(
                     .map(|binding| force_if_promise(heap, interner, binding))
                     .transpose()?,
             };
-            object.or_else(|| {
-                // GNU's zero-argument generic still enters the method walk
-                // with NULL as its dispatch object; the absent-context case
-                // is the lone no-object error.
-                (generic_formals.is_some() && supplied.is_some()).then_some(ValueId::NIL)
-            }).ok_or(EvalError::TypeError(
-                "UseMethod has no object to dispatch on",
-            ))?
+            object
+                .or_else(|| {
+                    // GNU's zero-argument generic still enters the method walk
+                    // with NULL as its dispatch object; the absent-context case
+                    // is the lone no-object error.
+                    (generic_formals.is_some() && supplied.is_some()).then_some(ValueId::NIL)
+                })
+                .ok_or(EvalError::TypeError(
+                    "UseMethod has no object to dispatch on",
+                ))?
         }
     };
     let classes = class_vector(heap, interner, object);
@@ -1536,12 +1535,15 @@ fn group_next_method(
     value.map(Some)
 }
 
-
 /// GNU match.c's `pmatch` over two single names exactly: exact matching is
 /// byte equality; partial matching accepts when the supplied tag is a byte
 /// prefix of the formal's name (equality included, the empty tag always).
 fn psmatch_formal_tag(formal: &str, tag: &str, exact: bool) -> bool {
-    if exact { formal == tag } else { formal.starts_with(tag) }
+    if exact {
+        formal == tag
+    } else {
+        formal.starts_with(tag)
+    }
 }
 
 /// GNU match.c's patchArgsByActuals exactly — the lattice NextMethod
@@ -2153,7 +2155,10 @@ pub(super) fn methods_builtin(
         });
         if let Some((_, binding)) = generic_binding {
             let generic_value = force_if_promise(heap, interner, binding.value)?;
-            if let Some(RObject::Closure { env: generic_env, .. }) = heap.object(generic_value) {
+            if let Some(RObject::Closure {
+                env: generic_env, ..
+            }) = heap.object(generic_value)
+            {
                 let mtable_sym = interner.intern_symbol(".MTable");
                 if let Some(mtable_binding) =
                     r_core::env::lookup_in_frame(heap, *generic_env, mtable_sym)
@@ -2197,7 +2202,9 @@ pub(super) fn methods_builtin(
                             continue;
                         }
                         let method = force_if_promise(heap, interner, method_value)?;
-                        if let Some(RObject::Closure { env: method_env, .. }) = heap.object(method)
+                        if let Some(RObject::Closure {
+                            env: method_env, ..
+                        }) = heap.object(method)
                         {
                             let origin = super::environment::environment_name_of(
                                 heap,

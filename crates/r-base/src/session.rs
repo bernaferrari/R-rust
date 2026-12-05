@@ -870,10 +870,7 @@ fn provision_baked_package_files(heap: &mut Heap) {
     }
     for &(package, resource, bytes) in crate::assets::BAKED_PACKAGE_FILES {
         heap.io.browser_files.insert(
-            format!(
-                "{}/{package}/{resource}",
-                crate::assets::BAKED_LIBRARY_ROOT
-            ),
+            format!("{}/{package}/{resource}", crate::assets::BAKED_LIBRARY_ROOT),
             bytes.to_vec(),
         );
     }
@@ -4312,7 +4309,11 @@ stopifnot(identical(as.integer(dev.cur()), 1L))
         session
             .eval_script(&script)
             .expect("numbered device table regression");
-        for name in ["rport-devtest-a.pdf", "rport-devtest-b.pdf", "rport-devtest-c.pdf"] {
+        for name in [
+            "rport-devtest-a.pdf",
+            "rport-devtest-b.pdf",
+            "rport-devtest-c.pdf",
+        ] {
             let _ = std::fs::remove_file(dir.join(name));
         }
     }

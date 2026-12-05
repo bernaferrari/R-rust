@@ -1215,7 +1215,8 @@ pub(super) fn list_files_builtin(
         // the key prefixes exactly as the browser store's entries helper
         // arranges.
         let dir_prefix = format!("{}/", dir.trim_end_matches('/'));
-        let mut children: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
+        let mut children: std::collections::BTreeMap<String, bool> =
+            std::collections::BTreeMap::new();
         for key in keys {
             let Some(rest) = key.strip_prefix(&dir_prefix) else {
                 continue;

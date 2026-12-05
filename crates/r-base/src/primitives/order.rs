@@ -1494,7 +1494,9 @@ pub fn xtfrm_primitive(
                 .collect();
             let mut order: Vec<usize> = (0..texts.len()).collect();
             let collate = heap.io.locale_collate.clone();
-            order.sort_by(|&a, &b| r_core::locale::scollate_cmp_text(&collate, &texts[a], &texts[b]));
+            order.sort_by(|&a, &b| {
+                r_core::locale::scollate_cmp_text(&collate, &texts[a], &texts[b])
+            });
             let mut ranks = vec![0i32; texts.len()];
             let mut rank = 0i32;
             for (pos, &idx) in order.iter().enumerate() {

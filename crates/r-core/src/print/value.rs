@@ -72,7 +72,11 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
         RObject::Integer(values) => {
             if values.len() == 1 {
                 let v = values[0];
-                if v == NA_INTEGER { "NA".to_string() } else { v.to_string() }
+                if v == NA_INTEGER {
+                    "NA".to_string()
+                } else {
+                    v.to_string()
+                }
             } else {
                 format!("integer,{}", values.len())
             }

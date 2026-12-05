@@ -1231,11 +1231,7 @@ pub fn refresh_package_imports(heap: &mut Heap, interner: &mut SymbolInterner) {
 /// baseloader.R's `.S3_methods_table` walk arranges. Base has no lazy-load
 /// database in the pure world, so the rows whose method closures come from
 /// compatibility fragments install explicitly after those fragments load.
-fn populate_base_rlevel_s3_methods(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    base: ValueId,
-) {
+fn populate_base_rlevel_s3_methods(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
     let home = heap.packages.base_namespace_id.unwrap_or(base);
     let table = ensure_base_s3_table(heap, interner, home);
     for method in [

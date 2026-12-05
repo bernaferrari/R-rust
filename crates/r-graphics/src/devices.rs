@@ -510,7 +510,11 @@ pub fn encode_file_device(
 /// GNU's dev number as a named integer exactly as grDevices' R-level
 /// device functions arrange it: the value is the device number and the
 /// names attribute the driver name read through .Devices.
-fn device_number_value(heap: &mut Heap, interner: &mut SymbolInterner, number: usize) -> EvalResult {
+fn device_number_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    number: usize,
+) -> EvalResult {
     let value = heap.alloc(RObject::Integer(vec![number as i32]));
     let name = heap.alloc(RObject::String(vec![
         interner.intern_string(heap.graphics.device_number_name(number)),
@@ -542,13 +546,13 @@ pub fn dev_off_primitive(
         heap.graphics.current_device_number() as i32
     };
     if which == 1 {
-        return Err(
-            EvalError::Condition("cannot shut down device 1 (the null device)".to_string()).into(),
-        );
+        return Err(EvalError::Condition(
+            "cannot shut down device 1 (the null device)".to_string(),
+        )
+        .into());
     }
     if which >= 2 && heap.graphics.device_number_open(which as usize) {
-        if let Some((file, kind, pages, scene)) =
-            heap.graphics.device_render_parts(which as usize)
+        if let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(which as usize)
         {
             let bytes = encode_file_device(kind, &pages, &scene);
             // Device closure is a state transition even when serialization

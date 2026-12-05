@@ -985,7 +985,16 @@ pub(super) fn as_vector_builtin(
                         _ => stripped,
                     };
                     out.push(item);
-                    if matches!(heap.object(stripped), Some(RObject::Language { .. } | RObject::Symbol { .. } | RObject::Closure { .. } | RObject::Primitive(_) | RObject::Environment { .. })) {
+                    if matches!(
+                        heap.object(stripped),
+                        Some(
+                            RObject::Language { .. }
+                                | RObject::Symbol { .. }
+                                | RObject::Closure { .. }
+                                | RObject::Primitive(_)
+                                | RObject::Environment { .. }
+                        )
+                    ) {
                         break;
                     }
                 }

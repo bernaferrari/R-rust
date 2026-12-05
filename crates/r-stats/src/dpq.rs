@@ -1023,16 +1023,12 @@ fn bessel_vector_primitive(
                 expo,
                 &mut heap.math.warnings,
             ),
-            BesselKind::J => r_math::special::bessel_j::bessel_j_with_warnings(
-                x,
-                nu,
-                &mut heap.math.warnings,
-            ),
-            BesselKind::Y => r_math::special::bessel_y::bessel_y_with_warnings(
-                x,
-                nu,
-                &mut heap.math.warnings,
-            ),
+            BesselKind::J => {
+                r_math::special::bessel_j::bessel_j_with_warnings(x, nu, &mut heap.math.warnings)
+            }
+            BesselKind::Y => {
+                r_math::special::bessel_y::bessel_y_with_warnings(x, nu, &mut heap.math.warnings)
+            }
         });
     }
     let produced = out

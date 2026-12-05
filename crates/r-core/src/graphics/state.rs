@@ -80,7 +80,7 @@ enum DeviceSlot {
     Current,
     /// The device at this number is open but not current — the whole
     /// context banks here exactly as GNU keeps it on the device itself.
-    Banked(DeviceStateSnapshot),
+    Banked(Box<DeviceStateSnapshot>),
 }
 
 /// The file-backed device's output format exactly as GNU's device
@@ -447,7 +447,7 @@ impl GraphicsParState {
                 boundary.host_device = Some(banked.clone());
             }
         }
-        self.device_slots[current_index] = DeviceSlot::Banked(banked);
+        self.device_slots[current_index] = DeviceSlot::Banked(Box::new(banked));
         self.set_device_size(width, height);
         if let DeviceKind::PostScript {
             x_offset, y_offset, ..
@@ -579,7 +579,12 @@ impl GraphicsParState {
         match self.device_slots.get(which - 1) {
             Some(DeviceSlot::Current) => {
                 let file = self.device_file.clone()?;
-                Some((file, self.device_kind.clone(), self.file_pages.clone(), self.scene.clone()))
+                Some((
+                    file,
+                    self.device_kind.clone(),
+                    self.file_pages.clone(),
+                    self.scene.clone(),
+                ))
             }
             Some(DeviceSlot::Banked(state)) => {
                 let file = state.device_file.clone()?;
@@ -613,7 +618,7 @@ impl GraphicsParState {
         if next != 1 {
             let state = std::mem::replace(&mut self.device_slots[next - 1], DeviceSlot::Current);
             if let DeviceSlot::Banked(state) = state {
-                self.restore_device_state(state);
+                self.restore_device_state(*state);
             }
             self.current_device = next;
             return next;
@@ -631,7 +636,7 @@ impl GraphicsParState {
         } else if matches!(self.device_slots.first(), Some(DeviceSlot::Banked(_))) {
             let state = std::mem::replace(&mut self.device_slots[0], DeviceSlot::Current);
             if let DeviceSlot::Banked(state) = state {
-                self.restore_device_state(state);
+                self.restore_device_state(*state);
             }
         } else {
             self.set_device_size(504.0, 504.0);
@@ -664,10 +669,10 @@ impl GraphicsParState {
                 self.device_slots.push(DeviceSlot::Free);
             }
             let banked = self.device_state_snapshot();
-            self.device_slots[current_index] = DeviceSlot::Banked(banked);
+            self.device_slots[current_index] = DeviceSlot::Banked(Box::new(banked));
             let state = std::mem::replace(&mut self.device_slots[which - 1], DeviceSlot::Current);
             if let DeviceSlot::Banked(state) = state {
-                self.restore_device_state(state);
+                self.restore_device_state(*state);
             }
             self.current_device = which;
             return which;

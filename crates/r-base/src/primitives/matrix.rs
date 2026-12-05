@@ -855,8 +855,8 @@ pub fn rowcol_primitive(
             .map(|level| interner.intern_string(&level.to_string()))
             .collect();
         let levels_obj = heap.alloc(RObject::String(level_ids));
-        let factored =
-            copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)?;
+        let factored = copy_with_attrib(heap, interner, result, "levels", levels_obj)
+            .map_err(RSignal::from)?;
         let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
         copy_with_attrib(heap, interner, factored, "class", class_obj).map_err(RSignal::from)?
     } else {
