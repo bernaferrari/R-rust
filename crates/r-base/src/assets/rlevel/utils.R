@@ -173,7 +173,11 @@ str.default <- function(object, ..., give.head = TRUE) {
             if (le > 1 && typeof(x) == "language" && d[1] == "{" && d[le] == "}" && le >= 3) {
                 d <- c(d[1], paste(trimEnds(d[2:(le - 1)]), collapse = ";"), d[le])
             }
-            cat(prefix, " ", typeof(x), " ", paste(d, collapse = " "), "\n", sep = "")
+            type.head <- typeof(x)
+            if (typeof(x) == "language" && mode(x) != "call") {
+                type.head <- paste0("language, mode \"", mode(x), "\":")
+            }
+            cat(prefix, " ", type.head, " ", paste(d, collapse = " "), "\n", sep = "")
         } else if (typeof(x) == "expression") {
             # Expressions answer the whole construction deparsed under
             # two spaces exactly as GNU's golden pins.

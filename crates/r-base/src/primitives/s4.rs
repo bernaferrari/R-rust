@@ -500,6 +500,14 @@ pub fn s4_slot_get(
     // data part — the object's own payload elements — rather than any
     // named slot, the class attribute stripping from the answer.
     if slot_name == ".Data" {
+        // methods::getDataPart answers the object itself when no class
+        // definition carries slots; this is the ordinary unclassed atomic
+        // vector lattice (`letters@.Data` is exactly `letters`).
+        if get_attrib(heap, interner, obj, "class").is_none()
+            && !heap.get(obj).is_some_and(|slot| slot.flags.s4)
+        {
+            return Ok(obj);
+        }
         let class_name = match get_attrib(heap, interner, obj, "class") {
             Some(id) => match heap.object(id) {
                 Some(RObject::String(vals)) if !vals.is_empty() => {
@@ -776,6 +784,36 @@ pub(super) fn validobject_builtin(
     }
 }
 
+/// Resolve an `@.<class>` S3 method through the user-visible chain and
+/// base's registered-methods table, exactly as the internal generic's
+/// R_LookupMethod lattice arranges.
+fn at_s3_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    sym: r_core::intern::SymId,
+) -> Result<Option<ValueId>, RSignal> {
+    if let Some(method) = lookup_method_function_in_chain(heap, interner, caller_env, sym)? {
+        return Ok(Some(method));
+    }
+    let table = heap
+        .packages
+        .base_env_id
+        .and_then(|base| {
+            r_core::env::lookup_in_frame(heap, base, interner.intern_symbol(".__S3MethodsTable__."))
+        })
+        .map(|binding| binding.value);
+    if let Some(table) = table
+        && let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym)
+    {
+        let method = force_if_promise(heap, interner, binding.value)?;
+        if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+            return Ok(Some(method));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn at_op_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -813,7 +851,44 @@ pub(super) fn at_op_builtin(
     };
     let is_s4_object = heap.get(object).is_some_and(|s| s.flags.s4)
         || (!object_class.is_empty() && heap.eval.s4_classes.contains_key(&object_class));
-    if !is_s4_object {
+    if !is_s4_object && get_attrib(heap, interner, object, "class").is_some() {
+        let classes = class_vector(heap, interner, object);
+        for class in classes {
+            let sym = interner.intern_symbol(&format!("@.{class}"));
+            if let Some(method) = at_s3_method(heap, interner, caller_env, sym)? {
+                // fixSubset3Args converts the slot-name symbol to a one-element
+                // character vector before DispatchOrEval. The first promise keeps
+                // the original surface expression with the already-forced value:
+                // substitute(x) in the method reads `x`, `abc`, the block, or the
+                // active-binding symbol exactly as GNU, while forcing never
+                // evaluates that expression a second time.
+                let name_text = interner.intern_string(&name);
+                let name_value = heap.alloc(RObject::String(vec![name_text]));
+                let object_cell = heap.alloc(RObject::Promise {
+                    expr: parts[0],
+                    env: caller_env,
+                    value: object,
+                });
+                let name_cell = heap.alloc(RObject::Promise {
+                    expr: name_value,
+                    env: caller_env,
+                    value: name_value,
+                });
+                let tail = heap.alloc(RObject::Pairlist {
+                    car: name_cell,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                let method_args = heap.alloc(RObject::Pairlist {
+                    car: object_cell,
+                    cdr: tail,
+                    tag: ValueId::NIL,
+                });
+                return s3_apply_args(heap, interner, method, method_args, caller_env);
+            }
+        }
+    }
+    if !is_s4_object && name != ".Data" {
         let class_word = match heap.object(object) {
             Some(RObject::Real(_)) => "numeric",
             Some(RObject::Integer(_)) => "numeric",

@@ -88,7 +88,7 @@ pub use dispatch::{
     points_generic, s3_apply, try_method_dispatch, try_method_dispatch_evaluated,
     usemethod_primitive,
 };
-use dispatch::{eval_ops_method_call, s3_apply_args};
+use dispatch::{eval_ops_method_call, lookup_method_function_in_chain, s3_apply_args};
 
 mod environment;
 use environment::bind_list_to_env;

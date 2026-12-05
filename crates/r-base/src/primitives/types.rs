@@ -842,7 +842,13 @@ pub(super) fn mode_builtin(
         Some(RObject::Raw(_)) => "raw",
         Some(RObject::List(_)) => "list",
         Some(RObject::Symbol { .. }) => "symbol",
-        Some(RObject::Language { .. }) => "language",
+        Some(RObject::Language { car, .. }) => match heap.object(*car) {
+            Some(RObject::Symbol { name, .. }) => match interner.symbol_name(*name) {
+                "if" | "for" | "while" | "=" | "<-" | "(" | "{" => interner.symbol_name(*name),
+                _ => "language",
+            },
+            _ => "language",
+        },
         Some(RObject::Expression(_)) => "expression",
         Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => "function",
         Some(RObject::Environment { .. }) => "environment",
@@ -859,7 +865,8 @@ pub(super) fn mode_builtin(
             other => other,
         }
     };
-    Ok(heap.alloc(RObject::String(vec![interner.intern_string(text)])))
+    let text = text.to_owned();
+    Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
 }
 
 pub(super) fn is_numeric_builtin(

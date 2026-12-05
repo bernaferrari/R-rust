@@ -680,12 +680,19 @@ pub(super) fn data_class(
             Some(RObject::Environment { .. }) => "environment",
             Some(RObject::Closure { .. } | RObject::Primitive(_)) => "function",
             Some(RObject::Pairlist { .. }) => "pairlist",
-            Some(RObject::Language { .. }) => "call",
+            Some(RObject::Language { car, .. }) => match heap.object(*car) {
+                Some(RObject::Symbol { name, .. }) => match interner.symbol_name(*name) {
+                    "if" | "for" | "while" | "=" | "<-" | "(" | "{" => interner.symbol_name(*name),
+                    _ => "call",
+                },
+                _ => "call",
+            },
             Some(RObject::External(_)) => "externalptr",
             _ => "NULL",
         }
     };
-    heap.alloc(RObject::String(vec![interner.intern_string(implicit)]))
+    let implicit = implicit.to_owned();
+    heap.alloc(RObject::String(vec![interner.intern_string(&implicit)]))
 }
 
 /// rownames/colnames: element one/two of the dimnames attribute.

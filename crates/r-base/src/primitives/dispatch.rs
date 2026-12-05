@@ -367,29 +367,91 @@ pub fn class_vector(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
             if !classes.is_empty() {
                 return classes;
             }
-            implicit_class_vector(heap, value)
+            implicit_class_vector(heap, interner, value)
         }
         // GNU's implicitClass table exactly — unclassed objects dispatch
         // on their implicit classes exactly as UseMethod arranges.
-        None => implicit_class_vector(heap, value),
+        None => implicit_class_vector(heap, interner, value),
     }
 }
 
-/// GNU's implicitClass lattice exactly — the dispatch classes unclassed
-/// objects carry exactly as implicitClass arranges.
-pub fn implicit_class_vector(heap: &Heap, value: ValueId) -> Vec<String> {
-    match heap.object(value) {
-        Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
-        Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
-        Some(RObject::Logical(_)) => vec!["logical".to_string()],
-        Some(RObject::String(_)) => vec!["character".to_string()],
-        Some(RObject::Complex(_)) => vec!["complex".to_string()],
-        Some(RObject::Raw(_)) => vec!["raw".to_string()],
-        Some(RObject::List(_)) => vec!["list".to_string()],
-        Some(RObject::Environment { .. }) => vec!["environment".to_string()],
-        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => vec!["function".to_string()],
-        _ => Vec::new(),
+/// GNU's `.class2` default lattice — the dispatch classes unclassed
+/// objects carry. Dimensioned values prepend matrix/array exactly as
+/// Type2DefaultClass arranges, numeric types expose their type/numeric
+/// pair, expression vectors expose `expression`, and language objects
+/// expose the grammar head (`(`, `{`, `if`, `for`, `while`, `=`, `<-`)
+/// rather than the ordinary `call` fallback.
+pub fn implicit_class_vector(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Vec<String> {
+    let language_head = match heap.object(value) {
+        Some(RObject::Language { car, .. }) => match heap.object(*car) {
+            Some(RObject::Symbol { name, .. }) => {
+                let text = interner.symbol_name(*name);
+                Some(match text {
+                    "if" | "for" | "while" | "=" | "<-" | "(" | "{" => text,
+                    _ => "call",
+                })
+            }
+            _ => Some("call"),
+        },
+        _ => None,
+    };
+    let mut base: Vec<String> = if let Some(head) = language_head {
+        vec![head.to_string()]
+    } else {
+        match heap.object(value) {
+            Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
+            Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
+            Some(RObject::Logical(_)) => vec!["logical".to_string()],
+            Some(RObject::String(_)) => vec!["character".to_string()],
+            Some(RObject::Complex(_)) => vec!["complex".to_string()],
+            Some(RObject::Raw(_)) => vec!["raw".to_string()],
+            Some(RObject::List(_)) => vec!["list".to_string()],
+            Some(RObject::Expression(_)) => vec!["expression".to_string()],
+            Some(RObject::Symbol { .. }) => vec!["name".to_string()],
+            Some(RObject::Environment { .. }) => vec!["environment".to_string()],
+            Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => {
+                vec!["function".to_string()]
+            }
+            Some(RObject::Pairlist { .. }) => vec!["pairlist".to_string()],
+            Some(RObject::Nil) | None => vec!["NULL".to_string()],
+            Some(RObject::External(_)) => vec!["externalptr".to_string()],
+            _ => Vec::new(),
+        }
+    };
+    if base.is_empty() {
+        return base;
     }
+    if let Some(dim) = get_attrib(heap, interner, value, "dim") {
+        match vector_length(heap, dim) {
+            Some(2) => {
+                let mut out = vec!["matrix".to_string(), "array".to_string()];
+                // GNU's language lattice has no intrinsic type part; other
+                // objects append their type/numeric tail unchanged.
+                if language_head.is_some() {
+                    out.pop();
+                    out.push(base[0].clone());
+                } else {
+                    out.extend(base);
+                }
+                base = out;
+            }
+            Some(n) if n > 0 => {
+                let mut out = vec!["array".to_string()];
+                if language_head.is_some() {
+                    out.push(base[0].clone());
+                } else {
+                    out.extend(base);
+                }
+                base = out;
+            }
+            _ => {}
+        }
+    }
+    base
 }
 
 /// Apply an S3 method closure to the object with the pre-forced promise
@@ -961,7 +1023,7 @@ pub fn points_generic(
 /// GNU findFunInEnvRange's function lookup over one environment chain:
 /// a non-function binding does not mask a method farther out or in the
 /// registered-methods table; the walk simply continues past it.
-fn lookup_method_function_in_chain(
+pub(super) fn lookup_method_function_in_chain(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     start: ValueId,
@@ -1314,6 +1376,74 @@ fn nextmethod_primitive_extraction(
     Ok(Some(result))
 }
 
+/// Resolve a method closure first through the calling environment chain and
+/// then through base's registered S3-methods table, exactly as GNU's
+/// R_LookupMethod search arranges for internal generic dispatch.
+fn lookup_chain_or_base_s3_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    sym: r_core::intern::SymId,
+) -> Result<Option<ValueId>, RSignal> {
+    if let Some(method) = lookup_method_function_in_chain(heap, interner, caller, sym)? {
+        return Ok(Some(method));
+    }
+    let table = heap
+        .packages
+        .base_env_id
+        .and_then(|base| {
+            r_core::env::lookup_in_frame(heap, base, interner.intern_symbol(".__S3MethodsTable__."))
+        })
+        .map(|binding| binding.value);
+    let Some(table) = table else {
+        return Ok(None);
+    };
+    let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym) else {
+        return Ok(None);
+    };
+    let method = force_if_promise(heap, interner, binding.value)?;
+    if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+        Ok(Some(method))
+    } else {
+        Ok(None)
+    }
+}
+
+/// GNU's base::chooseOpsMethod probe. The default answer is FALSE; a class
+/// method receives the two operands, both candidate method closures, the
+/// original operator call, and GNU's reverse flag exactly as eval.c arranges.
+fn choose_ops_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    y: ValueId,
+    mx: ValueId,
+    my: ValueId,
+    call: ValueId,
+    reverse: bool,
+    caller: ValueId,
+) -> Result<bool, RSignal> {
+    let mut candidates = class_vector(heap, interner, x);
+    candidates.push("default".to_string());
+    for class in candidates {
+        let sym = interner.intern_symbol(&format!("chooseOpsMethod.{class}"));
+        let Some(method) = lookup_chain_or_base_s3_method(heap, interner, caller, sym)? else {
+            continue;
+        };
+        let reverse_value = heap.alloc(RObject::Logical(vec![reverse as i32]));
+        let answer = apply_closure_value(
+            heap,
+            interner,
+            method,
+            &[x, y, mx, my, call, reverse_value],
+            caller,
+        )?;
+        let answer = force_if_promise(heap, interner, answer)?;
+        return Ok(logical_scalar(heap, answer));
+    }
+    Ok(false)
+}
+
 /// Group methods receive the original operand expressions as evaluated promises.
 pub(super) fn group_method(
     heap: &mut Heap,
@@ -1368,47 +1498,132 @@ pub(super) fn group_method_keyed(
         })
         .map(|b| b.value);
     let count = if group == "Ops" { operands.len() } else { 1 };
+    #[derive(Clone)]
+    struct GroupCandidate {
+        method: ValueId,
+        name: String,
+        classes: Vec<String>,
+    }
+
+    let mut candidates: Vec<Option<GroupCandidate>> = Vec::new();
+    for &v in operands.iter().take(count) {
+        let mut found = None;
+        if let Some(classes) = get_attrib(heap, interner, v, "class") {
+            let names = string_vec(heap, interner, classes);
+            let start = heap
+                .eval
+                .group_continuation
+                .filter(|(call_args, _)| *call_args == continuation_key)
+                .map_or(0, |(_, last)| {
+                    names
+                        .iter()
+                        .position(|s| s == interner.symbol_name(last))
+                        .map_or(names.len(), |i| i + 1)
+                });
+            'classes: for (at, class) in names.iter().enumerate().skip(start) {
+                for prefix in [generic, group] {
+                    let name = format!("{prefix}.{class}");
+                    let sym = interner.intern_symbol(&name);
+                    let binding = r_core::env::lookup(heap, caller, sym)
+                        .map(|(_, b)| b)
+                        .or_else(|| table.and_then(|t| r_core::env::lookup_in_frame(heap, t, sym)));
+                    let Some(binding) = binding else { continue };
+                    let method = force_if_promise(heap, interner, binding.value)?;
+                    if !matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                        continue;
+                    }
+                    found = Some(GroupCandidate {
+                        method,
+                        name,
+                        classes: names[at..].to_vec(),
+                    });
+                    break 'classes;
+                }
+            }
+        }
+        candidates.push(found);
+    }
+
+    let selected = if count == 1 {
+        candidates.into_iter().next().flatten()
+    } else {
+        let mut iter = candidates.into_iter();
+        let left = iter.next().flatten();
+        let right = iter.next().flatten();
+        match (left, right) {
+            (Some(l), Some(r)) => {
+                let identical_methods = l.method == r.method
+                    || crate::primitives::types::default_identical(
+                        heap, interner, l.method, r.method,
+                    );
+                if identical_methods {
+                    Some(l)
+                } else {
+                    let call = heap.eval.primitive_call;
+                    if choose_ops_method(
+                        heap,
+                        interner,
+                        operands[0],
+                        operands[1],
+                        l.method,
+                        r.method,
+                        call,
+                        false,
+                        caller,
+                    )? {
+                        Some(l)
+                    } else if choose_ops_method(
+                        heap,
+                        interner,
+                        operands[1],
+                        operands[0],
+                        r.method,
+                        l.method,
+                        call,
+                        true,
+                        caller,
+                    )? {
+                        Some(r)
+                    } else {
+                        signal_warning(
+                            heap,
+                            interner,
+                            &format!(
+                                "Incompatible methods (\"{}\", \"{}\") for \"{}\"",
+                                l.name, r.name, generic
+                            ),
+                            caller,
+                        )?;
+                        return Ok(None);
+                    }
+                }
+            }
+            (Some(method), None) | (None, Some(method)) => Some(method),
+            (None, None) => None,
+        }
+    };
+    let Some(GroupCandidate {
+        method,
+        name: winning_candidate_name,
+        classes,
+    }) = selected
+    else {
+        return Ok(None);
+    };
     let mut method_names = vec![String::new(); count];
-    let mut selected = None;
-    for (i, &v) in operands.iter().take(count).enumerate() {
-        let Some(classes) = get_attrib(heap, interner, v, "class") else {
-            continue;
-        };
-        let names = string_vec(heap, interner, classes);
-        let start = heap
-            .eval
-            .group_continuation
-            .filter(|(call_args, _)| *call_args == continuation_key)
-            .map_or(0, |(_, last)| {
-                names
-                    .iter()
-                    .position(|s| s == interner.symbol_name(last))
-                    .map_or(names.len(), |i| i + 1)
-            });
-        'classes: for (at, class) in names.iter().enumerate().skip(start) {
-            for prefix in [generic, group] {
-                let name = format!("{prefix}.{class}");
-                let sym = interner.intern_symbol(&name);
-                let binding = r_core::env::lookup(heap, caller, sym)
-                    .map(|(_, b)| b)
-                    .or_else(|| table.and_then(|t| r_core::env::lookup_in_frame(heap, t, sym)));
-                let Some(binding) = binding else { continue };
-                let method = force_if_promise(heap, interner, binding.value)?;
-                if !matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                    continue;
-                }
-                if selected.as_ref().is_some_and(|(m, _)| *m != method) {
-                    return Ok(None);
-                }
-                method_names[i] = name;
-                selected = Some((method, names[at..].to_vec()));
-                break 'classes;
+    if count == 1 {
+        method_names[0] = winning_candidate_name.clone();
+    } else {
+        // The winning method name occupies the operand slots whose class
+        // lattice selected that same closure; the incompatible-conflict path
+        // has already returned above, so retaining one visible name per
+        // matching operand exactly mirrors the internal dispatch metadata.
+        for (index, &operand) in operands.iter().take(count).enumerate() {
+            if get_attrib(heap, interner, operand, "class").is_some() {
+                method_names[index] = winning_candidate_name.clone();
             }
         }
     }
-    let Some((method, classes)) = selected else {
-        return Ok(None);
-    };
     let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() else {
         unreachable!()
     };
