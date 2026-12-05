@@ -789,10 +789,148 @@ pub fn subset2_assign_primitive(
     {
         return Ok(dispatched);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let operands = eval_args_up_to(heap, interner, args, caller_env, raw.len().max(3))?;
+    if operands.len() < 3 {
+        return Err(EvalError::TypeError("[[<- requires at least 3 arguments").into());
+    }
     let object = force_if_promise(heap, interner, operands[0])?;
-    let index = force_if_promise(heap, interner, operands[1])?;
-    let value = force_if_promise(heap, interner, operands[2])?;
+    let value = force_if_promise(heap, interner, *operands.last().unwrap())?;
+    let mut index = force_if_promise(heap, interner, operands[1])?;
+    if operands.len() > 3 {
+        let dims: Vec<usize> = match get_attrib(heap, interner, object, "dim") {
+            Some(dim) => match heap.object(dim) {
+                Some(RObject::Integer(v)) => v.iter().map(|d| *d as usize).collect(),
+                Some(RObject::Real(v)) => v.iter().map(|d| *d as usize).collect(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let nsubs = operands.len() - 2;
+        if nsubs != dims.len() {
+            return Err(EvalError::TypeError("incorrect number of subscripts").into());
+        }
+        let dn_parts: Vec<ValueId> = match get_attrib(heap, interner, object, "dimnames") {
+            Some(dn) => match heap.object(dn) {
+                Some(RObject::List(parts)) => parts.clone(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let mut linear = 0usize;
+        let mut stride = 1usize;
+        for (k, &dim_len) in dims.iter().enumerate() {
+            let sub = force_if_promise(heap, interner, operands[1 + k])?;
+            let pos0 = match heap.object(sub) {
+                Some(RObject::Integer(v)) if v.len() == 1 && v[0] >= 1 => (v[0] - 1) as usize,
+                Some(RObject::Real(v)) if v.len() == 1 && v[0] >= 1.0 => (v[0] as usize) - 1,
+                Some(RObject::String(v)) if v.len() == 1 => {
+                    let wanted = interner.string_text(v[0]).to_string();
+                    let margin_names = dn_parts
+                        .get(k)
+                        .copied()
+                        .map(|id| string_vec(heap, interner, id))
+                        .unwrap_or_default();
+                    margin_names
+                        .iter()
+                        .position(|s| s == &wanted)
+                        .ok_or(EvalError::Condition("subscript out of bounds".to_string()))?
+                }
+                _ => return Err(EvalError::TypeError("invalid subscript type").into()),
+            };
+            if pos0 >= dim_len {
+                return Err(EvalError::Condition("subscript out of bounds".to_string()).into());
+            }
+            linear += pos0 * stride;
+            stride *= dim_len;
+        }
+        index = heap.alloc(RObject::Integer(vec![(linear + 1) as i32]));
+    }
+    // Recursive indexing: `x[[c(i1, i2, ...)]] <- value` on lists/pairlists.
+    let idx_len = vector_length(heap, index).unwrap_or(0);
+    if idx_len > 1
+        && matches!(
+            heap.object(object),
+            Some(RObject::List(_)) | Some(RObject::Pairlist { .. })
+        )
+    {
+        let first_idx = extract_elements(heap, interner, index, &[0])?;
+        let rest_positions: Vec<usize> = (1..idx_len).collect();
+        let rest_idx = extract_elements(heap, interner, index, &rest_positions)?;
+        let get_args = {
+            let tail = heap.alloc(RObject::Pairlist {
+                car: first_idx,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let obj_prom = heap.alloc(RObject::Promise {
+                expr: object,
+                env: caller_env,
+                value: object,
+            });
+            heap.alloc(RObject::Pairlist {
+                car: obj_prom,
+                cdr: tail,
+                tag: ValueId::NIL,
+            })
+        };
+        let child = extract_primitive(heap, interner, get_args, caller_env)?;
+        let set_child_args = {
+            let val_prom = heap.alloc(RObject::Promise {
+                expr: value,
+                env: caller_env,
+                value,
+            });
+            let n3 = heap.alloc(RObject::Pairlist {
+                car: val_prom,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let n2 = heap.alloc(RObject::Pairlist {
+                car: rest_idx,
+                cdr: n3,
+                tag: ValueId::NIL,
+            });
+            let child_prom = heap.alloc(RObject::Promise {
+                expr: child,
+                env: caller_env,
+                value: child,
+            });
+            heap.alloc(RObject::Pairlist {
+                car: child_prom,
+                cdr: n2,
+                tag: ValueId::NIL,
+            })
+        };
+        let new_child = subset2_assign_primitive(heap, interner, set_child_args, caller_env)?;
+        let set_outer_args = {
+            let new_child_prom = heap.alloc(RObject::Promise {
+                expr: new_child,
+                env: caller_env,
+                value: new_child,
+            });
+            let n3 = heap.alloc(RObject::Pairlist {
+                car: new_child_prom,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let n2 = heap.alloc(RObject::Pairlist {
+                car: first_idx,
+                cdr: n3,
+                tag: ValueId::NIL,
+            });
+            let obj_prom = heap.alloc(RObject::Promise {
+                expr: object,
+                env: caller_env,
+                value: object,
+            });
+            heap.alloc(RObject::Pairlist {
+                car: obj_prom,
+                cdr: n2,
+                tag: ValueId::NIL,
+            })
+        };
+        return subset2_assign_primitive(heap, interner, set_outer_args, caller_env);
+    }
 
     // Resolve the index: numeric scalar or single character exactly as GNU's
     // first-slot selection — recursive indexing (length > 1) is the
@@ -1067,6 +1205,81 @@ pub fn subset2_assign_primitive(
             }
             return Ok(result);
         }
+    }
+
+    // Pairlist [[<- replacement: replace/extend/delete cells while preserving
+    // pairlist storage and existing attributes (such as dim/dimnames).
+    if matches!(heap.object(object), Some(RObject::Pairlist { .. })) {
+        let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+        let mut cursor = object;
+        while let Some((car, next, tag)) = pairlist_parts(heap, cursor) {
+            cells.push((car, tag));
+            if next == ValueId::NIL {
+                break;
+            }
+            cursor = next;
+        }
+        let has_dim = get_attrib(heap, interner, object, "dim").is_some();
+        match slot {
+            Slot::Num(n) => {
+                if n < 1 {
+                    return Err(EvalError::TypeError("negative [[<- index").into());
+                }
+                let pos = (n - 1) as usize;
+                if pos < cells.len() {
+                    if is_null_value && !has_dim {
+                        cells.remove(pos);
+                    } else {
+                        cells[pos].0 = value;
+                    }
+                } else if !is_null_value {
+                    while cells.len() < pos {
+                        cells.push((ValueId::NIL, ValueId::NIL));
+                    }
+                    cells.push((value, ValueId::NIL));
+                }
+            }
+            Slot::Name(name) => {
+                let hit = cells.iter().position(|(_, tag)| {
+                    matches!(heap.object(*tag), Some(RObject::Symbol { name: s, .. }) if interner.symbol_name(*s) == name)
+                });
+                match hit {
+                    Some(pos) => {
+                        if is_null_value && !has_dim {
+                            cells.remove(pos);
+                        } else {
+                            cells[pos].0 = value;
+                        }
+                    }
+                    None if !is_null_value => {
+                        let sym = interner.intern_symbol(&name);
+                        let tag = heap.alloc(RObject::Symbol {
+                            name: sym,
+                            value: ValueId::NIL,
+                            internal: ValueId::NIL,
+                        });
+                        cells.push((value, tag));
+                    }
+                    None => {}
+                }
+            }
+        }
+        let mut result = ValueId::NIL;
+        for (car, tag) in cells.into_iter().rev() {
+            result = heap.alloc(RObject::Pairlist {
+                car,
+                cdr: result,
+                tag,
+            });
+        }
+        if result != ValueId::NIL
+            && let Some(original_chain) = heap.get(object).map(|slot| slot.attrib)
+            && original_chain != ValueId::NIL
+            && let Some(slot_ref) = heap.get_mut(result)
+        {
+            slot_ref.attrib = original_chain;
+        }
+        return Ok(result);
     }
 
     // Atomic vectors: single-element replacement with coercion — reuse the

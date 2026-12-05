@@ -2096,6 +2096,16 @@ pub fn logic_not(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.len() != 1 {
+        let count = raw.len();
+        return Err(EvalError::Condition(format!(
+            "{} argument{} passed to '!' which requires 1",
+            count,
+            if count == 1 { "" } else { "s" }
+        ))
+        .into());
+    }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     // GNU routes unary `!` through the same Ops dispatch gate as the
     // binary operators before falling back to logical coercion.

@@ -1323,7 +1323,20 @@ fn dim_assign_core(
         return Err(EvalError::Condition("the dims contain missing values".to_string()).into());
     }
     let dims: Vec<i64> = raw_dims.iter().map(|d| d.trunc() as i64).collect();
-    let length = vector_length(heap, object).unwrap_or(0) as i64;
+    let length = if matches!(heap.object(object), Some(RObject::Pairlist { .. })) {
+        let mut count = 0i64;
+        let mut cursor = object;
+        while let Some((_, next, _)) = pairlist_parts(heap, cursor) {
+            count += 1;
+            if next == ValueId::NIL {
+                break;
+            }
+            cursor = next;
+        }
+        count
+    } else {
+        vector_length(heap, object).unwrap_or(0) as i64
+    };
     let product: i64 = dims.iter().product();
     if product != length {
         return Err(EvalError::Condition(format!(

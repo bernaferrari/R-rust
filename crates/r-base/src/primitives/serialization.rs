@@ -319,6 +319,60 @@ pub fn data_primitive(
         }
         cursor = cdr;
     }
+    if names.is_empty() {
+        let mut rows: Vec<(String, String)> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let want_datasets = package_filter
+            .as_deref()
+            .is_none_or(|pkg| pkg == "datasets");
+        if want_datasets {
+            for item in crate::datasets::dataset_names() {
+                if seen.insert(("datasets".to_string(), item.to_string())) {
+                    rows.push(("datasets".to_string(), item.to_string()));
+                }
+            }
+        }
+        let n = rows.len();
+        let mut cells = Vec::with_capacity(n * 4);
+        for (pkg, _) in &rows {
+            cells.push(interner.intern_string(pkg));
+        }
+        for _ in 0..n {
+            cells.push(interner.intern_string(""));
+        }
+        for (_, item) in &rows {
+            cells.push(interner.intern_string(item));
+        }
+        for _ in 0..n {
+            cells.push(interner.intern_string(""));
+        }
+        let mat = heap.alloc(RObject::String(cells));
+        let dim = heap.alloc(RObject::Integer(vec![n as i32, 4]));
+        let mat = copy_with_attrib(heap, interner, mat, "dim", dim).map_err(RSignal::from)?;
+        let cn = heap.alloc(RObject::String(vec![
+            interner.intern_string("Package"),
+            interner.intern_string("LibPath"),
+            interner.intern_string("Item"),
+            interner.intern_string("Title"),
+        ]));
+        let dn = heap.alloc(RObject::List(vec![ValueId::NIL, cn]));
+        let mat = copy_with_attrib(heap, interner, mat, "dimnames", dn).map_err(RSignal::from)?;
+        let title = heap.alloc(RObject::String(vec![interner.intern_string("Data sets")]));
+        let footer = heap.alloc(RObject::String(vec![interner.intern_string("")]));
+        let out = heap.alloc(RObject::List(vec![title, ValueId::NIL, mat, footer]));
+        let list_names = heap.alloc(RObject::String(vec![
+            interner.intern_string("title"),
+            interner.intern_string("header"),
+            interner.intern_string("results"),
+            interner.intern_string("footer"),
+        ]));
+        let out =
+            copy_with_attrib(heap, interner, out, "names", list_names).map_err(RSignal::from)?;
+        let cls = heap.alloc(RObject::String(vec![interner.intern_string("packageIQR")]));
+        let out = copy_with_attrib(heap, interner, out, "class", cls).map_err(RSignal::from)?;
+        heap.eval.visible = true;
+        return Ok(out);
+    }
     let mut loaded: Vec<r_core::intern::InternedStr> = Vec::new();
     for name in &names {
         // Installed packages expose lazydata through the namespace metadata
