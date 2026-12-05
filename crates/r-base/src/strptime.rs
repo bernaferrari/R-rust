@@ -855,6 +855,8 @@ fn zone_eras(zone: &str) -> Option<&'static [crate::tztables::TzEra]> {
         "Europe/Rome" => crate::tztables::ROME,
         "EST5EDT" => crate::tztables::EST5EDT,
         "Australia/Adelaide" => crate::tztables::ADELAIDE,
+        "Australia/Melbourne" => crate::tztables::MELBOURNE,
+        "Europe/Vienna" => crate::tztables::VIENNA,
         "Africa/Monrovia" => crate::tztables::MONROVIA,
         _ => return None,
     })
@@ -915,6 +917,18 @@ fn zone_tail(zone: &str) -> Option<Tail> {
             dst: 37800,
             std_ab: "ACST",
             dst_ab: "ACDT",
+        },
+        "Australia/Melbourne" => Tail::Au {
+            std: 36000,
+            dst: 39600,
+            std_ab: "AEST",
+            dst_ab: "AEDT",
+        },
+        "Europe/Vienna" => Tail::Eu {
+            std: 3600,
+            dst: 7200,
+            std_ab: "CET",
+            dst_ab: "CEST",
         },
         "Africa/Monrovia" => Tail::Fixed { off: 0, ab: "GMT" },
         _ => return None,

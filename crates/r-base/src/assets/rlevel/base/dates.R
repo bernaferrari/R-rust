@@ -95,7 +95,7 @@ cut.Date <-
 ## days exactly as the arrangements arrange.
 as.Date.POSIXct <- function(x, tz = "UTC", ...) {
     if (tz %in% c("UTC", "GMT", "Etc/UTC", "Etc/GMT", "UTC0", "UTC+0", "UTC-0", "GMT0", "GMT+0", "GMT-0")) {
-        return(structure(floor(as.numeric(x) / 86400), class = "Date"))
+        return(structure(floor(as.numeric(x) / 86400), class = "Date", names = names(x)))
     }
     if (!nzchar(tz)) tz <- Sys.getenv("TZ", unset = "UTC")
     out <- as.Date(format(x, "%Y-%m-%d", tz = tz))

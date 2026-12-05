@@ -943,7 +943,12 @@ pub(super) fn as_date_builtin(
     } else {
         out
     };
-    date_result(heap, interner, out)
+    let result = date_result(heap, interner, out)?;
+    if let Some(names) = get_attrib(heap, interner, input, "names") {
+        copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
+    } else {
+        Ok(result)
+    }
 }
 
 fn date_result(heap: &mut Heap, interner: &mut SymbolInterner, out: Vec<f64>) -> EvalResult {
