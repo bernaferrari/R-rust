@@ -1012,7 +1012,7 @@ pub fn parse_primitive(
 /// The synthesized srcfile environment exactly as parse.R's srcfilecopy
 /// arranges — empty parent, the source lines and provenance fields,
 /// classed c('srcfilecopy','srcfile'), no parseData fabrication.
-fn make_srcfilecopy(
+pub(super) fn make_srcfilecopy(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     filename: &str,

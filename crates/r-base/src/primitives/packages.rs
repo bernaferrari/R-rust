@@ -573,6 +573,78 @@ pub fn library_primitive(
     Ok(heap.alloc(RObject::String(interned)))
 }
 
+fn source_line_vector(source: &str) -> Vec<String> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '\r' => {
+                lines.push(std::mem::take(&mut current));
+                if chars.get(i + 1) == Some(&'\n') {
+                    i += 1;
+                }
+            }
+            '\n' => lines.push(std::mem::take(&mut current)),
+            ch => current.push(ch),
+        }
+        i += 1;
+    }
+    if !current.is_empty() || (!source.is_empty() && !source.ends_with(['\n', '\r'])) {
+        lines.push(current);
+    }
+    lines
+}
+
+fn normalize_source_newlines(source: &str) -> String {
+    source.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn emit_source_echo_lines(
+    heap: &mut Heap,
+    lines: &[String],
+    mut leading: usize,
+    prompt: &str,
+    continue_prompt: &str,
+    spaced: bool,
+) {
+    let mut start = 0usize;
+    while start < lines.len() && lines[start].trim_start_matches([' ', '\t']).is_empty() {
+        start += 1;
+        leading = leading.saturating_sub(1);
+    }
+    if start == lines.len() {
+        return;
+    }
+    if spaced {
+        heap.emit("\n");
+    }
+    for (index, line) in lines[start..].iter().enumerate() {
+        let prefix = if index < leading {
+            prompt
+        } else {
+            continue_prompt
+        };
+        heap.emit(prefix);
+        heap.emit(line);
+        heap.emit("\n");
+    }
+}
+
+fn srcref_line_span(heap: &Heap, srcref: ValueId) -> Option<(usize, usize)> {
+    let Some(RObject::Integer(values)) = heap.object(srcref) else {
+        return None;
+    };
+    if values.len() >= 8 {
+        Some((values[6].max(0) as usize, values[7].max(0) as usize))
+    } else if values.len() >= 3 {
+        Some((values[0].max(0) as usize, values[2].max(0) as usize))
+    } else {
+        None
+    }
+}
+
 /// source/sys.source — parse the file through the native parser and
 /// evaluate each expression in sequence, output visibility suppressed
 /// exactly as GNU. sys.source targets the explicit environment.
@@ -589,6 +661,7 @@ pub fn source_primitive(
     let raw_args = raw_args(heap, args);
     let mut expr_input: Option<ValueId> = None;
     let mut echo = false;
+    let mut print_eval: Option<bool> = None;
     {
         let mut cursor = args;
         for _ in 0..10_000 {
@@ -615,6 +688,12 @@ pub fn source_primitive(
                             let evaluated = eval(heap, interner, car, caller_env)?;
                             let evaluated = force_if_promise(heap, interner, evaluated)?;
                             echo = matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0);
+                        } else if tname == "print.eval" {
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            let evaluated = force_if_promise(heap, interner, evaluated)?;
+                            print_eval = Some(
+                                matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0),
+                            );
                         }
                     }
                     cursor = cdr;
@@ -623,6 +702,7 @@ pub fn source_primitive(
             }
         }
     }
+    let print_eval = print_eval.unwrap_or(echo);
     let _ = raw_args;
     if let Some(expr_value) = expr_input {
         let mut exprs: Vec<ValueId> = Vec::new();
@@ -738,12 +818,58 @@ pub fn source_primitive(
     } else {
         caller_env
     };
-    let expressions =
-        r_core::parser::parse_native_expressions(&content, heap, interner).map_err(|error| {
+    // GNU reads file input as text lines: CR, LF and CRLF all terminate
+    // source lines, and source(echo=TRUE) echoes those original lines when
+    // keep.source retained them. Normalize the parser input to the same
+    // logical newline lattice before position collection.
+    let content = normalize_source_newlines(&content);
+    let source_lines = source_line_vector(&content);
+    let keep_source = lookup_option(heap, interner, "keep.source")
+        .and_then(|v| logical_scalar(heap, v).then_some(()))
+        .is_some();
+    let use_source = echo && keep_source;
+    let (expressions, srcrefs, whole_srcref) = if use_source {
+        let srcfile = super::evaluation::make_srcfilecopy(
+            heap,
+            interner,
+            &path,
+            &source_lines,
+            true,
+            &content,
+        );
+        let mut parser = r_core::parser::Parser::new(&content, heap, interner);
+        parser.set_srcfile(srcfile);
+        parser.set_file_input(true);
+        let parsed = parser.parse_with_srcrefs(None).map_err(|error| {
             RSignal::from(EvalError::Condition(
                 Box::leak(error.0.into_boxed_str()).to_string(),
             ))
         })?;
+        let expressions = match heap.object(parsed) {
+            Some(RObject::Expression(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        let refs = get_attrib(heap, interner, parsed, "srcref")
+            .and_then(|id| match heap.object(id) {
+                Some(RObject::List(items)) => Some(items.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let whole = get_attrib(heap, interner, parsed, "wholeSrcref");
+        (expressions, refs, whole)
+    } else {
+        (
+            r_core::parser::parse_native_expressions(&content, heap, interner).map_err(
+                |error| {
+                    RSignal::from(EvalError::Condition(
+                        Box::leak(error.0.into_boxed_str()).to_string(),
+                    ))
+                },
+            )?,
+            Vec::new(),
+            None,
+        )
+    };
     // The directory move surrounds only the evaluation exactly as GNU — the
     // original working directory restoring afterward even through errors.
     let roots = heap.eval.eval_roots.frame();
@@ -773,14 +899,63 @@ pub fn source_primitive(
     } else {
         None
     };
+    let option_text = |heap: &Heap, interner: &mut SymbolInterner, name: &str, default: &str| {
+        lookup_option(heap, interner, name)
+            .and_then(|v| match heap.object(v) {
+                Some(RObject::String(vals)) if !vals.is_empty() => {
+                    Some(interner.string_text(vals[0]).to_string())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| default.to_string())
+    };
+    let prompt = option_text(heap, interner, "prompt", "> ");
+    let continue_prompt = option_text(heap, interner, "continue", "+ ");
     let mut result: Result<ValueId, RSignal> = Ok(ValueId::NIL);
     let mut last = ValueId::NIL;
-    for expr in expressions {
-        match eval(heap, interner, expr, target_env) {
+    let mut lastshown = 0usize;
+    let iterations = expressions.len() + usize::from(echo);
+    for index in 0..iterations {
+        let tail = index >= expressions.len();
+        if echo {
+            let srcref = if tail {
+                whole_srcref
+            } else {
+                srcrefs.get(index).copied()
+            };
+            if let Some((firstl, lastl)) = srcref.and_then(|id| srcref_line_span(heap, id)) {
+                if lastshown < lastl {
+                    let end = lastl.min(source_lines.len());
+                    if lastshown < end {
+                        let dep = &source_lines[lastshown..end];
+                        let leading = if tail {
+                            dep.len()
+                        } else {
+                            firstl.saturating_sub(lastshown)
+                        };
+                        emit_source_echo_lines(heap, dep, leading, &prompt, &continue_prompt, true);
+                    }
+                    lastshown = lastl;
+                }
+            } else if !tail {
+                let flat = r_core::print::deparse(heap, interner, expressions[index]);
+                let dep: Vec<String> = flat.split('\n').map(str::to_string).collect();
+                emit_source_echo_lines(heap, &dep, 1, &prompt, &continue_prompt, true);
+            }
+        }
+        if tail {
+            break;
+        }
+        match eval(heap, interner, expressions[index], target_env) {
             Ok(v) => {
                 last = v;
                 if let Ok(forced) = force_if_promise(heap, interner, last) {
                     last = forced;
+                }
+                if echo && print_eval && heap.eval.visible {
+                    let text = r_core::print::format_value(heap, interner, last);
+                    heap.emit(&text);
+                    heap.emit("\n");
                 }
             }
             Err(sig) => {
