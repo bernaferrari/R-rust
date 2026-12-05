@@ -1184,7 +1184,7 @@ pub(super) fn normalize_path_builtin(
     // missing entries through verbatim while mustWork=TRUE errors
     // with the system message; NA propagates.
     let mut positional: Vec<ValueId> = Vec::new();
-    let mut must_work = false;
+    let mut must_work: Option<bool> = Some(false);
     let mut cursor = args;
     for _ in 0..1000 {
         if cursor == ValueId::NIL {
@@ -1201,7 +1201,17 @@ pub(super) fn normalize_path_builtin(
         let vpre = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, vpre)?;
         match tname.as_deref() {
-            Some("mustWork") => must_work = logical_scalar(heap, v),
+            Some("mustWork") => {
+                must_work = match heap.object(v) {
+                    Some(RObject::Logical(vals)) => match vals.first().copied() {
+                        Some(x) if x == r_core::object::NA_INTEGER => None,
+                        Some(0) => Some(false),
+                        Some(_) => Some(true),
+                        None => Some(false),
+                    },
+                    _ => Some(logical_scalar(heap, v)),
+                };
+            }
             Some("winslash") => {}
             Some(_) => positional.push(v),
             None => positional.push(v),
@@ -1214,10 +1224,21 @@ pub(super) fn normalize_path_builtin(
         positional.first().copied().unwrap_or(ValueId::NIL),
     );
     let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-    for path in &paths {
+    for (i, path) in paths.iter().enumerate() {
         if path == "\0NA" {
-            out.push(interner.intern_string("\0NA"));
-            continue;
+            let msg = format!("path[{}]=\"NA\": No such file or directory", i + 1);
+            match must_work {
+                Some(true) => return Err(EvalError::Condition(msg).into()),
+                None => {
+                    signal_warning(heap, interner, &msg, caller_env)?;
+                    out.push(interner.intern_string("\0NA"));
+                    continue;
+                }
+                Some(false) => {
+                    out.push(interner.intern_string("\0NA"));
+                    continue;
+                }
+            }
         }
         if heap.io.browser_files_enabled
             && r_core::vfile::file_exists(heap, path)
@@ -1240,14 +1261,17 @@ pub(super) fn normalize_path_builtin(
                 out.push(interner.intern_string(&text));
             }
             None => {
-                if must_work {
-                    return Err(EvalError::Condition(format!(
-                        "path[1]=\"{}\": No such file or directory",
-                        path
-                    ))
-                    .into());
+                let msg = format!("path[{}]=\"{}\": No such file or directory", i + 1, path);
+                match must_work {
+                    Some(true) => return Err(EvalError::Condition(msg).into()),
+                    None => {
+                        signal_warning(heap, interner, &msg, caller_env)?;
+                        out.push(interner.intern_string(path));
+                    }
+                    Some(false) => {
+                        out.push(interner.intern_string(path));
+                    }
                 }
-                out.push(interner.intern_string(path));
             }
         }
     }

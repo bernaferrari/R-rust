@@ -2066,6 +2066,9 @@ pub fn open_file_connection(
     mode: String,
     flavor: &str,
 ) -> EvalResult {
+    if path == "\0NA" {
+        return Err(EvalError::Condition("invalid 'description' argument".to_string()).into());
+    }
     let anonymous = flavor == "file" && path.is_empty();
     let mode = if anonymous && mode != "w+b" {
         "w+".to_owned()

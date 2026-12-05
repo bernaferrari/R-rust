@@ -1473,6 +1473,7 @@ pub(crate) fn load_grid_namespace(
         "is.grob",
         "grid.newpage",
         "grid.draw",
+        "grid.pretty",
         "rectGrob",
         "textGrob",
         "grid.rect",

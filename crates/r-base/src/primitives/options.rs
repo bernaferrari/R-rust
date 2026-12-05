@@ -339,9 +339,8 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         };
     }
     let integer = match name {
-        "max.print" => first_integer_like_gnu(heap, value),
-        "digits" | "width" | "warn" | "warning.length" | "expressions" => {
-            coercion::first_as_integer(heap, value)
+        "max.print" | "digits" | "width" | "warn" | "warning.length" | "expressions" => {
+            first_integer_like_gnu(heap, value)
         }
         _ => return Ok(value),
     };
@@ -441,37 +440,42 @@ pub(super) fn get_option_builtin(
         heap.eval.options_width_fallback = Some(fallback);
     }
     // One or two operands exactly as GNU — the second rides as the
-    // default for absent options. The optional operand walks the
-    // raw pairlist since eval_args enforces exact arity.
-    let mut operand_count = 0usize;
-    {
-        let mut cursor = args;
-        for _ in 0..16 {
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { cdr, .. }) => {
-                    operand_count += 1;
-                    if *cdr == ValueId::NIL {
-                        break;
-                    }
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
+    // default for absent options and is only forced when the option is
+    // absent (and not a passed-down missing formal).
+    let raw = raw_args(heap, args);
+    if raw.is_empty() {
+        return Err(EvalError::TypeError("getOption requires an option name").into());
     }
-    let operands = eval_args(heap, interner, args, caller_env, operand_count)?;
-    let name = match heap.object(operands[0]) {
+    let first = eval(heap, interner, raw[0], caller_env)?;
+    let first = force_if_promise(heap, interner, first)?;
+    let name = match heap.object(first) {
         Some(RObject::String(vals)) if !vals.is_empty() => {
             interner.string_text(vals[0]).to_string()
         }
         _ => String::new(),
     };
-    match lookup_option(heap, interner, &name) {
-        Some(value) => Ok(value),
-        None => Ok(if operands.len() > 1 {
-            operands[1]
-        } else {
-            ValueId::NIL
-        }),
+    if let Some(value) = lookup_option(heap, interner, &name) {
+        return Ok(value);
     }
+    if let Some(&default_expr) = raw.get(1) {
+        let default_is_missing = default_expr == ValueId::MISSING
+            || match heap.object(default_expr) {
+                Some(RObject::Symbol { name, .. }) => {
+                    let sym = *name;
+                    interner.symbol_name(sym).is_empty()
+                        || heap.eval.missing_formals.contains(&(caller_env, sym))
+                        || matches!(
+                            r_core::env::lookup_in_frame(heap, caller_env, sym).map(|b| b.value),
+                            Some(ValueId::MISSING)
+                        )
+                }
+                _ => false,
+            };
+        if default_is_missing {
+            return Ok(ValueId::NIL);
+        }
+        let default_val = eval(heap, interner, default_expr, caller_env)?;
+        return force_if_promise(heap, interner, default_val);
+    }
+    Ok(ValueId::NIL)
 }

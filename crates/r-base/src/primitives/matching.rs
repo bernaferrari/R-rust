@@ -1141,15 +1141,17 @@ pub fn matcharg_primitive(
             let out = interner.intern_string(prefixes[0]);
             return Ok(heap.alloc(RObject::String(vec![out])));
         }
-        return Err(EvalError::Condition(format!(
-            "'arg' should be one of {}",
-            choices
-                .iter()
-                .map(|c| format!("\"{c}\""))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-        .into());
+        let rendered = choices
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let msg = if choices.len() == 1 {
+            format!("'arg' should be {rendered}")
+        } else {
+            format!("'arg' should be one of {rendered}")
+        };
+        return Err(EvalError::Condition(msg).into());
     }
     // Vector input answers elementwise expansion exactly as the several.ok
     // reading arranges.

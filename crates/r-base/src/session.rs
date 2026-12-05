@@ -1224,6 +1224,10 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     let upper_val = heap.alloc(RObject::String(upper));
     let sym = interner.intern_symbol("LETTERS");
     env::define(heap, base, sym, upper_val).expect("LETTERS");
+    let lib_str = interner.intern_string(crate::assets::BAKED_LIBRARY_ROOT);
+    let lib_val = heap.alloc(RObject::String(vec![lib_str]));
+    let lib_sym = interner.intern_symbol(".Library");
+    env::define(heap, base, lib_sym, lib_val).expect(".Library");
     // GNU's startup options exactly as R's initialization seeds them —
     // the scalar defaults every session carries before the first
     // options() call, with .Options bound in base as their object form.

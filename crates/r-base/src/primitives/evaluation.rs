@@ -1921,27 +1921,48 @@ pub(super) fn dots_length_builtin(
     match id {
         DOTS_LENGTH => Ok(heap.alloc(RObject::Integer(vec![cells.len() as i32]))),
         DOTS_NAMES => {
+            let mut any_named = false;
             let names: Vec<_> = cells
                 .iter()
                 .map(|(_, tag)| match heap.object(*tag) {
                     Some(RObject::Symbol { name, .. }) => {
-                        // The copy is load-bearing — interning needs
-                        // &mut while symbol_name holds &, so the string
-                        // must materialize first exactly as the borrow
-                        // discipline requires.
                         let sym = interner.symbol_name(*name).to_string();
+                        if !sym.is_empty() {
+                            any_named = true;
+                        }
                         interner.intern_string(&sym)
                     }
                     _ => interner.intern_string(""),
                 })
                 .collect();
+            if !any_named {
+                return Ok(ValueId::NIL);
+            }
             Ok(heap.alloc(RObject::String(names)))
         }
         _ => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let index = first_real(heap, operands[0]).map_err(RSignal::from)? as usize;
-            r_core::eval::dots_elt(heap, interner, caller_env, index)
-                .ok_or(EvalError::TypeError("dots index out of range").into())
+            let raw_idx = first_real(heap, operands[0]).map_err(RSignal::from)?;
+            if !raw_idx.is_finite() {
+                return Err(
+                    EvalError::Condition("indexing '...' with invalid index".to_string()).into(),
+                );
+            }
+            let idx = raw_idx.trunc() as i64;
+            if idx <= 0 {
+                return Err(EvalError::Condition(format!(
+                    "indexing '...' with non-positive index {idx}"
+                ))
+                .into());
+            }
+            let index = idx as usize;
+            r_core::eval::dots_elt(heap, interner, caller_env, index).ok_or_else(|| {
+                EvalError::Condition(format!(
+                    "the ... list contains fewer than {index} element{}",
+                    if index == 1 { "" } else { "s" }
+                ))
+                .into()
+            })
         }
     }
 }
