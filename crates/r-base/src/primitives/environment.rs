@@ -141,6 +141,36 @@ pub fn dollar_primitive(
         }
         _ => return Err(EvalError::TypeError("$ name must be a symbol").into()),
     };
+    if heap.get(object).is_some_and(|slot| slot.flags.s4) {
+        let name_val = heap.alloc(RObject::String(vec![interner.intern_string(&wanted)]));
+        let obj_prom = heap.alloc(RObject::Promise {
+            expr: parts[0],
+            env: caller_env,
+            value: object,
+        });
+        let name_prom = heap.alloc(RObject::Promise {
+            expr: name_val,
+            env: caller_env,
+            value: name_val,
+        });
+        let tail = heap.alloc(RObject::Pairlist {
+            car: name_prom,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let s4_args = heap.alloc(RObject::Pairlist {
+            car: obj_prom,
+            cdr: tail,
+            tag: ValueId::NIL,
+        });
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(s4_args);
+        if let Some(dispatched) =
+            s4::dispatch_primitive(heap, interner, DOLLAR, object, s4_args, caller_env)?
+        {
+            return Ok(dispatched);
+        }
+    }
     if let Some(class_attr) = get_attrib(heap, interner, object, "class") {
         let classes = string_vec(heap, interner, class_attr);
         for (index, cls) in classes.iter().enumerate() {
@@ -1468,6 +1498,12 @@ pub(super) fn as_environment_builtin(
     let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
     if matches!(heap.object(operands[0]), Some(RObject::Environment { .. })) {
         return Ok(operands[0]);
+    }
+    if heap.get(operands[0]).is_some_and(|slot| slot.flags.s4)
+        && let Some(xdata) = get_attrib(heap, interner, operands[0], ".xData")
+        && matches!(heap.object(xdata), Some(RObject::Environment { .. }))
+    {
+        return Ok(xdata);
     }
     if matches!(heap.object(operands[0]), Some(RObject::List(_))) {
         let target = r_core::env::new_environment(heap, ValueId::EMPTY_ENV);

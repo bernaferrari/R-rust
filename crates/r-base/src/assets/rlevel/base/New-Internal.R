@@ -48,6 +48,16 @@ enquote <- function(cl) as.call(list(quote(base::quote), cl))
     matrix(rep(seq_len(d[2L]), each = d[1L]), nrow = d[1L], ncol = d[2L])
 }
 
+.NotYetUsed <- function(arg, error = TRUE) {
+    msg <- gettextf("argument '%s' is not used (yet)", arg)
+    if (error) stop(msg, domain = NA, call. = FALSE)
+    else warning(msg, domain = NA, call. = FALSE)
+}
+
+.NotYetImplemented <- function()
+    stop(gettextf("'%s' is not implemented yet", as.character(sys.call(sys.parent()))[1L]),
+         call. = FALSE, domain = NA)
+
 do.call <- function(what, args, quote = FALSE, envir = parent.frame())
 {
     if (!is.list(args))

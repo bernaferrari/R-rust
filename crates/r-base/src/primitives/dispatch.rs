@@ -1130,7 +1130,13 @@ pub fn usemethod_primitive(
                 ))?
         }
     };
-    let classes = class_vector(heap, interner, object);
+    let mut classes = class_vector(heap, interner, object);
+    if heap.get(object).is_some_and(|s| s.flags.s4)
+        && let Some(first) = classes.first()
+        && let Some(cached) = heap.eval.s4_s3_extends.get(first)
+    {
+        classes = cached.clone();
+    }
     let mut candidates: Vec<String> = classes.clone();
     candidates.push("default".to_string());
     // UseMethod executes inside the generic's freshly created frame. Method
@@ -1178,6 +1184,19 @@ pub fn usemethod_primitive(
         }
         if let Some(method) = found {
             let method = force_if_promise(heap, interner, method)?;
+            // GNU objects.c: base::sort.list is a standalone utility, never
+            // an S3 method for sort() on list subclasses.
+            if generic == "sort"
+                && class == "list"
+                && matches!(
+                    heap.object(method),
+                    Some(RObject::Closure { env, .. })
+                        if Some(*env) == heap.packages.base_namespace_id
+                            || Some(*env) == heap.packages.base_env_id
+                )
+            {
+                continue;
+            }
             let remaining: Vec<String> = if index < classes.len() {
                 classes[index + 1..].to_vec()
             } else {

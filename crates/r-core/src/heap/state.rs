@@ -259,6 +259,9 @@ pub struct EvalState {
     /// S4 class registry — name → (ordered slots with types, contains
     /// parent) exactly as GNU's class table.
     pub s4_classes: S4ClassTable,
+    /// GNU `.cache_class` S4→S3 inheritance cache — S4 class name → full
+    /// class vector (`extendsForS3`) consulted by `UseMethod` and `.class2`.
+    pub s4_s3_extends: std::collections::HashMap<String, Vec<String>>,
     pub primitive_methods:
         std::collections::HashMap<crate::primitive_ids::PrimitiveId, PrimitiveMethods>,
     pub primitive_methods_disabled: bool,

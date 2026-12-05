@@ -1017,8 +1017,12 @@ pub fn attributes_assign_primitive(
     // wholesale replacement is not merge.
     object = copy_with_attrib(heap, interner, object, "\0clearall", ValueId::NIL)
         .map_err(RSignal::from)?;
+    let is_s4_only = matches!(heap.object(object), Some(RObject::S4Object));
     if let Some(slot) = heap.get_mut(object) {
         slot.attrib = ValueId::NIL;
+        if !is_s4_only {
+            slot.flags.s4 = false;
+        }
     }
     if operands[1] == ValueId::NIL {
         return Ok(object);
@@ -1442,6 +1446,12 @@ pub(super) fn dot_class2_builtin(
         Some(c) => string_vec(heap, interner, c),
         None => Vec::new(),
     };
+    if heap.get(operands[0]).is_some_and(|s| s.flags.s4)
+        && let Some(first) = classes.first()
+        && let Some(cached) = heap.eval.s4_s3_extends.get(first)
+    {
+        classes = cached.clone();
+    }
     if classes.is_empty() {
         classes = match heap.object(operands[0]) {
             Some(RObject::Real(_)) => vec!["numeric".to_string()],

@@ -1903,6 +1903,12 @@ fn call_primitive_cold(
                                 "Recall" => {
                                     return evaluation::recall_builtin(heap, interner, caller_env);
                                 }
+                                "cbind" | "rbind" => {
+                                    let op = if head == "cbind" { CBIND } else { RBIND };
+                                    return dataframe::bind_internal(
+                                        heap, interner, op, inner_args, caller_env,
+                                    );
+                                }
                                 "readDCF" => {
                                     return read_dcf_primitive(
                                         heap, interner, inner_args, caller_env,
@@ -2821,16 +2827,9 @@ fn call_primitive_cold(
         OUTER => matrix::outer_builtin(heap, interner, args, caller_env),
         ON_EXIT => evaluation::on_exit_builtin(heap, interner, args, caller_env),
         IS_S4_TEST => {
-            // GNU's isS4 reads the object bit — the slice's reading: the
-            // class attribute names a registered S4 class exactly as new()
-            // arranges.
+            // GNU's isS4 reads only the object-level S4 bit (IS_S4_OBJECT).
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let is_s4 = heap.get(operands[0]).is_some_and(|s| s.flags.s4)
-                || get_attrib(heap, interner, operands[0], "class")
-                    .map(|id| string_vec(heap, interner, id))
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|c| heap.eval.s4_classes.contains_key(c));
+            let is_s4 = heap.get(operands[0]).is_some_and(|s| s.flags.s4);
             Ok(heap.alloc(RObject::Logical(vec![is_s4 as i32])))
         }
         NARGS => {
@@ -3435,6 +3434,26 @@ fn call_primitive_cold(
                                 tag: ValueId::NIL,
                             },
                         )))),
+                    ("methods", "R_hasSlot") if values.len() == 2 => {
+                        let slot = match heap.object(values[1]) {
+                            Some(RObject::Symbol { name, .. }) => {
+                                Some(interner.symbol_name(*name).to_owned())
+                            }
+                            Some(RObject::String(vals)) if vals.len() == 1 => {
+                                Some(interner.string_text(vals[0]).to_owned())
+                            }
+                            _ => None,
+                        }
+                        .ok_or(EvalError::TypeError("invalid type or length for slot name"))?;
+                        let has = if slot == ".Data"
+                            && !matches!(heap.object(values[0]), Some(RObject::S4Object))
+                        {
+                            true
+                        } else {
+                            get_attrib(heap, interner, values[0], &slot).is_some()
+                        };
+                        Ok(heap.alloc(RObject::Logical(vec![i32::from(has)])))
+                    }
                     ("methods", "R_set_slot") if values.len() == 3 => {
                         let slot = string_operand(heap, interner, values[1])
                             .or_else(|| match heap.object(values[1]) {
@@ -3753,9 +3772,19 @@ fn call_primitive_cold(
         STRWRAP => strwrap_primitive(heap, interner, args, caller_env),
         XTFRM => xtfrm_primitive(heap, interner, args, caller_env),
         CACHE_CLASS => {
-            // The class cache is a write-through in this world — the second
-            // argument returns unchanged exactly as GNU's internal.
+            // GNU's cache_class: store extendsForS3(classDef) for S3 UseMethod
+            // and .class2 dispatch on S4 instances, returning the second arg.
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
+            if let Some(class_name) = string_operand(heap, interner, operands[0]) {
+                if operands[1] == ValueId::NIL {
+                    heap.eval.s4_s3_extends.remove(&class_name);
+                } else {
+                    let extends = string_vec(heap, interner, operands[1]);
+                    if !extends.is_empty() {
+                        heap.eval.s4_s3_extends.insert(class_name, extends);
+                    }
+                }
+            }
             Ok(operands[1])
         }
         STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id, args, caller_env),
@@ -4131,6 +4160,16 @@ fn call_primitive_cold(
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+            if let Some(dispatched) = s4::dispatch_primitive(
+                heap,
+                interner,
+                DIM,
+                operands[0],
+                probe.promised_args,
+                caller_env,
+            )? {
+                return Ok(dispatched);
+            }
             // data.frames synthesize dim from the column shape exactly as
             // GNU's implicit dims.
             if let Some((nr, nc)) = data_frame_shape(heap, interner, operands[0]) {

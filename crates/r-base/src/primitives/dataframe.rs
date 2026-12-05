@@ -2916,9 +2916,12 @@ fn bind_deparse1line_abbrev(heap: &Heap, interner: &SymbolInterner, expr: ValueI
 fn bind_expression_label(
     heap: &Heap,
     interner: &SymbolInterner,
-    expr: ValueId,
+    mut expr: ValueId,
     deparse_level: i32,
 ) -> Option<String> {
+    while let Some(RObject::Promise { expr: inner, .. }) = heap.object(expr) {
+        expr = *inner;
+    }
     if deparse_level == 2 {
         return Some(bind_deparse1line_abbrev(heap, interner, expr));
     }
@@ -2933,6 +2936,44 @@ fn bind_expression_label(
     None
 }
 
+/// `.Internal(cbind(deparse.level, ...))` / `.Internal(rbind(deparse.level, ...))`:
+/// GNU's `do_bind` takes `deparse.level` as its first positional argument (so
+/// `methods::cbind2`/`rbind2`'s `.Internal(cbind(-1L, x, y))` passes negative
+/// `deparse.level` to disable S4 re-dispatch without infinite recursion).
+pub fn bind_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    inner_args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let Some((dl_expr, rest, _)) = pairlist_parts(heap, inner_args) else {
+        return Ok(ValueId::NIL);
+    };
+    let dl_missing = matches!(
+        heap.object(dl_expr),
+        Some(RObject::Symbol { name, .. })
+            if heap.eval.missing_formals.contains(&(caller_env, *name))
+    );
+    let deparse_level = if dl_expr == ValueId::MISSING {
+        1
+    } else {
+        let evaluated = eval(heap, interner, dl_expr, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        let integer = coerce_integer(heap, interner, value)?;
+        first_as_integer(heap, integer)
+    };
+    let data_args = crate::primitives::splice_internal_dots(heap, interner, rest, caller_env);
+    bind_primitive_with_deparse_level(
+        heap,
+        interner,
+        op,
+        data_args,
+        caller_env,
+        Some((deparse_level, dl_missing)),
+    )
+}
+
 /// `cbind`/`rbind` — atomic operands recycle to the longest length and
 /// bind into a column-major matrix exactly as GNU; tags become column or
 /// row names; mixed types coerce to the highest in the lattice.
@@ -2942,6 +2983,17 @@ pub fn bind_primitive(
     op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
+) -> EvalResult {
+    bind_primitive_with_deparse_level(heap, interner, op, args, caller_env, None)
+}
+
+fn bind_primitive_with_deparse_level(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+    explicit_dl: Option<(i32, bool)>,
 ) -> EvalResult {
     // GNU exposes cbind/rbind as function(..., deparse.level = 1). Because
     // the control formal follows dots, match.c consumes exact deparse.level
@@ -2956,7 +3008,7 @@ pub fn bind_primitive(
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        if tag_name.as_deref() == Some("deparse.level") {
+        if explicit_dl.is_none() && tag_name.as_deref() == Some("deparse.level") {
             control_positions.push(raw_args.len());
         }
         raw_args.push((car, tag_name));
@@ -2972,19 +3024,22 @@ pub fn bind_primitive(
         .into());
     }
     let control_position = control_positions.first().copied();
-    let deparse_level = match control_position {
-        Some(position) => {
-            let control_expr = raw_args[position].0;
-            if control_expr == ValueId::MISSING {
-                1
-            } else {
-                let evaluated = eval(heap, interner, control_expr, caller_env)?;
-                let value = force_if_promise(heap, interner, evaluated)?;
-                let integer = coerce_integer(heap, interner, value)?;
-                first_as_integer(heap, integer)
+    let (deparse_level, dl_supplied) = match explicit_dl {
+        Some((dl, missing)) => (dl, !missing),
+        None => match control_position {
+            Some(position) => {
+                let control_expr = raw_args[position].0;
+                if control_expr == ValueId::MISSING {
+                    (1, false)
+                } else {
+                    let evaluated = eval(heap, interner, control_expr, caller_env)?;
+                    let value = force_if_promise(heap, interner, evaluated)?;
+                    let integer = coerce_integer(heap, interner, value)?;
+                    (first_as_integer(heap, integer), true)
+                }
             }
-        }
-        None => 1,
+            None => (1, false),
+        },
     };
 
     let mut operands = Vec::new();
@@ -3006,6 +3061,81 @@ pub fn bind_primitive(
         operand_exprs.push(*car);
         explicit_tags.push(explicit_tag.clone());
         tags.push(explicit_tag.or(expression_label));
+    }
+    // GNU bind.c (do_bind): when deparse.level >= 0, methods dispatch is active,
+    // and any operand is an S4 object (with no overriding S3 method), dispatch
+    // to methods:::cbind / methods:::rbind so cbind2 / rbind2 methods run.
+    let any_s4 = operands
+        .iter()
+        .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4));
+    if deparse_level >= 0
+        && any_s4
+        && !heap.eval.methods_dispatch_disabled
+        && let Some(&methods_ns) = heap.packages.package_registry.get("methods")
+    {
+        let method_name = if op == CBIND { "cbind" } else { "rbind" };
+        let method_sym = interner.intern_symbol(method_name);
+        if let Some(binding) = r_core::env::lookup_in_frame(heap, methods_ns, method_sym) {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {
+                let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+                for ((&orig_expr, &val), tag_opt) in operand_exprs
+                    .iter()
+                    .zip(operands.iter())
+                    .zip(explicit_tags.iter())
+                {
+                    let (pexpr, penv) = match heap.object(orig_expr) {
+                        Some(RObject::Promise { expr, env, .. }) => (*expr, *env),
+                        _ => (orig_expr, caller_env),
+                    };
+                    let promise = heap.alloc(RObject::Promise {
+                        expr: pexpr,
+                        env: penv,
+                        value: val,
+                    });
+                    let tag = match tag_opt {
+                        Some(name) => {
+                            let sym = interner.intern_symbol(name);
+                            evaluation::name_sym_obj(heap, interner, sym)
+                        }
+                        None => ValueId::NIL,
+                    };
+                    cells.push((promise, tag));
+                }
+                let dl_sym = interner.intern_symbol("deparse.level");
+                if dl_supplied {
+                    let dl_val = heap.alloc(RObject::Integer(vec![deparse_level]));
+                    let dl_prom = heap.alloc(RObject::Promise {
+                        expr: dl_val,
+                        env: caller_env,
+                        value: dl_val,
+                    });
+                    let dl_tag = evaluation::name_sym_obj(heap, interner, dl_sym);
+                    cells.push((dl_prom, dl_tag));
+                }
+                let mut call_args = ValueId::NIL;
+                for (car, tag) in cells.into_iter().rev() {
+                    call_args = heap.alloc(RObject::Pairlist {
+                        car,
+                        cdr: call_args,
+                        tag,
+                    });
+                }
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(call_args);
+                return r_core::eval::apply_closure_dispatched(
+                    heap,
+                    interner,
+                    formals,
+                    body,
+                    env,
+                    call_args,
+                    caller_env,
+                    method,
+                    heap.eval.primitive_call,
+                );
+            }
+        }
     }
     if operands.is_empty()
         || operands.iter().all(|operand| {

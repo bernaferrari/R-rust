@@ -1258,13 +1258,59 @@ pub(super) fn dispatch_primitive(
     args: ValueId,
     caller: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
+    if heap.eval.methods_dispatch_disabled || heap.eval.primitive_methods_disabled {
+        return Ok(None);
+    }
+    if !heap.eval.primitive_methods.contains_key(&id)
+        && heap.get(object).is_some_and(|slot| slot.flags.s4)
+        && let Some(&methods_ns) = heap.packages.package_registry.get("methods")
+        && let Some(&prim_name) = primitive_names()
+            .iter()
+            .find(|n| primitive_id_for_name(n) == Some(id))
+    {
+        let meta_sym = interner.intern_symbol(&format!(".__T__{prim_name}:base"));
+        if r_core::env::lookup_in_frame(heap, methods_ns, meta_sym).is_some()
+            && let Some(gg_binding) =
+                r_core::env::lookup_in_frame(heap, methods_ns, interner.intern_symbol("getGeneric"))
+        {
+            let gg_fun = force_if_promise(heap, interner, gg_binding.value)?;
+            let name_val = heap.alloc(RObject::String(vec![interner.intern_string(prim_name)]));
+            let name_prom = heap.alloc(RObject::Promise {
+                expr: name_val,
+                env: caller,
+                value: name_val,
+            });
+            let cdr = heap.alloc(RObject::Pairlist {
+                car: name_prom,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let call = heap.alloc(RObject::Language {
+                car: gg_fun,
+                cdr,
+                tag: ValueId::NIL,
+            });
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(call);
+            if let Ok(gen_val) = eval(heap, interner, call, caller)
+                && matches!(heap.object(gen_val), Some(RObject::Closure { .. }))
+            {
+                let table = match heap.object(gen_val) {
+                    Some(RObject::Closure { env, .. }) => Some(*env),
+                    _ => None,
+                };
+                let entry = heap.eval.primitive_methods.entry(id).or_default();
+                entry.generic.get_or_insert(gen_val);
+                if entry.table.is_none() {
+                    entry.table = table;
+                }
+            }
+        }
+    }
     let Some(entry) = heap.eval.primitive_methods.get(&id) else {
         return Ok(None);
     };
-    if entry.suppressed
-        || heap.eval.methods_dispatch_disabled
-        || heap.eval.primitive_methods_disabled
-    {
+    if entry.suppressed {
         return Ok(None);
     }
     let Some(generic) = entry.generic else {
@@ -1635,6 +1681,16 @@ pub(super) fn standard_generic(
                 tag: ValueId::NIL,
             });
             let saved_handlers = std::mem::take(&mut heap.conditions.calling_handlers);
+            heap.conditions.calling_handlers = saved_handlers
+                .iter()
+                .copied()
+                .filter(|h| {
+                    !matches!(
+                        interner.string_text(h.class_name),
+                        "error" | "simpleError" | "condition"
+                    )
+                })
+                .collect();
             let eval_res = eval(heap, interner, dots_call, caller_env);
             heap.conditions.calling_handlers = saved_handlers;
             let cval = eval_res.map_err(|err| {
@@ -1652,6 +1708,16 @@ pub(super) fn standard_generic(
                         && !heap.eval.missing_formals.contains(&(caller_env, sym)) =>
                 {
                     let saved_handlers = std::mem::take(&mut heap.conditions.calling_handlers);
+                    heap.conditions.calling_handlers = saved_handlers
+                        .iter()
+                        .copied()
+                        .filter(|h| {
+                            !matches!(
+                                interner.string_text(h.class_name),
+                                "error" | "simpleError" | "condition"
+                            )
+                        })
+                        .collect();
                     let eval_res = read_binding(heap, interner, b, caller_env);
                     heap.conditions.calling_handlers = saved_handlers;
                     let object = eval_res.map_err(|err| {
@@ -1747,16 +1813,27 @@ pub(super) fn standard_generic(
             // standardGeneric() runs), matching GNU's R_execMethod frame copy.
             let dots_sym = interner.intern_symbol("...");
             let mut fcursor = formals;
-            while let Some((_, fcdr, ftag)) = pairlist_parts(heap, fcursor) {
+            while let Some((fcar, fcdr, ftag)) = pairlist_parts(heap, fcursor) {
                 if let Some(RObject::Symbol { name: fsym, .. }) = heap.object(ftag) {
                     let fsym = *fsym;
                     if fsym != dots_sym
-                        && !heap.eval.missing_formals.contains(&(caller_env, fsym))
                         && let Some(b) = r_core::env::lookup_in_frame(heap, caller_env, fsym)
                         && b.value != ValueId::MISSING
-                        && !matches!(heap.object(b.value), Some(RObject::Promise { .. }))
                     {
-                        bindings.push((fsym, b.value));
+                        let missing_in_generic =
+                            heap.eval.missing_formals.contains(&(caller_env, fsym));
+                        let non_promise =
+                            !matches!(heap.object(b.value), Some(RObject::Promise { .. }));
+                        let method_has_no_default = fcar == ValueId::MISSING
+                            || matches!(
+                                heap.object(fcar),
+                                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty()
+                            );
+                        if (!missing_in_generic && non_promise)
+                            || (missing_in_generic && method_has_no_default)
+                        {
+                            bindings.push((fsym, b.value));
+                        }
                     }
                 }
                 if fcdr == ValueId::NIL {

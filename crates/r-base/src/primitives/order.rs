@@ -1436,6 +1436,13 @@ pub fn xtfrm_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let x = operands[0];
+    let s4_args = match pairlist_parts(heap, args) {
+        Some((_, cdr, tag)) => heap.alloc(RObject::Pairlist { car: x, cdr, tag }),
+        None => args,
+    };
+    if let Some(result) = s4::dispatch_primitive(heap, interner, XTFRM, x, s4_args, caller_env)? {
+        return Ok(result);
+    }
     // GNU's xtfrm is an internal S3 generic: class methods win first, and
     // the unclassed fallthrough invokes xtfrm.default rather than carrying a
     // second ranking implementation in Rust.

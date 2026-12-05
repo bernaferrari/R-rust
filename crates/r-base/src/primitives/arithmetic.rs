@@ -1498,17 +1498,38 @@ fn comparison_inner(
     // dispatch arranges, frames routed through their own lattice.
     let frame_involved = data_frame_shape(heap, interner, operands[0]).is_some()
         || data_frame_shape(heap, interner, operands[1]).is_some();
-    let list_involved = matches!(
+    let left_list = matches!(
         heap.object(operands[0]),
         Some(RObject::Pairlist { .. }) | Some(RObject::List(_))
-    ) || matches!(
+    );
+    let right_list = matches!(
         heap.object(operands[1]),
         Some(RObject::Pairlist { .. }) | Some(RObject::List(_))
     );
-    if list_involved && !frame_involved {
-        return Err(RSignal::Error(EvalError::TypeError(
-            "comparison of these types is not implemented",
-        )));
+    let mut operands = operands;
+    if !frame_involved {
+        if left_list && right_list {
+            return Err(RSignal::Error(EvalError::TypeError(
+                "comparison of these types is not implemented",
+            )));
+        }
+        if left_list || right_list {
+            let (list_idx, atom_idx) = if left_list { (0, 1) } else { (1, 0) };
+            let coerced = match heap.object(operands[atom_idx]) {
+                Some(RObject::String(_)) => coerce_character(heap, interner, operands[list_idx])?,
+                Some(RObject::Real(_)) | Some(RObject::Complex(_)) => {
+                    coerce_real(heap, interner, operands[list_idx])?
+                }
+                Some(RObject::Integer(_)) => coerce_integer(heap, interner, operands[list_idx])?,
+                Some(RObject::Logical(_)) => coerce_logical(heap, interner, operands[list_idx])?,
+                _ => {
+                    return Err(RSignal::Error(EvalError::TypeError(
+                        "comparison of these types is not implemented",
+                    )));
+                }
+            };
+            operands[list_idx] = coerced;
+        }
     }
     // GNU's Ops.data.frame exactly: a frame measured against an atomic
     // vector answers the column-wise logical matrix — column j against

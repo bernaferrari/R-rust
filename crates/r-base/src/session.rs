@@ -1253,11 +1253,61 @@ suppressPackageStartupMessages <- function(expr)
         r <- findRestart(\"muffleMessage\")
         if (!is.null(r)) invokeRestart(r)
     })
-attachNamespace <- function(ns, pos = 2L, ...) .Internal(rportAttachNamespace(ns, pos))
+attachNamespace <- function(ns, pos = 2L, ...) {
+    res <- .Internal(rportAttachNamespace(ns, pos))
+    pkg <- if (is.character(ns)) ns[1L] else environmentName(ns)
+    if (isNamespaceLoaded(\"methods\") && !identical(pkg, \"methods\") && paste0(\"package:\", pkg) %in% search()) {
+        env <- as.environment(paste0(\"package:\", pkg))
+        tryCatch(methods::cacheMetaData(env, TRUE, searchWhere = env), error = function(e) NULL)
+    }
+    invisible(res)
+}
 loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
 isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
-library <- function(package, ...) .Internal(library(substitute(package)))
-require <- function(package, ...) .Internal(require(substitute(package)))
+library <- function(package, ...) {
+    pkg <- substitute(package)
+    res <- .Internal(library(substitute(package)))
+    pkg_name <- if (is.symbol(pkg)) as.character(pkg) else if (is.character(pkg) && length(pkg) == 1L) pkg else \"\"
+    if (nzchar(pkg_name) && isNamespaceLoaded(\"methods\") && !identical(pkg_name, \"methods\") && paste0(\"package:\", pkg_name) %in% search()) {
+        env <- as.environment(paste0(\"package:\", pkg_name))
+        tryCatch(methods::cacheMetaData(env, TRUE, searchWhere = env), error = function(e) NULL)
+    }
+    invisible(res)
+}
+require <- function(package, ...) {
+    pkg <- substitute(package)
+    res <- .Internal(require(substitute(package)))
+    pkg_name <- if (is.symbol(pkg)) as.character(pkg) else if (is.character(pkg) && length(pkg) == 1L) pkg else \"\"
+    if (isTRUE(res) && nzchar(pkg_name) && isNamespaceLoaded(\"methods\") && !identical(pkg_name, \"methods\") && paste0(\"package:\", pkg_name) %in% search()) {
+        env <- as.environment(paste0(\"package:\", pkg_name))
+        tryCatch(methods::cacheMetaData(env, TRUE, searchWhere = env), error = function(e) NULL)
+    }
+    invisible(res)
+}
+identity <- function(x) x
+cbind <- function(..., deparse.level = 1) .Internal(cbind(deparse.level, ...))
+rbind <- function(..., deparse.level = 1) .Internal(rbind(deparse.level, ...))
+summary <- function(object, ...) .Internal(summary(object, ...))
+plot <- function(x, y, ...) if (is.object(x)) UseMethod(\"plot\") else if (missing(y)) .Internal(plot(x, ...)) else .Internal(plot(x, y, ...))
+source <- function(file, local = FALSE, ..., keep.source = getOption(\"keep.source\")) {
+    envir <- if (isTRUE(local)) parent.frame() else local
+    if (!missing(file) && inherits(file, \"connection\")) {
+        lines <- readLines(file, warn = FALSE)
+        sf <- if (isTRUE(keep.source)) srcfilecopy(summary(file)$description, lines) else NULL
+        parsed <- parse(text = lines, keep.source = isTRUE(keep.source), srcfile = sf)
+        target <- if (is.environment(envir)) envir else .GlobalEnv
+        res <- list(value = NULL, visible = FALSE)
+        for (i in seq_along(parsed)) {
+            res <- withVisible(eval(parsed[[i]], envir = target))
+        }
+        return(invisible(res))
+    }
+    if (missing(file)) {
+        .Internal(source(local = envir, ..., keep.source = keep.source))
+    } else {
+        .Internal(source(file = file, local = envir, ..., keep.source = keep.source))
+    }
+}
 environmentIsLocked <- function(env) .Internal(environmentIsLocked(env))
 lockEnvironment <- function(env, bindings = FALSE) .Internal(lockEnvironment(env, bindings))
 lockBinding <- function(sym, env) .Internal(lockBinding(sym, env))

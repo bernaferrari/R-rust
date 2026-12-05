@@ -238,14 +238,14 @@ pub fn matrix_primitive(
     let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
     let with_dim = copy_with_attrib(heap, interner, result, "dim", dims).map_err(RSignal::from)?;
     match lookup("dimnames", 4) {
-        Some(dn) => {
+        Some(dn) if dn != ValueId::NIL && dn != ValueId::MISSING => {
             // GNU's normalize_dimnames discipline exactly: every component
             // coerces to character before installation, integer sequences
             // arriving as their decimal labels.
             let dn = coerce_dimnames_character(heap, interner, dn);
             copy_with_attrib(heap, interner, with_dim, "dimnames", dn).map_err(RSignal::from)
         }
-        None => Ok(with_dim),
+        _ => Ok(with_dim),
     }
 }
 
@@ -2827,15 +2827,9 @@ pub(super) fn nrow_builtin(
                 .unwrap_or(r_core::object::NA_INTEGER),
             _ => r_core::object::NA_INTEGER,
         },
-        // Vector nrow is the length; ncol of a vector is NULL in GNU
-        // but the slice reports the vector extent for nrow only.
-        None => {
-            if id == NROW {
-                vector_length(heap, operands[0]).unwrap_or(0) as i32
-            } else {
-                return Ok(ValueId::NIL);
-            }
-        }
+        // GNU: nrow(x) is dim(x)[1L] and ncol(x) is dim(x)[2L] — both answer
+        // NULL when x has no dim attribute (unlike NROW/NCOL).
+        None => return Ok(ValueId::NIL),
     };
     Ok(heap.alloc(RObject::Integer(vec![extent])))
 }
