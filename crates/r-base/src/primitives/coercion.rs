@@ -1045,6 +1045,16 @@ pub(super) fn as_raw_builtin(
         return Ok(dispatched);
     }
     let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+    if let Some(dispatched) = s4::dispatch_primitive(
+        heap,
+        interner,
+        AS_RAW,
+        operands[0],
+        probe.promised_args,
+        caller_env,
+    )? {
+        return Ok(dispatched);
+    }
     let out: Vec<u8> = match heap.object(operands[0]) {
         Some(RObject::Real(vals)) => vals
             .iter()

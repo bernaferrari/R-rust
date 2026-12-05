@@ -451,14 +451,34 @@ pub fn s4_slot_get(
         && !(slot_name == "names" && internal_names_metadata)
         && !(slot_name == "class" && !heap.get(obj).is_some_and(|s| s.flags.s4))
     {
-        return Ok(
-            if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
-            {
-                ValueId::NIL
+        let resolved = if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
+        {
+            ValueId::NIL
+        } else if slot_name == "prototype"
+            && value != ValueId::NIL
+            && !matches!(
+                heap.object(value),
+                Some(RObject::Environment { .. }) | Some(RObject::External(_))
+            )
+        {
+            // Shallow-copy non-environment prototypes on read so subclass
+            // prototype construction (which installs slots via R_set_slot)
+            // never mutates a superclass prototype in place.
+            if let Some(slot) = heap.get(value) {
+                let (body, attrib, s4) = (slot.body.clone(), slot.attrib, slot.flags.s4);
+                let copy = heap.alloc(body);
+                if let Some(copy_slot) = heap.get_mut(copy) {
+                    copy_slot.attrib = attrib;
+                    copy_slot.flags.s4 = s4;
+                }
+                copy
             } else {
                 value
-            },
-        );
+            }
+        } else {
+            value
+        };
+        return Ok(resolved);
     }
     // GNU's .Data pseudo-slot exactly: a class containing a data part reads
     // its payload with structural vector attributes preserved and S4 class/slot
@@ -469,19 +489,26 @@ pub fn s4_slot_get(
         {
             return Ok(obj);
         }
+        let class_name = get_attrib(heap, interner, obj, "class")
+            .and_then(|c| string_operand(heap, interner, c))
+            .unwrap_or_default();
+        let names_is_slot = class_name == "signature"
+            || s4_all_slots(heap, &class_name)
+                .iter()
+                .any(|(n, _)| n == "names");
         if let Some(body) = heap.object(obj).cloned()
             && !matches!(body, RObject::S4Object)
         {
             let mut kept: Vec<(ValueId, ValueId)> = Vec::new();
             let mut cursor = heap.get(obj).map(|s| s.attrib).unwrap_or(ValueId::NIL);
             while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-                if let Some(RObject::Symbol { name, .. }) = heap.object(tag)
-                    && matches!(
-                        interner.symbol_name(*name),
-                        "dim" | "dimnames" | "names" | "tsp"
-                    )
-                {
-                    kept.push((tag, car));
+                if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                    let aname = interner.symbol_name(*name);
+                    if matches!(aname, "dim" | "dimnames" | "tsp")
+                        || (aname == "names" && !names_is_slot)
+                    {
+                        kept.push((tag, car));
+                    }
                 }
                 if cdr == ValueId::NIL {
                     break;
@@ -694,7 +721,10 @@ pub fn s4_slot_set(
             while let Some((car, cdr, tag)) = pairlist_parts(heap, vcursor) {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
                     let aname = interner.symbol_name(*name).to_string();
-                    if matches!(aname.as_str(), "dim" | "dimnames" | "names" | "tsp") {
+                    if matches!(
+                        aname.as_str(),
+                        "dim" | "dimnames" | "names" | "tsp" | "srcref"
+                    ) {
                         val_struct.push((aname, tag, car));
                     }
                 }

@@ -1827,6 +1827,16 @@ fn call_primitive_cold(
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+            if let Some(dispatched) = s4::dispatch_primitive(
+                heap,
+                interner,
+                AS_LOGICAL,
+                operands[0],
+                probe.promised_args,
+                caller_env,
+            )? {
+                return Ok(dispatched);
+            }
             coerce_logical(heap, interner, operands[0])
         }
         ATTR => attr_primitive(heap, interner, args, caller_env),
@@ -2448,6 +2458,16 @@ fn call_primitive_cold(
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+            if let Some(dispatched) = s4::dispatch_primitive(
+                heap,
+                interner,
+                AS_INTEGER,
+                operands[0],
+                probe.promised_args,
+                caller_env,
+            )? {
+                return Ok(dispatched);
+            }
             coerce_integer(heap, interner, operands[0])
         }
         AS_NUMERIC => {
@@ -3178,6 +3198,16 @@ fn call_primitive_cold(
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+            if let Some(dispatched) = s4::dispatch_primitive(
+                heap,
+                interner,
+                AS_CHARACTER,
+                operands[0],
+                probe.promised_args,
+                caller_env,
+            )? {
+                return Ok(dispatched);
+            }
             if let Some(dispatched) =
                 coerce_s3_method(heap, interner, "as.character", operands[0], caller_env)
             {
@@ -3932,6 +3962,16 @@ fn call_primitive_cold(
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+            if let Some(dispatched) = s4::dispatch_primitive(
+                heap,
+                interner,
+                AS_COMPLEX,
+                operands[0],
+                probe.promised_args,
+                caller_env,
+            )? {
+                return Ok(dispatched);
+            }
             let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
             Ok(heap.alloc(RObject::Complex(vals)))
         }

@@ -466,6 +466,27 @@ impl Session {
             self.heap.emit("\n");
             return Ok(());
         }
+        // GNU's PrintLanguage: unattributed call objects print through
+        // deparse without showAttributes (SIMPLEDEPARSE + keepInteger/NA).
+        if !object_bit
+            && matches!(self.heap.object(value), Some(RObject::Language { .. }))
+            && self
+                .heap
+                .get(value)
+                .is_some_and(|slot| slot.attrib == ValueId::NIL)
+        {
+            let text = r_core::print::deparse_with_width_control(
+                &self.heap,
+                &self.interner,
+                value,
+                true,
+                60,
+                r_core::print::KEEPINTEGER | r_core::print::KEEPNA | r_core::print::NICE_NAMES,
+            );
+            self.heap.emit(&text);
+            self.heap.emit("\n");
+            return Ok(());
+        }
         // GNU's PrintObjectS4: when an S4 object is auto-printed and methods
         // dispatch is active, invoke methods::show(value) rather than base::print.
         if self.heap.get(value).is_some_and(|slot| slot.flags.s4)
@@ -1289,6 +1310,21 @@ cbind <- function(..., deparse.level = 1) .Internal(cbind(deparse.level, ...))
 rbind <- function(..., deparse.level = 1) .Internal(rbind(deparse.level, ...))
 summary <- function(object, ...) .Internal(summary(object, ...))
 plot <- function(x, y, ...) if (is.object(x)) UseMethod(\"plot\") else if (missing(y)) .Internal(plot(x, ...)) else .Internal(plot(x, y, ...))
+print.AsIs <- function(x, ...) {
+    cl <- oldClass(x)
+    oldClass(x) <- cl[cl != \"AsIs\"]
+    NextMethod(\"print\")
+    invisible(x)
+}
+print.default <- function(x, digits = NULL, quote = TRUE, na.print = NULL, print.gap = NULL, right = FALSE, max = NULL, width = NULL, useSource = TRUE, ...) {
+    missings <- c(missing(digits), missing(quote), missing(na.print), missing(print.gap), missing(right), missing(max), missing(width), missing(useSource))
+    if (isS4(x) && .isMethodsDispatchOn() && all(missings) && length(list(...)) == 0L) {
+        methods::show(x)
+        return(invisible(x))
+    }
+    args <- pairlist(digits = digits, quote = quote, na.print = na.print, print.gap = print.gap, right = right, max = max, width = width, useSource = useSource, ...)
+    .Internal(print.default(x, args, missings))
+}
 source <- function(file, local = FALSE, ..., keep.source = getOption(\"keep.source\")) {
     envir <- if (isTRUE(local)) parent.frame() else local
     if (!missing(file) && inherits(file, \"connection\")) {
