@@ -2262,12 +2262,22 @@ pub(super) fn is_unsorted_builtin(
         }
         _ => Vec::new(),
     };
+    // The base wrapper decides length-one sortedness before NA
+    // propagation, and an NA in a longer vector dominates the answer
+    // unless na.rm removes it. In particular NA trumps even a detected
+    // descent: is.unsorted(c(2, 1, NA)) is NA, not TRUE.
+    if keys.len() < 2 {
+        return Ok(heap.alloc(RObject::Logical(vec![0])));
+    }
+    let had_na = keys.iter().any(|(_, _, na)| *na);
+    if had_na && !na_rm {
+        return Ok(heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])));
+    }
     let filtered: Vec<(f64, f64)> = keys
         .iter()
         .filter(|(_, _, na)| !*na)
         .map(|(a, b, _)| (*a, *b))
         .collect();
-    let had_na = keys.iter().any(|(_, _, na)| *na);
     let mut result = 0i32;
     for w in filtered.windows(2) {
         let descending = w[0].0 > w[1].0 || (w[0].0 == w[1].0 && w[0].1 > w[1].1);
@@ -2276,9 +2286,6 @@ pub(super) fn is_unsorted_builtin(
             result = 1;
             break;
         }
-    }
-    if result == 0 && had_na && !na_rm {
-        result = r_core::object::NA_INTEGER;
     }
     Ok(heap.alloc(RObject::Logical(vec![result])))
 }
