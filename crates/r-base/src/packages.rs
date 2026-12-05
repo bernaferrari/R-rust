@@ -376,9 +376,10 @@ pub(crate) fn builtin_package_path(
     interner: &mut SymbolInterner,
     name: &str,
 ) -> ValueId {
-    heap.alloc(RObject::String(vec![
-        interner.intern_string(&format!("{}/{name}", crate::assets::BAKED_LIBRARY_ROOT)),
-    ]))
+    heap.alloc(RObject::String(vec![interner.intern_string(&format!(
+        "{}/{name}",
+        crate::assets::BAKED_LIBRARY_ROOT
+    ))]))
 }
 
 fn logical_true(heap: &Heap, value: ValueId) -> bool {

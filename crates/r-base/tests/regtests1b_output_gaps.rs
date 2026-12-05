@@ -34,7 +34,9 @@ fn str_numeric_scalars_use_gnus_three_digit_format() {
 fn as_data_frame_vector_honors_nm() {
     let mut session = Session::new();
     let output = session
-        .eval_script("as.data.frame(1:2, nm = 'OneToTwo')\nas.data.frame(LETTERS[1:2], nm = 'FirstLetters')")
+        .eval_script(
+            "as.data.frame(1:2, nm = 'OneToTwo')\nas.data.frame(LETTERS[1:2], nm = 'FirstLetters')",
+        )
         .expect("as.data.frame nm probe");
     assert_eq!(
         output,
@@ -48,7 +50,10 @@ fn proc_time_prints_gnus_three_column_summary() {
     let output = session
         .eval_script("proc.time()")
         .expect("proc_time print probe");
-    assert_eq!(output, "   user  system elapsed \n      0       0       0 \n");
+    assert_eq!(
+        output,
+        "   user  system elapsed \n      0       0       0 \n"
+    );
 }
 
 #[test]
