@@ -171,7 +171,7 @@ pub fn try_method_dispatch(
                     let mut first = true;
                     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
                         if first {
-                            tagged.push((source, ValueId::NIL));
+                            tagged.push((source, tag));
                             first = false;
                         } else {
                             let v = eval(heap, interner, car, caller_env)?;
@@ -573,7 +573,7 @@ pub(super) fn s3_apply_args(
 /// the concrete method name exactly as GNU's UseMethod context arranges.
 /// The argument lattice and calling environments remain the generic's —
 /// only attribution-sensitive call metadata changes.
-fn s3_apply_args_named(
+pub(super) fn s3_apply_args_named(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     method: ValueId,

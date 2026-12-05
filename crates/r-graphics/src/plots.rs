@@ -122,40 +122,52 @@ pub fn hist_primitive(
         vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         function_breaks = Some(vals);
     }
+    let mut int_breaks: Option<Vec<i32>> = None;
     let mut breaks: Vec<f64> = if let Some(vals) = function_breaks {
         use_br = true;
         vals
     } else {
         match slots[1] {
             Some(b) => {
-                let spec = reals_of_value(heap, b).unwrap_or_default();
-                if spec.len() > 1 {
+                if let Some(RObject::Integer(ints)) = heap.object(b)
+                    && ints.len() > 1
+                {
+                    let mut sorted = ints.clone();
+                    sorted.sort();
+                    int_breaks = Some(sorted.clone());
                     use_br = true;
-                    let mut sorted = spec;
-                    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                    sorted
-                } else if spec.len() == 1 {
-                    let count = spec[0] as i32;
-                    let result = r_core::graphics::pretty::r_pretty(
-                        xlo,
-                        xhi,
-                        count,
-                        1,
-                        0.75,
-                        1.5,
-                        0.5 + 1.5 * 1.5,
-                        2f64.powi(-20),
-                        0,
-                    );
-                    let ndiv = result.ndiv;
-                    (0..=ndiv.max(0) as usize)
-                        .map(|i| {
-                            let t = i as f64 / ndiv.max(1) as f64;
-                            result.lo * (1.0 - t) + result.up * t
-                        })
-                        .collect()
+                    sorted.into_iter().map(|v| v as f64).collect()
                 } else {
-                    Vec::new()
+                    let spec = reals_of_value(heap, b).unwrap_or_default();
+                    if spec.len() > 1 {
+                        use_br = true;
+                        let mut sorted = spec;
+                        sorted
+                            .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        sorted
+                    } else if spec.len() == 1 {
+                        let count = spec[0] as i32;
+                        let result = r_core::graphics::pretty::r_pretty(
+                            xlo,
+                            xhi,
+                            count,
+                            1,
+                            0.75,
+                            1.5,
+                            0.5 + 1.5 * 1.5,
+                            2f64.powi(-20),
+                            0,
+                        );
+                        let ndiv = result.ndiv;
+                        (0..=ndiv.max(0) as usize)
+                            .map(|i| {
+                                let t = i as f64 / ndiv.max(1) as f64;
+                                result.lo * (1.0 - t) + result.up * t
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
                 }
             }
             None => Vec::new(),
@@ -292,9 +304,33 @@ pub fn hist_primitive(
         .enumerate()
         .map(|(i, &c)| c as f64 / (n as f64 * h[i]))
         .collect();
-    let mids: Vec<f64> = (0..bin_count)
-        .map(|i| 0.5 * (breaks[i] + breaks[i + 1]))
-        .collect();
+    let mids: Vec<f64> = if let Some(ref ints) = int_breaks {
+        let local_env = r_core::env::new_environment(heap, caller_env);
+        let br_sym = interner.intern_symbol("breaks");
+        let nb_sym = interner.intern_symbol("nB");
+        let br_val = heap.alloc(RObject::Integer(ints.clone()));
+        let nb_val = heap.alloc(RObject::Integer(vec![nb]));
+        let _ = r_core::env::define(heap, local_env, br_sym, br_val);
+        let _ = r_core::env::define(heap, local_env, nb_sym, nb_val);
+        if let Ok(exprs) = r_core::parser::parse_native_expressions(
+            "0.5 * (breaks[-1L] + breaks[-nB])",
+            heap,
+            interner,
+        ) && let Some(&expr) = exprs.first()
+        {
+            let val = eval(heap, interner, expr, local_env)?;
+            let val = force_if_promise(heap, interner, val)?;
+            reals_of_value(heap, val).map_err(RSignal::from)?
+        } else {
+            (0..bin_count)
+                .map(|i| 0.5 * (breaks[i] + breaks[i + 1]))
+                .collect()
+        }
+    } else {
+        (0..bin_count)
+            .map(|i| 0.5 * (breaks[i] + breaks[i + 1]))
+            .collect()
+    };
     // The histogram object exactly as GNU's structure(): named list,
     // class attribute.
     let heights: Vec<f64> = if freq1 {
@@ -359,7 +395,11 @@ pub fn hist_primitive(
         rect_primitive(heap, interner, rect_args, caller_env)?;
     }
     // Build the result list with names and class exactly as GNU.
-    let breaks_obj = heap.alloc(RObject::Real(breaks.clone()));
+    let breaks_obj = if let Some(ints) = int_breaks {
+        heap.alloc(RObject::Integer(ints))
+    } else {
+        heap.alloc(RObject::Real(breaks.clone()))
+    };
     let counts_obj = heap.alloc(RObject::Integer(counts.clone()));
     let density_obj = heap.alloc(RObject::Real(density));
     let mids_obj = heap.alloc(RObject::Real(mids));

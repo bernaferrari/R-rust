@@ -107,7 +107,7 @@ as.Date.POSIXlt <- function(x, ...) {
     ## normalize directly, never passing through the timezone-aware instant
     ## conversion. Month overflow first re-anchors the year/month lattice,
     ## then the one-based mday walks linearly into neighbouring months.
-    lt <- .balancePOSIXlt(as.POSIXlt(x))
+    lt <- balancePOSIXlt(as.POSIXlt(x))
     yy <- trunc(lt$year) + 1900
     mm <- trunc(lt$mon)
     dd <- trunc(lt$mday)

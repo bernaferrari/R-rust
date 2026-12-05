@@ -1415,6 +1415,30 @@ fn comparison_inner(
         }
     }
 
+    // GNU relop.c length-mismatch warning: whenever both operands are
+    // non-empty and the longer length is not a multiple of the shorter,
+    // emit the standard recycling warning before the elementwise fold.
+    {
+        let left_len = vector_length(heap, operands[0]).unwrap_or(0);
+        let right_len = vector_length(heap, operands[1]).unwrap_or(0);
+        if left_len > 0
+            && right_len > 0
+            && if left_len > right_len {
+                !left_len.is_multiple_of(right_len)
+            } else {
+                !right_len.is_multiple_of(left_len)
+            }
+        {
+            arithmetic_warning(
+                heap,
+                interner,
+                &operands,
+                "longer object length is not a multiple of shorter object length",
+                caller_env,
+            )?;
+        }
+    }
+
     // GNU's raw comparison exactly — byte vectors compare elementwise as
     // unsigned integers across all six operators exactly as relop.c
     // arranges, the usual recycling discipline applying.
@@ -1450,12 +1474,15 @@ fn comparison_inner(
             .collect();
         return Ok(heap.alloc(RObject::Logical(out)));
     }
-    // difftime operands compare through their seconds conversion —
-    // magnitudes in mixed units order exactly as GNU's time lattice.
+    // GNU Ops.difftime: only rescale to seconds when BOTH operands are
+    // difftime; comparing a difftime against a plain numeric compares
+    // the unscaled numeric values directly.
     let operands = {
         let mut ops = operands;
-        for op in ops.iter_mut() {
-            if is_difftime_classed(heap, interner, *op) {
+        if is_difftime_classed(heap, interner, ops[0])
+            && is_difftime_classed(heap, interner, ops[1])
+        {
+            for op in ops.iter_mut() {
                 let factor = unit_seconds(&difftime_units(heap, interner, *op));
                 let scaled: Vec<f64> = match heap.object(*op) {
                     Some(RObject::Real(vals)) => vals.iter().map(|x| x * factor).collect(),
@@ -3792,8 +3819,34 @@ pub fn range_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (inputs, na_rm, evaluated_args) =
-        collect_variadic_inputs(heap, interner, args, caller_env)?;
+    let mut inputs: Vec<ValueId> = Vec::new();
+    let mut evaluated_args: Vec<ValueId> = Vec::new();
+    let mut na_rm = false;
+    let mut finite = false;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        evaluated_args.push(value);
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if tag_name.as_deref() == Some("na.rm") {
+            na_rm = logical_scalar(heap, value);
+        } else if tag_name.as_deref() == Some("finite") {
+            finite = logical_scalar(heap, value);
+        } else {
+            inputs.push(value);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if finite {
+        na_rm = true;
+    }
     // GNU's range is a Summary-group internal generic: method dispatch
     // follows argument evaluation and na.rm fixup, before the numeric
     // fallback interprets the concatenated inputs.
@@ -3830,13 +3883,19 @@ pub fn range_primitive(
             }
             values.retain(|v| *v != r_core::object::NA_INTEGER);
         }
+        if values.is_empty() {
+            let result = heap.alloc(RObject::Real(vec![f64::INFINITY, f64::NEG_INFINITY]));
+            return preserve_range_attributes(heap, interner, result, source);
+        }
         let lo = values.iter().copied().fold(i32::MAX, i32::min);
         let hi = values.iter().copied().fold(i32::MIN, i32::max);
         let result = heap.alloc(RObject::Integer(vec![lo, hi]));
         return preserve_range_attributes(heap, interner, result, source);
     }
     let mut values = reals_of_value(heap, combined).map_err(RSignal::from)?;
-    if values.iter().any(|v| v.is_nan()) {
+    if finite {
+        values.retain(|v| v.is_finite());
+    } else if values.iter().any(|v| v.is_nan()) {
         if !na_rm {
             let na = f64::from_bits(r_core::object::NA_REAL_BITS);
             let result = heap.alloc(RObject::Real(vec![na, na]));

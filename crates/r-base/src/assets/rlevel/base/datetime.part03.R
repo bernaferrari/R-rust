@@ -18,6 +18,7 @@ difftime <- function(time1, time2, tz,
         time2 <- as.POSIXct(time2, tz = tz)
     }
     z <- unclass(time1) - unclass(time2)
+    attr(z, "tzone") <- NULL
     units <- match.arg(units, c("auto", "secs", "mins", "hours", "days", "weeks"))
     if (units == "auto") {
         units <- if (all(is.na(z))) "secs"
@@ -48,6 +49,16 @@ as.difftime <- function(tim, format = "%X", units = "auto", tz = "UTC") {
     if (!(units %in% c("secs", "mins", "hours", "days", "weeks")))
         stop("invalid units specified")
     .difftime(tim, units = units)
+}
+
+format.difftime <- function(x, ..., with.units = TRUE)
+{
+    y <- if(length(x))
+        paste0(format(unclass(x), ...), if(with.units) paste0(" ", units(x)))
+    else
+        character()
+    names(y) <- names(x)
+    y
 }
 
 # GNU's print.difftime exactly — an empty elapsed vector announces its
@@ -104,6 +115,9 @@ Math.difftime <- function (x, ...)
 
 mean.difftime <- function (x, ...)
     .difftime(mean(unclass(x), ...), attr(x, "units"))
+
+`[.difftime` <- function(x, ..., drop = TRUE)
+    .difftime(NextMethod("["), attr(x, "units"), oldClass(x))
 
 diff.difftime <- function(x, ...)
     .difftime(NextMethod("diff"), attr(x, "units"), oldClass(x))

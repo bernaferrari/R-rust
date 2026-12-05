@@ -1623,12 +1623,13 @@ pub fn assemble(
     // unstated local-time offset exactly as the strptime lattice arranges.
     let mut gmtoff: Vec<i32> = Vec::with_capacity(n);
     let na32 = r_core::object::NA_INTEGER;
-    let zone_na = interner.intern_string("\0NA");
+    let zone_empty = interner.intern_string("");
     for row in rows {
         if !row.valid {
             // The seconds component carries the input bits exactly as the
             // non-finite lattice arranges — NA, NaN and the infinities
-            // surviving the round trip verbatim.
+            // surviving the round trip verbatim; GNU sets isdst = -1L and
+            // zone = "" for invalid/non-finite POSIXlt rows.
             sec.push(row.sec);
             min.push(na32);
             hour.push(na32);
@@ -1637,8 +1638,8 @@ pub fn assemble(
             year.push(na32);
             wday.push(na32);
             yday.push(na32);
-            isdst.push(na32);
-            zone.push(zone_na);
+            isdst.push(-1);
+            zone.push(zone_empty);
             gmtoff.push(na32);
         } else {
             sec.push(row.sec);

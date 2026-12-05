@@ -437,20 +437,34 @@ pub fn coerce_character(
                 }
             })
             .collect(),
-        Some(RObject::Real(values)) => values
-            .iter()
-            .map(|&v| {
-                if v.to_bits() == r_core::object::NA_REAL_BITS {
-                    interner.intern_string("\0NA")
-                } else {
-                    // GNU pins R_print.digits to DBL_DIG around
-                    // StringFromReal exactly as coerce.c — as.character
-                    // renders 15 significant digits regardless of
-                    // options("digits").
-                    interner.intern_string(&r_core::print::format_real_scalar_d(v, 15))
-                }
-            })
-            .collect(),
+        Some(RObject::Real(values)) => {
+            let out_dec =
+                lookup_option(heap, interner, "OutDec").and_then(|opt| match heap.object(opt) {
+                    Some(RObject::String(s)) if !s.is_empty() => {
+                        let text = interner.string_text(s[0]);
+                        (!text.is_empty() && text != ".").then(|| text.to_string())
+                    }
+                    _ => None,
+                });
+            values
+                .iter()
+                .map(|&v| {
+                    if v.to_bits() == r_core::object::NA_REAL_BITS {
+                        interner.intern_string("\0NA")
+                    } else {
+                        // GNU pins R_print.digits to DBL_DIG around
+                        // StringFromReal exactly as coerce.c — as.character
+                        // renders 15 significant digits regardless of
+                        // options("digits"), honoring OutDec.
+                        let mut text = r_core::print::format_real_scalar_d(v, 15);
+                        if let Some(ref dec) = out_dec {
+                            text = text.replace('.', dec);
+                        }
+                        interner.intern_string(&text)
+                    }
+                })
+                .collect()
+        }
         // Raw renders as hex pairs exactly as GNU's as.character.raw.
         Some(RObject::Raw(values)) => values
             .iter()

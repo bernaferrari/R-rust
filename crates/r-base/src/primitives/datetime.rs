@@ -759,9 +759,18 @@ pub fn as_posixlt_primitive(
             };
         }
     }
-    match heap.object(operands[0]) {
+    let mut input_val = operands[0];
+    if is_factor(heap, interner, input_val) {
+        let coerced = coerce_character(heap, interner, input_val)?;
+        input_val = if let Some(nm) = get_attrib(heap, interner, input_val, "names") {
+            copy_with_attrib(heap, interner, coerced, "names", nm).map_err(RSignal::from)?
+        } else {
+            coerced
+        };
+    }
+    match heap.object(input_val) {
         Some(RObject::String(_)) => {
-            let inputs = string_vec(heap, interner, operands[0]);
+            let inputs = string_vec(heap, interner, input_val);
             let rows = parse_posix_character(&inputs, &zone)?;
             let mut assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
             if !explicit_zone.is_empty() {
@@ -771,7 +780,7 @@ pub fn as_posixlt_primitive(
                 assembled = copy_with_attrib(heap, interner, assembled, "tzone", scalar)
                     .map_err(RSignal::from)?;
             }
-            Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
+            Ok(posixlt_carry_names(heap, interner, assembled, input_val))
         }
         Some(RObject::Real(_)) | Some(RObject::Integer(_)) => {
             let values: Vec<f64> = match heap.object(operands[0]) {
@@ -1297,6 +1306,10 @@ pub(super) fn as_posixct_builtin(
         && let Some(first) = zones.first()
     {
         tz = interner.string_text(*first).to_string();
+    }
+    // GNU's as.POSIXct.Date defaults tz = "UTC" when tz is omitted.
+    if !tz_explicit && is_date_classed(heap, interner, operands[0]) {
+        tz = "UTC".to_string();
     }
     // The conversion zone exactly as GNU's empty-spelling lattice
     // arranges — an empty tz reading the session zone, a named zone

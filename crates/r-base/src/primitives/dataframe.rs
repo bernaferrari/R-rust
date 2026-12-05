@@ -316,13 +316,66 @@ pub fn data_frame_primitive(
         });
 
         // Frames and bare lists supply one argument per column. Classed
-        // lists such as I(list(...)) remain single columns.
-        let class = get_attrib(heap, interner, value, "class");
-        let is_frame = class.is_some_and(|id| {
+        // lists such as I(list(...)) remain single columns. Classed objects
+        // with an as.data.frame.<class> method (such as POSIXlt) coerce
+        // through that method with optional = TRUE exactly as GNU's
+        // data.frame() constructor arranges.
+        let mut value = value;
+        let mut class = get_attrib(heap, interner, value, "class");
+        let mut is_frame = class.is_some_and(|id| {
             string_vec(heap, interner, id)
                 .iter()
                 .any(|name| name == "data.frame")
         });
+        if let Some(class_id) = class
+            && !is_frame
+        {
+            let classes = string_vec(heap, interner, class_id);
+            if !classes.iter().any(|c| c == "AsIs") {
+                for cls in &classes {
+                    let method_sym = interner.intern_symbol(&format!("as.data.frame.{cls}"));
+                    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+                        let method = force_if_promise(heap, interner, binding.value)?;
+                        if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                            let opt_sym = interner.intern_symbol("optional");
+                            let opt_tag = heap.alloc(RObject::Symbol {
+                                name: opt_sym,
+                                value: ValueId::NIL,
+                                internal: ValueId::NIL,
+                            });
+                            let opt_val = heap.alloc(RObject::Logical(vec![1]));
+                            let opt_node = heap.alloc(RObject::Pairlist {
+                                car: opt_val,
+                                cdr: ValueId::NIL,
+                                tag: opt_tag,
+                            });
+                            let arg_node = heap.alloc(RObject::Pairlist {
+                                car: value,
+                                cdr: opt_node,
+                                tag: ValueId::NIL,
+                            });
+                            let coerced = dispatch::s3_apply_args_named(
+                                heap,
+                                interner,
+                                method,
+                                arg_node,
+                                caller_env,
+                                Some(method_sym),
+                            )?;
+                            value = force_if_promise(heap, interner, coerced)?;
+                            roots.protect(value);
+                            class = get_attrib(heap, interner, value, "class");
+                            is_frame = class.is_some_and(|id| {
+                                string_vec(heap, interner, id)
+                                    .iter()
+                                    .any(|name| name == "data.frame")
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         let column_names = get_attrib(heap, interner, value, "names");
         if is_frame
             && !row_names_supplied
@@ -332,7 +385,7 @@ pub fn data_frame_primitive(
         {
             component_row_names.push((argument_index, rn));
         }
-        if let Some(RObject::List(items)) = heap.object(value)
+        if let Some(RObject::List(items)) = heap.object(value).cloned()
             && (is_frame || class.is_none())
         {
             let inner_names = column_names
@@ -344,12 +397,18 @@ pub fn data_frame_primitive(
                 // constructor. Unnamed elements therefore arrive with the
                 // deparsed value labels its nested data.frame call
                 // synthesized rather than with a positional V label.
+                // Single-column frames returned with optional = TRUE leave
+                // their column unnamed so the outer call's fallback_name wins.
                 let inner = if supplied.is_empty() {
-                    r_core::print::deparse(heap, interner, item)
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
+                    if is_frame && items.len() == 1 {
+                        String::new()
+                    } else {
+                        r_core::print::deparse(heap, interner, item)
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    }
                 } else {
                     supplied
                 };
@@ -1561,6 +1620,25 @@ pub fn as_data_frame_primitive(
     if data_frame_shape(heap, interner, x).is_some() {
         return Ok(x);
     }
+    if let Some(class_id) = get_attrib(heap, interner, x, "class") {
+        let classes = string_vec(heap, interner, class_id);
+        for cls in &classes {
+            let method_sym = interner.intern_symbol(&format!("as.data.frame.{cls}"));
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+                let method = force_if_promise(heap, interner, binding.value)?;
+                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    return dispatch::s3_apply_args_named(
+                        heap,
+                        interner,
+                        method,
+                        args,
+                        caller_env,
+                        Some(method_sym),
+                    );
+                }
+            }
+        }
+    }
     // Matrix path: columns spread exactly as GNU's matrix coercion.
     if let Some(dim) = get_attrib(heap, interner, x, "dim")
         && let Some(RObject::Integer(dims)) = heap.object(dim).cloned()
@@ -1646,36 +1724,99 @@ pub fn as_data_frame_primitive(
         return build_data_frame(heap, interner, items, names);
     }
     // Atomic vector: one column named exactly as GNU's deparse of the
-    // argument — as.data.frame.vector's keyword-only nm override wins.
+    // argument — as.data.frame.vector's keyword-only nm override wins,
+    // and optional = TRUE leaves the column unnamed unless nm was supplied.
     let len = vector_length(heap, x).unwrap_or(0);
-    if len > 0 {
+    if len > 0 || x != ValueId::NIL {
         let mut nm_override = None;
+        let mut optional = false;
+        let mut row_names_arg: Option<ValueId> = None;
         let mut cursor = args;
         let mut position = 0usize;
         while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
             position += 1;
-            let tagged_nm = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "nm");
-            if position > 1 && tagged_nm {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let value = force_if_promise(heap, interner, evaluated)?;
-                nm_override = string_operand(heap, interner, value);
+            if position > 1 {
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => {
+                        Some(interner.symbol_name(*name).to_string())
+                    }
+                    _ => None,
+                };
+                match tag_name.as_deref() {
+                    Some("nm") => {
+                        let evaluated = eval(heap, interner, car, caller_env)?;
+                        let value = force_if_promise(heap, interner, evaluated)?;
+                        nm_override = string_operand(heap, interner, value);
+                    }
+                    Some("optional") => {
+                        let evaluated = eval(heap, interner, car, caller_env)?;
+                        let value = force_if_promise(heap, interner, evaluated)?;
+                        optional = logical_scalar(heap, value);
+                    }
+                    Some("row.names") => {
+                        let evaluated = eval(heap, interner, car, caller_env)?;
+                        let value = force_if_promise(heap, interner, evaluated)?;
+                        if value != ValueId::NIL {
+                            row_names_arg = Some(value);
+                        }
+                    }
+                    None if position == 2 => {
+                        let evaluated = eval(heap, interner, car, caller_env)?;
+                        let value = force_if_promise(heap, interner, evaluated)?;
+                        if value != ValueId::NIL {
+                            row_names_arg = Some(value);
+                        }
+                    }
+                    None if position == 3 => {
+                        let evaluated = eval(heap, interner, car, caller_env)?;
+                        let value = force_if_promise(heap, interner, evaluated)?;
+                        optional = logical_scalar(heap, value);
+                    }
+                    _ => {}
+                }
             }
             if cdr == ValueId::NIL {
                 break;
             }
             cursor = cdr;
         }
-        let mut column_name = nm_override.unwrap_or_else(|| {
-            if raw != ValueId::NIL {
-                r_core::print::deparse(heap, interner, raw)
-            } else {
-                "x".to_string()
+        let mut col = x;
+        let mut derived_rn: Option<ValueId> = row_names_arg;
+        if let Some(elem_names) = get_attrib(heap, interner, col, "names") {
+            if derived_rn.is_none() && len > 0 {
+                let texts = string_vec(heap, interner, elem_names);
+                let mut seen = std::collections::HashSet::with_capacity(texts.len());
+                if texts.len() == len
+                    && texts
+                        .iter()
+                        .all(|t| !t.is_empty() && t != "\0NA" && seen.insert(t.as_str()))
+                {
+                    derived_rn = Some(elem_names);
+                }
             }
-        });
-        if column_name.is_empty() {
-            column_name = "x".to_string();
+            col = remove_attrib(heap, interner, col, "names").map_err(RSignal::from)?;
         }
-        return build_data_frame(heap, interner, vec![x], vec![column_name]);
+        let col_names = if optional && nm_override.is_none() {
+            vec![String::new()]
+        } else {
+            let mut column_name = nm_override.unwrap_or_else(|| {
+                if raw != ValueId::NIL {
+                    r_core::print::deparse(heap, interner, raw)
+                } else {
+                    "x".to_string()
+                }
+            });
+            if column_name.is_empty() {
+                column_name = "x".to_string();
+            }
+            vec![column_name]
+        };
+        let mut frame = build_data_frame(heap, interner, vec![col], col_names)?;
+        if let Some(rn) = derived_rn {
+            frame =
+                copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from)?;
+        }
+        return Ok(frame);
     }
     build_data_frame(heap, interner, Vec::new(), Vec::new())
 }

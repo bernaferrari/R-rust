@@ -1599,7 +1599,14 @@ pub fn seq_primitive(
             // GNU exactly: length.out interpolates the inclusive endpoints,
             // the step derived so the final point lands on `to`.
             Some(n) if n > 1 => (to_v - from_v) / (n - 1) as f64,
-            _ => 1.0,
+            Some(_) => 1.0,
+            None => {
+                if to_v < from_v {
+                    -1.0
+                } else {
+                    1.0
+                }
+            }
         },
     };
     let interpolation = length_out.is_some() && lookup("by", 2).is_none();
@@ -2994,8 +3001,47 @@ pub(super) fn head_builtin(
         Some(v) => first_real(heap, *v).map_err(RSignal::from)? as i64,
         None => 6,
     };
+    let is_classed = get_attrib(heap, interner, x, "class").is_some();
+    let is_df = class_contains(heap, interner, x, "data.frame");
+    let has_dim = get_attrib(heap, interner, x, "dim").is_some();
+    if is_classed && !is_df && !has_dim {
+        let len_arg = heap.alloc(RObject::Pairlist {
+            car: x,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let len_val = call_primitive(heap, interner, LENGTH, len_arg, caller_env)?;
+        let len = first_real(heap, len_val).unwrap_or(0.0) as i64;
+        let count = if n < 0 {
+            (len + n).max(0)
+        } else {
+            n.min(len).max(0)
+        } as usize;
+        let indices: Vec<i32> = if id == HEAD_FN {
+            (1..=count as i32).collect()
+        } else {
+            let start = (len as usize).saturating_sub(count) + 1;
+            (start as i32..=len as i32).collect()
+        };
+        let idx_val = heap.alloc(RObject::Integer(indices));
+        let idx_node = heap.alloc(RObject::Pairlist {
+            car: idx_val,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let sub_args = heap.alloc(RObject::Pairlist {
+            car: x,
+            cdr: idx_node,
+            tag: ValueId::NIL,
+        });
+        return call_primitive(heap, interner, SUBSET, sub_args, caller_env);
+    }
     let len = vector_length(heap, x).unwrap_or(0) as i64;
-    let count = n.min(len).max(0) as usize;
+    let count = if n < 0 {
+        (len + n).max(0)
+    } else {
+        n.min(len).max(0)
+    } as usize;
     let positions: Vec<usize> = if id == HEAD_FN {
         (0..count).collect()
     } else {

@@ -854,6 +854,95 @@ pub(super) fn sys_getlocale_builtin(
     Ok(heap.alloc(RObject::String(vec![locale])))
 }
 
+pub(super) fn sys_setlocale_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let valid = [
+        "LC_ALL",
+        "LC_COLLATE",
+        "LC_CTYPE",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "LC_MESSAGES",
+        "LC_PAPER",
+        "LC_MEASUREMENT",
+    ];
+    let mut category_arg: Option<ValueId> = None;
+    let mut locale_arg: Option<ValueId> = None;
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        match tag_name.as_deref() {
+            Some("category") => category_arg = Some(value),
+            Some("locale") => locale_arg = Some(value),
+            _ => positional.push(value),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if category_arg.is_none() && !positional.is_empty() {
+        category_arg = Some(positional.remove(0));
+    }
+    if locale_arg.is_none() && !positional.is_empty() {
+        locale_arg = Some(positional.remove(0));
+    }
+    let category = category_arg
+        .and_then(|v| string_operand(heap, interner, v))
+        .unwrap_or_else(|| "LC_ALL".to_string());
+    if !valid.contains(&category.as_str()) {
+        return Err(EvalError::Condition("invalid 'category' argument".to_string()).into());
+    }
+    let requested = locale_arg
+        .and_then(|v| string_operand(heap, interner, v))
+        .unwrap_or_default();
+    if requested.is_empty() {
+        let ctype = heap.io.locale_ctype.as_str();
+        let text = if matches!(ctype, "C" | "POSIX" | "") {
+            "C".to_owned()
+        } else if category == "LC_ALL" {
+            format!("{ctype}/{ctype}/{ctype}/C/{ctype}/{ctype}")
+        } else {
+            ctype.to_owned()
+        };
+        let locale = interner.intern_string(&text);
+        return Ok(heap.alloc(RObject::String(vec![locale])));
+    }
+    let supported = matches!(requested.as_str(), "C" | "POSIX")
+        || run_command_output("locale", &["-a"])
+            .map(|out| out.lines().any(|line| line.trim() == requested))
+            .unwrap_or(false);
+    if supported {
+        if matches!(category.as_str(), "LC_ALL" | "LC_CTYPE") {
+            heap.io.locale_ctype = requested.clone();
+        }
+        let locale = interner.intern_string(&requested);
+        Ok(heap.alloc(RObject::String(vec![locale])))
+    } else {
+        let call = heap.eval.primitive_call;
+        crate::primitives::conditions::signal_warning_with_call(
+            heap,
+            interner,
+            &format!("OS reports request to set locale to \"{requested}\" cannot be honored"),
+            caller_env,
+            call,
+        )?;
+        let empty = interner.intern_string("");
+        Ok(heap.alloc(RObject::String(vec![empty])))
+    }
+}
+
 pub(super) fn sys_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
     // The eight-field system identity vector exactly as GNU's
     // ordering — uname fields first, user identity trailing.

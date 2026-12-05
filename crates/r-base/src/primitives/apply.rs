@@ -231,8 +231,6 @@ pub fn apply_family(
         }
         return Ok(simplified);
     }
-    // GNU carries input names onto the simplified output whenever the
-    // lengths align — vector names and pairlist tags alike.
     let out_len = vector_length(heap, simplified).unwrap_or(0);
     if !iter_names.is_empty() && iter_names.len() == out_len {
         stamp_names(heap, interner, simplified)
@@ -2280,7 +2278,6 @@ pub(super) fn vapply_builtin(
         let applied = apply_fun_to_extra(heap, interner, fun, element, &extras, caller_env)?;
         results.push(applied);
     }
-    let pairlist_names = iteration_names(heap, interner, x);
     let names = get_attrib(heap, interner, x, "names");
     let template_len = vector_length(heap, template).unwrap_or(1);
     for (pos, result) in results.iter().enumerate() {
@@ -2343,22 +2340,41 @@ pub(super) fn vapply_builtin(
         }
     };
     let x_len = results.len();
-    let matrix_shaped = template_len != 1 && x_len > 0;
+    let matrix_shaped = template_len != 1 && (x_len > 0 || template_len > 1);
+    let col_names = if use_names {
+        let iter_names = iteration_names_impl(heap, interner, x, true);
+        if !iter_names.is_empty() && iter_names.len() == x_len {
+            let interned: Vec<_> = iter_names
+                .iter()
+                .map(|n| interner.intern_string(n))
+                .collect();
+            Some(heap.alloc(RObject::String(interned)))
+        } else {
+            names.filter(|&nm| vector_length(heap, nm).unwrap_or(0) == x_len)
+        }
+    } else {
+        None
+    };
     if matrix_shaped {
         let dim = heap.alloc(RObject::Integer(vec![template_len as i32, x_len as i32]));
         combined = copy_with_attrib(heap, interner, combined, "dim", dim).map_err(RSignal::from)?;
-    }
-    if !use_names {
+        let row_names = get_attrib(heap, interner, template, "names")
+            .or_else(|| {
+                results
+                    .iter()
+                    .find_map(|&r| get_attrib(heap, interner, r, "names"))
+            })
+            .filter(|&nm| vector_length(heap, nm).unwrap_or(0) == template_len);
+        if row_names.is_some() || col_names.is_some() {
+            let dn = heap.alloc(RObject::List(vec![
+                row_names.unwrap_or(ValueId::NIL),
+                col_names.unwrap_or(ValueId::NIL),
+            ]));
+            combined = copy_with_attrib(heap, interner, combined, "dimnames", dn)
+                .map_err(RSignal::from)?;
+        }
         Ok(combined)
-    } else if !pairlist_names.is_empty() && matches!(heap.object(x), Some(RObject::Pairlist { .. }))
-    {
-        let interned: Vec<_> = pairlist_names
-            .iter()
-            .map(|n| interner.intern_string(n))
-            .collect();
-        let names_obj = heap.alloc(RObject::String(interned));
-        copy_with_attrib(heap, interner, combined, "names", names_obj).map_err(RSignal::from)
-    } else if let Some(nm) = names {
+    } else if let Some(nm) = col_names {
         copy_with_attrib(heap, interner, combined, "names", nm).map_err(RSignal::from)
     } else {
         Ok(combined)

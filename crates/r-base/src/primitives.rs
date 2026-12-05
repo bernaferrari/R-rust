@@ -664,6 +664,7 @@ pub fn call_primitive(
                 | RASTER_IMAGE
                 | POINTS_FN
                 | TEXT_FN
+                | MTEXT
                 | AXIS_FN
                 | BOX_FN
                 | TITLE_FN
@@ -679,6 +680,60 @@ pub fn call_primitive(
         );
     }
     result
+}
+
+fn transpose_with_dimnames(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let Some((first_expr, rest, first_tag)) = pairlist_parts(heap, args) else {
+        return transpose_primitive(heap, interner, args, caller_env);
+    };
+    let evaluated = eval(heap, interner, first_expr, caller_env)?;
+    let x = force_if_promise(heap, interner, evaluated)?;
+    let forced_first = heap.alloc(RObject::Promise {
+        expr: first_expr,
+        env: caller_env,
+        value: x,
+    });
+    let wrapped_args = heap.alloc(RObject::Pairlist {
+        car: forced_first,
+        cdr: rest,
+        tag: first_tag,
+    });
+    let result = transpose_primitive(heap, interner, wrapped_args, caller_env)?;
+    if get_attrib(heap, interner, result, "dimnames").is_some() {
+        return Ok(result);
+    }
+    if let Some(dn) = get_attrib(heap, interner, x, "dimnames")
+        && let Some(RObject::List(parts)) = heap.object(dn).cloned()
+        && parts.len() == 2
+        && (parts[0] != ValueId::NIL || parts[1] != ValueId::NIL)
+    {
+        let mut swapped = heap.alloc(RObject::List(vec![parts[1], parts[0]]));
+        if let Some(dn_names) = get_attrib(heap, interner, dn, "names")
+            && let Some(RObject::String(vals)) = heap.object(dn_names).cloned()
+            && vals.len() == 2
+        {
+            let rev_names = heap.alloc(RObject::String(vec![vals[1], vals[0]]));
+            swapped = copy_with_attrib(heap, interner, swapped, "names", rev_names)
+                .map_err(RSignal::from)?;
+        }
+        return copy_with_attrib(heap, interner, result, "dimnames", swapped)
+            .map_err(RSignal::from);
+    }
+    if get_attrib(heap, interner, x, "dim").is_none()
+        && let Some(nm) = get_attrib(heap, interner, x, "names")
+        && let Some(dim_id) = get_attrib(heap, interner, result, "dim")
+        && let Some(RObject::Integer(dims)) = heap.object(dim_id)
+        && dims.len() == 2
+    {
+        let dn = heap.alloc(RObject::List(vec![ValueId::NIL, nm]));
+        return copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from);
+    }
+    Ok(result)
 }
 
 /// Dispatch primitives whose implementations already live behind helper
@@ -901,7 +956,7 @@ fn call_delegated_primitive(
         TSP => attrib_getter(heap, interner, args, caller_env, "tsp"),
         ARRAY => array_primitive(heap, interner, args, caller_env),
         STRSPLIT => strsplit_primitive(heap, interner, args, caller_env),
-        TRANSPOSE => transpose_primitive(heap, interner, args, caller_env),
+        TRANSPOSE => transpose_with_dimnames(heap, interner, args, caller_env),
         IS_MATRIX => is_matrix_primitive(heap, interner, args, caller_env),
         AS_MATRIX => as_matrix_primitive(heap, interner, args, caller_env),
         SET_SEED => set_seed_primitive(heap, interner, args, caller_env),
@@ -2329,9 +2384,8 @@ fn call_primitive_cold(
         IQR_FN => arithmetic::iqr_builtin(heap, interner, args, caller_env),
         SYS_CHMOD => system::sys_chmod_builtin(heap, interner, args, caller_env),
         FILE_INFO => system::file_info_builtin(heap, interner, args, caller_env),
-        SYS_GETLOCALE | SYS_SETLOCALE => {
-            system::sys_getlocale_builtin(heap, interner, args, caller_env)
-        }
+        SYS_GETLOCALE => system::sys_getlocale_builtin(heap, interner, args, caller_env),
+        SYS_SETLOCALE => system::sys_setlocale_builtin(heap, interner, args, caller_env),
         NZCHAR => strings::nzchar_builtin(heap, interner, args, caller_env),
         AT_OP => s4::at_op_builtin(heap, interner, args, caller_env),
         AT_ASSIGN => s4::at_assign_builtin(heap, interner, args, caller_env),
@@ -2906,7 +2960,11 @@ fn call_primitive_cold(
         RM => environment::rm_builtin(heap, interner, args, caller_env),
         AS_VECTOR => coercion::as_vector_builtin(heap, interner, args, caller_env),
         AS_CHARACTER => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            let probe = dispatch_or_eval_probe(heap, interner, "as.character", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
+                return Ok(dispatched);
+            }
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             if let Some(dispatched) =
                 coerce_s3_method(heap, interner, "as.character", operands[0], caller_env)
             {
@@ -2980,7 +3038,7 @@ fn call_primitive_cold(
             math2_primitive(heap, interner, id, args, caller_env)
         }
         STRSPLIT => strsplit_primitive(heap, interner, args, caller_env),
-        TRANSPOSE => transpose_primitive(heap, interner, args, caller_env),
+        TRANSPOSE => transpose_with_dimnames(heap, interner, args, caller_env),
         IS_MATRIX => is_matrix_primitive(heap, interner, args, caller_env),
         AS_MATRIX => as_matrix_primitive(heap, interner, args, caller_env),
         SET_SEED => set_seed_primitive(heap, interner, args, caller_env),
