@@ -812,6 +812,61 @@ pub fn reduce_primitive(
     Ok(acc)
 }
 
+/// GNU's internal mapply measures object inputs through the length
+/// primitive so internal generic dispatch remains observable. The value cell
+/// itself is what do_mapply places in the one-argument pairlist.
+fn mapply_input_length(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+    roots: &r_core::roots::RootFrame,
+) -> Result<usize, RSignal> {
+    let length_args = heap.alloc(RObject::Pairlist {
+        car: value,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let length_value = roots.protect(length_primitive(heap, interner, length_args, caller_env)?);
+    Ok(match heap.object(length_value) {
+        Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
+            values.first().copied().unwrap_or(0).max(0) as usize
+        }
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(0.0).max(0.0) as usize,
+        _ => 0,
+    })
+}
+
+/// Build `object[[index]]` as source syntax. mapply's GNU implementation
+/// repeatedly evaluates these extraction expressions rather than expanding
+/// every input before the first callback, so method side effects interleave
+/// with FUN exactly and substitute() in an extraction method reads
+/// `dots[[1L]]`.
+fn bracket2_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    index: ValueId,
+) -> ValueId {
+    let bracket_sym = interner.intern_symbol("[[");
+    let bracket = evaluation::name_sym_obj(heap, interner, bracket_sym);
+    let index_cell = heap.alloc(RObject::Pairlist {
+        car: index,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let call_args = heap.alloc(RObject::Pairlist {
+        car: object,
+        cdr: index_cell,
+        tag: ValueId::NIL,
+    });
+    heap.alloc(RObject::Language {
+        car: bracket,
+        cdr: call_args,
+        tag: ValueId::NIL,
+    })
+}
+
 /// mapply(f, ..., SIMPLIFY) — GNU's parallel map exactly: arguments
 /// recycle to the longest, f applies positionally, and simplification
 /// follows sapply's rule. USE.NAMES rides the first argument's names
@@ -918,49 +973,109 @@ pub fn mapply_primitive(
     if positional.is_empty() {
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
-    let vectors: Vec<Vec<ValueId>> = positional
-        .iter()
-        .map(|v| sequence_elements(heap, *v))
-        .collect::<Result<_, _>>()?;
-    for row in &vectors {
-        for &value in row {
-            roots.protect(value);
+    // do_mapply runs inside base's mapply closure frame: dots is local to
+    // that frame, while the base namespace (and then the caller-visible
+    // search lattice through GNU's method lookup) remains the enclosure.
+    // A small environment with the same shape lets the synthetic
+    // dots[[j]][[i]] expressions carry GNU's substitution surface instead
+    // of expanding every input before the first callback.
+    let base_home = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)
+        .unwrap_or(caller_env);
+    let mapply_env = roots.protect(r_core::env::new_environment(heap, base_home));
+    let dots = roots.protect(heap.alloc(RObject::List(positional.clone())));
+    let dots_sym = interner.intern_symbol("dots");
+    let _ = r_core::env::define(heap, mapply_env, dots_sym, dots);
+    let dots_expr = roots.protect(evaluation::name_sym_obj(heap, interner, dots_sym));
+
+    let mut lengths = Vec::with_capacity(positional.len());
+    let mut longest = 0usize;
+    let mut zero = false;
+    for value in &positional {
+        let length = mapply_input_length(heap, interner, *value, mapply_env, &roots)?;
+        lengths.push(length);
+        zero |= length == 0;
+        longest = longest.max(length);
+        if zero && longest != 0 {
+            return Ok(heap.alloc(RObject::List(Vec::new())));
         }
     }
-    let n = vectors.iter().map(|v| v.len()).max().unwrap_or(0);
-    if n == 0 || vectors.iter().any(|v| v.is_empty()) {
+    if longest == 0 || zero {
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
-    let mut results = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut args = ValueId::NIL;
-        for (value, tag) in vectors
-            .iter()
-            .zip(&tags)
-            .map(|(v, &tag)| (v[i % v.len()], tag))
-            .chain(extra.iter().copied())
-            .rev()
-        {
-            let car = heap.alloc(RObject::Promise {
-                expr: value,
-                env: caller_env,
-                value,
-            });
-            args = heap.alloc(RObject::Pairlist {
-                car,
-                cdr: args,
-                tag,
+
+    let real_indices = longest > i32::MAX as usize;
+    let mut counters = vec![0usize; positional.len()];
+    let mut results = Vec::with_capacity(longest);
+    for _ in 0..longest {
+        for (counter, length) in counters.iter_mut().zip(&lengths) {
+            *counter += 1;
+            if *counter > *length {
+                *counter = 1;
+            }
+        }
+
+        let iteration_roots = heap.eval.eval_roots.frame();
+        let mut cells: Vec<(ValueId, ValueId)> = Vec::with_capacity(positional.len() + extra.len());
+        let mut varying_promises = Vec::with_capacity(positional.len());
+        for (position, (&counter, &tag)) in counters.iter().zip(&tags).enumerate() {
+            let varying_index = heap.alloc(RObject::Integer(vec![position as i32 + 1]));
+            let element_index = if real_indices {
+                heap.alloc(RObject::Real(vec![counter as f64]))
+            } else {
+                heap.alloc(RObject::Integer(vec![counter as i32]))
+            };
+            let varying = bracket2_call(heap, interner, dots_expr, varying_index);
+            let element = bracket2_call(heap, interner, varying, element_index);
+            let promise = r_core::eval::new_promise(heap, element, mapply_env);
+            iteration_roots.protect(promise);
+            varying_promises.push(promise);
+            cells.push((promise, tag));
+        }
+        cells.extend(extra.iter().copied());
+
+        let mut call_args = ValueId::NIL;
+        for (car, tag) in cells.iter().rev() {
+            call_args = heap.alloc(RObject::Pairlist {
+                car: *car,
+                cdr: call_args,
+                tag: *tag,
             });
         }
+        iteration_roots.protect(call_args);
         let call = heap.alloc(RObject::Language {
             car: fun,
-            cdr: args,
+            cdr: call_args,
             tag: ValueId::NIL,
         });
-        let applied = eval(heap, interner, call, caller_env)?;
+        iteration_roots.protect(call);
+
+        // R_forceAndCall forces exactly the varying arguments before the
+        // closure activation. The promise cells then ride into the closure
+        // unchanged, so extraction happens once and substitute() still sees
+        // the dots[[j]][[i]] source expression.
+        for promise in &varying_promises {
+            force_if_promise(heap, interner, *promise)?;
+        }
+        let applied = eval(heap, interner, call, mapply_env)?;
         let value = force_if_promise(heap, interner, applied)?;
         roots.protect(value);
         results.push(value);
+    }
+    if lengths
+        .iter()
+        .zip(&counters)
+        .any(|(length, counter)| counter != length)
+    {
+        signal_warning_with_call(
+            heap,
+            interner,
+            "longer argument not a multiple of length of shorter",
+            mapply_env,
+            heap.eval.primitive_call,
+        )?;
     }
     let result_count = results.len();
     let result = if simplify {

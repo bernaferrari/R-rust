@@ -2819,6 +2819,11 @@ pub fn extract_primitive(
     // GNU's internal genericity exactly — classed objects dispatch their
     // `[[.class` method exactly as the `[` lattice arranges.
     let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
+    if let Some(result) =
+        s4::dispatch_primitive(heap, interner, EXTRACT, prepared_source, args, caller_env)?
+    {
+        return Ok(result);
+    }
     let raw = raw_args(heap, args);
     if raw.len() >= 2
         && let Some(dispatched) =

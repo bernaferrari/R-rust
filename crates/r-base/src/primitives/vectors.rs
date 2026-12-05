@@ -565,6 +565,26 @@ pub fn length_primitive(
     // methodless classes falling through to the primitive measurement.
     // The strict argument evaluates once before the probe exactly as GNU's
     // single evaluation arranges.
+    let s4_args = match pairlist_parts(heap, args) {
+        Some((_, cdr, tag)) => {
+            // length is a GNU builtin: the object cell reaching do_length is
+            // the already-evaluated value rather than the source expression.
+            // Forwarding that value keeps side-effecting object expressions
+            // single-evaluated and makes substitute(x) in an S4 method read
+            // the value exactly as the internal generic's dispatch arranges.
+            heap.alloc(RObject::Pairlist {
+                car: operands[0],
+                cdr,
+                tag,
+            })
+        }
+        None => args,
+    };
+    if let Some(result) =
+        s4::dispatch_primitive(heap, interner, LENGTH, operands[0], s4_args, caller_env)?
+    {
+        return Ok(result);
+    }
     if let Some(result) =
         try_method_dispatch_evaluated(heap, interner, "length", args, &operands, caller_env)?
     {
