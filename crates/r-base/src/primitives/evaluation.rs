@@ -1715,10 +1715,10 @@ pub(super) fn exec_builtin(
     }
     let expr_value = eval(heap, interner, raw[0], caller_env)?;
     let mut expr = force_if_promise(heap, interner, expr_value)?;
-    if let Some(RObject::Expression(items)) = heap.object(expr) {
-        if items.len() == 1 {
-            expr = items[0];
-        }
+    if let Some(RObject::Expression(items)) = heap.object(expr)
+        && items.len() == 1
+    {
+        expr = items[0];
     }
     if !matches!(heap.object(expr), Some(RObject::Language { .. })) {
         return Err(EvalError::TypeError("\"expr\" must be a call expression").into());
