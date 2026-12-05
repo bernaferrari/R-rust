@@ -5102,6 +5102,35 @@ stopifnot(all(abs(Im(asin(z)) - c(-1.316958, -1.316951, 1.316958, 1.316951)) < 1
             .expect("complex inverse/signif regression");
     }
 
+    /// GNU arithmetic edge regressions: R_pow's explicit negative-infinity
+    /// table produces NaN for fractional exponents, math2 warns once when a
+    /// psigamma kernel creates NaNs, and seq.int interpolation pins exact
+    /// endpoints before interior multiplication rounding.
+    #[test]
+    fn arithmetic_power_psigamma_and_seq_endpoint_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+rn <- -rev(c(1:2, Inf))
+stopifnot(all(is.nan(rn ^ .5)))
+s <- seq.int(-1, 0.4, length.out = 8)
+stopifnot(identical(s[1], -1), identical(s[8], 0.4))
+t <- seq.int(-0.4, 1, length.out = 8)
+stopifnot(identical(t[1], -0.4), identical(t[8], 1))
+"#,
+            )
+            .expect("power/seq endpoint regression");
+
+        let mut session = Session::new();
+        let full = session.eval_full("invisible(psigamma(c(-3, 1), 0))\n");
+        assert_eq!(
+            full.stderr,
+            "Warning message:\nIn psigamma(c(-3, 1), 0) : NaNs produced\n"
+        );
+        assert!(full.error.is_none());
+    }
+
     #[test]
     fn eval_full_exposes_user_emissions_without_warning_diagnostics() {
         let mut session = Session::new();

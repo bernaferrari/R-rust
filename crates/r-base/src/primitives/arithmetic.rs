@@ -1081,15 +1081,69 @@ pub fn fold_numeric<T: Copy>(
     Ok(fold_recycled(&a, &b, f))
 }
 
+/// GNU arithmetic.c's R_pow lattice exactly: the finite host pow path is
+/// used only after zero/unit and small integer special cases, while all
+/// infinite base/exponent combinations resolve through R's explicit IEEE
+/// table rather than the host libm's negative-infinity shortcuts.
+fn r_pow_gnu(x: f64, y: f64) -> f64 {
+    if y == 2.0 {
+        return x * x;
+    }
+    if x == 1.0 || y == 0.0 {
+        return 1.0;
+    }
+    if x == 0.0 {
+        if y > 0.0 {
+            return 0.0;
+        }
+        if y < 0.0 {
+            return f64::INFINITY;
+        }
+        return y;
+    }
+    if (-11.0..=11.0).contains(&x) {
+        if y == 4.0 {
+            return x * x * x * x;
+        }
+        if y == 3.0 {
+            return x * x * x;
+        }
+    }
+    if x.is_finite() && y.is_finite() {
+        return x.powf(y);
+    }
+    if x.is_nan() || y.is_nan() {
+        return x + y;
+    }
+    if !x.is_finite() {
+        if x > 0.0 {
+            return if y < 0.0 { 0.0 } else { f64::INFINITY };
+        }
+        if y.is_finite() && y == y.floor() {
+            return if y < 0.0 {
+                0.0
+            } else if y % 2.0 != 0.0 {
+                x
+            } else {
+                -x
+            };
+        }
+    }
+    if !y.is_finite() && x >= 0.0 {
+        if y > 0.0 {
+            return if x >= 1.0 { f64::INFINITY } else { 0.0 };
+        }
+        return if x < 1.0 { f64::INFINITY } else { 0.0 };
+    }
+    f64::NAN
+}
+
 fn fold_real_arithmetic(op: PrimitiveId, a: &[f64], b: &[f64]) -> Vec<f64> {
     match op {
         ADD => fold_real(a, b, |x, y| x + y),
         SUB => fold_real(a, b, |x, y| x - y),
         MUL => fold_real(a, b, |x, y| x * y),
-        POW => fold_real(a, b, |x, y| {
-            // The zero-exponent and unit-base cases precede NA propagation.
-            if y == 0.0 || x == 1.0 { 1.0 } else { x.powf(y) }
-        }),
+        POW => fold_real(a, b, r_pow_gnu),
         IDIV => fold_real(a, b, |x, y| (x / y).floor()),
         MOD => fold_real(a, b, |x, y| {
             if y == 0.0 {
@@ -3504,7 +3558,18 @@ pub fn seq_int_primitive(
         } else {
             by
         };
-        let out: Vec<f64> = (0..n).map(|i| start + i as f64 * effective_by).collect();
+        let mut out: Vec<f64> = (0..n).map(|i| start + i as f64 * effective_by).collect();
+        // GNU do_seq pins both endpoints exactly in the interpolation form;
+        // only interior lattice points carry the multiplication rounding.
+        if bound[2].is_none() && bound[1].is_some() {
+            if !out.is_empty() {
+                out[0] = start;
+            }
+            if out.len() > 1 {
+                let last = out.len() - 1;
+                out[last] = end;
+            }
+        }
         let all_whole = out
             .iter()
             .all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
@@ -4130,6 +4195,7 @@ pub fn math2_primitive(
     }
     let na_bits = r_core::object::NA_REAL_BITS;
     let n = xs.len().max(ys.len());
+    let mut produced_nan = false;
     let out: Vec<f64> = (0..n)
         .map(|i| {
             let x = xs[i % xs.len()];
@@ -4141,7 +4207,7 @@ pub fn math2_primitive(
             } else if x.is_nan() || y.is_nan() {
                 f64::NAN
             } else {
-                match op {
+                let value = match op {
                     ATAN2 => x.atan2(y),
                     BETA => r_math::special::beta_util::beta_with_warnings(
                         x,
@@ -4161,12 +4227,29 @@ pub fn math2_primitive(
                     ),
                     PSIGAMMA => r_math::special::polygamma::psigamma(x, y),
                     _ => f64::NAN,
+                };
+                if value.is_nan() {
+                    produced_nan = true;
                 }
+                value
             }
         })
         .collect();
-    // GNU's FINISH_Math2 arrangement exactly — the recycled output length
-    // selecting the operand chain it matches, ties favoring the first.
+    // GNU's FINISH_Math2 arrangement exactly — NaN results produced by the
+    // kernel warn once, then the recycled output length selects the operand
+    // chain it matches, ties favoring the first.
+    if produced_nan {
+        let fname = match op {
+            ATAN2 => "atan2",
+            BETA => "beta",
+            LBETA => "lbeta",
+            CHOOSE => "choose",
+            LCHOOSE => "lchoose",
+            PSIGAMMA => "psigamma",
+            _ => "math2",
+        };
+        signal_nans_produced(heap, interner, fname, args, caller_env)?;
+    }
     let result = heap.alloc(RObject::Real(out));
     Ok(math2_attrib(
         heap,
