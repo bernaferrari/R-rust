@@ -1108,6 +1108,75 @@ fn call_delegated_primitive(
     Some(result)
 }
 
+fn primitive_zero_arg_name(id: PrimitiveId) -> Option<&'static str> {
+    match id {
+        DOTS_LENGTH => Some("...length"),
+        DOTS_NAMES => Some("...names"),
+        BASEENV => Some("baseenv"),
+        EMPTYENV => Some("emptyenv"),
+        GLOBALENV => Some("globalenv"),
+        NARGS => Some("nargs"),
+        PROC_TIME => Some("proc.time"),
+        _ => None,
+    }
+}
+
+fn primitive_single_arg_formal(id: PrimitiveId) -> Option<&'static str> {
+    match id {
+        ABS | ACOS | ACOSH | AS_CALL | AS_CHARACTER | AS_COMPLEX | AS_ENVIRONMENT | AS_INTEGER
+        | AS_LOGICAL | AS_NUMERIC | AS_RAW | ASIN | ASINH | ATAN | ATANH | ATTRIBUTES | CEILING
+        | CLASS | CLASS_ASSIGN | COS | COSH | COSPI | DIGAMMA | DIM | DIMNAMES | DOT_CLASS2
+        | ENC2NATIVE | ENC2UTF8 | EXP | EXPM1 | FLOOR | GAMMAFN | IS_ARRAY | IS_FINITE
+        | IS_INFINITE | IS_MATRIX | IS_NA | IS_NAN | IS_NUMERIC_FN | IS_S4_TEST | IS_SINGLE
+        | IS_SYMBOL | LENGTH | LENGTH_ASSIGN | LGAMMAFN | LOG10 | LOG1P | LOG2 | MISSING_FN
+        | NAMES | NZCHAR | OLDCLASS | POS_TO_ENV | SIGN | SIN | SINH | SINPI | SQRT
+        | STORAGE_MODE_ASSIGN | TAN | TANH_F | TANPI | TRIGAMMA | TRUNC | UNCFILL_POSIXLT
+        | UNCLASS | XTFRM => Some("x"),
+        DOTS_ELT => Some("n"),
+        CACHE_CLASS => Some("class"),
+        GC_TIME => Some("on"),
+        SEQ_ALONG => Some("along.with"),
+        SEQ_LEN => Some("length.out"),
+        STANDARDGENERIC => Some("f"),
+        _ => None,
+    }
+}
+
+/// GNU's `Rf_check1arg` (`util.c`): verify that if the first supplied argument
+/// carries a tag, that tag is a prefix of the expected formal name.
+fn check_primitive_arg_names(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+) -> Result<(), RSignal> {
+    if let Some(name) = primitive_zero_arg_name(id) {
+        if args != ValueId::NIL {
+            let count = raw_args(heap, args).len();
+            let noun = if count == 1 { "argument" } else { "arguments" };
+            return Err(EvalError::Condition(format!(
+                "{count} {noun} passed to '{name}' which requires 0"
+            ))
+            .into());
+        }
+        return Ok(());
+    }
+    if let Some(formal) = primitive_single_arg_formal(id)
+        && let Some(RObject::Pairlist { tag, .. }) = heap.object(args)
+        && *tag != ValueId::NIL
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*tag)
+    {
+        let supplied = interner.symbol_name(*name);
+        if supplied.len() > formal.len() || !formal.starts_with(supplied) {
+            return Err(EvalError::Condition(format!(
+                "supplied argument name '{supplied}' does not match '{formal}'"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
 pub fn call_primitive_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1115,6 +1184,7 @@ pub fn call_primitive_inner(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    check_primitive_arg_names(heap, interner, id, args)?;
     if let Some(result) = call_delegated_primitive(heap, interner, id, args, caller_env) {
         return result;
     }
@@ -2647,8 +2717,14 @@ fn call_primitive_cold(
         CAPABILITIES => system::capabilities_builtin(heap, interner, args, caller_env),
         BY_FN => apply::by_builtin(heap, interner, args, caller_env),
         BROWSER_FN => {
-            // Headless browser(): a no-op exactly as GNU's non-interactive
-            // capture — the prompt machinery is meaningless without a tty.
+            // Headless browser(): validate formal argument names like GNU's
+            // do_browser matchArgs, then act as a no-op without a tty.
+            let _ = r_core::prim::match_raw_args(
+                heap,
+                interner,
+                args,
+                &["text", "condition", "expr", "skipCalls"],
+            )?;
             Ok(heap.alloc(RObject::Nil))
         }
         SUMMARY_FN => summary_primitive(heap, interner, args, caller_env),
@@ -3430,57 +3506,85 @@ fn call_primitive_cold(
             let len = if let Some(dispatched) = try_method_dispatch_evaluated(
                 heap, interner, "length", args, &operands, caller_env,
             )? {
-                match heap.object(dispatched) {
-                    Some(RObject::Raw(values)) => values.first().copied().unwrap_or(0) as i32,
-                    Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => values
-                        .first()
-                        .copied()
-                        .unwrap_or(r_core::object::NA_INTEGER),
-                    Some(RObject::Real(values)) => values
-                        .first()
-                        .map(|x| {
-                            if x.is_nan()
-                                || x.is_infinite()
-                                || *x > i32::MAX as f64
-                                || *x < i32::MIN as f64
-                            {
-                                r_core::object::NA_INTEGER
-                            } else {
-                                x.trunc() as i32
-                            }
-                        })
-                        .unwrap_or(r_core::object::NA_INTEGER),
-                    Some(RObject::Complex(values)) => values
-                        .first()
-                        .map(|z| {
-                            if z.r.is_nan()
-                                || z.r.is_infinite()
+                let (len, warning_msg): (i32, Option<&'static str>) = match heap.object(dispatched)
+                {
+                    Some(RObject::Raw(values)) => {
+                        (values.first().copied().unwrap_or(0) as i32, None)
+                    }
+                    Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => (
+                        values
+                            .first()
+                            .copied()
+                            .unwrap_or(r_core::object::NA_INTEGER),
+                        None,
+                    ),
+                    Some(RObject::Real(values)) => match values.first().copied() {
+                        None => (r_core::object::NA_INTEGER, None),
+                        Some(x) if x.is_nan() => (r_core::object::NA_INTEGER, None),
+                        Some(x)
+                            if x.is_infinite() || x > i32::MAX as f64 || x <= i32::MIN as f64 =>
+                        {
+                            (
+                                r_core::object::NA_INTEGER,
+                                Some("NAs introduced by coercion to integer range"),
+                            )
+                        }
+                        Some(x) => (x.trunc() as i32, None),
+                    },
+                    Some(RObject::Complex(values)) => match values.first().copied() {
+                        None => (r_core::object::NA_INTEGER, None),
+                        Some(z) if z.r.is_nan() || z.i.is_nan() => {
+                            (r_core::object::NA_INTEGER, None)
+                        }
+                        Some(z)
+                            if z.r.is_infinite()
                                 || z.r > i32::MAX as f64
-                                || z.r < i32::MIN as f64
+                                || z.r <= i32::MIN as f64 =>
+                        {
+                            (
+                                r_core::object::NA_INTEGER,
+                                Some("NAs introduced by coercion to integer range"),
+                            )
+                        }
+                        Some(z) if z.i != 0.0 => (
+                            z.r.trunc() as i32,
+                            Some("imaginary parts discarded in coercion"),
+                        ),
+                        Some(z) => (z.r.trunc() as i32, None),
+                    },
+                    Some(RObject::String(values)) => match values.first().copied() {
+                        None => (r_core::object::NA_INTEGER, None),
+                        Some(id) if interner.string_bytes(id) == b"\0NA" => {
+                            (r_core::object::NA_INTEGER, None)
+                        }
+                        Some(id) => match parse_gnu_double(interner.string_text(id)) {
+                            None => (
+                                r_core::object::NA_INTEGER,
+                                Some("NAs introduced by coercion"),
+                            ),
+                            Some(x) if x.is_nan() => (
+                                r_core::object::NA_INTEGER,
+                                Some("NAs introduced by coercion"),
+                            ),
+                            Some(x)
+                                if x.is_infinite()
+                                    || x > i32::MAX as f64
+                                    || x <= i32::MIN as f64 =>
                             {
-                                r_core::object::NA_INTEGER
-                            } else {
-                                z.r.trunc() as i32
+                                (
+                                    r_core::object::NA_INTEGER,
+                                    Some("NAs introduced by coercion to integer range"),
+                                )
                             }
-                        })
-                        .unwrap_or(r_core::object::NA_INTEGER),
-                    Some(RObject::String(values)) => values
-                        .first()
-                        .and_then(|id| parse_gnu_double(interner.string_text(*id)))
-                        .map(|x| {
-                            if x.is_nan()
-                                || x.is_infinite()
-                                || x > i32::MAX as f64
-                                || x < i32::MIN as f64
-                            {
-                                r_core::object::NA_INTEGER
-                            } else {
-                                x.trunc() as i32
-                            }
-                        })
-                        .unwrap_or(r_core::object::NA_INTEGER),
-                    _ => r_core::object::NA_INTEGER,
+                            Some(x) => (x.trunc() as i32, None),
+                        },
+                    },
+                    _ => (r_core::object::NA_INTEGER, None),
+                };
+                if let Some(msg) = warning_msg {
+                    signal_warning(heap, interner, msg, caller_env)?;
                 }
+                len
             } else {
                 vector_length(heap, operands[0]).unwrap_or(0) as i32
             };

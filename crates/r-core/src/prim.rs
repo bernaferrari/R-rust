@@ -609,6 +609,123 @@ pub fn eval_matched_args_indexed(
     Ok((slots, indices))
 }
 
+/// Structural argument matching without evaluating argument expressions —
+/// exact, partial, and positional passes plus unused/duplicate diagnostics
+/// matching [`eval_matched_args_indexed`] for SPECIAL primitives such as
+/// `on.exit` and `browser`.
+pub fn match_raw_args(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    args: ValueId,
+    names: &[&str],
+) -> Result<Vec<Option<ValueId>>, RSignal> {
+    let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
+    let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let name = if tag == ValueId::NIL {
+            None
+        } else if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            Some(interner.symbol_name(*name).to_string())
+        } else {
+            None
+        };
+        items.push((name, car));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let mut used = vec![false; items.len()];
+    for (slot, param) in names.iter().enumerate() {
+        for (i, (tag, car)) in items.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            if tag.as_deref() == Some(param) {
+                slots[slot] = Some(*car);
+                used[i] = true;
+                break;
+            }
+        }
+    }
+    for (i, (tag, car)) in items.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        let Some(prefix) = tag.as_deref() else {
+            continue;
+        };
+        if prefix.is_empty() {
+            continue;
+        }
+        let candidates: Vec<usize> = names
+            .iter()
+            .enumerate()
+            .filter(|(slot, formal)| slots[*slot].is_none() && formal.starts_with(prefix))
+            .map(|(slot, _)| slot)
+            .collect();
+        if candidates.len() == 1 {
+            slots[candidates[0]] = Some(*car);
+            used[i] = true;
+        }
+    }
+    let mut next_slot = 0;
+    for (i, (tag, car)) in items.iter().enumerate() {
+        if used[i] || tag.is_some() {
+            continue;
+        }
+        while next_slot < names.len() && slots[next_slot].is_some() {
+            next_slot += 1;
+        }
+        if next_slot >= names.len() {
+            break;
+        }
+        slots[next_slot] = Some(*car);
+        used[i] = true;
+    }
+    let unused: Vec<usize> = (0..items.len()).filter(|i| !used[*i]).collect();
+    if !unused.is_empty() {
+        for &i in &unused {
+            if let Some(tag) = items[i].0.as_deref()
+                && names.contains(&tag)
+            {
+                return Err(RSignal::Error(EvalError::Condition(format!(
+                    "formal argument \"{}\" matched by multiple actual arguments",
+                    tag
+                ))));
+            }
+        }
+        let parts: Vec<String> = unused
+            .iter()
+            .map(|&i| {
+                let expr = crate::print::deparse(heap, interner, items[i].1);
+                match items[i].0.as_deref() {
+                    Some(tag) => format!("{} = {}", tag, expr),
+                    None => expr,
+                }
+            })
+            .collect();
+        let label = if parts.len() == 1 {
+            "unused argument"
+        } else {
+            "unused arguments"
+        };
+        let joined = if parts.len() == 1 {
+            parts[0].clone()
+        } else {
+            format!("({})", parts.join(", "))
+        };
+        let message = if parts.len() == 1 {
+            format!("{} ({})", label, joined)
+        } else {
+            format!("{} {}", label, joined)
+        };
+        return Err(RSignal::Error(EvalError::Condition(message)));
+    }
+    Ok(slots)
+}
+
 /// The eval_matched_args_dots payload — formal slots in signature order
 /// plus the unconsumed dots as (tag, value) pairs in supplied order.
 type MatchedArgsDots = (Vec<Option<ValueId>>, Vec<(Option<String>, ValueId)>);

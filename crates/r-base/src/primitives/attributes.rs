@@ -882,17 +882,23 @@ fn materialize_compact_row_names_attribute(
     ))
 }
 
-/// `attr(x, name)` — single named attribute or NULL, exactly GNU.
+/// `attr(x, which, exact = FALSE)` — single named attribute or NULL, exactly GNU.
 pub fn attr_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let name = string_operand(heap, interner, operands[1])
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["x", "which", "exact"])?;
+    let x = matched[0].ok_or(EvalError::TypeError(
+        "argument \"x\" is missing, with no default",
+    ))?;
+    let which = matched[1].ok_or(EvalError::TypeError(
+        "argument \"which\" is missing, with no default",
+    ))?;
+    let name = string_operand(heap, interner, which)
         .ok_or(EvalError::TypeError("attr name must be character"))?;
-    match get_attrib(heap, interner, operands[0], &name) {
+    match get_attrib(heap, interner, x, &name) {
         Some(v) if name == "row.names" => {
             if let Some(materialized) = materialize_compact_row_names_attribute(heap, v)? {
                 return Ok(materialized);
@@ -904,41 +910,48 @@ pub fn attr_primitive(
     }
 }
 
-/// `attr<-(x, name, value)` — the replacement form the general desugar
-/// dispatches: object, attribute name, value positional.
+/// `attr<-(x, which, value)` — the replacement form the general desugar
+/// dispatches: object, attribute name, value matched by formal name.
 pub fn attr_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let name = string_operand(heap, interner, operands[1])
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["x", "which", "value"])?;
+    let x = matched[0].ok_or(EvalError::TypeError(
+        "argument \"x\" is missing, with no default",
+    ))?;
+    let which = matched[1].ok_or(EvalError::TypeError(
+        "argument \"which\" is missing, with no default",
+    ))?;
+    let value = matched[2].ok_or(EvalError::TypeError(
+        "argument \"value\" is missing, with no default",
+    ))?;
+    let name = string_operand(heap, interner, which)
         .ok_or(EvalError::TypeError("attr name must be character"))?;
     // GNU's NULL lattice exactly — clearing an attribute on NULL answers
     // NULL unchanged, while setting one raises the dedicated error.
-    if operands[0] == ValueId::NIL {
-        if operands[2] == ValueId::NIL {
+    if x == ValueId::NIL {
+        if value == ValueId::NIL {
             return Ok(ValueId::NIL);
         }
         return Err(EvalError::TypeError("attempt to set an attribute on NULL").into());
     }
     if name == "names" {
-        return names_attr_assign_core(heap, interner, operands[0], operands[2])
-            .map_err(RSignal::from);
+        return names_attr_assign_core(heap, interner, x, value).map_err(RSignal::from);
     }
     // attr(x, "dim")<- is the same validated integer-coercing reshape as
     // dim<- in GNU, not a raw attribute write.
     if name == "dim" {
-        return dim_assign_core(heap, interner, operands[0], operands[2]);
+        return dim_assign_core(heap, interner, x, value);
     }
     // GNU classgets treats a zero-length character class vector exactly
     // like NULL: the attribute is removed and the object bit clears.
-    if name == "class" && vector_length(heap, operands[2]) == Some(0) {
-        return copy_with_attrib(heap, interner, operands[0], &name, ValueId::NIL)
-            .map_err(RSignal::from);
+    if name == "class" && vector_length(heap, value) == Some(0) {
+        return copy_with_attrib(heap, interner, x, &name, ValueId::NIL).map_err(RSignal::from);
     }
-    copy_with_attrib(heap, interner, operands[0], &name, operands[2]).map_err(RSignal::from)
+    copy_with_attrib(heap, interner, x, &name, value).map_err(RSignal::from)
 }
 
 /// `attributes(x)` — every attribute as a named list, NULL when bare.

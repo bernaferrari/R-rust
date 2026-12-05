@@ -1062,13 +1062,9 @@ pub fn usemethod_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let raw = raw_args(heap, args);
-    let generic = match raw.first() {
-        Some(expr) => {
-            let v = eval(heap, interner, *expr, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            string_operand(heap, interner, v).unwrap_or_default()
-        }
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["generic", "object"])?;
+    let generic = match matched[0] {
+        Some(v) => string_operand(heap, interner, v).unwrap_or_default(),
         None => return Err(EvalError::TypeError("UseMethod requires a generic name").into()),
     };
     // The generic activation's context is the sole authority for both
@@ -1090,11 +1086,8 @@ pub fn usemethod_primitive(
             _ => None,
         });
     let supplied = generic_context.map(|(_, _, supplied)| supplied);
-    let object = match raw.get(1) {
-        Some(expr) => {
-            let v = eval(heap, interner, *expr, caller_env)?;
-            force_if_promise(heap, interner, v)?
-        }
+    let object = match matched[1] {
+        Some(v) => v,
         None => {
             let object = match (generic_formals, supplied) {
                 (Some(formals), Some(promargs)) => {

@@ -1711,12 +1711,12 @@ pub(super) fn exec_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let raw = raw_args(heap, args);
-    if raw.is_empty() || raw[0] == ValueId::MISSING {
-        return Err(EvalError::TypeError("argument \"expr\" is missing, with no default").into());
-    }
-    let expr_value = eval(heap, interner, raw[0], caller_env)?;
-    let mut expr = force_if_promise(heap, interner, expr_value)?;
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["expr", "envir"])?;
+    let mut expr = matched[0]
+        .filter(|v| *v != ValueId::MISSING)
+        .ok_or(EvalError::TypeError(
+            "argument \"expr\" is missing, with no default",
+        ))?;
     if let Some(RObject::Expression(items)) = heap.object(expr)
         && items.len() == 1
     {
@@ -1725,12 +1725,7 @@ pub(super) fn exec_builtin(
     if !matches!(heap.object(expr), Some(RObject::Language { .. })) {
         return Err(EvalError::TypeError("\"expr\" must be a call expression").into());
     }
-    let env = if let Some(env_expr) = raw.get(1).copied() {
-        let value = eval(heap, interner, env_expr, caller_env)?;
-        force_if_promise(heap, interner, value)?
-    } else {
-        caller_env
-    };
+    let env = matched[1].unwrap_or(caller_env);
     if !matches!(heap.object(env), Some(RObject::Environment { .. })) {
         return Err(EvalError::TypeError("invalid 'envir' argument").into());
     }
@@ -1993,43 +1988,22 @@ pub(super) fn on_exit_builtin(
     // UNEVALUATED until the enclosing frame exits. Plain on.exit
     // replaces; add=TRUE appends; after=FALSE prepends; a NULL
     // expression without add clears the handlers outright.
-    let mut expr = ValueId::NIL;
-    let mut add = false;
-    let mut after = true;
-    let mut positional_seen = false;
-    let mut cursor = args;
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tname = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        match tname.as_deref() {
-            Some("add") => {
-                let v = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, v)?;
-                add = logical_scalar(heap, v);
-            }
-            Some("after") => {
-                let v = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, v)?;
-                after = logical_scalar(heap, v);
-            }
-            _ => {
-                if !positional_seen {
-                    expr = car;
-                    positional_seen = true;
-                }
-            }
-        }
-        cursor = next;
-    }
+    let matched = r_core::prim::match_raw_args(heap, interner, args, &["expr", "add", "after"])?;
+    let expr = matched[0].unwrap_or(ValueId::NIL);
+    let add = if let Some(add_expr) = matched[1] {
+        let v = eval(heap, interner, add_expr, caller_env)?;
+        let v = force_if_promise(heap, interner, v)?;
+        logical_scalar(heap, v)
+    } else {
+        false
+    };
+    let after = if let Some(after_expr) = matched[2] {
+        let v = eval(heap, interner, after_expr, caller_env)?;
+        let v = force_if_promise(heap, interner, v)?;
+        logical_scalar(heap, v)
+    } else {
+        true
+    };
     let is_null_expr = expr == ValueId::NIL || matches!(heap.object(expr), Some(RObject::Nil));
     let handlers = heap.eval.exit_handlers.entry(caller_env).or_default();
     if is_null_expr && !add {

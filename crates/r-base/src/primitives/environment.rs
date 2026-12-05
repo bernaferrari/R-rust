@@ -1705,12 +1705,38 @@ pub(super) fn environment_assign_builtin(
     // object carrying the arrangement as the .Environment attribute
     // exactly as formulas arrange.
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let env_is_null =
+        operands[1] == ValueId::NIL || matches!(heap.object(operands[1]), Some(RObject::Nil));
+    let env_is_env = operands[1] == ValueId::EMPTY_ENV
+        || matches!(heap.object(operands[1]), Some(RObject::Environment { .. }));
+    if !env_is_null && !env_is_env {
+        return Err(EvalError::TypeError("replacement object is not an environment").into());
+    }
     match heap.object(operands[0]).cloned() {
-        Some(RObject::Closure { formals, body, .. }) => Ok(heap.alloc(RObject::Closure {
-            formals,
-            body,
-            env: operands[1],
-        })),
+        Some(RObject::Closure { formals, body, .. }) => {
+            if env_is_null {
+                return Err(EvalError::TypeError("use of NULL environment is defunct").into());
+            }
+            Ok(heap.alloc(RObject::Closure {
+                formals,
+                body,
+                env: operands[1],
+            }))
+        }
+        None if operands[0] == ValueId::NIL => {
+            if env_is_null {
+                Ok(ValueId::NIL)
+            } else {
+                Err(EvalError::TypeError("attempt to set an attribute on NULL").into())
+            }
+        }
+        Some(RObject::Nil) => {
+            if env_is_null {
+                Ok(ValueId::NIL)
+            } else {
+                Err(EvalError::TypeError("attempt to set an attribute on NULL").into())
+            }
+        }
         Some(_) => copy_with_attrib(heap, interner, operands[0], ".Environment", operands[1])
             .map_err(RSignal::from),
         _ => Err(EvalError::TypeError("environment<- requires a function").into()),

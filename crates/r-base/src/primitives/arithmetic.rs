@@ -6169,6 +6169,9 @@ pub(super) fn cumsum_builtin(
     {
         return Ok(value);
     }
+    if operands[0] == ValueId::NIL || matches!(heap.object(operands[0]), Some(RObject::Nil)) {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
     if id == CUMVAR {
         if matches!(heap.object(operands[0]), Some(RObject::Complex(_))) {
             return Err(EvalError::TypeError("'cumvar' not defined for complex numbers").into());
@@ -6648,12 +6651,22 @@ pub(super) fn log_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's log lattice exactly — the base form divides the
-    // natural logarithms exactly as the two-argument arrangement
-    // arranges, both arguments recycling together.
-    let arity = raw_args(heap, args).len();
-    if arity >= 2 {
-        let operands = eval_args(heap, interner, args, caller_env, arity)?;
+    // GNU's log lattice exactly — match formal names (x, base) like
+    // do_log's matchArgs before deciding between unary natural log and
+    // two-argument base-log division.
+    let raw_matched = r_core::prim::match_raw_args(heap, interner, args, &["x", "base"])?;
+    if raw_matched[0].is_none() {
+        return Err(EvalError::TypeError("argument \"x\" is missing, with no default").into());
+    }
+    if raw_matched[1].is_some() {
+        let matched = eval_matched_args(heap, interner, args, caller_env, &["x", "base"])?;
+        let x_val = matched[0].ok_or(EvalError::TypeError(
+            "argument \"x\" is missing, with no default",
+        ))?;
+        let b_val = matched[1].ok_or(EvalError::TypeError(
+            "argument \"base\" is missing, with no default",
+        ))?;
+        let operands = vec![x_val, b_val];
         // GNU's do_log arrangement exactly — classed operands dispatch
         // the Math group before the default math2 computation answers,
         // exactly as the general path arranges.
