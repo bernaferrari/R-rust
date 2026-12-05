@@ -133,10 +133,15 @@ pub fn dollar_primitive(
         Some(RObject::String(x)) if x.len() == 1 => interner.string_text(x[0]).to_string(),
         _ => return Err(EvalError::TypeError("$ name must be a symbol").into()),
     };
-    // Language objects extract through their argument pairlist tags
+    // Language and pairlist objects extract through their tagged spine
     // exactly as GNU's pairlist-rooted `$` — the tagged cell's car answers.
-    if let Some(RObject::Language { cdr, .. }) = heap.object(object) {
-        let mut cursor = *cdr;
+    let pairlist_root = match heap.object(object) {
+        Some(RObject::Language { cdr, .. }) => Some(*cdr),
+        Some(RObject::Pairlist { .. }) => Some(object),
+        _ => None,
+    };
+    if let Some(root) = pairlist_root {
+        let mut cursor = root;
         for _ in 0..100_000 {
             if cursor == ValueId::NIL {
                 break;

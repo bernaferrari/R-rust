@@ -590,6 +590,9 @@ pub fn length_primitive(
     {
         return Ok(result);
     }
+    if operands[0] == ValueId::EMPTY_ENV {
+        return Ok(heap.alloc(RObject::Integer(vec![0])));
+    }
     let length = match heap.object(operands[0]) {
         Some(RObject::Logical(v)) => v.len(),
         Some(RObject::Integer(v)) => v.len(),
@@ -599,6 +602,16 @@ pub fn length_primitive(
         Some(RObject::Raw(v)) => v.len(),
         Some(RObject::List(v)) => v.len(),
         Some(RObject::Expression(v)) => v.len(),
+        // GNU measures a symbol as one object; environments measure their
+        // frame occupancy (the empty environment consequently reports zero).
+        Some(RObject::Symbol { .. }) => 1,
+        Some(RObject::Environment { frame, .. }) => match frame {
+            r_core::object::EnvFrame::Empty => 0,
+            r_core::object::EnvFrame::Single(_) => 1,
+            r_core::object::EnvFrame::List(bindings) => bindings.as_slice().len(),
+            r_core::object::EnvFrame::Hash(map) => map.entries().count(),
+        },
+
         Some(RObject::Nil) => 0,
         // GNU: length of a pairlist counts the chain nodes.
         Some(RObject::Pairlist { .. }) => {

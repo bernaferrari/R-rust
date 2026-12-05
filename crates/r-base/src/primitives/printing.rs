@@ -2615,6 +2615,14 @@ pub(super) fn format_builtin(
             let text = r_core::print::deparse(heap, interner, operands[0]);
             return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
         }
+        Some(RObject::Environment { .. }) => {
+            let text = r_core::print::encode_environment(heap, interner, operands[0]);
+            return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
+        }
+        None if operands[0] == ValueId::EMPTY_ENV => {
+            let text = r_core::print::encode_environment(heap, interner, operands[0]);
+            return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
+        }
         _ => {}
     }
     if is_posixct_classed(heap, interner, operands[0]) {
@@ -2849,11 +2857,52 @@ pub(super) fn format_builtin(
                     }
                 })
                 .collect();
-            let maxw = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+            // formatLogical honors trim exactly as format.c: no common
+            // field width when true, while an explicit width remains a
+            // minimum field width in either mode.
+            let mut trim_flag = false;
+            let mut width_arg: Option<usize> = None;
+            let mut cursor = args;
+            let mut pos_seen = 0usize;
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                pos_seen += 1;
+                if pos_seen > 1 {
+                    let tag_name = match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => {
+                            Some(interner.symbol_name(*name).to_string())
+                        }
+                        _ => None,
+                    };
+                    let evaluated = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, evaluated)?;
+                    match tag_name.as_deref().and_then(format_control_tag) {
+                        Some("trim") => trim_flag = logical_scalar(heap, v),
+                        Some("width") => {
+                            let width = match heap.object(v) {
+                                Some(RObject::Real(vals)) => vals.first().map(|w| *w as usize),
+                                Some(RObject::Integer(vals)) => {
+                                    vals.first().and_then(|w| usize::try_from(*w).ok())
+                                }
+                                _ => None,
+                            };
+                            if let Some(width) = width {
+                                width_arg = Some(width.min(500));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+            }
+            let natural = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+            let width = if trim_flag { 0 } else { natural }.max(width_arg.unwrap_or(0));
             let out: Vec<r_core::intern::InternedStr> = texts
                 .iter()
                 .map(|t| {
-                    let pad = maxw.saturating_sub(t.chars().count());
+                    let pad = width.saturating_sub(t.chars().count());
                     interner.intern_string(&format!("{}{}", " ".repeat(pad), t))
                 })
                 .collect();
@@ -2895,9 +2944,23 @@ pub(super) fn format_builtin(
                 _ => Vec::new(),
             };
             // The argument lattice reading scientific, digits and
-            // nsmall exactly as format.default arranges.
+            // nsmall exactly as format.default arranges. GNU's digits
+            // formal is NULL and resolves through getOption("digits") at
+            // call time; only an explicitly supplied digits argument below
+            // overrides that session value.
             let mut scientific_arg: Option<i32> = None;
-            let mut digits = 7usize;
+            let mut digits = lookup_option(heap, interner, "digits")
+                .and_then(|value| match heap.object(value) {
+                    Some(RObject::Integer(vals)) => {
+                        vals.first().copied().and_then(|d| usize::try_from(d).ok())
+                    }
+                    Some(RObject::Real(vals)) => vals
+                        .first()
+                        .and_then(|d| (!d.is_nan()).then_some(*d as usize)),
+                    _ => None,
+                })
+                .unwrap_or(7)
+                .clamp(1, 22);
             let mut nsmall = 0usize;
             let mut width_arg: Option<usize> = None;
             let mut trim_flag = false;

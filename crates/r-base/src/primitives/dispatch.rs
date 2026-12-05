@@ -2010,14 +2010,106 @@ fn patch_args_by_actuals(
     patched
 }
 
+/// Collect a pairlist spine as `(car, tag)` cells in order, preserving the
+/// unevaluated/promise payloads exactly as GNU's argument-chain surgery does.
+fn nextmethod_chain_cells(heap: &Heap, mut node: ValueId) -> Vec<(ValueId, ValueId)> {
+    let mut cells = Vec::new();
+    for _ in 0..100_000 {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, node) else {
+            break;
+        };
+        cells.push((car, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        node = cdr;
+    }
+    cells
+}
+
+fn rebuild_nextmethod_chain(heap: &mut Heap, cells: &[(ValueId, ValueId)]) -> ValueId {
+    let mut out = ValueId::NIL;
+    for &(car, tag) in cells.iter().rev() {
+        out = heap.alloc(RObject::Pairlist { car, cdr: out, tag });
+    }
+    out
+}
+
+fn nextmethod_tag_text(heap: &Heap, interner: &SymbolInterner, tag: ValueId) -> Option<String> {
+    match heap.object(tag) {
+        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+        _ => None,
+    }
+}
+
+/// GNU objects.c's matchmethargs/newintoold arrangement: named cells passed
+/// to NextMethod replace the same-named forwarded actual, while unmatched
+/// new cells append after the original lattice in their own order.
+fn merge_nextmethod_arguments(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    matched: ValueId,
+    additions: Vec<(ValueId, ValueId)>,
+) -> ValueId {
+    if additions.is_empty() {
+        return matched;
+    }
+    let mut merged = nextmethod_chain_cells(heap, matched);
+    let mut appended = Vec::new();
+    for (new_car, new_tag) in additions {
+        let new_name = nextmethod_tag_text(heap, interner, new_tag);
+        let replaced = new_name.as_deref().and_then(|wanted| {
+            merged.iter().position(|(_, old_tag)| {
+                nextmethod_tag_text(heap, interner, *old_tag).as_deref() == Some(wanted)
+            })
+        });
+        if let Some(index) = replaced {
+            merged[index].0 = new_car;
+        } else {
+            appended.push((new_car, new_tag));
+        }
+    }
+    merged.extend(appended);
+    rebuild_nextmethod_chain(heap, &merged)
+}
+
+/// The public NextMethod closure has exactly GNU's generic/object/...
+/// formals. When the internal primitive is reached through that closure,
+/// the dispatching method is the wrapper's caller rather than the wrapper
+/// frame itself. Direct internal use retains the legacy method-frame shape.
+fn nextmethod_method_env(heap: &Heap, interner: &SymbolInterner, caller_env: ValueId) -> ValueId {
+    let Some(ctx) = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env)
+    else {
+        return caller_env;
+    };
+    let is_wrapper = match heap.object(ctx.closure) {
+        Some(RObject::Closure { formals, .. }) => {
+            let names: Vec<String> = nextmethod_chain_cells(heap, *formals)
+                .iter()
+                .filter_map(|(_, tag)| nextmethod_tag_text(heap, interner, *tag))
+                .collect();
+            names == ["generic", "object", "..."]
+        }
+        _ => false,
+    };
+    if is_wrapper { ctx.callenv } else { caller_env }
+}
+
 /// NextMethod() — dispatch the next class in the active generic's walk,
 /// falling back to `.default` when the class walk exhausts exactly as GNU.
 pub fn nextmethod_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
+    args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    if let Some(value) = group_next_method(heap, interner, caller_env)? {
+    let method_env = nextmethod_method_env(heap, interner, caller_env);
+    if let Some(value) = group_next_method(heap, interner, method_env)? {
         return Ok(value);
     }
     let (generic, object, remaining) = match heap.eval.s3_dispatch.last().cloned() {
@@ -2032,7 +2124,7 @@ pub fn nextmethod_primitive(
     candidates.push("default".to_string());
     for (index, class) in candidates.iter().enumerate() {
         let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+        if let Some((_, binding)) = r_core::env::lookup(heap, method_env, sym) {
             let method = force_if_promise(heap, interner, binding.value)?;
             let next_remaining: Vec<String> = if index < remaining.len() {
                 remaining[index + 1..].to_vec()
@@ -2042,46 +2134,87 @@ pub fn nextmethod_primitive(
             heap.eval
                 .s3_dispatch
                 .push((generic.clone(), object, next_remaining));
-            // GNU NextMethod forwards the active method invocation's
-            // original argument lattice in original order with original
-            // tags — re-matching the method frame's formals positionally
-            // is observably wrong when an earlier optional formal was
-            // omitted and a later one was supplied by name (for example
-            // predict.nbSpline's nseg/deriv pair) — but patched through
-            // the method frame exactly as patchArgsByActuals arranges:
-            // every actual matched by one of the current method's formals
-            // becomes a promise reading that formal's CURRENT frame
-            // binding, so a method-local rebinding is what the next method
-            // receives while unmodified formals chain into the original
-            // shared promise cells with laziness intact.
+            // GNU NextMethod first reconstructs patchArgsByActuals from the
+            // ACTIVE method frame, then merges the literal ... cells passed
+            // to the public NextMethod wrapper. Named additions replace the
+            // forwarded actual of the same name; unmatched additions append.
             let method_context = heap
                 .eval
                 .contexts
                 .iter()
                 .rev()
-                .find(|ctx| ctx.frame == caller_env)
-                .map(|ctx| (ctx.supplied, ctx.closure));
+                .find(|ctx| ctx.frame == method_env)
+                .map(|ctx| (ctx.supplied, ctx.closure, ctx.callenv));
             let result = match method_context {
-                Some((arg_node, closure)) => {
+                Some((arg_node, closure, fallback_callenv)) => {
                     let formals = match heap.object(closure) {
                         Some(RObject::Closure { formals, .. }) => Some(*formals),
                         _ => None,
                     };
                     let forwarded = match formals {
                         Some(formals) => {
-                            patch_args_by_actuals(heap, interner, formals, arg_node, caller_env)
+                            patch_args_by_actuals(heap, interner, formals, arg_node, method_env)
                         }
                         None => arg_node,
                     };
-                    s3_apply_args_named(heap, interner, method, forwarded, caller_env, Some(sym))
+                    // The wrapper's internal call carries generic, object,
+                    // then the literal `...` cell. Read that dots pairlist in
+                    // the wrapper frame; direct/internal calls instead treat
+                    // any post-object cells as the addition lattice itself.
+                    let mut additions = Vec::new();
+                    let mut cursor = args;
+                    let mut position = 0usize;
+                    for _ in 0..100_000 {
+                        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+                            break;
+                        };
+                        position += 1;
+                        if position >= 3 {
+                            let is_dots = matches!(
+                                heap.object(car),
+                                Some(RObject::Symbol { name, .. })
+                                    if interner.symbol_name(*name) == "..."
+                            );
+                            if position == 3 && is_dots {
+                                additions = r_core::eval::dots_cells(heap, interner, caller_env)
+                                    .unwrap_or_default();
+                                break;
+                            }
+                            additions.push((car, tag));
+                        }
+                        if cdr == ValueId::NIL {
+                            break;
+                        }
+                        cursor = cdr;
+                    }
+                    let forwarded =
+                        merge_nextmethod_arguments(heap, interner, forwarded, additions);
+                    let generic_callenv = r_core::env::lookup_in_frame(
+                        heap,
+                        method_env,
+                        interner.intern_symbol(".GenericCallEnv"),
+                    )
+                    .map(|binding| binding.value)
+                    .filter(|value| *value != ValueId::UNBOUND)
+                    .or(Some(fallback_callenv));
+                    s3_apply_args_named_with_call(
+                        heap,
+                        interner,
+                        method,
+                        forwarded,
+                        method_env,
+                        Some(sym),
+                        None,
+                        generic_callenv,
+                    )
                 }
-                None => s3_apply(heap, interner, method, object, caller_env),
+                None => s3_apply(heap, interner, method, object, method_env),
             };
             heap.eval.s3_dispatch.pop();
             return result;
         }
     }
-    if let Some(result) = nextmethod_primitive_extraction(heap, interner, &generic, caller_env)? {
+    if let Some(result) = nextmethod_primitive_extraction(heap, interner, &generic, method_env)? {
         return Ok(result);
     }
     Err(EvalError::Condition("no method to invoke with NextMethod".to_string()).into())

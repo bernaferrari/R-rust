@@ -2516,53 +2516,80 @@ pub(super) fn formals_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // The closure's formals pairlist as a named list — defaults
-    // ride as their expressions, missing defaults as the empty
-    // symbol exactly as GNU's formals list.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let formals = match heap.object(operands[0]) {
-        Some(RObject::Closure { formals, .. }) => Some(*formals),
-        _ => None,
-    };
-    let mut items = Vec::new();
-    let mut names = Vec::new();
-    let mut cursor = formals.unwrap_or(ValueId::NIL);
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
+    // GNU's formals() argument default is the function owning the caller's
+    // frame — sys.function(sys.parent()) in C terms. With an explicit
+    // closure the original pairlist returns unchanged (including the
+    // missing-default markers), so typeof(formals(f)) is pairlist and a
+    // zero-formal closure answers NULL exactly as GNU.
+    let mut argc = 0usize;
+    let mut cursor = args;
+    while let Some(RObject::Pairlist { cdr, .. }) = heap.object(cursor) {
+        argc += 1;
+        if *cdr == ValueId::NIL {
             break;
         }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        names.push(name);
-        let item = if car == ValueId::MISSING {
-            // The missing default rides as the empty symbol — its
-            // typeof reads symbol exactly as GNU's missing marker.
-            let empty = interner.intern_symbol("");
-            heap.alloc(RObject::Symbol {
-                name: empty,
-                value: ValueId::NIL,
-                internal: ValueId::NIL,
-            })
-        } else {
-            car
-        };
-        items.push(item);
-        cursor = next;
+        cursor = *cdr;
     }
-    let result = heap.alloc(RObject::List(items));
-    if names.iter().any(|n| !n.is_empty()) {
-        let interned: Vec<r_core::intern::InternedStr> =
-            names.iter().map(|s| interner.intern_string(s)).collect();
-        let names_vec = heap.alloc(RObject::String(interned));
-        return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from);
+    let closure = if argc == 0 {
+        heap.eval
+            .contexts
+            .iter()
+            .rev()
+            .find(|ctx| ctx.frame == caller_env)
+            .map(|ctx| ctx.closure)
+    } else {
+        let operands = eval_args(heap, interner, args, caller_env, 1)?;
+        Some(operands[0])
+    };
+    match closure.and_then(|closure| match heap.object(closure) {
+        Some(RObject::Closure { formals, .. }) => Some(*formals),
+        _ => None,
+    }) {
+        Some(formals) if formals != ValueId::NIL => {
+            // GNU surfaces a missing default as the empty symbol in the
+            // formals pairlist. rport's closure spine carries the internal
+            // MISSING sentinel for lazy missingness accounting, so copy the
+            // spine and materialize those cells exactly as GNU's public
+            // formals object does.
+            let mut cells = Vec::new();
+            let mut cursor = formals;
+            for _ in 0..100_000 {
+                let Some((raw_car, raw_cdr, raw_tag)) =
+                    heap.object(cursor).and_then(|object| match object {
+                        RObject::Pairlist { car, cdr, tag } => Some((*car, *cdr, *tag)),
+                        _ => None,
+                    })
+                else {
+                    break;
+                };
+                let car = if raw_car == ValueId::MISSING {
+                    let empty = interner.intern_symbol("");
+                    heap.alloc(RObject::Symbol {
+                        name: empty,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    })
+                } else {
+                    raw_car
+                };
+                cells.push((car, raw_tag));
+                if raw_cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = raw_cdr;
+            }
+            let mut out = ValueId::NIL;
+            for (car, tag) in cells.iter().rev() {
+                out = heap.alloc(RObject::Pairlist {
+                    car: *car,
+                    cdr: out,
+                    tag: *tag,
+                });
+            }
+            Ok(out)
+        }
+        _ => Ok(ValueId::NIL),
     }
-    Ok(result)
 }
 
 pub(super) fn as_function_default(

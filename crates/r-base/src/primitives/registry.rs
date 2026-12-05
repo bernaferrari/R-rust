@@ -1580,6 +1580,7 @@ const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
     "isdebugged",
     "debugonce",
     "delayedAssign",
+    "NextMethod",
     "makeLazy",
     "identical",
     "C_tryCatchHelper",

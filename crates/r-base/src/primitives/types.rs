@@ -618,7 +618,9 @@ pub(super) fn typeof_builtin(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let type_name = match heap.object(operands[0]) {
-        Some(RObject::Nil) | None => "NULL",
+        Some(RObject::Nil) => "NULL",
+        None if operands[0] == ValueId::EMPTY_ENV => "environment",
+        None => "NULL",
         Some(RObject::Logical(_)) => "logical",
         Some(RObject::Integer(_)) => "integer",
         Some(RObject::Real(_)) => "double",
@@ -833,7 +835,9 @@ pub(super) fn mode_builtin(
     // types exactly as GNU's mode; storage.mode keeps the storage
     // precision names.
     let storage = match heap.object(operands[0]) {
-        Some(RObject::Nil) | None => "NULL",
+        Some(RObject::Nil) => "NULL",
+        None if operands[0] == ValueId::EMPTY_ENV => "environment",
+        None => "NULL",
         Some(RObject::Logical(_)) => "logical",
         Some(RObject::Integer(_)) => "integer",
         Some(RObject::Real(_)) => "double",

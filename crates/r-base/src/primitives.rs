@@ -864,7 +864,7 @@ fn call_delegated_primitive(
             matrix_ops_primitive(heap, interner, id, args, caller_env)
         }
         USEMETHOD => usemethod_primitive(heap, interner, args, caller_env),
-        NEXTMETHOD => nextmethod_primitive(heap, interner, caller_env),
+        NEXTMETHOD => nextmethod_primitive(heap, interner, args, caller_env),
         ORDER_FN => order_internal_primitive(heap, interner, args, caller_env),
         SORTED_FPASS => sorted_fpass_primitive(heap, interner, args, caller_env),
         QSORT => qsort_internal_primitive(heap, interner, args, caller_env),
@@ -2054,8 +2054,14 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             if let Some(id) = primitive_id_for_name(&head) {
-                                let inner_args =
-                                    splice_internal_dots(heap, interner, inner_args, caller_env);
+                                let inner_args = if head == "NextMethod" {
+                                    // GNU do_nextmethod inspects the wrapper's literal `...`
+                                    // cell and reads the dots pairlist from the wrapper frame;
+                                    // ordinary .Internal forwarding must not splice it early.
+                                    inner_args
+                                } else {
+                                    splice_internal_dots(heap, interner, inner_args, caller_env)
+                                };
                                 return call_primitive(heap, interner, id, inner_args, caller_env);
                             }
                         }
@@ -2639,7 +2645,7 @@ fn call_primitive_cold(
         }
         STORAGE_MODE_ASSIGN => types::storage_mode_assign_builtin(heap, interner, args, caller_env),
         USEMETHOD => usemethod_primitive(heap, interner, args, caller_env),
-        NEXTMETHOD => nextmethod_primitive(heap, interner, caller_env),
+        NEXTMETHOD => nextmethod_primitive(heap, interner, args, caller_env),
         GETS3METHOD => {
             let slots = bind_formals(
                 heap,
