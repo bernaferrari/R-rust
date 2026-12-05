@@ -2850,13 +2850,32 @@ pub(super) fn format_builtin(
             // exactly as formatComplex's floor arranges — the NA bit
             // pattern itself counting as neither, its bare letters padded
             // into the combined width instead.
-            let has_nan = zvals.iter().any(|z| {
-                (z.r.is_nan() && z.r.to_bits() != na_bits)
-                    || (z.i.is_nan() && z.i.to_bits() != na_bits)
-            });
-            let has_inf = zvals.iter().any(|z| z.r.is_infinite() || z.i.is_infinite());
-            let wr = wr.max(if has_nan || has_inf { 3 } else { 0 });
-            let wi = wi.max(if has_nan || has_inf { 3 } else { 0 });
+            // GNU formatComplex's floors are per-part exactly: the
+            // real part borrowing width 4 only for its own -Inf and
+            // 3 for its own NaN/Inf, the imaginary part 3 for its
+            // own NaN/Inf either sign, the sign itself rendered
+            // separately — never one part padding the other.
+            let live = |v: f64| v.to_bits() != na_bits;
+            let re_floor = if zvals.iter().any(|z| live(z.r) && z.r == f64::NEG_INFINITY) {
+                4
+            } else if zvals
+                .iter()
+                .any(|z| live(z.r) && (z.r.is_nan() || z.r.is_infinite()))
+            {
+                3
+            } else {
+                0
+            };
+            let im_floor = if zvals
+                .iter()
+                .any(|z| live(z.i) && (z.i.is_nan() || z.i.is_infinite()))
+            {
+                3
+            } else {
+                0
+            };
+            let wr = wr.max(re_floor);
+            let wi = wi.max(im_floor);
             let total = wr + 1 + wi + 1;
             let out: Vec<r_core::intern::InternedStr> = zvals
                 .iter()

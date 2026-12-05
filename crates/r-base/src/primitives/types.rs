@@ -1018,7 +1018,45 @@ pub(super) fn inherits_builtin(
     // unclassed atomic types carry their implicit classes exactly
     // as GNU's implicitClass table.
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let want: Vec<String> = match heap.object(operands[1]) {
+    // GNU do_inherits' nameOfClass protocol exactly: a classed
+    // non-character `what` goes through base::nameOfClass(X) with X
+    // bound to the already-evaluated value inside a scratch
+    // environment — the value itself never re-evaluating.
+    let what = if !matches!(heap.object(operands[1]), Some(RObject::String(_)))
+        && get_attrib(heap, interner, operands[1], "class").is_some()
+    {
+        let scratch = r_core::env::new_environment(heap, caller_env);
+        let xsym = interner.intern_symbol("X");
+        let _ = r_core::env::define(heap, scratch, xsym, operands[1]);
+        let noc = heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol("nameOfClass"),
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        });
+        let xref = heap.alloc(RObject::Symbol {
+            name: xsym,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        });
+        let cdr = heap.alloc(RObject::Pairlist {
+            car: xref,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let call = heap.alloc(RObject::Language {
+            car: noc,
+            cdr,
+            tag: ValueId::NIL,
+        });
+        match r_core::eval::eval(heap, interner, call, scratch) {
+            Ok(name) if matches!(heap.object(name), Some(RObject::String(_))) => name,
+            Ok(_) => operands[1],
+            Err(e) => return Err(e),
+        }
+    } else {
+        operands[1]
+    };
+    let want: Vec<String> = match heap.object(what) {
         Some(RObject::String(vals)) => vals
             .iter()
             .map(|v| interner.string_text(*v).to_string())
