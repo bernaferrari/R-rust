@@ -2422,6 +2422,26 @@ pub(super) fn eval_builtin(
     }
 }
 
+/// GNU's `.Internal(args(name))`: for a closure, answer the argument
+/// display shell — same formals and environment, a NULL body, and no
+/// attributes. Non-functions answer NULL.
+pub(super) fn args_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    match heap.object(operands[0]) {
+        Some(RObject::Closure { formals, env, .. }) => Ok(heap.alloc(RObject::Closure {
+            formals: *formals,
+            body: ValueId::NIL,
+            env: *env,
+        })),
+        _ => Ok(ValueId::NIL),
+    }
+}
+
 pub(super) fn formals_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

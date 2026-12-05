@@ -330,3 +330,6 @@ function(data = NA, dim = length(data), dimnames = NULL)
 
 deparse1 <- function(expr, collapse = " ", width.cutoff = 500L, ...)
     paste(deparse(expr, width.cutoff, ...), collapse = collapse)
+
+## GNU verbatim from src/library/base/R/New-Internal.R.
+args <- function(name) .Internal(args(name))

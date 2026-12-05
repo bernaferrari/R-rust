@@ -298,7 +298,7 @@ use r_core::primitive_ids::PrimitiveId;
 pub use primitive_ids::LAZY_PACKAGE_VARIABLE;
 use primitive_ids::{
     ABBREVIATE, ABLINE_FN, ABS, ACOS, ACOSH, ADD, ADDMARGINS, ADDNA, ADJUSTCOLOR, AGGREGATE, AGREP,
-    AGREPL, ALIST, ALL, AND, ANY, ANYDUPLICATED, ANYNA, APERM, APPLY, ARG_C, ARIMA_LIKE,
+    AGREPL, ALIST, ALL, AND, ANY, ANYDUPLICATED, ANYNA, APERM, APPLY, ARG_C, ARGS, ARIMA_LIKE,
     ARIMA0_EVAL, ARRAY, ARROWS_FN, AS_CALL, AS_CHARACTER, AS_COMPLEX, AS_DATA_FRAME, AS_DATE,
     AS_ENVIRONMENT, AS_FACTOR, AS_INTEGER, AS_LIST, AS_LOGICAL, AS_MATRIX, AS_NAME, AS_NUMERIC,
     AS_ORDERED, AS_PAIRLIST, AS_POSIXCT, AS_POSIXLT, AS_RAW, AS_VECTOR, ASIN, ASINH, ASNAMESPACE,
@@ -3581,6 +3581,7 @@ fn call_primitive_cold(
         DIRNAME => system::dirname_builtin(heap, interner, args, caller_env),
         GREGEXPR => gregexpr_primitive(heap, interner, args, caller_env),
         GSUB | SUB_FN => gsub_primitive(heap, interner, id, args, caller_env),
+        ARGS => evaluation::args_builtin(heap, interner, args, caller_env),
         FORMALS => evaluation::formals_builtin(heap, interner, args, caller_env),
         OPTIONS_FN => options_primitive(heap, interner, args, caller_env),
         GET_OPTION => options::get_option_builtin(heap, interner, args, caller_env),

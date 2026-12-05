@@ -1400,6 +1400,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "gregexpr" => Some(GREGEXPR),
         "gsub" => Some(GSUB),
         "sub" => Some(SUB_FN),
+        "args" => Some(ARGS),
         "formals" => Some(FORMALS),
         "options" => Some(OPTIONS_FN),
         "getOption" => Some(GET_OPTION),

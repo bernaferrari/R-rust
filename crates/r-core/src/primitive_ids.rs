@@ -894,4 +894,7 @@ pub enum PrimitiveId {
     /// GNU's internal-only in-memory compression codecs.
     MEM_COMPRESS = 9032,
     MEM_DECOMPRESS = 9033,
+    /// GNU's internal-only args() entry — closure argument-display shell
+    /// construction exactly as builtin.c arranges.
+    ARGS = 9034,
 }
