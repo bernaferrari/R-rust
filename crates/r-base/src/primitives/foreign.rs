@@ -112,6 +112,120 @@ fn stl_fortran_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+fn hclust_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "hclust";
+    if values.len() != 10 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 10));
+    }
+
+    // hclust.f's ABI is three integer scalars, four integer/double history
+    // and cache vectors of length n, member weights of length n, and the
+    // packed dissimilarity vector of length n(n-1)/2. GNU's registration
+    // carries no parameterTypes; the pinned Fortran definition does.
+    let n = foreign_dimension(heap, values, 0, SYMBOL, 2)?;
+    let len = foreign_dimension(heap, values, 1, SYMBOL, 0)?;
+    let iopt = foreign_scalar_integer(heap, values, 2, SYMBOL)?;
+    if !(1..=8).contains(&iopt) {
+        return Err(EvalError::Condition(
+            "hclust argument 3 method must be between 1 and 8".to_string(),
+        )
+        .into());
+    }
+    let expected_len = n
+        .checked_mul(n.saturating_sub(1))
+        .map(|value| value / 2)
+        .ok_or_else(|| EvalError::Condition("hclust dissimilarity extent overflow".to_string()))?;
+    if len != expected_len {
+        return Err(EvalError::Condition(format!(
+            "hclust argument 2 dimension must be n(n-1)/2, received {len}"
+        ))
+        .into());
+    }
+    let mut ia = foreign_integer_arg(heap, values, 3, SYMBOL)?;
+    let mut ib = foreign_integer_arg(heap, values, 4, SYMBOL)?;
+    let mut crit = foreign_real_arg(heap, values, 5, SYMBOL)?;
+    let mut members = foreign_real_arg(heap, values, 6, SYMBOL)?;
+    let mut nn = foreign_integer_arg(heap, values, 7, SYMBOL)?;
+    let mut disnn = foreign_real_arg(heap, values, 8, SYMBOL)?;
+    let mut diss = foreign_real_arg(heap, values, 9, SYMBOL)?;
+    for (index, actual) in [
+        (3, ia.len()),
+        (4, ib.len()),
+        (5, crit.len()),
+        (6, members.len()),
+        (7, nn.len()),
+        (8, disnn.len()),
+    ] {
+        require_foreign_length(SYMBOL, index, actual, n)?;
+    }
+    require_foreign_length(SYMBOL, 9, diss.len(), len)?;
+
+    r_stats::hclust::hclust(
+        n,
+        len,
+        iopt,
+        &mut ia,
+        &mut ib,
+        &mut crit,
+        &mut members,
+        &mut nn,
+        &mut disnn,
+        &mut diss,
+    );
+
+    let updates = [
+        (3, integer_copyback(heap, values[3], ia)),
+        (4, integer_copyback(heap, values[4], ib)),
+        (5, real_copyback(heap, values[5], crit)),
+        (6, real_copyback(heap, values[6], members)),
+        (7, integer_copyback(heap, values[7], nn)),
+        (8, real_copyback(heap, values[8], disnn)),
+        (9, real_copyback(heap, values[9], diss)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
+fn hcass2_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "hcass2";
+    if values.len() != 6 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 6));
+    }
+    let n = foreign_dimension(heap, values, 0, SYMBOL, 2)?;
+    let ia = foreign_integer_arg(heap, values, 1, SYMBOL)?;
+    let ib = foreign_integer_arg(heap, values, 2, SYMBOL)?;
+    let mut order = foreign_integer_arg(heap, values, 3, SYMBOL)?;
+    let mut iia = foreign_integer_arg(heap, values, 4, SYMBOL)?;
+    let mut iib = foreign_integer_arg(heap, values, 5, SYMBOL)?;
+    for (index, actual) in [
+        (1, ia.len()),
+        (2, ib.len()),
+        (3, order.len()),
+        (4, iia.len()),
+        (5, iib.len()),
+    ] {
+        require_foreign_length(SYMBOL, index, actual, n)?;
+    }
+
+    r_stats::hclust::hcass2(n, &ia, &ib, &mut order, &mut iia, &mut iib);
+
+    let updates = [
+        (3, integer_copyback(heap, values[3], order)),
+        (4, integer_copyback(heap, values[4], iia)),
+        (5, integer_copyback(heap, values[5], iib)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
 fn foreign_copyback_result(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1800,6 +1914,8 @@ pub fn foreign_interface_stub(
                         | "setsmu"
                         | "setppr"
                         | "smart"
+                        | "hclust"
+                        | "hcass2"
                 )
             {
                 let (native_tagged, naok) =
@@ -1829,6 +1945,12 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "smart" {
                     return smart_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "hclust" {
+                    return hclust_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "hcass2" {
+                    return hcass2_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
