@@ -2042,10 +2042,11 @@ cat(paste(as.character(charToRaw(y)), collapse = " "), Encoding(y), identical(x,
 "#,
         );
         assert!(full.error.is_none(), "error: {:?}", full.error);
-        assert_eq!(
-            full.stdout_bytes,
-            b"'a\xe7\xfacar', nbytes = 6\n61 e7 fa 63 61 72 unknown TRUE \n"
-        );
+        let expected = b"'a\xe7\xfacar', nbytes = 6\n61 e7 fa 63 61 72 unknown TRUE \n";
+        assert_eq!(full.stdout_bytes, expected);
+        let mut transcript = b"Loading required package: tools\n".to_vec();
+        transcript.extend_from_slice(expected);
+        assert_eq!(full.output_bytes, transcript);
     }
 
     #[test]

@@ -271,12 +271,13 @@ impl Session {
     /// Take the statement's console capture in both representations. The
     /// text lane is the long-standing embedder projection; the byte lane is
     /// authoritative for native Rprintf output that need not be valid UTF-8.
-    fn take_output_capture(&mut self) -> (String, Vec<u8>, String, String) {
+    fn take_output_capture(&mut self) -> (String, Vec<u8>, String, String, Vec<u8>) {
         (
             std::mem::take(&mut self.heap.io.output),
             std::mem::take(&mut self.heap.io.output_bytes),
             std::mem::take(&mut self.heap.io.message_output),
             std::mem::take(&mut self.heap.io.transcript),
+            std::mem::take(&mut self.heap.io.transcript_bytes),
         )
     }
 
@@ -289,11 +290,11 @@ impl Session {
         for error in drain.errors {
             let line = format!("Error in finalizer: {error}\n");
             full.stderr.push_str(&line);
-            full.output.push_str(&line);
+            append_full_output_text(full, &line);
         }
         if let Some(warnings) = drain.warnings {
             full.stderr.push_str(&warnings);
-            full.output.push_str(&warnings);
+            append_full_output_text(full, &warnings);
         }
     }
 
@@ -608,7 +609,7 @@ impl Session {
             Err(error) => {
                 let text = format!("{error}");
                 full.stderr.push_str(&format!("Error: {text}\n"));
-                full.output.push_str(&format!("Error: {text}\n"));
+                append_full_output_text(&mut full, &format!("Error: {text}\n"));
                 full.error = Some(text);
                 return full;
             }
@@ -646,7 +647,7 @@ impl Session {
                         self.drain_finalizers_into_full(&mut full);
                         let line = format!("Error: {text}\n");
                         full.stderr.push_str(&line);
-                        full.output.push_str(&line);
+                        append_full_output_text(&mut full, &line);
                         full.error = Some(text);
                         return full;
                     }
@@ -664,7 +665,7 @@ impl Session {
                         let composed = self.compose_uncaught_error(&signal);
                         self.last_uncaught_error = Some(composed.clone());
                         full.stderr.push_str(&composed);
-                        full.output.push_str(&composed);
+                        append_full_output_text(&mut full, &composed);
                         if self.catch_script_errors_enabled() {
                             continue;
                         }
@@ -676,7 +677,7 @@ impl Session {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         let block = format_warning_block(&pending);
                         full.stderr.push_str(&block);
-                        full.output.push_str(&block);
+                        append_full_output_text(&mut full, &block);
                     }
                     // The statement's output and deferred-warning task are
                     // complete before finalizer cleanup runs. Its stdout and
@@ -700,7 +701,7 @@ impl Session {
                     self.drain_finalizers_into_full(&mut full);
                     let text = render_eval_error(&signal);
                     full.stderr.push_str(&composed);
-                    full.output.push_str(&composed);
+                    append_full_output_text(&mut full, &composed);
                     // GNU prints an uncaught error first and then drains the
                     // deferred warning queue under the `In addition:` header.
                     // compile-time regex diagnostics depend on this ordering:
@@ -710,7 +711,7 @@ impl Session {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         let block = format!("In addition: {}", format_warning_block(&pending));
                         full.stderr.push_str(&block);
-                        full.output.push_str(&block);
+                        append_full_output_text(&mut full, &block);
                     }
                     // GNU's non-interactive REPL jumps back to top level after
                     // rendering the error. catch.script.errors=TRUE keeps the
@@ -730,11 +731,20 @@ impl Session {
             // on the embedder's behalf is announced, never silent.
             let marker = "\n[captured console output truncated by runtime limit]";
             full.stdout.push_str(marker);
-            full.output.push_str(marker);
+            full.stdout_bytes.extend_from_slice(marker.as_bytes());
+            append_full_output_text(&mut full, marker);
             full.emission_output.push_str(marker);
         }
         full
     }
+}
+
+/// Append valid-UTF-8 diagnostic or delimiter text to the chronological
+/// transcript in both projections. GNU's transcript itself is bytes; the
+/// String lane remains the embedder-facing projection.
+fn append_full_output_text(full: &mut FullEval, text: &str) {
+    full.output.push_str(text);
+    full.output_bytes.extend_from_slice(text.as_bytes());
 }
 
 /// Append one drained console capture to every host-facing stream. The
@@ -743,12 +753,16 @@ impl Session {
 /// warning/error diagnostics eval_full appends at their task boundaries;
 /// `emission_output` deliberately remains the user-emission lane without
 /// those diagnostic renderings.
-fn append_capture_to_full(full: &mut FullEval, capture: (String, Vec<u8>, String, String)) {
-    let (chunk, chunk_bytes, messages, transcript) = capture;
+fn append_capture_to_full(
+    full: &mut FullEval,
+    capture: (String, Vec<u8>, String, String, Vec<u8>),
+) {
+    let (chunk, chunk_bytes, messages, transcript, transcript_bytes) = capture;
     full.stdout.push_str(&chunk);
     full.stdout_bytes.extend_from_slice(&chunk_bytes);
     full.stderr.push_str(&messages);
     full.output.push_str(&transcript);
+    full.output_bytes.extend_from_slice(&transcript_bytes);
     full.emission_output.push_str(&transcript);
 }
 
@@ -766,6 +780,10 @@ pub struct FullEval {
     pub stderr: String,
     /// Every emission in chronological order — the console transcript.
     pub output: String,
+    /// Byte-exact chronological transcript parallel to `output`. Native
+    /// Rscript transcripts are byte streams; invalid native bytes survive
+    /// here while the String lane projects them lossily for embedders.
+    pub output_bytes: Vec<u8>,
     /// User emissions in chronological order — stdout plus uncaptured
     /// message() output — without warning/error diagnostic rendering.
     /// Machine-compared host contracts use this lane when messages are part

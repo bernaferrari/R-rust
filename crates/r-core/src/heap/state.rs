@@ -384,6 +384,10 @@ pub struct IoState {
     pub message_output_bytes: Vec<u8>,
     /// Chronological console transcript across stdout and message emissions.
     pub transcript: String,
+    /// Byte-exact chronological transcript parallel to `transcript`. GNU's
+    /// console is a byte stream: invalid native bytes keep their order here
+    /// even though the String projection replaces them for embedders.
+    pub transcript_bytes: Vec<u8>,
     /// The LC_CTYPE locale selected when the session was initialized.
     pub locale_ctype: String,
     /// The LC_COLLATE locale selected when the session was initialized —
@@ -573,6 +577,7 @@ impl IoState {
             self.output_bytes_emitted += end;
             let bytes = &bytes[..end];
             self.output_bytes.extend_from_slice(bytes);
+            self.transcript_bytes.extend_from_slice(bytes);
             let projected = String::from_utf8_lossy(bytes);
             self.output.push_str(&projected);
             self.transcript.push_str(&projected);
@@ -607,6 +612,7 @@ impl IoState {
                 let added = self.message_output[before..].to_string();
                 self.message_output_bytes
                     .extend_from_slice(added.as_bytes());
+                self.transcript_bytes.extend_from_slice(added.as_bytes());
                 self.transcript.push_str(&added);
             }
             return;
@@ -626,6 +632,7 @@ impl IoState {
             if !message {
                 let added = &self.output.as_bytes()[before..];
                 self.output_bytes.extend_from_slice(added);
+                self.transcript_bytes.extend_from_slice(added);
                 self.transcript.push_str(&self.output[before..]);
             }
         }

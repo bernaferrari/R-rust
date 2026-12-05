@@ -30,7 +30,11 @@ fn main() {
     let mut session = r_runtime::value::session::Session::new();
     let full = session.eval_full(&code);
     let failed = full.error.is_some();
-    let emitted = io::stdout().lock().write_all(full.output.as_bytes());
+    // Rscript's redirected transcript is a byte stream, not a Unicode
+    // string. The byte lane preserves invalid native bytes in their exact
+    // chronological position while `full.output` remains the lossy embedder
+    // projection.
+    let emitted = io::stdout().lock().write_all(&full.output_bytes);
     if let Err(error) = emitted {
         eprintln!("failed to write conformance output: {error}");
         std::process::exit(2);
