@@ -297,6 +297,28 @@ pub fn par_primitive(
         heap.eval.visible = false;
         return named_list_owned(heap, interner, prior);
     }
+    // Named list restore: par(oldpar) applies every non-readonly entry
+    // and returns the prior values invisibly, matching GNU.
+    if let Some(&first) = positional.first()
+        && let Some(RObject::List(items)) = heap.object(first).cloned()
+    {
+        let list_names = get_attrib(heap, interner, first, "names")
+            .map(|id| string_vec(heap, interner, id))
+            .unwrap_or_default();
+        let mut prior: Vec<(String, ValueId)> = Vec::new();
+        for (name, v) in list_names.into_iter().zip(items) {
+            if name.is_empty() || PAR_READONLY.contains(&name.as_str()) {
+                continue;
+            }
+            let old_obj = par_query_obj(heap, interner, &name);
+            prior.push((name.clone(), old_obj));
+            if let Some(value) = parvalue_of(heap, interner, v) {
+                let _ = heap.graphics.apply(&name, &value);
+            }
+        }
+        heap.eval.visible = false;
+        return named_list_owned(heap, interner, prior);
+    }
     // Character vector reads: one string or several.
     if let Some(first) = positional.first() {
         let names = string_vec(heap, interner, *first);

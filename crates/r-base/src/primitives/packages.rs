@@ -759,12 +759,17 @@ pub fn source_primitive(
                 last = forced;
             }
             if echo && heap.eval.visible {
-                let text = r_core::print::format_value(heap, interner, last);
-                heap.emit(&text);
-                heap.emit(
-                    "
-",
-                );
+                let forced = heap.alloc(RObject::Promise {
+                    expr: last,
+                    env: caller_env,
+                    value: last,
+                });
+                let print_args = heap.alloc(RObject::Pairlist {
+                    car: forced,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                let _ = call_primitive(heap, interner, PRINT, print_args, caller_env)?;
             }
         }
         heap.eval.visible = false;
@@ -1027,9 +1032,17 @@ pub fn source_primitive(
                     last = forced;
                 }
                 if echo && print_eval && heap.eval.visible {
-                    let text = r_core::print::format_value(heap, interner, last);
-                    heap.emit(&text);
-                    heap.emit("\n");
+                    let forced = heap.alloc(RObject::Promise {
+                        expr: last,
+                        env: target_env,
+                        value: last,
+                    });
+                    let print_args = heap.alloc(RObject::Pairlist {
+                        car: forced,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    let _ = call_primitive(heap, interner, PRINT, print_args, target_env)?;
                 }
             }
             Err(sig) => {

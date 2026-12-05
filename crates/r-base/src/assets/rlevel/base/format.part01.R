@@ -55,6 +55,10 @@ format.pval <- function(pv, digits = max(1L, getOption("digits") - 2L),
 }
 
 
+format.factor <- function(x, ...)
+    format(structure(as.character(x), names = names(x),
+                     dim = dim(x), dimnames = dimnames(x)), ...)
+
 format.data.frame <- function(x, ..., justify = "none", cut.names = TRUE)
 {
     nc <- length(x)

@@ -609,6 +609,7 @@ pub fn call_primitive(
         && id != GRID_FN
         && id != RUG_FN
         && id != TRYCATCH
+        && id != WITH
     {
         heap.eval.visible = !matches!(
             id,
@@ -734,6 +735,191 @@ fn transpose_with_dimnames(
         return copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from);
     }
     Ok(result)
+}
+
+fn persp_external_graphics(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    rest: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let mut vals: Vec<ValueId> = Vec::new();
+    let mut cursor = rest;
+    while let Some((car, cdr, _)) = pairlist_parts(heap, cursor) {
+        if car != ValueId::MISSING {
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            vals.push(force_if_promise(heap, interner, evaluated)?);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let lims = |idx: usize| -> [f64; 2] {
+        let v = vals
+            .get(idx)
+            .and_then(|id| reals_of_value(heap, *id).ok())
+            .unwrap_or_default();
+        if v.len() >= 2 && v[0].is_finite() && v[1].is_finite() && v[1] != v[0] {
+            [v[0], v[1]]
+        } else {
+            [0.0, 1.0]
+        }
+    };
+    let scalar = |idx: usize, default: f64| -> f64 {
+        vals.get(idx)
+            .and_then(|id| first_real(heap, *id).ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(default)
+    };
+    let xlim = lims(3);
+    let ylim = lims(4);
+    let zlim = lims(5);
+    let theta = scalar(6, 0.0);
+    let phi = scalar(7, 15.0);
+    let r = scalar(8, 3.0_f64.sqrt());
+    let d = scalar(9, 1.0);
+    let scale = vals
+        .get(10)
+        .map(|id| logical_scalar(heap, *id))
+        .unwrap_or(true);
+    let expand = scalar(11, 1.0);
+
+    let matmul = |a: [[f64; 4]; 4], b: [[f64; 4]; 4]| -> [[f64; 4]; 4] {
+        let mut c = [[0.0; 4]; 4];
+        for i in 0..4 {
+            for j in 0..4 {
+                for k in 0..4 {
+                    c[i][j] += a[i][k] * b[k][j];
+                }
+            }
+        }
+        c
+    };
+    let ident = || -> [[f64; 4]; 4] {
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    };
+    let translate = |x: f64, y: f64, z: f64| -> [[f64; 4]; 4] {
+        let mut m = ident();
+        m[3][0] = x;
+        m[3][1] = y;
+        m[3][2] = z;
+        m
+    };
+    let scale_m = |x: f64, y: f64, z: f64| -> [[f64; 4]; 4] {
+        let mut m = ident();
+        m[0][0] = x;
+        m[1][1] = y;
+        m[2][2] = z;
+        m
+    };
+    let xrot = |deg: f64| -> [[f64; 4]; 4] {
+        let rad = deg * std::f64::consts::PI / 180.0;
+        let (s, c) = rad.sin_cos();
+        let mut m = ident();
+        m[1][1] = c;
+        m[1][2] = s;
+        m[2][1] = -s;
+        m[2][2] = c;
+        m
+    };
+    let yrot = |deg: f64| -> [[f64; 4]; 4] {
+        let rad = deg * std::f64::consts::PI / 180.0;
+        let (s, c) = rad.sin_cos();
+        let mut m = ident();
+        m[0][0] = c;
+        m[0][2] = -s;
+        m[2][0] = s;
+        m[2][2] = c;
+        m
+    };
+
+    let mut xs = 2.0 / (xlim[1] - xlim[0]);
+    let mut ys = 2.0 / (ylim[1] - ylim[0]);
+    let mut zs = 2.0 / (zlim[1] - zlim[0]);
+    if !scale {
+        let s = xs.min(ys).min(zs);
+        xs = s;
+        ys = s;
+        zs = s;
+    }
+    let mut vt = ident();
+    vt = matmul(
+        vt,
+        translate(
+            -0.5 * (xlim[0] + xlim[1]),
+            -0.5 * (ylim[0] + ylim[1]),
+            -0.5 * (zlim[0] + zlim[1]),
+        ),
+    );
+    vt = matmul(vt, scale_m(xs, ys, expand * zs));
+    vt = matmul(vt, xrot(-90.0));
+    vt = matmul(vt, yrot(-theta));
+    vt = matmul(vt, xrot(phi));
+    vt = matmul(vt, translate(0.0, 0.0, -r - d));
+    let mut p = ident();
+    p[2][3] = -1.0 / d;
+    vt = matmul(vt, p);
+
+    let (mut xmin, mut xmax) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &x in &xlim {
+        for &y in &ylim {
+            for &z in &zlim {
+                let u = x * vt[0][0] + y * vt[1][0] + z * vt[2][0] + vt[3][0];
+                let v = x * vt[0][1] + y * vt[1][1] + z * vt[2][1] + vt[3][1];
+                let w = x * vt[0][3] + y * vt[1][3] + z * vt[2][3] + vt[3][3];
+                if w != 0.0 {
+                    let px = u / w;
+                    let py = v / w;
+                    if px.is_finite() {
+                        xmin = xmin.min(px);
+                        xmax = xmax.max(px);
+                    }
+                    if py.is_finite() {
+                        ymin = ymin.min(py);
+                        ymax = ymax.max(py);
+                    }
+                }
+            }
+        }
+    }
+    if !xmin.is_finite() || !xmax.is_finite() || xmin == xmax {
+        xmin = -1.0;
+        xmax = 1.0;
+    }
+    if !ymin.is_finite() || !ymax.is_finite() || ymin == ymax {
+        ymin = -1.0;
+        ymax = 1.0;
+    }
+    let xlim_obj = heap.alloc(RObject::Real(vec![xmin, xmax]));
+    let ylim_obj = heap.alloc(RObject::Real(vec![ymin, ymax]));
+    let second = heap.alloc(RObject::Pairlist {
+        car: ylim_obj,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let win_args = heap.alloc(RObject::Pairlist {
+        car: xlim_obj,
+        cdr: second,
+        tag: ValueId::NIL,
+    });
+    let _ = plot_window_primitive(heap, interner, win_args, caller_env);
+
+    let mut flat = Vec::with_capacity(16);
+    for col in 0..4 {
+        for row in &vt {
+            flat.push(row[col]);
+        }
+    }
+    let mat = heap.alloc(RObject::Real(flat));
+    let dim = heap.alloc(RObject::Integer(vec![4, 4]));
+    copy_with_attrib(heap, interner, mat, "dim", dim).map_err(RSignal::from)
 }
 
 /// Dispatch primitives whose implementations already live behind helper
@@ -2009,6 +2195,34 @@ fn call_primitive_cold(
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
                                     let marked = heap.eval.debugged.contains(&ops[0]);
                                     return Ok(heap.alloc(RObject::Logical(vec![marked as i32])));
+                                }
+                                "is.primitive" => {
+                                    return call_primitive(
+                                        heap,
+                                        interner,
+                                        IS_PRIMITIVE,
+                                        inner_args,
+                                        caller_env,
+                                    );
+                                }
+                                "is.vector" => {
+                                    return call_primitive(
+                                        heap, interner, IS_VECTOR, inner_args, caller_env,
+                                    );
+                                }
+                                "is.unsorted" => {
+                                    return call_primitive(
+                                        heap,
+                                        interner,
+                                        IS_UNSORTED,
+                                        inner_args,
+                                        caller_env,
+                                    );
+                                }
+                                "is.loaded" => {
+                                    return call_primitive(
+                                        heap, interner, IS_LOADED, inner_args, caller_env,
+                                    );
                                 }
                                 "debug" | "debugonce" | "undebug" => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
@@ -3324,6 +3538,7 @@ fn call_primitive_cold(
                     ("tools", "delim_match") if values.len() == 2 => {
                         tools_delim_match_native_adapter(heap, interner, &values)
                     }
+                    ("graphics", "C_contourDef") => Ok(heap.alloc(RObject::Logical(vec![1]))),
                     _ if registration.package == "stats" => {
                         match dpq_entry_for(registration.symbol) {
                             Some(entry) => dpq_native_adapter(heap, interner, &values, entry),
@@ -3762,6 +3977,35 @@ fn call_primitive_cold(
                     family,
                     registration.symbol == "C_strWidth",
                 );
+            }
+            if let Some(registration) = native_registration_of(heap, operands[0])
+                && registration.package == "graphics"
+                && matches!(
+                    registration.symbol,
+                    "C_contour" | "C_filledcontour" | "C_image"
+                )
+            {
+                let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
+                let mut cursor = rest;
+                while let Some((car, cdr, _)) = pairlist_parts(heap, cursor) {
+                    if car != ValueId::MISSING {
+                        let evaluated = eval(heap, interner, car, caller_env)?;
+                        let _ = force_if_promise(heap, interner, evaluated)?;
+                    }
+                    if cdr == ValueId::NIL {
+                        break;
+                    }
+                    cursor = cdr;
+                }
+                heap.eval.visible = false;
+                return Ok(ValueId::NIL);
+            }
+            if let Some(registration) = native_registration_of(heap, operands[0])
+                && registration.package == "graphics"
+                && registration.symbol == "C_persp"
+            {
+                let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
+                return persp_external_graphics(heap, interner, rest, caller_env);
             }
             let name = string_operand(heap, interner, operands[0])
                 .unwrap_or_else(|| "unknown".to_string());

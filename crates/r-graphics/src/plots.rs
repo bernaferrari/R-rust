@@ -901,9 +901,122 @@ pub fn matplot_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) =
-        eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "type", "col"])?;
-    let input = slots[0].unwrap_or(ValueId::NIL);
+    // matlines/matpoints forward missing `x` or `y` promises into matplot(),
+    // so walk the raw argument list tolerating missing arguments and honoring
+    // `add = TRUE`.
+    let mut x_arg: Option<ValueId> = None;
+    let mut y_arg: Option<ValueId> = None;
+    let mut add = false;
+    let mut positional: Vec<Option<ValueId>> = Vec::new();
+    let mut cursor = args;
+    let is_missing_arg_expr = |heap: &Heap, mut expr: ValueId, mut env: ValueId| -> bool {
+        for _ in 0..32 {
+            if expr == ValueId::MISSING {
+                return true;
+            }
+            match heap.object(expr) {
+                Some(RObject::Symbol { name, .. }) => {
+                    let Some((found_env, binding)) = r_core::env::lookup(heap, env, *name) else {
+                        return false;
+                    };
+                    if binding.value == ValueId::MISSING
+                        && heap.eval.missing_formals.contains(&(found_env, *name))
+                    {
+                        return true;
+                    }
+                    if let Some(RObject::Promise {
+                        expr: pexpr,
+                        env: penv,
+                        value,
+                    }) = heap.object(binding.value)
+                    {
+                        if *value == ValueId::MISSING {
+                            return true;
+                        }
+                        if *value == ValueId::UNBOUND {
+                            expr = *pexpr;
+                            env = *penv;
+                            continue;
+                        }
+                    }
+                    return false;
+                }
+                Some(RObject::Promise {
+                    expr: pexpr,
+                    env: penv,
+                    value,
+                }) => {
+                    if *value == ValueId::MISSING {
+                        return true;
+                    }
+                    if *value == ValueId::UNBOUND {
+                        expr = *pexpr;
+                        env = *penv;
+                        continue;
+                    }
+                    return false;
+                }
+                _ => return false,
+            }
+        }
+        false
+    };
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = if is_missing_arg_expr(heap, car, caller_env) {
+            None
+        } else {
+            match eval(heap, interner, car, caller_env) {
+                Ok(v) => match force_if_promise(heap, interner, v) {
+                    Ok(val) if val != ValueId::MISSING => Some(val),
+                    Ok(_) => None,
+                    Err(RSignal::Error(
+                        EvalError::MissingArgument(_) | EvalError::GetMissingArgument(_),
+                    )) => None,
+                    Err(err) => return Err(err),
+                },
+                Err(RSignal::Error(
+                    EvalError::MissingArgument(_) | EvalError::GetMissingArgument(_),
+                )) => None,
+                Err(err) => return Err(err),
+            }
+        };
+        match tag_name.as_deref() {
+            Some("x") => x_arg = evaluated,
+            Some("y") => y_arg = evaluated,
+            Some("add") => {
+                if let Some(v) = evaluated {
+                    add = logical_scalar(heap, v);
+                }
+            }
+            None => positional.push(evaluated),
+            _ => {}
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if x_arg.is_none() && !positional.is_empty() {
+        x_arg = positional.remove(0);
+    }
+    if y_arg.is_none() && !positional.is_empty() {
+        y_arg = positional.remove(0);
+    }
+    let (explicit_x, input) = match (x_arg, y_arg) {
+        (Some(x), Some(y)) => (Some(x), y),
+        (Some(x), None) => (None, x),
+        (None, Some(y)) => (None, y),
+        (None, None) => {
+            return Err(EvalError::Condition(
+                "must specify at least one of 'x' and 'y'".to_string(),
+            )
+            .into());
+        }
+    };
     // Columns spread from the dim attribute exactly as GNU's matrix
     // handling; a bare vector is one column.
     let (vals, nrow, ncol) = if let Some(dim_id) = get_attrib(heap, interner, input, "dim") {
@@ -926,7 +1039,16 @@ pub fn matplot_primitive(
         let n = v.len();
         (v, n, 1)
     };
-    let xs: Vec<f64> = (1..=nrow).map(|i| i as f64).collect();
+    let xs: Vec<f64> = if let Some(xv) = explicit_x {
+        let xvals = reals_of_value(heap, xv).map_err(RSignal::from)?;
+        if xvals.len() >= nrow {
+            xvals[..nrow].to_vec()
+        } else {
+            (1..=nrow).map(|i| i as f64).collect()
+        }
+    } else {
+        (1..=nrow).map(|i| i as f64).collect()
+    };
     let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
         heap.alloc(RObject::Pairlist {
             car: v,
@@ -934,25 +1056,37 @@ pub fn matplot_primitive(
             tag: ValueId::NIL,
         })
     };
-    // Frame over the full ranges exactly as matplot's internal plot.
-    let ymin = vals
-        .iter()
-        .copied()
-        .filter(|y| y.is_finite())
-        .fold(f64::INFINITY, f64::min);
-    let ymax = vals
-        .iter()
-        .copied()
-        .filter(|y| y.is_finite())
-        .fold(f64::NEG_INFINITY, f64::max);
-    plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
-    let xlim_obj = heap.alloc(RObject::Real(vec![1.0, nrow as f64]));
-    let ylim_obj = heap.alloc(RObject::Real(vec![ymin, ymax]));
-    let win_args = {
-        let second = cell(ylim_obj, ValueId::NIL, heap);
-        cell(xlim_obj, second, heap)
-    };
-    plot_window_primitive(heap, interner, win_args, caller_env)?;
+    if !add {
+        // Frame over the full ranges exactly as matplot's internal plot.
+        let xmin = xs
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        let xmax = xs
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .fold(f64::NEG_INFINITY, f64::max);
+        let ymin = vals
+            .iter()
+            .copied()
+            .filter(|y| y.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        let ymax = vals
+            .iter()
+            .copied()
+            .filter(|y| y.is_finite())
+            .fold(f64::NEG_INFINITY, f64::max);
+        plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
+        let xlim_obj = heap.alloc(RObject::Real(vec![xmin, xmax]));
+        let ylim_obj = heap.alloc(RObject::Real(vec![ymin, ymax]));
+        let win_args = {
+            let second = cell(ylim_obj, ValueId::NIL, heap);
+            cell(xlim_obj, second, heap)
+        };
+        plot_window_primitive(heap, interner, win_args, caller_env)?;
+    }
     // Each column a series, colors cycling through the palette
     // positions 1:6 exactly as GNU's default col.
     for c in 0..ncol {

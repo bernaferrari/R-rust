@@ -3446,40 +3446,87 @@ pub(crate) fn print_builtin(
             }
             let method_name = format!("print.{cls}");
             let sym = interner.intern_symbol(&method_name);
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-                let method = binding.value;
-                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                    // Forward the original expressions. Only x has been forced to select the method.
-                    let promise = heap.alloc(RObject::Promise {
-                        expr,
-                        env: caller_env,
-                        value: source,
-                    });
-                    let mut node = ValueId::NIL;
-                    for (index, &(car, tag)) in arguments.iter().enumerate().rev() {
-                        node = heap.alloc(RObject::Pairlist {
-                            car: if index == receiver { promise } else { car },
-                            cdr: node,
-                            tag,
-                        });
+            let mut method_found = r_core::env::lookup(heap, caller_env, sym)
+                .and_then(|(_, binding)| force_if_promise(heap, interner, binding.value).ok())
+                .filter(|m| matches!(heap.object(*m), Some(RObject::Closure { .. })));
+            if method_found.is_none() {
+                let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+                let mut namespaces: Vec<ValueId> = Vec::new();
+                for name in [
+                    "base",
+                    "stats",
+                    "graphics",
+                    "grDevices",
+                    "utils",
+                    "datasets",
+                    "methods",
+                ] {
+                    if let Some(&ns) = heap.packages.package_registry.get(name) {
+                        namespaces.push(ns);
                     }
-                    // GNU's applyMethod arrangement exactly: the visible
-                    // call head stays the method-name symbol, error
-                    // attribution deparssing `print.zz(x)` exactly as the
-                    // oracle arranges.
-                    let head = heap.alloc(RObject::Symbol {
-                        name: sym,
-                        value: ValueId::NIL,
-                        internal: ValueId::NIL,
-                    });
-                    let call = heap.alloc(RObject::Language {
-                        car: head,
-                        cdr: node,
-                        tag: ValueId::NIL,
-                    });
-                    let result = eval(heap, interner, call, caller_env)?;
-                    return force_if_promise(heap, interner, result);
                 }
+                let mut extra: Vec<(&String, ValueId)> = heap
+                    .packages
+                    .package_registry
+                    .iter()
+                    .filter(|(k, _)| {
+                        !matches!(
+                            k.as_str(),
+                            "base"
+                                | "stats"
+                                | "graphics"
+                                | "grDevices"
+                                | "utils"
+                                | "datasets"
+                                | "methods"
+                        )
+                    })
+                    .map(|(k, &v)| (k, v))
+                    .collect();
+                extra.sort_by_key(|(k, _)| k.as_str());
+                namespaces.extend(extra.into_iter().map(|(_, ns)| ns));
+                for ns in namespaces {
+                    if let Some(tb) = r_core::env::lookup_in_frame(heap, ns, table_sym)
+                        && let Ok(table) = force_if_promise(heap, interner, tb.value)
+                        && let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym)
+                        && let Ok(m) = force_if_promise(heap, interner, binding.value)
+                        && matches!(heap.object(m), Some(RObject::Closure { .. }))
+                    {
+                        method_found = Some(m);
+                        break;
+                    }
+                }
+            }
+            if let Some(method) = method_found {
+                // Forward the original expressions. Only x has been forced to select the method.
+                let promise = heap.alloc(RObject::Promise {
+                    expr,
+                    env: caller_env,
+                    value: source,
+                });
+                let mut node = ValueId::NIL;
+                for (index, &(car, tag)) in arguments.iter().enumerate().rev() {
+                    node = heap.alloc(RObject::Pairlist {
+                        car: if index == receiver { promise } else { car },
+                        cdr: node,
+                        tag,
+                    });
+                }
+                let remaining: Vec<String> = classes[class_index + 1..].to_vec();
+                heap.eval
+                    .s3_dispatch
+                    .push(("print".to_string(), source, remaining));
+                let result = dispatch::s3_apply_args_named(
+                    heap,
+                    interner,
+                    method,
+                    node,
+                    caller_env,
+                    Some(sym),
+                );
+                heap.eval.s3_dispatch.pop();
+                let result = result?;
+                return force_if_promise(heap, interner, result);
             }
         }
     }

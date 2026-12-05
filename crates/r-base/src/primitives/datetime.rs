@@ -713,15 +713,12 @@ pub fn as_posixlt_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let raw = raw_args(heap, args);
-    let mut operands: Vec<ValueId> = Vec::new();
-    for expr in &raw {
-        let v = eval(heap, interner, *expr, caller_env)?;
-        operands.push(force_if_promise(heap, interner, v)?);
-    }
-    if operands.is_empty() {
-        return Err(EvalError::TypeError("as.POSIXlt requires input").into());
-    }
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "tz"])?;
+    let x_operand = slots[0].ok_or(EvalError::TypeError("as.POSIXlt requires input"))?;
+    let operands = match slots[1] {
+        Some(tz_val) => vec![x_operand, tz_val],
+        None => vec![x_operand],
+    };
     let mut zone = match operands.get(1) {
         Some(v) => string_operand(heap, interner, *v).unwrap_or_default(),
         None => String::new(),

@@ -1024,6 +1024,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("catch.script.errors", RObject::Logical(vec![0])),
             ("show.coef.Pvalues", RObject::Logical(vec![1])),
             ("show.signif.stars", RObject::Logical(vec![1])),
+            ("add.smooth", RObject::Logical(vec![1])),
         ] {
             let id = heap.alloc(value);
             seeded.push((key.to_string(), id));

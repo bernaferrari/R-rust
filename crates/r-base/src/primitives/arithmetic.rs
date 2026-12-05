@@ -3323,39 +3323,81 @@ pub fn is_na_primitive(
             .iter()
             .map(|x| (interner.string_text(*x) == "\0NA") as i32)
             .collect(),
-        // GNU's data-frame lattice exactly — list inputs mapping every
-        // column through missingness and binding into a logical matrix
-        // exactly as is.na.data.frame arranges.
-        Some(RObject::List(cols)) => {
-            let cols = cols.clone();
-            if cols.is_empty() {
-                return Err(EvalError::TypeError("is.na requires a vector").into());
-            }
-            let mut col_flags: Vec<Vec<i32>> = Vec::new();
-            let mut nrow = 0usize;
-            for col in &cols {
-                let inner = is_na_primitive(heap, interner, *col)?;
-                match heap.object(inner) {
-                    Some(RObject::Logical(v)) => {
-                        col_flags.push(v.clone());
-                        nrow = v.len().max(nrow);
+        Some(RObject::Nil) => Vec::new(),
+        Some(RObject::Raw(v)) => vec![0; v.len()],
+        Some(RObject::Expression(items)) => vec![0; items.len()],
+        // GNU's data-frame vs generic list lattice: data frames map every
+        // column through missingness into a logical matrix (is.na.data.frame),
+        // while plain lists test each element for scalar atomic NA.
+        Some(RObject::List(items)) => {
+            let items = items.clone();
+            if class_contains(heap, interner, value, "data.frame") {
+                let ncol = items.len();
+                let mut col_flags: Vec<Vec<i32>> = Vec::with_capacity(ncol);
+                let mut nrow = data_frame_shape(heap, interner, value)
+                    .map(|(r, _)| r)
+                    .unwrap_or(0);
+                for col in &items {
+                    let inner = is_na_primitive(heap, interner, *col)?;
+                    match heap.object(inner) {
+                        Some(RObject::Logical(v)) => {
+                            nrow = v.len().max(nrow);
+                            col_flags.push(v.clone());
+                        }
+                        _ => col_flags.push(vec![0; nrow]),
                     }
-                    _ => return Err(EvalError::TypeError("is.na requires a vector").into()),
                 }
-            }
-            let ncol = cols.len();
-            // column-major fill exactly as R's matrix arrangement arranges
-            let mut outm: Vec<i32> = vec![0; nrow * ncol];
-            for (j, flags) in col_flags.iter().enumerate() {
-                for (i, f) in flags.iter().enumerate() {
-                    outm[j * nrow + i] = *f;
+                let mut outm: Vec<i32> = vec![0; nrow * ncol];
+                for (j, flags) in col_flags.iter().enumerate() {
+                    for (i, f) in flags.iter().enumerate() {
+                        outm[j * nrow + i] = *f;
+                    }
                 }
+                let mat = heap.alloc(RObject::Logical(outm));
+                let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
+                return copy_with_attrib(heap, interner, mat, "dim", dims).map_err(RSignal::from);
             }
-            let mat = heap.alloc(RObject::Logical(outm));
-            let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
-            return copy_with_attrib(heap, interner, mat, "dim", dims).map_err(RSignal::from);
+            items
+                .iter()
+                .map(|&item| match heap.object(item) {
+                    Some(RObject::Logical(v)) | Some(RObject::Integer(v)) if v.len() == 1 => {
+                        (v[0] == r_core::object::NA_INTEGER) as i32
+                    }
+                    Some(RObject::Real(v)) if v.len() == 1 => v[0].is_nan() as i32,
+                    Some(RObject::Complex(v)) if v.len() == 1 => {
+                        (v[0].r.is_nan() || v[0].i.is_nan()) as i32
+                    }
+                    Some(RObject::String(v)) if v.len() == 1 => {
+                        (interner.string_text(v[0]) == "\0NA") as i32
+                    }
+                    _ => 0,
+                })
+                .collect()
         }
-        _ => return Err(EvalError::TypeError("is.na requires a vector").into()),
+        Some(RObject::Pairlist { .. }) => {
+            let mut flags = Vec::new();
+            let mut cursor = value;
+            while let Some((car, cdr, _)) = pairlist_parts(heap, cursor) {
+                let is_scalar_na = match heap.object(car) {
+                    Some(RObject::Logical(v)) | Some(RObject::Integer(v)) if v.len() == 1 => {
+                        v[0] == r_core::object::NA_INTEGER
+                    }
+                    Some(RObject::Real(v)) if v.len() == 1 => v[0].is_nan(),
+                    Some(RObject::Complex(v)) if v.len() == 1 => v[0].r.is_nan() || v[0].i.is_nan(),
+                    Some(RObject::String(v)) if v.len() == 1 => {
+                        interner.string_text(v[0]) == "\0NA"
+                    }
+                    _ => false,
+                };
+                flags.push(is_scalar_na as i32);
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+            }
+            flags
+        }
+        _ => vec![0],
     };
     // GNU's attribute lattice exactly — names, dim and dimnames riding
     // the logical result on atomic input, unrelated attributes never

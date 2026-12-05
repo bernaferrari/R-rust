@@ -206,3 +206,30 @@ assign("round", function(x, digits = 0, ...) UseMethod("round"), envir = .Generi
 assign("signif", function(x, digits=6) UseMethod("signif"), envir = .GenericArgsEnv)
 assign("trunc", function(x, ...) UseMethod("trunc"), envir = .GenericArgsEnv)
 assign("as.numeric", .GenericArgsEnv$as.double, envir = .GenericArgsEnv)
+
+.userHooksEnv <- new.env(hash = TRUE, parent = emptyenv())
+
+getHook <- function(hookName)
+    get0(hookName, envir = .userHooksEnv, inherits = FALSE, ifnotfound = list())
+
+setHook <- function(hookName, value, action = c("append", "prepend", "replace"))
+{
+    action <- match.arg(action)
+    old <- getHook(hookName)
+    new <- switch(action,
+                  append = c(old, value),
+                  prepend = c(value, old),
+                  replace = if (is.null(value) || is.list(value)) value else list(value))
+    if (length(new))
+        assign(hookName, new, envir = .userHooksEnv, inherits = FALSE)
+    else if (exists(hookName, envir = .userHooksEnv, inherits = FALSE))
+        remove(list = hookName, envir = .userHooksEnv, inherits = FALSE)
+    invisible()
+}
+
+packageEvent <- function(pkgname, event = c("onLoad", "attach", "detach", "onUnload"))
+{
+    event <- match.arg(event)
+    pkgname <- strsplit(pkgname, "_", fixed = TRUE)[[1L]][1L]
+    paste("UserHook", pkgname, event, sep = "::")
+}
