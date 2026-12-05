@@ -970,6 +970,98 @@ pub fn r_zoo(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
+/// GNU's integer-valued random draw allocation (stats/src/random.c):
+/// return an integer vector (`NA_integer_` on NaN) whenever all finite
+/// draws fit in 32-bit signed integers; promote to double if any draw
+/// exceeds `INT_MAX`.
+fn alloc_discrete_draws(heap: &mut Heap, draws: Vec<f64>) -> ValueId {
+    let fits_i32 = draws
+        .iter()
+        .all(|&x| x.is_nan() || (x >= -(i32::MAX as f64) && x <= i32::MAX as f64));
+    if fits_i32 {
+        let ints: Vec<i32> = draws
+            .into_iter()
+            .map(|x| {
+                if x.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else {
+                    x as i32
+                }
+            })
+            .collect();
+        heap.alloc(RObject::Integer(ints))
+    } else {
+        heap.alloc(RObject::Real(draws))
+    }
+}
+
+/// Shared vectorized generator for integer-valued distributions (`rbinom`,
+/// `rpois`, `rgeom`): same recycling and warning semantics as `r_zoo`,
+/// returning `INTSXP` (with `NA_integer_` on NaN) unless a draw overflows
+/// `INT_MAX`.
+fn r_discrete_zoo(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    param_names: &[&str],
+    defaults: &[f64],
+    draw: impl Fn(&mut dyn FnMut() -> f64, &mut r_math::state::MathState, &[f64]) -> f64,
+) -> EvalResult {
+    let mut names: Vec<&str> = vec!["n"];
+    names.extend_from_slice(param_names);
+    let slots = eval_matched_args(heap, interner, args, caller_env, &names)?;
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
+    let mut params: Vec<Vec<f64>> = Vec::with_capacity(param_names.len());
+    for (index, _name) in param_names.iter().enumerate() {
+        let values = match slots[index + 1] {
+            Some(value) => reals_of_value(heap, value)?,
+            None => vec![defaults[index]],
+        };
+        params.push(values);
+    }
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    if params.iter().any(Vec::is_empty) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER; n])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    import_random_seed(heap, interner, caller_env)?;
+    let mut draw_params = vec![0.0; params.len()];
+    for i in 0..n {
+        for (p, values) in draw_params.iter_mut().zip(&params) {
+            *p = values[i % values.len()];
+        }
+        out.push(draw(&mut || heap.rng.unif(), &mut heap.math, &draw_params));
+    }
+    if out.iter().any(|v| v.is_nan()) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+    }
+    sync_random_seed(heap, interner, caller_env);
+    Ok(alloc_discrete_draws(heap, out))
+}
+
+macro_rules! discrete_zoo_primitive {
+    ($name:ident, [$($param:literal),+], [$($default:expr),+], $draw:expr) => {
+        pub fn $name(
+            heap: &mut Heap,
+            interner: &mut SymbolInterner,
+            args: ValueId,
+            caller_env: ValueId,
+        ) -> EvalResult {
+            r_discrete_zoo(heap, interner, args, caller_env, &[$($param),+], &[$($default),+], $draw)
+        }
+    };
+}
+
 macro_rules! zoo_primitive {
     ($name:ident, [$($param:literal),+], [$($default:expr),+], $draw:expr) => {
         pub fn $name(
@@ -983,7 +1075,7 @@ macro_rules! zoo_primitive {
     };
 }
 
-zoo_primitive!(
+discrete_zoo_primitive!(
     rbinom_primitive,
     ["size", "prob"],
     [1.0, 0.5],
@@ -991,7 +1083,7 @@ zoo_primitive!(
         r_math::dist::binomial::rbinom(rng, ms, ps[0], ps[1])
     }
 );
-zoo_primitive!(
+discrete_zoo_primitive!(
     rpois_primitive,
     ["lambda"],
     [1.0],
@@ -999,25 +1091,169 @@ zoo_primitive!(
         r_math::dist::poisson::rpois(rng, ms, ps[0])
     }
 );
-zoo_primitive!(
-    rbeta_primitive,
-    ["shape1", "shape2"],
-    [1.0, 1.0],
-    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::beta::rbeta(rng, ms, ps[0], ps[1])
+/// rbeta(n, shape1, shape2, ncp = 0) — GNU's distn.R arrangement:
+/// central `rbeta` when `ncp` is omitted; otherwise
+/// `X <- rchisq(n, 2*shape1, ncp = ncp); X / (X + rchisq(n, 2*shape2))`.
+pub fn rbeta_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["n", "shape1", "shape2", "ncp"],
+    )?;
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
+    let shape1s = match slots[1] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let shape2s = match slots[2] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let ncps = match slots[3] {
+        Some(v) => Some(reals_of_value(heap, v)?),
+        None => None,
+    };
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
-);
-zoo_primitive!(
-    rchisq_primitive,
-    ["df"],
-    [1.0],
-    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::chisq::rchisq(rng, ms, ps[0])
+    let empty_param =
+        shape1s.is_empty() || shape2s.is_empty() || ncps.as_ref().is_some_and(Vec::is_empty);
+    if empty_param {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Real(vec![
+            f64::from_bits(
+                r_core::object::NA_REAL_BITS
+            );
+            n
+        ])));
     }
-);
-/// rt(n, df, ncp) — GNU's noncentral arrangement exactly: the numerator
-/// normal shifted by ncp, central when ncp is absent or zero. The
-/// stream order normal-then-chisquare is unchanged either way.
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    import_random_seed(heap, interner, caller_env)?;
+    let mut warned = false;
+    match &ncps {
+        None => {
+            for i in 0..n {
+                let s1 = shape1s[i % shape1s.len()];
+                let s2 = shape2s[i % shape2s.len()];
+                let val =
+                    r_math::dist::beta::rbeta(&mut || heap.rng.unif(), &mut heap.math, s1, s2);
+                if val.is_nan() {
+                    warned = true;
+                }
+                out.push(val);
+            }
+        }
+        Some(nv) => {
+            let mut xs = Vec::with_capacity(n);
+            for i in 0..n {
+                let s1 = shape1s[i % shape1s.len()];
+                let ncp = nv[i % nv.len()];
+                let x = r_math::dist::nchisq::rnchisq(
+                    &mut || heap.rng.unif(),
+                    &mut heap.math,
+                    2.0 * s1,
+                    ncp,
+                );
+                if x.is_nan() {
+                    warned = true;
+                }
+                xs.push(x);
+            }
+            for (i, x) in xs.into_iter().enumerate() {
+                let s2 = shape2s[i % shape2s.len()];
+                let y =
+                    r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, 2.0 * s2);
+                if y.is_nan() {
+                    warned = true;
+                }
+                let val = x / (x + y);
+                if val.is_nan() {
+                    warned = true;
+                }
+                out.push(val);
+            }
+        }
+    }
+    if warned {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+    }
+    sync_random_seed(heap, interner, caller_env);
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// rchisq(n, df, ncp = 0) — GNU's distn.R arrangement: central `rchisq`
+/// when `ncp` is omitted; `rnchisq(n, df, ncp)` when `ncp` is supplied.
+pub fn rchisq_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "df", "ncp"])?;
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
+    let dfs = match slots[1] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let ncps = match slots[2] {
+        Some(v) => Some(reals_of_value(heap, v)?),
+        None => None,
+    };
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    if dfs.is_empty() || ncps.as_ref().is_some_and(Vec::is_empty) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Real(vec![
+            f64::from_bits(
+                r_core::object::NA_REAL_BITS
+            );
+            n
+        ])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    import_random_seed(heap, interner, caller_env)?;
+    for i in 0..n {
+        let df = dfs[i % dfs.len()];
+        let draw = match &ncps {
+            Some(nv) => r_math::dist::nchisq::rnchisq(
+                &mut || heap.rng.unif(),
+                &mut heap.math,
+                df,
+                nv[i % nv.len()],
+            ),
+            None => r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, df),
+        };
+        out.push(draw);
+    }
+    if out.iter().any(|v| v.is_nan()) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+    }
+    sync_random_seed(heap, interner, caller_env);
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// rt(n, df, ncp) — GNU's distn.R arrangement: central `rt` when `ncp`
+/// is omitted; otherwise `rnorm(n, ncp) / sqrt(rchisq(n, df) / df)`.
 pub fn rt_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1025,53 +1261,81 @@ pub fn rt_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "df", "ncp"])?;
-    let n = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
-    let dfs = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let ncps = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty());
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
+    let dfs = match slots[1] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let ncps = match slots[2] {
+        Some(v) => Some(reals_of_value(heap, v)?),
+        None => None,
+    };
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    if dfs.is_empty() || ncps.as_ref().is_some_and(Vec::is_empty) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Real(vec![
+            f64::from_bits(
+                r_core::object::NA_REAL_BITS
+            );
+            n
+        ])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(n.min(10_000_000));
-    {
-        let rng = &mut heap.rng;
-        let mut unif = move || rng.unif();
-        for i in 0..n.min(10_000_000) {
-            let df = dfs[i % dfs.len()];
-            let draw = match &ncps {
-                Some(nv) => {
-                    let ncp = nv[i % nv.len()];
-                    if isnan_rt(df) || df <= 0.0 {
-                        r_math::dist::t_dist::rt(&mut unif, &mut heap.math, df)
-                    } else {
-                        let num = r_math::dist::normal::norm_rand(&mut unif) + ncp;
-                        num / (r_math::dist::chisq::rchisq_inner(&mut unif, &mut heap.math, df)
-                            / df)
-                            .sqrt()
-                    }
+    let mut warned = false;
+    match &ncps {
+        None => {
+            for i in 0..n {
+                let df = dfs[i % dfs.len()];
+                let draw = r_math::dist::t_dist::rt(&mut || heap.rng.unif(), &mut heap.math, df);
+                if draw.is_nan() {
+                    warned = true;
                 }
-                None => r_math::dist::t_dist::rt(&mut unif, &mut heap.math, df),
-            };
-            out.push(draw);
+                out.push(draw);
+            }
         }
+        Some(nv) => {
+            let mut nums = Vec::with_capacity(n);
+            for i in 0..n {
+                let ncp = nv[i % nv.len()];
+                let num = r_math::dist::normal::rnorm(&mut || heap.rng.unif(), ncp, 1.0);
+                if num.is_nan() {
+                    warned = true;
+                }
+                nums.push(num);
+            }
+            for (i, num) in nums.into_iter().enumerate() {
+                let df = dfs[i % dfs.len()];
+                let chi = r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, df);
+                if chi.is_nan() {
+                    warned = true;
+                }
+                let draw = num / (chi / df).sqrt();
+                if draw.is_nan() {
+                    warned = true;
+                }
+                out.push(draw);
+            }
+        }
+    }
+    if warned {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 
-fn isnan_rt(x: f64) -> bool {
-    x.is_nan()
-}
-
-/// rf(n, df1, df2, ncp) — GNU's noncentral arrangement exactly: an
-/// absent ncp uses the central stream lattice, while a supplied ncp
-/// routes through rnchisq exactly as rnf arranges.
+/// rf(n, df1, df2, ncp) — GNU's distn.R arrangement: central `rf` when
+/// `ncp` is omitted; otherwise
+/// `(rchisq(n, df1, ncp = ncp) / df1) / (rchisq(n, df2) / df2)`.
 pub fn rf_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1085,42 +1349,86 @@ pub fn rf_primitive(
         caller_env,
         &["n", "df1", "df2", "ncp"],
     )?;
-    let n = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
-    let df1s = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let df2s = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let ncps = slots[3]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty());
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
+    let df1s = match slots[1] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let df2s = match slots[2] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let ncps = match slots[3] {
+        Some(v) => Some(reals_of_value(heap, v)?),
+        None => None,
+    };
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    if df1s.is_empty() || df2s.is_empty() || ncps.as_ref().is_some_and(Vec::is_empty) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Real(vec![
+            f64::from_bits(
+                r_core::object::NA_REAL_BITS
+            );
+            n
+        ])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(n.min(10_000_000));
-    {
-        let rng = &mut heap.rng;
-        let mut unif = move || rng.unif();
-        for i in 0..n.min(10_000_000) {
-            let df1 = df1s[i % df1s.len()];
-            let df2 = df2s[i % df2s.len()];
-            let draw = match &ncps {
-                Some(nv) => r_math::dist::nf_dist::rnf_inner(
-                    &mut unif,
+    let mut warned = false;
+    match &ncps {
+        None => {
+            for i in 0..n {
+                let df1 = df1s[i % df1s.len()];
+                let df2 = df2s[i % df2s.len()];
+                let draw =
+                    r_math::dist::f_dist::rf(&mut || heap.rng.unif(), &mut heap.math, df1, df2);
+                if draw.is_nan() {
+                    warned = true;
+                }
+                out.push(draw);
+            }
+        }
+        Some(nv) => {
+            let mut nums = Vec::with_capacity(n);
+            for i in 0..n {
+                let df1 = df1s[i % df1s.len()];
+                let ncp = nv[i % nv.len()];
+                let chi1 = r_math::dist::nchisq::rnchisq(
+                    &mut || heap.rng.unif(),
                     &mut heap.math,
                     df1,
-                    df2,
-                    nv[i % nv.len()],
-                ),
-                None => r_math::dist::f_dist::rf(&mut unif, &mut heap.math, df1, df2),
-            };
-            out.push(draw);
+                    ncp,
+                );
+                if chi1.is_nan() {
+                    warned = true;
+                }
+                nums.push(chi1 / df1);
+            }
+            for (i, num) in nums.into_iter().enumerate() {
+                let df2 = df2s[i % df2s.len()];
+                let chi2 =
+                    r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, df2);
+                if chi2.is_nan() {
+                    warned = true;
+                }
+                let draw = num / (chi2 / df2);
+                if draw.is_nan() {
+                    warned = true;
+                }
+                out.push(draw);
+            }
         }
+    }
+    if warned {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
@@ -1149,7 +1457,7 @@ zoo_primitive!(
         r_math::dist::cauchy::rcauchy(rng, ps[0], ps[1])
     }
 );
-zoo_primitive!(
+discrete_zoo_primitive!(
     rgeom_primitive,
     ["prob"],
     [0.5],
@@ -1165,9 +1473,9 @@ zoo_primitive!(
         r_math::dist::weibull::rweibull(rng, ps[0], ps[1])
     }
 );
-/// rnbinom(n, size, prob, mu) — GNU's alternative parameterization
-/// exactly: mu substitutes for prob through size/(size+mu), the
-/// prob-parameterized draw arrangement unchanged otherwise.
+/// rnbinom(n, size, prob, mu) — GNU's distn.R arrangement: when `mu` is
+/// supplied, route directly to `rnbinom_mu` (preserving `size = Inf` and
+/// large-`size` Poisson limits); reject specifying both `prob` and `mu`.
 pub fn rnbinom_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1181,55 +1489,65 @@ pub fn rnbinom_primitive(
         caller_env,
         &["n", "size", "prob", "mu"],
     )?;
-    let n = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
-    let sizes = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let probs = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty());
-    let mus = slots[3]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty());
+    if slots[2].is_some() && slots[3].is_some() {
+        return Err(EvalError::TypeError("'prob' and 'mu' both specified").into());
+    }
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
+    let sizes = match slots[1] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let probs = match slots[2] {
+        Some(v) => Some(reals_of_value(heap, v)?),
+        None => None,
+    };
+    let mus = match slots[3] {
+        Some(v) => Some(reals_of_value(heap, v)?),
+        None => None,
+    };
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    let empty_param = sizes.is_empty()
+        || probs.as_ref().is_some_and(Vec::is_empty)
+        || mus.as_ref().is_some_and(Vec::is_empty);
+    if empty_param {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER; n])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(n.min(10_000_000));
     {
         let rng = &mut heap.rng;
         let mut unif = move || rng.unif();
-        for i in 0..n.min(10_000_000) {
+        for i in 0..n {
             let size = sizes[i % sizes.len()];
-            let prob = match (&probs, &mus) {
-                (Some(pv), _) => Some(pv[i % pv.len()]),
-                (None, Some(mv)) => {
-                    let mu = mv[i % mv.len()];
-                    if size + mu > 0.0 {
-                        Some(size / (size + mu))
-                    } else {
-                        Some(f64::NAN)
-                    }
+            let draw = match (&probs, &mus) {
+                (Some(pv), None) => {
+                    r_math::dist::nbinom::rnbinom(&mut unif, &mut heap.math, size, pv[i % pv.len()])
                 }
-                (None, None) => None,
+                (None, Some(mv)) => r_math::dist::nbinom::rnbinom_mu(
+                    &mut unif,
+                    &mut heap.math,
+                    size,
+                    mv[i % mv.len()],
+                ),
+                _ => f64::NAN,
             };
-            // GNU's arrangement exactly — the missing-prob-and-mu error
-            // never engages here since eval_matched_args arranges the
-            // required-argument error upstream; the draw consumes the
-            // stream identically either way.
-            let p = prob.unwrap_or(f64::NAN);
-            out.push(r_math::dist::nbinom::rnbinom(
-                &mut unif,
-                &mut heap.math,
-                size,
-                p,
-            ));
+            out.push(draw);
         }
     }
+    if out.iter().any(|v| v.is_nan()) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+    }
     sync_random_seed(heap, interner, caller_env);
-    Ok(heap.alloc(RObject::Real(out)))
+    Ok(alloc_discrete_draws(heap, out))
 }
 
 /// rgamma(n, shape, rate, scale) — GNU's parameterization exactly: scale
@@ -1247,28 +1565,45 @@ pub fn rgamma_primitive(
         caller_env,
         &["n", "shape", "rate", "scale"],
     )?;
-    let n = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
-    let shapes = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let rates = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let scales = slots[3]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty());
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
+    let shapes = match slots[1] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let rates = match slots[2] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let scales = match slots[3] {
+        Some(v) => Some(reals_of_value(heap, v)?),
+        None => None,
+    };
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    let empty_param =
+        shapes.is_empty() || rates.is_empty() || scales.as_ref().is_some_and(Vec::is_empty);
+    if empty_param {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Real(vec![
+            f64::from_bits(
+                r_core::object::NA_REAL_BITS
+            );
+            n
+        ])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(n.min(10_000_000));
     {
         let rng = &mut heap.rng;
         let mut unif = move || rng.unif();
-        for i in 0..n.min(10_000_000) {
+        for i in 0..n {
             let shape = shapes[i % shapes.len()];
             let scale = match &scales {
                 Some(values) => values[i % values.len()],
@@ -1281,6 +1616,9 @@ pub fn rgamma_primitive(
                 scale,
             ));
         }
+    }
+    if out.iter().any(|v| v.is_nan()) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
@@ -1316,29 +1654,38 @@ pub fn rhyper_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["nn", "m", "n", "k"])?;
-    let nn = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
-    let ms = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let ns = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
-    let ks = slots[3]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![1.0]);
+    let nn = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(nn, 8)?;
+    let ms = match slots[1] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let ns = match slots[2] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    let ks = match slots[3] {
+        Some(v) => reals_of_value(heap, v)?,
+        None => vec![1.0],
+    };
+    if nn == 0 {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    if ms.is_empty() || ns.is_empty() || ks.is_empty() {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER; nn])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(nn)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(nn.min(10_000_000));
     {
         let rng = &mut heap.rng;
         let mut unif = move || rng.unif();
-        for i in 0..nn.min(10_000_000) {
+        for i in 0..nn {
             out.push(r_math::dist::hypergeometric::rhyper(
                 &mut unif,
                 &mut heap.math,
@@ -1348,6 +1695,9 @@ pub fn rhyper_primitive(
             ));
         }
     }
+    if out.iter().any(|v| v.is_nan()) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+    }
     sync_random_seed(heap, interner, caller_env);
-    Ok(heap.alloc(RObject::Real(out)))
+    Ok(alloc_discrete_draws(heap, out))
 }

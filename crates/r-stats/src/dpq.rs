@@ -582,29 +582,18 @@ pub fn dpq_primitive(
     } else {
         real_vec(p2n, 2, p2d)?
     };
-    // GNU's nbinom mu lattice exactly — the mu argument specifies the
-    // mean exactly as the alternative parameterization arranges, prob
-    // derived as size over size plus mu.
+    // GNU's nbinom mu lattice exactly — when `mu` is supplied, route to
+    // the native `*_mu` nmath kernels (preserving tail precision and
+    // size = Inf -> Poisson limits without converting via size/(size+mu)).
+    let mut nbinom_use_mu = false;
     if matches!(which, DNBINOM | PNBINOM | QNBINOM) {
         let mu_exact = named.iter().find(|(n, _)| n == "mu").map(|(_, v)| *v);
         if let Some(mv) = mu_exact {
             if lookup("prob", 2).is_some() {
                 return Err(EvalError::TypeError("'prob' and 'mu' both specified").into());
             }
-            let mus: Vec<f64> = validation_values(mv)?;
-            if !mus.is_empty() {
-                // GNU's mu lattice exactly — prob derives per element exactly
-                // as the alternative parameterization arranges, the mu and
-                // size vectors recycling together.
-                let out_n = mus.len().max(param1s.len());
-                let mut derived: Vec<f64> = Vec::with_capacity(out_n);
-                for i in 0..out_n {
-                    let mu = mus[i % mus.len()];
-                    let size = param1s[i % param1s.len()];
-                    derived.push(size / (size + mu));
-                }
-                param2s = derived;
-            }
+            param2s = validation_values(mv)?;
+            nbinom_use_mu = true;
         }
     }
     // GNU's validation lattice exactly — non-numeric first arguments
@@ -894,14 +883,38 @@ pub fn dpq_primitive(
                     ),
                     PGEOM => r_math::dist::geometric::pgeom_inner(x, param1, lower_flag, log_flag),
                     QGEOM => r_math::dist::geometric::qgeom_inner(x, param1, lower_flag, log_flag),
-                    DNBINOM => r_math::dist::nbinom::dnbinom_inner_with_warnings(
-                        x, param1, param2, log_flag, warnings,
-                    ),
-                    PNBINOM => r_math::dist::nbinom::pnbinom_inner_with_warnings(
-                        x, param1, param2, lower_flag, log_flag, warnings,
-                    ),
+                    DNBINOM => {
+                        if nbinom_use_mu {
+                            r_math::dist::nbinom::dnbinom_mu_inner_with_warnings(
+                                x, param1, param2, log_flag, warnings,
+                            )
+                        } else {
+                            r_math::dist::nbinom::dnbinom_inner_with_warnings(
+                                x, param1, param2, log_flag, warnings,
+                            )
+                        }
+                    }
+                    PNBINOM => {
+                        if nbinom_use_mu {
+                            r_math::dist::nbinom::pnbinom_mu_inner_with_warnings(
+                                x, param1, param2, lower_flag, log_flag, warnings,
+                            )
+                        } else {
+                            r_math::dist::nbinom::pnbinom_inner_with_warnings(
+                                x, param1, param2, lower_flag, log_flag, warnings,
+                            )
+                        }
+                    }
                     QNBINOM => {
-                        r_math::dist::nbinom::qnbinom_inner(x, param1, param2, lower_flag, log_flag)
+                        if nbinom_use_mu {
+                            r_math::dist::nbinom::qnbinom_mu_inner_with_warnings(
+                                x, param1, param2, lower_flag, log_flag, warnings,
+                            )
+                        } else {
+                            r_math::dist::nbinom::qnbinom_inner_with_warnings(
+                                x, param1, param2, lower_flag, log_flag, warnings,
+                            )
+                        }
                     }
                     DWEIBULL => r_math::dist::weibull::dweibull_inner(x, param1, param2, log_flag),
                     PWEIBULL => r_math::dist::weibull::pweibull_inner(
