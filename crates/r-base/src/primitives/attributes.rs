@@ -472,6 +472,13 @@ pub fn attrib_replacement(
     attr: &str,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // class<- and oldClass<- both normalize character(0) to removal in
+    // GNU; leaving a zero-length attribute behind makes class() itself
+    // zero-length instead of the object's implicit class.
+    if attr == "class" && vector_length(heap, operands[1]) == Some(0) {
+        return copy_with_attrib(heap, interner, operands[0], attr, ValueId::NIL)
+            .map_err(RSignal::from);
+    }
     // GNU's array dimnames replacement exactly: the value is a list whose
     // length may be short — missing tail elements pad as NULL — but never
     // longer than dim; each non-NULL element coerces as.character, a
@@ -848,6 +855,12 @@ pub fn attr_assign_primitive(
     // dim<- in GNU, not a raw attribute write.
     if name == "dim" {
         return dim_assign_core(heap, interner, operands[0], operands[2]);
+    }
+    // GNU classgets treats a zero-length character class vector exactly
+    // like NULL: the attribute is removed and the object bit clears.
+    if name == "class" && vector_length(heap, operands[2]) == Some(0) {
+        return copy_with_attrib(heap, interner, operands[0], &name, ValueId::NIL)
+            .map_err(RSignal::from);
     }
     copy_with_attrib(heap, interner, operands[0], &name, operands[2]).map_err(RSignal::from)
 }
