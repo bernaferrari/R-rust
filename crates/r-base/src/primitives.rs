@@ -2159,10 +2159,11 @@ fn call_primitive_cold(
         SUPSMU => supsmu_primitive(heap, interner, args, caller_env),
         VALIDOBJECT => s4::validobject_builtin(heap, interner, args, caller_env),
         UNNAME => {
-            // unname strips the names attribute exactly as GNU — other
-            // attributes (dim, class) stay untouched.
+            // unname strips names and dimnames exactly as GNU — structural
+            // metadata such as dim, class, and row.names stays untouched.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            strip_attrib(heap, interner, operands[0], "names")
+            let unnamed = strip_attrib(heap, interner, operands[0], "names")?;
+            strip_attrib(heap, interner, unnamed, "dimnames")
         }
         WHICH_MIN | WHICH_MAX => {
             arithmetic::which_min_builtin(heap, interner, id, args, caller_env)
