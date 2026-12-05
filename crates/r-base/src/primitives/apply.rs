@@ -205,7 +205,32 @@ pub fn apply_family(
     }
     // sapply simplification: homogeneous length-one atomic results unbox
     // into a single vector of the common type; anything else stays a list.
+    let result_count = results.len();
+    let first_result_names = results
+        .first()
+        .and_then(|first| get_attrib(heap, interner, *first, "names"))
+        .unwrap_or(ValueId::NIL);
     let simplified = simplify_sapply(heap, interner, results)?;
+    if get_attrib(heap, interner, simplified, "dim").is_some() {
+        // GNU simplify2array uses names(x[[1]]) for the first dimension
+        // and names(answer) for the final dimension. For the matrix case
+        // here the final dimension is the column dimension.
+        let column_names = if !iter_names.is_empty() && iter_names.len() == result_count {
+            let interned: Vec<_> = iter_names
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect();
+            heap.alloc(RObject::String(interned))
+        } else {
+            ValueId::NIL
+        };
+        if first_result_names != ValueId::NIL || column_names != ValueId::NIL {
+            let dimnames = heap.alloc(RObject::List(vec![first_result_names, column_names]));
+            return copy_with_attrib(heap, interner, simplified, "dimnames", dimnames)
+                .map_err(RSignal::from);
+        }
+        return Ok(simplified);
+    }
     // GNU carries input names onto the simplified output whenever the
     // lengths align — vector names and pairlist tags alike.
     let out_len = vector_length(heap, simplified).unwrap_or(0);

@@ -4798,6 +4798,10 @@ pub fn summary_primitive(
         }
     }
 
+    // Non-dispatching summary computations are ordinary visible primitive
+    // results; only a selected method may make the answer invisible.
+    heap.eval.visible = true;
+
     // GNU's summary.default forwarding exactly — a matrix reaching the
     // default computation hands off to summary.matrix through the
     // closure exactly as the base lattice arranges, the AsIs wrapper

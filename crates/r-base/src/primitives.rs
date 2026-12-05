@@ -582,6 +582,8 @@ pub fn call_primitive(
         && id != SUPPRESS_WARNINGS
         && id != USEMETHOD
         && id != NEXTMETHOD
+        && id != MTEXT
+        && id != SUMMARY_FN
         && id != STANDARDGENERIC
         && id != PLOT_FN
         && id != SYSTEM
