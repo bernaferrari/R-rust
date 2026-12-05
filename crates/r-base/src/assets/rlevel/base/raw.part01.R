@@ -9,6 +9,10 @@ utf8ToInt <- function(x) {
     }
     if (is.na(x)) return(NA_integer_)
     if (!nzchar(x)) return(integer(0))
+    ## GNU validates the complete byte string before decoding: overlong
+    ## forms, surrogates, out-of-range sequences and truncated or isolated
+    ## continuation bytes all answer NA rather than decoding partially.
+    if (!validUTF8(x)) return(NA_integer_)
     bytes <- charToRaw(x)
     out <- integer(0)
     i <- 1

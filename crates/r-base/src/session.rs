@@ -886,6 +886,21 @@ fn provision_baked_package_files(heap: &mut Heap) {
     }
 }
 
+/// GNU's startup environment flags exactly: only the literal value "yes"
+/// enables the package-source retention knobs. Browser sessions have no
+/// process environment, so the wasm lane uses the unset default.
+fn startup_env_flag(name: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = name;
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var(name).is_ok_and(|value| value == "yes")
+    }
+}
+
 /// GNU's environment structure: primitives live in a base environment
 /// exactly as package:base; user code evaluates in a globalenv whose
 /// enclosure chain reaches base — ls() sees only user bindings and
@@ -930,6 +945,8 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // the scalar defaults every session carries before the first
     // options() call, with .Options bound in base as their object form.
     if heap.eval.options.is_empty() {
+        let keep_source_pkgs = startup_env_flag("R_KEEP_PKG_SOURCE") as i32;
+        let keep_parse_data_pkgs = startup_env_flag("R_KEEP_PKG_PARSE_DATA") as i32;
         let mut seeded: Vec<(String, ValueId)> = Vec::new();
         for (key, value) in [
             ("width", RObject::Real(vec![80.0])),
@@ -944,6 +961,12 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("max.print", RObject::Integer(vec![99999])),
             ("warning.length", RObject::Integer(vec![1000])),
             ("keep.source", RObject::Logical(vec![0])),
+            ("keep.source.pkgs", RObject::Logical(vec![keep_source_pkgs])),
+            ("keep.parse.data", RObject::Logical(vec![1])),
+            (
+                "keep.parse.data.pkgs",
+                RObject::Logical(vec![keep_parse_data_pkgs]),
+            ),
             ("stringsAsFactors", RObject::Logical(vec![0])),
             ("useFancyQuotes", RObject::Logical(vec![1])),
             ("show.error.messages", RObject::Logical(vec![1])),
@@ -1413,6 +1436,61 @@ stopifnot(identical(ifelse(TRUE, 3L, stop("unused")), 3L),
         assert!(!full.visible);
     }
 
+    /// GNU seeds the complete parse-retention option family before user
+    /// code runs: parse data defaults TRUE, the package knobs follow their
+    /// exact "yes" environment flags, and restoring options() never turns
+    /// a previously absent value into an attempted mandatory-option delete.
+    #[test]
+    fn startup_parse_option_family_restoration_regression() {
+        {
+            let session = Session::new();
+            let logical_option = |name: &str| {
+                session
+                    .heap
+                    .eval
+                    .options
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .and_then(|(_, value)| match session.heap.object(*value) {
+                        Some(r_core::object::RObject::Logical(values)) => {
+                            values.first().map(|value| *value != 0)
+                        }
+                        _ => None,
+                    })
+            };
+            assert_eq!(logical_option("keep.source"), Some(false));
+            assert_eq!(
+                logical_option("keep.source.pkgs"),
+                Some(super::startup_env_flag("R_KEEP_PKG_SOURCE"))
+            );
+            assert_eq!(logical_option("keep.parse.data"), Some(true));
+            assert_eq!(
+                logical_option("keep.parse.data.pkgs"),
+                Some(super::startup_env_flag("R_KEEP_PKG_PARSE_DATA"))
+            );
+        }
+
+        let mut session = Session::new();
+        let script = r#"
+for (nm in c('keep.source', 'keep.source.pkgs', 'keep.parse.data', 'keep.parse.data.pkgs'))
+    stopifnot(is.logical(getOption(nm)), length(getOption(nm)) == 1L)
+op <- options(keep.source=TRUE,
+              keep.source.pkgs=!getOption('keep.source.pkgs'),
+              keep.parse.data=FALSE,
+              keep.parse.data.pkgs=!getOption('keep.parse.data.pkgs'))
+stopifnot(identical(op$keep.source, FALSE), identical(op$keep.parse.data, TRUE))
+stopifnot(identical(getOption('keep.parse.data'), FALSE))
+options(op)
+stopifnot(identical(getOption('keep.source'), FALSE),
+          identical(getOption('keep.parse.data'), TRUE),
+          identical(getOption('keep.source.pkgs'), op$keep.source.pkgs),
+          identical(getOption('keep.parse.data.pkgs'), op$keep.parse.data.pkgs))
+"#;
+        session
+            .eval_script(script)
+            .expect("startup parse option restoration regression");
+    }
+
     /// GNU's UseMethod rematching exactly — the method re-matches the
     /// caller's original arguments in supplied order with original tags,
     /// the generic's locals never leaking and every argument evaluating
@@ -1853,6 +1931,11 @@ stopifnot(!validUTF8(x))
 ov <- rawToChar(as.raw(c(0xc0, 0xaf)))
 stopifnot(!validUTF8(ov))
 stopifnot(validUTF8(NA_character_))
+for (bad in c("\xf4\x91\x84\x91", "\xf8\x80\x80\x80\x81", "\xfc\x90\x80\x80\x80\x81",
+              "\xc0\x80", "\xed\xa0\x80", "ok\xff"))
+    stopifnot(is.na(utf8ToInt(bad)))
+stopifnot(identical(utf8ToInt("\xf4\x8f\xbf\xbf"), 1114111L))
+stopifnot(identical(utf8ToInt("oké"), c(111L, 107L, 233L)))
 Encoding(x) <- 'bytes'
 Encoding(y) <- 'latin1'
 stopifnot(validEnc(x), validEnc(y))
