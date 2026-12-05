@@ -1588,11 +1588,7 @@ fn read_item_with_flags(
             };
             let text = interner.string_text(name).to_string();
             let sym = interner.intern_symbol(&text);
-            let id = heap.alloc(RObject::Symbol {
-                name: sym,
-                value: ValueId::UNBOUND,
-                internal: ValueId::NIL,
-            });
+            let id = heap.install_symbol_object(sym, ValueId::UNBOUND, ValueId::NIL);
             reader.refs.push(id);
             return Some(Item::Object(id));
         }

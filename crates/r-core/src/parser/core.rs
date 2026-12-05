@@ -256,16 +256,13 @@ impl<'h, 'i> Parser<'h, 'i> {
         Ok(self.placeholder)
     }
 
-    /// Allocate a fresh symbol object exactly as the bridge importer does:
-    /// interned name, NIL value/internal edges — identity is per-node,
-    /// equality by interned name.
+    /// Install the interned symbol object exactly as GNU's symbol table
+    /// does: one live node per interned name, with NIL value/internal
+    /// edges for parser-produced source symbols.
     pub fn install_symbol(&mut self, name: &str) -> ValueId {
         let sym = self.interner.intern_symbol(name);
-        self.heap.alloc(RObject::Symbol {
-            name: sym,
-            value: ValueId::NIL,
-            internal: ValueId::NIL,
-        })
+        self.heap
+            .install_symbol_object(sym, ValueId::NIL, ValueId::NIL)
     }
 
     pub fn allocation_error(&self) -> ParseError {

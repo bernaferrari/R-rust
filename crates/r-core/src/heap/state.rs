@@ -130,6 +130,10 @@ impl StatsFortranCommon {
     }
 }
 
+/// Exact payload identity of one interned symbol object: print name plus
+/// GNU's value/internal lanes.
+pub(crate) type CanonicalSymbolKey = (crate::intern::SymId, ValueId, ValueId);
+
 /// Generational slots, garbage collection and live allocation counters.
 #[derive(Debug, Default)]
 pub struct Arena {
@@ -140,6 +144,11 @@ pub struct Arena {
     /// Exact sequence summaries for dense vectors built by a range producer.
     pub(super) sequence_sums: std::collections::HashMap<ValueId, f64>,
     pub(crate) package_reachability: Option<crate::gc::PackageReachability>,
+    /// Canonical symbol objects keyed by their exact payload fields. The
+    /// table is a reuse cache rather than a root: entries are validated
+    /// through the generational handle before reuse, and dead entries are
+    /// harmless because a miss simply allocates the symbol again.
+    pub(crate) canonical_symbols: std::collections::HashMap<CanonicalSymbolKey, crate::id::ValueId>,
     pub free_head: Option<u32>,
     pub(super) live_count: usize,
     /// High-water mark of simultaneously live slots since the last reset —

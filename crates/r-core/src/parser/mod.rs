@@ -96,3 +96,32 @@ pub fn parse_native_expressions(
     let mut parser = Parser::new(input, heap, interner);
     parser.parse_top_level_expressions()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_source_symbols_share_one_live_node() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let parsed = parse_native_expressions("x + x", &mut heap, &mut interner)
+            .expect("simple infix parse");
+        let Some(RObject::Language { cdr, .. }) = heap.object(parsed[0]) else {
+            panic!("expected infix language node");
+        };
+        let Some(RObject::Pairlist {
+            car: first,
+            cdr: rest,
+            ..
+        }) = heap.object(*cdr)
+        else {
+            panic!("expected first argument cell");
+        };
+        let Some(RObject::Pairlist { car: second, .. }) = heap.object(*rest) else {
+            panic!("expected second argument cell");
+        };
+        assert!(matches!(heap.object(*first), Some(RObject::Symbol { .. })));
+        assert_eq!(first, second);
+    }
+}

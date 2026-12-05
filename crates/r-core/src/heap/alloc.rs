@@ -75,6 +75,39 @@ impl Heap {
         id
     }
 
+    /// Install a symbol object using GNU's interned-symbol allocation
+    /// discipline. Repeated occurrences of one symbol payload reuse the
+    /// same node while that node remains live. The cache is not a root:
+    /// generational validation rejects a collected handle, so transient
+    /// symbols still reclaim exactly as ordinary heap objects do.
+    pub fn install_symbol_object(
+        &mut self,
+        name: crate::intern::SymId,
+        value: ValueId,
+        internal: ValueId,
+    ) -> ValueId {
+        let key = (name, value, internal);
+        if let Some(id) = self.arena.canonical_symbols.get(&key).copied()
+            && matches!(
+                self.object(id),
+                Some(RObject::Symbol {
+                    name: existing_name,
+                    value: existing_value,
+                    internal: existing_internal,
+                }) if *existing_name == name && *existing_value == value && *existing_internal == internal
+            )
+        {
+            return id;
+        }
+        let id = self.alloc(RObject::Symbol {
+            name,
+            value,
+            internal,
+        });
+        self.arena.canonical_symbols.insert(key, id);
+        id
+    }
+
     /// Construct the ordinary dense vector and retain its closed-form sum.
     pub fn alloc_integer_sequence(
         &mut self,
@@ -204,5 +237,53 @@ mod tests {
         let heap = Heap::new();
         assert!(heap.object(ValueId::NIL).is_none());
         assert!(heap.is_live(ValueId::NIL));
+    }
+
+    #[test]
+    fn interned_symbol_installation_reuses_only_identical_live_payloads() {
+        let mut heap = Heap::new();
+        let mut interner = crate::intern::SymbolInterner::new();
+        let name = interner.intern_symbol("shared.symbol");
+        let baseline = heap.live_count();
+
+        let first = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+        let second = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+        assert_eq!(first, second);
+        assert_eq!(heap.live_count(), baseline + 1);
+
+        // The symbol's GNU payload lanes remain part of the identity:
+        // a parse-time NIL/NIL symbol never aliases a deserialized
+        // UNBOUND/NIL symbol merely because the print name matches.
+        let deserialized = heap.install_symbol_object(name, ValueId::UNBOUND, ValueId::NIL);
+        assert_ne!(first, deserialized);
+        assert_eq!(heap.live_count(), baseline + 2);
+        assert_eq!(
+            heap.install_symbol_object(name, ValueId::UNBOUND, ValueId::NIL),
+            deserialized
+        );
+        assert_eq!(heap.live_count(), baseline + 2);
+    }
+
+    #[test]
+    fn interned_symbol_cache_does_not_root_dead_nodes() {
+        let mut heap = Heap::new();
+        let mut interner = crate::intern::SymbolInterner::new();
+        let name = interner.intern_symbol("collectible.symbol");
+        let first = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+
+        let stack = crate::roots::RootStack::new();
+        let table = crate::roots::RootTable::default();
+        let extra = [];
+        let roots = crate::gc::RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &extra,
+        };
+        crate::gc::collect(&mut heap, &roots);
+        assert!(heap.object(first).is_none());
+
+        let second = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+        assert_ne!(first, second);
+        assert!(heap.object(second).is_some());
     }
 }

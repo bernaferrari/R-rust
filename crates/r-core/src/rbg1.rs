@@ -442,11 +442,7 @@ pub fn decode_payload_with_persistent_resolver(
             T_SYM => {
                 let name = String::from_utf8(node.data.clone()).unwrap_or_default();
                 let sym = interner.intern_symbol(&name);
-                heap.alloc(RObject::Symbol {
-                    name: sym,
-                    value: ValueId::UNBOUND,
-                    internal: ValueId::NIL,
-                })
+                heap.install_symbol_object(sym, ValueId::UNBOUND, ValueId::NIL)
             }
             T_LGL => {
                 let mut items = Vec::with_capacity(node.len as usize);
