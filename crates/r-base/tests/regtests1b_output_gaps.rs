@@ -66,6 +66,17 @@ fn aov_fit_call_stays_the_originating_aov_call() {
 }
 
 #[test]
+fn is_na_dispatch_probe_evaluates_random_argument_once() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            "set.seed(1)\ninvisible(is.na(rbeta(5000, 100, 0.001)))\ncat(paste(.Random.seed[1:3], collapse=','), '\\n')",
+        )
+        .expect("is.na random-stream probe");
+    assert_eq!(output, "110403,74,1864130915 \n");
+}
+
+#[test]
 fn external_pointers_print_pointer_shells() {
     let mut session = Session::new();
     let output = session

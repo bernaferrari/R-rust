@@ -1421,16 +1421,13 @@ fn call_primitive_cold(
         MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id, args, caller_env),
         IS_NA => {
             // GNU's DispatchOrEval internal-generic lattice exactly —
-            // a classed operand with an is.na method visible in the
-            // caller chain answering through the method exactly as
-            // is.na.POSIXlt maps through as.POSIXct, unclassed input
-            // falling to the primitive arrangement.
-            if let Some(dispatched) =
-                try_method_dispatch(heap, interner, "is.na", args, caller_env)?
-            {
+            // the class probe shares one promise cache with the primitive
+            // fallback, so a side-effecting argument evaluates exactly once.
+            let probe = dispatch_or_eval_probe(heap, interner, "is.na", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
                 return Ok(dispatched);
             }
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             let result = is_na_primitive(heap, interner, operands[0])?;
             // GNU's attribute propagation exactly — names and dimensions
             // ride the logical result untouched, class never crossing.
