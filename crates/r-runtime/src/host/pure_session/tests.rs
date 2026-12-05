@@ -2241,6 +2241,37 @@ fn browser_files_roundtrip() {
     assert_eq!(session.list_files(), vec!["/data/y.bin"]);
 }
 
+/// The host file-management contract enumerates only the embedder's own
+/// files — never the runtime's provisioned R_HOME/baked-library resources
+/// — while R-level directory listing still reconstructs the union exactly
+/// as reads hit those paths through the session filesystem. Enabling the
+/// browser filesystem re-keys the store, so this exercises provenance
+/// across the normalization exactly as the wasm host consumes it.
+#[test]
+fn browser_enabled_list_files_excludes_runtime_resources_but_r_sees_them() {
+    let mut session = PureSession::new();
+    session.enable_browser_files();
+    session.import_file("data/x.bin", &[1, 2, 3]);
+    assert_eq!(
+        session.list_files(),
+        vec!["data/x.bin"],
+        "host listing must not leak the runtime's provisioned resources"
+    );
+    // The R-level union: reads hit /rport/R/doc/COPYING through the session
+    // filesystem, so list.files reconstructs the entry exactly as round-24
+    // pinned — browser mode on or off.
+    let union = session
+        .eval_output("cat(paste(list.files(R.home('doc')), collapse=','), '\\n')")
+        .expect("R-level list.files over R.home");
+    assert_eq!(union, "COPYING \n");
+    // Session writes are the embedder's files and appear in the host listing.
+    session
+        .eval_output("writeBin(as.raw(c(4, 5)), 'out.bin')")
+        .expect("session write");
+    assert_eq!(session.list_files(), vec!["data/x.bin", "out.bin"]);
+    assert_eq!(session.export_file("out.bin").expect("export"), vec![4, 5]);
+}
+
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn eval_interactive_renders_drawing_and_skips_arithmetic() {

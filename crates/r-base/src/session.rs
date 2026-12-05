@@ -859,26 +859,30 @@ pub fn render_eval_error(signal: &RSignal) -> String {
 /// system.file reports without making the host temporary library pretend
 /// to contain GNU's base packages.
 fn provision_baked_package_files(heap: &mut Heap) {
+    // The runtime's own resources share the browser-file store exactly as
+    // reads hit those paths through vfile, but they are not host-imported
+    // files — the provenance keys let the host file-management contract
+    // enumerate only the embedder's own files while R-level directory
+    // listing reconstructs the union.
     for &(package, description) in crate::assets::BAKED_PACKAGES {
-        heap.io.browser_files.insert(
-            format!(
-                "{}/{package}/DESCRIPTION",
-                crate::assets::BAKED_LIBRARY_ROOT
-            ),
-            description.as_bytes().to_vec(),
+        let key = format!(
+            "{}/{package}/DESCRIPTION",
+            crate::assets::BAKED_LIBRARY_ROOT
         );
+        heap.io
+            .browser_files
+            .insert(key.clone(), description.as_bytes().to_vec());
+        heap.io.runtime_resource_keys.insert(key);
     }
     for &(package, resource, bytes) in crate::assets::BAKED_PACKAGE_FILES {
-        heap.io.browser_files.insert(
-            format!("{}/{package}/{resource}", crate::assets::BAKED_LIBRARY_ROOT),
-            bytes.to_vec(),
-        );
+        let key = format!("{}/{package}/{resource}", crate::assets::BAKED_LIBRARY_ROOT);
+        heap.io.browser_files.insert(key.clone(), bytes.to_vec());
+        heap.io.runtime_resource_keys.insert(key);
     }
     for &(resource, bytes) in crate::assets::R_HOME_FILES {
-        heap.io.browser_files.insert(
-            format!("{}/{resource}", crate::assets::R_HOME_ROOT),
-            bytes.to_vec(),
-        );
+        let key = format!("{}/{resource}", crate::assets::R_HOME_ROOT);
+        heap.io.browser_files.insert(key.clone(), bytes.to_vec());
+        heap.io.runtime_resource_keys.insert(key);
     }
 }
 

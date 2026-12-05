@@ -369,6 +369,14 @@ pub struct IoState {
     /// The embedder's virtual file store — browser files persist
     /// bytes by path exactly as the wasm/android hosts consume them.
     pub browser_files: std::collections::HashMap<String, Vec<u8>>,
+    /// The browser-file keys the runtime itself provisioned (R_HOME
+    /// resources and baked library files) rather than the host imported
+    /// or the session wrote. R-level directory listing sees the union
+    /// exactly as reads hit those paths; the host file-management
+    /// contract enumerates only the embedder's own files, so these keys
+    /// must be distinguishable. enable_browser_files re-keys this set
+    /// in lockstep with the store exactly as it re-keys the files.
+    pub runtime_resource_keys: std::collections::HashSet<String>,
     pub browser_directories: std::collections::HashSet<String>,
     pub browser_cwd: String,
     /// When set, the virtual store IS the filesystem exactly as the

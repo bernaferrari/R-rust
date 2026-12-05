@@ -29,8 +29,20 @@ impl PureSession {
     }
 
     /// The browser-file paths in insertion-independent sorted order.
+    /// The host file-management contract enumerates the embedder's own
+    /// files — imports and session writes — not the runtime's provisioned
+    /// resources (R_HOME files, baked library payloads): those share the
+    /// store so R-level reads and directory listing see them exactly as
+    /// the session filesystem does, but they were never the host's files
+    /// to list, download or remove.
     pub fn list_files(&self) -> Vec<String> {
-        let mut paths: Vec<String> = self.session.heap.io.browser_files.keys().cloned().collect();
+        let io = &self.session.heap.io;
+        let mut paths: Vec<String> = io
+            .browser_files
+            .keys()
+            .filter(|key| !io.runtime_resource_keys.contains(*key))
+            .cloned()
+            .collect();
         paths.sort();
         paths
     }

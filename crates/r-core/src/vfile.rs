@@ -382,6 +382,11 @@ pub fn enable_browser_files(heap: &mut Heap) {
         .into_iter()
         .collect();
     existing.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    // Runtime-resource provenance rides the same re-keying exactly as the
+    // bytes — the host file-management contract must still distinguish the
+    // runtime's own resources after normalization.
+    let resource_keys = std::mem::take(&mut heap.io.runtime_resource_keys);
+    let mut remapped_resources = std::collections::HashSet::new();
     for (path, bytes) in existing {
         let Ok(key) = browser_key(heap, &format!("/{path}")) else {
             continue;
@@ -390,9 +395,13 @@ pub fn enable_browser_files(heap: &mut Heap) {
             && !is_directory(heap, &key)
         {
             heap.io.browser_directories.extend(missing);
+            if resource_keys.contains(&path) {
+                remapped_resources.insert(key.clone());
+            }
             heap.io.browser_files.insert(key, bytes);
         }
     }
+    heap.io.runtime_resource_keys = remapped_resources;
 }
 
 /// Host uploads use root-relative names and provision their parent directories.
