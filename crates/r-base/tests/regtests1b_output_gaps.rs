@@ -59,6 +59,20 @@ fn proc_time_reports_real_process_and_elapsed_time() {
 }
 
 #[test]
+fn deparse_escapes_backslashes_and_backticks_in_invalid_names() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            "f <- function(x) switch(x,\"\\\\dbc\"=2,3)\ncat(paste(deparse(f), collapse='|'), '\\n', sep='')\ncat(paste(deparse(parse(text=deparse(f))[[1]]), collapse='|'), '\\n', sep='')\ncat(deparse(as.name(\"`\"), backtick=TRUE), '\\n', sep='')\ncat(deparse(as.name(\"\\\\\"), backtick=TRUE), '\\n', sep='')\ncat(deparse(as.name(\"a`b\\\\c\"), backtick=TRUE), '\\n', sep='')",
+        )
+        .expect("deparse escaping probe");
+    assert_eq!(
+        output,
+        "function (x) |switch(x, `\\\\dbc` = 2, 3)\nfunction(x) switch(x, `\\\\dbc` = 2, 3)\n`\\``\n`\\\\`\n`a\\`b\\\\c`\n"
+    );
+}
+
+#[test]
 fn aov_fit_call_stays_the_originating_aov_call() {
     let mut session = Session::new();
     let output = session

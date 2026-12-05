@@ -587,7 +587,10 @@ pub fn deparse_name(text: &str) -> String {
     if is_syntactic_name(text) {
         text.to_string()
     } else {
-        format!("`{}`", text)
+        // quotify() routes invalid names through EncodeString with the
+        // backtick as its quote character: backslashes always double, and
+        // an embedded backtick escapes so the printed name reparses.
+        format!("`{}`", deparse_escape_string(text).replace('`', "\\`"))
     }
 }
 
