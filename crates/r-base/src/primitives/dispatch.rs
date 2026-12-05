@@ -1409,33 +1409,47 @@ fn lookup_chain_or_base_s3_method(
     }
 }
 
-/// GNU's base::chooseOpsMethod probe. The default answer is FALSE; a class
-/// method receives the two operands, both candidate method closures, the
-/// original operator call, and GNU's reverse flag exactly as eval.c arranges.
-fn choose_ops_method(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
+/// The positional lattice base::chooseOpsMethod is invoked with: the two
+/// operands, both candidate method closures, the original operator call, and
+/// GNU's reverse flag exactly as eval.c arranges them.
+struct OpsMethodProbe {
     x: ValueId,
     y: ValueId,
     mx: ValueId,
     my: ValueId,
     call: ValueId,
     reverse: bool,
+}
+
+/// GNU's base::chooseOpsMethod probe. The default answer is FALSE; a class
+/// method receives the two operands, both candidate method closures, the
+/// original operator call, and GNU's reverse flag exactly as eval.c arranges.
+fn choose_ops_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    probe: OpsMethodProbe,
     caller: ValueId,
 ) -> Result<bool, RSignal> {
-    let mut candidates = class_vector(heap, interner, x);
+    let mut candidates = class_vector(heap, interner, probe.x);
     candidates.push("default".to_string());
     for class in candidates {
         let sym = interner.intern_symbol(&format!("chooseOpsMethod.{class}"));
         let Some(method) = lookup_chain_or_base_s3_method(heap, interner, caller, sym)? else {
             continue;
         };
-        let reverse_value = heap.alloc(RObject::Logical(vec![reverse as i32]));
+        let reverse_value = heap.alloc(RObject::Logical(vec![probe.reverse as i32]));
         let answer = apply_closure_value(
             heap,
             interner,
             method,
-            &[x, y, mx, my, call, reverse_value],
+            &[
+                probe.x,
+                probe.y,
+                probe.mx,
+                probe.my,
+                probe.call,
+                reverse_value,
+            ],
             caller,
         )?;
         let answer = force_if_promise(heap, interner, answer)?;
@@ -1563,24 +1577,28 @@ pub(super) fn group_method_keyed(
                     if choose_ops_method(
                         heap,
                         interner,
-                        operands[0],
-                        operands[1],
-                        l.method,
-                        r.method,
-                        call,
-                        false,
+                        OpsMethodProbe {
+                            x: operands[0],
+                            y: operands[1],
+                            mx: l.method,
+                            my: r.method,
+                            call,
+                            reverse: false,
+                        },
                         caller,
                     )? {
                         Some(l)
                     } else if choose_ops_method(
                         heap,
                         interner,
-                        operands[1],
-                        operands[0],
-                        r.method,
-                        l.method,
-                        call,
-                        true,
+                        OpsMethodProbe {
+                            x: operands[1],
+                            y: operands[0],
+                            mx: r.method,
+                            my: l.method,
+                            call,
+                            reverse: true,
+                        },
                         caller,
                     )? {
                         Some(r)
