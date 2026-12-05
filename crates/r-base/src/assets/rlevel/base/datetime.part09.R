@@ -1,11 +1,10 @@
 ## GNU's c.POSIXct exactly — inputs converting through as.POSIXct, the
 ## tzone riding only when every input shares it exactly as the lattice.
 c.POSIXct <- function(..., recursive = FALSE) {
-    xs <- lapply(list(...), function(e) unclass(as.POSIXct(e)))
-    tzones <- lapply(list(...), function(e) attr(as.POSIXct(e), "tzone"))
-    utz <- unique(unlist(tzones))
-    tz <- if (length(utz) == 1) utz else ""
-    structure(c(unlist(xs)), class = c("POSIXct", "POSIXt"), tzone = if (is.null(tz)) "" else tz)
+    x <- lapply(list(...), function(e) unclass(as.POSIXct(e)))
+    tzones <- lapply(x, attr, "tzone")
+    tz <- if(length(unique(tzones)) == 1L) tzones[[1L]] else NULL
+    .POSIXct(c(unlist(x)), tz)
 }
 c.POSIXlt <- function(..., recursive = FALSE) {
     ## GNU's arrangement exactly — inputs converting through POSIXct,
