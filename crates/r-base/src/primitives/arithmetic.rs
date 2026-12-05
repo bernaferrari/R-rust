@@ -5083,24 +5083,186 @@ pub(super) fn round_builtin(
     // GNU's rounding family: round is half-to-even at digit
     // position, signif counts significant digits — digits
     // defaulting 0 and 6 respectively exactly as GNU.
-    // GNU's internal two-formal argument matching exactly as matchArgs
-    // arranges: exact `x`/`digits` tags bind first, unique prefixes such as
-    // `d` claim digits next, and only then do untagged arguments fill the
-    // remaining formal positions. Supplying `d = 2` before `x = pi`
-    // therefore still rounds pi rather than treating 2 as the positional x.
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "digits"])?;
+    //
+    // GNU do_Math2's dispatch ordering exactly as arithmetic.c arranges:
+    // the rounding family are Math group members whose method dispatch
+    // precedes the strict two-formal matching, because methods are allowed
+    // to carry extra formals the primitive signature does not — round.POSIXt's
+    // units — so round first matches the lenient (x, ...) signature, which
+    // absorbs every extra actual instead of erroring, and only the
+    // non-dispatched fallback re-matches (x, digits) strictly. signif strict-
+    // matches before dispatch exactly as do_Math2's is_signif branch arranges.
+    //
+    // evalListKeepMissing exactly: every argument evaluates exactly once in
+    // supplied order before anything else runs — the oracle fires a side-
+    // effecting extra argument even when the method application errors
+    // afterwards — and every downstream lattice carries the resulting VALUES
+    // exactly as GNU's value lattice arranges, so nothing can re-evaluate
+    // whether or not a method answers.
+    let mut supplied: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        supplied.push((materialize_operand(heap, forced)?, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if supplied.is_empty() {
+        return Err(EvalError::TypeError("argument \"x\" is missing, with no default").into());
+    }
+    let tags: Vec<Option<String>> = supplied
+        .iter()
+        .map(|(_, tag)| match heap.object(*tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        })
+        .collect();
+    let values: Vec<ValueId> = supplied.iter().map(|(value, _)| *value).collect();
+    let default_digits = if id == ROUND { 0.0 } else { 6.0 };
+    // The lattice cells the dispatch and the strict fallback share exactly
+    // as GNU's value lattice arranges — pre-seeded promises wrapping the
+    // already-forced values, so matching and method application never
+    // re-evaluate while substitute/deparse inside methods read the values
+    // exactly as GNU's promiseArgs-over-values lattice arranges.
+    let value_cell = |heap: &mut Heap, value: ValueId, env: ValueId| -> ValueId {
+        heap.alloc(RObject::Promise {
+            expr: value,
+            env,
+            value,
+        })
+    };
+    let slots: Vec<Option<ValueId>> = if id == ROUND {
+        // match_round_gen_args exactly: the exact-x actual leads the lattice
+        // — a second exact-x actual raising the multiple-match error before
+        // dispatch exactly as the (x, ...) pre-match arranges — otherwise the
+        // first untagged actual leads, the remainder following in supplied
+        // order. The leading cell carries no tag exactly as the matchArgs
+        // lattice arranges.
+        let exact_x: Vec<usize> = (0..supplied.len())
+            .filter(|&i| tags[i].as_deref() == Some("x"))
+            .collect();
+        if exact_x.len() > 1 {
+            return Err(EvalError::TypeError(
+                "formal argument \"x\" matched by multiple actual arguments",
+            )
+            .into());
+        }
+        let x_index: Option<usize> = exact_x
+            .first()
+            .copied()
+            .or_else(|| (0..supplied.len()).find(|&i| tags[i].is_none()));
+        let order: Vec<usize> = match x_index {
+            Some(xi) if xi != 0 => {
+                let mut arranged = vec![xi];
+                arranged.extend((0..supplied.len()).filter(|&i| i != xi));
+                arranged
+            }
+            _ => (0..supplied.len()).collect(),
+        };
+        if x_index.is_some() {
+            let mut spine = ValueId::NIL;
+            for &i in order.iter().rev() {
+                let tag = if Some(i) == x_index {
+                    ValueId::NIL
+                } else {
+                    supplied[i].1
+                };
+                spine = heap.alloc(RObject::Pairlist {
+                    car: values[i],
+                    cdr: spine,
+                    tag,
+                });
+            }
+            let ordered_values: Vec<ValueId> = order.iter().map(|&i| values[i]).collect();
+            // GNU's DispatchGroup exactly — round.POSIXt/round.Date answering
+            // through the rearranged lattice before any strict matching runs,
+            // the continuation key staying the primitive's entry lattice so
+            // round.Date's NextMethod re-entry skips the classes already
+            // walked exactly as the group lattice arranges.
+            if let Some(value) = dispatch::group_method_keyed(
+                heap,
+                interner,
+                "Math",
+                id,
+                spine,
+                caller_env,
+                &ordered_values,
+                args,
+            )? {
+                return Ok(value);
+            }
+        }
+        // The non-dispatched fallback re-matches strictly exactly as
+        // do_Math2's !dispatched branch arranges — the unused-argument gate
+        // firing only now that every method had the original lattice first.
+        // The pre-seeded value cells force as cache hits, so matching
+        // evaluates nothing again exactly as the value lattice arranges.
+        let mut fallback_spine = ValueId::NIL;
+        for &i in order.iter().rev() {
+            let tag = if Some(i) == x_index {
+                ValueId::NIL
+            } else {
+                supplied[i].1
+            };
+            let cell = value_cell(heap, values[i], caller_env);
+            fallback_spine = heap.alloc(RObject::Pairlist {
+                car: cell,
+                cdr: fallback_spine,
+                tag,
+            });
+        }
+        eval_matched_args(heap, interner, fallback_spine, caller_env, &["x", "digits"])?
+    } else {
+        // signif exactly as do_Math2's is_signif branch arranges: the strict
+        // (x, digits) matching precedes dispatch, so extra actuals error
+        // before the method scan exactly as the oracle arranges.
+        let mut strict_spine = ValueId::NIL;
+        for (value, tag) in supplied.iter().rev() {
+            let cell = value_cell(heap, *value, caller_env);
+            strict_spine = heap.alloc(RObject::Pairlist {
+                car: cell,
+                cdr: strict_spine,
+                tag: *tag,
+            });
+        }
+        let (strict_slots, indices) =
+            eval_matched_args_indexed(heap, interner, strict_spine, caller_env, &["x", "digits"])?;
+        if let Some(x_value) = strict_slots[0] {
+            // The dispatch lattice arranges in formal order exactly as the
+            // matchArgs arrangement answers it — x then digits, digits
+            // defaulting exactly as do_Math2's SETCADR arranges, both cells
+            // untagged exactly as the matched lattice arranges.
+            let digits_value = if let Some(digits_index) = indices[1] {
+                values[digits_index]
+            } else {
+                heap.alloc(RObject::Real(vec![default_digits]))
+            };
+            let mut spine = heap.alloc(RObject::Pairlist {
+                car: digits_value,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            spine = heap.alloc(RObject::Pairlist {
+                car: x_value,
+                cdr: spine,
+                tag: ValueId::NIL,
+            });
+            let operands = [x_value, digits_value];
+            if let Some(value) = dispatch::group_method_keyed(
+                heap, interner, "Math", id, spine, caller_env, &operands, args,
+            )? {
+                return Ok(value);
+            }
+        }
+        strict_slots
+    };
     if slots.first().is_none_or(|slot| slot.is_none()) {
-        return Err(EvalError::TypeError("round requires an argument").into());
+        return Err(EvalError::TypeError("argument \"x\" is missing, with no default").into());
     }
     let operands: Vec<ValueId> = slots.into_iter().flatten().collect();
-    // GNU's do_Math2 arrangement exactly — the rounding family are members
-    // of the Math group lattice, the group method dispatching before the
-    // default computation answers exactly as DispatchGroup arranges.
-    if let Some(value) =
-        dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
-    {
-        return Ok(value);
-    }
     // GNU's digits lattice exactly as do_Math2 arranges: absent, the
     // default answers; present but empty errors immediately; non-numeric
     // raises the mathematical-function message exactly as math2's gate.

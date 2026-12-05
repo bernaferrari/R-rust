@@ -458,7 +458,30 @@ pub fn eval_matched_args(
     caller_env: ValueId,
     names: &[&str],
 ) -> Result<Vec<Option<ValueId>>, RSignal> {
+    eval_matched_args_indexed(heap, interner, args, caller_env, names)
+        .map(|(slots, _indices)| slots)
+}
+
+/// The matched-formals lattice [`eval_matched_args_indexed`] returns:
+/// each formal slot's value alongside the index of the supplied argument
+/// cell that filled it, in original call order.
+pub type MatchedArgsIndexed = (Vec<Option<ValueId>>, Vec<Option<usize>>);
+
+/// [`eval_matched_args`] plus the provenance lattice GNU's matchArgs
+/// implies: alongside each formal slot value, the index of the supplied
+/// argument cell that filled it (in original call order). Primitives
+/// whose GNU reference re-arranges the matched lattice for group dispatch
+/// — round/signif in do_Math2 — need the cell provenance to rebuild the
+/// lattice in formal order without re-evaluating anything.
+pub fn eval_matched_args_indexed(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    names: &[&str],
+) -> Result<MatchedArgsIndexed, RSignal> {
     let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
+    let mut indices: Vec<Option<usize>> = vec![None; names.len()];
     // Collect (tag, value) pairs without evaluating — matching is
     // structural exactly as GNU's argument resolution precedes forcing.
     let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
@@ -488,6 +511,7 @@ pub fn eval_matched_args(
                 let value = eval(heap, interner, *car, caller_env)?;
                 let forced = force_if_promise(heap, interner, value)?;
                 slots[slot] = Some(materialize_operand(heap, forced)?);
+                indices[slot] = Some(i);
                 used[i] = true;
                 break;
             }
@@ -517,6 +541,7 @@ pub fn eval_matched_args(
             let value = eval(heap, interner, *car, caller_env)?;
             let forced = force_if_promise(heap, interner, value)?;
             slots[slot] = Some(materialize_operand(heap, forced)?);
+            indices[slot] = Some(i);
             used[i] = true;
         }
     }
@@ -535,6 +560,7 @@ pub fn eval_matched_args(
         let value = eval(heap, interner, *car, caller_env)?;
         let forced = force_if_promise(heap, interner, value)?;
         slots[next_slot] = Some(materialize_operand(heap, forced)?);
+        indices[next_slot] = Some(i);
         used[i] = true;
     }
     // GNU's unmatched-argument errors exactly as matchArgs arranges: a
@@ -580,7 +606,7 @@ pub fn eval_matched_args(
         };
         return Err(RSignal::Error(EvalError::Condition(message)));
     }
-    Ok(slots)
+    Ok((slots, indices))
 }
 
 /// The eval_matched_args_dots payload — formal slots in signature order

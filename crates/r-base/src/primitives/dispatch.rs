@@ -1324,6 +1324,26 @@ pub(super) fn group_method(
     caller: ValueId,
     operands: &[ValueId],
 ) -> Result<Option<ValueId>, RSignal> {
+    group_method_keyed(heap, interner, group, id, args, caller, operands, args)
+}
+
+/// [`group_method`] with the NextMethod continuation key split from the
+/// dispatch lattice. GNU do_Math2 rearranges round/signif's argument lattice
+/// before dispatch — the zip tags and the visible call read the rearranged
+/// spine, but the continuation identity must stay the lattice the primitive
+/// was entered with, because group_next_method keys its re-entry on exactly
+/// that object.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn group_method_keyed(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    group: &str,
+    id: PrimitiveId,
+    args: ValueId,
+    caller: ValueId,
+    operands: &[ValueId],
+    continuation_key: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
     if operands
         .iter()
         .all(|&v| get_attrib(heap, interner, v, "class").is_none())
@@ -1358,7 +1378,7 @@ pub(super) fn group_method(
         let start = heap
             .eval
             .group_continuation
-            .filter(|(call_args, _)| *call_args == args)
+            .filter(|(call_args, _)| *call_args == continuation_key)
             .map_or(0, |(_, last)| {
                 names
                     .iter()
