@@ -27,6 +27,10 @@ struct Raw {
     pm: Option<bool>,
     gmtoff: Option<i64>, // seconds east of Greenwich as parsed by %z
     inf_sec: bool,
+    /// %OS uses strtod: a consumed numeric outside GNU's accepted range
+    /// leaves tm_sec missing and poisons the row, unlike a non-numeric
+    /// input for which strtod itself answers zero without consuming.
+    sec_invalid: bool,
 }
 
 fn is_leap(year: i64) -> bool {
@@ -110,7 +114,6 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
     let mut raw = Raw::default();
     let mut ip = 0usize;
     let mut fp = 0usize;
-    let mut os_frac_digits: Option<usize> = None;
     while fp < fmt.len() {
         let c = fmt[fp];
         if c == b'%' {
@@ -118,20 +121,16 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
             if fp >= fmt.len() {
                 return None;
             }
-            // %OS optionally carries a digit count exactly as GNU arranges.
+            // %OSn is R's output-precision spelling. For input GNU reads
+            // the seconds with strtod at full precision and the single
+            // precision digit rides the directive spelling rather than
+            // truncating the input or matching as a literal.
             if fmt[fp] == b'O' && fp + 1 < fmt.len() && fmt[fp + 1] == b'S' {
                 fp += 2;
-                let mut digits = 0usize;
-                let mut dcount = 0usize;
-                while fp < fmt.len() && fmt[fp].is_ascii_digit() {
-                    digits = digits * 10 + (fmt[fp] - b'0') as usize;
+                if fp < fmt.len() && fmt[fp].is_ascii_digit() {
                     fp += 1;
-                    dcount += 1;
                 }
-                if dcount > 0 {
-                    os_frac_digits = Some(digits);
-                }
-                scan_sec(inp, &mut ip, &mut raw, os_frac_digits)?;
+                scan_os_sec(inp, &mut ip, &mut raw);
                 continue;
             }
             let d = fmt[fp];
@@ -334,6 +333,123 @@ fn scan_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw, frac_digits: Option<usize
     Some(())
 }
 
+/// %OS seconds scanning exactly as GNU's strtod arrangement: leading
+/// whitespace, signs, fractional digits and exponents all belong to the
+/// numeric conversion; a non-numeric input answers zero without consuming,
+/// while a consumed numeric outside the seconds range leaves tm_sec
+/// missing and poisons the row. Unlike %S, the integer part is not capped
+/// at two digits — this is why "100" is invalid rather than read as "10".
+fn scan_os_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw) {
+    let start = *ip;
+    let rest = &inp[start.min(inp.len())..];
+    // R's strptime wrapper special-cases the exact capitalized infinite
+    // spellings after the internal parse. Keeping that lattice here also
+    // preserves its isdst = -1 shape; lower-case infinites are merely
+    // strtod non-finite numerics and do not receive the override.
+    if rest.len() >= 3 && &rest[..3] == b"Inf" {
+        raw.sec = Some(f64::INFINITY);
+        raw.inf_sec = true;
+        *ip += 3;
+        return;
+    }
+    if rest.len() >= 4 && &rest[..4] == b"-Inf" {
+        raw.sec = Some(f64::NEG_INFINITY);
+        raw.inf_sec = true;
+        *ip += 4;
+        return;
+    }
+
+    let mut p = start;
+    while p < inp.len() && inp[p].is_ascii_whitespace() {
+        p += 1;
+    }
+    let number_start = p;
+    if p < inp.len() && (inp[p] == b'+' || inp[p] == b'-') {
+        p += 1;
+    }
+    let digits_start = p;
+    while p < inp.len() && inp[p].is_ascii_digit() {
+        p += 1;
+    }
+    let before_digits = p - digits_start;
+    let mut after_digits = 0usize;
+    if p < inp.len() && inp[p] == b'.' {
+        let frac_start = p + 1;
+        let mut q = frac_start;
+        while q < inp.len() && inp[q].is_ascii_digit() {
+            q += 1;
+        }
+        after_digits = q - frac_start;
+        if before_digits > 0 || after_digits > 0 {
+            p = q;
+        }
+    }
+    let mut end = start;
+    let mut value = 0.0;
+    if before_digits > 0 || after_digits > 0 {
+        if p < inp.len() && (inp[p] == b'e' || inp[p] == b'E') {
+            let exp_mark = p;
+            let mut q = p + 1;
+            if q < inp.len() && (inp[q] == b'+' || inp[q] == b'-') {
+                q += 1;
+            }
+            let exp_digits = q;
+            while q < inp.len() && inp[q].is_ascii_digit() {
+                q += 1;
+            }
+            if q > exp_digits {
+                p = q;
+            } else {
+                p = exp_mark;
+            }
+        }
+        end = p;
+        if let Ok(text) = std::str::from_utf8(&inp[number_start..end]) {
+            value = text.parse::<f64>().unwrap_or(0.0);
+        }
+    } else {
+        // strtod also recognizes infinity and NaN spellings. They never
+        // satisfy GNU's finite seconds range, but consuming them matters
+        // when further format directives follow.
+        let tail = &inp[number_start..];
+        let lower_sign_len = if tail.first() == Some(&b'+') || tail.first() == Some(&b'-') {
+            1
+        } else {
+            0
+        };
+        let word = &tail[lower_sign_len..];
+        let special_len = if word.len() >= 8 && word[..8].eq_ignore_ascii_case(b"infinity") {
+            Some(8)
+        } else if word.len() >= 3 && word[..3].eq_ignore_ascii_case(b"inf") {
+            Some(3)
+        } else if word.len() >= 3 && word[..3].eq_ignore_ascii_case(b"nan") {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(len) = special_len {
+            end = number_start + lower_sign_len + len;
+            let negative = tail.first() == Some(&b'-');
+            value = if word[..3].eq_ignore_ascii_case(b"nan") {
+                f64::NAN
+            } else if negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
+    }
+
+    if end == start {
+        raw.sec = Some(0.0);
+    } else if value.is_finite() && value >= 0.0 && value <= 61.0 {
+        raw.sec = Some(value);
+    } else {
+        raw.sec_invalid = true;
+    }
+    *ip = end;
+}
+
 /// The broken-down result — NA rows carry every component NA exactly as
 /// GNU's failed-parse shape arranges.
 pub struct Broken {
@@ -382,10 +498,13 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     // Inf seconds stand alone exactly as the r90409 shape arranges — the
     // parse succeeds with every other field untouched and isdst at -1.
     if raw.inf_sec {
-        invalid.sec = f64::INFINITY;
+        invalid.sec = raw.sec.unwrap_or(f64::INFINITY);
         invalid.isdst = -1;
         invalid.gmtoff = 0.0;
         invalid.valid = true;
+        return invalid;
+    }
+    if raw.sec_invalid {
         return invalid;
     }
     let year = raw.year;
@@ -415,8 +534,11 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     }
     if let Some(s) = raw.sec
         && s.is_finite()
-        && !(0.0..62.0).contains(&s)
+        && (s < 0.0 || s.floor() > 60.0)
     {
+        // validate_tm checks the integer tm_sec field (0..=60); the
+        // fractional lattice rides separately, so 60.999 is valid while
+        // 61.0 is not.
         return invalid;
     }
     if let Some(h) = raw.hour12
