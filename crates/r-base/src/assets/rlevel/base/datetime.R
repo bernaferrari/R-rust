@@ -268,110 +268,554 @@ as.character.POSIXlt <- function(x, digits = 15, ...) {
     0
 }
 
-# GNU's format.POSIXct exactly as the directive expansion composes over the
-# broken-down components.
-format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...) {
-    # GNU's object-zone inheritance exactly as format.POSIXct arranges —
-    # a missing tz reading the object's own tzone attribute before the
-    # empty spelling falls through to the session arrangement.
-    if (missing(tz) && !is.null(tzone <- attr(x, "tzone")))
-        tz <- tzone
-    lt <- as.POSIXlt(x, tz = tz)
-    ## GNU's midnight lattice exactly — the default rendering dropping
-    ## the time portion when every element rides midnight exactly as the
-    ## method arranges.
-    if (missing(format) || !any(nzchar(format))) {
-        all_midnight <- all(is.na(lt$hour) | (lt$hour == 0 & lt$min == 0 & floor(lt$sec) == 0))
-        format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
+# GNU's format.POSIXct exactly — the instant converting through the lt
+# lattice of the governing timezone exactly as the method arranges, the
+# element names riding the output vector.
+format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...)
+{
+    if(!inherits(x, "POSIXct")) stop("wrong class")
+    ## NB identical(tz, "") is *NOT* the same as missing(tz)
+    if(missing(tz) && !is.null(tzone <- attr(x, "tzone"))) tz <- tzone
+    structure(format.POSIXlt(as.POSIXlt(x, tz), format, usetz, ...),
+              names = names(x))
+}
+
+## --- GNU's strftime engine ---------------------------------------------
+## The single-pass directive scanner transliterated from tzcode's
+## strftime.c exactly as R's internal tzcode build arranges it: locale
+## names read the C locale the pinned oracle runs in, compound directives
+## expand recursively, unknown directives drop the percent exactly as the
+## fall-through lattice arranges.
+
+.rportStrftimeDayNames   <- c("Sunday", "Monday", "Tuesday", "Wednesday",
+                              "Thursday", "Friday", "Saturday")
+.rportStrftimeAbdayNames <- c("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+.rportStrftimeMonNames   <- c("January", "February", "March", "April", "May",
+                              "June", "July", "August", "September",
+                              "October", "November", "December")
+.rportStrftimeAbmonNames <- c("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+# C's truncating division and remainder exactly as the tzcode arithmetic
+# arranges — R's %/% and %% floor, C's / and % truncate toward zero.
+.rportCdiv <- function(a, b) trunc(a / b)
+.rportCrem <- function(a, b) a - b * trunc(a / b)
+
+# tzcode's isleap exactly — the Gregorian rule with C's truncating modulo.
+.rportIsLeap <- function(year) {
+    (.rportCrem(year, 4) == 0 && .rportCrem(year, 100) != 0) || .rportCrem(year, 400) == 0
+}
+.rportIsLeapSum <- function(a, b) .rportIsLeap(.rportCrem(a, 400) + .rportCrem(b, 400))
+
+# Howard Hinnant's days-from-civil exactly as the civil lattice arranges —
+# floored era division matching the proleptic Gregorian day count.
+.rportDaysFromCivil <- function(year, month, day) {
+    y <- if (month <= 2) year - 1 else year
+    era <- y %/% 400
+    yoe <- y - era * 400
+    mp <- (month + 9) %% 12
+    doy <- (153 * mp + 2) %/% 5 + day - 1
+    doe <- yoe * 365 + yoe %/% 4 - yoe %/% 100 + doy
+    era * 146097 + doe - 719468
+}
+
+# The unclamped civil reading interpreted as UTC seconds exactly as
+# POSIXlt's mktime lattice arranges — month overflow re-anchoring the
+# year, the one-based month day walking linearly into neighbouring months.
+.rportNaiveCivil <- function(sec, min, hour, mday, mon, year) {
+    total_months <- (year + 1900) * 12 + mon
+    yr <- total_months %/% 12
+    mon0 <- total_months %% 12
+    month_start <- .rportDaysFromCivil(yr, mon0 + 1, 1)
+    days <- month_start + mday - 1
+    days * 86400 + hour * 3600 + min * 60 + sec
+}
+
+# GNU's validate_tm exactly — out-of-range integer civil fields normalizing
+# in place rather than clamping, mday spinners walking the month lattice,
+# only an outrageous mday failing fatally. wday, yday and isdst never
+# participate: they print verbatim exactly as the formatter arranges.
+.rportValidateTm <- function(sec, min, hour, mday, mon, year) {
+    month_days <- c(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    dim_of <- function(mon, yr) {
+        if (mon == 1 && .rportIsLeap(1900 + yr)) 29 else month_days[mon + 1]
     }
-    out <- character(length(lt$sec))
-    for (i in seq_along(lt$sec)) {
-        # GNU's missing lattice exactly — NA components rendering NA.
-        if (is.na(lt$sec[i]) || is.na(lt$year[i])) {
-            out[i] <- NA_character_
-            next
+    if (sec < 0 || sec > 60) {
+        tmp <- .rportCdiv(sec, 60)
+        sec <- sec - 60 * tmp
+        min <- min + tmp
+        if (sec < 0) { sec <- sec + 60; min <- min - 1 }
+    }
+    if (min < 0 || min > 59) {
+        tmp <- .rportCdiv(min, 60)
+        min <- min - 60 * tmp
+        hour <- hour + tmp
+        if (min < 0) { min <- min + 60; hour <- hour - 1 }
+    }
+    if (hour == 24 && min == 0 && sec == 0) {
+        hour <- 0
+        mday <- mday + 1
+        if (mon >= 0 && mon <= 11) {
+            if (mday > dim_of(mon, year)) {
+                mon <- mon + 1
+                mday <- 1
+                if (mon == 12) { year <- year + 1; mon <- 0 }
+            }
         }
-        r <- format
-        # longest directives first exactly as the substitution order arranges
-        r <- gsub("%Y", sprintf("%04d", lt$year[i] + 1900), r, fixed = TRUE)
-        r <- gsub("%m", sprintf("%02d", lt$mon[i] + 1), r, fixed = TRUE)
-        r <- gsub("%d", sprintf("%02d", lt$mday[i]), r, fixed = TRUE)
-        r <- gsub("%H", sprintf("%02d", lt$hour[i]), r, fixed = TRUE)
-        r <- gsub("%M", sprintf("%02d", lt$min[i]), r, fixed = TRUE)
-        r <- gsub("%S", sprintf("%02d", floor(lt$sec[i])), r, fixed = TRUE)
-        month_names <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
-        r <- gsub("%b", substr(month_names[lt$mon[i] + 1], 1, 3), r, fixed = TRUE)
-        r <- gsub("%B", month_names[lt$mon[i] + 1], r, fixed = TRUE)
-        off <- lt$gmtoff[i]
-        if (is.na(off)) off <- .rportZoneOffset(lt$zone[i])
-        zsign <- if (off < 0) "-" else "+"
-        zhh <- floor(abs(off) / 3600)
-        zmm <- floor((abs(off) - zhh * 3600) / 60)
-        r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
-        zone <- lt$zone[i]
-        if (!is.na(zone)) r <- gsub("%Z", zone, r, fixed = TRUE)
-        out[i] <- r
+    } else if (hour < 0 || hour > 23) {
+        tmp <- .rportCdiv(hour, 24)
+        hour <- hour - 24 * tmp
+        mday <- mday + tmp
+        if (hour < 0) { hour <- hour + 24; mday <- mday - 1 }
     }
-    if (usetz) {
-        z <- lt$zone
-        keep <- !is.na(out) & !is.na(z) & nzchar(z)
-        out[keep] <- paste(out[keep], z[keep], sep = " ")
+    if (mon < 0 || mon > 11) {
+        tmp <- .rportCdiv(mon, 12)
+        mon <- mon - 12 * tmp
+        year <- year + tmp
+        if (mon < 0) { mon <- mon + 12; year <- year - 1 }
+    }
+    if (mday < -1000000 || mday > 1000000) return(list(fatal = TRUE))
+    if (abs(mday) > 366) {
+        while (mon > 0) {
+            mon <- mon - 1
+            mday <- mday + dim_of(mon, year)
+        }
+        while (mday < 1) {
+            year <- year - 1
+            mday <- mday + 365 + if (.rportIsLeap(1900 + year)) 1 else 0
+        }
+        while (mday > (tmp <- 365 + if (.rportIsLeap(1900 + year)) 1 else 0)) {
+            mday <- mday - tmp
+            year <- year + 1
+        }
+    }
+    while (mday < 1) {
+        mon <- mon - 1
+        if (mon < 0) { mon <- mon + 12; year <- year - 1 }
+        mday <- mday + dim_of(mon, year)
+    }
+    while (mday > (tmp <- dim_of(mon, year))) {
+        mon <- mon + 1
+        if (mon > 11) { mon <- mon - 12; year <- year + 1 }
+        mday <- mday - tmp
+    }
+    list(sec = sec, min = min, hour = hour, mday = mday, mon = mon,
+         year = year, fatal = FALSE)
+}
+
+# tzcode's ISO-8601 week lattice exactly — the year boundary walking the
+# leap arrangement until the week settles inside one ISO year.
+.rportIsoWeek <- function(year1900, yday, wday) {
+    year <- year1900
+    base <- 1900
+    repeat {
+        len <- if (.rportIsLeapSum(year, base)) 366 else 365
+        bot <- .rportCrem(yday + 11 - wday, 7) - 3
+        top <- bot - .rportCrem(len, 7)
+        if (top < -3) top <- top + 7
+        top <- top + len
+        if (yday >= top) {
+            base <- base + 1
+            w <- 1
+            break
+        }
+        if (yday >= bot) {
+            w <- 1 + .rportCdiv(yday - bot, 7)
+            break
+        }
+        base <- base - 1
+        yday <- yday + if (.rportIsLeapSum(year, base)) 366 else 365
+    }
+    list(w = w, year = year, base = base)
+}
+
+# tzcode's _yconv exactly — the lead/trail century decomposition rendering
+# the concatenation identity of %C with %y, including the -0 quirk.
+.rportYconv <- function(a, b, convert_top, convert_yy) {
+    trail <- .rportCrem(a, 100) + .rportCrem(b, 100)
+    lead <- .rportCdiv(a, 100) + .rportCdiv(b, 100) + .rportCdiv(trail, 100)
+    trail <- .rportCrem(trail, 100)
+    if (trail < 0 && lead > 0) {
+        trail <- trail + 100
+        lead <- lead - 1
+    } else if (lead < 0 && trail > 0) {
+        trail <- trail - 100
+        lead <- lead + 1
+    }
+    out <- ""
+    if (convert_top) {
+        if (lead == 0 && trail < 0) out <- paste0(out, "-0")
+        else out <- paste0(out, sprintf("%02d", lead))
+    }
+    if (convert_yy) {
+        out <- paste0(out, sprintf("%02d", if (trail < 0) -trail else trail))
     }
     out
 }
 
-# GNU's format.POSIXlt exactly — the directive expansion reading the
-# broken-down components verbatim exactly as the method arranges.
-format.POSIXlt <- function(x, format = "", tz = "", usetz = FALSE, ...) {
-    ## GNU's internal formatter balances the abstract time lattice before
-    ## rendering: once any component is non-empty, present zero-length
-    ## components are malformed rather than silently recycling to length
-    ## zero. PR#14742's regression mutates a zero-length strptime result in
-    ## exactly this shape and expects the format attempt to fail cleanly.
-    component.lengths <- lengths(unclass(x))
-    component.count <- if (length(component.lengths)) max(component.lengths) else 0L
-    if (component.count > 0L && any(component.lengths == 0L)) {
-        bad <- which(component.lengths == 0L)[1L]
-        stop(sprintf("zero-length component [[%d]] in non-empty \"POSIXlt\" structure", bad))
-    }
-    if (missing(format) || !any(nzchar(format))) {
-        all_midnight <- all(is.na(x$hour) | (x$hour == 0 & x$min == 0 & floor(x$sec) == 0))
-        format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
-    }
-    out <- character(length(x$sec))
-    for (i in seq_along(x$sec)) {
-        if (is.na(x$sec[i])) {
-            out[i] <- NA_character_
+# The single-pass scanner exactly as tzcode's _fmt arranges. tm carries the
+# validated component lattice (sec, min, hour, mday, mon, year, wday, yday,
+# isdst, zone, gmtoff) and epoch the element's mktime instant for %s.
+.rportStrftimeScan <- function(fmt, tm) {
+    chars <- strsplit(fmt, "", fixed = TRUE)[[1L]]
+    n <- length(chars)
+    if (n == 0L) return("")
+    digits10 <- c("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
+    out <- ""
+    i <- 1L
+    while (i <= n) {
+        ch <- chars[i]
+        if (ch != "%") {
+            out <- paste0(out, ch)
+            i <- i + 1L
             next
         }
-        r <- format
-        r <- gsub("%Y", sprintf("%04d", x$year[i] + 1900), r, fixed = TRUE)
-        r <- gsub("%m", sprintf("%02d", x$mon[i] + 1), r, fixed = TRUE)
-        r <- gsub("%d", sprintf("%02d", x$mday[i]), r, fixed = TRUE)
-        r <- gsub("%H", sprintf("%02d", x$hour[i]), r, fixed = TRUE)
-        r <- gsub("%M", sprintf("%02d", x$min[i]), r, fixed = TRUE)
-        r <- gsub("%S", sprintf("%02d", floor(x$sec[i])), r, fixed = TRUE)
-        month_names <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
-        r <- gsub("%b", substr(month_names[x$mon[i] + 1], 1, 3), r, fixed = TRUE)
-        r <- gsub("%B", month_names[x$mon[i] + 1], r, fixed = TRUE)
-        # GNU's %z exactly — the numeric offset reading sign, hours and
-        # minutes exactly as strftime arranges.
-        off <- x$gmtoff[i]
-        if (is.na(off)) off <- .rportZoneOffset(x$zone[i])
-        zsign <- if (off < 0) "-" else "+"
-        zhh <- floor(abs(off) / 3600)
-        zmm <- floor((abs(off) - zhh * 3600) / 60)
-        r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
-        zone <- x$zone[i]
-        if (!is.na(zone)) r <- gsub("%Z", zone, r, fixed = TRUE)
-        out[i] <- r
-    }
-    if (usetz) {
-        z <- x$zone
-        keep <- !is.na(out) & !is.na(z) & nzchar(z)
-        out[keep] <- paste(out[keep], z[keep], sep = " ")
+        ## tzcode's pad/width scan-ahead exactly — modifiers consumed only
+        ## when the directive lattice ends in Y, the scan otherwise leaving
+        ## the digits to fall through as unrecognised directive characters.
+        pad <- ""
+        width <- -1
+        j <- i + 1L
+        while (j <= n && chars[j] %in% c(digits10, "_", "+")) j <- j + 1L
+        if (j <= n && chars[j] == "Y") {
+            p <- i
+            repeat {
+                p <- p + 1L
+                c2 <- if (p <= n) chars[p] else ""
+                if (c2 %in% c("0", "+", "_")) {
+                    pad <- c2
+                } else break
+            }
+            if (p <= n && chars[p] %in% digits10) {
+                width <- 0
+                repeat {
+                    width <- width * 10 + as.integer(chars[p])
+                    if (width > .Machine$integer.max) width <- .Machine$integer.max
+                    p <- p + 1L
+                    if (!(p <= n && chars[p] %in% digits10)) break
+                }
+            }
+            p <- p - 1L
+            i <- p
+        }
+        i <- i + 1L
+        if (i > n) {
+            ## A percent closing the format prints itself exactly as the
+            ## NUL case of the switch arranges.
+            out <- paste0(out, "%")
+            break
+        }
+        d <- chars[i]
+        if (d == "E" || d == "O") {
+            ## The locale modifiers re-read the next character as the
+            ## directive exactly as the goto label arranges.
+            i <- i + 1L
+            if (i > n) {
+                out <- paste0(out, d)
+                break
+            }
+            d <- chars[i]
+        }
+        recognized <- TRUE
+        expansion <- ""
+        if (d == "A") {
+            expansion <- if (is.na(tm$wday) || tm$wday < 0 || tm$wday >= 7) "?" else .rportStrftimeDayNames[tm$wday + 1]
+        } else if (d == "a") {
+            expansion <- if (is.na(tm$wday) || tm$wday < 0 || tm$wday >= 7) "?" else .rportStrftimeAbdayNames[tm$wday + 1]
+        } else if (d == "B") {
+            expansion <- if (is.na(tm$mon) || tm$mon < 0 || tm$mon >= 12) "?" else .rportStrftimeMonNames[tm$mon + 1]
+        } else if (d == "b" || d == "h") {
+            expansion <- if (is.na(tm$mon) || tm$mon < 0 || tm$mon >= 12) "?" else .rportStrftimeAbmonNames[tm$mon + 1]
+        } else if (d == "c") {
+            expansion <- .rportStrftimeScan("%a %b %e %H:%M:%S %Y", tm)
+        } else if (d == "p") {
+            expansion <- if (!is.na(tm$hour) && tm$hour < 12) "AM" else "PM"
+        } else if (d == "P") {
+            expansion <- if (!is.na(tm$hour) && tm$hour < 12) "am" else "pm"
+        } else if (d == "X") {
+            expansion <- .rportStrftimeScan("%H:%M:%S", tm)
+        } else if (d == "x") {
+            expansion <- .rportStrftimeScan("%m/%d/%y", tm)
+        } else if (d == "C") {
+            expansion <- .rportYconv(tm$year, 1900, TRUE, FALSE)
+        } else if (d == "D") {
+            expansion <- .rportStrftimeScan("%m/%d/%y", tm)
+        } else if (d == "d") {
+            expansion <- sprintf("%02d", tm$mday)
+        } else if (d == "e") {
+            expansion <- sprintf("%2d", tm$mday)
+        } else if (d == "F") {
+            expansion <- .rportStrftimeScan("%Y-%m-%d", tm)
+        } else if (d == "H") {
+            expansion <- sprintf("%02d", tm$hour)
+        } else if (d == "I") {
+            h12 <- tm$hour %% 12
+            expansion <- sprintf("%02d", if (h12 == 0) 12 else h12)
+        } else if (d == "j") {
+            expansion <- sprintf("%03d", tm$yday + 1)
+        } else if (d == "k") {
+            expansion <- sprintf("%2d", tm$hour)
+        } else if (d == "l") {
+            h12 <- tm$hour %% 12
+            expansion <- sprintf("%2d", if (h12 == 0) 12 else h12)
+        } else if (d == "M") {
+            expansion <- sprintf("%02d", tm$min)
+        } else if (d == "m") {
+            expansion <- sprintf("%02d", tm$mon + 1)
+        } else if (d == "n") {
+            expansion <- "\n"
+        } else if (d == "R") {
+            expansion <- .rportStrftimeScan("%H:%M", tm)
+        } else if (d == "r") {
+            expansion <- .rportStrftimeScan("%I:%M:%S %p", tm)
+        } else if (d == "S") {
+            expansion <- sprintf("%02d", tm$sec)
+        } else if (d == "s") {
+            expansion <- if (is.na(tm$epoch)) "NA" else sprintf("%.0f", tm$epoch)
+        } else if (d == "T") {
+            expansion <- .rportStrftimeScan("%H:%M:%S", tm)
+        } else if (d == "t") {
+            expansion <- "\t"
+        } else if (d == "U") {
+            expansion <- sprintf("%02d", .rportCdiv(tm$yday + 7 - tm$wday, 7))
+        } else if (d == "u") {
+            expansion <- sprintf("%d", if (!is.na(tm$wday) && tm$wday == 0) 7 else tm$wday)
+        } else if (d == "V" || d == "G" || d == "g") {
+            iso <- .rportIsoWeek(tm$year, tm$yday, tm$wday)
+            if (d == "V") expansion <- sprintf("%02d", iso$w)
+            else if (d == "g") expansion <- .rportYconv(iso$year, iso$base, FALSE, TRUE)
+            else expansion <- .rportYconv(iso$year, iso$base, TRUE, TRUE)
+        } else if (d == "v") {
+            expansion <- .rportStrftimeScan("%e-%b-%Y", tm)
+        } else if (d == "W") {
+            expansion <- sprintf("%02d", .rportCdiv(tm$yday + 7 - if (!is.na(tm$wday) && tm$wday != 0) tm$wday - 1 else 6, 7))
+        } else if (d == "w") {
+            expansion <- sprintf("%d", tm$wday)
+        } else if (d == "y") {
+            expansion <- .rportYconv(tm$year, 1900, FALSE, TRUE)
+        } else if (d == "Y") {
+            year <- 1900 + tm$year
+            ## R_PAD_YEARS_BY_ZERO defaults to yes exactly as the portable
+            ## lattice arranges — an explicit pad suppresses the default.
+            if (!nzchar(pad)) {
+                pad <- "0"
+                width <- 4
+            }
+            numfmt <- "%"
+            if (pad == "0" || pad == "+") numfmt <- paste0(numfmt, "0")
+            if (width > 0) numfmt <- paste0(numfmt, width)
+            numfmt <- paste0(numfmt, "d")
+            expansion <- sprintf(numfmt, year)
+        } else if (d == "Z") {
+            expansion <- if (!is.na(tm$zone)) tm$zone else ""
+        } else if (d == "z") {
+            if (is.na(tm$isdst) || tm$isdst < 0) {
+                expansion <- ""
+            } else {
+                off <- tm$gmtoff
+                if (is.na(off)) off <- 0
+                sign <- if (off < 0) "-" else "+"
+                adiff <- abs(off)
+                mins <- .rportCdiv(adiff, 60)
+                hmm <- .rportCdiv(mins, 60) * 100 + .rportCrem(mins, 60)
+                expansion <- paste0(sign, sprintf("%04d", hmm))
+            }
+        } else if (d == "+") {
+            expansion <- .rportStrftimeScan("%a %b %e %H:%M:%S %Z %Y", tm)
+        } else {
+            recognized <- FALSE
+        }
+        if (recognized) {
+            out <- paste0(out, expansion)
+        } else {
+            ## Unknown directives drop the percent exactly as the switch
+            ## fall-through arranges, %% reading as a literal percent.
+            out <- paste0(out, d)
+        }
+        i <- i + 1L
     }
     out
+}
+
+# GNU's .Internal(format.POSIXlt(x, format, usetz, digits)) exactly — the
+# abstract time lattice recycling components and formats modulo their
+# lengths exactly as the C loop arranges, non-finite seconds rendering
+# their literal lattice, integer civil fields normalizing through
+# validate_tm, and the first %OS of each format truncating fractional
+# seconds exactly as the preprocessing arranges.
+.rportFormatPOSIXltInternal <- function(x, format, usetz, digits) {
+    xc <- unclass(x)
+    nn <- min(length(xc), 11L)
+    nlen <- integer(11L)
+    n <- 0L
+    for (k in seq_len(nn)) {
+        nlen[k] <- length(xc[[k]])
+        if (nlen[k] > n) n <- nlen[k]
+    }
+    if (n > 0L) {
+        for (k in seq_len(nn)) {
+            if (nlen[k] == 0L) {
+                stop(sprintf("zero-length component [[%d]] in non-empty \"POSIXlt\" structure", k))
+            }
+        }
+    }
+    m <- length(format)
+    N <- if (n > 0L) max(n, m) else 0L
+    ## The instant conversion participates only when some format reads it:
+    ## %s prints mktime directly and an absent gmtoff corrects through the
+    ## same lattice when %z is present, exactly as the C fixup arranges.
+    need_epoch <- any(grepl("%s", format, fixed = TRUE)) || any(grepl("%z", format, fixed = TRUE))
+    epochs <- NULL
+    if (need_epoch && n > 0L) {
+        epochs <- tryCatch(as.numeric(as.POSIXct(x)), error = function(e) NULL)
+    }
+    ans <- character(N)
+    if (N == 0L) return(ans)
+    digits10 <- c("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
+    ns0 <- -1
+    comp <- function(k, i) {
+        vals <- xc[[k]]
+        vals[(i - 1) %% length(vals) + 1]
+    }
+    for (i in seq_len(N)) {
+        secs <- as.numeric(comp(1L, i))
+        if (!is.finite(secs)) {
+            ans[i] <- if (is.na(secs) && !is.nan(secs)) NA_character_
+                      else if (is.nan(secs)) "NaN"
+                      else if (secs > 0) "Inf" else "-Inf"
+            next
+        }
+        fsecs <- floor(secs)
+        tm_sec <- if (fsecs >= -2147483648 && fsecs <= 2147483647) fsecs else NA
+        vals <- list(
+            sec = tm_sec,
+            min = as.numeric(comp(2L, i)),
+            hour = as.numeric(comp(3L, i)),
+            mday = as.numeric(comp(4L, i)),
+            mon = as.numeric(comp(5L, i)),
+            year = as.numeric(comp(6L, i)),
+            wday = as.numeric(comp(7L, i)),
+            yday = as.numeric(comp(8L, i)),
+            isdst = as.numeric(comp(9L, i))
+        )
+        zone <- if (length(xc) >= 10L) as.character(comp(10L, i)) else ""
+        gmtoff <- if (length(xc) >= 11L) as.numeric(comp(11L, i)) else NA_real_
+        if (is.na(vals$min) || is.na(vals$hour) || is.na(vals$mday) ||
+            is.na(vals$mon) || is.na(vals$year)) {
+            ans[i] <- NA_character_
+            next
+        }
+        fixed <- .rportValidateTm(vals$sec, vals$min, vals$hour, vals$mday, vals$mon, vals$year)
+        civil_year <- 1900 + if (isTRUE(fixed$fatal)) vals$year else fixed$year
+        if (isTRUE(fixed$fatal) || !(civil_year < 2147483647 && civil_year > -2147483648)) {
+            ans[i] <- NA_character_
+            next
+        }
+        tm <- list(
+            sec = fixed$sec, min = fixed$min, hour = fixed$hour,
+            mday = fixed$mday, mon = fixed$mon, year = fixed$year,
+            wday = vals$wday, yday = vals$yday, isdst = vals$isdst,
+            zone = zone, gmtoff = gmtoff,
+            epoch = NA_real_
+        )
+        fmt <- format[(i - 1) %% m + 1]
+        ## GNU's %OS preprocessing exactly — the first occurrence reading
+        ## a single digit or falling back to digits, truncating rather than
+        ## rounding, later occurrences passing through to the scanner.
+        os_at <- regexpr("%OS", fmt, fixed = TRUE)[1L]
+        if (os_at > 0L) {
+            after <- substr(fmt, os_at + 3L, os_at + 3L)
+            nused <- 4L
+            if (after %in% digits10) {
+                ns <- as.integer(after)
+            } else {
+                if (ns0 == -1) {
+                    ns0 <- if (is.null(digits) || is.na(digits)) 0 else digits
+                }
+                ns <- ns0
+                nused <- 3L
+            }
+            if (ns > 6) ns <- 6
+            prefix <- substr(fmt, 1L, os_at - 1L)
+            suffix <- substring(fmt, os_at + nused)
+            if (ns > 0) {
+                s <- fixed$sec + (secs - fsecs)
+                t <- 10^ns
+                s <- trunc(s * t) / t
+                subst <- sprintf(paste0("%0", ns + 3L, ".", ns, "f"), s)
+                fmt <- paste0(prefix, subst, suffix)
+            } else {
+                fmt <- paste0(prefix, "%S", suffix)
+            }
+        }
+        ## The gmtoff fixup exactly — a missing numeric offset correcting
+        ## through mktime when the rendering reads %z, the correction also
+        ## settling the element isdst exactly as the side effect arranges.
+        if (is.na(tm$gmtoff) && grepl("%z", fmt, fixed = TRUE)) {
+            naive <- .rportNaiveCivil(fsecs, vals$min, vals$hour, vals$mday, vals$mon, vals$year)
+            if (!is.null(epochs)) {
+                ep <- epochs[(i - 1) %% length(epochs) + 1]
+                if (!is.na(ep)) {
+                    tm$gmtoff <- naive - ep
+                    if (is.na(tm$isdst) || tm$isdst < 0) tm$isdst <- 0
+                }
+            }
+            if (is.na(tm$gmtoff)) {
+                tm$gmtoff <- .rportZoneOffset(zone)
+            }
+        }
+        if (!is.null(epochs)) {
+            ep <- epochs[(i - 1) %% length(epochs) + 1]
+            if (!is.na(ep)) {
+                tm$epoch <- ep - (secs - fsecs)
+            }
+        }
+        out <- .rportStrftimeScan(fmt, tm)
+        if (usetz && !is.na(zone) && nzchar(zone)) {
+            out <- paste0(out, " ", zone)
+        }
+        ans[i] <- out
+    }
+    ans
+}
+
+# GNU's format.POSIXlt exactly — empty formats filling from the midnight
+# and fractional lattice exactly as the wrapper arranges, an explicit
+# digits re-deriving the %OS precision the seconds actually need, then the
+# internal formatter recycling x and format modulo their lengths.
+format.POSIXlt <- function(x, format = "", usetz = FALSE,
+                           digits = getOption("digits.secs"), ...)
+{
+    if(!inherits(x, "POSIXlt")) stop("wrong class")
+    nf <- length(format)
+    useDig <- function(secs, digits) {
+        secs <- secs[is.finite(secs)]
+        np <- min(6L, digits)
+        if(np >= 1L) # no unnecessary trailing '0'; use trunc() as .Internal() code:
+            for (i in seq_len(np)- 1L)
+                if(all( abs(secs - trunc(secs*(ti <- 10^i))/ti) < 1e-6 )) {
+                    np <- i
+                    break
+                }
+        np
+    }
+    if(any(f0 <- format == "")) {
+        x_ <- if(nf == 1L) x else x[f0]  # any(f0) & nf = 1  ==>  x[f0] = x
+        np <- if(!is.null(digits)) useDig(x_$sec, digits) else 0L
+        ## need list `[` method here to get 1:3 ~ {sec, min, hour} :
+        times <- unlist(unclass(x_)[1L:3L], use.names = FALSE)
+        format[f0] <-
+            if(all(times[is.finite(times)] == 0)) "%Y-%m-%d"
+            else if(np == 0L) "%Y-%m-%d %H:%M:%S"
+            else paste0("%Y-%m-%d %H:%M:%OS", np)
+    }
+    if(!missing(digits) && !is.null(digits) && digits != getOption("digits.secs", 0L) &&
+       any(OS. <- grepl("%OS($|[^0-9])", format))) {
+        x_ <- if(nf == 1L) x else x[OS.]
+        digits <- useDig(x_$sec, digits)
+    }
+    ## C code in do_formatPOSIXlt()  *does*  recycle  {x, format}  as needed:
+    .rportFormatPOSIXltInternal(x, format, usetz, digits)
 }
 
 ## keep in sync with print.Date() in dates.R, exactly as GNU arranges.

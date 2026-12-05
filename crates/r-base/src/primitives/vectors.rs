@@ -960,6 +960,7 @@ pub fn unlist_primitive(
         use_names: bool,
         out: &mut Vec<Leaf>,
         crossed_list: &mut bool,
+        empty_lattice: &mut Option<u8>,
     ) {
         if depth > 0 {
             *crossed_list = true;
@@ -991,6 +992,7 @@ pub fn unlist_primitive(
                             use_names,
                             out,
                             crossed_list,
+                            empty_lattice,
                         );
                     } else {
                         out.push(Leaf::Intact {
@@ -1002,6 +1004,26 @@ pub fn unlist_primitive(
                 }
                 let len = vector_length(heap, *item).unwrap_or(0);
                 if len == 0 {
+                    // GNU's coercion lattice reads zero-length atomic leaves
+                    // for the answer type even though they contribute no
+                    // values — NULL alone stays neutral exactly as the
+                    // empty-answer lattice arranges.
+                    if !matches!(heap.object(*item), Some(RObject::Nil) | None)
+                        && *item != ValueId::NIL
+                        && matches!(
+                            heap.object(*item),
+                            Some(RObject::Raw(_))
+                                | Some(RObject::Logical(_))
+                                | Some(RObject::Integer(_))
+                                | Some(RObject::Real(_))
+                                | Some(RObject::Complex(_))
+                                | Some(RObject::String(_))
+                        )
+                    {
+                        let rank = rank_of(heap, *item);
+                        *empty_lattice =
+                            Some(empty_lattice.map_or(rank, |best: u8| best.max(rank)));
+                    }
                     continue;
                 }
                 let inner_names = if use_names {
@@ -1067,6 +1089,7 @@ pub fn unlist_primitive(
     }
     let mut leaves: Vec<Leaf> = Vec::new();
     let mut crossed_list = false;
+    let mut empty_lattice: Option<u8> = None;
     walk(
         heap,
         interner,
@@ -1077,6 +1100,7 @@ pub fn unlist_primitive(
         use_names,
         &mut leaves,
         &mut crossed_list,
+        &mut empty_lattice,
     );
     // recursive=FALSE atomizes exactly like recursive=TRUE when no sublist
     // boundary was crossed — the shallow shape only appears once list
@@ -1132,7 +1156,14 @@ pub fn unlist_primitive(
         Leaf::Scalar(scalar) => Some(scalar),
         Leaf::Intact { .. } => None,
     });
-    let top_rank = scalars.clone().map(|scalar| scalar.rank).max().unwrap_or(0);
+    let leaf_top = scalars.clone().map(|scalar| scalar.rank).max();
+    // GNU's answer type reads every leaf including zero-length atomics;
+    // only their values drop out. A walk finding neither values nor typed
+    // empty leaves answers NULL exactly as the empty lattice arranges.
+    if leaf_top.is_none() && empty_lattice.is_none() {
+        return Ok(ValueId::NIL);
+    }
+    let top_rank = leaf_top.unwrap_or(0).max(empty_lattice.unwrap_or(0));
     let result = match top_rank {
         5 => {
             // Numeric leaves need text only when a character leaf promotes the result.

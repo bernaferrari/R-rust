@@ -122,6 +122,22 @@ pub fn arithmetic(
                 interner.intern_string("POSIXt"),
             ]));
             ct = copy_with_attrib(heap, interner, ct, "class", class).map_err(RSignal::from)?;
+            // GNU's as.POSIXct.POSIXlt exactly — the governing zone rides
+            // the instant as its scalar tzone, the first spelling of the
+            // object's triple exactly as the conversion method arranges.
+            // Arithmetic then propagates it onto the result exactly as
+            // .check_tzones answers for a single zoned operand.
+            if let Some(tzone) = get_attrib(heap, interner, original, "tzone") {
+                let zones = string_vec(heap, interner, tzone);
+                if let Some(first) = zones.into_iter().next()
+                    && !first.is_empty()
+                {
+                    let tz_scalar =
+                        heap.alloc(RObject::String(vec![interner.intern_string(&first)]));
+                    ct = copy_with_attrib(heap, interner, ct, "tzone", tz_scalar)
+                        .map_err(RSignal::from)?;
+                }
+            }
             if let Some(RObject::List(fields)) = heap.object(original).cloned() {
                 let names_attr =
                     get_attrib(heap, interner, original, "names").unwrap_or(ValueId::NIL);
