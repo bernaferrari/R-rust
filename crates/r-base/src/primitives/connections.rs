@@ -2779,8 +2779,7 @@ pub fn connection_write(
                 return Ok(());
             }
             2 => {
-                use std::io::Write;
-                let _ = std::io::stderr().write_all(bytes);
+                heap.io.emit_message(&String::from_utf8_lossy(bytes));
                 return Ok(());
             }
             0 => return Err(EvalError::TypeError("cannot write to this connection")),

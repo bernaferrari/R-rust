@@ -5132,6 +5132,20 @@ stopifnot(identical(t[1], -0.4), identical(t[8], 1))
     }
 
     #[test]
+    fn stderr_connection_writes_join_the_chronological_transcript() {
+        let mut session = Session::new();
+        let full = session.eval_full(
+            "cat(\"out1\\n\")\ncat(\"err1\\n\", file=stderr())\ncat(\"out2\\n\")\ntry(stop(\"boom\"))\ncat(\"out3\\n\")\n",
+        );
+        assert_eq!(full.stdout, "out1\nout2\nout3\n");
+        assert_eq!(
+            full.output,
+            "out1\nerr1\nout2\nError in try(stop(\"boom\")) : boom\nout3\n"
+        );
+        assert!(full.error.is_none());
+    }
+
+    #[test]
     fn eval_full_exposes_user_emissions_without_warning_diagnostics() {
         let mut session = Session::new();
         let full = session.eval_full(
