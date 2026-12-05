@@ -679,18 +679,27 @@ pub fn solve_primitive(
         // on columns, absent pieces staying NULL exactly as GNU arranges.
         let a_dn = get_attrib(heap, interner, a_val, "dimnames");
         let row_names = a_dn.and_then(|dn| match heap.object(dn) {
-            Some(RObject::List(items)) => items.get(1).copied(),
+            Some(RObject::List(items)) => items
+                .get(1)
+                .copied()
+                .filter(|value| *value != ValueId::NIL),
             _ => None,
         });
         let col_names = if positional.len() > 1 || slots[1].is_some() {
             let b_val = slots[1].unwrap_or(ValueId::NIL);
             get_attrib(heap, interner, b_val, "dimnames").and_then(|dn| match heap.object(dn) {
-                Some(RObject::List(items)) => items.get(1).copied(),
+                Some(RObject::List(items)) => items
+                    .get(1)
+                    .copied()
+                    .filter(|value| *value != ValueId::NIL),
                 _ => None,
             })
         } else {
             a_dn.and_then(|dn| match heap.object(dn) {
-                Some(RObject::List(items)) => items.first().copied(),
+                Some(RObject::List(items)) => items
+                    .first()
+                    .copied()
+                    .filter(|value| *value != ValueId::NIL),
                 _ => None,
             })
         };
@@ -702,6 +711,21 @@ pub fn solve_primitive(
                 .map_err(RSignal::from);
         }
         return Ok(result);
+    }
+    // Vector right-hand sides answer a vector named by a's column names,
+    // again only when that component itself is non-NULL exactly as
+    // La_solve's `if (!isNull(Adn))` / `VECTOR_ELT(Adn, 1)` lattice arranges.
+    if let Some(colnames) = get_attrib(heap, interner, a_val, "dimnames").and_then(|dn| {
+        match heap.object(dn) {
+            Some(RObject::List(items)) => items
+                .get(1)
+                .copied()
+                .filter(|value| *value != ValueId::NIL),
+            _ => None,
+        }
+    }) {
+        return copy_with_attrib(heap, interner, result, "names", colnames)
+            .map_err(RSignal::from);
     }
     Ok(result)
 }
