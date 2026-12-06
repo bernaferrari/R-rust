@@ -6661,32 +6661,15 @@ pub(super) fn anyna_builtin(
     if !x_classes.is_empty() {
         for class in &x_classes {
             let method_sym = interner.intern_symbol(&format!("anyNA.{class}"));
-            let mut scope = caller_env;
+            // GNU's R_LookupMethod chain walk exactly — the unified
+            // environment lookup reading ordered and hashed frames alike,
+            // exactly as methods defined in the hashed .GlobalEnv resolve.
             let mut found_method = None;
-            loop {
-                let hit = match heap.object(scope) {
-                    Some(RObject::Environment { frame, .. })
-                        if frame.ordered_bindings().is_some() =>
-                    {
-                        frame.get(method_sym)
-                    }
-                    _ => None,
-                };
-                if let Some(mv) = hit {
-                    let forced = force_if_promise(heap, interner, mv)?;
-                    if matches!(heap.object(forced), Some(RObject::Closure { .. })) {
-                        found_method = Some(forced);
-                    }
-                    break;
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+                let forced = force_if_promise(heap, interner, binding.value)?;
+                if matches!(heap.object(forced), Some(RObject::Closure { .. })) {
+                    found_method = Some(forced);
                 }
-                let parent = match heap.object(scope) {
-                    Some(RObject::Environment { enclos, .. }) => *enclos,
-                    _ => break,
-                };
-                if parent == scope || parent == ValueId::NIL {
-                    break;
-                }
-                scope = parent;
             }
             if let Some(method) = found_method {
                 // forward the call with x's value substituted —
