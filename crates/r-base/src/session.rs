@@ -1067,6 +1067,14 @@ pub(crate) fn format_warning_block(pending: &[(String, Option<String>)]) -> Stri
                 block.push_str(" \n");
             }
         }
+    } else if pending.len() > 10 {
+        // GNU's PrintWarnings lattice exactly as errors.c arranges —
+        // eleven or more collected warnings collapse to the count line
+        // alone, the enumeration printing only for ten or fewer.
+        block.push_str(&format!(
+            "There were {} warnings (use warnings() to see them)\n",
+            pending.len()
+        ));
     } else {
         block.push_str("Warning messages:\n");
         for (i, (text, call)) in pending.iter().enumerate() {

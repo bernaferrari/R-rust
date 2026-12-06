@@ -838,13 +838,31 @@ pub(super) fn warning_builtin(
         if tag == "domain" {
             continue;
         }
-        for piece in string_vec(heap, interner, v) {
-            if piece != "\0NA" {
-                message.push_str(&piece);
+        let pieces = string_vec(heap, interner, v);
+        if pieces.is_empty() {
+            // GNU's warning dots concatenate exactly as paste0 arranges —
+            // non-character atoms coerce elementwise through the same
+            // lattice as.character uses before joining the message.
+            if let Ok(coerced) = crate::primitives::coercion::coerce_character(heap, interner, v) {
+                for piece in string_vec(heap, interner, coerced) {
+                    if piece != "\0NA" {
+                        message.push_str(&piece);
+                    }
+                }
+            }
+        } else {
+            for piece in pieces {
+                if piece != "\0NA" {
+                    message.push_str(&piece);
+                }
             }
         }
         if let Some(text) = string_operand(heap, interner, v)
             && string_vec(heap, interner, v).is_empty()
+            && !matches!(
+                heap.object(v),
+                Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+            )
         {
             message.push_str(&text);
         }
