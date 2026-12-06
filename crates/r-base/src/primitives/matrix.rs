@@ -790,6 +790,14 @@ pub fn xtabs_primitive(
             match &weights {
                 Some(w) => {
                     let wi = w.get(row).copied().unwrap_or(f64::NAN);
+                    // GNU's na.action arrangement exactly — explicit na.omit
+                    // drops the row carrying a missing weight entirely, the
+                    // default and na.pass arrangements propagating the missing
+                    // entry through the addition exactly as the reduction
+                    // lattice arranges.
+                    if wi.is_nan() && na_action_name.as_deref() == Some("na.omit") {
+                        continue;
+                    }
                     if !wi.is_nan() || !na_rm {
                         sums[flat] += if wi.is_nan() && na_rm {
                             0.0
