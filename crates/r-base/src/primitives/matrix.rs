@@ -573,11 +573,49 @@ pub fn xtabs_primitive(
             terms.push(term);
         }
     }
+    // GNU's dot arrangement exactly — a `.` term expands across every
+    // data column besides the weight exactly as the model-frame lattice
+    // arranges, the columns binning in frame order.
+    let mut expanded_terms: Vec<ValueId> = Vec::new();
+    let mut dot_names: Vec<Option<String>> = Vec::new();
+    for term in &terms {
+        let is_dot = matches!(
+            heap.object(*term),
+            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "."
+        );
+        if is_dot && data != ValueId::NIL {
+            let cols = match heap.object(data) {
+                Some(RObject::List(items)) => Some(items.clone()),
+                _ => None,
+            };
+            if let Some(items) = cols
+                && let Some(names_id) = get_attrib(heap, interner, data, "names")
+                && let Some(RObject::String(names)) = heap.object(names_id).cloned()
+            {
+                let lhs_name = match heap.object(lhs) {
+                    Some(RObject::Symbol { name, .. }) => {
+                        interner.symbol_name(*name).to_string()
+                    }
+                    _ => String::new(),
+                };
+                for (i, nm) in names.iter().enumerate() {
+                    let text = interner.string_text(*nm).to_string();
+                    if text != lhs_name && i < items.len() {
+                        expanded_terms.push(items[i]);
+                        dot_names.push(Some(text));
+                    }
+                }
+                continue;
+            }
+        }
+        expanded_terms.push(*term);
+        dot_names.push(None);
+    }
     // Evaluate each term in the caller environment; tabulate combinations.
     let mut columns: Vec<Vec<String>> = Vec::new();
     let mut term_names: Vec<String> = Vec::new();
     let mut factor_levels: Vec<Option<Vec<String>>> = Vec::new();
-    for term in &terms {
+    for term in &expanded_terms {
         let value = if data != ValueId::NIL {
             let column = match heap.object(*term) {
                 Some(RObject::Symbol { name, .. }) => {
@@ -660,7 +698,10 @@ pub fn xtabs_primitive(
             },
         };
         columns.push(texts);
-        term_names.push(r_core::print::deparse(heap, interner, *term));
+        let override_name = dot_names.get(term_names.len()).cloned().flatten();
+        term_names.push(
+            override_name.unwrap_or_else(|| r_core::print::deparse(heap, interner, *term)),
+        );
         factor_levels.push(column_levels);
     }
     if columns.is_empty() {
@@ -701,6 +742,11 @@ pub fn xtabs_primitive(
         .collect();
     let dims: Vec<usize> = levels.iter().map(|l| l.len()).collect();
     let total: usize = dims.iter().product();
+    // GNU's integer arrangement exactly — integer weights sum through the
+    // integer lattice exactly as the driver's "keeping integer in
+    // sum()mation of integers" arranges, the result receding to double
+    // precision only for real weights.
+    let mut integer_weights = false;
     // GNU's weight arrangement exactly — a two-sided formula sums the LHS
     // column per bin exactly as xtabs' cross-classification arranges, the
     // result receding to double precision.
@@ -733,9 +779,11 @@ pub fn xtabs_primitive(
         } else {
             eval(heap, interner, lhs, caller_env)?
         };
+        integer_weights = matches!(heap.object(weight_col), Some(RObject::Integer(_)));
         Some(numeric_vector(heap, weight_col))
     } else if lhs != ValueId::NIL {
         let weight_col = eval(heap, interner, lhs, caller_env)?;
+        integer_weights = matches!(heap.object(weight_col), Some(RObject::Integer(_)));
         Some(numeric_vector(heap, weight_col))
     } else {
         None
@@ -756,6 +804,7 @@ pub fn xtabs_primitive(
     }
     let mut counts = vec![0i32; total];
     let mut sums = vec![0.0f64; total];
+    let mut int_sums = vec![0i64; total];
     for row in 0..n {
         let mut flat = 0usize;
         let mut stride = 1usize;
@@ -800,6 +849,9 @@ pub fn xtabs_primitive(
                     }
                     if !wi.is_nan() || !na_rm {
                         sums[flat] += if wi.is_nan() && na_rm { 0.0 } else { wi };
+                        if integer_weights && !wi.is_nan() {
+                            int_sums[flat] += wi as i64;
+                        }
                     }
                 }
                 None => counts[flat] += 1,
@@ -807,6 +859,22 @@ pub fn xtabs_primitive(
         }
     }
     let values = match &weights {
+        Some(_) if integer_weights => {
+            // GNU's integer summation exactly — the accumulated lattice
+            // recedes to integer exactly as the driver pins, overflow
+            // answering the missing arrangement.
+            let ints: Vec<i32> = int_sums
+                .iter()
+                .map(|&s| {
+                    if s > i32::MAX as i64 || s < i32::MIN as i64 {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        s as i32
+                    }
+                })
+                .collect();
+            heap.alloc(RObject::Integer(ints))
+        }
         Some(_) => heap.alloc(RObject::Real(sums)),
         None => heap.alloc(RObject::Integer(counts)),
     };
