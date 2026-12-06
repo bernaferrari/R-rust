@@ -12,7 +12,13 @@ pub fn type_predicate_primitive(
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let object = heap.object(operands[0]);
     let answer = match primitive {
-        IS_SYMBOL => matches!(object, Some(RObject::Symbol { .. })),
+        // GNU's missing object is a SYMSXP — the defaultless formal exactly
+        // as PR#15957 arranges — so the sentinel classifies as a name even
+        // though no heap object stands behind it. The removeSource recursion
+        // relies on the early return this answer arranges.
+        IS_SYMBOL => {
+            matches!(object, Some(RObject::Symbol { .. })) || operands[0] == ValueId::MISSING
+        }
         IS_EXPRESSION => matches!(object, Some(RObject::Expression(_))),
         IS_LANGUAGE => matches!(
             object,

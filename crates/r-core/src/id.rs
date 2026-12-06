@@ -39,6 +39,12 @@ impl ValueId {
     /// error in flight carries no rendering context, and unwinding frames
     /// must never overwrite the decision with their own invocation.
     pub const NO_CALL: ValueId = ValueId::sentinel(6);
+    /// The promise-forcing reentrancy marker. Distinct from MISSING because
+    /// the missing object is itself a legitimate forced value — a promise
+    /// whose expression extracts a defaultless formal caches MISSING, and a
+    /// shared marker would read the cache as still-under-evaluation exactly
+    /// as the removeSource recursion arranged.
+    pub const FORCING: ValueId = ValueId::sentinel(7);
 
     const fn sentinel(tag: u32) -> ValueId {
         ValueId {

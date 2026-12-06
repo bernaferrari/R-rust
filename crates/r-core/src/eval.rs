@@ -578,7 +578,7 @@ pub fn force_if_promise(
         Some(RObject::Promise { expr, env, value }) => (*expr, *env, *value),
         _ => return Ok(value),
     };
-    if cached == ValueId::MISSING {
+    if cached == ValueId::FORCING {
         // The reentrancy marker: this promise is already being forced
         // further up the stack.
         return Err(EvalError::RecursiveForcing.into());
@@ -589,7 +589,7 @@ pub fn force_if_promise(
     // Mark in-progress before evaluating so recursive forcing is circular
     // rather than divergent.
     if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
-        *slot = ValueId::MISSING;
+        *slot = ValueId::FORCING;
     }
     // Most promises are reachable through the binding that supplied them,
     // but forcing itself owns the cache-write responsibility. Root the
