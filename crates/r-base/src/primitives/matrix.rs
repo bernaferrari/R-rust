@@ -431,6 +431,8 @@ pub fn xtabs_primitive(
     let mut data = ValueId::NIL;
     let mut drop_unused = false;
     let mut na_rm = false;
+    let mut na_action_name: Option<String> = None;
+    let mut _add_na = false;
     {
         let mut cursor = args;
         for _ in 0..100_000 {
@@ -441,6 +443,26 @@ pub fn xtabs_primitive(
                 Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
                 _ => break,
             };
+            {
+                // GNU's na.action arrangement exactly — the handler is
+                // recognized by the unevaluated symbol's name exactly as
+                // the model-frame lattice dispatches on the function.
+                let raw_tag = if tag == ValueId::NIL {
+                    None
+                } else {
+                    match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => {
+                            Some(interner.symbol_name(*name).to_string())
+                        }
+                        _ => None,
+                    }
+                };
+                if raw_tag.as_deref() == Some("na.action")
+                    && let Some(RObject::Symbol { name, .. }) = heap.object(car)
+                {
+                    na_action_name = Some(interner.symbol_name(*name).to_string());
+                }
+            }
             let value = eval(heap, interner, car, caller_env)?;
             {
                 let tag_probe = if tag == ValueId::NIL {
@@ -456,6 +478,7 @@ pub fn xtabs_primitive(
                 match tag_probe.as_deref() {
                     Some("drop.unused.levels") => drop_unused = logical_scalar(heap, value),
                     Some("na.rm") => na_rm = logical_scalar(heap, value),
+                    Some("addNA") => _add_na = logical_scalar(heap, value),
                     _ => {}
                 }
             }
@@ -708,6 +731,20 @@ pub fn xtabs_primitive(
     } else {
         None
     };
+    // GNU's na.fail arrangement exactly — the model frame refuses any
+    // row carrying a missing entry in the terms or the weight column,
+    // the handler's error surfacing exactly as na.action arranges.
+    if na_action_name.as_deref() == Some("na.fail") {
+        let term_na = columns
+            .iter()
+            .any(|col| col.iter().any(|t| t == "\0NA" || t == " NA" || t == "NA"));
+        let weight_na = weights
+            .as_ref()
+            .is_some_and(|w| w.iter().any(|x| x.is_nan()));
+        if term_na || weight_na {
+            return Err(EvalError::Condition("missing values in object".to_string()).into());
+        }
+    }
     let mut counts = vec![0i32; total];
     let mut sums = vec![0.0f64; total];
     for row in 0..n {
