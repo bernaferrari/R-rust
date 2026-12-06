@@ -1837,17 +1837,54 @@ pub fn formatc_primitive(
         .copied()
         .flatten()
         .unwrap_or(ValueId::NIL);
+    // GNU's mode lattice exactly as formatC's R-level arrangement: the
+    // storage mode decides the integer versus double branch before any
+    // format coercion — explicit f/e/E/g/G/fg lifts integers to double,
+    // explicit "d" lowers double to integer.
+    let input_is_integer = matches!(heap.object(input), Some(RObject::Integer(_)));
+    let format_given = positional.get(3).copied().flatten().map(|v| {
+        string_vec(heap, interner, v)
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "g".to_string())
+    });
+    let integer_mode = match format_given.as_deref() {
+        Some("f") | Some("e") | Some("E") | Some("g") | Some("G") | Some("fg") => false,
+        Some("d") => true,
+        _ => input_is_integer,
+    };
+    let format = format_given.unwrap_or_else(|| {
+        if integer_mode {
+            "d".to_string()
+        } else {
+            "g".to_string()
+        }
+    });
     let reals = reals_of_value(heap, input).map_err(RSignal::from)?;
-    let digits = positional
+    // GNU's digits lattice exactly: NULL digits resolves to two for the
+    // integer mode and four for double; a negative explicit digits is
+    // GNU's six exactly as the R-level arrangement assigns.
+    let digits_value = positional
         .get(1)
         .copied()
         .flatten()
         .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(2.0) as usize;
-    // GNU's width default exactly as formatC documents: when width is
-    // unspecified it is digits+1; an explicit zero means digits; negative
-    // widths left-justify through the '-' flag over their magnitude.
+        .and_then(|r| r.first().copied());
+    let digits = match digits_value {
+        None => {
+            if integer_mode {
+                2
+            } else {
+                4
+            }
+        }
+        Some(d) if d < 0.0 => 6,
+        Some(d) => d as usize,
+    };
+    // GNU's width default exactly as formatC documents: width NULL with
+    // digits equally NULL is one; otherwise width unspecified is
+    // digits+1; an explicit zero means digits; negative widths
+    // left-justify through the '-' flag over their magnitude.
     let width_value = positional
         .get(2)
         .copied()
@@ -1856,6 +1893,7 @@ pub fn formatc_primitive(
         .and_then(|r| r.first().copied());
     let mut left_width = false;
     let width = match width_value {
+        None if digits_value.is_none() => 1,
         None => digits + 1,
         Some(0.0) => digits,
         Some(w) => {
@@ -1863,17 +1901,6 @@ pub fn formatc_primitive(
             w.abs() as usize
         }
     };
-    let format = positional
-        .get(3)
-        .copied()
-        .flatten()
-        .map(|v| {
-            string_vec(heap, interner, v)
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "g".to_string())
-        })
-        .unwrap_or_else(|| "g".to_string());
     let mut flag = positional
         .get(4)
         .copied()
@@ -2005,30 +2032,12 @@ pub fn formatc_primitive(
                             }
                         }
                     }
-                    // GNU's integer lattice exactly — format "d" rendering
-                    // the integral arrangement exactly as printf arranges,
-                    // digits arranging the minimum width digits+1 exactly as
-                    // the empirical lattice arranges, zero padding riding
-                    // the zero flag exactly as printf arranges.
-                    "d" => {
-                        let iv = v as i64;
-                        let body = format!("{}", iv);
-                        let min_width = if digits == 0 { 0 } else { digits + 1 };
-                        if body.len() < min_width {
-                            let pad = min_width - body.len();
-                            if flag.contains('0') {
-                                if let Some(stripped) = body.strip_prefix('-') {
-                                    format!("-{}{}", "0".repeat(pad), stripped)
-                                } else {
-                                    format!("{}{}", "0".repeat(pad), body)
-                                }
-                            } else {
-                                format!("{}{}", " ".repeat(pad), body)
-                            }
-                        } else {
-                            body
-                        }
-                    }
+                    // GNU's integer lattice exactly — format "d" renders the
+                    // integral arrangement with no inherent padding: digits
+                    // only feeds the width defaulting lattice, never minimum
+                    // integer width, exactly as formatC's oracle output
+                    // arranges.
+                    "d" => format!("{}", v as i64),
                     _ => format!("{:.*}", digits, v),
                 }
             };
