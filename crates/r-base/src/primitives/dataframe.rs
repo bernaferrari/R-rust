@@ -228,6 +228,11 @@ pub fn data_frame_primitive(
     let mut names: Vec<String> = Vec::new();
     let mut cursor = args;
     let mut row_hint = 0usize;
+    // Positions where NULL arguments vanished from the column stream —
+    // each records the count of columns pushed so far, so the row-count
+    // consistency check and its error message enumerate rows in exact
+    // argument order.
+    let mut null_positions: Vec<usize> = Vec::new();
     // GNU's data.frame row.names lattice exactly — each component
     // contributes its own row labels when row.names is not supplied:
     // frames contribute their row.names attribute, matrices their
@@ -409,6 +414,14 @@ pub fn data_frame_primitive(
                             .map(|id| string_vec(heap, interner, id))
                             .unwrap_or_default();
                         for (sub_pos, &sub_col) in sub_cols.iter().enumerate() {
+                            if sub_col == ValueId::NIL {
+                                // GNU's list-expansion lattice exactly —
+                                // NULL elements contribute no column but
+                                // their zero-row extent still participates
+                                // in the consistency enumeration.
+                                null_positions.push(columns.len());
+                                continue;
+                            }
                             let sub_nm = sub_names.get(sub_pos).cloned().unwrap_or_default();
                             let col_nm = if !supplied.is_empty() && !sub_nm.is_empty() {
                                 format!("{supplied}.{sub_nm}")
@@ -567,6 +580,13 @@ pub fn data_frame_primitive(
                     columns.push(col);
                 }
             }
+        } else if value == ValueId::NIL {
+            // GNU's NULL-column lattice exactly: NULL coerces through
+            // as.data.frame into a zero-column frame — no output column,
+            // but its zero-row extent still participates in the row
+            // consistency check exactly as data.frame(a=NULL, b=1:3)
+            // erroring arranges.
+            null_positions.push(columns.len());
         } else {
             names.push(fallback_name);
             columns.push(value);
@@ -629,10 +649,16 @@ pub fn data_frame_primitive(
     } else {
         names
     };
-    let rows: Vec<_> = columns
+    let mut rows: Vec<_> = columns
         .iter()
         .map(|&column| data_frame_column_rows(heap, interner, column))
         .collect();
+    // NULL arguments splice their zero-row entries back at their argument
+    // positions so both the consistency lattice and the error text
+    // enumerate lengths exactly as GNU's argument order arranges.
+    for &position in null_positions.iter().rev() {
+        rows.insert(position.min(rows.len()), 0);
+    }
     let nrows = rows.iter().copied().max().unwrap_or(0).max(row_hint);
     if rows
         .iter()
@@ -2858,6 +2884,19 @@ pub fn expand_grid_primitive(
                 t.clone()
             }
         })
+        .collect();
+    // GNU's NULL-variate lattice exactly: NULL[FALSE] is NULL and the
+    // data.frame assembly drops it — zero rows still govern the product
+    // through the length computation above, but no column survives.
+    let keep: Vec<usize> = inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(position, input)| (*input != ValueId::NIL).then_some(position))
+        .collect();
+    let columns: Vec<ValueId> = keep.iter().map(|&position| columns[position]).collect();
+    let names: Vec<String> = keep
+        .iter()
+        .map(|&position| names[position].clone())
         .collect();
     let frame = build_data_frame(heap, interner, columns, names.clone())?;
 
