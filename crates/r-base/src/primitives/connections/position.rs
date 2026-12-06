@@ -133,7 +133,7 @@ pub(in crate::primitives) fn get_connection(
     caller: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller, 1)?;
-    let coerced = coerce_integer(heap, interner, operands[0])?;
+    let coerced = coerce_integer(heap, interner, operands[0], caller)?;
     let index = first_as_integer(heap, coerced);
     if (0..=2).contains(&index) {
         return standard_connection_object(heap, interner, index).map_err(RSignal::from);

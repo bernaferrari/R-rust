@@ -503,43 +503,110 @@ pub fn coerce_character(
     Ok(heap.alloc(RObject::String(out)))
 }
 
-/// as.integer coercion — truncation toward zero exactly as GNU, with the
-/// typed NA lattice: real NaN and out-of-range collapse to NA_integer_.
+/// as.integer coercion — GNU's IntegerFromReal/Complex/String lattice exactly:
+/// NaN collapses to NA silently, magnitudes at or beyond INT_MAX+1 (and any
+/// value at or below INT_MIN, which is NA_integer_ itself) collapse with the
+/// integer-range warning, unparseable strings with the plain coercion
+/// warning, nonzero imaginary parts with the imaginary-discarded warning.
+/// The warn bits accumulate across elements exactly as GNU's warn mask
+/// arranges, so one warning per class fires per coercion call regardless
+/// of how many elements trip it.
 pub fn coerce_integer(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
-    let double_to_int = |v: f64| -> i32 {
-        let t = v.trunc();
-        if !t.is_finite() || t > i32::MAX as f64 || t <= i32::MIN as f64 {
-            r_core::object::NA_INTEGER
-        } else {
-            t as i32
+    const WARN_NA: u32 = 1;
+    const WARN_INT_NA: u32 = 2;
+    const WARN_IMAG: u32 = 4;
+    let mut warn: u32 = 0;
+    // GNU tests the untruncated magnitude exactly as IntegerFromReal arranges:
+    // 2147483647.99 stays in range and truncates in, while 2147483648.0 and
+    // every infinity collapses — ISNAN answers before the range probe so
+    // NaN never warns.
+    let double_to_int = |v: f64, warn: &mut u32| -> i32 {
+        if v.is_nan() {
+            return r_core::object::NA_INTEGER;
         }
+        if v >= 2147483648.0 || v <= -2147483648.0 {
+            *warn |= WARN_INT_NA;
+            return r_core::object::NA_INTEGER;
+        }
+        v.trunc() as i32
     };
     let out: Vec<i32> = match heap.object(value) {
         Some(RObject::Integer(values)) => values.clone(),
         Some(RObject::Logical(values)) => values.clone(),
-        Some(RObject::Real(values)) => values.iter().map(|v| double_to_int(*v)).collect(),
+        Some(RObject::Real(values)) => values
+            .iter()
+            .map(|v| double_to_int(*v, &mut warn))
+            .collect(),
         Some(RObject::String(values)) => values
             .iter()
             .map(|v| {
                 let text = interner.string_text(*v);
-                if text == "\0NA" {
+                if text == "\0NA" || text.trim().is_empty() {
                     r_core::object::NA_INTEGER
                 } else {
-                    parse_gnu_double(text)
-                        .map(double_to_int)
-                        .unwrap_or(r_core::object::NA_INTEGER)
+                    match parse_gnu_double(text) {
+                        Some(x) if !x.is_nan() => double_to_int(x, &mut warn),
+                        _ => {
+                            warn |= WARN_NA;
+                            r_core::object::NA_INTEGER
+                        }
+                    }
                 }
             })
             .collect(),
         Some(RObject::Raw(values)) => values.iter().map(|v| *v as i32).collect(),
-        // Complex drops the imaginary part exactly as GNU's coercion.
-        Some(RObject::Complex(values)) => values.iter().map(|z| double_to_int(z.r)).collect(),
+        // Complex drops the imaginary part exactly as GNU's coercion —
+        // the warning fires for every nonzero imaginary component while
+        // the real payload still converts.
+        Some(RObject::Complex(values)) => values
+            .iter()
+            .map(|z| {
+                if z.r.is_nan() || z.i.is_nan() {
+                    return r_core::object::NA_INTEGER;
+                }
+                if z.r >= 2147483648.0 || z.r <= -2147483648.0 {
+                    warn |= WARN_INT_NA;
+                    return r_core::object::NA_INTEGER;
+                }
+                if z.i != 0.0 {
+                    warn |= WARN_IMAG;
+                }
+                z.r.trunc() as i32
+            })
+            .collect(),
         _ => Vec::new(),
     };
+    // CoercionWarning's emission order exactly: the plain coercion warning
+    // first, integer-range second, imaginary parts last.
+    if warn & WARN_NA != 0 {
+        crate::primitives::conditions::signal_warning(
+            heap,
+            interner,
+            "NAs introduced by coercion",
+            caller_env,
+        )?;
+    }
+    if warn & WARN_INT_NA != 0 {
+        crate::primitives::conditions::signal_warning(
+            heap,
+            interner,
+            "NAs introduced by coercion to integer range",
+            caller_env,
+        )?;
+    }
+    if warn & WARN_IMAG != 0 {
+        crate::primitives::conditions::signal_warning(
+            heap,
+            interner,
+            "imaginary parts discarded in coercion",
+            caller_env,
+        )?;
+    }
     Ok(heap.alloc(RObject::Integer(out)))
 }
 

@@ -2539,7 +2539,7 @@ fn call_primitive_cold(
             )? {
                 return Ok(dispatched);
             }
-            coerce_integer(heap, interner, operands[0])
+            coerce_integer(heap, interner, operands[0], caller_env)
         }
         AS_NUMERIC => {
             // GNU's internal generic forwards the complete call lattice —

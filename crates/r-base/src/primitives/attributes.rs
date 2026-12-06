@@ -487,7 +487,7 @@ pub fn structure_primitive(
         });
     if adds_factor && matches!(heap.object(object), Some(RObject::Real(_))) {
         let original = object;
-        object = coerce_integer(heap, interner, original)?;
+        object = coerce_integer(heap, interner, original, caller_env)?;
         let attributes = heap.get(original).map_or(ValueId::NIL, |slot| slot.attrib);
         if let Some(slot) = heap.get_mut(object) {
             slot.attrib = attributes;

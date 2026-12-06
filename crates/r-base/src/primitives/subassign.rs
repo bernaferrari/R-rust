@@ -1668,7 +1668,7 @@ fn subset_replace_core(
         ) && b > a
         {
             let coerced = match b {
-                1 => coerce_integer(heap, interner, object),
+                1 => coerce_integer(heap, interner, object, caller_env),
                 2 => coerce_real(heap, interner, object),
                 3 => {
                     let reals = reals_of_value(heap, object).unwrap_or_default();

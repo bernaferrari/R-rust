@@ -163,6 +163,10 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
         cc <- rep(NA_character_, ncols)
         m <- match(names(colClasses), col_names)
         ok <- !is.na(m)
+        # GNU's warning lattice exactly as utils' readtable arranges —
+        # any named class without a column answers the warning once.
+        if (any(!ok))
+            warning("not all columns named in 'colClasses' exist")
         cc[m[ok]] <- colClasses[ok]
         colClasses <- cc
     } else if (length(colClasses) > 0L) {

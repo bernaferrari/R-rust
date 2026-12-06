@@ -710,45 +710,80 @@ pub fn stopifnot_primitive(
         let obj = force_if_promise(heap, interner, obj)?;
         unpack_brace_or_expr(heap, interner, obj, &mut items);
     }
+    // GNU's stopifnot is an R closure whose item promises force inside its
+    // own frame, so a warning raised mid-item attributes `In stopifnot(...)`
+    // exactly as the oracle arranges. The native fast path synthesizes that
+    // frame for the item evaluation extent — deeper closures still answer
+    // first through the reverse context scan, matching GNU's lattice where
+    // stopifnot is only the innermost *enclosing* frame.
+    let call = heap.eval.primitive_call;
+    let item_count = items.len();
+    heap.eval.contexts.push(r_core::heap::ContextFrame {
+        frame: eval_env,
+        call,
+        closure: ValueId::NIL,
+        nargs: item_count,
+        callenv: caller_env,
+        supplied: ValueId::NIL,
+        srcref: heap.eval.current_srcref,
+    });
+    let mut evaluation = Ok(());
+    let mut failed: Option<(Option<String>, ValueId, ValueId)> = None;
     for (custom_msg, expr) in items {
-        let v = eval(heap, interner, expr, eval_env)?;
-        let v = force_if_promise(heap, interner, v)?;
-        let all_true = match heap.object(v) {
-            Some(RObject::Logical(vals)) => vals.iter().all(|x| *x == 1),
-            _ => false,
-        };
-        if !all_true {
-            let msg = if let Some(custom) = custom_msg {
-                custom
-            } else {
-                // GNU's exact message discipline: the deparsed expression
-                // with the singular or plural form keyed on its length.
-                let deparsed = r_core::print::deparse(heap, interner, expr);
-                let len = match heap.object(v) {
-                    Some(RObject::Logical(vals)) => vals.len(),
-                    _ => 0,
-                };
-                if len <= 1 {
-                    format!("{} is not TRUE", deparsed)
-                } else {
-                    format!("{} are not all TRUE", deparsed)
-                }
-            };
-            // GNU's stopifnot attribution exactly: the R-level original
-            // signals through stop inside its own frame, transparent to
-            // the context scan — the error carries the innermost enclosing
-            // closure's call and renders bare at top level exactly as the
-            // oracle's `Error: FALSE is not TRUE` arranges.
-            if heap.conditions.error_call == ValueId::NIL {
-                let scanned = r_core::apply::condition_call(heap, interner);
-                heap.conditions.error_call = if scanned == ValueId::NIL {
-                    ValueId::NO_CALL
-                } else {
-                    scanned
-                };
+        let outcome = eval(heap, interner, expr, eval_env).and_then(|v| force_if_promise(heap, interner, v));
+        match outcome {
+            Err(signal) => {
+                evaluation = Err(signal);
+                break;
             }
-            return Err(EvalError::Condition(msg).into());
+            Ok(v) => {
+                let all_true = match heap.object(v) {
+                    Some(RObject::Logical(vals)) => vals.iter().all(|x| *x == 1),
+                    _ => false,
+                };
+                if !all_true {
+                    failed = Some((custom_msg, expr, v));
+                    break;
+                }
+            }
         }
+    }
+    heap.eval.contexts.pop();
+    evaluation?;
+    if let Some((custom_msg, expr, v)) = failed {
+        let msg = if let Some(custom) = custom_msg {
+            custom
+        } else {
+            // GNU's exact message discipline: the deparsed expression
+            // with the singular or plural form keyed on its length.
+            let deparsed = r_core::print::deparse(heap, interner, expr);
+            let len = match heap.object(v) {
+                Some(RObject::Logical(vals)) => vals.len(),
+                _ => 0,
+            };
+            if len <= 1 {
+                format!("{} is not TRUE", deparsed)
+            } else {
+                format!("{} are not all TRUE", deparsed)
+            }
+        };
+        // GNU's stopifnot attribution exactly: the R-level original
+        // signals through stop inside its own frame, transparent to
+        // the context scan — the error carries the innermost enclosing
+        // closure's call and renders bare at top level exactly as the
+        // oracle's `Error: FALSE is not TRUE` arranges. The synthesized
+        // frame popped above is invisible to this scan exactly as GNU's
+        // stop() call inside the closure arranges — the attribution
+        // answers the enclosing caller, never stopifnot itself.
+        if heap.conditions.error_call == ValueId::NIL {
+            let scanned = r_core::apply::condition_call(heap, interner);
+            heap.conditions.error_call = if scanned == ValueId::NIL {
+                ValueId::NO_CALL
+            } else {
+                scanned
+            };
+        }
+        return Err(EvalError::Condition(msg).into());
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)

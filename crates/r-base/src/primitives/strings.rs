@@ -1646,7 +1646,7 @@ pub fn inttoutf8_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let coerced = coerce_integer(heap, interner, operands[0])?;
+    let coerced = coerce_integer(heap, interner, operands[0], caller_env)?;
     let cps = match heap.object(coerced) {
         Some(RObject::Integer(vals)) => vals.clone(),
         _ => {
@@ -1908,17 +1908,34 @@ pub fn abbreviate_primitive(
         .copied()
         .flatten()
         .unwrap_or(ValueId::NIL);
-    let minlength = positional
+    let minlength_raw = positional
         .get(1)
         .copied()
         .flatten()
         .map(|v| {
             reals_of_value(heap, v)
-                .map(|r| r.first().copied().unwrap_or(4.0) as usize)
-                .unwrap_or(4)
+                .map(|r| r.first().copied().unwrap_or(4.0))
+                .unwrap_or(4.0)
         })
-        .unwrap_or(4);
+        .unwrap_or(4.0);
     let names = string_vec(heap, interner, input);
+    // GNU's wrapper lattice exactly as character.R arranges — a nonpositive
+    // minlength never reaches the stripchars primitive at all: every element
+    // answers the empty string with the input carried onto the names exactly
+    // as named=TRUE arranges.
+    if minlength_raw <= 0.0 {
+        let out: Vec<r_core::intern::InternedStr> = names
+            .iter()
+            .map(|_| interner.intern_string(""))
+            .collect();
+        let result = heap.alloc(RObject::String(out));
+        let names_interned: Vec<r_core::intern::InternedStr> =
+            names.iter().map(|n| interner.intern_string(n)).collect();
+        let names_obj = heap.alloc(RObject::String(names_interned));
+        return copy_with_attrib(heap, interner, result, "names", names_obj)
+            .map_err(RSignal::from);
+    }
+    let minlength = minlength_raw as usize;
     // GNU's stripchars exactly as character.c arranges — spaces recorded
     // for removal first, then lowercase vowels at word ends, then vowels
     // not word-initial, then lowercase letters in the same arrangement,

@@ -156,8 +156,9 @@ fn integer_vector_argument(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
+    caller_env: ValueId,
 ) -> Result<Vec<i32>, RSignal> {
-    let coerced = coerce_integer(heap, interner, value)?;
+    let coerced = coerce_integer(heap, interner, value, caller_env)?;
     match heap.object(coerced) {
         Some(RObject::Integer(values)) => Ok(values.clone()),
         _ => Err(EvalError::TypeError("integer argument expected").into()),
@@ -222,7 +223,11 @@ pub(super) fn spline_basis_native_adapter(
     let knots = real_vector_argument(heap, interner, values[0])?;
     let ord = order_argument(heap, values[1]);
     let x = real_vector_argument(heap, interner, values[2])?;
-    let derivs = integer_vector_argument(heap, interner, values[3])?;
+    // .Call adapters evaluate outside a walking R frame — the warning
+    // lattice attributes to the global context exactly as GNU's native
+    // coercion arranges.
+    let caller_env = heap.packages.global_env_id.unwrap_or(ValueId::EMPTY_ENV);
+    let derivs = integer_vector_argument(heap, interner, values[3], caller_env)?;
     if ord == r_core::object::NA_INTEGER || ord <= 0 {
         return Err(EvalError::Condition("'ord' must be a positive integer".to_string()).into());
     }

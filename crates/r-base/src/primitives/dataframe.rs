@@ -3105,7 +3105,7 @@ pub fn bind_internal(
     } else {
         let evaluated = eval(heap, interner, dl_expr, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
-        let integer = coerce_integer(heap, interner, value)?;
+        let integer = coerce_integer(heap, interner, value, caller_env)?;
         first_as_integer(heap, integer)
     };
     let data_args = crate::primitives::splice_internal_dots(heap, interner, rest, caller_env);
@@ -3185,7 +3185,7 @@ fn bind_primitive_with_deparse_level(
                 } else {
                     let evaluated = eval(heap, interner, control_expr, caller_env)?;
                     let value = force_if_promise(heap, interner, evaluated)?;
-                    let integer = coerce_integer(heap, interner, value)?;
+                    let integer = coerce_integer(heap, interner, value, caller_env)?;
                     (first_as_integer(heap, integer), true)
                 }
             }

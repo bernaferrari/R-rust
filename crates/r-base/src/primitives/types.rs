@@ -783,7 +783,7 @@ pub(super) fn storage_mode_assign_builtin(
     };
     let coerced = match target_type.as_str() {
         "double" | "numeric" => coerce_real(heap, interner, operands[0])?,
-        "integer" => coerce_integer(heap, interner, operands[0])?,
+        "integer" => coerce_integer(heap, interner, operands[0], caller_env)?,
         "logical" => coerce_logical(heap, interner, operands[0])?,
         "character" => {
             let strings = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;

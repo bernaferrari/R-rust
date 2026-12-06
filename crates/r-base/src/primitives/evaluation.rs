@@ -2214,7 +2214,7 @@ pub(super) fn parent_frame_builtin(
     let mut n = match operands.first() {
         None => 1,
         Some(&value) => {
-            let integer = coerce_integer(heap, interner, value)?;
+            let integer = coerce_integer(heap, interner, value, caller_env)?;
             match heap.object(integer) {
                 Some(RObject::Integer(values)) => values.first().copied().unwrap_or(0),
                 _ => 0,
