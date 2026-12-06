@@ -216,11 +216,40 @@ fn format_list_items(
         // every other name quotes through the syntactic-name rule — bare
         // when valid, backticked when not, each path component independent
         // exactly as the nested-tag recursion arranges.
+        // GNU's TAGBUFLEN (= 256) overflow truncation (print.c:583-608):
+        // once `taglen + component_width > TAGBUFLEN`, append `$...` if
+        // `taglen <= TAGBUFLEN`, otherwise keep `prefix` unchanged. Note
+        // GNU's `IndexWidth(i)` (printutils.c:1084) is
+        // `(int)(log10((double)i + 0.5) + 1)` which yields 0 for `i == 0`.
+        const TAGBUFLEN: usize = 256;
+        let taglen = prefix.len();
         let name = names.and_then(|v| v.get(i)).filter(|n| !n.is_empty());
         let header = match name {
-            Some(n) if string_is_na(n) => format!("{prefix}$<NA>"),
-            Some(n) => format!("{prefix}${}", deparse_name(n)),
-            None => format!("{prefix}[[{}]]", i + 1),
+            Some(n) => {
+                if taglen + n.len() > TAGBUFLEN {
+                    if taglen <= TAGBUFLEN {
+                        format!("{prefix}$...")
+                    } else {
+                        prefix.to_string()
+                    }
+                } else if string_is_na(n) {
+                    format!("{prefix}$<NA>")
+                } else {
+                    format!("{prefix}${}", deparse_name(n))
+                }
+            }
+            None => {
+                let index_width = ((i as f64 + 0.5).log10() + 1.0) as usize;
+                if taglen + index_width > TAGBUFLEN {
+                    if taglen <= TAGBUFLEN {
+                        format!("{prefix}$...")
+                    } else {
+                        prefix.to_string()
+                    }
+                } else {
+                    format!("{prefix}[[{}]]", i + 1)
+                }
+            }
         };
         out.push_str(&header);
         out.push('\n');
@@ -2393,10 +2422,10 @@ pub fn format_array_value(
     let nslices: usize = dims_usize[2..].iter().product();
     let rn = dnn.as_ref().and_then(|v| v.first().map(String::as_str));
     let cn = dnn.as_ref().and_then(|v| v.get(1).map(String::as_str));
-    // GNU's printArray hard-codes left adjustment for character slices;
-    // only the two-dimensional printMatrix path honors print(right=).
-    let mut slice_options = options;
-    slice_options.right = false;
+    // GNU's printArray (src/main/printarray.c:500) forwards `right`
+    // directly into each slice's matrix formatter (e.g., print.table calls
+    // print(xx, quote = FALSE, right = TRUE) on character arrays).
+    let slice_options = options;
     // GNU printArray's max.print budget exactly: the slices share one
     // element budget, the final printed slice absorbing the remainder as
     // truncated columns first and truncated rows after.

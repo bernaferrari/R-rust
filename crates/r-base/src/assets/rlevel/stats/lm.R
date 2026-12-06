@@ -70,9 +70,6 @@
         if (!is.null(selected)) frame <- frame[selected, , drop = FALSE]
     }
     frame <- .lm.apply.na.action(frame, data, controls, fenv)
-    for (i in seq_along(frame)) {
-        if (is.factor(frame[[i]])) frame[[i]] <- droplevels(frame[[i]])
-    }
     ## GNU's model.frame arrangement stamps post-na.action storage classes
     ## onto the terms object carried by the frame; drop1/update/predict all
     ## read that lattice rather than the original dot-containing call formula.

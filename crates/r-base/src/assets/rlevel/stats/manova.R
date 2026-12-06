@@ -8,10 +8,6 @@ manova <- function(formula, data, ...) {
     if (!inherits(fit, "maov")) stop("need multiple responses")
     class(fit) <- c("manova", class(fit))
     fit$Y <- fit$y
-    fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
-    groups <- tryCatch(eval(formula[[3L]], fenv), error = function(e) NULL)
-    if (!is.null(groups) && !is.null(fit$na.action)) groups <- groups[-fit$na.action]
-    fit$groups <- groups
     fit
 }
 

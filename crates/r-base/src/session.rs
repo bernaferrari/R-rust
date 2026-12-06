@@ -2222,7 +2222,7 @@ stopifnot(all(round(as.vector(coef(m)), 4) == c(2, 3, 2.3333, 3.6667)))
 stopifnot(identical(dim(coef(m)), c(2L, 2L)), m$rank == 2L, m$df.residual == 4L)
 d <- data.frame(yy1 = 1:6, yy2 = 7:12, gg = factor(rep(c("a","b"), each=3)))
 md <- manova(cbind(yy1, yy2) ~ gg, data = d)
-stopifnot(inherits(md, "manova"), length(md$groups) == 6)
+stopifnot(inherits(md, "manova"), nrow(md$model) == 6, identical(dim(coef(md)), c(2L, 2L)))
 err <- tryCatch(manova(y1 ~ g), error=function(e) conditionMessage(e))
 stopifnot(err == "need multiple responses")
 x1 <- c(1,2,3,4); x2 <- x1 * 2

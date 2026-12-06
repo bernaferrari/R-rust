@@ -1076,10 +1076,22 @@ pub fn file_copy_primitive(
     // live in browser_files even on host sessions; copy them to host_to cleanly.
     if let Some(bytes) = heap.io.browser_files.get(&from).cloned() {
         let ok = if let Some(host_to_path) = host_to.as_ref().map(std::path::PathBuf::from) {
-            if host_to_path.exists() && !overwrite {
+            // GNU's directory arrangement exactly — a directory
+            // destination receives the source beneath its own basename
+            // exactly as file.copy arranges.
+            let base = std::path::Path::new(&from)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let target = if host_to_path.is_dir() && !base.is_empty() {
+                host_to_path.join(&base)
+            } else {
+                host_to_path.clone()
+            };
+            if target.exists() && !overwrite {
                 false
             } else {
-                std::fs::write(&host_to_path, &bytes).is_ok()
+                std::fs::write(&target, &bytes).is_ok()
             }
         } else {
             r_core::vfile::write_file(heap, &to, &bytes).is_ok()
@@ -1136,6 +1148,22 @@ pub fn file_copy_primitive(
         if host_from.is_dir() && !recursive {
             return Ok(heap.alloc(RObject::Logical(vec![0])));
         }
+        // GNU's directory arrangement exactly — a directory destination
+        // receives the source beneath its own basename exactly as
+        // file.copy arranges.
+        let host_to = if host_to.is_dir() {
+            let base = host_from
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if base.is_empty() {
+                host_to.clone()
+            } else {
+                host_to.join(&base)
+            }
+        } else {
+            host_to.clone()
+        };
         if host_to.exists() && !overwrite {
             return Ok(heap.alloc(RObject::Logical(vec![0])));
         }

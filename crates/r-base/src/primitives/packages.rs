@@ -1311,11 +1311,15 @@ pub(super) fn system_file_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's resource probe: missing packages and missing entries
-    // are the empty string, hits the joined path — the package
-    // root itself when no file arguments ride along.
+    // GNU's system.file(..., package = "base", lib.loc = NULL, mustWork = FALSE):
+    // join all `...` components onto the located package root with file.path
+    // recycling semantics, keep only existing paths (or "" when none match),
+    // and error when mustWork = TRUE finds nothing.
     let mut positional: Vec<ValueId> = Vec::new();
     let mut package = "base".to_string();
+    let mut package_len = 1usize;
+    let mut lib_loc: Option<Vec<String>> = None;
+    let mut must_work = false;
     let mut cursor = args;
     for _ in 0..1000 {
         if cursor == ValueId::NIL {
@@ -1332,11 +1336,28 @@ pub(super) fn system_file_builtin(
         let vpre = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, vpre)?;
         match tname.as_deref() {
-            Some("package") => package = string_operand(heap, interner, v).unwrap_or_default(),
-            Some(_) => positional.push(v),
-            None => positional.push(v),
+            Some("package") => {
+                let items = string_vec(heap, interner, v);
+                package_len = items.len();
+                package = items.into_iter().next().unwrap_or_default();
+            }
+            Some("lib.loc") => {
+                if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
+                    let libs = string_vec(heap, interner, v);
+                    if !libs.is_empty() {
+                        lib_loc = Some(libs);
+                    }
+                }
+            }
+            Some("mustWork") => {
+                must_work = logical_scalar(heap, v);
+            }
+            _ => positional.push(v),
         }
         cursor = next;
+    }
+    if package_len != 1 {
+        return Err(EvalError::Condition("'package' must be of length 1".to_string()).into());
     }
     let empty = interner.intern_string("");
     let baked_root = |package: &str| -> Option<String> {
@@ -1353,22 +1374,54 @@ pub(super) fn system_file_builtin(
         let root = format!("{}/{package}", crate::assets::BAKED_LIBRARY_ROOT);
         r_core::vfile::file_exists(heap, &format!("{root}/DESCRIPTION")).then_some(root)
     };
-    let Some(pkg_root) = source::directory(heap, &package, &heap.packages.lib_paths)
-        .or_else(|| baked_root(&package))
-    else {
+    let search_libs = lib_loc
+        .as_deref()
+        .unwrap_or(heap.packages.lib_paths.as_slice());
+    let pkg_root = source::directory(heap, &package, search_libs).or_else(|| {
+        if lib_loc.is_none() {
+            baked_root(&package)
+        } else {
+            None
+        }
+    });
+    let Some(pkg_root) = pkg_root else {
+        if must_work {
+            return Err(EvalError::Condition("no file found".to_string()).into());
+        }
         return Ok(heap.alloc(RObject::String(vec![empty])));
     };
-    let pieces: Vec<String> = positional
-        .first()
-        .map(|v| string_vec(heap, interner, *v))
-        .unwrap_or_default();
-    if pieces.is_empty() {
+    if positional.is_empty() {
         return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&pkg_root)])));
     }
-    let joined = format!("{}/{}", pkg_root, pieces.join("/"));
-    if r_core::vfile::file_exists(heap, &joined) {
-        Ok(heap.alloc(RObject::String(vec![interner.intern_string(&joined)])))
-    } else {
+    let cols: Vec<Vec<String>> = positional
+        .iter()
+        .map(|&v| string_vec(heap, interner, v))
+        .collect();
+    let max_len = cols.iter().map(Vec::len).max().unwrap_or(0);
+    if max_len == 0 || cols.iter().any(Vec::is_empty) {
+        if must_work {
+            return Err(EvalError::Condition("no file found".to_string()).into());
+        }
+        return Ok(heap.alloc(RObject::String(vec![empty])));
+    }
+    let mut found: Vec<r_core::intern::InternedStr> = Vec::new();
+    for idx in 0..max_len {
+        let mut joined = pkg_root.clone();
+        for col in &cols {
+            let part = &col[idx % col.len()];
+            joined.push('/');
+            joined.push_str(part);
+        }
+        if r_core::vfile::file_exists(heap, &joined) {
+            found.push(interner.intern_string(&joined));
+        }
+    }
+    if found.is_empty() {
+        if must_work {
+            return Err(EvalError::Condition("no file found".to_string()).into());
+        }
         Ok(heap.alloc(RObject::String(vec![empty])))
+    } else {
+        Ok(heap.alloc(RObject::String(found)))
     }
 }

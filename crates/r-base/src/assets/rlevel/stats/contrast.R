@@ -47,6 +47,7 @@ contr.sum <- function(n, contrasts = TRUE, sparse = FALSE) {
                 n - 1), domain = NA)
         contr <- contr[, -n, drop = FALSE]
         contr[n, ] <- -1
+        colnames(contr) <- NULL
     }
     contr
 }
@@ -70,7 +71,7 @@ contr.helmert <- function(n, contrasts = TRUE, sparse = FALSE) {
         contr <- .Diag(levels, sparse = sparse)
     else {
         rownames(contr) <- levels
-        colnames(contr) <- as.character(seq_len(n - 1))
+        colnames(contr) <- NULL
     }
     contr
 }

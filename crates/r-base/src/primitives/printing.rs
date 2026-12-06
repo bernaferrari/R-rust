@@ -2783,8 +2783,114 @@ pub(super) fn format_builtin(
                 }
             })
             .collect();
-        Ok(heap.alloc(RObject::String(out)))
-    } else {
+        return Ok(heap.alloc(RObject::String(out)));
+    }
+    if let Some(RObject::List(items)) = heap.object(operands[0]).cloned() {
+        // GNU's format.default list branch (src/library/base/R/format.R:31-44):
+        // default trim = TRUE and justify = "none", format(unlist(xx), ...) per
+        // element, and collapse each element's rendered vector with ", ".
+        let mut extra_pairs: Vec<(ValueId, ValueId)> = Vec::new();
+        let mut has_trim = false;
+        let mut has_justify = false;
+        let mut cursor = args;
+        let mut pos_seen = 0usize;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            pos_seen += 1;
+            if pos_seen > 1 {
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => {
+                        Some(interner.symbol_name(*name).to_string())
+                    }
+                    _ => None,
+                };
+                if let Some(control) = tag_name.as_deref().and_then(format_control_tag) {
+                    if control == "trim" {
+                        has_trim = true;
+                    } else if control == "justify" {
+                        has_justify = true;
+                    }
+                }
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, evaluated)?;
+                extra_pairs.push((v, tag));
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        if !has_trim {
+            let trim_sym = interner.intern_symbol("trim");
+            let trim_tag = evaluation::name_sym_obj(heap, interner, trim_sym);
+            let trim_val = heap.alloc(RObject::Logical(vec![1]));
+            extra_pairs.push((trim_val, trim_tag));
+        }
+        if !has_justify {
+            let just_sym = interner.intern_symbol("justify");
+            let just_tag = evaluation::name_sym_obj(heap, interner, just_sym);
+            let just_val = heap.alloc(RObject::String(vec![interner.intern_string("none")]));
+            extra_pairs.push((just_val, just_tag));
+        }
+        let mut extra_tail = ValueId::NIL;
+        for &(val, tag) in extra_pairs.iter().rev() {
+            let forced = heap.alloc(RObject::Promise {
+                expr: ValueId::NIL,
+                env: ValueId::NIL,
+                value: val,
+            });
+            extra_tail = heap.alloc(RObject::Pairlist {
+                car: forced,
+                cdr: extra_tail,
+                tag,
+            });
+        }
+        let mut out: Vec<r_core::intern::InternedStr> = Vec::with_capacity(items.len());
+        for item in items {
+            let elem = if matches!(heap.object(item), Some(RObject::List(_))) {
+                let forced_item = heap.alloc(RObject::Promise {
+                    expr: ValueId::NIL,
+                    env: ValueId::NIL,
+                    value: item,
+                });
+                let unlist_arg = heap.alloc(RObject::Pairlist {
+                    car: forced_item,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                call_primitive_inner(heap, interner, UNLIST, unlist_arg, caller_env)?
+            } else {
+                item
+            };
+            if elem == ValueId::NIL || matches!(heap.object(elem), Some(RObject::Nil)) {
+                out.push(interner.intern_string("NULL"));
+                continue;
+            }
+            let forced_elem = heap.alloc(RObject::Promise {
+                expr: ValueId::NIL,
+                env: ValueId::NIL,
+                value: elem,
+            });
+            let sub_args = heap.alloc(RObject::Pairlist {
+                car: forced_elem,
+                cdr: extra_tail,
+                tag: ValueId::NIL,
+            });
+            let formatted = format_builtin(heap, interner, sub_args, caller_env)?;
+            let pieces = string_vec(heap, interner, formatted);
+            let joined = pieces
+                .iter()
+                .map(|s| if s == "\0NA" { "NA" } else { s.as_str() })
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push(interner.intern_string(&joined));
+        }
+        let result = heap.alloc(RObject::String(out));
+        if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
+            return copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from);
+        }
+        return Ok(result);
+    }
+    {
         let coerced = coerce_character(heap, interner, operands[0])?;
         // GNU's numeric-family justification exactly: real,
         // integer, logical and complex input right-justifies

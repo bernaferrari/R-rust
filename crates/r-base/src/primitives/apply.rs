@@ -1946,8 +1946,13 @@ fn by_data_frame_builtin(
 
     let dims: Vec<usize> = col_levels.iter().map(Vec::len).collect();
     let total: usize = dims.iter().product();
-    let mut result_values: Vec<f64> = Vec::with_capacity(total);
-    let mut result_int = true;
+    // GNU's arrangement exactly as by.data.frame's structure(tapply(...))
+    // arranges — every cell stores the full FUN result, simplification
+    // to a typed array happening only when every participating cell is
+    // a scalar atomic of one kind exactly as tapply's simplify lattice
+    // arranges. Empty combinations carry NULL in the list lattice and
+    // NA in the simplified lattice.
+    let mut cells: Vec<ValueId> = Vec::with_capacity(total);
     for flat in 0..total {
         let mut rem = flat;
         let mut combo: Vec<usize> = Vec::with_capacity(dims.len());
@@ -1966,8 +1971,7 @@ fn by_data_frame_builtin(
             })
             .collect();
         if positions.is_empty() {
-            result_values.push(f64::from_bits(r_core::object::NA_REAL_BITS));
-            result_int = false;
+            cells.push(ValueId::NIL);
             continue;
         }
         let row_index = heap.alloc(RObject::Integer(
@@ -1982,34 +1986,81 @@ fn by_data_frame_builtin(
             caller_env,
         )?;
         let applied = apply_fun_to(heap, interner, fun, subset, caller_env)?;
-        match heap.object(applied) {
-            Some(RObject::Real(values)) if !values.is_empty() => {
-                result_values.push(values[0]);
-                result_int = false;
-            }
-            Some(RObject::Integer(values)) if !values.is_empty() => {
-                result_values.push(values[0] as f64);
-            }
-            Some(RObject::Logical(values)) if !values.is_empty() => {
-                result_values.push(values[0] as f64);
-            }
-            _ => {
-                return Err(EvalError::TypeError("by FUN must return scalar numeric").into());
-            }
-        }
+        cells.push(applied);
     }
 
+    // The simplification lattice exactly as tapply arranges — every
+    // non-NULL cell scalar atomic and homogeneous collapses to the
+    // typed array, empty positions answering NA in the cell type.
+    #[derive(Clone, Copy, PartialEq)]
+    enum CellKind {
+        Logical,
+        Integer,
+        Real,
+    }
+    let mut kind: Option<CellKind> = None;
+    let mut simplifies = total > 0;
+    for &cell in &cells {
+        if cell == ValueId::NIL {
+            continue;
+        }
+        let cell_kind = match heap.object(cell) {
+            Some(RObject::Logical(v)) if v.len() == 1 => CellKind::Logical,
+            Some(RObject::Integer(v)) if v.len() == 1 => CellKind::Integer,
+            Some(RObject::Real(v)) if v.len() == 1 => CellKind::Real,
+            _ => {
+                simplifies = false;
+                break;
+            }
+        };
+        kind = Some(match kind {
+            None => cell_kind,
+            Some(prev) if prev == cell_kind => prev,
+            Some(_) => {
+                simplifies = false;
+                break;
+            }
+        });
+    }
     let values = if total == 0 {
         // tapply's empty-array initializer is logical in GNU: no level
         // combinations exist at all, so no FUN result ever participates
         // in the type lattice.
         heap.alloc(RObject::Logical(Vec::new()))
-    } else if result_int {
-        heap.alloc(RObject::Integer(
-            result_values.iter().map(|value| *value as i32).collect(),
-        ))
+    } else if simplifies && kind.is_some() {
+        let na_int = r_core::object::NA_INTEGER;
+        let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
+        match kind.unwrap() {
+            CellKind::Logical => heap.alloc(RObject::Logical(
+                cells
+                    .iter()
+                    .map(|&c| match heap.object(c) {
+                        Some(RObject::Logical(v)) => v[0],
+                        _ => na_int,
+                    })
+                    .collect(),
+            )),
+            CellKind::Integer => heap.alloc(RObject::Integer(
+                cells
+                    .iter()
+                    .map(|&c| match heap.object(c) {
+                        Some(RObject::Integer(v)) => v[0],
+                        _ => na_int,
+                    })
+                    .collect(),
+            )),
+            CellKind::Real => heap.alloc(RObject::Real(
+                cells
+                    .iter()
+                    .map(|&c| match heap.object(c) {
+                        Some(RObject::Real(v)) => v[0],
+                        _ => na_real,
+                    })
+                    .collect(),
+            )),
+        }
     } else {
-        heap.alloc(RObject::Real(result_values))
+        heap.alloc(RObject::List(cells.clone()))
     };
     let dim_obj = heap.alloc(RObject::Integer(
         dims.iter().map(|dim| *dim as i32).collect(),
@@ -2207,9 +2258,6 @@ pub(super) fn tapply_builtin(
     let x_len = vector_length(heap, x).unwrap_or(0);
     let dims: Vec<usize> = col_levels.iter().map(|l| l.len()).collect();
     let total: usize = dims.iter().product();
-    let mut result_values: Vec<f64> = Vec::with_capacity(total);
-    let mut result_int = true;
-    let mut scalar_lattice = true;
     let mut cell_results: Vec<Option<ValueId>> = vec![None; total];
     for (flat, cell_result) in cell_results.iter_mut().enumerate() {
         // Decode the flat index column-major: first dimension fastest.
@@ -2264,13 +2312,7 @@ pub(super) fn tapply_builtin(
     // GNU's empty arrangement exactly — FUN never running answers the
     // logical NA array exactly as the array initializer arranges, the
     // type ladder never engaging without a result to read.
-    if scalar_ok && kind_rank >= -1 {
-        scalar_lattice = true;
-        result_int = kind_rank >= 0 && kind_rank <= 2;
-        result_values = (0..total).map(|_| 0.0).collect();
-    } else {
-        scalar_lattice = false;
-    }
+    let scalar_lattice = scalar_ok && kind_rank >= -1;
     // GNU's list-array lattice exactly — when any group's answer is not a
     // scalar numeric, the array is a list whose cells hold each group's
     // full result exactly as GNU's vector("list") arrangement arranges,

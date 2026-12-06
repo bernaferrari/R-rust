@@ -2732,6 +2732,8 @@ fn edit_native_adapter(
         }
         _ => return Err(EvalError::TypeError("argument 'editor' type not valid").into()),
     };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &editor;
     if x != ValueId::NIL && !matches!(heap.object(x), Some(RObject::Nil)) {
         let deparsed = r_core::print::deparse_with_width_control(
             heap,

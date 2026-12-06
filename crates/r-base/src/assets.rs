@@ -277,6 +277,11 @@ pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[
     ),
     (
         "utils",
+        "Sweave/Sweave-test-1.Rnw",
+        include_bytes!("assets/packages/utils/Sweave/Sweave-test-1.Rnw"),
+    ),
+    (
+        "utils",
         "help/examples.index",
         include_bytes!("assets/packages/utils/examples.index"),
     ),
