@@ -483,7 +483,46 @@ fn compare_identical(
     a.len() == b.len()
         && a.iter()
             .zip(&b)
-            .all(|(&(tag_a, value_a), &(tag_b, value_b))| tag_a == tag_b && same(value_a, value_b))
+            .all(|(&(tag_a, value_a), &(tag_b, value_b))| {
+                tag_a == tag_b
+                    && (same(value_a, value_b)
+                        || row_names_equivalent(heap, interner, tag_a, value_a, value_b, &same))
+            })
+}
+
+/// GNU's row.names representation equivalence exactly — the compact
+/// c(NA_integer_, -n) form and the explicit integer expansion answer the
+/// same sequence, so a frame built through expansion compares identical
+/// to one carrying the compact arrangement.
+fn row_names_equivalent(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    tag: r_core::intern::SymId,
+    a: ValueId,
+    b: ValueId,
+    _same: &dyn Fn(ValueId, ValueId) -> bool,
+) -> bool {
+    if interner.symbol_name(tag) != "row.names" {
+        return false;
+    }
+    let expand = |v: ValueId| -> Option<Vec<i64>> {
+        match heap.object(v) {
+            Some(RObject::Integer(vals)) => {
+                if vals.len() == 2 && vals[0] == r_core::object::NA_INTEGER && vals[1] < 0 {
+                    let n = (-vals[1]) as i64;
+                    Some((1..=n).collect())
+                } else {
+                    Some(vals.iter().map(|&x| x as i64).collect())
+                }
+            }
+            Some(RObject::Real(vals)) => Some(vals.iter().map(|&x| x as i64).collect()),
+            _ => None,
+        }
+    };
+    match (expand(a), expand(b)) {
+        (Some(ea), Some(eb)) => ea == eb,
+        _ => false,
+    }
 }
 
 /// Class-membership probe for the is.numeric lattice — true when the
