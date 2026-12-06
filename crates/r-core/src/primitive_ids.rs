@@ -727,6 +727,9 @@ pub enum PrimitiveId {
     /// rawConnection(object, open) — raw-vector-backed connection.
     RAWCONNECTION = 692,
     ASNAMESPACE = 694,
+    /// grepRaw(pattern, x) — byte-oriented pattern matching exactly as
+    /// GNU's grep.c arranges positions over raw payloads.
+    GREPRAW = 783,
     FFT = 696,
     POLYROOT = 697,
     MATCHARG = 698,

@@ -328,7 +328,7 @@ use primitive_ids::{
     FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL, FORMALS,
     FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO, GCTORTURE,
     GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD, GETTEXT,
-    GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREY_FN, GRID_FN,
+    GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREPRAW, GREY_FN, GRID_FN,
     GSUB, GT, GZCON, GZFILE, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL,
     IDENTITY_FN, IDIV, IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE,
     INTERNAL, INTERRUPTS_SUSPENDED, INTERSECT, INTTOUTF8, INVISIBLE, INVOKE_RESTART, IQR_FN,
@@ -1348,6 +1348,7 @@ fn call_delegated_primitive(
         XTABS => xtabs_primitive(heap, interner, args, caller_env),
         GREPL => grep_primitive(heap, interner, args, caller_env, true),
         GREP => grep_primitive(heap, interner, args, caller_env, false),
+        GREPRAW => regex::grep_raw_primitive(heap, interner, args, caller_env),
         REGEXPR => regexpr_primitive(heap, interner, args, caller_env),
         DIMNAMES => attrib_getter(heap, interner, args, caller_env, "dimnames"),
         DIMNAMES_ASSIGN => attrib_replacement(heap, interner, args, caller_env, "dimnames"),
@@ -4326,6 +4327,7 @@ fn call_primitive_cold(
         }
         GREPL => grep_primitive(heap, interner, args, caller_env, true),
         GREP => grep_primitive(heap, interner, args, caller_env, false),
+        GREPRAW => regex::grep_raw_primitive(heap, interner, args, caller_env),
         REGEXPR => regexpr_primitive(heap, interner, args, caller_env),
         TEMPDIR => {
             let temp = if heap.io.browser_files_enabled {

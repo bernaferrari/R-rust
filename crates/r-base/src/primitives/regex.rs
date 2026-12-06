@@ -519,6 +519,303 @@ impl MatchRows {
     }
 }
 
+/// grepRaw(pattern, x) — GNU's byte-oriented matching lattice exactly as
+/// grep.c's do_grepraw arranges: the R-level wrapper's character coercion
+/// (charToRaw through as.character) lands here directly, positions are
+/// 1-based byte offsets, and the fixed lattice searches by hand exactly as
+/// fgrepraw1 arranges since TRE's REG_LITERAL mishandles embedded NULs.
+pub fn grep_raw_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's R-level wrapper re-matches every supplied argument by tag
+    // exactly as its formals arrange — pattern, x, offset, ignore.case,
+    // fixed, value, all, invert — the unsupplied positions riding their
+    // defaults. The primitive receives the user's pairlist directly in
+    // this port, so the same tag matching lands here positionally.
+    let mut slots: Vec<Option<ValueId>> = vec![None; 8];
+    let names = [
+        "pattern",
+        "x",
+        "offset",
+        "ignore.case",
+        "fixed",
+        "value",
+        "all",
+        "invert",
+    ];
+    let mut cursor = args;
+    let mut positional = 0usize;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        if car == ValueId::MISSING {
+            return Err(EvalError::Condition(format!("argument {} is empty", positional + 1)).into());
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let slot = match tag_name.as_deref() {
+            Some(tagged) => names.iter().position(|n| *n == tagged),
+            None => {
+                let pos = positional;
+                positional += 1;
+                (pos < 8).then_some(pos)
+            }
+        };
+        if let Some(idx) = slot {
+            slots[idx] = Some(forced);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let mut operands: Vec<ValueId> = Vec::with_capacity(8);
+    for slot in &slots {
+        operands.push(slot.unwrap_or(ValueId::NIL));
+    }
+    let raw_bytes = |heap: &Heap, v: ValueId| -> Option<Vec<u8>> {
+        match heap.object(v) {
+            Some(RObject::Raw(bytes)) => Some(bytes.clone()),
+            _ => {
+                let text = string_vec(heap, interner, v);
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text[0].as_bytes().to_vec())
+                }
+            }
+        }
+    };
+    if operands.is_empty() || operands[0] == ValueId::NIL {
+        return Err(EvalError::TypeError("invalid 'pattern' argument").into());
+    }
+    let pattern = raw_bytes(heap, operands[0])
+        .ok_or(EvalError::TypeError("invalid 'pattern' argument"))?;
+    if operands.len() < 2 || operands[1] == ValueId::NIL {
+        return Err(EvalError::TypeError("invalid 'text' argument").into());
+    }
+    let text = raw_bytes(heap, operands[1])
+        .ok_or(EvalError::TypeError("invalid 'text' argument"))?;
+    let int_scalar = |heap: &Heap, v: ValueId| -> i64 {
+        match heap.object(v) {
+            Some(RObject::Integer(vals)) if !vals.is_empty() => vals[0] as i64,
+            Some(RObject::Real(vals)) if !vals.is_empty() => vals[0] as i64,
+            Some(RObject::Logical(vals)) if !vals.is_empty() => vals[0] as i64,
+            _ => 1,
+        }
+    };
+    let bool_scalar = |heap: &Heap, v: ValueId, default: bool| -> bool {
+        match heap.object(v) {
+            Some(RObject::Logical(vals)) if !vals.is_empty() => {
+                vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER
+            }
+            _ => default,
+        }
+    };
+    let offset = operands.get(2).map(|v| int_scalar(heap, *v)).unwrap_or(1);
+    let ignore_case = operands
+        .get(3)
+        .map(|v| bool_scalar(heap, *v, false))
+        .unwrap_or(false);
+    let fixed = operands
+        .get(4)
+        .map(|v| bool_scalar(heap, *v, false))
+        .unwrap_or(false);
+    let value = operands
+        .get(5)
+        .map(|v| bool_scalar(heap, *v, false))
+        .unwrap_or(false);
+    let all = operands
+        .get(6)
+        .map(|v| bool_scalar(heap, *v, false))
+        .unwrap_or(false);
+    let invert = operands
+        .get(7)
+        .map(|v| bool_scalar(heap, *v, false))
+        .unwrap_or(false);
+
+    // GNU's argument-ordering warnings exactly as do_grepraw arranges —
+    // fixed matching never consults case folding, and position inversion
+    // only composes with value extraction.
+    if fixed && ignore_case {
+        signal_warning(
+            heap,
+            interner,
+            "argument 'ignore.case = TRUE' will be ignored",
+            caller_env,
+        )?;
+    }
+    let invert = if invert && !value {
+        signal_warning(
+            heap,
+            interner,
+            "argument 'invert = TRUE' will be ignored",
+            caller_env,
+        )?;
+        false
+    } else {
+        invert
+    };
+
+    if offset < 1 {
+        return Err(EvalError::TypeError("invalid 'offset' argument").into());
+    }
+    let empty_int: Vec<i32> = Vec::new();
+    if offset as usize > text.len().max(1) && !text.is_empty() {
+        return Ok(heap.alloc(RObject::Integer(empty_int)));
+    }
+    if (offset as usize) > text.len() {
+        return Ok(heap.alloc(RObject::Integer(empty_int)));
+    }
+    let start = (offset - 1).max(0) as usize;
+
+    // Byte-oriented fixed search exactly as fgrepraw1 arranges — the first
+    // position at or after `from` whose byte window equals the pattern.
+    let fixed_find = |text: &[u8], pat: &[u8], from: usize| -> Option<usize> {
+        if pat.is_empty() || from >= text.len() || pat.len() > text.len() {
+            return None;
+        }
+        let mut pos = from;
+        while pos + pat.len() <= text.len() {
+            if &text[pos..pos + pat.len()] == pat {
+                return Some(pos);
+            }
+            pos += 1;
+        }
+        None
+    };
+
+    let raw_result = |heap: &mut Heap, bytes: &[u8]| -> ValueId {
+        heap.alloc(RObject::Raw(bytes.to_vec()))
+    };
+
+    if fixed {
+        if pattern.is_empty() {
+            return Ok(heap.alloc(RObject::Integer(empty_int)));
+        }
+        if !all {
+            match fixed_find(&text, &pattern, start) {
+                None => {
+                    if invert {
+                        return Ok(if value {
+                            raw_result(heap, &text)
+                        } else {
+                            heap.alloc(RObject::Integer(vec![1]))
+                        });
+                    }
+                    return Ok(heap.alloc(if value {
+                        RObject::Raw(Vec::new())
+                    } else {
+                        RObject::Integer(Vec::new())
+                    }));
+                }
+                Some(pos) => {
+                    if invert {
+                        if !value {
+                            let answer = if pos == 0 { pattern.len() + 1 } else { 1 };
+                            return Ok(heap.alloc(RObject::Integer(vec![answer as i32])));
+                        }
+                        let mut bytes = Vec::new();
+                        bytes.extend_from_slice(&text[..pos]);
+                        bytes.extend_from_slice(&text[pos + pattern.len()..]);
+                        return Ok(raw_result(heap, &bytes));
+                    }
+                    if !value {
+                        return Ok(heap.alloc(RObject::Integer(vec![(pos + 1) as i32])));
+                    }
+                    return Ok(raw_result(heap, &pattern));
+                }
+            }
+        }
+        // all=TRUE fixed: every non-overlapping position exactly as the
+        // one-pass sequential search arranges.
+        let mut positions: Vec<i32> = Vec::new();
+        let mut cursor = start;
+        while cursor < text.len() {
+            match fixed_find(&text, &pattern, cursor) {
+                None => break,
+                Some(pos) => {
+                    positions.push((pos + 1) as i32);
+                    cursor = pos + pattern.len();
+                }
+            }
+        }
+        if invert {
+            // GNU's strsplit-like inversion: the byte segments between
+            // matches ride a list exactly as the arrangement arranges.
+            if positions.is_empty() {
+                return Ok(raw_result(heap, &text));
+            }
+            let mut segments: Vec<ValueId> = Vec::new();
+            let mut pos = 0usize;
+            for &m in &positions {
+                let mstart = (m - 1) as usize;
+                segments.push(raw_result(heap, &text[pos..mstart]));
+                pos = mstart + pattern.len();
+            }
+            segments.push(raw_result(heap, &text[pos..]));
+            let list = heap.alloc(RObject::List(segments));
+            return Ok(list);
+        }
+        if value {
+            // value=TRUE with all=TRUE answers the matched bytes repeated —
+            // each match is exactly the pattern in the fixed lattice.
+            let mut bytes = Vec::new();
+            for _ in &positions {
+                bytes.extend_from_slice(&pattern);
+            }
+            return Ok(raw_result(heap, &bytes));
+        }
+        return Ok(heap.alloc(RObject::Integer(positions)));
+    }
+
+    // Regex lattice — the POSIX ERE machinery matches over the byte text
+    // mapped through latin1 exactly as GNU's byte-oriented regexec
+    // arranges positions.
+    let pattern_text = String::from_utf8_lossy(&pattern).to_string();
+    validate_tre_pattern(heap, interner, &pattern_text, caller_env)?;
+    let text_chars: Vec<char> = text.iter().map(|&b| b as char).collect();
+    let posix = r_core::regex::PosixPattern::new(&pattern_text);
+    let mut positions: Vec<(usize, usize)> = Vec::new();
+    let mut cursor = start;
+    while cursor <= text_chars.len() {
+        match posix.find(&text_chars, cursor) {
+            None => break,
+            Some((mstart, mend)) => {
+                positions.push((mstart, mend));
+                if !all {
+                    break;
+                }
+                // GNU's non-overlapping advancement exactly as gregexec
+                // arranges — empty matches step one byte forward.
+                cursor = if mend == mstart { mstart + 1 } else { mend };
+            }
+        }
+    }
+    if positions.is_empty() {
+        return Ok(heap.alloc(if value {
+            RObject::Raw(Vec::new())
+        } else {
+            RObject::Integer(Vec::new())
+        }));
+    }
+    if value {
+        let mut bytes = Vec::new();
+        for &(mstart, mend) in &positions {
+            bytes.extend_from_slice(&text[mstart..mend]);
+        }
+        return Ok(raw_result(heap, &bytes));
+    }
+    Ok(heap.alloc(RObject::Integer(
+        positions.iter().map(|&(m, _)| (m + 1) as i32).collect(),
+    )))
+}
+
 pub fn regexpr_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
