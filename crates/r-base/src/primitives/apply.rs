@@ -331,6 +331,9 @@ pub fn simplify_sapply(
         let all_raw = results
             .iter()
             .all(|r| matches!(heap.object(*r), Some(RObject::Raw(vals)) if vals.len() == n));
+        let all_complex = results
+            .iter()
+            .all(|r| matches!(heap.object(*r), Some(RObject::Complex(vals)) if vals.len() == n));
         let all_list = results
             .iter()
             .all(|r| matches!(heap.object(*r), Some(RObject::List(vals)) if vals.len() == n));
@@ -351,8 +354,18 @@ pub fn simplify_sapply(
             let dim = heap.alloc(RObject::Integer(vec![n as i32, count as i32]));
             return copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from);
         }
-        if all_int || all_real || all_str || all_logi || all_raw {
-            let matrix = if all_int {
+        if all_int || all_real || all_str || all_logi || all_raw || all_complex {
+            let matrix = if all_complex {
+                let mut flat: Vec<r_core::object::RComplex> = Vec::with_capacity(n * count);
+                for r in &results {
+                    if let Some(RObject::Complex(vals)) = heap.object(*r) {
+                        for v in vals {
+                            flat.push(*v);
+                        }
+                    }
+                }
+                heap.alloc(RObject::Complex(flat))
+            } else if all_int {
                 let mut flat: Vec<i32> = Vec::with_capacity(n * count);
                 for r in &results {
                     if let Some(RObject::Integer(vals)) = heap.object(*r) {
@@ -411,6 +424,7 @@ pub fn simplify_sapply(
         Logical,
         Integer,
         Real,
+        Complex,
         String,
         Raw,
     }
@@ -420,6 +434,7 @@ pub fn simplify_sapply(
             Some(RObject::Logical(v)) if v.len() == 1 => Kind::Logical,
             Some(RObject::Integer(v)) if v.len() == 1 => Kind::Integer,
             Some(RObject::Real(v)) if v.len() == 1 => Kind::Real,
+            Some(RObject::Complex(v)) if v.len() == 1 => Kind::Complex,
             Some(RObject::String(v)) if v.len() == 1 => Kind::String,
             Some(RObject::Raw(v)) if v.len() == 1 => Kind::Raw,
             _ => return Ok(heap.alloc(RObject::List(results))),
@@ -429,6 +444,7 @@ pub fn simplify_sapply(
             (Some(Kind::Logical), Kind::Logical) => {}
             (Some(Kind::Integer), Kind::Integer) => {}
             (Some(Kind::Real), Kind::Real) => {}
+            (Some(Kind::Complex), Kind::Complex) => {}
             (Some(Kind::String), Kind::String) => {}
             (Some(Kind::Raw), Kind::Raw) => {}
             (Some(Kind::Raw), _) | (_, Kind::Raw) => {
@@ -437,6 +453,10 @@ pub fn simplify_sapply(
             // Character mixtures dominate — GNU coerces to character when
             // any result is character.
             (Some(Kind::String), _) | (_, Kind::String) => kind = Some(Kind::String),
+            // Complex dominates the numeric lattice exactly as GNU's type
+            // hierarchy arranges — logical, integer and real scalars lift
+            // into complex with a zero imaginary part.
+            (Some(Kind::Complex), _) | (_, Kind::Complex) => kind = Some(Kind::Complex),
             // Mixed numeric kinds simplify upward to real in GNU's exact
             // shape; logical/integer mixtures stay integer. The slice
             // simplifies any numeric mixture to real, documented.
@@ -463,6 +483,37 @@ pub fn simplify_sapply(
                 }
             }
             Ok(heap.alloc(RObject::Integer(out)))
+        }
+        Some(Kind::Complex) => {
+            // GNU's numeric-to-complex lifting exactly: the real part
+            // carries the coerced value and the imaginary part is zero,
+            // missingness propagating through the real part's NA.
+            let mut out = Vec::new();
+            for result in results {
+                let lifted = match heap.object(result) {
+                    Some(RObject::Complex(v)) => v[0],
+                    Some(RObject::Real(v)) => r_core::object::RComplex { r: v[0], i: 0.0 },
+                    Some(RObject::Integer(v)) => r_core::object::RComplex {
+                        r: if v[0] == r_core::object::NA_INTEGER {
+                            f64::from_bits(r_core::object::NA_REAL_BITS)
+                        } else {
+                            v[0] as f64
+                        },
+                        i: 0.0,
+                    },
+                    Some(RObject::Logical(v)) => r_core::object::RComplex {
+                        r: if v[0] == r_core::object::NA_INTEGER {
+                            f64::from_bits(r_core::object::NA_REAL_BITS)
+                        } else {
+                            v[0] as f64
+                        },
+                        i: 0.0,
+                    },
+                    _ => return Err(EvalError::TypeError("simplify kind drift").into()),
+                };
+                out.push(lifted);
+            }
+            Ok(heap.alloc(RObject::Complex(out)))
         }
         Some(Kind::String) => {
             let mut out = Vec::new();
@@ -496,6 +547,16 @@ pub fn simplify_sapply(
                             }
                         } else {
                             r_core::print::format_real(v[0])
+                        };
+                        interner.intern_string(&text)
+                    }
+                    Some(RObject::Complex(v)) => {
+                        let text = if r_core::object::is_na_real(v[0].r)
+                            || r_core::object::is_na_real(v[0].i)
+                        {
+                            "\0NA".to_string()
+                        } else {
+                            r_core::print::format_complex(v[0])
                         };
                         interner.intern_string(&text)
                     }
