@@ -2148,7 +2148,37 @@ pub fn rep_dispatch_inner(
         Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
         None => 1,
     };
-    let times_value = lookup("times", 1);
+    // GNU's list arrangement exactly as do_rep arranges — a list-valued
+    // times unlists to the numeric schedule before any consumption,
+    // list(3) answering as 3 and list(2,1) as c(2,1).
+    let times_value = lookup("times", 1).map(|tv| {
+        if matches!(heap.object(tv), Some(RObject::List(_))) {
+            let items: Vec<ValueId> = match heap.object(tv) {
+                Some(RObject::List(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            let mut ints: Vec<i32> = Vec::new();
+            let mut atomic = true;
+            for item in &items {
+                match heap.object(*item) {
+                    Some(RObject::Integer(v)) if v.len() == 1 => ints.push(v[0]),
+                    Some(RObject::Real(v)) if v.len() == 1 => ints.push(v[0] as i32),
+                    Some(RObject::Logical(v)) if v.len() == 1 => ints.push(v[0]),
+                    _ => {
+                        atomic = false;
+                        break;
+                    }
+                }
+            }
+            if atomic {
+                heap.alloc(RObject::Integer(ints))
+            } else {
+                tv
+            }
+        } else {
+            tv
+        }
+    });
     // Per-element times vector: replicate element i exactly times[i] times.
     if let Some(tv) = times_value {
         let per_element: Option<Vec<usize>> = match heap.object(tv) {
@@ -2638,6 +2668,30 @@ fn rep_int_inner(
             vals.iter().map(|&v| v as i64).collect()
         }
         Some(RObject::Real(vals)) => vals.iter().map(|&v| v as i64).collect(),
+        // GNU's list arrangement exactly — a list-valued times unlists
+        // elementwise exactly as replicate.c's numeric coercion arranges,
+        // list(3) answering as the scalar 3 and list(2,1) as c(2,1).
+        Some(RObject::List(items)) => {
+            let mut out: Vec<i64> = Vec::new();
+            let mut atomic = true;
+            for item in items.clone() {
+                match heap.object(item) {
+                    Some(RObject::Integer(v)) | Some(RObject::Logical(v)) if v.len() == 1 => {
+                        out.push(v[0] as i64)
+                    }
+                    Some(RObject::Real(v)) if v.len() == 1 => out.push(v[0] as i64),
+                    _ => {
+                        atomic = false;
+                        break;
+                    }
+                }
+            }
+            if atomic {
+                out
+            } else {
+                return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
+            }
+        }
         Some(RObject::Environment { .. }) => {
             return Err(EvalError::Condition(
                 "invalid type (environment) for 'times' (must be a vector)".to_string(),
