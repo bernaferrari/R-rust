@@ -12,7 +12,6 @@
 //! directly exactly as GNU links them.
 
 #![allow(dead_code)]
-
 #![allow(unsafe_code)]
 
 // GNU links the platform C library for everything its own mathlib does

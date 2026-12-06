@@ -89,7 +89,7 @@ fn fprec_inner(x: f64, mut digits: f64) -> f64 {
         }
     } else {
         // -- LARGE or small --
-        let do_round = log10(f64::MAX) - l10 >= R_pow_di(10.0, -dig) as f64;
+        let do_round = log10(f64::MAX) - l10 >= R_pow_di(10.0, -dig);
         // e.g. signif(1.09e308, 2)
         let e2 = dig + if e10 > 0 { 1 } else { -1 } * MAX_DIGITS_FP;
         let p10 = R_pow_di(10.0, e2);

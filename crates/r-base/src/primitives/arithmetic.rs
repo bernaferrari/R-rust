@@ -1667,7 +1667,9 @@ fn comparison_inner(
                 Some(RObject::Real(_)) | Some(RObject::Complex(_)) => {
                     coerce_real(heap, interner, operands[list_idx])?
                 }
-                Some(RObject::Integer(_)) => coerce_integer(heap, interner, operands[list_idx], caller_env)?,
+                Some(RObject::Integer(_)) => {
+                    coerce_integer(heap, interner, operands[list_idx], caller_env)?
+                }
                 Some(RObject::Logical(_)) => coerce_logical(heap, interner, operands[list_idx])?,
                 _ => {
                     return Err(RSignal::Error(EvalError::TypeError(

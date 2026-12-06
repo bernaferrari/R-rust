@@ -13,8 +13,8 @@ use crate::error::*;
 use crate::special::bessel_y::{bessel_y_ex_with_warnings, bessel_y_with_warnings};
 use crate::special::cospi::{cospi, sinpi};
 use crate::special::gamma_cody::Rf_gamma_cody;
-use crate::utils::*;
 use crate::sysmath::*;
+use crate::utils::*;
 use std::fmt::Write;
 
 // =====================================================================

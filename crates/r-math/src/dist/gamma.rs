@@ -17,8 +17,8 @@ use crate::error::*;
 use crate::special::bd0::ebd0;
 use crate::special::gamma::{lgammafn, lgammafn1p, log1pmx};
 use crate::special::stirlerr::stirlerr;
-use crate::utils::*;
 use crate::sysmath::{exp, expm1, fabs, floor, log, log1p, pow, sqrt};
+use crate::utils::*;
 
 const X_LRG: f64 = 2.86111748575702815380240589208115399625e+307; // = 2^1023 / pi
 

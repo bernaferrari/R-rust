@@ -15,9 +15,9 @@ use crate::special::bessel_k::{bessel_k_ex_with_warnings, bessel_k_with_warnings
 use crate::special::cospi::sinpi;
 use crate::special::gamma::gammafn;
 use crate::special::mlutils::R_pow_di;
+use crate::sysmath::*;
 use crate::utils::*;
 use core::fmt::Write;
-use crate::sysmath::*;
 
 // =====================================================================
 // Constants from bessel.h

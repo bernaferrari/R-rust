@@ -730,7 +730,8 @@ pub fn stopifnot_primitive(
     let mut evaluation = Ok(());
     let mut failed: Option<(Option<String>, ValueId, ValueId)> = None;
     for (custom_msg, expr) in items {
-        let outcome = eval(heap, interner, expr, eval_env).and_then(|v| force_if_promise(heap, interner, v));
+        let outcome =
+            eval(heap, interner, expr, eval_env).and_then(|v| force_if_promise(heap, interner, v));
         match outcome {
             Err(signal) => {
                 evaluation = Err(signal);

@@ -6,8 +6,8 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::utils::*;
 use crate::sysmath::*;
+use crate::utils::*;
 use std::os::raw::{c_double, c_int};
 
 // Constants

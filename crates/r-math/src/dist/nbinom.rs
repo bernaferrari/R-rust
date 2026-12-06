@@ -19,8 +19,8 @@ use crate::dist::poisson::{
 use crate::dpq::*;
 use crate::error::*;
 use crate::special::gamma::lgammafn1p_with_warnings;
-use crate::utils::*;
 use crate::sysmath::*;
+use crate::utils::*;
 use std::os::raw::{c_double, c_int};
 
 const DBL_MAX: f64 = 1.7976931348623157e+308;

@@ -30,9 +30,9 @@
 use crate::constants::*;
 use crate::diagnostics::{General, Text};
 use crate::dpq::*;
+use crate::sysmath::*;
 use crate::utils::*;
 use core::fmt::Write;
-use crate::sysmath::*;
 // Note: gammafn/lgammafn are available from crate::special::gamma if needed in future
 // but the TOMS 708 implementation uses its own gamln/gamln1 internally.
 

@@ -13,8 +13,8 @@ use crate::dist::binomial::dbinom_raw;
 use crate::dpq::*;
 use crate::error::*;
 use crate::special::gamma::lgammafn;
-use crate::utils::*;
 use crate::sysmath::*;
+use crate::utils::*;
 
 const DBL_EPSILON: f64 = 2.220446049250313e-16;
 

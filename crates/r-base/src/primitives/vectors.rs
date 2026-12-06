@@ -2204,8 +2204,7 @@ pub fn rep_per_element(
                         // GNU's rep4 exactly — the schedule entries within
                         // each element's group of `each` sum into its copy
                         // count rather than multiplying the first entry.
-                        let count: usize = schedule
-                            [i * each..((i + 1) * each).min(schedule.len())]
+                        let count: usize = schedule[i * each..((i + 1) * each).min(schedule.len())]
                             .iter()
                             .sum();
                         for _ in 0..count {

@@ -1924,16 +1924,13 @@ pub fn abbreviate_primitive(
     // answers the empty string with the input carried onto the names exactly
     // as named=TRUE arranges.
     if minlength_raw <= 0.0 {
-        let out: Vec<r_core::intern::InternedStr> = names
-            .iter()
-            .map(|_| interner.intern_string(""))
-            .collect();
+        let out: Vec<r_core::intern::InternedStr> =
+            names.iter().map(|_| interner.intern_string("")).collect();
         let result = heap.alloc(RObject::String(out));
         let names_interned: Vec<r_core::intern::InternedStr> =
             names.iter().map(|n| interner.intern_string(n)).collect();
         let names_obj = heap.alloc(RObject::String(names_interned));
-        return copy_with_attrib(heap, interner, result, "names", names_obj)
-            .map_err(RSignal::from);
+        return copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from);
     }
     let minlength = minlength_raw as usize;
     // GNU's stripchars exactly as character.c arranges — spaces recorded

@@ -11,8 +11,8 @@ use crate::constants::*;
 use crate::diagnostics::{General, Text};
 use crate::error::*;
 use crate::special::bessel::BesselWorkspace;
-use core::fmt::Write;
 use crate::sysmath::*;
+use core::fmt::Write;
 
 // Constants from bessel.h
 const XMAX_BESS_K: f64 = 705.342; // maximal x for UNscaled answer

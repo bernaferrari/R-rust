@@ -14,8 +14,8 @@ use crate::diagnostics::{General, Text};
 use crate::error::*;
 use crate::special::bessel_j::{bessel_j_ex_with_warnings, bessel_j_with_warnings};
 use crate::special::cospi::{cospi, sinpi};
-use core::fmt::Write;
 use crate::sysmath::*;
+use core::fmt::Write;
 
 // =====================================================================
 // Constants from bessel.h

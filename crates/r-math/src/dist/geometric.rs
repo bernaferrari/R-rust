@@ -13,8 +13,8 @@ use crate::dist::exponential::exp_rand;
 use crate::dist::poisson::rpois_inner;
 use crate::dpq::*;
 use crate::error::*;
-use crate::utils::*;
 use crate::sysmath::*;
+use crate::utils::*;
 
 // ---- dgeom ----
 

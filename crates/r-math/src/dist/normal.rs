@@ -4,8 +4,8 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::utils::*;
 use crate::sysmath::{exp, fabs, ldexp, log, log1p, sqrt, trunc};
+use crate::utils::*;
 
 // ---- dnorm ----
 
