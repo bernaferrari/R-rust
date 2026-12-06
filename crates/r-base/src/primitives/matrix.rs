@@ -262,9 +262,14 @@ fn coerce_dimnames_character(
         _ => return dn,
     };
     let mut out: Vec<ValueId> = Vec::new();
+    let mut changed = false;
     for item in items {
         let coerced = match heap.object(item) {
-            Some(RObject::String(_)) => item,
+            Some(RObject::String(vals)) => {
+                // GNU's normalize_dimnames exactly — zero-length components
+                // collapse to NULL rather than surviving as empty vectors.
+                if vals.is_empty() { ValueId::NIL } else { item }
+            }
             Some(RObject::Integer(vals)) => {
                 let text: Vec<_> = vals
                     .iter()
@@ -294,12 +299,15 @@ fn coerce_dimnames_character(
             Some(RObject::Nil) | None => item,
             _ => item,
         };
+        if coerced != item {
+            changed = true;
+        }
         out.push(coerced);
     }
-    if out
-        .iter()
-        .all(|v| matches!(heap.object(*v), Some(RObject::Nil) | None))
-    {
+    // Identity preservation exactly as GNU arranges — untouched lattices
+    // keep the original object, but any coercion (including zero-length
+    // components collapsing to NULL) rebuilds.
+    if !changed {
         return dn;
     }
     // GNU's normalize_dimnames exactly — the margin names riding the
@@ -401,6 +409,7 @@ pub fn array_primitive(
             ))
             .into());
         }
+        let dimnames_arg = coerce_dimnames_character(heap, interner, dimnames_arg);
         result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_arg)
             .map_err(RSignal::from)?;
     }

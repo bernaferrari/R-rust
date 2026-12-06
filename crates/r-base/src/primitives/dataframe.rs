@@ -1566,6 +1566,13 @@ fn as_data_frame_table_value(
             continue;
         }
         let len = dims[margin];
+        // GNU's provideDimnames + dimnames<- lattice exactly: the empty
+        // synthesis would land as character(0), which the dimnames
+        // assignment normalizes straight back to NULL — the zero-extent
+        // margin therefore carries no labels at all.
+        if len == 0 {
+            continue;
+        }
         let mut seen: std::collections::HashMap<char, usize> = std::collections::HashMap::new();
         let labels: Vec<r_core::intern::InternedStr> = (0..len)
             .map(|i| {
