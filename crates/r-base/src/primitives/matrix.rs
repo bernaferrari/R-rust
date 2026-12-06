@@ -432,7 +432,7 @@ pub fn xtabs_primitive(
     let mut drop_unused = false;
     let mut na_rm = false;
     let mut na_action_name: Option<String> = None;
-    let mut _add_na = false;
+    let mut add_na = false;
     {
         let mut cursor = args;
         for _ in 0..100_000 {
@@ -478,7 +478,7 @@ pub fn xtabs_primitive(
                 match tag_probe.as_deref() {
                     Some("drop.unused.levels") => drop_unused = logical_scalar(heap, value),
                     Some("na.rm") => na_rm = logical_scalar(heap, value),
-                    Some("addNA") => _add_na = logical_scalar(heap, value),
+                    Some("addNA") => add_na = logical_scalar(heap, value),
                     _ => {}
                 }
             }
@@ -687,6 +687,15 @@ pub fn xtabs_primitive(
             if drop_unused {
                 lv.retain(|l| col.iter().any(|observed| observed == l));
             }
+            // GNU's addNA arrangement exactly — a column carrying any
+            // missing entry gains the explicit NA level trailing the
+            // observed ladder exactly as the factor lattice arranges.
+            if add_na
+                && col.iter().any(|t| t == "\0NA" || t == " NA" || t == "NA")
+                && !lv.iter().any(|l| l == "\0NA")
+            {
+                lv.push("\0NA".to_string());
+            }
             lv
         })
         .collect();
@@ -753,11 +762,20 @@ pub fn xtabs_primitive(
         let mut valid = true;
         for (j, col) in columns.iter().enumerate() {
             let text = &col[row];
-            if text == "\0NA" {
+            // GNU's addNA binning exactly — missing entries ride the
+            // explicit NA level when the column carries one, otherwise
+            // the row drops exactly as the default lattice arranges.
+            let missingish = text == "\0NA" || (add_na && (text == " NA" || text == "NA"));
+            if text == "\0NA" && !add_na {
                 valid = false;
                 break;
             }
-            match levels[j].iter().position(|l| l == text) {
+            let probe = if missingish && levels[j].iter().any(|l| l == "\0NA") {
+                "\0NA"
+            } else {
+                text.as_str()
+            };
+            match levels[j].iter().position(|l| l == probe) {
                 Some(idx) => {
                     flat += idx * stride;
                     stride *= dims[j].max(1);
@@ -773,7 +791,11 @@ pub fn xtabs_primitive(
                 Some(w) => {
                     let wi = w.get(row).copied().unwrap_or(f64::NAN);
                     if !wi.is_nan() || !na_rm {
-                        sums[flat] += if wi.is_nan() { 0.0 } else { wi };
+                        sums[flat] += if wi.is_nan() && na_rm {
+                            0.0
+                        } else {
+                            wi
+                        };
                     }
                 }
                 None => counts[flat] += 1,
