@@ -21,7 +21,7 @@
 use crate::constants::*;
 use crate::special::mlutils::R_pow_di;
 use crate::utils::*;
-use libm::{cos, exp, fabs, log, pow, round, sin};
+use crate::sysmath::{cos, exp, fabs, log, pow, round, sin};
 
 /// Maximum derivative supported by the shared polygamma implementation.
 pub const PSIGAMMA_MAX_DERIV: i32 = 100;

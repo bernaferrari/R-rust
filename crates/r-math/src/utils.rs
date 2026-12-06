@@ -2,7 +2,7 @@
 // sign.c, fsign.c, ftrunc.c
 
 use crate::constants::*;
-use libm::{fabs, trunc};
+use crate::sysmath::{fabs, trunc};
 
 /// Maximum of two doubles, propagating NaN (like C's fmax2).
 pub fn fmax2(x: f64, y: f64) -> f64 {

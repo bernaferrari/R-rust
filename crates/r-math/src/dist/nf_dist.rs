@@ -5,7 +5,7 @@
 // pnf.c, qnf.c: R Core Team
 // rnf: based on rnchisq (Kuensch suggestion)
 
-use libm::*;
+use crate::sysmath::*;
 
 use crate::constants::*;
 use crate::dpq::*;

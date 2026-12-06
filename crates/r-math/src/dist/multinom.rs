@@ -5,7 +5,7 @@
 use crate::constants::*;
 use crate::dist::binomial::rbinom_inner;
 use crate::error::*;
-use libm::fabs;
+use crate::sysmath::fabs;
 use std::os::raw::{c_double, c_int};
 
 // ---- rmultinom ----

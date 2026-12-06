@@ -5,7 +5,7 @@
 // Based on Fortran routine dcsevl. Adapted from R. Broucke, Algorithm 446, CACM., 16, 254 (1973).
 
 use crate::error::*;
-use libm::*;
+use crate::sysmath::*;
 
 /// Determines the number of terms for the double precision orthogonal series `dos`
 /// needed to ensure the error is no larger than `eta`.

@@ -1,7 +1,7 @@
 // Ported from mlutils.c: R_pow, R_pow_di, R_finite, REprintf, NA_REAL, R_PosInf, R_NegInf
 
 use crate::constants::*;
-use libm::*;
+use crate::sysmath::*;
 
 /// isfinite matching C behavior
 #[inline(always)]

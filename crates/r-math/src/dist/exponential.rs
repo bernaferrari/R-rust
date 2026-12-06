@@ -4,7 +4,7 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use libm::*;
+use crate::sysmath::*;
 
 // ---- exp_rand (standard exponential variate) ----
 

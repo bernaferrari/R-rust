@@ -5,7 +5,7 @@ use crate::constants::*;
 use crate::dist::normal::{pnorm5_inner, qnorm5_inner, rnorm_inner};
 use crate::dpq::*;
 use crate::error::*;
-use libm::*;
+use crate::sysmath::*;
 
 // Constants
 const M_LN_SQRT_2PI: f64 = 0.918938533204672741780329736406; // log(sqrt(2*pi))

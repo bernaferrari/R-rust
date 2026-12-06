@@ -4,7 +4,7 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use libm::*;
+use crate::sysmath::*;
 
 // ---- log1pexp helper (from plogis.c) ----
 

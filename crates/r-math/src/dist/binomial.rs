@@ -14,7 +14,7 @@ use crate::error::*;
 use crate::special::bd0::bd0;
 use crate::special::stirlerr::stirlerr;
 use crate::utils::*;
-use libm::*;
+use crate::sysmath::*;
 
 const DBL_EPSILON: f64 = 2.220446049250313e-16;
 const M_LN_2PI: f64 = 1.837877066409345483560659472811; // log(2*pi)

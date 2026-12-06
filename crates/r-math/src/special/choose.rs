@@ -15,7 +15,7 @@ use crate::error::{WarningSink, with_stderr_warnings};
 use crate::special::gamma::lgammafn_with_warnings;
 use crate::special::lbeta::lbeta_with_warnings;
 use crate::utils::*;
-use libm::{exp, fabs, floor, log};
+use crate::sysmath::{exp, fabs, floor, log};
 
 const K_SMALL_MAX: i32 = 30;
 

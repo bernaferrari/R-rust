@@ -21,7 +21,7 @@
 
 use crate::constants::*;
 use crate::special::cospi::sinpi;
-use libm::{exp, log, trunc};
+use crate::sysmath::{exp, log, trunc};
 
 /// Cody's Gamma function implementation.
 ///

@@ -8,7 +8,7 @@ use crate::dpq::*;
 use crate::error::*;
 use crate::special::choose::{choose_with_warnings, lchoose_with_warnings};
 use crate::utils::*;
-use libm::*;
+use crate::sysmath::*;
 use std::os::raw::{c_double, c_int};
 
 const DBL_EPSILON: f64 = 2.220446049250313e-16;

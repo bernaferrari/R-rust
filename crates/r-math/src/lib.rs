@@ -5,7 +5,7 @@
 //! continuation caches ([`MathState`]). The interpreter keeps this state
 //! per session.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 // Lint policy: the strict `clippy::all` gate (correctness, suspicious,
 // style, complexity, perf) plus rustc's default warnings is enforced
 // workspace-wide with `-D warnings`. The opt-in `clippy::pedantic` group
@@ -33,6 +33,7 @@ pub mod fprec;
 pub mod rng;
 pub mod special;
 pub mod state;
+pub mod sysmath;
 pub mod utils;
 
 pub use rng::RngState;

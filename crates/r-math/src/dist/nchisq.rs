@@ -11,7 +11,7 @@ use crate::dpq::*;
 use crate::error::*;
 use crate::special::gamma::lgammafn;
 use crate::utils::*;
-use libm::*;
+use crate::sysmath::*;
 use std::os::raw::{c_double, c_int};
 
 use super::chisq::{dchisq_inner, pchisq_inner, qchisq_inner, rchisq_inner};

@@ -14,7 +14,7 @@ use crate::dpq::*;
 use crate::error::*;
 use crate::special::gamma::lgammafn;
 use crate::utils::*;
-use libm::*;
+use crate::sysmath::*;
 
 const DBL_EPSILON: f64 = 2.220446049250313e-16;
 

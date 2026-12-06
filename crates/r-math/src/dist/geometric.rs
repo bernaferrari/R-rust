@@ -14,7 +14,7 @@ use crate::dist::poisson::rpois_inner;
 use crate::dpq::*;
 use crate::error::*;
 use crate::utils::*;
-use libm::*;
+use crate::sysmath::*;
 
 // ---- dgeom ----
 

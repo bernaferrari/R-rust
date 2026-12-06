@@ -4,7 +4,7 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use libm::*;
+use crate::sysmath::*;
 
 // Constants
 const M_LN_2PI: f64 = 1.837877066409345483560659472811; // log(2*pi)

@@ -17,7 +17,7 @@ use crate::special::gamma::gammafn;
 use crate::special::mlutils::R_pow_di;
 use crate::utils::*;
 use core::fmt::Write;
-use libm::*;
+use crate::sysmath::*;
 
 // =====================================================================
 // Constants from bessel.h

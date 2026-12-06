@@ -12,7 +12,7 @@ use crate::dpq::*;
 use crate::error::*;
 use crate::special::gamma::lgammafn_with_warnings;
 use crate::utils::*;
-use libm::*;
+use crate::sysmath::*;
 use std::os::raw::{c_double, c_int};
 
 use super::beta::pbeta_inner_with_warnings;

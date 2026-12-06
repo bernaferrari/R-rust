@@ -4,7 +4,7 @@
 // Original by Catherine Loader, catherine@research.bell-labs.com. October 23, 2000.
 
 use crate::special::gamma::lgammafn1p;
-use libm::*;
+use crate::sysmath::*;
 
 const S0: f64 = 0.083333333333333333333; // 1/12
 const S1: f64 = 0.00277777777777777777778; // 1/360

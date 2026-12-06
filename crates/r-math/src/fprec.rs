@@ -8,7 +8,7 @@
 
 use crate::constants::*;
 use crate::special::mlutils::R_pow_di;
-use libm::{ceil, fabs, floor, fmod, log10, round};
+use crate::sysmath::{ceil, fabs, floor, fmod, log10, round};
 
 const MAX_DIGITS_FP: i32 = 22;
 // DBL_MAX_10_EXP is 308 for IEEE 754

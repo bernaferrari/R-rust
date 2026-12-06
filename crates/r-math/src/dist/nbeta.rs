@@ -7,7 +7,7 @@
 //           by Russell V. Lenth, with modifications AS R84, AS R95.
 // qnbeta.c: Inversion of pnbeta via interval bisection.
 
-use libm::*;
+use crate::sysmath::*;
 
 use crate::constants::*;
 use crate::dpq::*;

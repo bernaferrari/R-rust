@@ -20,7 +20,7 @@ use crate::dpq::*;
 use crate::error::*;
 use crate::special::gamma::lgammafn1p_with_warnings;
 use crate::utils::*;
-use libm::*;
+use crate::sysmath::*;
 use std::os::raw::{c_double, c_int};
 
 const DBL_MAX: f64 = 1.7976931348623157e+308;

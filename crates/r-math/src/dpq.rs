@@ -1,7 +1,7 @@
 // dpq.h macros translated to inline Rust functions.
 // Each takes explicit bool parameters matching C's int (0/1) parameters.
 
-use libm::{exp, expm1, log, log1p};
+use crate::sysmath::{exp, expm1, log, log1p};
 
 use crate::constants::*;
 

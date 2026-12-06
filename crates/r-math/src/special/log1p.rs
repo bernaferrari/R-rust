@@ -6,7 +6,7 @@
 // system implementation. This module provides the same thin wrappers
 // for Rust, delegating to libm::log1p and libm::expm1.
 
-use libm::{expm1, log1p};
+use crate::sysmath::{expm1, log1p};
 
 /// Compute log(1 + x) accurately for small x.
 ///

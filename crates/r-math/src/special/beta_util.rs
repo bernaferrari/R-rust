@@ -9,7 +9,7 @@ use crate::constants::*;
 use crate::error::{WarningSink, ml_warn_return_nan, with_stderr_warnings};
 use crate::special::gamma::gammafn_with_warnings;
 use crate::special::lbeta::lbeta_with_warnings;
-use libm::exp;
+use crate::sysmath::exp;
 
 // For IEEE double precision DBL_EPSILON = 2^-52:
 //   xmax from gammalims.c

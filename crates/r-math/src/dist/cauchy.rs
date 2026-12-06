@@ -5,7 +5,7 @@ use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
 use crate::special::cospi::tanpi;
-use libm::*;
+use crate::sysmath::*;
 
 const PI: f64 = 3.14159265358979323846264338327950288;
 

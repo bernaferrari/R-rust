@@ -6,7 +6,7 @@
 
 use crate::constants::*;
 use crate::special::gamma::log1pmx;
-use libm::*;
+use crate::sysmath::*;
 
 const DBL_MIN: f64 = 2.2250738585072014e-308;
 const M_LN2: f64 = 0.693147180559945309417232121458; // log(2)

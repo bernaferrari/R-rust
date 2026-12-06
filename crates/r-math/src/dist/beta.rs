@@ -10,7 +10,7 @@ use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
 use crate::utils::{fmax2, fmin2};
-use libm::{exp, expm1, fabs, log, log1p, pow, sqrt, trunc};
+use crate::sysmath::{exp, expm1, fabs, log, log1p, pow, sqrt, trunc};
 
 const M_LN_2PI: f64 = 1.837877066409345483560659472811;
 

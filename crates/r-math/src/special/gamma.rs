@@ -14,7 +14,7 @@ use crate::special::chebyshev::chebyshev_eval;
 use crate::special::cospi::sinpi;
 use crate::special::lgammacor::lgammacor;
 use crate::special::stirlerr::stirlerr;
-use libm::*;
+use crate::sysmath::*;
 
 const GAMCS: [f64; 42] = [
     0.8571195590989331421920062399942e-2,
