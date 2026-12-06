@@ -2034,9 +2034,28 @@ pub(super) fn nrow_or_length_builtin(
     } else if is_df {
         if let Some(RObject::List(cols)) = heap.object(operands[0]) {
             if id == NROW_FN {
-                cols.first()
-                    .and_then(|c| vector_length(heap, *c))
-                    .unwrap_or(0) as i32
+                // GNU's dim.data.frame lattice exactly — the row measure
+                // reads the row.names information, never a column, so a
+                // zero-column frame still answers its row count. The
+                // compact c(NA, -n) encoding carries the count in the
+                // second element exactly as row.names arranges.
+                let row_names = get_attrib(heap, interner, operands[0], "row.names");
+                row_names
+                    .and_then(|rn| match heap.object(rn) {
+                        Some(RObject::Integer(vals))
+                            if vals.len() == 2 && vals[0] == r_core::object::NA_INTEGER =>
+                        {
+                            Some(vals[1].unsigned_abs() as i32)
+                        }
+                        Some(RObject::Integer(vals)) => Some(vals.len() as i32),
+                        Some(RObject::String(vals)) => Some(vals.len() as i32),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        cols.first()
+                            .and_then(|c| vector_length(heap, *c))
+                            .unwrap_or(0) as i32
+                    })
             } else {
                 cols.len() as i32
             }

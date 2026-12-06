@@ -51,21 +51,108 @@ ftable.default <- function(...) {
 
 ftable.table <- function(x, ...) ftable.default(x, ...)
 
-# GNU's write.ftable exactly — the grid rendering returning the table
-# invisibly. The layout carries a header row of column labels and one
-# line per row exactly as the roundtrip parser arranges.
-write.ftable <- function(x, file = "", ...) {
-    nr <- nrow(x)
-    nc <- ncol(x)
-    lines <- character()
-    lines <- c(lines, paste(c("", paste0("V", 1:nc)), collapse = " "))
-    for (i in 1:nr) {
-        lines <- c(lines, paste(c(paste0("V", i), as.numeric(x[i, ])), collapse = " "))
+# GNU's format.ftable exactly as stats arranges — the label lattice
+# constructing row/column scaffolds through the compactness lattice,
+# the DATA block combining header labels with the formatted payload.
+format.ftable <-
+    function(x, quote=TRUE, digits=getOption("digits"),
+             method=c("non.compact", "row.compact", "col.compact", "compact"),
+             lsep = " | ",
+             justify = c("left", "right"), ...)
+{
+    if(!inherits(x, "ftable"))
+        stop("'x' must be an \"ftable\" object")
+    charQuote <- function(s) if(quote && length(s)) paste0("\"", s, "\"") else s
+    makeLabels <- function(lst) {
+        lens <- lengths(lst)
+        cplensU <- c(1, cumprod(lens))
+        cplensD <- rev(c(1, cumprod(rev(lens))))
+        y <- NULL
+        for (i in rev(seq_along(lst))) {
+            ind <- 1 + seq.int(from = 0, to = lens[i] - 1) * cplensD[i + 1L]
+            tmp <- character(length = cplensD[i])
+            tmp[ind] <- charQuote(lst[[i]])
+            y <- cbind(rep(tmp, times = cplensU[i]), y)
+        }
+        y
     }
-    ## GNU's empty file exactly — the console connection answering stdout.
-    if (identical(file, "")) writeLines(lines) else writeLines(lines, con = file)
+    makeNames <- function(x) names(x) %||% rep_len("", length(x))
+
+    l.xrv <- length(xrv <- attr(x, "row.vars"))
+    l.xcv <- length(xcv <- attr(x, "col.vars"))
+    method <- match.arg(method)
+    ## deal with 'extreme' layouts (no col.vars, no row.vars)
+    if(l.xrv == 0) {
+        if(method=="col.compact")
+            method <- "non.compact" # already produces a 'col.compact' version
+        else if (method=="compact")
+            method <- "row.compact" # only need to 'row.compact'ify
+    }
+    if(l.xcv == 0) {
+        if(method=="row.compact")
+            method <- "non.compact" # already produces a 'row.compact' version
+        else if (method=="compact")
+            method <- "col.compact" # only need to 'col.compact'ify
+    }
+    LABS <-
+    switch(method,
+           "non.compact" =         # current default
+       {
+           cbind(rbind(matrix("", nrow = length(xcv), ncol = length(xrv)),
+                       charQuote(makeNames(xrv)),
+                       makeLabels(xrv)),
+                 c(charQuote(makeNames(xcv)),
+                   rep("", times = nrow(x) + 1)))
+       },
+           "row.compact" =         # row-compact version
+       {
+           cbind(rbind(matrix("", nrow = length(xcv)-1, ncol = length(xrv)),
+                       charQuote(makeNames(xrv)),
+                       makeLabels(xrv)),
+                 c(charQuote(makeNames(xcv)),
+                   rep("", times = nrow(x))))
+       },
+           "col.compact" =         # column-compact version
+       {
+           cbind(rbind(cbind(matrix("", nrow = length(xcv), ncol = length(xrv)-1),
+                             charQuote(makeNames(xcv))),
+                       charQuote(makeNames(xrv)),
+                       makeLabels(xrv)))
+       },
+           "compact" =             # fully compact version
+       {
+           xrv.nms <- makeNames(xrv)
+           xcv.nms <- makeNames(xcv)
+           mat <- cbind(rbind(cbind(matrix("", nrow = l.xcv-1, ncol = l.xrv-1),
+                                    charQuote(makeNames(xcv[-l.xcv]))),
+                              charQuote(xrv.nms),
+                              makeLabels(xrv)))
+           mat[l.xcv, l.xrv] <- paste(tail(xrv.nms, 1),
+                                      tail(xcv.nms, 1), sep = lsep)
+           mat
+       },
+           stop("wrong method"))
+    DATA <- rbind(if(length(xcv)) t(makeLabels(xcv)),
+                  if(method %in% c("non.compact", "col.compact"))
+                        rep("", times = ncol(x)),
+                  format(unclass(x), digits = digits, ...))
+    cbind(apply(LABS, 2L, format, justify = justify[[1]]),
+          apply(DATA, 2L, format, justify = justify[[min(2, length(justify))]]))
+}
+
+# GNU's write.ftable exactly — the transposed emission row by row, the
+# separator lattice arranging one sep between fields and the newline last.
+write.ftable <- function(x, file = "", quote = TRUE, append = FALSE,
+                         digits = getOption("digits"), sep = " ", ...)
+{
+    r <- format.ftable(x, quote = quote, digits = digits, ...)
+    cat(t(r), file = file, append = append,
+        sep = c(rep(sep, ncol(r) - 1L), "\n"))
     invisible(x)
 }
+
+print.ftable <- function(x, digits = getOption("digits"), ...)
+    write.ftable(x, quote = FALSE, digits = digits, ...)
 
 # GNU's read.ftable exactly — the grid parse reconstructing the table in
 # column-major order.
@@ -84,5 +171,3 @@ read.ftable <- function(file, ...) {
     }
     ftable(array(vals, dim = c(nr, nc)))
 }
-
-

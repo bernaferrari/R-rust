@@ -266,6 +266,10 @@ pub fn load_primitive(
         r_core::env::define(heap, envir, sym, value)
             .map_err(|_| RSignal::Error(EvalError::TypeError("cannot add binding")))?;
     }
+    // GNU's load answers the created object names invisibly exactly as
+    // the serialization lattice arranges — the value rides the return
+    // for assignment while top-level evaluation prints nothing.
+    heap.eval.visible = false;
     Ok(heap.alloc(RObject::String(names)))
 }
 

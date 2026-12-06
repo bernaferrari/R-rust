@@ -634,6 +634,7 @@ pub fn call_primitive(
                 | UNLINK
                 | DIR_CREATE
                 | SAVE
+                | LOAD
                 | RM
                 | DPUT
                 | WARNING
