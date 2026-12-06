@@ -2007,7 +2007,14 @@ pub fn rep_dispatch(
                 // schedule[i] times contiguously exactly as its payload
                 // copies do, each multiplying the contiguity.
                 for (i, name) in source_names.iter().enumerate() {
-                    let count = schedule.get(i).copied().unwrap_or(0) * each_hint;
+                    let start = i * each_hint;
+                    let count: usize = if start >= schedule.len() {
+                        0
+                    } else {
+                        schedule[start..((i + 1) * each_hint).min(schedule.len())]
+                            .iter()
+                            .sum()
+                    };
                     for _ in 0..count {
                         replicated.push(name.clone());
                     }
@@ -2166,6 +2173,18 @@ pub fn rep_dispatch_inner(
             _ => None,
         };
         if let Some(schedule) = per_element {
+            // GNU's do_rep validation exactly — a vector times must cover
+            // the each-expanded extent precisely, erroring with the
+            // each-qualified message whenever each itself is not one.
+            let lx = vector_length(heap, source).unwrap_or(0);
+            if schedule.len() != lx * each {
+                let message = if each == 1 {
+                    "invalid 'times' argument".to_string()
+                } else {
+                    "invalid 'times' argument, given the value of 'each'".to_string()
+                };
+                return Err(EvalError::Condition(message).into());
+            }
             return rep_per_element(heap, source, &schedule, each);
         }
     }
@@ -2194,7 +2213,13 @@ pub fn rep_per_element(
                 Some(RObject::$variant(values)) => {
                     let mut out = Vec::new();
                     for (i, value) in values.iter().enumerate() {
-                        let count = schedule.get(i).copied().unwrap_or(0) * each;
+                        // GNU's rep4 exactly — the schedule entries within
+                        // each element's group of `each` sum into its copy
+                        // count rather than multiplying the first entry.
+                        let count: usize = schedule
+                            [i * each..((i + 1) * each).min(schedule.len())]
+                            .iter()
+                            .sum();
                         for _ in 0..count {
                             out.push(*value);
                         }
@@ -2211,7 +2236,9 @@ pub fn rep_per_element(
     if let Some(RObject::List(values)) = heap.object(source) {
         let mut out = Vec::new();
         for (i, value) in values.iter().enumerate() {
-            let count = schedule.get(i).copied().unwrap_or(0) * each;
+            let count: usize = schedule[i * each..((i + 1) * each).min(schedule.len())]
+                .iter()
+                .sum();
             for _ in 0..count {
                 out.push(*value);
             }
