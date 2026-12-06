@@ -178,13 +178,7 @@ pub fn concat_primitive_inner(
             get_attrib(heap, interner, *operand, "names").map(|id| match heap.object(id) {
                 Some(RObject::String(vals)) => vals
                     .iter()
-                    .map(|v| {
-                        if interner.string_text(*v) == "\0NA" {
-                            String::new()
-                        } else {
-                            interner.string_text(*v).to_string()
-                        }
-                    })
+                    .map(|v| interner.string_text(*v).to_string())
                     .collect::<Vec<_>>(),
                 _ => Vec::new(),
             });
@@ -221,13 +215,7 @@ pub fn concat_primitive_inner(
         {
             own_names = Some(
                 vals.iter()
-                    .map(|v| {
-                        if interner.string_text(*v) == "\0NA" {
-                            String::new()
-                        } else {
-                            interner.string_text(*v).to_string()
-                        }
-                    })
+                    .map(|v| interner.string_text(*v).to_string())
                     .collect::<Vec<_>>(),
             );
         }
