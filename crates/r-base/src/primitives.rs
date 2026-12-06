@@ -2948,10 +2948,20 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::Logical(vec![is_s4 as i32])))
         }
         NARGS => {
-            // Supplied-argument count of the innermost closure activation
-            // exactly as GNU — zero outside any closure.
-            let n = heap.eval.contexts.last().map(|c| c.nargs).unwrap_or(0);
-            Ok(heap.alloc(RObject::Integer(vec![n as i32])))
+            // GNU's do_nargs exactly — walk the context stack for the
+            // innermost closure activation whose frame IS the calling
+            // environment: a nargs() promise forced inside another
+            // closure's evaluation still answers the count of the frame
+            // it lexically belongs to, NA outside any closure.
+            let n = heap
+                .eval
+                .contexts
+                .iter()
+                .rev()
+                .find(|c| c.frame == caller_env)
+                .map(|c| c.nargs as i32)
+                .unwrap_or(r_core::object::NA_INTEGER);
+            Ok(heap.alloc(RObject::Integer(vec![n])))
         }
         SYS_NFRAME | SYS_PARENT | SYS_FRAME | SYS_CALL | SYS_FUNCTION => {
             evaluation::sys_context_builtin(heap, interner, id, args, caller_env)

@@ -593,9 +593,7 @@ pub fn xtabs_primitive(
                 && let Some(RObject::String(names)) = heap.object(names_id).cloned()
             {
                 let lhs_name = match heap.object(lhs) {
-                    Some(RObject::Symbol { name, .. }) => {
-                        interner.symbol_name(*name).to_string()
-                    }
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
                     _ => String::new(),
                 };
                 for (i, nm) in names.iter().enumerate() {
@@ -699,9 +697,8 @@ pub fn xtabs_primitive(
         };
         columns.push(texts);
         let override_name = dot_names.get(term_names.len()).cloned().flatten();
-        term_names.push(
-            override_name.unwrap_or_else(|| r_core::print::deparse(heap, interner, *term)),
-        );
+        term_names
+            .push(override_name.unwrap_or_else(|| r_core::print::deparse(heap, interner, *term)));
         factor_levels.push(column_levels);
     }
     if columns.is_empty() {

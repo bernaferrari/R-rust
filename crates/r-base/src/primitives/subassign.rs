@@ -476,6 +476,15 @@ pub fn replace_s3_dispatch(
                 heap.eval.s3_dispatch.push((generic, source, remaining));
                 let mut operands: Vec<ValueId> = vec![source];
                 for expr in &raw[1..] {
+                    // GNU's missing arrangement exactly — an empty subscript
+                    // rides the replacement dispatch as the missing marker
+                    // itself, never evaluated, so missing() inside the
+                    // method reads the empty slot exactly as do_subassign's
+                    // argument forwarding arranges.
+                    if missing_subscript_arg(heap, interner, *expr) {
+                        operands.push(ValueId::MISSING);
+                        continue;
+                    }
                     let v = eval(heap, interner, *expr, caller_env)?;
                     operands.push(force_if_promise(heap, interner, v)?);
                 }
