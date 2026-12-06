@@ -264,7 +264,37 @@ pub fn factor_primitive(
                 // exclude participates after as.character coercion exactly
                 // as factor arranges; numeric NA/NaN both denote the
                 // missing-value exclusion sentinel.
-                exclude = Some(match heap.object(v) {
+                // A factor-valued exclude coerces through its level
+                // labels exactly as GNU's match(levels, exclude) arranges
+                // — as.character maps the integer codes before matching,
+                // never the raw codes themselves.
+                let as_factor_labels = if is_factor(heap, interner, v)
+                    && let Some(levels_id) = get_attrib(heap, interner, v, "levels")
+                    && let Some(RObject::Integer(codes)) = heap.object(v)
+                {
+                    let labels = string_vec(heap, interner, levels_id);
+                    Some(
+                        codes
+                            .iter()
+                            .map(|&code| {
+                                if code == r_core::object::NA_INTEGER
+                                    || code < 1
+                                    || code as usize > labels.len()
+                                {
+                                    "\0NA".to_string()
+                                } else {
+                                    labels[(code - 1) as usize].clone()
+                                }
+                            })
+                            .collect::<Vec<String>>(),
+                    )
+                } else {
+                    None
+                };
+                exclude = Some(if let Some(labels) = as_factor_labels {
+                    labels
+                } else {
+                match heap.object(v) {
                     Some(RObject::Integer(vals)) => vals
                         .iter()
                         .map(|x| {
@@ -304,6 +334,7 @@ pub fn factor_primitive(
                         })
                         .collect(),
                     _ => string_vec(heap, interner, v),
+                }
                 });
             } else {
                 exclude = Some(Vec::new());
