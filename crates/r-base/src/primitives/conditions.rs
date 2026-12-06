@@ -755,17 +755,97 @@ pub fn stopifnot_primitive(
         let msg = if let Some(custom) = custom_msg {
             custom
         } else {
-            // GNU's exact message discipline: the deparsed expression
-            // with the singular or plural form keyed on its length.
-            let deparsed = r_core::print::deparse(heap, interner, expr);
-            let len = match heap.object(v) {
-                Some(RObject::Logical(vals)) => vals.len(),
-                _ => 0,
-            };
-            if len <= 1 {
-                format!("{} is not TRUE", deparsed)
+            // GNU's all.equal arrangement exactly — a failing all.equal*
+            // call with two positional arguments answers the structured
+            // breakdown exactly as the R lattice's sprintf arranges: the
+            // deparsed operands around the abbreviated difference report,
+            // three components and the truncation marker exactly as
+            // abbrev arranges.
+            let all_equal_shape = (|| {
+                let Some(RObject::Language { car, cdr, .. }) = heap.object(expr) else {
+                    return None;
+                };
+                let head_matches = match heap.object(*car) {
+                    Some(RObject::Symbol { name, .. }) => {
+                        let text = interner.symbol_name(*name);
+                        text == "all.equal" || text.starts_with("all.equal")
+                    }
+                    _ => false,
+                };
+                if !head_matches {
+                    return None;
+                }
+                // Positional arrangement exactly — named entries drop
+                // before the length test exactly as the R lattice's
+                // nzchar filtering arranges.
+                let mut positional: Vec<ValueId> = Vec::new();
+                let mut cursor = *cdr;
+                let mut had_names = false;
+                for _ in 0..100_000 {
+                    let Some((car, next, tag)) = pairlist_parts(heap, cursor) else {
+                        break;
+                    };
+                    let tag_text = pairlist_tag_text(heap, interner, tag);
+                    if tag_text.is_empty() {
+                        positional.push(car);
+                    } else {
+                        had_names = true;
+                    }
+                    if next == ValueId::NIL {
+                        break;
+                    }
+                    cursor = next;
+                }
+                let total_len = positional.len() + usize::from(had_names);
+                if positional.len() != 2 && total_len != 2 {
+                    return None;
+                }
+                if positional.len() != 2 {
+                    return None;
+                }
+                // The difference report abbreviates through head-three
+                // exactly as the R lattice arranges.
+                let diffs: Vec<String> = match heap.object(v) {
+                    Some(RObject::String(entries)) => entries
+                        .iter()
+                        .map(|e| interner.string_text(*e).to_string())
+                        .collect(),
+                    _ => return None,
+                };
+                let mut parts: Vec<String> = diffs.iter().take(3).cloned().collect();
+                if diffs.len() > 3 {
+                    parts.push("....".to_string());
+                }
+                let dparse = |node: ValueId| {
+                    let text = r_core::print::deparse(heap, interner, node);
+                    if text.contains('\n') {
+                        format!("{} ....", text.lines().next().unwrap_or(""))
+                    } else {
+                        text
+                    }
+                };
+                Some(format!(
+                    "{} and {} are not equal:\n  {}",
+                    dparse(positional[0]),
+                    dparse(positional[1]),
+                    parts.join("\n  ")
+                ))
+            })();
+            if let Some(msg) = all_equal_shape {
+                msg
             } else {
-                format!("{} are not all TRUE", deparsed)
+                // GNU's exact message discipline: the deparsed expression
+                // with the singular or plural form keyed on its length.
+                let deparsed = r_core::print::deparse(heap, interner, expr);
+                let len = match heap.object(v) {
+                    Some(RObject::Logical(vals)) => vals.len(),
+                    _ => 0,
+                };
+                if len <= 1 {
+                    format!("{} is not TRUE", deparsed)
+                } else {
+                    format!("{} are not all TRUE", deparsed)
+                }
             }
         };
         // GNU's stopifnot attribution exactly: the R-level original
