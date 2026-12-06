@@ -2746,6 +2746,56 @@ fn reduction_fold(
         let result = sum_vector(heap, input, na_rm)?;
         return Ok(heap.alloc(result));
     }
+    // GNU's character extreme lattice exactly as summary.c arranges — the
+    // variadic combine already coerced every argument through the character
+    // discipline, so the fold here compares lexicographically; NA positions
+    // poison unless na.rm strips them, and an empty result answers NA with
+    // the no-non-missing warning rather than the real infinity.
+    if matches!(op, MIN | MAX)
+        && let Some(RObject::String(vals)) = heap.object(input)
+    {
+        let vals = vals.clone();
+        let na_str = interner.intern_string("\0NA");
+        let mut seen: Option<r_core::intern::InternedStr> = None;
+        let mut any_na = false;
+        for v in &vals {
+            if *v == na_str {
+                any_na = true;
+                continue;
+            }
+            seen = Some(match seen {
+                None => *v,
+                Some(cur) => {
+                    let cur_text = interner.string_text(cur);
+                    let v_text = interner.string_text(*v);
+                    let better = if op == MIN {
+                        v_text < cur_text
+                    } else {
+                        v_text > cur_text
+                    };
+                    if better { *v } else { cur }
+                }
+            });
+        }
+        if any_na && !na_rm {
+            return Ok(heap.alloc(RObject::String(vec![na_str])));
+        }
+        if let Some(best) = seen {
+            return Ok(heap.alloc(RObject::String(vec![best])));
+        }
+        // GNU's empty character extreme exactly as summary.c arranges: NA
+        // with a warning whose message omits the min/max naming the real
+        // lattice carries.
+        let call = heap.eval.primitive_call;
+        super::conditions::signal_warning_with_call(
+            heap,
+            interner,
+            "no non-missing arguments, returning NA",
+            caller_env,
+            call,
+        )?;
+        return Ok(heap.alloc(RObject::String(vec![na_str])));
+    }
     if op == PROD
         && let Some(RObject::Complex(values)) = heap.object(input)
     {
