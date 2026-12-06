@@ -31,11 +31,58 @@ fn numeric_match_key(v: f64) -> String {
     }
 }
 
+/// GNU's encoding-aware character key (`Seql` / `shash` in `unique.c`):
+/// pure ASCII and `NA_character_` are encoding-neutral; `UTF-8` and `latin1`
+/// normalize into the UTF-8 keyspace so equivalent characters match across
+/// encodings (PR#16909); `bytes` compares raw bytes only within `bytes`; and
+/// non-ASCII `unknown` strings in C/ASCII locale remain distinct from `UTF-8`
+/// and `latin1` (PR#16885).
+pub(super) fn string_match_key(
+    interner: &SymbolInterner,
+    id: r_core::intern::InternedStr,
+    native: r_core::locale::NativeEncoding,
+) -> String {
+    use r_core::intern::EncMark;
+    use r_core::locale::NativeEncoding;
+    let bytes = interner.string_bytes(id);
+    if bytes == b"\0NA" {
+        return "s:\0NA".to_string();
+    }
+    if bytes.is_ascii() {
+        return format!("s:{}", interner.string_text(id));
+    }
+    let hex = |raw: &[u8]| -> String {
+        let mut out = String::with_capacity(raw.len() * 2);
+        for b in raw {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    };
+    match interner.enc_mark(id) {
+        EncMark::Bytes => format!("b:{}", hex(bytes)),
+        EncMark::Utf8 => match std::str::from_utf8(bytes) {
+            Ok(text) => format!("s:{text}"),
+            Err(_) => format!("u8:{}", hex(bytes)),
+        },
+        EncMark::Latin1 => format!("s:{}", r_core::intern::latin1_bytes_text(bytes)),
+        EncMark::Unknown => match native {
+            NativeEncoding::Utf8 => match std::str::from_utf8(bytes) {
+                Ok(text) => format!("s:{text}"),
+                Err(_) => format!("un:{}", hex(bytes)),
+            },
+            NativeEncoding::Latin1 => format!("s:{}", r_core::intern::latin1_bytes_text(bytes)),
+            NativeEncoding::Ascii => format!("un:{}", hex(bytes)),
+        },
+    }
+}
+
 pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    let native = heap.io.native_encoding;
     match heap.object(value) {
         Some(RObject::String(vals)) => vals
             .iter()
-            .map(|v| format!("s:{}", interner.string_text(*v)))
+            .map(|v| string_match_key(interner, *v, native))
             .collect(),
         Some(RObject::Real(vals)) => vals.iter().map(|v| numeric_match_key(*v)).collect(),
         Some(RObject::Integer(vals)) => vals
@@ -90,11 +137,12 @@ pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
 /// Coerce one atomic vector into match()'s character keyspace exactly as
 /// GNU's common-type lattice arranges when either side is character.
 fn character_match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    let native = heap.io.native_encoding;
     let key = |text: String| format!("s:{text}");
     match heap.object(value) {
         Some(RObject::String(vals)) => vals
             .iter()
-            .map(|v| key(interner.string_text(*v).to_string()))
+            .map(|v| string_match_key(interner, *v, native))
             .collect(),
         Some(RObject::Raw(vals)) => vals.iter().map(|&b| key(format!("{b:02x}"))).collect(),
         Some(RObject::Integer(vals)) => vals

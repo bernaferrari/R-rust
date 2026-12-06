@@ -120,8 +120,7 @@ fn rdqk21(f: &mut Integrand<'_>, a: f64, b: f64) -> Result<(f64, f64, f64, f64),
     resasc *= dhlgth;
     let mut abserr = ((resk - resg) * hlgth).abs();
     if resasc != 0.0 && abserr != 0.0 {
-        resasc *= fmin2(1.0, (abserr * 200.0 / resasc).powf(1.5));
-        abserr = resasc;
+        abserr = resasc * fmin2(1.0, (abserr * 200.0 / resasc).powf(1.5));
     }
     if resabs > uflow / (epmach * 50.0) {
         abserr = fmax2(epmach * 50.0 * resabs, abserr);

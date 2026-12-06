@@ -129,7 +129,7 @@ impl<'h, 'i> Parser<'h, 'i> {
                 self.advance();
                 Ok(self.install_symbol(&name))
             }
-            Token::Str(name) => {
+            Token::Str(name) | Token::StrUtf8(name) => {
                 // Allow "name" after $ for compatibility
                 let name = name.clone();
                 self.advance();

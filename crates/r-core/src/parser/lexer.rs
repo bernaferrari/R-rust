@@ -8,6 +8,8 @@ pub enum Token {
     Complex(f64),
     Int(i32),
     Str(String),
+    /// String literal containing a `\\u`/`\\U` escape (marked UTF-8 even in C locale).
+    StrUtf8(String),
     /// Octal/hex escapes that are not valid UTF-8 (`"\\xf4..."`).
     StrBytes(Vec<u8>),
     Ident(String),
@@ -720,6 +722,7 @@ impl Lexer {
             }
         }
         match String::from_utf8(bytes.clone()) {
+            Ok(s) if use_wcs => Token::StrUtf8(s),
             Ok(s) => Token::Str(s),
             Err(_) => Token::StrBytes(bytes),
         }

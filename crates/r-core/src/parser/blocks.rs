@@ -119,6 +119,10 @@ impl<'h, 'i> Parser<'h, 'i> {
                 self.advance();
                 self.scalar_string(&s)
             }
+            Token::StrUtf8(s) => {
+                self.advance();
+                self.scalar_utf8_string(&s)
+            }
             Token::StrBytes(bytes) => {
                 self.advance();
                 self.scalar_bytes(&bytes)
@@ -200,7 +204,7 @@ impl<'h, 'i> Parser<'h, 'i> {
 
     pub fn parse_arg(&mut self) -> Result<(Option<String>, ValueId), ParseError> {
         match self.peek().clone() {
-            Token::Ident(name) | Token::Str(name) => {
+            Token::Ident(name) | Token::Str(name) | Token::StrUtf8(name) => {
                 let saved = self.pos;
                 let name = name.clone();
                 self.advance();

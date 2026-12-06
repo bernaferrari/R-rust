@@ -993,12 +993,45 @@ pub fn sprintf_primitive(
                     if spec.conversion == 's'
                         && let Some(RObject::String(values)) = heap.object(input)
                         && !values.is_empty()
-                        && interner.enc_mark(values[i % values.len()]) == EncMark::Bytes
                     {
-                        return Err(EvalError::TypeError(
-                            "translating strings with \"bytes\" encoding is not allowed",
-                        )
-                        .into());
+                        let sid = values[i % values.len()];
+                        if interner.enc_mark(sid) == EncMark::Bytes {
+                            return Err(EvalError::TypeError(
+                                "translating strings with \"bytes\" encoding is not allowed",
+                            )
+                            .into());
+                        }
+                        if mark == EncMark::Utf8
+                            && interner.enc_mark(sid) == EncMark::Unknown
+                            && heap.io.native_encoding == r_core::locale::NativeEncoding::Ascii
+                        {
+                            let raw_bytes = interner.string_bytes(sid);
+                            if raw_bytes != b"\0NA" && !raw_bytes.is_ascii() {
+                                let mut escaped = String::with_capacity(raw_bytes.len());
+                                for &b in raw_bytes {
+                                    if b < 0x80 {
+                                        escaped.push(b as char);
+                                    } else {
+                                        use std::fmt::Write;
+                                        let _ = write!(&mut escaped, "<{b:02x}>");
+                                    }
+                                }
+                                let mut rendered = escaped;
+                                if let Some(prec) = spec.precision {
+                                    rendered = rendered.chars().take(prec).collect();
+                                }
+                                if spec.width > rendered.chars().count() {
+                                    let pad = " ".repeat(spec.width - rendered.chars().count());
+                                    if spec.minus {
+                                        rendered.push_str(&pad);
+                                    } else {
+                                        rendered.insert_str(0, &pad);
+                                    }
+                                }
+                                text.push_str(&rendered);
+                                continue;
+                            }
+                        }
                     }
                     text.push_str(&format_spec(heap, interner, &spec, input, i));
                 }

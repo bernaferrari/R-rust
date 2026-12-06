@@ -3787,7 +3787,7 @@ fn bind_primitive_with_deparse_level(
         }
         let idx = row % len;
         match heap.object(operand) {
-            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+            Some(RObject::Integer(vals)) => {
                 let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
                 let missing = v == r_core::object::NA_INTEGER;
                 let r = if missing { na_real } else { v as f64 };
@@ -3800,14 +3800,37 @@ fn bind_primitive_with_deparse_level(
                     r_core::object::RComplex { r, i: 0.0 },
                     v.max(0).min(u8::MAX as i32) as u8,
                     if missing {
-                        "NA".to_string()
+                        "\0NA".to_string()
                     } else {
                         v.to_string()
                     },
                 )
             }
+            Some(RObject::Logical(vals)) => {
+                let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
+                let missing = v == r_core::object::NA_INTEGER;
+                let r = if missing { na_real } else { v as f64 };
+                (
+                    v,
+                    r,
+                    r_core::object::RComplex { r, i: 0.0 },
+                    v.max(0).min(u8::MAX as i32) as u8,
+                    if missing {
+                        "\0NA".to_string()
+                    } else if v != 0 {
+                        "TRUE".to_string()
+                    } else {
+                        "FALSE".to_string()
+                    },
+                )
+            }
             Some(RObject::Real(vals)) => {
                 let v = vals.get(idx).copied().unwrap_or(f64::NAN);
+                let s = if v.to_bits() == r_core::object::NA_REAL_BITS {
+                    "\0NA".to_string()
+                } else {
+                    r_core::print::format_real(v)
+                };
                 (
                     0,
                     v,
@@ -3815,12 +3838,19 @@ fn bind_primitive_with_deparse_level(
                     // as NaN+0i and NA as NA+0i exactly.
                     r_core::object::RComplex { r: v, i: 0.0 },
                     if v.is_finite() { v as u8 } else { 0 },
-                    r_core::print::format_real(v),
+                    s,
                 )
             }
             Some(RObject::Complex(vals)) => {
                 let z = vals.get(idx).copied().unwrap_or(nan_complex);
-                (0, z.r, z, 0, r_core::print::format_complex(z))
+                let s = if z.r.to_bits() == r_core::object::NA_REAL_BITS
+                    || z.i.to_bits() == r_core::object::NA_REAL_BITS
+                {
+                    "\0NA".to_string()
+                } else {
+                    r_core::print::format_complex(z)
+                };
+                (0, z.r, z, 0, s)
             }
             Some(RObject::Raw(vals)) => {
                 let v = vals.get(idx).copied().unwrap_or(0);

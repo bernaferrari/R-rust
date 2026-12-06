@@ -435,7 +435,24 @@ impl<'h, 'i> Parser<'h, 'i> {
     }
 
     pub fn scalar_string(&mut self, value: &str) -> Result<ValueId, ParseError> {
-        let interned = self.interner.intern_string(value);
+        let interned = if self.heap.io.native_encoding == crate::locale::NativeEncoding::Ascii
+            && !value.is_ascii()
+        {
+            self.interner
+                .intern_bytes_marked(value.as_bytes(), crate::intern::EncMark::Unknown)
+        } else {
+            self.interner.intern_string(value)
+        };
+        Ok(self.heap.alloc(RObject::String(vec![interned])))
+    }
+
+    pub fn scalar_utf8_string(&mut self, value: &str) -> Result<ValueId, ParseError> {
+        let interned = if value.is_ascii() {
+            self.interner.intern_string(value)
+        } else {
+            self.interner
+                .intern_string_marked(value, crate::intern::EncMark::Utf8)
+        };
         Ok(self.heap.alloc(RObject::String(vec![interned])))
     }
 

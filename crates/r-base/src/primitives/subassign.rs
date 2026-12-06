@@ -951,7 +951,7 @@ pub fn subset2_assign_primitive(
     // deep-bracket form documented as future work.
     enum Slot {
         Num(i64),
-        Name(String),
+        Name(r_core::intern::InternedStr),
     }
     let slot = match heap.object(index) {
         Some(RObject::Real(values)) if !values.is_empty() => {
@@ -966,9 +966,7 @@ pub fn subset2_assign_primitive(
             }
             Slot::Num(values[0] as i64)
         }
-        Some(RObject::String(values)) if !values.is_empty() => {
-            Slot::Name(interner.string_text(values[0]).to_string())
-        }
+        Some(RObject::String(values)) if !values.is_empty() => Slot::Name(values[0]),
         _ => return Err(EvalError::TypeError("unsupported [[<- index").into()),
     };
 
@@ -976,7 +974,7 @@ pub fn subset2_assign_primitive(
     // environment [[<- exactly as its $<-.
     if let Some(RObject::Environment { .. }) = heap.object(object) {
         let name = match slot {
-            Slot::Name(n) => n,
+            Slot::Name(id) => interner.string_text(id).to_string(),
             Slot::Num(_) => {
                 return Err(EvalError::TypeError("environment [[<- requires a name").into());
             }
@@ -997,21 +995,17 @@ pub fn subset2_assign_primitive(
 
     if let Some(RObject::List(items)) = heap.object(object) {
         let items = items.clone();
-        let mut names: Vec<String> =
+        let empty_id = interner.intern_string("");
+        let mut names: Vec<r_core::intern::InternedStr> =
             match get_attrib(heap, interner, object, "names").and_then(|id| match heap.object(id) {
-                Some(RObject::String(entries)) => Some(
-                    entries
-                        .iter()
-                        .map(|e| interner.string_text(*e).to_string())
-                        .collect(),
-                ),
+                Some(RObject::String(entries)) => Some(entries.clone()),
                 _ => None,
             }) {
                 Some(n) => n,
-                None => vec![String::new(); items.len()],
+                None => vec![empty_id; items.len()],
             };
         if names.len() < items.len() {
-            names.resize(items.len(), String::new());
+            names.resize(items.len(), empty_id);
         }
         let mut new_items = items;
         match slot {
@@ -1030,7 +1024,7 @@ pub fn subset2_assign_primitive(
                 } else if pos == new_items.len() {
                     if !is_null_value {
                         new_items.push(value);
-                        names.push(String::new());
+                        names.push(empty_id);
                     }
                 } else {
                     // GNU's growth lattice exactly — positions beyond
@@ -1039,39 +1033,44 @@ pub fn subset2_assign_primitive(
                     if !is_null_value {
                         while new_items.len() < pos {
                             new_items.push(ValueId::NIL);
-                            names.push(String::new());
+                            names.push(empty_id);
                         }
                         new_items.push(value);
-                        names.push(String::new());
+                        names.push(empty_id);
                     }
                 }
             }
-            Slot::Name(name) => match names.iter().position(|n| n == &name && !n.is_empty()) {
-                Some(pos) => {
-                    if is_null_value {
-                        new_items.remove(pos);
-                        names.remove(pos);
-                    } else {
-                        new_items[pos] = value;
+            Slot::Name(name_id) => {
+                let native = heap.io.native_encoding;
+                let wanted_key = matching::string_match_key(interner, name_id, native);
+                match names.iter().position(|n| {
+                    !interner.string_bytes(*n).is_empty()
+                        && matching::string_match_key(interner, *n, native) == wanted_key
+                }) {
+                    Some(pos) => {
+                        if is_null_value {
+                            new_items.remove(pos);
+                            names.remove(pos);
+                        } else {
+                            new_items[pos] = value;
+                        }
+                    }
+                    None => {
+                        if !is_null_value {
+                            new_items.push(value);
+                            names.push(name_id);
+                        }
                     }
                 }
-                None => {
-                    if !is_null_value {
-                        new_items.push(value);
-                        names.push(name);
-                    }
-                }
-            },
+            }
         }
         let result = heap.alloc(RObject::List(new_items));
         // GNU's attribute preservation exactly — the whole chain rides
         // the replacement untouched, names rebuilt from the element
         // lattice exactly as the arrangement arranges.
-        let has_names = names.iter().any(|n| !n.is_empty());
+        let has_names = names.iter().any(|n| !interner.string_bytes(*n).is_empty());
         let names_vec = if has_names {
-            let interned: Vec<r_core::intern::InternedStr> =
-                names.iter().map(|n| interner.intern_string(n)).collect();
-            Some(heap.alloc(RObject::String(interned)))
+            Some(heap.alloc(RObject::String(names)))
         } else {
             None
         };
@@ -1126,7 +1125,7 @@ pub fn subset2_assign_primitive(
         match slot {
             Slot::Name(name) => {
                 let result = heap.alloc(RObject::List(vec![value]));
-                let interned = vec![interner.intern_string(&name)];
+                let interned = vec![name];
                 let names_vec = heap.alloc(RObject::String(interned));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
                     .map_err(RSignal::from);
@@ -1255,7 +1254,7 @@ pub fn subset2_assign_primitive(
             }
             Slot::Name(name) => {
                 let hit = cells.iter().position(|(_, tag)| {
-                    matches!(heap.object(*tag), Some(RObject::Symbol { name: s, .. }) if interner.symbol_name(*s) == name)
+                    matches!(heap.object(*tag), Some(RObject::Symbol { name: s, .. }) if interner.symbol_name(*s) == interner.string_text(name))
                 });
                 match hit {
                     Some(pos) => {
@@ -1266,7 +1265,8 @@ pub fn subset2_assign_primitive(
                         }
                     }
                     None if !is_null_value => {
-                        let sym = interner.intern_symbol(&name);
+                        let name_text = interner.string_text(name).to_string();
+                        let sym = interner.intern_symbol(&name_text);
                         let tag = heap.alloc(RObject::Symbol {
                             name: sym,
                             value: ValueId::NIL,
@@ -1513,40 +1513,41 @@ fn subset_replace_core(
     // then flows through the ordinary machinery, the grown names
     // attaching to the result.
     if let Some(RObject::String(values)) = heap.object(index) {
-        let index_texts: Vec<String> = values
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect();
-        let mut names: Vec<String> = match get_attrib(heap, interner, object, "names") {
-            Some(id) => match heap.object(id) {
-                Some(RObject::String(entries)) => entries
-                    .iter()
-                    .map(|e| interner.string_text(*e).to_string())
-                    .collect(),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
+        let index_ids = values.clone();
+        let empty_id = interner.intern_string("");
+        let native = heap.io.native_encoding;
+        let mut names: Vec<r_core::intern::InternedStr> =
+            match get_attrib(heap, interner, object, "names") {
+                Some(id) => match heap.object(id) {
+                    Some(RObject::String(entries)) => entries.clone(),
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            };
         let base_length = vector_length(heap, object).unwrap_or(0);
         if names.len() < base_length {
-            names.resize(base_length, String::new());
+            names.resize(base_length, empty_id);
         }
         let mut positions: Vec<i32> = Vec::new();
         let mut cur_len = base_length;
         let mut grew = false;
-        for text in &index_texts {
+        for id in &index_ids {
             // Replacement names are not extraction subscripts: NA and the
             // empty string are both valid new-name payloads in GNU. Empty
             // existing names still never match (so empty appends another
             // empty name), while NA names do match existing NA names.
-            match names.iter().position(|n| n == text && !n.is_empty()) {
+            let wanted_key = matching::string_match_key(interner, *id, native);
+            match names.iter().position(|n| {
+                !interner.string_bytes(*n).is_empty()
+                    && matching::string_match_key(interner, *n, native) == wanted_key
+            }) {
                 Some(pos) => positions.push(pos as i32 + 1),
                 None => {
                     positions.push(cur_len as i32 + 1);
                     if names.len() <= cur_len {
-                        names.resize(cur_len + 1, String::new());
+                        names.resize(cur_len + 1, empty_id);
                     }
-                    names[cur_len] = text.clone();
+                    names[cur_len] = *id;
                     cur_len += 1;
                     grew = true;
                 }
@@ -1555,9 +1556,7 @@ fn subset_replace_core(
         let rewritten = heap.alloc(RObject::Integer(positions));
         let result = subset_replace(heap, interner, object, rewritten, value, caller_env)?;
         if grew {
-            let interned: Vec<r_core::intern::InternedStr> =
-                names.iter().map(|n| interner.intern_string(n)).collect();
-            let names_vec = heap.alloc(RObject::String(interned));
+            let names_vec = heap.alloc(RObject::String(names));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
                 .map_err(|_e| EvalError::TypeError("names attach"));
         }

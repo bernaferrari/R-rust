@@ -212,7 +212,32 @@ pub fn cat_internal_primitive(
             ))
             .into());
         }
-        let mut p = r_core::print::format_cat_element(interner, &object, 0, digits);
+        let cat_element = |object: &RObject, idx: usize| -> Result<String, EvalError> {
+            if let RObject::String(values) = object {
+                let id = values[idx];
+                let bytes = interner.string_bytes(id);
+                if bytes == b"\0NA" {
+                    return Ok("NA".to_string());
+                }
+                let mark = interner.enc_mark(id);
+                if matches!(
+                    mark,
+                    r_core::intern::EncMark::Utf8 | r_core::intern::EncMark::Latin1
+                ) {
+                    let translated = r_core::locale::translate_char_to_native(
+                        bytes,
+                        mark,
+                        heap.io.native_encoding,
+                    )
+                    .map_err(EvalError::TypeError)?;
+                    return Ok(String::from_utf8_lossy(&translated).into_owned());
+                }
+            }
+            Ok(r_core::print::format_cat_element(
+                interner, object, idx, digits,
+            ))
+        };
+        let mut p = cat_element(&object, 0).map_err(RSignal::from)?;
         let mut w = p.chars().count();
         let mut sepw = sep_width(ntot);
         if iobj > 0 && width + w + sepw > pwidth {
@@ -225,7 +250,7 @@ pub fn cat_internal_primitive(
             width += w + sepw;
             if i + 1 < n {
                 output.push_str(sep_at(ntot));
-                p = r_core::print::format_cat_element(interner, &object, i + 1, digits);
+                p = cat_element(&object, i + 1).map_err(RSignal::from)?;
                 w = p.chars().count();
                 sepw = sep_width(ntot);
                 if width + w + sepw > pwidth {

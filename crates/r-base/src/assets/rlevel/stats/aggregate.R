@@ -30,7 +30,7 @@ aggregate.formula <- function(x, data, FUN, ..., subset, na.action = na.omit) {
     mf[[1L]] <- quote(stats::model.frame)
     mf <- eval(mf, parent.frame())
     lhs <- if (is.matrix(mf[[1L]])) as.data.frame(mf[[1L]]) else mf[1L]
-    aggregate.data.frame(lhs, mf[seq.int(2L, length(mf))], FUN = FUN, ...)
+    aggregate.data.frame(lhs, mf[-1L], FUN = FUN, ...)
 }
 
 aggregate <- function(x, ...) UseMethod("aggregate")

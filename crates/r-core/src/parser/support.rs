@@ -5,7 +5,7 @@ pub const PARSE_CONTEXT_WINDOW: usize = 256;
 pub fn token_display(tok: &Token) -> String {
     match tok {
         Token::Number(_) | Token::Complex(_) | Token::Int(_) => "numeric constant".to_string(),
-        Token::Str(_) | Token::StrBytes(_) => "string constant".to_string(),
+        Token::Str(_) | Token::StrUtf8(_) | Token::StrBytes(_) => "string constant".to_string(),
         Token::Ident(_) => "symbol".to_string(),
         Token::LeftAssign => "assignment".to_string(),
         Token::Newline => "end of line".to_string(),

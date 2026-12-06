@@ -2066,6 +2066,9 @@ pub fn foreign_interface_stub(
                 ("grDevices", "playSnapshot") if values.len() == 1 => {
                     r_graphics::play_graphics_snapshot(heap, interner, values[0])
                 }
+                ("utils", "edit") if values.len() == 4 => {
+                    return edit_native_adapter(heap, interner, &values);
+                }
                 ("tools", "parseRd") => rd::parse_rd_external(heap, interner, &values, caller_env),
                 ("stats", "nlm") if values.len() == 11 => {
                     let call_args = value_pairlist(heap, &values);
@@ -2692,6 +2695,97 @@ pub(super) fn stats_bindist_native_adapter(
         }
     }
     Ok(heap.alloc(RObject::Real(y)))
+}
+
+/// GNU `do_edit` (`src/main/edit.c`) for `.External2(C_edit, name, file, title, editor)`.
+fn edit_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    let x = values[0];
+    let saved_env = match heap.object(x) {
+        Some(RObject::Closure { env, .. }) => Some(*env),
+        _ => None,
+    };
+    let filename = match heap.object(values[1]) {
+        Some(RObject::String(items)) if !items.is_empty() => {
+            let text = interner.string_text(items[0]);
+            if text.is_empty() {
+                std::env::temp_dir()
+                    .join(format!("Redit_{}.R", std::process::id()))
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                text.to_string()
+            }
+        }
+        _ => return Err(EvalError::TypeError("invalid argument to edit()").into()),
+    };
+    let editor = match heap.object(values[3]) {
+        Some(RObject::String(items)) if !items.is_empty() => {
+            let cmd = interner.string_text(items[0]);
+            if cmd.is_empty() {
+                return Err(EvalError::TypeError("argument 'editor' is not set").into());
+            }
+            cmd.to_string()
+        }
+        _ => return Err(EvalError::TypeError("argument 'editor' type not valid").into()),
+    };
+    if x != ValueId::NIL && !matches!(heap.object(x), Some(RObject::Nil)) {
+        let deparsed = r_core::print::deparse_with_width_control(
+            heap,
+            interner,
+            x,
+            true,
+            60,
+            r_core::print::DEFAULT_DEPARSE_OPTS,
+        );
+        let mut content = deparsed;
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        std::fs::write(&filename, content.as_bytes())
+            .map_err(|_| EvalError::Condition("unable to open file".to_string()))?;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let shell_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let editcmd = format!("{} {}", shell_quote(&editor), shell_quote(&filename));
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&editcmd)
+            .output()
+            .map_err(|_| EvalError::Condition(format!("problem with running editor {editor}")))?;
+        if !output.stdout.is_empty() {
+            heap.io.emit_bytes(&output.stdout);
+        }
+        if !output.stderr.is_empty() {
+            heap.io.emit_bytes(&output.stderr);
+        }
+        if !output.status.success() {
+            return Err(
+                EvalError::Condition(format!("problem with running editor {editor}")).into(),
+            );
+        }
+    }
+    let source = std::fs::read_to_string(&filename)
+        .map_err(|_| EvalError::Condition("unable to open file to read".to_string()))?;
+    let expressions = r_core::parser::parse_native_expressions(&source, heap, interner)
+        .map_err(|error| EvalError::Condition(error.to_string()))?;
+    let mut result = ValueId::NIL;
+    let global_env = heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV);
+    for expr in expressions {
+        result = eval(heap, interner, expr, global_env)?;
+    }
+    if let Some(env) = saved_env
+        && let Some(RObject::Closure {
+            env: target_env, ..
+        }) = heap.object_mut(result)
+    {
+        *target_env = env;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

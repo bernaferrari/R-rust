@@ -322,13 +322,11 @@ pub fn factor_primitive(
             .filter(|s| !exclude_set.contains(s))
             .collect(),
         None => {
-            // GNU orders the unique input before character coercion. In
-            // particular integer and real grouping levels order
-            // numerically (2 before 10), logicals FALSE before TRUE, and
-            // only character payloads order byte-wise. Factor/classed
-            // input has already passed through its label lattice and keeps
-            // the character ordering path here.
-            let unclassed_atomic = get_attrib(heap, interner, operands[0], "class").is_none();
+            // GNU orders the unique input before character coercion:
+            // `y <- unique(x); ind <- order(y); levels <- unique(as.character(y)[ind])`.
+            // Numeric-backed classes such as difftime, Date, POSIXct, and ts
+            // order by their underlying numeric values while preserving their
+            // character labels from `texts`.
             let mut ls: Vec<String> = if is_factor(heap, interner, operands[0])
                 && let Some(levels) = get_attrib(heap, interner, operands[0], "levels")
             {
@@ -341,66 +339,70 @@ pub fn factor_primitive(
                     .into_iter()
                     .filter(|level| level != "\0NA" && present.contains(level.as_str()))
                     .collect()
-            } else if unclassed_atomic {
+            } else {
                 match heap.object(operands[0]) {
-                    Some(RObject::Integer(values)) => {
-                        let mut raw: Vec<i32> = values
+                    Some(RObject::Integer(values)) if texts.len() == values.len() => {
+                        let mut pairs: Vec<(i32, &str)> = values
                             .iter()
-                            .copied()
-                            .filter(|v| *v != r_core::object::NA_INTEGER)
+                            .zip(texts.iter())
+                            .filter(|&(&v, t)| v != r_core::object::NA_INTEGER && t != "\0NA")
+                            .map(|(&v, t)| (v, t.as_str()))
                             .collect();
-                        raw.sort_unstable();
-                        raw.dedup();
-                        raw.iter().map(|v| v.to_string()).collect()
+                        pairs.sort_by_key(|&(v, _)| v);
+                        let mut seen = std::collections::HashSet::new();
+                        let mut derived = Vec::new();
+                        for (_, text) in pairs {
+                            if seen.insert(text) {
+                                derived.push(text.to_string());
+                            }
+                        }
+                        derived
                     }
-                    Some(RObject::Real(values)) => {
-                        // GNU's derivation exactly — unique() then order()
-                        // then unique(as.character(...)): finite and
-                        // infinite values sort numerically, NaN trailing
-                        // them as a genuine level exactly as order()
-                        // arranges, and the character conversion
-                        // deduplicating textually so distinct doubles
-                        // sharing their 15-digit rendering (0.1+0.2
-                        // against 0.3) collapse into one level exactly as
-                        // unique(as.character(y)[ind]) arranges.
-                        let mut raw: Vec<f64> =
-                            values.iter().copied().filter(|v| !v.is_nan()).collect();
-                        raw.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                        raw.dedup();
+                    Some(RObject::Real(values)) if texts.len() == values.len() => {
+                        let mut pairs: Vec<(f64, &str)> = values
+                            .iter()
+                            .zip(texts.iter())
+                            .filter(|&(&v, t)| {
+                                v.to_bits() != r_core::object::NA_REAL_BITS
+                                    && !v.is_nan()
+                                    && t != "\0NA"
+                            })
+                            .map(|(&v, t)| (v, t.as_str()))
+                            .collect();
+                        pairs.sort_by(|(a, _), (b, _)| {
+                            a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+                        });
                         let nan_present = values
                             .iter()
                             .any(|v| v.is_nan() && v.to_bits() != r_core::object::NA_REAL_BITS);
-                        let mut seen: std::collections::HashSet<String> =
-                            std::collections::HashSet::new();
-                        let mut derived: Vec<String> = Vec::new();
-                        for value in raw {
-                            let text = r_core::print::format_real_scalar_d(value, 15);
-                            if seen.insert(text.clone()) {
-                                derived.push(text);
+                        let mut seen = std::collections::HashSet::new();
+                        let mut derived = Vec::new();
+                        for (_, text) in pairs {
+                            if seen.insert(text) {
+                                derived.push(text.to_string());
                             }
                         }
-                        if nan_present {
+                        if nan_present && seen.insert("NaN") {
                             derived.push("NaN".to_string());
                         }
                         derived
                     }
-                    Some(RObject::Logical(values)) => {
-                        let mut raw: Vec<i32> = values
+                    Some(RObject::Logical(values)) if texts.len() == values.len() => {
+                        let mut pairs: Vec<(i32, &str)> = values
                             .iter()
-                            .copied()
-                            .filter(|v| *v != r_core::object::NA_INTEGER)
+                            .zip(texts.iter())
+                            .filter(|&(&v, t)| v != r_core::object::NA_INTEGER && t != "\0NA")
+                            .map(|(&v, t)| (v, t.as_str()))
                             .collect();
-                        raw.sort_unstable();
-                        raw.dedup();
-                        raw.iter()
-                            .map(|v| {
-                                if *v != 0 {
-                                    "TRUE".to_string()
-                                } else {
-                                    "FALSE".to_string()
-                                }
-                            })
-                            .collect()
+                        pairs.sort_by_key(|&(v, _)| v);
+                        let mut seen = std::collections::HashSet::new();
+                        let mut derived = Vec::new();
+                        for (_, text) in pairs {
+                            if seen.insert(text) {
+                                derived.push(text.to_string());
+                            }
+                        }
+                        derived
                     }
                     _ => {
                         let mut ls: Vec<String> =
@@ -410,11 +412,6 @@ pub fn factor_primitive(
                         ls
                     }
                 }
-            } else {
-                let mut ls: Vec<String> = texts.iter().filter(|s| *s != "\0NA").cloned().collect();
-                ls.sort_by(|a, b| gnu_collate_cmp_text(heap, a, b));
-                ls.dedup();
-                ls
             };
             ls.retain(|s| !exclude_set.contains(s));
             ls.dedup();
