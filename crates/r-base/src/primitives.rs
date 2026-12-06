@@ -84,7 +84,7 @@ pub use datetime::{
 
 mod dispatch;
 pub use dispatch::{
-    bind_ops_generic, class_vector, dispatch_or_eval_probe, first_frame_value,
+    bind_ops_generic, boxplot_generic, class_vector, dispatch_or_eval_probe, first_frame_value,
     implicit_class_vector, lines_generic, nextmethod_primitive, ops_generic_name, plot_generic,
     points_generic, s3_apply, try_method_dispatch, try_method_dispatch_evaluated,
     usemethod_primitive,
@@ -1244,7 +1244,7 @@ fn call_delegated_primitive(
         BARPLOT => barplot_primitive(heap, interner, args, caller_env),
         FIVENUM => fivenum_primitive(heap, interner, args, caller_env),
         BOXPLOT_STATS => boxplot_stats_primitive(heap, interner, args, caller_env),
-        BOXPLOT => boxplot_primitive(heap, interner, args, caller_env),
+        BOXPLOT => boxplot_generic(heap, interner, args, caller_env),
         CURVE_FN => curve_primitive(heap, interner, args, caller_env),
         MATPLOT => matplot_primitive(heap, interner, args, caller_env),
         SVG_FN => svg_primitive(heap, interner, args, caller_env),
@@ -3855,7 +3855,7 @@ fn call_primitive_cold(
         BARPLOT => barplot_primitive(heap, interner, args, caller_env),
         FIVENUM => fivenum_primitive(heap, interner, args, caller_env),
         BOXPLOT_STATS => boxplot_stats_primitive(heap, interner, args, caller_env),
-        BOXPLOT => boxplot_primitive(heap, interner, args, caller_env),
+        BOXPLOT => boxplot_generic(heap, interner, args, caller_env),
         CURVE_FN => curve_primitive(heap, interner, args, caller_env),
         MATPLOT => matplot_primitive(heap, interner, args, caller_env),
         SVG_FN => svg_primitive(heap, interner, args, caller_env),
@@ -4340,11 +4340,14 @@ fn call_primitive_cold(
         GREPRAW => regex::grep_raw_primitive(heap, interner, args, caller_env),
         REGEXPR => regexpr_primitive(heap, interner, args, caller_env),
         TEMPDIR => {
-            let temp = if heap.io.browser_files_enabled {
-                "/tmp".to_owned()
-            } else {
-                system::temporary_directory()
-            };
+            let check = eval_matched_args(heap, interner, args, caller_env, &["check"])?
+                .first()
+                .copied()
+                .flatten()
+                .is_some_and(|v| {
+                    matches!(heap.object(v), Some(RObject::Logical(b)) if b.first().copied().unwrap_or(0) != 0)
+                });
+            let temp = system::session_temp_directory(heap, check);
             let text = interner.intern_string(&temp);
             Ok(heap.alloc(RObject::String(vec![text])))
         }

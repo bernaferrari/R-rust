@@ -519,9 +519,31 @@ fn eval_symbol(
             // `..N` reads the Nth dots element directly — GNU's
             // positional dots access resolved at lookup time.
             if let Some(index) = parse_dotdot_index(&label) {
-                return dots_elt(heap, interner, env_id, index)
-                    .ok_or(EvalError::UnboundVariable(label))
-                    .map_err(RSignal::from);
+                // GNU's ddfindInFrame lattice exactly — a non-positive
+                // index, an absent dots context, and a short dots list
+                // each carry their own diagnostic exactly as envir.c
+                // arranges.
+                if index == 0 {
+                    return Err(RSignal::from(EvalError::Condition(format!(
+                        "indexing '...' with non-positive index {index}"
+                    ))));
+                }
+                let dots_sym = interner.intern_symbol("...");
+                let dots_present = env::lookup(heap, env_id, dots_sym)
+                    .map(|(_, binding)| binding.value != ValueId::UNBOUND)
+                    .unwrap_or(false);
+                return match dots_elt(heap, interner, env_id, index) {
+                    Some(value) => Ok(value),
+                    None if !dots_present => Err(RSignal::from(EvalError::Condition(format!(
+                        "..{index} used in an incorrect context, no ... to look in"
+                    )))),
+                    None => {
+                        let noun = if index == 1 { "element" } else { "elements" };
+                        Err(RSignal::from(EvalError::Condition(format!(
+                            "the ... list contains fewer than {index} {noun}"
+                        ))))
+                    }
+                };
             }
             if label == "..." {
                 return Err(EvalError::TypeError("'...' used in an incorrect context").into());

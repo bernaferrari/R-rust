@@ -1081,6 +1081,11 @@ pub(super) fn message_builtin(
             heap.eval.visible = false;
             return Ok(ValueId::NIL);
         }
+        let v = if matches!(heap.object(v), Some(RObject::String(_))) || v == ValueId::NIL {
+            v
+        } else {
+            crate::primitives::coercion::coerce_character(heap, interner, v)?
+        };
         let mut text = String::new();
         for piece in string_vec(heap, interner, v) {
             if piece != "\0NA" {
@@ -1095,6 +1100,14 @@ pub(super) fn message_builtin(
     for expr in &raw {
         let evaluated = eval(heap, interner, *expr, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
+        // GNU's paste0 arrangement exactly — non-character arguments
+        // coerce through as.character before concatenation, the numeric
+        // zero rendering "0" exactly as the coercion lattice arranges.
+        let v = if matches!(heap.object(v), Some(RObject::String(_))) || v == ValueId::NIL {
+            v
+        } else {
+            crate::primitives::coercion::coerce_character(heap, interner, v)?
+        };
         for piece in string_vec(heap, interner, v) {
             if piece != "\0NA" {
                 text.push_str(&piece);

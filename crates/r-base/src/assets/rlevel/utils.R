@@ -657,3 +657,11 @@ str.Date <- str.POSIXt <- function(object, ...) {
 ## pinned utils lazy database; this installation call arranges the session
 ## initialization exactly once at namespace population.
 options(str = strOptions())
+
+## GNU pins RweaveLatexRuncode as the serialized product of the
+## makeRweaveLatexCodeRunner factory: the closure environment carries the
+## evalFunc promise exactly as the build-time frame arranged it. The lazy
+## binding loses its forcing lattice through the pinned round-trip, so the
+## live factory re-evaluation installs the identical closure with the
+## forcing frame intact exactly as GNU's freshly-built namespace arranges.
+RweaveLatexRuncode <- makeRweaveLatexCodeRunner()

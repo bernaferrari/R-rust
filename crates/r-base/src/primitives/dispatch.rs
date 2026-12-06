@@ -875,7 +875,7 @@ fn primitive_graphics_method_table(
                 .map(|binding| binding.value)
         });
     }
-    if matches!(generic, "lines" | "points") {
+    if matches!(generic, "lines" | "points" | "boxplot") {
         return heap
             .packages
             .namespace_runtime
@@ -1039,6 +1039,26 @@ pub fn points_generic(
     caller_env: ValueId,
 ) -> EvalResult {
     graphics_generic_or_primitive(heap, interner, "points", args, caller_env, points_primitive)
+}
+
+/// boxplot(x, ...) is GNU's graphics S3 generic exactly as plot arranges —
+/// classed input routes to boxplot.<class> through the method chain and
+/// the registered namespace table, the vector lattice falling through to
+/// the primitive exactly as boxplot.default arranges.
+pub fn boxplot_generic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    graphics_generic_or_primitive(
+        heap,
+        interner,
+        "boxplot",
+        args,
+        caller_env,
+        boxplot_primitive,
+    )
 }
 
 /// GNU findFunInEnvRange's function lookup over one environment chain:
