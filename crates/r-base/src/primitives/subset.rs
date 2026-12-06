@@ -1704,6 +1704,90 @@ pub fn subset_impl(
             return extract_elements(heap, interner, source, &positions).map_err(RSignal::from);
         }
     }
+    // GNU's `[.data.frame` matrix escape exactly — a matrix single index
+    // never selects columns but coerces the frame through as.matrix and
+    // indexes the result ("desperate measures"). The logical full-size
+    // lattice arranges positions column-major with NA reading NA exactly
+    // as matrix logical extraction, the flattened payload folding to the
+    // frame's common type exactly as as.matrix.data.frame arranges.
+    if let Some((df_nrow, df_ncol)) = data_frame_shape(heap, interner, source)
+        && let Some(index_dim) = get_attrib(heap, interner, index, "dim")
+        && dim_vector_usize(heap, index_dim).len() == 2
+    {
+        let idims = dim_vector_usize(heap, index_dim);
+        let frame_list: Vec<ValueId> = match heap.object(source) {
+            Some(RObject::List(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        // GNU's as.matrix type lattice exactly — any character or factor
+        // column lifts the frame to character; otherwise numeric columns
+        // fold to real whenever any is real.
+        let any_character = frame_list.iter().any(|col| {
+            matches!(heap.object(*col), Some(RObject::String(_)))
+                || class_contains(heap, interner, *col, "factor")
+        });
+        let na_i = r_core::object::NA_INTEGER;
+        let na_str = interner.intern_string("\0NA");
+        if let Some(RObject::Logical(mask)) = heap.object(index).cloned() {
+            if idims[0] == df_nrow && idims[1] == df_ncol {
+                // Column-major flattening: cell (r, c) rides column c's
+                // payload at row r exactly as matrix arrangement.
+                let mut positions: Vec<(usize, usize)> = Vec::new();
+                for (cell, &m) in mask.iter().enumerate() {
+                    if m != 0 {
+                        positions.push((cell, m as usize));
+                    }
+                }
+                if any_character {
+                    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+                    for (cell, m) in positions {
+                        if m == na_i as usize {
+                            out.push(na_str);
+                            continue;
+                        }
+                        let col = cell / df_nrow.max(1);
+                        let row = cell % df_nrow.max(1);
+                        let text = match frame_list.get(col) {
+                            Some(c) => {
+                                let texts = string_vec(heap, interner, *c);
+                                texts
+                                    .get(row)
+                                    .map(|t| interner.intern_string(t))
+                                    .unwrap_or(na_str)
+                            }
+                            None => na_str,
+                        };
+                        out.push(text);
+                    }
+                    return Ok(heap.alloc(RObject::String(out)));
+                }
+                let mut out: Vec<f64> = Vec::new();
+                for (cell, m) in positions {
+                    if m == na_i as usize {
+                        out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                        continue;
+                    }
+                    let col = cell / df_nrow.max(1);
+                    let row = cell % df_nrow.max(1);
+                    let v = match frame_list.get(col).map(|c| heap.object(*c).cloned()) {
+                        Some(Some(RObject::Real(vals))) => {
+                            vals.get(row).copied().unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS))
+                        }
+                        Some(Some(RObject::Integer(vals))) | Some(Some(RObject::Logical(vals))) => {
+                            match vals.get(row).copied() {
+                                Some(x) if x == na_i => f64::from_bits(r_core::object::NA_REAL_BITS),
+                                Some(x) => x as f64,
+                                None => f64::from_bits(r_core::object::NA_REAL_BITS),
+                            }
+                        }
+                        _ => f64::from_bits(r_core::object::NA_REAL_BITS),
+                    };
+                    out.push(v);
+                }
+                return Ok(heap.alloc(RObject::Real(out)));
+            }
+        }
+    }
     // data.frame single-index subsetting selects COLUMNS, not elements —
     // the frame structure rebuilds over the selection exactly as GNU.
     if let Some((_, ncol)) = data_frame_shape(heap, interner, source) {
