@@ -799,11 +799,7 @@ pub fn xtabs_primitive(
                         continue;
                     }
                     if !wi.is_nan() || !na_rm {
-                        sums[flat] += if wi.is_nan() && na_rm {
-                            0.0
-                        } else {
-                            wi
-                        };
+                        sums[flat] += if wi.is_nan() && na_rm { 0.0 } else { wi };
                     }
                 }
                 None => counts[flat] += 1,

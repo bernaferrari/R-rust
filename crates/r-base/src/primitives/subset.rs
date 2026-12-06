@@ -1728,64 +1728,66 @@ pub fn subset_impl(
         });
         let na_i = r_core::object::NA_INTEGER;
         let na_str = interner.intern_string("\0NA");
-        if let Some(RObject::Logical(mask)) = heap.object(index).cloned() {
-            if idims[0] == df_nrow && idims[1] == df_ncol {
-                // Column-major flattening: cell (r, c) rides column c's
-                // payload at row r exactly as matrix arrangement.
-                let mut positions: Vec<(usize, usize)> = Vec::new();
-                for (cell, &m) in mask.iter().enumerate() {
-                    if m != 0 {
-                        positions.push((cell, m as usize));
-                    }
+        if let Some(RObject::Logical(mask)) = heap.object(index).cloned()
+            && idims[0] == df_nrow
+            && idims[1] == df_ncol
+        {
+            // Column-major flattening: cell (r, c) rides column c's
+            // payload at row r exactly as matrix arrangement.
+            let mut positions: Vec<(usize, usize)> = Vec::new();
+            for (cell, &m) in mask.iter().enumerate() {
+                if m != 0 {
+                    positions.push((cell, m as usize));
                 }
-                if any_character {
-                    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-                    for (cell, m) in positions {
-                        if m == na_i as usize {
-                            out.push(na_str);
-                            continue;
-                        }
-                        let col = cell / df_nrow.max(1);
-                        let row = cell % df_nrow.max(1);
-                        let text = match frame_list.get(col) {
-                            Some(c) => {
-                                let texts = string_vec(heap, interner, *c);
-                                texts
-                                    .get(row)
-                                    .map(|t| interner.intern_string(t))
-                                    .unwrap_or(na_str)
-                            }
-                            None => na_str,
-                        };
-                        out.push(text);
-                    }
-                    return Ok(heap.alloc(RObject::String(out)));
-                }
-                let mut out: Vec<f64> = Vec::new();
+            }
+            if any_character {
+                let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
                 for (cell, m) in positions {
                     if m == na_i as usize {
-                        out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                        out.push(na_str);
                         continue;
                     }
                     let col = cell / df_nrow.max(1);
                     let row = cell % df_nrow.max(1);
-                    let v = match frame_list.get(col).map(|c| heap.object(*c).cloned()) {
-                        Some(Some(RObject::Real(vals))) => {
-                            vals.get(row).copied().unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS))
+                    let text = match frame_list.get(col) {
+                        Some(c) => {
+                            let texts = string_vec(heap, interner, *c);
+                            texts
+                                .get(row)
+                                .map(|t| interner.intern_string(t))
+                                .unwrap_or(na_str)
                         }
-                        Some(Some(RObject::Integer(vals))) | Some(Some(RObject::Logical(vals))) => {
-                            match vals.get(row).copied() {
-                                Some(x) if x == na_i => f64::from_bits(r_core::object::NA_REAL_BITS),
-                                Some(x) => x as f64,
-                                None => f64::from_bits(r_core::object::NA_REAL_BITS),
-                            }
-                        }
-                        _ => f64::from_bits(r_core::object::NA_REAL_BITS),
+                        None => na_str,
                     };
-                    out.push(v);
+                    out.push(text);
                 }
-                return Ok(heap.alloc(RObject::Real(out)));
+                return Ok(heap.alloc(RObject::String(out)));
             }
+            let mut out: Vec<f64> = Vec::new();
+            for (cell, m) in positions {
+                if m == na_i as usize {
+                    out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                    continue;
+                }
+                let col = cell / df_nrow.max(1);
+                let row = cell % df_nrow.max(1);
+                let v = match frame_list.get(col).map(|c| heap.object(*c).cloned()) {
+                    Some(Some(RObject::Real(vals))) => vals
+                        .get(row)
+                        .copied()
+                        .unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS)),
+                    Some(Some(RObject::Integer(vals))) | Some(Some(RObject::Logical(vals))) => {
+                        match vals.get(row).copied() {
+                            Some(x) if x == na_i => f64::from_bits(r_core::object::NA_REAL_BITS),
+                            Some(x) => x as f64,
+                            None => f64::from_bits(r_core::object::NA_REAL_BITS),
+                        }
+                    }
+                    _ => f64::from_bits(r_core::object::NA_REAL_BITS),
+                };
+                out.push(v);
+            }
+            return Ok(heap.alloc(RObject::Real(out)));
         }
     }
     // data.frame single-index subsetting selects COLUMNS, not elements —
