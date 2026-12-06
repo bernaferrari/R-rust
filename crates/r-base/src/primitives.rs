@@ -627,7 +627,6 @@ pub fn call_primitive(
                 | WRITELINES
                 | ASSIGN_FN
                 | FILE_REMOVE
-                | FILE_COPY
                 | FILE_RENAME
                 | SYS_SETENV
                 | SYS_UNSETENV
@@ -678,6 +677,7 @@ pub fn call_primitive(
                 | ARROWS_FN
                 | STEM
                 | SET_SEED
+                | SETWD
                 | LIBRARY
                 | REQUIRE
                 | RPORT_ATTACHNAMESPACE
@@ -3811,16 +3811,20 @@ fn call_primitive_cold(
                 heap.eval.visible = false;
                 return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])));
             }
+            // GNU's setwd lattice exactly — the answer is the directory
+            // before the change, carried invisibly exactly as the
+            // invisibly-returned lattice arranges.
+            let prior = std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string());
             let resolved =
                 r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &target)
                     .unwrap_or(target);
             if std::env::set_current_dir(&resolved).is_err() {
                 return Err(EvalError::TypeError("cannot change working directory").into());
             }
-            let cwd = std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string());
-            Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])))
+            heap.eval.visible = false;
+            Ok(heap.alloc(RObject::String(vec![interner.intern_string(&prior)])))
         }
         RCAUCHY => rcauchy_primitive(heap, interner, args, caller_env),
         RGEOM => rgeom_primitive(heap, interner, args, caller_env),
