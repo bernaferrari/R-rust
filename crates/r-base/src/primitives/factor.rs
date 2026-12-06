@@ -294,47 +294,47 @@ pub fn factor_primitive(
                 exclude = Some(if let Some(labels) = as_factor_labels {
                     labels
                 } else {
-                match heap.object(v) {
-                    Some(RObject::Integer(vals)) => vals
-                        .iter()
-                        .map(|x| {
-                            if *x == r_core::object::NA_INTEGER {
-                                "\0NA".to_string()
-                            } else {
-                                x.to_string()
-                            }
-                        })
-                        .collect(),
-                    Some(RObject::Real(vals)) => vals
-                        .iter()
-                        .map(|x| {
-                            // Numeric exclusion matches through the same
-                            // as.character text lattice the level set
-                            // arranges — NA denoting the missing-value
-                            // sentinel while NaN excludes only the genuine
-                            // "NaN" level exactly as factor's
-                            // match(levels, exclude) arranges.
-                            if x.to_bits() == r_core::object::NA_REAL_BITS {
-                                "\0NA".to_string()
-                            } else {
-                                r_core::print::format_real_scalar_d(*x, 15)
-                            }
-                        })
-                        .collect(),
-                    Some(RObject::Logical(vals)) => vals
-                        .iter()
-                        .map(|x| {
-                            if *x == r_core::object::NA_INTEGER {
-                                "\0NA".to_string()
-                            } else if *x != 0 {
-                                "TRUE".to_string()
-                            } else {
-                                "FALSE".to_string()
-                            }
-                        })
-                        .collect(),
-                    _ => string_vec(heap, interner, v),
-                }
+                    match heap.object(v) {
+                        Some(RObject::Integer(vals)) => vals
+                            .iter()
+                            .map(|x| {
+                                if *x == r_core::object::NA_INTEGER {
+                                    "\0NA".to_string()
+                                } else {
+                                    x.to_string()
+                                }
+                            })
+                            .collect(),
+                        Some(RObject::Real(vals)) => vals
+                            .iter()
+                            .map(|x| {
+                                // Numeric exclusion matches through the same
+                                // as.character text lattice the level set
+                                // arranges — NA denoting the missing-value
+                                // sentinel while NaN excludes only the genuine
+                                // "NaN" level exactly as factor's
+                                // match(levels, exclude) arranges.
+                                if x.to_bits() == r_core::object::NA_REAL_BITS {
+                                    "\0NA".to_string()
+                                } else {
+                                    r_core::print::format_real_scalar_d(*x, 15)
+                                }
+                            })
+                            .collect(),
+                        Some(RObject::Logical(vals)) => vals
+                            .iter()
+                            .map(|x| {
+                                if *x == r_core::object::NA_INTEGER {
+                                    "\0NA".to_string()
+                                } else if *x != 0 {
+                                    "TRUE".to_string()
+                                } else {
+                                    "FALSE".to_string()
+                                }
+                            })
+                            .collect(),
+                        _ => string_vec(heap, interner, v),
+                    }
                 });
             } else {
                 exclude = Some(Vec::new());

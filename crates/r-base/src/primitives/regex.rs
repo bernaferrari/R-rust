@@ -550,7 +550,9 @@ pub fn grep_raw_primitive(
     let mut positional = 0usize;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         if car == ValueId::MISSING {
-            return Err(EvalError::Condition(format!("argument {} is empty", positional + 1)).into());
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", positional + 1)).into(),
+            );
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
@@ -594,13 +596,13 @@ pub fn grep_raw_primitive(
     if operands.is_empty() || operands[0] == ValueId::NIL {
         return Err(EvalError::TypeError("invalid 'pattern' argument").into());
     }
-    let pattern = raw_bytes(heap, operands[0])
-        .ok_or(EvalError::TypeError("invalid 'pattern' argument"))?;
+    let pattern =
+        raw_bytes(heap, operands[0]).ok_or(EvalError::TypeError("invalid 'pattern' argument"))?;
     if operands.len() < 2 || operands[1] == ValueId::NIL {
         return Err(EvalError::TypeError("invalid 'text' argument").into());
     }
-    let text = raw_bytes(heap, operands[1])
-        .ok_or(EvalError::TypeError("invalid 'text' argument"))?;
+    let text =
+        raw_bytes(heap, operands[1]).ok_or(EvalError::TypeError("invalid 'text' argument"))?;
     let int_scalar = |heap: &Heap, v: ValueId| -> i64 {
         match heap.object(v) {
             Some(RObject::Integer(vals)) if !vals.is_empty() => vals[0] as i64,
@@ -690,9 +692,8 @@ pub fn grep_raw_primitive(
         None
     };
 
-    let raw_result = |heap: &mut Heap, bytes: &[u8]| -> ValueId {
-        heap.alloc(RObject::Raw(bytes.to_vec()))
-    };
+    let raw_result =
+        |heap: &mut Heap, bytes: &[u8]| -> ValueId { heap.alloc(RObject::Raw(bytes.to_vec())) };
 
     if fixed {
         if pattern.is_empty() {
