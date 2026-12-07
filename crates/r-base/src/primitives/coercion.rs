@@ -219,17 +219,26 @@ fn list_character_element_text(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> Result<String, RSignal> {
-    let scalar_atomic = matches!(
-        heap.object(value),
-        Some(
-            RObject::String(_)
-                | RObject::Integer(_)
-                | RObject::Logical(_)
-                | RObject::Real(_)
-                | RObject::Complex(_)
-                | RObject::Raw(_)
-        )
-    ) && vector_length(heap, value) == Some(1);
+    // GNU's elementwise lattice exactly as coerce.c arranges — character
+    // elements coerce elementwise at any length exactly as the identity
+    // conversion arranges, while the converting types answer their
+    // scalar only when a single unnamed element carries nothing the
+    // conversion would drop, every other shape deparsing whole.
+    let scalar_atomic = if matches!(heap.object(value), Some(RObject::String(_))) {
+        vector_length(heap, value) == Some(1)
+    } else {
+        matches!(
+            heap.object(value),
+            Some(
+                RObject::Integer(_)
+                    | RObject::Logical(_)
+                    | RObject::Real(_)
+                    | RObject::Complex(_)
+                    | RObject::Raw(_)
+            )
+        ) && vector_length(heap, value) == Some(1)
+            && get_attrib(heap, interner, value, "names").is_none()
+    };
     if scalar_atomic {
         let coerced = coerce_character(heap, interner, value)?;
         if let Some(RObject::String(values)) = heap.object(coerced)
@@ -252,6 +261,17 @@ pub fn coerce_character(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
+    // GNU's expression lattice exactly as coerce.c arranges — each
+    // element of the expression deparsing whole exactly as
+    // as.character(<expression>) arranges.
+    if let Some(RObject::Expression(items)) = heap.object(value).cloned() {
+        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+        for item in items {
+            let text = r_core::print::deparse(heap, interner, item);
+            out.push(interner.intern_string(&text));
+        }
+        return Ok(heap.alloc(RObject::String(out)));
+    }
     // GNU's language lattice exactly — calls coercing elementwise exactly
     // as as.character arranges, every element deparsing exactly as the
     // string arrangement arranges.
