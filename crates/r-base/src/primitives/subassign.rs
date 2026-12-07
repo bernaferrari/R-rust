@@ -1990,7 +1990,11 @@ fn subset_replace_core(
             match (heap.object(object), heap.object(value)) {
                 (Some(RObject::$variant(target)), Some(RObject::$variant(replacements))) => {
                     if replacements.is_empty() {
-                        if positions.is_empty() {
+                        // GNU's empty-target lattice exactly as subassign.c
+                        // arranges — nothing exists to replace in a
+                        // length-zero vector, the empty replacement a
+                        // no-op regardless of the positions selected.
+                        if positions.is_empty() || target.is_empty() {
                             return Ok(object);
                         }
                         return Err(EvalError::TypeError("replacement has length zero").into());
@@ -2052,7 +2056,7 @@ fn subset_replace_core(
         (heap.object(object), heap.object(value))
     {
         if replacements.is_empty() {
-            if positions.is_empty() {
+            if positions.is_empty() || target.is_empty() {
                 return Ok(object);
             }
             return Err(EvalError::TypeError("replacement has length zero"));
@@ -2131,7 +2135,7 @@ fn subset_replace_core(
             }
         };
         if elements.is_empty() {
-            if positions.is_empty() {
+            if positions.is_empty() || target.is_empty() {
                 return Ok(object);
             }
             return Err(EvalError::TypeError("replacement has length zero"));
