@@ -790,17 +790,23 @@ impl Session {
         self.heap.io.output_bytes_emitted = 0;
         self.heap.io.output_capture_truncated = false;
         let mut full = FullEval::default();
-        let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner)
-        {
-            Ok(expressions) => expressions,
-            Err(error) => {
-                let text = format!("{error}");
-                full.stderr.push_str(&format!("Error: {text}\n"));
-                append_full_output_text(&mut full, &format!("Error: {text}\n"));
-                full.error = Some(text);
-                return full;
-            }
-        };
+        let (expressions, expression_spans) =
+            match r_core::parser::parse_native_expressions_with_spans(
+                source,
+                &mut self.heap,
+                &mut self.interner,
+            ) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    let text = format!("{error}");
+                    full.stderr.push_str(&format!("Error: {text}\n"));
+                    append_full_output_text(&mut full, &format!("Error: {text}\n"));
+                    full.error = Some(text);
+                    return full;
+                }
+            };
+        let _ = &expression_spans;
+        let mut tail_reparse: Option<(bool, Vec<ValueId>)> = None;
         // Parsed-but-unevaluated expressions must survive collections
         // triggered mid-evaluation — user-invoked gc() has no knowledge of
         // this loop's Rust locals, so the expressions root in one evaluator
@@ -811,6 +817,75 @@ impl Session {
             parsed_roots.protect(*expr);
         }
         for (expr_index, expr) in expressions.iter().enumerate() {
+            // GNU's streaming-parse lattice exactly as Rscript arranges —
+            // the keep.source option consults at the moment each
+            // expression's turn arrives, not at the script's start, so a
+            // mid-script options(keep.source = TRUE) applies to exactly
+            // the expressions after it. The upfront parse carries no
+            // source; an expression evaluated under the TRUE state
+            // re-parses from its own span exactly as GNU's incremental
+            // consumption arranges.
+            let keep_source_now = self
+                .heap
+                .eval
+                .options
+                .iter()
+                .find(|(key, _)| key == "keep.source")
+                .and_then(|(_, id)| match self.heap.object(*id) {
+                    Some(RObject::Logical(vals)) => vals.first().copied(),
+                    _ => None,
+                })
+                .map(|v| v != 0)
+                .unwrap_or(false);
+            let expr = if keep_source_now {
+                // GNU's single-srcfile arrangement exactly — every
+                // expression of one script shares the one srcfilecopy
+                // exactly as the streaming parse arranges, identical()
+                // on two same-file closures answering through the shared
+                // environment exactly as GNU arranges. The whole-script
+                // re-parse runs once per option state, its line numbers
+                // riding the file exactly as GNU arranges, the cache
+                // keyed by the state so a flip back re-parses afresh.
+                if tail_reparse.as_ref().map(|(state, _)| *state) != Some(true) {
+                    let lines: Vec<String> = source.split('\n').map(|s| s.to_string()).collect();
+                    let srcfile = crate::primitives::make_srcfilecopy(
+                        &mut self.heap,
+                        &mut self.interner,
+                        "<script>",
+                        &lines,
+                        true,
+                        source,
+                    );
+                    let reparsed = {
+                        let mut parser =
+                            r_core::parser::Parser::new(source, &mut self.heap, &mut self.interner);
+                        parser.set_srcfile(srcfile);
+                        match parser.parse_with_srcrefs(None) {
+                            Ok(exprvec) => match self.heap.object(exprvec) {
+                                Some(RObject::Expression(items)) => Some(items.clone()),
+                                _ => None,
+                            },
+                            Err(_) => None,
+                        }
+                    };
+                    if let Some(items) = reparsed.as_ref() {
+                        // The re-parsed expressions ride the same GC frame
+                        // exactly as the upfront parse arranges — user gc()
+                        // mid-evaluation cannot collect the unevaluated tail.
+                        for item in items {
+                            parsed_roots.protect(*item);
+                        }
+                    }
+                    tail_reparse = reparsed.map(|items| (true, items));
+                }
+                match tail_reparse.as_ref() {
+                    Some((true, items)) => items.get(expr_index).copied().unwrap_or(*expr),
+                    _ => *expr,
+                }
+            } else {
+                *expr
+            };
+            let expr = &expr;
             // Parse-time literal warnings keyed to this expression join
             // the deferred channel exactly as GNU's per-expression
             // attachment arranges.

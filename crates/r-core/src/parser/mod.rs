@@ -97,6 +97,20 @@ pub fn parse_native_expressions(
     parser.parse_top_level_expressions()
 }
 
+/// GNU's incremental-parse lattice support exactly as Rscript's
+/// expression-at-a-time consumption arranges — the top-level expressions
+/// riding with their half-open char spans so the script loop can re-parse
+/// any expression under the keep.source option state in effect when its
+/// turn arrives, exactly as GNU's streaming parser consults it.
+pub fn parse_native_expressions_with_spans(
+    input: &str,
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> Result<(Vec<ValueId>, Vec<(usize, usize)>), ParseError> {
+    let mut parser = Parser::new(input, heap, interner);
+    parser.parse_top_level_spans()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -748,6 +748,16 @@ impl<'h, 'i> Parser<'h, 'i> {
         Ok(exprs)
     }
 
+    /// The spans arrangement exactly as parse_top_level_impl computes —
+    /// expressions paired with their half-open char spans for the
+    /// session's incremental keep.source lattice.
+    pub fn parse_top_level_spans(
+        &mut self,
+    ) -> Result<(Vec<ValueId>, Vec<(usize, usize)>), ParseError> {
+        let (exprs, spans, _) = self.parse_top_level_impl(None, true)?;
+        Ok((exprs, spans))
+    }
+
     pub fn parse_program(&mut self) -> Result<ValueId, ParseError> {
         let exprs = self.parse_top_level_expressions()?;
         if exprs.is_empty() {

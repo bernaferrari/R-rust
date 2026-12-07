@@ -295,7 +295,11 @@ fn compare_identical(
         let mut attrs = Vec::new();
         while let Some((entry, next, tag)) = pairlist_parts(heap, current) {
             if let Some(RObject::Symbol { name, .. }) = heap.object(tag)
-                && !(ignore_srcref && interner.symbol_name(*name) == "srcref")
+                && !(ignore_srcref
+                    && matches!(
+                        interner.symbol_name(*name),
+                        "srcref" | "srcfile" | "wholeSrcref"
+                    ))
             {
                 attrs.push((*name, entry));
             }
@@ -476,8 +480,7 @@ fn compare_identical(
     if !payload_same {
         return false;
     }
-    let ignore_srcref =
-        options.ignore_srcref && matches!(heap.object(left), Some(RObject::Closure { .. }));
+    let ignore_srcref = options.ignore_srcref;
     let a = attributes(left, ignore_srcref);
     let b = attributes(right, ignore_srcref);
     a.len() == b.len()
