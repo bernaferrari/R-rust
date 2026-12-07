@@ -1734,6 +1734,7 @@ dependencies = [
  "r-core",
  "r-device-android-headless",
  "r-graphics-engine",
+ "r-math",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@ renderplot-device = ["dep:r-device-android-headless"]
 
 [dependencies]
 r-core = { path = "../r-core" }
+r-math = { path = "../r-math" }
 r-graphics-engine = { path = "../r-graphics-engine" }
 r-device-android-headless = { path = "../r-device-android-headless", optional = true }
 

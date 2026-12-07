@@ -258,22 +258,29 @@ fn collate_locale_is_c(locale: &str) -> bool {
 /// first. Full UCA weighting (punctuation before digits, for instance) is
 /// outside the portable lattice; the pinned corpus exercises ASCII letters.
 fn locale_aware_cmp_bytes(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    // Primary level first, over the whole string: case-folded bytes compare
+    // lexicographically, a shorter prefix winning exactly as strcoll's
+    // primary weights arrange ("NA" precedes "NaN" even though 'A' > 'a').
+    let primary = left
+        .iter()
+        .map(u8::to_ascii_lowercase)
+        .cmp(right.iter().map(u8::to_ascii_lowercase));
+    if primary != std::cmp::Ordering::Equal {
+        return primary;
+    }
+    // Tertiary level only once the primaries tie: equal-length case-folded
+    // strings differ solely by case, lowercase winning before uppercase
+    // exactly as the en_US.UTF-8 tertiary weight arranges.
     for (a, b) in left.iter().zip(right.iter()) {
-        let la = a.to_ascii_lowercase();
-        let lb = b.to_ascii_lowercase();
-        if la != lb {
-            return la.cmp(&lb);
-        }
-        if a != b && la != *a {
-            // left is uppercase where right is lowercase.
-            return std::cmp::Ordering::Greater;
-        }
-        if a != b && lb != *b {
-            // left is lowercase where right is uppercase.
-            return std::cmp::Ordering::Less;
+        if a != b {
+            return if a.is_ascii_uppercase() {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Less
+            };
         }
     }
-    left.len().cmp(&right.len())
+    std::cmp::Ordering::Equal
 }
 
 /// GNU's Scollate lattice for one collate locale: the C/POSIX locale
@@ -292,4 +299,35 @@ pub fn scollate_cmp_bytes(collate_locale: &str, left: &[u8], right: &[u8]) -> st
 /// Text convenience wrapper over `scollate_cmp_bytes`.
 pub fn scollate_cmp_text(collate_locale: &str, left: &str, right: &str) -> std::cmp::Ordering {
     scollate_cmp_bytes(collate_locale, left.as_bytes(), right.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scollate_cmp_text;
+    use std::cmp::Ordering;
+
+    const EN_US: &str = "en_US.UTF-8";
+
+    // The expected orders below are what the host's strcoll answers under
+    // en_US.UTF-8 (verified with `sort`), which is exactly what GNU R's
+    // Scollate delegates to.
+    #[test]
+    fn utf8_family_orders_by_primary_then_tertiary_level() {
+        assert_eq!(scollate_cmp_text(EN_US, "NA", "NaN"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "NaN", "NbN"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "a", "A"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "A", "b"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "ab", "aB"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "aB", "Ab"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "A", "ab"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "apple", "banana"), Ordering::Less);
+        assert_eq!(scollate_cmp_text(EN_US, "same", "same"), Ordering::Equal);
+    }
+
+    #[test]
+    fn c_locale_keeps_unsigned_byte_order() {
+        assert_eq!(scollate_cmp_text("C", "A", "a"), Ordering::Less);
+        assert_eq!(scollate_cmp_text("C", "NA", "NaN"), Ordering::Less);
+        assert_eq!(scollate_cmp_text("POSIX", "a", "A"), Ordering::Greater);
+    }
 }

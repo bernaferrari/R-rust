@@ -4342,6 +4342,7 @@ pub(super) fn row_names_set_builtin(
 ) -> EvalResult {
     // Replacement form through the general desugar: row.names<-(x, value).
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let is_frame = data_frame_shape(heap, interner, operands[0]).is_some();
     // GNU's automatic-reset exactly — a NULL value on a data frame
     // restores the compact automatic row names c(NA, -n) rather
     // than stripping the attribute, exactly as row.names<-.data.frame
@@ -4356,5 +4357,22 @@ pub(super) fn row_names_set_builtin(
         return copy_with_attrib(heap, interner, operands[0], "row.names", compact)
             .map_err(RSignal::from);
     }
-    copy_with_attrib(heap, interner, operands[0], "row.names", operands[1]).map_err(RSignal::from)
+    // GNU's .rowNamesDF<- coercion exactly: on a data frame anything that
+    // is an object or not an integer becomes character, so a double
+    // sequence never lands in the row.names attribute (where the
+    // zero-column subset path would then fail to read it back).
+    let value = if is_frame {
+        match heap.object(operands[1]) {
+            Some(RObject::String(_)) | Some(RObject::Nil) => operands[1],
+            Some(RObject::Integer(_))
+                if get_attrib(heap, interner, operands[1], "class").is_none() =>
+            {
+                operands[1]
+            }
+            _ => coercion::coerce_character(heap, interner, operands[1])?,
+        }
+    } else {
+        operands[1]
+    };
+    copy_with_attrib(heap, interner, operands[0], "row.names", value).map_err(RSignal::from)
 }

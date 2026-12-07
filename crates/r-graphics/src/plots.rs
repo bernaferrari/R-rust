@@ -28,6 +28,155 @@ use r_core::prim::{
     reals_of_value,
 };
 
+/// GNU's `%g` at the default precision for the breaks warning text: six
+/// significant digits, scientific outside [1e-4, 1e6).
+fn gnu_g6(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let exponent = value.abs().log10().floor() as i32;
+    if !(-4..6).contains(&exponent) {
+        let mantissa = value / 10f64.powi(exponent);
+        let mut text = format!("{mantissa:.5}");
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+        format!(
+            "{text}e{}{:02}",
+            if exponent < 0 { '-' } else { '+' },
+            exponent.abs()
+        )
+    } else {
+        let decimals = (5 - exponent).max(0) as usize;
+        let mut text = format!("{value:.decimals$}");
+        if text.contains('.') {
+            while text.ends_with('0') {
+                text.pop();
+            }
+            if text.ends_with('.') {
+                text.pop();
+            }
+        }
+        text
+    }
+}
+
+/// hist.default's scalar-breaks path: the validity check, the > 1e6 clamp
+/// warning, then pretty(range(x), n = breaks, min.n = 1).
+fn scalar_break_vector(
+    heap: &mut Heap,
+    xlo: f64,
+    xhi: f64,
+    count: f64,
+) -> Result<Vec<f64>, EvalError> {
+    if !count.is_finite() || count < 1.0 {
+        return Err(EvalError::Condition(
+            "invalid number of 'breaks'".to_string(),
+        ));
+    }
+    let mut count = count;
+    if count > 1e6 {
+        let message = format!("'breaks = {}' is too large and set to 1e6", gnu_g6(count));
+        r_math::error::warn_message_to(&message, &mut heap.math.warnings);
+        count = 1e6;
+    }
+    let result = r_core::graphics::pretty::r_pretty(
+        xlo,
+        xhi,
+        count as i32,
+        1,
+        0.75,
+        1.5,
+        0.5 + 1.5 * 1.5,
+        2f64.powi(-20),
+        0,
+    );
+    let ndiv = result.ndiv;
+    Ok((0..=ndiv.max(0) as usize)
+        .map(|i| {
+            let t = i as f64 / ndiv.max(1) as f64;
+            result.lo * (1.0 - t) + result.up * t
+        })
+        .collect())
+}
+
+/// hist.default's character-breaks path: match.arg(tolower(breaks), ...)
+/// then the nclass.* closure over the finite input, answering the count.
+fn nclass_break_count(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &str,
+    xs: &[f64],
+    caller_env: ValueId,
+) -> Result<f64, RSignal> {
+    const CHOICES: [&str; 4] = ["sturges", "fd", "freedman-diaconis", "scott"];
+    let choice = if CHOICES.contains(&text) {
+        text
+    } else {
+        let hits: Vec<&'static str> = CHOICES
+            .iter()
+            .copied()
+            .filter(|choice| choice.starts_with(text))
+            .collect();
+        match hits.as_slice() {
+            [only] => *only,
+            _ => {
+                let quoted: Vec<String> = CHOICES
+                    .iter()
+                    .map(|c| format!("\u{201c}{c}\u{201d}"))
+                    .collect();
+                return Err(EvalError::Condition(format!(
+                    "'arg' should be one of {}",
+                    quoted.join(", ")
+                ))
+                .into());
+            }
+        }
+    };
+    let function = match choice {
+        "sturges" => "nclass.Sturges",
+        "fd" | "freedman-diaconis" => "nclass.FD",
+        _ => "nclass.scott",
+    };
+    let symbol = interner.intern_symbol(function);
+    let binding = heap
+        .packages
+        .package_registry
+        .get("grDevices")
+        .and_then(|ns| r_core::env::lookup_in_frame(heap, *ns, symbol))
+        .ok_or_else(|| {
+            RSignal::from(EvalError::Condition(format!(
+                "grDevices::{function} is unavailable"
+            )))
+        })?;
+    let fun = force_if_promise(heap, interner, binding.value)?;
+    let xvec = heap.alloc(RObject::Real(xs.to_vec()));
+    let arg = heap.alloc(RObject::Promise {
+        expr: xvec,
+        env: ValueId::NIL,
+        value: xvec,
+    });
+    let args = heap.alloc(RObject::Pairlist {
+        car: arg,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let call = heap.alloc(RObject::Language {
+        car: fun,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    let result = eval(heap, interner, call, caller_env)?;
+    let result = force_if_promise(heap, interner, result)?;
+    Ok(reals_of_value(heap, result)
+        .ok()
+        .and_then(|values| values.first().copied())
+        .unwrap_or(f64::NAN))
+}
+
 /// hist(x, breaks, freq, probability, include.lowest, right, fuzz, plot)
 /// — GNU's hist.default data path exactly: Sturges through pretty with
 /// min.n=1, the diddle fuzz adjustment, boundary binning, densities
@@ -137,6 +286,28 @@ pub fn hist_primitive(
                     int_breaks = Some(sorted.clone());
                     use_br = true;
                     sorted.into_iter().map(|v| v as f64).collect()
+                } else if matches!(heap.object(b), Some(RObject::String(_))) {
+                    // GNU's character breaks exactly: match.arg over the
+                    // four algorithm names, then the nclass.* closure over
+                    // the finite input, then the shared scalar-count path
+                    // (including the > 1e6 clamp warning).
+                    let parts_len = match heap.object(b) {
+                        Some(RObject::String(parts)) => parts.len(),
+                        _ => 0,
+                    };
+                    if parts_len != 1 {
+                        return Err(
+                            EvalError::Condition("'arg' must be of length 1".to_string()).into(),
+                        );
+                    }
+                    let text = match heap.object(b) {
+                        Some(RObject::String(parts)) => {
+                            interner.string_text(parts[0]).to_lowercase()
+                        }
+                        _ => String::new(),
+                    };
+                    let count = nclass_break_count(heap, interner, &text, &xs, caller_env)?;
+                    scalar_break_vector(heap, xlo, xhi, count)?
                 } else {
                     let spec = reals_of_value(heap, b).unwrap_or_default();
                     if spec.len() > 1 {
@@ -146,25 +317,7 @@ pub fn hist_primitive(
                             .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                         sorted
                     } else if spec.len() == 1 {
-                        let count = spec[0] as i32;
-                        let result = r_core::graphics::pretty::r_pretty(
-                            xlo,
-                            xhi,
-                            count,
-                            1,
-                            0.75,
-                            1.5,
-                            0.5 + 1.5 * 1.5,
-                            2f64.powi(-20),
-                            0,
-                        );
-                        let ndiv = result.ndiv;
-                        (0..=ndiv.max(0) as usize)
-                            .map(|i| {
-                                let t = i as f64 / ndiv.max(1) as f64;
-                                result.lo * (1.0 - t) + result.up * t
-                            })
-                            .collect()
+                        scalar_break_vector(heap, xlo, xhi, spec[0])?
                     } else {
                         Vec::new()
                     }
