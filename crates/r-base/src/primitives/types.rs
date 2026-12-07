@@ -1126,15 +1126,32 @@ pub(super) fn inherits_builtin(
         None => Vec::new(),
     };
     if classes.is_empty() {
-        classes = match heap.object(operands[0]) {
-            Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
-            Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
-            Some(RObject::Logical(_)) => vec!["logical".to_string()],
-            Some(RObject::String(_)) => vec!["character".to_string()],
-            Some(RObject::Complex(_)) => vec!["complex".to_string()],
-            Some(RObject::Raw(_)) => vec!["raw".to_string()],
-            Some(RObject::List(_)) => vec!["list".to_string()],
-            _ => Vec::new(),
+        // GNU's implicit-class lattice exactly as inherits arranges —
+        // a dimensioned answer carries matrix/array without its type
+        // name, matrices exactly the two-dimensional arrays, while
+        // bare vectors answer their plain type exactly as class does.
+        let dim_len = get_attrib(heap, interner, operands[0], "dim")
+            .and_then(|id| match heap.object(id) {
+                Some(RObject::Integer(d)) => Some(d.len()),
+                Some(RObject::Real(d)) => Some(d.len()),
+                _ => None,
+            })
+            .unwrap_or(0);
+        classes = if dim_len == 2 {
+            vec!["matrix".to_string(), "array".to_string()]
+        } else if dim_len > 2 {
+            vec!["array".to_string()]
+        } else {
+            match heap.object(operands[0]) {
+                Some(RObject::Real(_)) => vec!["numeric".to_string()],
+                Some(RObject::Integer(_)) => vec!["integer".to_string()],
+                Some(RObject::Logical(_)) => vec!["logical".to_string()],
+                Some(RObject::String(_)) => vec!["character".to_string()],
+                Some(RObject::Complex(_)) => vec!["complex".to_string()],
+                Some(RObject::Raw(_)) => vec!["raw".to_string()],
+                Some(RObject::List(_)) => vec!["list".to_string()],
+                _ => Vec::new(),
+            }
         };
     }
     let found = want.iter().any(|w| classes.iter().any(|c| c == w));
