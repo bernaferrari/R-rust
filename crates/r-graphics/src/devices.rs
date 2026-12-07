@@ -74,10 +74,7 @@ pub fn ensure_device(
         .iter()
         .find(|(name, _)| name == "device")
         .map(|(_, value)| *value);
-    let global = heap
-        .packages
-        .global_env_id
-        .unwrap_or(ValueId::BASE_ENV);
+    let global = heap.packages.global_env_id.unwrap_or(ValueId::BASE_ENV);
     let outcome = match option.map(|v| heap.object(v).cloned()) {
         Some(Some(RObject::String(names))) if !names.is_empty() => {
             let sym = interner.intern_symbol(&interner.string_text(names[0]).to_string());

@@ -993,7 +993,14 @@ pub fn subset2_assign_primitive(
     let mut atomic_index_override: Option<(i64, Option<r_core::intern::InternedStr>)> = None;
     let slot = if let Slot::Name(name_id) = slot {
         match heap.object(object) {
-            Some(RObject::Real(_) | RObject::Integer(_) | RObject::Logical(_) | RObject::String(_) | RObject::Complex(_) | RObject::Raw(_)) => {
+            Some(
+                RObject::Real(_)
+                | RObject::Integer(_)
+                | RObject::Logical(_)
+                | RObject::String(_)
+                | RObject::Complex(_)
+                | RObject::Raw(_),
+            ) => {
                 let len = match heap.object(object) {
                     Some(RObject::Real(v)) => v.len(),
                     Some(RObject::Integer(v)) => v.len(),
@@ -1005,9 +1012,11 @@ pub fn subset2_assign_primitive(
                 };
                 let native = heap.io.native_encoding;
                 let wanted_key = matching::string_match_key(interner, name_id, native);
-                let names = get_attrib(heap, interner, object, "names").and_then(|id| match heap.object(id) {
-                    Some(RObject::String(entries)) => Some(entries.clone()),
-                    _ => None,
+                let names = get_attrib(heap, interner, object, "names").and_then(|id| {
+                    match heap.object(id) {
+                        Some(RObject::String(entries)) => Some(entries.clone()),
+                        _ => None,
+                    }
                 });
                 let pos = names.as_ref().and_then(|entries| {
                     entries.iter().position(|n| {
@@ -1376,9 +1385,11 @@ pub fn subset2_assign_primitive(
             if pos < len {
                 let empty_id = interner.intern_string("");
                 let mut names: Vec<r_core::intern::InternedStr> =
-                    match get_attrib(heap, interner, out, "names").and_then(|id| match heap.object(id) {
-                        Some(RObject::String(entries)) => Some(entries.clone()),
-                        _ => None,
+                    match get_attrib(heap, interner, out, "names").and_then(|id| {
+                        match heap.object(id) {
+                            Some(RObject::String(entries)) => Some(entries.clone()),
+                            _ => None,
+                        }
                     }) {
                         Some(n) => n,
                         None => vec![empty_id; len],
