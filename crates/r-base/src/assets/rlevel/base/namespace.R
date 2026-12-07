@@ -197,6 +197,16 @@ dynGet <- function(x, ifnotfound = stop(gettextf("%s not found",
 
 unloadNamespace <- function(ns) {
     name <- if (is.character(ns)) ns[1L] else getNamespaceName(ns)
+    ## GNU's grid .onUnload lattice exactly as zzz.R arranges — unloading
+    ## grid shuts down every device so display-list replay cannot run
+    ## grid code, warning when any device was ever opened this session
+    ## exactly as the tombstoned .Devices length arranges it.
+    if (identical(name, "grid")) {
+        if (length(.Devices) > 1L)
+            warning("shutting down all devices when unloading 'grid' namespace",
+                    call. = FALSE)
+        graphics.off()
+    }
     pos <- match(paste0("package:", name), search())
     if (!is.na(pos)) detach(pos = pos)
     invisible(NULL)

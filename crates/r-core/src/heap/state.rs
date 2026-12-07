@@ -450,6 +450,9 @@ pub struct IoState {
     /// browser facade's contract: reads never fall through to the host,
     /// writes never escape — the confined-session semantics wasm needs.
     pub browser_files_enabled: bool,
+    /// GNU's per-session Rtmp directory exactly as InitTempDir arranges —
+    /// created uniquely on first use and cached for the session.
+    pub session_temp_dir: Option<String>,
     /// Host filesystem confinement exactly as the facade's runtime path
     /// policy contracts: when set, absolute paths and paths escaping the
     /// virtual root are refused before any host access. None is the

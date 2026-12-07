@@ -78,3 +78,9 @@ grid.draw <- function(x, recording = TRUE) {
     if (recording) .Internal(rportGrid("record", "draw", x))
     invisible(NULL)
 }
+
+grid.pretty <- function(range, n = 5L) {
+  if (!is.numeric(range))
+      stop("'range' must be numeric")
+  pretty(range, n)
+}

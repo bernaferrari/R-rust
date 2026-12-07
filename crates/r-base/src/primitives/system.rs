@@ -89,6 +89,53 @@ pub(super) fn process_id() -> u32 {
     }
 }
 
+/// GNU's session Rtmp directory exactly as InitTempDir arranges — one
+/// private directory per session, created uniquely on first use inside
+/// the host temp root and answering every later tempdir()/tempfile()
+/// exactly as GNU's per-session lattice. The check argument re-creates
+/// the directory when a foreign removal erased it exactly as GNU's
+/// tempdir(check=) arranges.
+pub(super) fn session_temp_directory(heap: &mut Heap, check: bool) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (heap, check);
+        "/tmp".to_owned()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if heap.io.browser_files_enabled {
+            return "/tmp".to_owned();
+        }
+        if let Some(ref existing) = heap.io.session_temp_dir
+            && (!check || std::path::Path::new(existing).is_dir())
+        {
+            return existing.clone();
+        }
+        static TMPDIR_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        for _ in 0..256 {
+            let seq = TMPDIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tag = ((nanos as u64)
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add((pid as u64) << 16)
+                .wrapping_add(seq as u64))
+                & 0x00ff_ffff;
+            let candidate = base.join(format!("Rtmp{tag:06x}"));
+            if std::fs::create_dir(&candidate).is_ok() {
+                let path = candidate.to_string_lossy().into_owned();
+                heap.io.session_temp_dir = Some(path.clone());
+                return path;
+            }
+        }
+        base.to_string_lossy().into_owned()
+    }
+}
+
 pub(super) fn temporary_directory() -> String {
     #[cfg(target_arch = "wasm32")]
     {

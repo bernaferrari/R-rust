@@ -1431,7 +1431,23 @@ getNamespaceVersion <- function(ns) {
     else ns[[\".__NAMESPACE__.\"]][[\"spec\"]][\"version\"]
 }
 requireNamespace <- function(package, ..., quietly = FALSE) {
-    tryCatch({ loadNamespace(package, ...); TRUE }, error = function(e) FALSE)
+    package <- as.character(package)[[1L]]
+    ns <- .Internal(rportIsNamespaceLoaded(package))
+    if (!ns && !quietly) {
+        packageStartupMessage(paste0(\"Loading required namespace: \", package))
+    }
+    res <- TRUE
+    if (!ns || ...length()) {
+        value <- tryCatch(loadNamespace(package, ...), error = function(e) e)
+        if (inherits(value, \"error\")) {
+            if (!quietly) {
+                msg <- conditionMessage(value)
+                cat(\"Failed with error:  \", sQuote(msg), \"\\n\", file = stderr(), sep = \"\")
+            }
+            res <- FALSE
+        }
+    }
+    invisible(res)
 }
 suppressPackageStartupMessages <- function(expr)
     withCallingHandlers(expr, packageStartupMessage = function(c) {

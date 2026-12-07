@@ -483,6 +483,27 @@ impl GraphicsParState {
         self.current_device
     }
 
+    /// GNU's .Devices table length exactly as devices.c arranges — the
+    /// slot count never shrinks, closed devices tombstoning their entries
+    /// exactly as the empty string marks them.
+    pub fn device_table_size(&self) -> usize {
+        self.device_slots.len()
+    }
+
+    /// GNU's .Devices entry at one device number exactly — "null device"
+    /// for device 1, the driver name while open, and the empty string
+    /// once closed exactly as the tombstone arrangement.
+    pub fn device_table_entry_name(&self, number: usize) -> &'static str {
+        if number == 1 {
+            return "null device";
+        }
+        match self.device_slots.get(number - 1) {
+            Some(DeviceSlot::Current) => Self::device_kind_name(&self.device_kind),
+            Some(DeviceSlot::Banked(state)) => Self::device_kind_name(&state.device_kind),
+            _ => "",
+        }
+    }
+
     /// GNU's driver name for one device kind exactly as dev.cur() and
     /// dev.list() expose it through their names attribute.
     pub fn device_kind_name(kind: &DeviceKind) -> &'static str {

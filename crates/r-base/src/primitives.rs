@@ -4344,11 +4344,18 @@ fn call_primitive_cold(
         GREPRAW => regex::grep_raw_primitive(heap, interner, args, caller_env),
         REGEXPR => regexpr_primitive(heap, interner, args, caller_env),
         TEMPDIR => {
-            let temp = if heap.io.browser_files_enabled {
-                "/tmp".to_owned()
-            } else {
-                system::temporary_directory()
-            };
+            // GNU's per-session Rtmp lattice exactly as InitTempDir
+            // arranges — one private directory created uniquely at first
+            // use and answering for the rest of the session, the check
+            // argument re-creating it when a foreign removal erased it.
+            let check = eval_matched_args(heap, interner, args, caller_env, &["check"])?
+                .first()
+                .copied()
+                .flatten()
+                .is_some_and(|v| {
+                    matches!(heap.object(v), Some(RObject::Logical(b)) if b.first().copied().unwrap_or(0) != 0)
+                });
+            let temp = system::session_temp_directory(heap, check);
             let text = interner.intern_string(&temp);
             Ok(heap.alloc(RObject::String(vec![text])))
         }

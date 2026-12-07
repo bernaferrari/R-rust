@@ -229,6 +229,10 @@ pub fn grid_device(
     let drawing_count = heap.graphics.scene().operations().len();
     match (action.as_str(), operands) {
         ("newpage", []) => {
+            // GNU's GEcurrentDevice lattice exactly as devices.c arranges —
+            // a new page with no open device evaluates the device option
+            // first, erroring when it cannot produce one.
+            crate::devices::ensure_device(heap, interner)?;
             heap.graphics.clear_scene();
             heap.graphics.grid.drawing_operations = 1;
         }

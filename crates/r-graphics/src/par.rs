@@ -400,10 +400,14 @@ pub fn layout_primitive(
 /// preselected cell.
 pub fn plot_new_primitive(
     heap: &mut Heap,
-    _interner: &mut SymbolInterner,
+    interner: &mut SymbolInterner,
     _args: ValueId,
     _caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's GEcurrentDevice lattice exactly as devices.c arranges — a
+    // plot frame with no open device evaluates the device option first,
+    // erroring when the option cannot produce one.
+    crate::devices::ensure_device(heap, interner)?;
     let (regions, clear, transition) = heap.graphics.prepare_plot_figure();
     // GNU's figure-margins validation — a nonpositive plot region in
     // either dimension rejects the frame exactly as

@@ -976,7 +976,56 @@ pub fn subset2_assign_primitive(
             Slot::Num(values[0] as i64)
         }
         Some(RObject::String(values)) if !values.is_empty() => Slot::Name(values[0]),
+        // GNU's symbol coercion exactly as subscripting arranges — a
+        // symbol index answers its print name exactly as the character
+        // form, x[[quote(b)]] selecting the b slot.
+        Some(RObject::Symbol { name, .. }) => {
+            let text = interner.symbol_name(*name).to_string();
+            Slot::Name(interner.intern_string(&text))
+        }
         _ => return Err(EvalError::TypeError("unsupported [[<- index").into()),
+    };
+
+    // GNU's atomic name lattice exactly as subassign.c arranges — a
+    // character [[<- index into an atomic vector answers the names
+    // attribute position, an unknown name extending one past the end
+    // exactly as the growth arrangement arranges.
+    let mut atomic_index_override: Option<(i64, Option<r_core::intern::InternedStr>)> = None;
+    let slot = if let Slot::Name(name_id) = slot {
+        match heap.object(object) {
+            Some(RObject::Real(_) | RObject::Integer(_) | RObject::Logical(_) | RObject::String(_) | RObject::Complex(_) | RObject::Raw(_)) => {
+                let len = match heap.object(object) {
+                    Some(RObject::Real(v)) => v.len(),
+                    Some(RObject::Integer(v)) => v.len(),
+                    Some(RObject::Logical(v)) => v.len(),
+                    Some(RObject::String(v)) => v.len(),
+                    Some(RObject::Complex(v)) => v.len(),
+                    Some(RObject::Raw(v)) => v.len(),
+                    _ => 0,
+                };
+                let native = heap.io.native_encoding;
+                let wanted_key = matching::string_match_key(interner, name_id, native);
+                let names = get_attrib(heap, interner, object, "names").and_then(|id| match heap.object(id) {
+                    Some(RObject::String(entries)) => Some(entries.clone()),
+                    _ => None,
+                });
+                let pos = names.as_ref().and_then(|entries| {
+                    entries.iter().position(|n| {
+                        !interner.string_bytes(*n).is_empty()
+                            && matching::string_match_key(interner, *n, native) == wanted_key
+                    })
+                });
+                let position = match pos {
+                    Some(p) => (p + 1) as i64,
+                    None => (len + 1) as i64,
+                };
+                atomic_index_override = Some((position, pos.is_none().then_some(name_id)));
+                Slot::Num(position)
+            }
+            _ => slot,
+        }
+    } else {
+        slot
     };
 
     // Environments define by name through reference semantics — GNU's
@@ -1310,8 +1359,40 @@ pub fn subset2_assign_primitive(
     // for exactly one position.
     let length = vector_length(heap, object);
     if length.is_some() {
-        return subset_replace_core(heap, interner, object, index, value, caller_env)
-            .map_err(RSignal::from);
+        // GNU's name-index arrangement exactly — the position the names
+        // attribute answered rides as the numeric replacement index, an
+        // extending placement appending the new name exactly as
+        // subassign.c arranges.
+        let eff_index = if let Some((position, _)) = atomic_index_override {
+            heap.alloc(RObject::Integer(vec![position as i32]))
+        } else {
+            index
+        };
+        let out = subset_replace_core(heap, interner, object, eff_index, value, caller_env)
+            .map_err(RSignal::from)?;
+        if let Some((position, Some(name_id))) = atomic_index_override {
+            let len = vector_length(heap, out).unwrap_or(0);
+            let pos = (position - 1) as usize;
+            if pos < len {
+                let empty_id = interner.intern_string("");
+                let mut names: Vec<r_core::intern::InternedStr> =
+                    match get_attrib(heap, interner, out, "names").and_then(|id| match heap.object(id) {
+                        Some(RObject::String(entries)) => Some(entries.clone()),
+                        _ => None,
+                    }) {
+                        Some(n) => n,
+                        None => vec![empty_id; len],
+                    };
+                if names.len() < len {
+                    names.resize(len, empty_id);
+                }
+                names[pos] = name_id;
+                let names_vec = heap.alloc(RObject::String(names));
+                return copy_with_attrib(heap, interner, out, "names", names_vec)
+                    .map_err(RSignal::from);
+            }
+        }
+        return Ok(out);
     }
 
     Err(EvalError::TypeError("[[<- requires a list, vector or environment").into())

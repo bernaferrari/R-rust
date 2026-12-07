@@ -32,6 +32,105 @@ pub fn render_scene_png(_scene: &r_graphics_engine::Scene) -> Option<Vec<u8>> {
     None
 }
 
+/// GNU's .Devices synchronization exactly as devices.c arranges — the
+/// base binding mirrors the numbered device table: "null device" at
+/// device 1, the driver name while a device is open, and the empty
+/// string tombstone once it closes. Every open and close path rewrites
+/// the binding so R-level readers exactly as grid's .onUnload lattice
+/// see the live table.
+pub fn sync_devices_variable(heap: &mut Heap, interner: &mut SymbolInterner) {
+    let size = heap.graphics.device_table_size().max(1);
+    let mut entries = Vec::with_capacity(size);
+    for number in 1..=size {
+        let name = heap.graphics.device_table_entry_name(number);
+        entries.push(heap.alloc(RObject::String(vec![interner.intern_string(name)])));
+    }
+    let list = heap.alloc(RObject::List(entries));
+    if let Some(base) = heap.packages.base_env_id {
+        let sym = interner.intern_symbol(".Devices");
+        let _ = r_core::env::define(heap, base, sym, list);
+    }
+}
+
+/// GNU's GEcurrentDevice lattice exactly as devices.c arranges — a
+/// graphics operation with no open device evaluates the device option:
+/// a string names the function the global search path resolves, a
+/// closure answers the call itself, and when the evaluation still
+/// leaves no device open the operation fails exactly as
+/// "no active device and default getOption(\"device\") is invalid".
+/// An unset option reads as the batch default exactly as grDevices'
+/// .onLoad seeds it — pdf in a non-interactive session.
+pub fn ensure_device(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> Result<(), r_core::eval::RSignal> {
+    use r_core::eval::{EvalError, eval};
+    if heap.graphics.has_active_device() {
+        return Ok(());
+    }
+    let option = heap
+        .eval
+        .options
+        .iter()
+        .find(|(name, _)| name == "device")
+        .map(|(_, value)| *value);
+    let global = heap
+        .packages
+        .global_env_id
+        .unwrap_or(ValueId::BASE_ENV);
+    let outcome = match option.map(|v| heap.object(v).cloned()) {
+        Some(Some(RObject::String(names))) if !names.is_empty() => {
+            let sym = interner.intern_symbol(&interner.string_text(names[0]).to_string());
+            let head = heap.alloc(RObject::Symbol {
+                name: sym,
+                value: ValueId::NIL,
+                internal: ValueId::NIL,
+            });
+            let call = heap.alloc(RObject::Language {
+                car: head,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            eval(heap, interner, call, global).map(|_| ())
+        }
+        Some(Some(RObject::Closure { .. })) => {
+            let fun = option.unwrap();
+            let call = heap.alloc(RObject::Language {
+                car: fun,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            eval(heap, interner, call, global).map(|_| ())
+        }
+        None => {
+            // GNU's batch default exactly as grDevices:::.onLoad seeds
+            // device=pdf — an unset option reads as the pdf device.
+            let sym = interner.intern_symbol("pdf");
+            let head = heap.alloc(RObject::Symbol {
+                name: sym,
+                value: ValueId::NIL,
+                internal: ValueId::NIL,
+            });
+            let call = heap.alloc(RObject::Language {
+                car: head,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            eval(heap, interner, call, global).map(|_| ())
+        }
+        _ => Err(r_core::eval::RSignal::from(EvalError::Condition(
+            "no active or default device".to_string(),
+        ))),
+    };
+    outcome?;
+    if !heap.graphics.has_active_device() {
+        return Err(r_core::eval::RSignal::from(EvalError::Condition(
+            "no active device and default getOption(\"device\") is invalid".to_string(),
+        )));
+    }
+    Ok(())
+}
+
 /// svg(filename, width, height) — opens the file-backed device
 /// exactly as GNU: inches at 72 points each.
 pub fn svg_primitive(
@@ -65,6 +164,7 @@ pub fn svg_primitive(
         height_in * 72.0,
         r_core::graphics::state::DeviceKind::Svg,
     );
+    sync_devices_variable(heap, interner);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -109,6 +209,7 @@ pub fn png_primitive(
         height,
         r_core::graphics::state::DeviceKind::Png,
     );
+    sync_devices_variable(heap, interner);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -181,6 +282,7 @@ pub fn pdf_primitive(
         height,
         DeviceKind::Pdf { compress, discard },
     );
+    sync_devices_variable(heap, interner);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -418,6 +520,7 @@ pub fn postscript_primitive(
             title,
         },
     );
+    sync_devices_variable(heap, interner);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -565,10 +668,12 @@ pub fn dev_off_primitive(
             r_core::vfile::write_file(heap, &file, &bytes)
                 .map_err(|_| EvalError::TypeError("cannot open device file"))?;
         }
+        sync_devices_variable(heap, interner);
         heap.eval.visible = true;
         return device_number_value(heap, interner, state_close);
     }
     let current = heap.graphics.finish_device_close(which as usize);
+    sync_devices_variable(heap, interner);
     heap.eval.visible = true;
     device_number_value(heap, interner, current)
 }
