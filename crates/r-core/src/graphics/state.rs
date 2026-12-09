@@ -128,6 +128,8 @@ pub enum DeviceKind {
     Pdf {
         compress: bool,
         discard: bool,
+        /// `onefile = FALSE` writes each page to its own %d-expanded file.
+        onefile: bool,
     },
     PostScript {
         family: PostScriptFamily,
@@ -378,10 +380,10 @@ impl GraphicsParState {
     /// Begin a fresh page exactly as GNU's device clear: the display
     /// list resets with the background clear as its first operation.
     pub fn clear_scene(&mut self) {
-        if matches!(
-            self.device_kind,
-            DeviceKind::Pdf { discard: false, .. } | DeviceKind::PostScript { .. }
-        ) && self.device_file.is_some()
+        // Every file device banks its finished pages: multi-page PNG/SVG
+        // output writes one %d-expanded file per page exactly as GNU.
+        if !matches!(self.device_kind, DeviceKind::Pdf { discard: true, .. })
+            && self.device_file.is_some()
             && !self.scene.operations().is_empty()
         {
             let (width, height) = self.scene.dimensions();

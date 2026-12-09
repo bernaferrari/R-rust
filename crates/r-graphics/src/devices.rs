@@ -45,8 +45,9 @@ pub fn svg_primitive(
         interner,
         args,
         caller_env,
-        &["filename", "width", "height"],
+        &["filename", "width", "height", "pointsize"],
     )?;
+    let pointsize = slot_pointsize(heap, slots[3]);
     let filename = match slots[0].and_then(|v| heap.object(v).cloned()) {
         Some(RObject::String(vals)) => interner.string_text(vals[0]).to_string(),
         _ => "Rplot.svg".to_string(),
@@ -65,6 +66,7 @@ pub fn svg_primitive(
         height_in * 72.0,
         r_core::graphics::state::DeviceKind::Svg,
     );
+    heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -103,12 +105,14 @@ pub fn png_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|r| r.first().copied())
         .unwrap_or(480.0);
+    let pointsize = slot_pointsize(heap, slots[4]);
     heap.graphics.open_file_device(
         filename,
         width,
         height,
         r_core::graphics::state::DeviceKind::Png,
     );
+    heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -175,12 +179,21 @@ pub fn pdf_primitive(
         })
         .transpose()?
         .unwrap_or(true);
+    let onefile = slots[3]
+        .map(|value| logical_or_na(heap, value).unwrap_or(true))
+        .unwrap_or(true);
+    let pointsize = slot_pointsize(heap, slots[12]);
     heap.graphics.open_file_device(
         filename,
         width,
         height,
-        DeviceKind::Pdf { compress, discard },
+        DeviceKind::Pdf {
+            compress,
+            discard,
+            onefile,
+        },
     );
+    heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -227,6 +240,7 @@ pub fn postscript_primitive(
     let onefile = slots[1]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
+    let ps_pointsize = slot_pointsize(heap, slots[11]);
     let family_name = slots[2]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "Helvetica".to_string());
@@ -418,8 +432,137 @@ pub fn postscript_primitive(
             title,
         },
     );
+    heap.graphics.set_device_pointsize(ps_pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
+}
+
+/// A device constructor's `pointsize` argument (default 12).
+fn slot_pointsize(heap: &Heap, slot: Option<ValueId>) -> f64 {
+    slot.and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(12.0)
+}
+
+/// C's `snprintf(buf, filename, page)` for a device file template: the
+/// first `%d`/`%i`/`%0Nd`/`%Nd` conversion takes the page number and
+/// `%%` collapses to `%`.
+pub fn expand_page_filename(template: &str, page: usize) -> String {
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    let mut used = false;
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            out.push(ch);
+            continue;
+        }
+        if chars.peek() == Some(&'%') {
+            chars.next();
+            out.push('%');
+            continue;
+        }
+        let mut spec = String::new();
+        while let Some(&c) = chars.peek() {
+            if c.is_ascii_digit() || c == '-' {
+                spec.push(c);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        match chars.peek() {
+            Some('d' | 'i') if !used => {
+                chars.next();
+                used = true;
+                let zero = spec.starts_with('0');
+                let left = spec.starts_with('-');
+                let width: usize = spec.trim_start_matches(['0', '-']).parse().unwrap_or(0);
+                let digits = page.to_string();
+                if left {
+                    out.push_str(&format!("{digits:<width$}"));
+                } else if zero {
+                    out.push_str(&format!("{digits:0>width$}"));
+                } else {
+                    out.push_str(&format!("{digits:>width$}"));
+                }
+            }
+            _ => {
+                out.push('%');
+                out.push_str(&spec);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a template carries a page-number conversion.
+fn has_page_conversion(template: &str) -> bool {
+    expand_page_filename(template, 1) != expand_page_filename(template, 2)
+}
+
+/// Serialize and write one closing file device exactly as GNU's
+/// per-device page discipline: raster/SVG devices write one file per
+/// page (%d-expanded; a plain name is overwritten by each page and only
+/// written once a page exists), PDF/PostScript collect pages into the
+/// page-1 expansion unless `onefile = FALSE`.
+fn write_device_output(
+    heap: &mut Heap,
+    file: &str,
+    kind: DeviceKind,
+    pages: Vec<r_graphics_engine::Scene>,
+    scene: r_graphics_engine::Scene,
+) -> Result<(), RSignal> {
+    let write = |heap: &mut Heap, name: &str, bytes: Vec<u8>| -> Result<(), RSignal> {
+        r_core::vfile::write_file(heap, name, &bytes)
+            .map_err(|_| RSignal::from(EvalError::TypeError("cannot open device file")))
+    };
+    let mut all = pages;
+    let scene_empty = scene.operations().is_empty();
+    let fallback = scene.clone();
+    if !scene_empty {
+        all.push(scene);
+    }
+    match &kind {
+        DeviceKind::Png | DeviceKind::Svg => {
+            for (index, page) in all.iter().enumerate() {
+                if !has_page_conversion(file) && index + 1 < all.len() {
+                    continue;
+                }
+                if let Some(bytes) =
+                    encode_file_device(kind.clone(), &[], page).map_err(EvalError::Condition)?
+                {
+                    write(heap, &expand_page_filename(file, index + 1), bytes)?;
+                }
+            }
+        }
+        DeviceKind::Pdf {
+            onefile: false,
+            discard: false,
+            ..
+        }
+        | DeviceKind::PostScript { onefile: false, .. } => {
+            for (index, page) in all.iter().enumerate() {
+                if let Some(bytes) =
+                    encode_file_device(kind.clone(), &[], page).map_err(EvalError::Condition)?
+                {
+                    write(heap, &expand_page_filename(file, index + 1), bytes)?;
+                }
+            }
+        }
+        _ => {
+            let (last, previous) = match all.split_last() {
+                Some((last, previous)) => (last.clone(), previous.to_vec()),
+                None => (fallback, Vec::new()),
+            };
+            if let Some(bytes) =
+                encode_file_device(kind, &previous, &last).map_err(EvalError::Condition)?
+            {
+                write(heap, &expand_page_filename(file, 1), bytes)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn encode_file_device(
@@ -555,16 +698,12 @@ pub fn dev_off_primitive(
         && heap.graphics.device_number_open(which as usize)
         && let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(which as usize)
     {
-        let bytes = encode_file_device(kind, &pages, &scene);
         // Device closure is a state transition even when serialization
         // or the output path fails — exactly as GNU's close-then-report
         // discipline. During host rendering this also hands the surface
         // back to the banked embedder device.
         let state_close = heap.graphics.finish_device_close(which as usize);
-        if let Some(bytes) = bytes.map_err(EvalError::Condition)? {
-            r_core::vfile::write_file(heap, &file, &bytes)
-                .map_err(|_| EvalError::TypeError("cannot open device file"))?;
-        }
+        write_device_output(heap, &file, kind, pages, scene)?;
         heap.eval.visible = true;
         return device_number_value(heap, interner, state_close);
     }
