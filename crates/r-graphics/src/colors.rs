@@ -499,7 +499,7 @@ pub fn palette_primitive(
     Ok(result)
 }
 
-fn palette_name(color: u32) -> String {
+pub(crate) fn palette_name(color: u32) -> String {
     let [r, g, b, a] = color.to_le_bytes();
     if a == 0 {
         return "transparent".into();

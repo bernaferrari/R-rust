@@ -8,9 +8,10 @@
 //! so the correspondence is to GNU's graphics-package R sources rather than
 //! to one monolithic C file.
 
+use crate::axis::axis_primitive;
 use crate::drawing::{
-    abline_primitive, axis_primitive, box_primitive, lines_primitive, points_primitive,
-    polygon_primitive, rect_primitive, segments_primitive, title_primitive,
+    abline_primitive, box_primitive, lines_primitive, points_primitive, polygon_primitive,
+    rect_primitive, segments_primitive, title_primitive,
 };
 use crate::par::{
     dots_value, graphics_call_args, plot_new_primitive, plot_window_primitive, raw_plot_xy_exprs,
@@ -1877,65 +1878,117 @@ pub fn rug_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(
+    // rug <- function(x, ticksize = 0.03, side = 1, lwd = 0.5,
+    //                 col = par("fg"), quiet = getOption("warn") < 0, ...)
+    let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
         caller_env,
-        &["x", "ticksize", "side", "lwd", "col"],
+        &["x", "ticksize", "side", "lwd", "col", "quiet"],
     )?;
-    let xs: Vec<f64> = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL))
+    let roots = heap.eval.eval_roots.frame();
+    for value in slots.iter().flatten().chain(dots.iter().map(|(_, v)| v)) {
+        roots.protect(*value);
+    }
+    let x_value =
+        slots[0].ok_or_else(|| condition_error("argument \"x\" is missing, with no default"))?;
+    let xs: Vec<f64> = reals_of_value(heap, x_value)
         .map_err(RSignal::from)?
         .into_iter()
         .filter(|x| x.is_finite())
         .collect();
-    let usr = match heap.graphics.query("usr") {
-        Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => u,
-        _ => vec![0.0, 1.0, 0.0, 1.0],
+    let side_value = match slots[2] {
+        Some(v) => v,
+        None => heap.alloc(RObject::Real(vec![1.0])),
     };
-    // Tick size in user units exactly as GNU's fraction of the axis
-    // span — negative direction (outward) as GNU's tck.
-    let ticksize = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(0.03);
-    let side = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(1.0) as i32;
-    let yspan = usr[3] - usr[2];
-    let xspan = usr[1] - usr[0];
-    for &x in &xs {
-        let (x0, y0, x1, y1) = if side == 1 {
-            (x, usr[2], x, usr[2] + ticksize * yspan)
-        } else if side == 3 {
-            (x, usr[3], x, usr[3] - ticksize * yspan)
-        } else if side == 2 {
-            (usr[0], x, usr[0] + ticksize * xspan, x)
+    roots.protect(side_value);
+    let side = reals_of_value(heap, side_value)
+        .ok()
+        .and_then(|v| v.first().copied())
+        .unwrap_or(1.0);
+    let quiet = match slots[5] {
+        Some(v) => logical_scalar(heap, v),
+        None => {
+            let warn_level = heap
+                .eval
+                .options
+                .iter()
+                .find(|(name, _)| name == "warn")
+                .and_then(|(_, v)| reals_of_value(heap, *v).ok())
+                .and_then(|v| v.first().copied())
+                .unwrap_or(0.0);
+            warn_level < 0.0
+        }
+    };
+    if !quiet {
+        let usr = match heap.graphics.query("usr") {
+            Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => u,
+            _ => vec![0.0, 1.0, 0.0, 1.0],
+        };
+        let (u, log) = if side.rem_euclid(2.0) == 1.0 {
+            ([usr[0], usr[1]], heap.graphics.logical_override("xlog"))
         } else {
-            (usr[1], x, usr[1] - ticksize * xspan, x)
+            ([usr[2], usr[3]], heap.graphics.logical_override("ylog"))
         };
-        let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist {
-                car: v,
-                cdr: rest,
-                tag: ValueId::NIL,
-            })
+        let u = if log {
+            [10f64.powf(u[0]), 10f64.powf(u[1])]
+        } else {
+            u
         };
-        let x0o = heap.alloc(RObject::Real(vec![x0]));
-        let y0o = heap.alloc(RObject::Real(vec![y0]));
-        let x1o = heap.alloc(RObject::Real(vec![x1]));
-        let y1o = heap.alloc(RObject::Real(vec![y1]));
-        let sa = {
-            let y1c = cell(y1o, ValueId::NIL, heap);
-            let x1c = cell(x1o, y1c, heap);
-            let y0c = cell(y0o, x1c, heap);
-            cell(x0o, y0c, heap)
-        };
-        let _ = segments_primitive(heap, interner, sa, caller_env);
+        if xs.iter().any(|x| *x < u[0] || *x > u[1]) {
+            r_math::error::warn_message_to("some values will be clipped", &mut heap.math.warnings);
+        }
     }
+    // Axis(side = side, at = x, labels = FALSE, lwd = 0, lwd.ticks = lwd,
+    //      col.ticks = col, tck = ticksize, ...)
+    let at = heap.alloc(RObject::Real(xs));
+    roots.protect(at);
+    let labels = heap.alloc(RObject::Logical(vec![0]));
+    let zero = heap.alloc(RObject::Real(vec![0.0]));
+    let lwd = match slots[3] {
+        Some(v) => v,
+        None => heap.alloc(RObject::Real(vec![0.5])),
+    };
+    let col = match slots[4] {
+        Some(v) => v,
+        None => {
+            let fg = match heap.graphics.query("fg") {
+                Some(r_core::graphics::layout::ParValue::String(text)) => text,
+                _ => "black".to_string(),
+            };
+            let text = interner.intern_string(&fg);
+            heap.alloc(RObject::String(vec![text]))
+        }
+    };
+    let ticksize = match slots[1] {
+        Some(v) => v,
+        None => heap.alloc(RObject::Real(vec![0.03])),
+    };
+    for value in [labels, zero, lwd, col, ticksize] {
+        roots.protect(value);
+    }
+    let mut named: Vec<(&str, ValueId)> = vec![
+        ("side", side_value),
+        ("at", at),
+        ("labels", labels),
+        ("lwd", zero),
+        ("lwd.ticks", lwd),
+        ("col.ticks", col),
+        ("tck", ticksize),
+    ];
+    let dot_names: Vec<(String, ValueId)> = dots
+        .iter()
+        .filter_map(|(tag, v)| tag.clone().map(|t| (t, *v)))
+        .collect();
+    for (tag, v) in &dot_names {
+        named.push((tag.as_str(), *v));
+    }
+    let axis_args = graphics_call_args(heap, interner, &[], &named);
+    roots.protect(axis_args);
+    let result = axis_primitive(heap, interner, axis_args, caller_env)?;
     heap.eval.visible = false;
-    Ok(ValueId::NIL)
+    Ok(result)
 }
 
 /// stem(x, scale, width, atom) — GNU's stem.c ported exactly: the
@@ -2341,13 +2394,54 @@ pub fn plot_primitive(
 ) -> EvalResult {
     let raw_items = raw_tagged_args(heap, interner, args);
     let (raw_x, raw_y) = raw_plot_xy_exprs(heap, &raw_items);
+    // panel.first/panel.last are lazy formals: GNU forces them after
+    // plot.window and after plot.xy. Detach them (exact or unique
+    // partial tags) before the eager matcher sees the call.
+    let panel_tag = |tag: &str| -> Option<usize> {
+        if tag.len() >= 7 && "panel.first".starts_with(tag) {
+            Some(0)
+        } else if tag.len() >= 7 && "panel.last".starts_with(tag) {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    let mut panels: [Option<ValueId>; 2] = [None, None];
+    let mut kept = Vec::new();
+    {
+        let mut cursor = args;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            let name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            match name.as_deref().and_then(panel_tag) {
+                Some(slot) if panels[slot].is_none() => panels[slot] = Some(car),
+                _ => kept.push((car, tag)),
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+    }
+    let mut eager_args = ValueId::NIL;
+    for (car, tag) in kept.into_iter().rev() {
+        eager_args = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: eager_args,
+            tag,
+        });
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(eager_args);
     // plot.default's fixed formals up to the dots. The drawing
     // parameters themselves (pch/col/cex/lty/lwd/bg/…) deliberately
     // remain in the dots payload exactly as GNU routes them onward.
     let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
-        args,
+        eager_args,
         caller_env,
         &[
             "x",
@@ -2364,14 +2458,11 @@ pub fn plot_primitive(
             "ann",
             "axes",
             "frame.plot",
-            "panel.first",
-            "panel.last",
             "asp",
             "xgap.axis",
             "ygap.axis",
         ],
     )?;
-    let roots = heap.eval.eval_roots.frame();
     for &value in slots
         .iter()
         .flatten()
@@ -2386,6 +2477,9 @@ pub fn plot_primitive(
         }
         None => ValueId::NIL,
     });
+    roots.protect(xlab);
+    roots.protect(ylab);
+    let log_value = slots[5].filter(|v| *v != ValueId::NIL);
     let coords = crate::drawing::plot_coordinates(
         heap,
         interner,
@@ -2393,72 +2487,156 @@ pub fn plot_primitive(
         slots[0],
         slots[1],
         Some((xlab, ylab)),
+        log_value,
     )?;
     roots.protect(coords.xlab);
     roots.protect(coords.ylab);
-    let plot_type = match slots[2].and_then(|v| match heap.object(v) {
-        Some(RObject::String(values)) => {
-            values.first().map(|s| interner.string_text(*s).to_string())
-        }
-        _ => None,
-    }) {
-        Some(text) => text,
+    // plot.xy's type validation.
+    let plot_type = match slots[2] {
         None => "p".to_string(),
+        Some(v) if v == ValueId::NIL => "p".to_string(),
+        Some(v) => match heap.object(v) {
+            Some(RObject::String(values)) if values.len() == 1 => {
+                interner.string_text(values[0]).to_string()
+            }
+            _ => {
+                return Err(condition_error("invalid plot type"));
+            }
+        },
     };
-    let pairs: Vec<(f64, f64)> = coords
-        .x
-        .iter()
-        .copied()
-        .zip(coords.y.iter().copied())
-        .filter(|(x, y)| x.is_finite() && y.is_finite())
-        .collect();
-    if pairs.is_empty() {
-        return Ok(ValueId::NIL);
+    if plot_type.is_empty() || plot_type == "\u{0}NA" {
+        return Err(condition_error("invalid plot type"));
     }
-    let xlo = pairs.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let xhi = pairs.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-    let ylo = pairs.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-    let yhi = pairs.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    // Explicit xlim/ylim override the data ranges exactly as they feed
-    // plot.window; malformed or NULL limits fall back to the data range.
-    let xlim_values = slots[3]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let ylim_values = slots[4]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let (xlo, xhi) = if xlim_values.len() >= 2 {
-        (xlim_values[0], xlim_values[1])
-    } else {
-        (xlo, xhi)
+    let plot_type: String = plot_type.chars().take(1).collect();
+    if !matches!(
+        plot_type.as_str(),
+        "l" | "o" | "b" | "c" | "s" | "S" | "h" | "p" | "n"
+    ) {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "invalid plot type '{plot_type}'"
+        ))));
+    }
+    // Limits: range over the finite coordinates (lim2 pairs them).
+    let lim2 = slots[6].map(|v| logical_scalar(heap, v)).unwrap_or(false);
+    let range_of = |values: &[f64], keep: &dyn Fn(usize) -> bool| -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for (i, v) in values.iter().enumerate() {
+            if keep(i) {
+                lo = lo.min(*v);
+                hi = hi.max(*v);
+            }
+        }
+        (lo, hi)
     };
-    let (ylo, yhi) = if ylim_values.len() >= 2 {
-        (ylim_values[0], ylim_values[1])
-    } else {
-        (ylo, yhi)
+    let xs = coords.x.clone();
+    let ys = coords.y.clone();
+    let both = |i: usize| xs[i].is_finite() && ys.get(i).is_some_and(|y| y.is_finite());
+    let explicit = |slot: Option<ValueId>| slot.filter(|v| *v != ValueId::NIL);
+    let xlim = match explicit(slots[3]) {
+        Some(v) => v,
+        None => {
+            let (lo, hi) = if lim2 {
+                range_of(&xs, &both)
+            } else {
+                range_of(&xs, &|i| xs[i].is_finite())
+            };
+            if lo > hi {
+                for name in ["min", "max"] {
+                    r_math::error::warn_message_to(
+                        &format!(
+                            "no non-missing arguments to {name}; returning {}",
+                            if name == "min" { "Inf" } else { "-Inf" }
+                        ),
+                        &mut heap.math.warnings,
+                    );
+                }
+            }
+            heap.alloc(RObject::Real(vec![lo, hi]))
+        }
     };
-    let ann = slots[11].map(|v| logical_scalar(heap, v)).unwrap_or(true);
+    roots.protect(xlim);
+    let ylim = match explicit(slots[4]) {
+        Some(v) => v,
+        None => {
+            let (lo, hi) = if lim2 {
+                range_of(&ys, &|i| both(i))
+            } else {
+                range_of(&ys, &|i| ys[i].is_finite())
+            };
+            if lo > hi {
+                for name in ["min", "max"] {
+                    r_math::error::warn_message_to(
+                        &format!(
+                            "no non-missing arguments to {name}; returning {}",
+                            if name == "min" { "Inf" } else { "-Inf" }
+                        ),
+                        &mut heap.math.warnings,
+                    );
+                }
+            }
+            heap.alloc(RObject::Real(vec![lo, hi]))
+        }
+    };
+    roots.protect(ylim);
+    let ann = match slots[11] {
+        Some(v) => logical_scalar(heap, v),
+        None => !matches!(
+            heap.graphics.query("ann"),
+            Some(r_core::graphics::layout::ParValue::Logical(v)) if v.first() == Some(&0)
+        ),
+    };
     let axes = slots[12].map(|v| logical_scalar(heap, v)).unwrap_or(true);
     let frame_plot = slots[13].map(|v| logical_scalar(heap, v)).unwrap_or(axes);
-    // Compose through the primitives exactly as user code would —
-    // construct each call's evaluated arguments directly.
-    let xlim = heap.alloc(RObject::Real(vec![xlo, xhi]));
-    let ylim = heap.alloc(RObject::Real(vec![ylo, yhi]));
-    let xv = heap.alloc(RObject::Real(coords.x));
-    let yv = heap.alloc(RObject::Real(coords.y));
-    // plot.new()
-    plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
-    // plot.window(xlim, ylim)
-    let window_styles: Vec<_> = ["xaxs", "yaxs"]
-        .into_iter()
-        .filter_map(|name| dots_value(&dots, name).map(|value| (name, value)))
+    // The local* wrappers strip col/bg/pch/cex/lty/lwd from the dots.
+    let local_dots: Vec<(String, ValueId)> = dots
+        .iter()
+        .filter_map(|(tag, v)| tag.clone().map(|t| (t, *v)))
+        .filter(|(tag, _)| !matches!(tag.as_str(), "col" | "bg" | "pch" | "cex" | "lty" | "lwd"))
         .collect();
-    let win_args = graphics_call_args(heap, interner, &[xlim, ylim], &window_styles);
+    let local_named = |extra: Vec<(&'static str, ValueId)>| -> Vec<(String, ValueId)> {
+        let mut named: Vec<(String, ValueId)> =
+            extra.into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+        named.extend(local_dots.iter().cloned());
+        named
+    };
+    let call_args = |heap: &mut Heap,
+                     interner: &mut SymbolInterner,
+                     positional: &[ValueId],
+                     named: &[(String, ValueId)]| {
+        let named: Vec<(&str, ValueId)> = named.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+        graphics_call_args(heap, interner, positional, &named)
+    };
+    // plot.new(); localWindow(xlim, ylim, log, asp, ...)
+    plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
+    let log_arg = match log_value {
+        Some(v) => v,
+        None => {
+            let empty = interner.intern_string("");
+            heap.alloc(RObject::String(vec![empty]))
+        }
+    };
+    roots.protect(log_arg);
+    let asp = match slots[14] {
+        Some(v) => v,
+        None => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
+    };
+    roots.protect(asp);
+    let window_named = local_named(vec![("log", log_arg), ("asp", asp)]);
+    let win_args = call_args(heap, interner, &[xlim, ylim], &window_named);
+    roots.protect(win_args);
     plot_window_primitive(heap, interner, win_args, caller_env)?;
-    // The glyph layer exactly as type selects. pch/col/cex ride into
-    // points and lty/lwd/col into lines exactly as plot.xy consumes
-    // them; every other dots entry is accepted and left for the
-    // primitive that eventually grows that parameter.
+    // panel.first
+    if let Some(expr) = panels[0] {
+        let value = eval(heap, interner, expr, caller_env)?;
+        force_if_promise(heap, interner, value)?;
+    }
+    // plot.xy(xy, type, ...): pch/col/cex ride into points, lty/lwd/col
+    // into lines exactly as C_plotXY consumes them.
+    let xv = heap.alloc(RObject::Real(coords.x));
+    roots.protect(xv);
+    let yv = heap.alloc(RObject::Real(coords.y));
+    roots.protect(yv);
     let mut point_named: Vec<(&str, ValueId)> = Vec::new();
     for name in ["pch", "col", "cex"] {
         if let Some(value) = dots_value(&dots, name) {
@@ -2471,8 +2649,14 @@ pub fn plot_primitive(
             line_named.push((name, value));
         }
     }
+    let finite_pairs: Vec<(f64, f64)> = xs
+        .iter()
+        .copied()
+        .zip(ys.iter().copied())
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .collect();
     match plot_type.as_str() {
-        "l" => {
+        "l" | "c" => {
             let xy_args = graphics_call_args(heap, interner, &[xv, yv], &line_named);
             lines_primitive(heap, interner, xy_args, caller_env)?;
         }
@@ -2482,28 +2666,99 @@ pub fn plot_primitive(
             let point_args = graphics_call_args(heap, interner, &[xv, yv], &point_named);
             points_primitive(heap, interner, point_args, caller_env)?;
         }
+        "s" | "S" => {
+            // Step functions: 's' moves horizontally first, 'S'
+            // vertically first, exactly as C_plotXY's staircase.
+            let mut sx = Vec::new();
+            let mut sy = Vec::new();
+            let mut previous: Option<(f64, f64)> = None;
+            for (&x, &y) in xs.iter().zip(ys.iter()) {
+                if !x.is_finite() || !y.is_finite() {
+                    previous = None;
+                    sx.push(f64::NAN);
+                    sy.push(f64::NAN);
+                    continue;
+                }
+                if let Some((px, py)) = previous {
+                    if plot_type == "s" {
+                        sx.push(x);
+                        sy.push(py);
+                    } else {
+                        sx.push(px);
+                        sy.push(y);
+                    }
+                }
+                sx.push(x);
+                sy.push(y);
+                previous = Some((x, y));
+            }
+            let sxv = heap.alloc(RObject::Real(sx));
+            roots.protect(sxv);
+            let syv = heap.alloc(RObject::Real(sy));
+            roots.protect(syv);
+            let xy_args = graphics_call_args(heap, interner, &[sxv, syv], &line_named);
+            lines_primitive(heap, interner, xy_args, caller_env)?;
+        }
+        "h" => {
+            // Histogram-like bars from y = 0 (the lower usr limit on a
+            // log y axis) exactly as C_plotXY's 'h'.
+            let base = if heap.graphics.logical_override("ylog") {
+                match heap.graphics.query("usr") {
+                    Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => {
+                        10f64.powf(u[2])
+                    }
+                    _ => 1.0,
+                }
+            } else {
+                0.0
+            };
+            if !finite_pairs.is_empty() {
+                let x0 = heap.alloc(RObject::Real(finite_pairs.iter().map(|p| p.0).collect()));
+                roots.protect(x0);
+                let y0 = heap.alloc(RObject::Real(vec![base; finite_pairs.len()]));
+                roots.protect(y0);
+                let y1 = heap.alloc(RObject::Real(finite_pairs.iter().map(|p| p.1).collect()));
+                roots.protect(y1);
+                let seg_args = graphics_call_args(heap, interner, &[x0, y0, x0, y1], &line_named);
+                segments_primitive(heap, interner, seg_args, caller_env)?;
+            }
+        }
         "n" => {}
         _ => {
-            let xy_args = graphics_call_args(heap, interner, &[xv, yv], &point_named);
-            points_primitive(heap, interner, xy_args, caller_env)?;
+            if !finite_pairs.is_empty() {
+                let xy_args = graphics_call_args(heap, interner, &[xv, yv], &point_named);
+                points_primitive(heap, interner, xy_args, caller_env)?;
+            }
         }
     }
-    // axis(1); axis(2), then the plot box. GNU's local wrappers strip
-    // the glyph parameters before these calls, so no dots forward here.
+    // panel.last
+    if let Some(expr) = panels[1] {
+        let value = eval(heap, interner, expr, caller_env)?;
+        force_if_promise(heap, interner, value)?;
+    }
     if axes {
-        let one = heap.alloc(RObject::Real(vec![1.0]));
-        let two = heap.alloc(RObject::Real(vec![2.0]));
-        let a1 = graphics_call_args(heap, interner, &[one], &[]);
-        axis_primitive(heap, interner, a1, caller_env)?;
-        let a2 = graphics_call_args(heap, interner, &[two], &[]);
-        axis_primitive(heap, interner, a2, caller_env)?;
+        for (side, gap_slot) in [(1.0, slots[15]), (2.0, slots[16])] {
+            let side_value = heap.alloc(RObject::Real(vec![side]));
+            roots.protect(side_value);
+            let gap = match gap_slot {
+                Some(v) => v,
+                None => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
+            };
+            roots.protect(gap);
+            let named = local_named(vec![("side", side_value), ("gap.axis", gap)]);
+            let axis_args = call_args(heap, interner, &[], &named);
+            roots.protect(axis_args);
+            axis_primitive(heap, interner, axis_args, caller_env)?;
+        }
     }
     if frame_plot {
-        box_primitive(heap, interner, ValueId::NIL, caller_env)?;
+        let named = local_named(vec![]);
+        let box_args = call_args(heap, interner, &[], &named);
+        roots.protect(box_args);
+        box_primitive(heap, interner, box_args, caller_env)?;
     }
     // title(main, sub, xlab, ylab) after the axes and box exactly as
-    // plot.default. Missing axis labels take xy.coords' simple defaults:
-    // the deparsed input expressions, or Index/deparsed-x for plot(x).
+    // plot.default. Missing axis labels take xy.coords' labels.
     if ann {
         let xlab_value = slots[9]
             .filter(|v| *v != ValueId::NIL)
@@ -2511,7 +2766,7 @@ pub fn plot_primitive(
         let ylab_value = slots[10]
             .filter(|v| *v != ValueId::NIL)
             .unwrap_or(coords.ylab);
-        let mut title_named: Vec<(&str, ValueId)> =
+        let mut title_named: Vec<(&'static str, ValueId)> =
             vec![("xlab", xlab_value), ("ylab", ylab_value)];
         if let Some(main) = slots[7]
             && main != ValueId::NIL
@@ -2523,8 +2778,15 @@ pub fn plot_primitive(
         {
             title_named.push(("sub", sub));
         }
-        let title_args = graphics_call_args(heap, interner, &[], &title_named);
+        let named = local_named(title_named);
+        let title_args = call_args(heap, interner, &[], &named);
+        roots.protect(title_args);
         title_primitive(heap, interner, title_args, caller_env)?;
     }
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
+}
+
+fn condition_error(message: &str) -> RSignal {
+    RSignal::Error(EvalError::Condition(message.to_string()))
 }

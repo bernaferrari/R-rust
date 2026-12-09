@@ -33,7 +33,6 @@ pub type LayoutResult<T> = Result<T, String>;
 /// decimal literals 10.8/14.4, and the difference is observable in
 /// par("mai")-style conversions).
 const POINTSIZE: f64 = 12.0;
-const CRA: [f64; 2] = [0.9 * POINTSIZE, 1.2 * POINTSIZE];
 /// Inches per raster unit (72 dpi device).
 const IPR: [f64; 2] = [1.0 / 72.0, 1.0 / 72.0];
 /// Nominal page in raster units (7in x 7in at 72 dpi).
@@ -125,6 +124,9 @@ pub struct LayoutState {
     plt: [f64; 4],
     pin: [f64; 2],
     p_units: RegionUnits,
+    /// The device's nominal pointsize — `cra` is 0.9/1.2 of it exactly
+    /// as the PDF/PostScript/Cairo device constructors arrange.
+    pointsize: f64,
 }
 
 impl Default for LayoutState {
@@ -167,6 +169,7 @@ impl Default for LayoutState {
             plt: [0.0; 4],
             pin: [0.0; 2],
             p_units: RegionUnits::Relative,
+            pointsize: POINTSIZE,
         };
         state.reset_nominal(1.0, 1.0, 1.0);
         state
@@ -272,7 +275,7 @@ impl LayoutState {
     fn map_ndc2dev(&mut self, cexbase: f64, mex: f64, font_scale: f64) {
         // Geometry is refreshed by the callers (the device cannot be
         // queried during instance construction).
-        let cra_height = CRA[1] * font_scale;
+        let cra_height = self.cra()[1] * font_scale;
         let (width, height) = (self.width, self.height);
         self.x_ndc_per_inch = 1.0 / (width * IPR[0]).abs();
         self.y_ndc_per_inch = 1.0 / (height * IPR[1]).abs();
@@ -994,8 +997,11 @@ impl LayoutState {
             "csi" => ParValue::Real(vec![
                 self.y_dev_to_inches(1.0 * self.y_ndc_per_char * self.height),
             ]),
-            "cra" => ParValue::Real(CRA.to_vec()),
-            "cin" => ParValue::Real(vec![CRA[0] * IPR[0], CRA[1] * IPR[1]]),
+            "cra" => ParValue::Real(self.cra().to_vec()),
+            "cin" => {
+                let cra = self.cra();
+                ParValue::Real(vec![cra[0] * IPR[0], cra[1] * IPR[1]])
+            }
             "xaxp" => ParValue::Real(self.xaxp.to_vec()),
             "yaxp" => ParValue::Real(self.yaxp.to_vec()),
             "mfrow" | "mfcol" => ParValue::Integer(vec![self.numrows, self.numcols]),
@@ -1021,9 +1027,25 @@ impl LayoutState {
     /// and plot region (GNU's ldexp overflow-safe form).
     pub fn query_cxy(&self, usr: [f64; 4]) -> ParValue {
         let span = |hi: f64, lo: f64| hi * 0.5 - lo * 0.5;
+        let cra = self.cra();
         ParValue::Real(vec![
-            CRA[0] * IPR[0] / self.pin[0] * span(usr[1], usr[0]) * 2.0,
-            CRA[1] * IPR[1] / self.pin[1] * span(usr[3], usr[2]) * 2.0,
+            cra[0] * IPR[0] / self.pin[0] * span(usr[1], usr[0]) * 2.0,
+            cra[1] * IPR[1] / self.pin[1] * span(usr[3], usr[2]) * 2.0,
         ])
+    }
+
+    /// The device character raster size exactly as `dev->cra`.
+    pub fn cra(&self) -> [f64; 2] {
+        [0.9 * self.pointsize, 1.2 * self.pointsize]
+    }
+
+    /// The device's nominal pointsize.
+    pub fn pointsize(&self) -> f64 {
+        self.pointsize
+    }
+
+    /// Install a device pointsize (device construction only).
+    pub fn set_pointsize(&mut self, pointsize: f64) {
+        self.pointsize = pointsize;
     }
 }

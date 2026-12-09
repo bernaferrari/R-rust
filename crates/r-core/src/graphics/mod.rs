@@ -7,4 +7,5 @@ pub mod layout;
 pub mod state;
 
 pub use state::GraphicsParState;
+pub mod axis_scales;
 pub mod pretty;

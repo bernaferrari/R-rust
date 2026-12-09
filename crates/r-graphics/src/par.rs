@@ -10,45 +10,9 @@ use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{
-    PAR_NAMES, PAR_READONLY, copy_with_attrib, eval_args, eval_matched_args_dots, logical_scalar,
-    pairlist_parts, parvalue_of, raw_args, reals_of_value,
+    copy_with_attrib, eval_args, eval_matched_args_dots, logical_scalar, pairlist_parts,
+    reals_of_value,
 };
-
-pub fn par_default(name: &str) -> Vec<f64> {
-    match name {
-        "mar" => vec![5.1, 4.1, 4.1, 2.1],
-        "mai" => vec![1.02, 0.82, 0.82, 0.42],
-        "las" | "adj" | "ann" | "ask" | "err" | "font" | "lty" | "new" | "pty" | "smo" | "xlog"
-        | "ylog" | "xpd" => vec![0.0],
-        "cex" | "cex.axis" | "cex.lab" | "cex.main" | "cex.sub" | "crt" | "lheight" | "ljoin"
-        | "mkh" | "tck" => vec![1.0],
-        "ps" => vec![12.0],
-        "mex" | "font.axis" | "font.lab" | "font.main" | "font.sub" | "lwd" | "pch" => vec![1.0],
-        "mfrow" | "mfcol" => vec![1.0, 1.0],
-        "mfg" => vec![1.0, 1.0, 1.0, 1.0],
-        "mgp" => vec![3.0, 1.0, 0.0],
-        "oma" | "omd" | "omi" => vec![0.0, 0.0, 0.0, 0.0],
-        "lab" => vec![5.0, 5.0, 7.0],
-        "srt" | "ylbias" => vec![0.0],
-        "tcl" => vec![-0.5],
-        "lmitre" => vec![10.0],
-        _ => vec![0.0],
-    }
-}
-
-pub fn par_get(heap: &Heap, name: &str) -> Vec<f64> {
-    // The dumb-parameter reading exactly as the naive machine's: the
-    // cascade answers region-coupled names, everything else falls to
-    // GNU's defaults — typing is reconstructed at object construction.
-    match heap.graphics.query(name) {
-        Some(r_core::graphics::layout::ParValue::Real(values)) => values,
-        Some(r_core::graphics::layout::ParValue::Integer(values))
-        | Some(r_core::graphics::layout::ParValue::Logical(values)) => {
-            values.iter().map(|v| f64::from(*v)).collect()
-        }
-        _ => par_default(name),
-    }
-}
 
 /// Render a cascade answer as a typed object exactly as GNU's par
 /// typing — logicals and integers keep their types through the query.
@@ -71,7 +35,7 @@ pub fn parvalue_obj(
 pub fn par_query_obj(heap: &mut Heap, interner: &mut SymbolInterner, name: &str) -> ValueId {
     match heap.graphics.query(name) {
         Some(value) => parvalue_obj(heap, interner, value),
-        None => real_obj(heap, par_default(name)),
+        None => ValueId::NIL,
     }
 }
 
@@ -214,127 +178,140 @@ pub fn par_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let raw = raw_args(heap, args);
-    // Empty form: the full parameter list.
-    if raw.is_empty() {
-        let mut entries: Vec<(&str, ValueId)> = Vec::new();
-        for name in PAR_NAMES {
-            let values = par_get(heap, name);
-            let obj = real_obj(heap, values);
-            entries.push((name, obj));
-        }
-        let entries_owned: Vec<(String, ValueId)> = entries
-            .into_iter()
-            .map(|(n, v)| (n.to_string(), v))
-            .collect();
-        return named_list_owned(heap, interner, entries_owned);
-    }
-    // Tagged no.readonly form.
-    if raw.len() == 1 {
-        if let Some(RObject::Pairlist { .. }) = heap.object(args) {}
-        let is_no_readonly = match heap.object(args) {
-            Some(RObject::Pairlist { tag, .. }) => {
-                matches!(heap.object(*tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "no.readonly")
-            }
-            _ => false,
-        };
-        if is_no_readonly {
-            let v = eval(heap, interner, raw[0], caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            let drop_ro = logical_scalar(heap, v);
-            let mut entries_owned: Vec<(String, ValueId)> = Vec::new();
-            for name in PAR_NAMES {
-                if drop_ro && PAR_READONLY.contains(name) {
-                    continue;
-                }
-                let values = par_get(heap, name);
-                let obj = real_obj(heap, values);
-                entries_owned.push((name.to_string(), obj));
-            }
-            return named_list_owned(heap, interner, entries_owned);
-        }
-    }
-    // Named setters: mar = c(...) forms — every argument tagged.
-    let mut setters: Vec<(String, ValueId)> = Vec::new();
-    let mut positional: Vec<ValueId> = Vec::new();
+    use crate::par_specify::{GNU_PARS, GNU_PARS_READONLY};
+    // par <- function(..., no.readonly = FALSE): evaluate the call's
+    // arguments exactly as list(...) would, peeling the exact-tagged
+    // no.readonly formal.
+    let roots = heap.eval.eval_roots.frame();
+    let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
+    let mut no_readonly = false;
     let mut cursor = args;
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let tname = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        let vpre = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, vpre)?;
-        match tname {
-            Some(n) if !n.is_empty() => setters.push((n, v)),
-            _ => positional.push(v),
-        }
-        cursor = next;
-    }
-    if !setters.is_empty() {
-        let mut prior: Vec<(String, ValueId)> = Vec::new();
-        for (name, v) in &setters {
-            if PAR_READONLY.contains(&name.as_str()) {
-                return Err(RSignal::Error(EvalError::TypeError(
-                    "read-only graphical parameter",
-                )));
-            }
-            let old_obj = par_query_obj(heap, interner, name);
-            prior.push((name.clone(), old_obj));
-            let value = parvalue_of(heap, interner, *v)
-                .ok_or(RSignal::Error(EvalError::TypeError("invalid par value")))?;
-            heap.graphics
-                .apply(name, &value)
-                .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
-        }
-        heap.eval.visible = false;
-        return named_list_owned(heap, interner, prior);
-    }
-    // Named list restore: par(oldpar) applies every non-readonly entry
-    // and returns the prior values invisibly, matching GNU.
-    if let Some(&first) = positional.first()
-        && let Some(RObject::List(items)) = heap.object(first).cloned()
-    {
-        let list_names = get_attrib(heap, interner, first, "names")
-            .map(|id| string_vec(heap, interner, id))
-            .unwrap_or_default();
-        let mut prior: Vec<(String, ValueId)> = Vec::new();
-        for (name, v) in list_names.into_iter().zip(items) {
-            if name.is_empty() || PAR_READONLY.contains(&name.as_str()) {
-                continue;
-            }
-            let old_obj = par_query_obj(heap, interner, &name);
-            prior.push((name.clone(), old_obj));
-            if let Some(value) = parvalue_of(heap, interner, v) {
-                let _ = heap.graphics.apply(&name, &value);
+        if car != ValueId::MISSING {
+            let vpre = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, vpre)?;
+            roots.protect(v);
+            if tname.as_deref() == Some("no.readonly") {
+                no_readonly = logical_scalar(heap, v);
+            } else {
+                items.push((tname.filter(|n| !n.is_empty()), v));
             }
         }
-        heap.eval.visible = false;
-        return named_list_owned(heap, interner, prior);
-    }
-    // Character vector reads: one string or several.
-    if let Some(first) = positional.first() {
-        let names = string_vec(heap, interner, *first);
-        if names.len() == 1 {
-            return Ok(par_query_obj(heap, interner, &names[0]));
+        if cdr == ValueId::NIL {
+            break;
         }
-        if !names.is_empty() {
-            let mut entries_owned: Vec<(String, ValueId)> = Vec::new();
-            for name in &names {
-                let obj = par_query_obj(heap, interner, name);
-                entries_owned.push((name.clone(), obj));
+        cursor = cdr;
+    }
+    let mut single = false;
+    // args as (name, value); `named` mirrors !is.null(names(args)).
+    let mut entries: Vec<(String, ValueId)>;
+    let mut named;
+    if items.is_empty() {
+        entries = GNU_PARS
+            .iter()
+            .filter(|name| !no_readonly || !GNU_PARS_READONLY.contains(name))
+            .map(|name| {
+                let text = interner.intern_string(name);
+                (String::new(), heap.alloc(RObject::String(vec![text])))
+            })
+            .collect();
+        named = false;
+    } else {
+        named = items.iter().any(|(tag, _)| tag.is_some());
+        entries = items
+            .iter()
+            .map(|(tag, v)| (tag.clone().unwrap_or_default(), *v))
+            .collect();
+        let all_character = items
+            .iter()
+            .all(|(_, v)| matches!(heap.object(*v), Some(RObject::String(_))));
+        if all_character {
+            // as.list(unlist(args)): one element per string, names
+            // following unlist's tag/tagN rule.
+            let mut flat = Vec::new();
+            for (tag, v) in &items {
+                let strings = string_vec(heap, interner, *v);
+                let elem_names = get_attrib(heap, interner, *v, "names")
+                    .map(|id| string_vec(heap, interner, id));
+                let n = strings.len();
+                for (j, text) in strings.into_iter().enumerate() {
+                    let inner = elem_names
+                        .as_ref()
+                        .and_then(|names| names.get(j).cloned())
+                        .unwrap_or_default();
+                    let name = match tag {
+                        Some(t) if !inner.is_empty() => format!("{t}.{inner}"),
+                        Some(t) if n == 1 => t.clone(),
+                        Some(t) => format!("{t}{}", j + 1),
+                        None => inner,
+                    };
+                    let sym = interner.intern_string(&text);
+                    let obj = heap.alloc(RObject::String(vec![sym]));
+                    roots.protect(obj);
+                    flat.push((name, obj));
+                }
             }
-            return named_list_owned(heap, interner, entries_owned);
+            named = flat.iter().any(|(name, _)| !name.is_empty())
+                || items.iter().any(|(tag, _)| tag.is_some());
+            entries = flat;
+        }
+        if entries.len() == 1 {
+            let only = entries[0].1;
+            match heap.object(only).cloned() {
+                Some(RObject::List(list)) => {
+                    let names = get_attrib(heap, interner, only, "names")
+                        .map(|id| string_vec(heap, interner, id));
+                    named = names.is_some();
+                    let names = names.unwrap_or_default();
+                    entries = list
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| (names.get(i).cloned().unwrap_or_default(), *v))
+                        .collect();
+                }
+                _ if only == ValueId::NIL => {
+                    entries = Vec::new();
+                    named = false;
+                }
+                _ => {
+                    if !named {
+                        single = true;
+                    }
+                }
+            }
         }
     }
-    Ok(ValueId::NIL)
+    // C_par: tagged entries query-then-specify, character entries query.
+    let mut out: Vec<(String, ValueId)> = Vec::with_capacity(entries.len());
+    for (tag, val) in entries {
+        if !tag.is_empty() {
+            let old = crate::par_specify::query(heap, interner, &tag);
+            roots.protect(old);
+            crate::par_specify::specify(heap, interner, &tag, val)?;
+            out.push((tag, old));
+        } else if let Some(RObject::String(values)) = heap.object(val)
+            && let Some(&first) = values.first()
+            && !interner.string_text(first).is_empty()
+        {
+            let name = interner.string_text(first).to_owned();
+            let old = crate::par_specify::query(heap, interner, &name);
+            roots.protect(old);
+            out.push((name, old));
+        } else {
+            out.push((String::new(), ValueId::NIL));
+        }
+    }
+    if single {
+        heap.eval.visible = true;
+        return Ok(out.first().map(|(_, v)| *v).unwrap_or(ValueId::NIL));
+    }
+    let value = named_list_owned(heap, interner, out)?;
+    heap.eval.visible = !named;
+    Ok(value)
 }
 
 /// named_list from owned keys — the par machine's list shape.
@@ -416,6 +393,14 @@ pub fn plot_new_primitive(
         )));
     }
     heap.graphics.commit_plot_figure(transition);
+    // C_plot_new: linear axes and the unit window on both axes.
+    for name in ["xlog", "ylog"] {
+        heap.graphics
+            .apply(name, &r_core::graphics::layout::ParValue::Logical(vec![0]))
+            .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
+    }
+    g_scale_axis(heap, 0.0, 1.0, 1, None, None)?;
+    g_scale_axis(heap, 0.0, 1.0, 2, None, None)?;
     // The layout's own decision exactly as GNU's GNewPlot — reuse
     // paths and mid-grid steps keep the page, first figures and
     // post-wrap frames clear.
@@ -444,14 +429,59 @@ pub fn transition_would_commit(heap: &Heap) -> bool {
     true
 }
 
-/// plot.window(xlim, ylim) — install the user coordinate system exactly
-/// as GNU: usr takes the limits with the xaxs/yaxs 4% extension.
+/// GScale for one axis against the live par state: `lab`, `[xy]axs` and
+/// `[xy]log` read through the cascade (inline overrides supplied by the
+/// caller), the result stored exactly as GScale's usr/logusr/axp.
+pub(crate) fn g_scale_axis(
+    heap: &mut Heap,
+    min: f64,
+    max: f64,
+    axis: i32,
+    style_override: Option<char>,
+    lab_override: Option<i32>,
+) -> Result<(), RSignal> {
+    use r_core::graphics::layout::ParValue;
+    let is_x = axis == 1 || axis == 3;
+    let n = lab_override.unwrap_or_else(|| match heap.graphics.query("lab") {
+        Some(ParValue::Integer(lab)) if lab.len() == 3 => {
+            if is_x {
+                lab[0]
+            } else {
+                lab[1]
+            }
+        }
+        _ => 5,
+    });
+    let style = style_override.unwrap_or_else(|| {
+        match heap.graphics.query(if is_x { "xaxs" } else { "yaxs" }) {
+            Some(ParValue::String(text)) => text.chars().next().unwrap_or('r'),
+            _ => 'r',
+        }
+    });
+    let log = heap
+        .graphics
+        .logical_override(if is_x { "xlog" } else { "ylog" });
+    let mut warnings = Vec::new();
+    let result =
+        r_core::graphics::axis_scales::g_scale(min, max, axis, n, style, log, &mut warnings);
+    for message in warnings {
+        crate::par_specify::warn(heap, message);
+    }
+    let scale = result.map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+    heap.graphics.set_axis_scale(is_x, &scale);
+    Ok(())
+}
+
+/// plot.window(xlim, ylim, log = "", asp = NA, ...) — C_plot_window:
+/// the log flags, the asp-adjusted limits and GScale on both axes, with
+/// xaxs/yaxs/lab honoured inline exactly as ProcessInlinePars.
 pub fn plot_window_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    use r_core::graphics::layout::ParValue;
     let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
@@ -459,63 +489,125 @@ pub fn plot_window_primitive(
         caller_env,
         &["xlim", "ylim", "log", "asp"],
     )?;
-    let limits = |i: usize| {
-        slots[i]
-            .and_then(|value| reals_of_value(heap, value).ok())
-            .unwrap_or_default()
-    };
-    let xlim = limits(0);
-    let ylim = limits(1);
-    if xlim.len() < 2 || ylim.len() < 2 {
-        return Err(RSignal::Error(EvalError::TypeError(
-            "plot.window requires two-element limits",
-        )));
-    }
-    // xaxs/yaxs exactly as GNU: "r" extends each side 4%, "i" keeps
-    // the exact limits. The style reads through the par cascade.
-    let style = |name: &str| -> String {
-        if let Some(value) = dots_value(&dots, name)
-            && let Some(RObject::String(values)) = heap.object(value)
-            && let Some(&text) = values.first()
-        {
-            return interner.string_text(text).to_owned();
-        }
-        match heap.graphics.query(name) {
-            Some(r_core::graphics::layout::ParValue::String(text)) => text,
-            _ => "r".to_string(),
-        }
-    };
-    // GNU's GPlotWindow zero-range arrangement: a degenerate limit is
-    // first opened to a finite interval — unit width around zero and
-    // ±0.4*|x| otherwise — and the regular xaxs/yaxs extension then
-    // applies. Thus plot(1, 1)'s default "r" window is 1 ± 0.432 exactly.
-    let nonzero = |lo: f64, hi: f64| {
-        if lo == hi {
-            if lo == 0.0 {
-                (lo - 1.0, hi + 1.0)
-            } else {
-                (lo - 0.4 * lo.abs(), hi + 0.4 * hi.abs())
+    let err = |message: String| RSignal::Error(EvalError::Condition(message));
+    let limits = |heap: &Heap, slot: Option<ValueId>, what: &str| -> Result<(f64, f64), RSignal> {
+        let value =
+            slot.ok_or_else(|| err(format!("argument \"{what}\" is missing, with no default")))?;
+        match heap.object(value) {
+            Some(RObject::Integer(v)) if v.len() == 2 => {
+                if v[0] == r_core::object::NA_INTEGER || v[1] == r_core::object::NA_INTEGER {
+                    return Err(err(format!("NAs not allowed in '{what}'")));
+                }
+                Ok((f64::from(v[0]), f64::from(v[1])))
             }
-        } else {
-            (lo, hi)
+            Some(RObject::Real(v)) if v.len() == 2 => {
+                if !v[0].is_finite() || !v[1].is_finite() {
+                    return Err(err(format!("need finite '{what}' values")));
+                }
+                Ok((v[0], v[1]))
+            }
+            Some(RObject::Logical(v)) if v.len() == 2 => {
+                if v[0] == r_core::object::NA_INTEGER || v[1] == r_core::object::NA_INTEGER {
+                    return Err(err(format!("need finite '{what}' values")));
+                }
+                Ok((f64::from(v[0]), f64::from(v[1])))
+            }
+            _ => Err(err(format!("invalid '{what}' value"))),
         }
     };
-    let extend = |lo: f64, hi: f64, style: &str| {
-        let (lo, hi) = nonzero(lo, hi);
-        if style == "i" {
-            (lo, hi)
-        } else {
-            let span = hi - lo;
-            (lo - 0.04 * span, hi + 0.04 * span)
+    let (xmin, xmax) = limits(heap, slots[0], "xlim")?;
+    let (ymin, ymax) = limits(heap, slots[1], "ylim")?;
+    let log_text = match slots[2] {
+        None => String::new(),
+        Some(value) => match heap.object(value) {
+            Some(RObject::String(values)) if !values.is_empty() => {
+                interner.string_text(values[0]).to_owned()
+            }
+            _ => {
+                return Err(err("\"log=\" specification must be character".to_string()));
+            }
+        },
+    };
+    let mut logscale = false;
+    for (offset, ch) in log_text.char_indices() {
+        match ch {
+            'x' | 'y' => {
+                heap.graphics
+                    .apply(
+                        if ch == 'x' { "xlog" } else { "ylog" },
+                        &ParValue::Logical(vec![1]),
+                    )
+                    .map_err(err)?;
+                logscale = true;
+            }
+            _ => {
+                return Err(err(format!(
+                    "invalid \"log={}\" specification",
+                    &log_text[offset..]
+                )));
+            }
+        }
+    }
+    let asp = if logscale {
+        f64::NAN
+    } else {
+        match slots[3] {
+            Some(value) => crate::par_specify::as_real(heap, interner, value),
+            None => f64::NAN,
         }
     };
-    let (x0, x1) = extend(xlim[0], xlim[1], &style("xaxs"));
-    let (y0, y1) = extend(ylim[0], ylim[1], &style("yaxs"));
-    heap.graphics
-        .apply(
-            "usr",
-            &r_core::graphics::layout::ParValue::Real(vec![x0, x1, y0, y1]),
-        )
-        .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
+    // ProcessInlinePars: the inline xaxs/yaxs/lab this call reads.
+    let inline_char = |name: &str| -> Option<char> {
+        let value = dots_value(&dots, name)?;
+        match heap.object(value) {
+            Some(RObject::String(values)) => values
+                .first()
+                .and_then(|s| interner.string_text(*s).chars().next()),
+            _ => None,
+        }
+    };
+    let xaxs = inline_char("xaxs");
+    let yaxs = inline_char("yaxs");
+    let lab = dots_value(&dots, "lab").and_then(|value| reals_of_value(heap, value).ok());
+    let lab_x = lab.as_ref().and_then(|v| v.first()).map(|v| *v as i32);
+    let lab_y = lab.as_ref().and_then(|v| v.get(1)).map(|v| *v as i32);
+    if (heap.graphics.logical_override("xlog") && (xmin < 0.0 || xmax < 0.0))
+        || (heap.graphics.logical_override("ylog") && (ymin < 0.0 || ymax < 0.0))
+    {
+        return Err(err("Logarithmic axis must have positive limits".to_string()));
+    }
+    if asp.is_finite() && asp > 0.0 {
+        let pin = match heap.graphics.query("pin") {
+            Some(ParValue::Real(v)) if v.len() == 2 => v,
+            _ => vec![1.0, 1.0],
+        };
+        let (pin1, pin2) = (pin[0], pin[1]);
+        let xdelta = (xmax - xmin).abs() / asp;
+        let ydelta = (ymax - ymin).abs();
+        let (mut xadd, mut yadd);
+        if xdelta == 0.0 && ydelta == 0.0 {
+            xadd = (if xmin == 0.0 { 1.0 } else { 0.4 }) * asp;
+            yadd = xadd;
+            xadd *= asp;
+        } else {
+            let xscale = pin1 / xdelta;
+            let yscale = pin2 / ydelta;
+            let scale = if xscale < yscale { xscale } else { yscale };
+            xadd = 0.5 * (pin1 / scale - xdelta) * asp;
+            yadd = 0.5 * (pin2 / scale - ydelta);
+        }
+        if xmax < xmin {
+            xadd *= -1.0;
+        }
+        if ymax < ymin {
+            yadd *= -1.0;
+        }
+        g_scale_axis(heap, xmin - xadd, xmax + xadd, 1, xaxs, lab_x)?;
+        g_scale_axis(heap, ymin - yadd, ymax + yadd, 2, yaxs, lab_y)?;
+    } else {
+        g_scale_axis(heap, xmin, xmax, 1, xaxs, lab_x)?;
+        g_scale_axis(heap, ymin, ymax, 2, yaxs, lab_y)?;
+    }
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }

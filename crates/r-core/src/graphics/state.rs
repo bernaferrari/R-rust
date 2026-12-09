@@ -19,6 +19,42 @@ fn default_logical(name: &str) -> Option<bool> {
     }
 }
 
+/// GNU's GInit/GReset defaults for the parameters stored verbatim, typed
+/// exactly as par.c's Query renders them. Region-coupled parameters are
+/// answered by the layout cascade before this table is consulted.
+fn gnu_default(name: &str) -> Option<ParValue> {
+    let real = |v: f64| Some(ParValue::Real(vec![v]));
+    let int = |v: i32| Some(ParValue::Integer(vec![v]));
+    let text = |v: &str| Some(ParValue::String(v.to_owned()));
+    match name {
+        "adj" => real(0.5),
+        "cex.axis" | "cex.lab" | "cex.sub" | "lheight" | "lwd" | "smo" => real(1.0),
+        "cex.main" => real(1.2),
+        "crt" | "srt" => real(0.0),
+        "lmitre" => real(10.0),
+        "mkh" => real(0.001),
+        "tck" => Some(ParValue::Real(vec![f64::from_bits(
+            crate::object::NA_REAL_BITS,
+        )])),
+        "tcl" => real(-0.5),
+        "ylbias" => real(0.2),
+        "mgp" => Some(ParValue::Real(vec![3.0, 1.0, 0.0])),
+        "usr" => Some(ParValue::Real(vec![0.0, 1.0, 0.0, 1.0])),
+        "err" | "las" => int(0),
+        "font" | "font.axis" | "font.lab" | "font.sub" | "pch" => int(1),
+        "font.main" => int(2),
+        "lab" => Some(ParValue::Integer(vec![5, 5, 7])),
+        "bty" => text("o"),
+        "col" | "col.axis" | "col.lab" | "col.main" | "col.sub" | "fg" => text("black"),
+        "family" => text(""),
+        "lend" | "ljoin" => text("round"),
+        "lty" => text("solid"),
+        "xaxs" | "yaxs" => text("r"),
+        "xaxt" | "yaxt" => text("s"),
+        _ => default_logical(name).map(|v| ParValue::Logical(vec![i32::from(v)])),
+    }
+}
+
 /// The whole par/device state a session carries — one device per
 /// session exactly as the portable contract's single render target.
 #[derive(Debug)]
@@ -448,6 +484,12 @@ impl GraphicsParState {
             }
         }
         self.device_slots[current_index] = DeviceSlot::Banked(Box::new(banked));
+        // A new device starts from GInit's parameter set exactly as GNU's
+        // baseCallback(GE_InitState) arranges — nothing leaks from the
+        // device it displaced.
+        self.layout = LayoutState::default();
+        self.overrides.clear();
+        self.pending_mfg_before_first_plot = false;
         self.set_device_size(width, height);
         if let DeviceKind::PostScript {
             x_offset, y_offset, ..
@@ -722,6 +764,18 @@ impl GraphicsParState {
             Some(ParValue::Real(values)) if values.len() == 4 => values,
             _ => vec![0.0, 1.0, 0.0, 1.0],
         };
+        // GNU's GConvert maps log axes through logusr: par("usr") already
+        // reports the log10 limits, so the data value is log10'd here.
+        let x = if self.logical_override("xlog") {
+            x.log10()
+        } else {
+            x
+        };
+        let y = if self.logical_override("ylog") {
+            y.log10()
+        } else {
+            y
+        };
         let plot = self.layout.regions().plot;
         let x_frac = (x - usr[0]) / (usr[1] - usr[0]);
         let y_frac = (y - usr[2]) / (usr[3] - usr[2]);
@@ -792,8 +846,85 @@ impl GraphicsParState {
         self.layout.set_axp(horizontal, axp);
     }
 
+    /// Install one axis' GScale result exactly as GScale stores usr,
+    /// logusr and the GAxisPars coverage. `usr` is kept in par("usr")'s
+    /// presentation (logusr on log axes).
+    pub fn set_axis_scale(&mut self, is_x: bool, scale: &super::axis_scales::AxisScale) {
+        let log = self.logical_override(if is_x { "xlog" } else { "ylog" });
+        let mut usr = match self.query("usr") {
+            Some(ParValue::Real(values)) if values.len() == 4 => values,
+            _ => vec![0.0, 1.0, 0.0, 1.0],
+        };
+        let pair = if log { scale.logusr } else { scale.usr };
+        let offset = if is_x { 0 } else { 2 };
+        usr[offset] = pair[0];
+        usr[offset + 1] = pair[1];
+        self.overrides.insert("usr".into(), ParValue::Real(usr));
+        self.layout.set_axp(is_x, scale.axp);
+    }
+
+    /// The device's nominal pointsize (`ps` before any par(ps=)).
+    pub fn device_pointsize(&self) -> f64 {
+        self.layout.pointsize()
+    }
+
+    /// Install the device's nominal pointsize at construction exactly as
+    /// the device's `cra`/`startps` fields arrange.
+    pub fn set_device_pointsize(&mut self, pointsize: f64) {
+        self.layout.set_pointsize(pointsize);
+        self.layout.refresh(self.cexbase(), self.mex(), 1.0);
+    }
+
+    /// The device's background exactly as GInit's `bg = dev->startfill`.
+    fn device_background_name(&self) -> &'static str {
+        if self.device_file.is_none() {
+            return "transparent";
+        }
+        match &self.device_kind {
+            DeviceKind::Png | DeviceKind::Svg => "white",
+            DeviceKind::Pdf { .. } => "transparent",
+            DeviceKind::PostScript { bg, .. } => {
+                if bg.a == 0 {
+                    "transparent"
+                } else if *bg == Color::WHITE {
+                    "white"
+                } else {
+                    "transparent"
+                }
+            }
+        }
+    }
+
     pub fn query(&self, name: &str) -> Option<ParValue> {
         match name {
+            "ps" => Some(
+                self.overrides
+                    .get("ps")
+                    .cloned()
+                    .unwrap_or_else(|| ParValue::Integer(vec![self.layout.pointsize() as i32])),
+            ),
+            "bg" => Some(
+                self.overrides
+                    .get("bg")
+                    .cloned()
+                    .unwrap_or_else(|| ParValue::String(self.device_background_name().into())),
+            ),
+            "cxy" => {
+                let usr = match self.query("usr") {
+                    Some(ParValue::Real(values)) if values.len() == 4 => values,
+                    _ => vec![0.0, 1.0, 0.0, 1.0],
+                };
+                // GNU reads dpptr->usr — data units, 10^logusr on log axes.
+                let lin = |v: f64, log: bool| if log { 10f64.powf(v) } else { v };
+                let xlog = self.logical_override("xlog");
+                let ylog = self.logical_override("ylog");
+                Some(self.layout.query_cxy([
+                    lin(usr[0], xlog),
+                    lin(usr[1], xlog),
+                    lin(usr[2], ylog),
+                    lin(usr[3], ylog),
+                ]))
+            }
             "page" => Some(ParValue::Logical(vec![i32::from(self.starts_new_page())])),
             "new" => Some(ParValue::Logical(vec![i32::from(
                 self.logical_override("new"),
@@ -826,7 +957,7 @@ impl GraphicsParState {
                 if let Some(value) = self.overrides.get(name) {
                     return Some(value.clone());
                 }
-                default_logical(name).map(|v| ParValue::Logical(vec![i32::from(v)]))
+                gnu_default(name)
             }
         }
     }
@@ -855,6 +986,14 @@ impl GraphicsParState {
                     self.layout.set_pty(text)?;
                 } else {
                     return Err("invalid value specified for graphical parameter \"pty\"".into());
+                }
+            }
+            "xaxp" | "yaxp" => {
+                if let ParValue::Real(values) = value
+                    && values.len() == 3
+                {
+                    self.layout
+                        .set_axp(name == "xaxp", [values[0], values[1], values[2]]);
                 }
             }
             "mfrow" | "mfcol" => {

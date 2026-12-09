@@ -2295,128 +2295,6 @@ fn kernsmooth_linbin(
     foreign_copyback_result(heap, interner, tagged, values, &[(6, bins)])
 }
 
-fn ge_pretty(lo: &mut f64, up: &mut f64, ndiv: &mut i32) -> Result<(), RSignal> {
-    if *ndiv <= 0 {
-        return Err(EvalError::Condition(format!(
-            "invalid axis extents [GEPretty(.,.,n={})]",
-            *ndiv
-        ))
-        .into());
-    }
-    if !lo.is_finite() || !up.is_finite() {
-        return Err(EvalError::Condition(format!(
-            "non-finite axis extents [GEPretty({},{}, n={})]",
-            *lo, *up, *ndiv
-        ))
-        .into());
-    }
-    let res = r_core::graphics::pretty::r_pretty(*lo, *up, *ndiv, 1, 0.25, 0.8, 1.7, 1.125, 2);
-    let mut ns = res.ns;
-    let mut nu = res.nu;
-    *ndiv = res.ndiv;
-    let unit = res.unit;
-    const ROUNDING_EPS: f64 = 1e-10;
-    if nu >= ns + 1.0 {
-        let mut modified = false;
-        if ns * unit < *lo - ROUNDING_EPS * unit {
-            ns += 1.0;
-            modified = true;
-        }
-        if nu > ns + 1.0 && nu * unit > *up + ROUNDING_EPS * unit {
-            nu -= 1.0;
-            modified = true;
-        }
-        if modified {
-            *ndiv = (nu - ns) as i32;
-        }
-    }
-    *lo = ns * unit;
-    *up = nu * unit;
-    Ok(())
-}
-
-fn gl_pretty(ul: &mut f64, uh: &mut f64, n: &mut i32) -> Result<(), RSignal> {
-    const LPR_SMALL: i32 = 2;
-    const LPR_MEDIUM: i32 = 3;
-    let dl = *ul;
-    let dh = *uh;
-    let mut p1 = dl.log10().ceil() as i32;
-    let mut p2 = dh.log10().floor() as i32;
-    if p2 <= p1 && dh / dl > 10.0 {
-        p1 = (dl.log10() - 0.5).ceil() as i32;
-        p2 = (dh.log10() + 0.5).floor() as i32;
-    }
-    if p2 <= p1 {
-        ge_pretty(ul, uh, n)?;
-        *n = -*n;
-    } else {
-        *ul = 10f64.powi(p1);
-        *uh = 10f64.powi(p2);
-        if p2 - p1 <= LPR_SMALL {
-            *n = 3;
-        } else if p2 - p1 <= LPR_MEDIUM {
-            *n = 2;
-        } else {
-            *n = 1;
-        }
-    }
-    Ok(())
-}
-
-fn g_axis_pars(min: &mut f64, max: &mut f64, n: &mut i32, log: bool) -> Result<(), RSignal> {
-    const EPS_FAC_2: f64 = 16.0;
-    let swap = *min > *max;
-    if swap {
-        std::mem::swap(min, max);
-    }
-    let min_o = *min;
-    let max_o = *max;
-    if log {
-        if *max > 308.0 {
-            *max = 308.0;
-            if *min > *max {
-                *min = *max;
-            }
-        }
-        if *min < -307.0 {
-            *min = -307.0;
-            if *max < *min {
-                *max = *min;
-            }
-        }
-        *min = 10f64.powf(*min);
-        *max = 10f64.powf(*max);
-        gl_pretty(min, max, n)?;
-    } else {
-        ge_pretty(min, max, n)?;
-    }
-    let t = max.abs().max(min.abs());
-    let mut tf = if t > 1.0 {
-        (t * f64::EPSILON) * EPS_FAC_2
-    } else {
-        (t * EPS_FAC_2) * f64::EPSILON
-    };
-    if tf == 0.0 {
-        tf = f64::MIN_POSITIVE;
-    }
-    if (*max - *min).abs() <= tf {
-        *min = min_o;
-        *max = max_o;
-        let eps = 0.005 * (*max - *min);
-        *min += eps;
-        *max -= eps;
-        if log {
-            *min = 10f64.powf(*min);
-            *max = 10f64.powf(*max);
-        }
-        *n = 1;
-    }
-    if swap {
-        std::mem::swap(min, max);
-    }
-    Ok(())
-}
-
 fn coerce_to_real_vec(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> Vec<f64> {
     match heap.object(id) {
         Some(RObject::Real(v)) => v.clone(),
@@ -2458,7 +2336,15 @@ pub(super) fn grdevices_gaxispars_native_adapter(
     let mut max = usr[1];
     let logflag = logical_scalar(heap, values[1]);
     let mut n = first_real(heap, values[2])? as i32;
-    g_axis_pars(&mut min, &mut max, &mut n, logflag)?;
+    r_core::graphics::axis_scales::g_axis_pars(
+        &mut min,
+        &mut max,
+        &mut n,
+        logflag,
+        0,
+        &mut Vec::new(),
+    )
+    .map_err(EvalError::Condition)?;
 
     let axp = heap.alloc(RObject::Real(vec![min, max]));
     let n_val = heap.alloc(RObject::Integer(vec![n]));
@@ -2480,7 +2366,7 @@ pub(super) fn grdevices_create_at_vector_native_adapter(
     if values.len() != 4 {
         return Err(incorrect_foreign_count("R_CreateAtVector", values.len(), 4));
     }
-    let mut axp = coerce_to_real_vec(heap, interner, values[0]);
+    let axp = coerce_to_real_vec(heap, interner, values[0]);
     let usr = coerce_to_real_vec(heap, interner, values[1]);
     if axp.len() != 3 {
         return Err(EvalError::Condition("'axp' must be numeric of length 3".to_string()).into());
@@ -2490,167 +2376,13 @@ pub(super) fn grdevices_create_at_vector_native_adapter(
     }
     let nint = first_real(heap, values[2])? as i32;
     let logflag = logical_scalar(heap, values[3]);
-
-    const SMALL_F: f64 = 100.0;
-    let mut at: Vec<f64>;
-    if !logflag || axp[2] < 0.0 {
-        let n = (axp[2].abs() + 0.25) as usize;
-        let dn = (n.max(1)) as f64;
-        let mut rng = axp[1] - axp[0];
-        at = vec![0.0; n + 1];
-        if !rng.is_finite() {
-            let at_ = axp[0] / dn;
-            rng = axp[1] / dn - at_;
-            let small = rng.abs() / SMALL_F;
-            let n2 = n / 2;
-            for (i, slot) in at.iter_mut().enumerate().take(n2 + 1) {
-                let a_i = axp[0] + (i as f64) * rng;
-                *slot = if a_i.abs() < small { 0.0 } else { a_i };
-            }
-            for i2 in 0..(n - n2) {
-                let i = n - i2;
-                let a_i = axp[1] - (i2 as f64) * rng;
-                at[i] = if a_i.abs() < small { 0.0 } else { a_i };
-            }
-        } else {
-            let small = rng.abs() / SMALL_F / dn;
-            for (i, slot) in at.iter_mut().enumerate() {
-                let a_i = axp[0] + ((i as f64) / dn) * rng;
-                *slot = if a_i.abs() < small { 0.0 } else { a_i };
-            }
-        }
-    } else {
-        let mut reversed = false;
-        let mut umin = usr[0];
-        let mut umax = usr[1];
-        let mode = (axp[2] + 0.5) as i32;
-        if umin > umax {
-            reversed = axp[0] > axp[1];
-            if reversed {
-                umin = usr[1];
-                umax = usr[0];
-                axp.swap(0, 1);
-            }
-        }
-        let fuzz_lo = 1.0 - 1e-12;
-        if (umin * fuzz_lo).abs() > 0.0 {
-            umin *= fuzz_lo;
-        }
-        let fuzz_hi = 1.0 + 1e-12;
-        if (umax * fuzz_hi).abs() <= f64::MAX {
-            umax *= fuzz_hi;
-        }
-        let mut dn = axp[0];
-        if dn <= 0.0 {
-            return Err(EvalError::Condition(format!(
-                "CreateAtVector [log-axis()]: axp[0] = {dn} < 0!"
-            ))
-            .into());
-        }
-        at = Vec::new();
-        match mode {
-            1 => {
-                let i = (axp[1].log10().floor() - axp[0].log10().ceil() + 0.25) as i32;
-                let mut ne = if nint > 0 { i / nint } else { 1 };
-                let l10_max = umax.log10();
-                let d0_exp = l10_max - dn.log10();
-                if ne < 1 {
-                    ne = 1;
-                } else {
-                    while ne > 1 && (nint as f64) * (ne as f64) > d0_exp {
-                        ne -= 1;
-                    }
-                }
-                let k = 1 + ne / 308;
-                if k > 1 {
-                    ne = k * (ne / k);
-                }
-                let d1 = d0_exp - (nint as f64) * (ne as f64);
-                let mut d0 = dn;
-                if d1 > 5.0 {
-                    d0 = dn * 10f64.powf((d1 / 2.0).floor());
-                }
-                let rng = 10f64.powf((ne as f64) / (k as f64));
-                dn = d0;
-                while dn < umax {
-                    at.push(dn);
-                    for _ in 0..k {
-                        dn *= rng;
-                    }
-                }
-                if at.is_empty() {
-                    return Err(EvalError::Condition(
-                        "log - axis(), 'at' creation, _LARGE_ range: invalid {xy}axp or par"
-                            .to_string(),
-                    )
-                    .into());
-                }
-            }
-            2 => {
-                if 0.5 * dn >= umin {
-                    at.push(0.5 * dn);
-                }
-                loop {
-                    if dn > umax {
-                        break;
-                    }
-                    at.push(dn);
-                    if 5.0 * dn > umax {
-                        break;
-                    }
-                    at.push(5.0 * dn);
-                    dn *= 10.0;
-                }
-                if at.is_empty() {
-                    return Err(EvalError::Condition(
-                        "log - axis(), 'at' creation, _MEDIUM_ range: invalid {xy}axp or par"
-                            .to_string(),
-                    )
-                    .into());
-                }
-            }
-            3 => {
-                if 0.2 * dn >= umin {
-                    at.push(0.2 * dn);
-                }
-                if 0.5 * dn >= umin {
-                    at.push(0.5 * dn);
-                }
-                loop {
-                    if dn > umax {
-                        break;
-                    }
-                    at.push(dn);
-                    if 2.0 * dn > umax {
-                        break;
-                    }
-                    at.push(2.0 * dn);
-                    if 5.0 * dn > umax {
-                        break;
-                    }
-                    at.push(5.0 * dn);
-                    dn *= 10.0;
-                }
-                if at.is_empty() {
-                    return Err(EvalError::Condition(
-                        "log - axis(), 'at' creation, _SMALL_ range: invalid {xy}axp or par"
-                            .to_string(),
-                    )
-                    .into());
-                }
-            }
-            _ => {
-                return Err(EvalError::Condition(format!(
-                    "log - axis(), 'at' creation: INVALID {{xy}}axp[3] = {}",
-                    axp[2]
-                ))
-                .into());
-            }
-        }
-        if reversed {
-            at.reverse();
-        }
-    }
+    let at = r_core::graphics::axis_scales::create_at_vector(
+        [axp[0], axp[1], axp[2]],
+        [usr[0], usr[1]],
+        nint,
+        logflag,
+    )
+    .map_err(EvalError::Condition)?;
     Ok(heap.alloc(RObject::Real(at)))
 }
 

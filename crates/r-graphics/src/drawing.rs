@@ -26,6 +26,7 @@ pub(crate) fn plot_coordinates(
     x: Option<ValueId>,
     y: Option<ValueId>,
     labels: Option<(ValueId, ValueId)>,
+    log: Option<ValueId>,
 ) -> Result<PlotCoordinates, RSignal> {
     let x = x.ok_or(EvalError::Condition(
         "argument \"x\" is missing, with no default".into(),
@@ -33,6 +34,7 @@ pub(crate) fn plot_coordinates(
     let y = y.unwrap_or(ValueId::NIL);
     // plot() forwards normalized doubles to its glyph primitives.
     if labels.is_none()
+        && log.is_none()
         && let (Some(RObject::Real(xs)), Some(RObject::Real(ys))) = (heap.object(x), heap.object(y))
         && xs.len() == ys.len()
         && heap.get(x).is_some_and(|cell| cell.attrib == ValueId::NIL)
@@ -64,8 +66,11 @@ pub(crate) fn plot_coordinates(
     });
     let set_lab = heap.alloc(RObject::Logical(vec![i32::from(labels.is_some())]));
     let (xlab, ylab) = labels.unwrap_or((ValueId::NIL, ValueId::NIL));
-    let args =
-        crate::par::graphics_call_args(heap, interner, &[x, y, xlab, ylab], &[("setLab", set_lab)]);
+    let mut named = vec![("setLab", set_lab)];
+    if let Some(log) = log {
+        named.push(("log", log));
+    }
+    let args = crate::par::graphics_call_args(heap, interner, &[x, y, xlab, ylab], &named);
     let call = heap.alloc(RObject::Language {
         car: fun,
         cdr: args,
@@ -110,7 +115,7 @@ pub fn lines_primitive(
     for &value in slots.iter().flatten() {
         roots.protect(value);
     }
-    let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None)?;
+    let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None, None)?;
     if coords.x.is_empty() {
         return Ok(ValueId::NIL);
     }
@@ -555,7 +560,7 @@ pub fn points_primitive(
     for &value in slots.iter().flatten() {
         roots.protect(value);
     }
-    let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None)?;
+    let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None, None)?;
     if coords.x.is_empty() {
         return Ok(ValueId::NIL);
     }
@@ -1093,172 +1098,6 @@ pub fn text_extent_with_family(
         })
         .collect();
     Ok(heap.alloc(RObject::Real(measures)))
-}
-
-/// Format one tick label exactly as GNU's plain numeric reach: integral
-/// values print without the fraction, others trim trailing zeros.
-pub fn axis_label(value: f64) -> String {
-    if value == value.trunc() && value.abs() < 1e15 {
-        format!("{}", value as i64)
-    } else {
-        // GNU labels ticks with the printer's significant-digit logic —
-        // fp noise in computed positions collapses exactly as 2.5 does,
-        // never shortest-roundtrip noise.
-        r_core::print::format_real(value)
-    }
-}
-
-/// axis(side, at, labels) — GNU's axis composition: pretty-computed
-/// tick positions when absent, the axis line along the plot edge,
-/// tick marks perpendicular at tcl lines (negative outward exactly
-/// as GNU's default), and labels beyond the tick ends. Side 1 bottom,
-/// 2 left, 3 top, 4 right exactly as GAxis.
-pub fn axis_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    use r_graphics_engine::{
-        Color, DrawOperation, Path, PathCommand, PlotParameters, Point, TextAnchor,
-    };
-    let (slots, _dots) =
-        eval_matched_args_dots(heap, interner, args, caller_env, &["side", "at", "labels"])?;
-    let side = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0) as i32;
-    if !(1..=4).contains(&side) {
-        return Err(RSignal::Error(EvalError::Condition(
-            "invalid axis number".to_string(),
-        )));
-    }
-    let horizontal = side == 1 || side == 3;
-    // Tick positions: explicit at= or pretty over the usr range exactly
-    // as axp computation feeds GAxis.
-    let usr = match heap.graphics.query("usr") {
-        Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => u,
-        _ => vec![0.0, 1.0, 0.0, 1.0],
-    };
-    let at: Vec<f64> = match slots[1].and_then(|v| reals_of_value(heap, v).ok()) {
-        Some(values) if !values.is_empty() => values,
-        _ => {
-            let (lo, hi) = if horizontal {
-                (usr[0], usr[1])
-            } else {
-                (usr[2], usr[3])
-            };
-            let result = r_core::graphics::pretty::r_pretty(
-                lo,
-                hi,
-                5,
-                5_i32.div_euclid(3),
-                0.75,
-                1.5,
-                0.5 + 1.5 * 1.5,
-                2f64.powi(-20),
-                0,
-            );
-            let (start, end, ndiv) = (result.lo, result.up, result.ndiv.max(1));
-            (0..=ndiv as usize)
-                .map(|i| {
-                    if i == 0 {
-                        start
-                    } else if i == ndiv as usize {
-                        end
-                    } else {
-                        let t = i as f64 / ndiv as f64;
-                        start * (1.0 - t) + end * t
-                    }
-                })
-                .collect()
-        }
-    };
-    // GAxis clips ticks to the usr window exactly — the 4% extension
-    // means pretty positions can fall outside and never draw.
-    let (win_lo, win_hi) = if horizontal {
-        (usr[0].min(usr[1]), usr[0].max(usr[1]))
-    } else {
-        (usr[2].min(usr[3]), usr[2].max(usr[3]))
-    };
-    let at: Vec<f64> = at
-        .into_iter()
-        .filter(|v| *v >= win_lo && *v <= win_hi)
-        .collect();
-    if at.is_empty() {
-        return Ok(ValueId::NIL);
-    }
-    // GNU's GAxis records tick coverage into xaxp/yaxp exactly — grid
-    // and axTicks reconstruct positions from first/last/count-1.
-    heap.graphics
-        .set_axp(horizontal, [at[0], at[at.len() - 1], (at.len() - 1) as f64]);
-    let _plot = heap.graphics.layout.regions().plot;
-    // One margin line in raster units exactly as the 0.2in portable
-    // contract; tcl -0.5 is GNU's outward default.
-    let line = 14.4f32;
-    let tcl = -0.5f32;
-    let tick_len = tcl.abs() * line;
-    // The axis edge in y-down raster and the outward direction.
-    let mut commands = Vec::new();
-    let mut label_positions = Vec::new();
-    for value in &at {
-        if horizontal {
-            let u = *value;
-            let v = if side == 1 { usr[2] } else { usr[3] };
-            let (dx, dy) = heap.graphics.user_to_device(u, v);
-            commands.push(PathCommand::MoveTo(dx, dy));
-            // y-down: bottom outward is positive raster y, top negative.
-            let outward = if side == 1 { tick_len } else { -tick_len };
-            commands.push(PathCommand::LineTo(dx, dy + outward));
-            label_positions.push((dx, dy + outward + 0.5 * line, TextAnchor::Middle, *value));
-        } else {
-            let u = if side == 2 { usr[0] } else { usr[1] };
-            let (dx, dy) = heap.graphics.user_to_device(u, *value);
-            commands.push(PathCommand::MoveTo(dx, dy));
-            let outward = if side == 2 { -tick_len } else { tick_len };
-            commands.push(PathCommand::LineTo(dx + outward, dy));
-            label_positions.push((dx + outward - 0.35 * line, dy, TextAnchor::End, *value));
-        }
-    }
-    // The axis line itself spans the plot edge exactly as GAxis draws.
-    let (ax0, ay0, ax1, ay1) = if horizontal {
-        let v = if side == 1 { usr[2] } else { usr[3] };
-        let (x0, y0) = heap.graphics.user_to_device(usr[0], v);
-        let (x1, y1) = heap.graphics.user_to_device(usr[1], v);
-        (x0, y0, x1, y1)
-    } else {
-        let u = if side == 2 { usr[0] } else { usr[1] };
-        let (x0, y0) = heap.graphics.user_to_device(u, usr[2]);
-        let (x1, y1) = heap.graphics.user_to_device(u, usr[3]);
-        (x0, y0, x1, y1)
-    };
-    let mut line_commands = vec![PathCommand::MoveTo(ax0, ay0), PathCommand::LineTo(ax1, ay1)];
-    line_commands.extend(commands);
-    let parstroke_4 = par_stroke(heap, Color::BLACK);
-    heap.graphics.scene_mut().push(DrawOperation::Path(Path {
-        commands: line_commands,
-        stroke: parstroke_4,
-        anti_alias: true,
-        ..Default::default()
-    }));
-    let cex = match heap.graphics.query("cex") {
-        Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0],
-        _ => 1.0,
-    };
-    for (x, y, anchor, value) in label_positions {
-        heap.graphics.scene_mut().push(DrawOperation::Text {
-            text: axis_label(value),
-            position: Point { x, y },
-            params: PlotParameters {
-                font_size: (12.0 * cex) as f32,
-                text_color: Color::BLACK,
-                dpi: 72.0,
-                text_anchor: anchor,
-                ..Default::default()
-            },
-        });
-    }
-    Ok(ValueId::NIL)
 }
 
 /// box() — GNU's plot-region frame exactly: the four plot edges as
