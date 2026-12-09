@@ -192,22 +192,12 @@ fn compute_padj(padj: f64, side: i32, las: i32) -> f64 {
     if padj.is_finite() {
         return padj;
     }
+    let x_side = side == 1 || side == 3;
     match las {
-        1 => {
-            if side == 1 || side == 3 {
-                0.0
-            } else {
-                0.5
-            }
-        }
+        1 if x_side => 0.0,
+        1 => 0.5,
         2 => 0.5,
-        3 => {
-            if side == 1 || side == 3 {
-                0.5
-            } else {
-                0.0
-            }
-        }
+        3 if x_side => 0.5,
         _ => 0.0,
     }
 }
@@ -459,13 +449,12 @@ pub fn axis_primitive(
     } else {
         lab_par.get(1).copied().unwrap_or(5.0)
     } as i32;
-    let lineoff;
-    if !line.is_finite() {
-        line = mgp[2];
-        lineoff = line;
+    let lineoff = if line.is_finite() {
+        0.0
     } else {
-        lineoff = 0.0;
-    }
+        line = mgp[2];
+        line
+    };
     let lineoff = if pos.is_finite() {
         0.0
     } else {

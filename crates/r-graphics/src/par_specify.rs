@@ -321,7 +321,7 @@ pub(crate) fn lty_name(
                 *code
             } else {
                 let len = text.len();
-                if !(len >= 2 && len <= 8 && len % 2 == 0) {
+                if !((2..=8).contains(&len) && len % 2 == 0) {
                     return Err(RSignal::Error(EvalError::Condition(
                         "invalid line type: must be length 2, 4, 6 or 8".to_string(),
                     )));
