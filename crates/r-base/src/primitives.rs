@@ -202,6 +202,7 @@ pub use serialization::{
 mod splines_native;
 use splines_native::{spline_basis_native_adapter, spline_value_native_adapter};
 
+mod htest_native;
 mod stats_native;
 use stats_native::{
     approx_native_adapter, approx_test_native_adapter, arima_css_native_adapter,
@@ -1810,7 +1811,7 @@ fn call_primitive_cold(
         UNIQUE => unique_primitive(heap, interner, args, caller_env),
         WHICH => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            which_primitive(heap, operands[0])
+            which_primitive(heap, interner, operands[0])
         }
         ANY | ALL => arithmetic::any_builtin(heap, interner, id, args, caller_env),
         IFELSE => ifelse_primitive(heap, interner, args, caller_env),
@@ -3717,6 +3718,20 @@ fn call_primitive_cold(
                     }
                     ("stats", "ARIMA_CSS") => arima_css_native_adapter(heap, interner, &values),
                     ("stats", "TSconv") => tsconv_native_adapter(heap, interner, &values),
+                    ("stats", "pKendall") => htest_native::p_kendall(heap, &values),
+                    ("stats", "pRho") => htest_native::p_rho(heap, &values),
+                    ("stats", "pAnsari") => htest_native::p_ansari(heap, &values),
+                    ("stats", "qAnsari") => htest_native::q_ansari(heap, &values),
+                    ("stats", "pkolmogorov_two_exact") => {
+                        htest_native::pkolmogorov_two_exact(heap, &values)
+                    }
+                    ("stats", "pkolmogorov_two_limit") => {
+                        htest_native::pkolmogorov_two_limit(heap, &values)
+                    }
+                    ("stats", "psmirnov_exact") => htest_native::psmirnov_exact(heap, &values),
+                    ("stats", "Smirnov_sim") => {
+                        htest_native::smirnov_sim(heap, interner, &values, caller_env)
+                    }
                     ("stats", "BinDist") => {
                         foreign::stats_bindist_native_adapter(heap, interner, &values)
                     }

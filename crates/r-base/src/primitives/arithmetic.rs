@@ -2457,6 +2457,27 @@ pub fn reduction(
         }
     }
 
+    // GNU do_summary: only NULL/logical/integer/double/complex enter the
+    // arithmetic reductions; min/max additionally admit character. Every
+    // other SEXPTYPE is "invalid 'type' (<type>) of argument".
+    for &input in &inputs {
+        let object = heap.object(input);
+        let admitted = match object {
+            Some(RObject::Nil | RObject::Logical(_) | RObject::Integer(_) | RObject::Real(_)) => {
+                true
+            }
+            Some(RObject::Complex(_)) => !matches!(op, MIN | MAX),
+            Some(RObject::String(_)) => matches!(op, MIN | MAX),
+            _ => false,
+        };
+        if !admitted {
+            return Err(EvalError::Condition(format!(
+                "invalid 'type' ({}) of argument",
+                super::subset::extraction_type_name(object)
+            ))
+            .into());
+        }
+    }
     let difftime_sum = op == SUM
         && first_input.is_some_and(|source| is_difftime_classed(heap, interner, source))
         && inputs

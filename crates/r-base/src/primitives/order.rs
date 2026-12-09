@@ -1240,18 +1240,43 @@ pub fn ordering_primitive(
 
 /// `which(x)` — 1-based positions of TRUE entries, GNU exactly; NA
 /// positions drop out.
-pub fn which_primitive(heap: &mut Heap, value: ValueId) -> EvalResult {
-    match heap.object(value) {
-        Some(RObject::Logical(values)) => {
-            let out: Vec<i32> = values
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| **v != 0 && **v != r_core::object::NA_INTEGER)
-                .map(|(i, _)| (i + 1) as i32)
-                .collect();
-            Ok(heap.alloc(RObject::Integer(out)))
+/// GNU do_which: TRUE positions of a logical vector, carrying the
+/// matching subset of its names.
+pub fn which_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> EvalResult {
+    let positions: Vec<usize> = match heap.object(value) {
+        Some(RObject::Logical(values)) => values
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v == 1)
+            .map(|(i, _)| i)
+            .collect(),
+        _ => {
+            return Err(
+                EvalError::Condition("argument to 'which' is not logical".to_string()).into(),
+            );
         }
-        _ => Err(EvalError::TypeError("which requires logical").into()),
+    };
+    let names = match get_attrib(heap, interner, value, "names") {
+        Some(id) => match heap.object(id) {
+            Some(RObject::String(names)) => {
+                Some(positions.iter().map(|&i| names[i]).collect::<Vec<_>>())
+            }
+            _ => None,
+        },
+        None => None,
+    };
+    let out: Vec<i32> = positions.iter().map(|&i| (i + 1) as i32).collect();
+    let result = heap.alloc(RObject::Integer(out));
+    match names {
+        Some(names) => {
+            let names = heap.alloc(RObject::String(names));
+            copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
+        }
+        None => Ok(result),
     }
 }
 

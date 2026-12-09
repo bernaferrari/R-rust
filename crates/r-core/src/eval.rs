@@ -473,14 +473,16 @@ fn eval_symbol(
 ) -> EvalResult {
     heap.eval.visible = true;
     match env::lookup(heap, env_id, sym) {
-        Some((found_env, binding)) => {
-            // GNU's missing formal exactly — a defaultless unsupplied
-            // formal errors when forced exactly as do_usemethod's
-            // argument lattice arranges; dots forwarding never reads
-            // this path since the forwarded value is a fresh promise.
-            if binding.value == ValueId::MISSING
-                && heap.eval.missing_formals.contains(&(found_env, sym))
-            {
+        Some((_, binding)) => {
+            // GNU eval()'s SYMSXP arm: any symbol bound directly to
+            // R_MissingArg (a defaultless unsupplied formal, or a value
+            // such as `x <- quote(expr=)`) is a missing-argument error;
+            // a promise whose value is the missing arg is not. The
+            // empty-name symbol is R_MissingArg itself in GNU.
+            let is_missing_arg = binding.value == ValueId::MISSING
+                || matches!(heap.object(binding.value),
+                    Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
+            if is_missing_arg && !binding.active {
                 return Err(RSignal::from(EvalError::MissingArgument(
                     interner.symbol_name(sym).to_owned(),
                 )));

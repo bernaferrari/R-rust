@@ -486,7 +486,7 @@ pub fn data_frame_primitive(
                 row_hint = row_hint.max(rows);
             }
         } else if let Some(dim_id) = get_attrib(heap, interner, value, "dim")
-            && let Some(RObject::Integer(dims)) = heap.object(dim_id)
+            && let Some(RObject::Integer(dims)) = heap.object(dim_id).cloned()
             && dims.len() >= 2
             && !class_vector(heap, interner, value)
                 .iter()
@@ -506,6 +506,21 @@ pub fn data_frame_primitive(
                     match heap.object(dn) {
                         Some(RObject::List(parts)) if parts.len() == dims.len() => Some(parts[0]),
                         _ => None,
+                    }
+                });
+                // as.data.frame.matrix's `.rowNamesDF<-`(make.names = TRUE)
+                // amends duplicated labels before data.frame() inspects them.
+                let matrix_rows = matrix_rows.map(|rows_id| {
+                    let texts = string_vec(heap, interner, rows_id);
+                    let mut seen = std::collections::HashSet::new();
+                    if texts.iter().all(|t| seen.insert(t.as_str())) {
+                        rows_id
+                    } else {
+                        let amended: Vec<_> = make_names_texts(&texts, true, true)
+                            .iter()
+                            .map(|t| interner.intern_string(t))
+                            .collect();
+                        heap.alloc(RObject::String(amended))
                     }
                 });
                 if let Some(rows_id) = matrix_rows
@@ -1765,6 +1780,12 @@ pub fn as_data_frame_primitive(
         }
         let frame = build_data_frame(heap, interner, columns, names)?;
         if !row_texts.is_empty() {
+            // `.rowNamesDF<-`(make.names = TRUE): duplicated row labels
+            // are amended through make.names(value, unique = TRUE).
+            let mut seen = std::collections::HashSet::new();
+            if !row_texts.iter().all(|t| seen.insert(t.as_str())) {
+                row_texts = make_names_texts(&row_texts, true, true);
+            }
             let interned: Vec<r_core::intern::InternedStr> = row_texts
                 .iter()
                 .map(|t| interner.intern_string(t))

@@ -2431,7 +2431,7 @@ fn prepare_extract_call(
     Ok(PreparedExtractCall { subscripts, pok })
 }
 
-fn extraction_type_name(object: Option<&RObject>) -> &'static str {
+pub(super) fn extraction_type_name(object: Option<&RObject>) -> &'static str {
     match object {
         Some(RObject::Nil) | None => "NULL",
         Some(RObject::Logical(_)) => "logical",

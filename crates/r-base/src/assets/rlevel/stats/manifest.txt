@@ -236,7 +236,6 @@ nafns.part05.R
 median.R
 family.part02.R
 symnum.R
-ks.test.part02.R
 models.R
 update.R
 models.part23.R
@@ -261,7 +260,6 @@ confint.part03.R
 contr.poly.part03.R
 ts.part08.R
 kernel.part03.R
-ks.test.part03.R
 aggregate.R
 smspline.part01.R
 smspline.R
