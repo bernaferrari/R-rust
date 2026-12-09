@@ -2937,7 +2937,7 @@ fn call_primitive_cold(
                 None => Ok(ValueId::NIL),
             }
         }
-        OLDCLASS_ASSIGN => attrib_replacement(heap, interner, args, caller_env, "class"),
+        OLDCLASS_ASSIGN => attrib_replacement(heap, interner, args, caller_env, "\0oldClass"),
         IS_OBJECT => {
             // GNU: object-ness is exactly the presence of a class attribute.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;

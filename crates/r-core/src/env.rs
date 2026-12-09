@@ -23,6 +23,21 @@ pub enum EnvError {
     LockedBinding,
 }
 
+impl EnvError {
+    /// GNU's error text for a failed binding write of `name`.
+    pub fn message(&self, name: &str) -> String {
+        match self {
+            EnvError::NotAnEnvironment => "invalid assignment environment".to_string(),
+            EnvError::LockedEnvironment => {
+                "cannot add bindings to a locked environment".to_string()
+            }
+            EnvError::LockedBinding => {
+                format!("cannot change value of locked binding for '{name}'")
+            }
+        }
+    }
+}
+
 /// Frame-local lookup — GNU's `findVarInFrame`.
 ///
 /// Returns the full binding including lock/active metadata. A binding whose

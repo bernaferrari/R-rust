@@ -3733,12 +3733,58 @@ fn bind_primitive_with_deparse_level(
         .iter()
         .map(|o| operand_shape(heap, interner, *o))
         .collect();
+    // GNU's bind.c shape lattice: matrix operands fix the shared margin and
+    // must agree on it; without matrices the longest vector sets it, and a
+    // vector whose length does not divide it draws the recycling warning.
+    let is_matrix_operand: Vec<bool> = operands
+        .iter()
+        .map(|o| {
+            get_attrib(heap, interner, *o, "dim").is_some_and(
+                |d| matches!(heap.object(d), Some(RObject::Integer(v)) if v.len() == 2),
+            )
+        })
+        .collect();
+    let shared_margin = |shape: &(usize, usize)| if op == CBIND { shape.0 } else { shape.1 };
+    let mut matrix_margin: Option<usize> = None;
+    for (index, shape) in shapes.iter().enumerate() {
+        if !is_matrix_operand[index] {
+            continue;
+        }
+        let margin = shared_margin(shape);
+        match matrix_margin {
+            None => matrix_margin = Some(margin),
+            Some(expected) if expected != margin => {
+                let what = if op == CBIND { "rows" } else { "columns" };
+                return Err(EvalError::Condition(format!(
+                    "number of {what} of matrices must match (see arg {})",
+                    index + 1
+                ))
+                .into());
+            }
+            Some(_) => {}
+        }
+    }
+    let common =
+        matrix_margin.unwrap_or_else(|| shapes.iter().map(shared_margin).max().unwrap_or(0));
+    for (index, shape) in shapes.iter().enumerate() {
+        let len = shared_margin(shape);
+        if !is_matrix_operand[index] && len > 0 && (!common.is_multiple_of(len) || len > common) {
+            let what = if op == CBIND { "rows" } else { "columns" };
+            signal_warning(
+                heap,
+                interner,
+                &format!(
+                    "number of {what} of result is not a multiple of vector length (arg {})",
+                    index + 1
+                ),
+                caller_env,
+            )?;
+        }
+    }
     let (nrow, ncol) = if op == CBIND {
-        let rows = shapes.iter().map(|(r, _)| *r).max().unwrap_or(0);
-        (rows, shapes.iter().map(|(_, c)| *c).sum())
+        (common, shapes.iter().map(|(_, c)| *c).sum())
     } else {
-        let cols = shapes.iter().map(|(_, c)| *c).max().unwrap_or(0);
-        (shapes.iter().map(|(r, _)| *r).sum(), cols)
+        (shapes.iter().map(|(r, _)| *r).sum(), common)
     };
     // The column map for cbind exactly — output column j reads operand k's
     // local column m through the accumulated lattice.

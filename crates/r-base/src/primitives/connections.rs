@@ -2140,6 +2140,22 @@ pub fn file_primitive(
     {
         return Err(EvalError::Condition("invalid connection".to_string()).into());
     }
+    // GNU hands the mode to fopen(), which rejects anything but r/w/a
+    // with optional '+' and 'b'/'t': the open fails with a warning and
+    // "cannot open the connection", leaving the target file untouched.
+    let valid_mode = mode.is_empty() || {
+        let mut chars = mode.chars();
+        matches!(chars.next(), Some('r' | 'w' | 'a')) && chars.all(|c| matches!(c, '+' | 'b' | 't'))
+    };
+    if !valid_mode && !path.is_empty() {
+        signal_warning(
+            heap,
+            interner,
+            &format!("cannot open file '{path}': Invalid argument"),
+            caller_env,
+        )?;
+        return Err(EvalError::Condition("cannot open the connection".to_string()).into());
+    }
     heap.eval.visible = true;
     open_file_connection(heap, interner, path, mode, "file")
 }

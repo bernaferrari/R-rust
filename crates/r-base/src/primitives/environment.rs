@@ -503,8 +503,11 @@ pub fn dollar_assign_primitive(
                     return Ok(object);
                 }
             }
-            r_core::env::define(heap, object, sym, value)
-                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("env define")))?;
+            r_core::env::define(heap, object, sym, value).map_err(|error| {
+                RSignal::Error(EvalError::Condition(
+                    error.message(interner.symbol_name(sym)),
+                ))
+            })?;
             Ok(object)
         }
         Some(RObject::Expression(items)) => {

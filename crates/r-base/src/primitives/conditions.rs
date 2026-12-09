@@ -1211,16 +1211,15 @@ pub(super) fn stop_builtin(
             // settling the deliberately call-less form. The settlement
             // precedes the unwind so the frame scan never re-attributes
             // the user's own condition.
-            heap.conditions.error_call =
-                match stats_native::named_list_element(heap, names, value, "call") {
-                    Some(call)
-                        if call != ValueId::NIL
-                            && !matches!(heap.object(call), Some(RObject::Nil) | None) =>
-                    {
-                        call
-                    }
-                    _ => ValueId::NO_CALL,
-                };
+            match stats_native::named_list_element(heap, names, value, "call") {
+                Some(call)
+                    if call != ValueId::NIL
+                        && !matches!(heap.object(call), Some(RObject::Nil) | None) =>
+                {
+                    r_core::eval::set_error_call(heap, names, call);
+                }
+                _ => heap.conditions.error_call = ValueId::NO_CALL,
+            }
             r_core::apply::signal_condition(heap, names, value, env)?;
             heap.conditions.error_signaled = true;
             return Err(stop_error_signal(bytes).into());
@@ -1251,11 +1250,13 @@ pub(super) fn stop_builtin(
         } else {
             ValueId::NIL
         };
-        heap.conditions.error_call = if scanned == ValueId::NIL {
-            ValueId::NO_CALL
+        if scanned == ValueId::NIL {
+            heap.conditions.error_call = ValueId::NO_CALL;
         } else {
-            scanned
-        };
+            // set_error_call also captures the concise traceback GNU's
+            // top-level rendering prints as `Calls:`.
+            r_core::eval::set_error_call(heap, names, scanned);
+        }
     }
     if r_core::apply::has_condition_handlers(heap) {
         let call = if show_call {

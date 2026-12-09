@@ -5431,6 +5431,21 @@ pub fn summary_primitive(
         }
     }
 
+    // GNU's summary is UseMethod("summary"): with no class method the
+    // R-level summary.default answers, so its quantile/mean lattice (Inf
+    // handling, digits, logical/character/matrix forwarding) is the one
+    // GNU ships rather than a parallel native computation.
+    let default_sym = interner.intern_symbol("summary.default");
+    if let Some((method, _)) = dispatch::resolve_s3_method(heap, interner, caller_env, default_sym)?
+    {
+        heap.eval
+            .s3_dispatch
+            .push(("summary".to_string(), value, Vec::new()));
+        let result = dispatch::s3_apply_args(heap, interner, method, promised_args, caller_env);
+        heap.eval.s3_dispatch.pop();
+        return result;
+    }
+
     // Non-dispatching summary computations are ordinary visible primitive
     // results; only a selected method may make the answer invisible.
     heap.eval.visible = true;

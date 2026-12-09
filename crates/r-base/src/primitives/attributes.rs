@@ -528,6 +528,44 @@ pub fn attrib_getter(
 
 /// Generic attribute replacement primitive: `(object, value)` attaches the
 /// value under the attribute name through copy-on-write discipline.
+/// GNU's classgets validation for a class value about to be installed:
+/// `coerce` is class<-'s R_set_class lane (non-character values coerce to
+/// character); oldClass<- and attr(x, "class")<- reject them. A "factor"
+/// class requires integer data.
+fn validate_class_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    value: ValueId,
+    coerce: bool,
+) -> Result<ValueId, RSignal> {
+    if value == ValueId::NIL || vector_length(heap, value) == Some(0) {
+        return Ok(value);
+    }
+    let value = match heap.object(value) {
+        Some(RObject::String(_)) => value,
+        _ if coerce => {
+            let texts = strings_of_value(heap, interner, value).map_err(RSignal::from)?;
+            heap.alloc(RObject::String(texts))
+        }
+        _ => {
+            return Err(EvalError::Condition(
+                "attempt to set invalid 'class' attribute".to_string(),
+            )
+            .into());
+        }
+    };
+    let classes = string_vec(heap, interner, value);
+    if classes.iter().any(|c| c == "factor") && !matches!(heap.object(x), Some(RObject::Integer(_)))
+    {
+        return Err(EvalError::Condition(
+            "adding class \"factor\" to an invalid object".to_string(),
+        )
+        .into());
+    }
+    Ok(value)
+}
+
 pub fn attrib_replacement(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -543,7 +581,15 @@ pub fn attrib_replacement(
         }
         effective_args = probe.promised_args;
     }
-    let operands = eval_args(heap, interner, effective_args, caller_env, 2)?;
+    let mut operands = eval_args(heap, interner, effective_args, caller_env, 2)?;
+    let (attr, coerce_class) = match attr {
+        "\0oldClass" => ("class", false),
+        "class" => ("class", true),
+        other => (other, false),
+    };
+    if attr == "class" {
+        operands[1] = validate_class_value(heap, interner, operands[0], operands[1], coerce_class)?;
+    }
     // class<- and oldClass<- both normalize character(0) to removal in
     // GNU; leaving a zero-length attribute behind makes class() itself
     // zero-length instead of the object's implicit class.
@@ -991,8 +1037,27 @@ pub fn attr_assign_primitive(
     let value = matched[2].ok_or(EvalError::TypeError(
         "argument \"value\" is missing, with no default",
     ))?;
-    let name = string_operand(heap, interner, which)
-        .ok_or(EvalError::TypeError("attr name must be character"))?;
+    // GNU's do_attrgets: the name must be one non-NA string; the empty
+    // name fails as install("") does.
+    let name = match heap.object(which) {
+        Some(RObject::String(v)) if v.len() == 1 => interner.string_text(v[0]).to_string(),
+        _ => {
+            return Err(EvalError::Condition("'name' must be a scalar string".to_string()).into());
+        }
+    };
+    if name == "\0NA" {
+        return Err(EvalError::Condition("'name' must be a scalar string".to_string()).into());
+    }
+    if name.is_empty() {
+        return Err(
+            EvalError::Condition("attempt to use zero-length variable name".to_string()).into(),
+        );
+    }
+    let value = if name == "class" {
+        validate_class_value(heap, interner, x, value, false)?
+    } else {
+        value
+    };
     // GNU's NULL lattice exactly — clearing an attribute on NULL answers
     // NULL unchanged, while setting one raises the dedicated error.
     if x == ValueId::NIL {
@@ -1072,10 +1137,36 @@ pub fn attributes_assign_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let mut object = operands[0];
-    // Clear the existing chain first: copy with an empty chain exactly —
-    // wholesale replacement is not merge.
-    object = copy_with_attrib(heap, interner, object, "\0clearall", ValueId::NIL)
+    let value = operands[1];
+    // GNU's do_attributesgets: the value must be a list (or pairlist) or
+    // NULL, every element named, "dim" installed before the rest, and each
+    // attribute routed through its validating setter.
+    let items: Vec<ValueId> = match heap.object(value) {
+        _ if value == ValueId::NIL => Vec::new(),
+        Some(RObject::Nil) => Vec::new(),
+        Some(RObject::List(items)) => items.clone(),
+        _ => {
+            return Err(
+                EvalError::Condition("attributes must be a list or NULL".to_string()).into(),
+            );
+        }
+    };
+    let name_vec: Vec<String> = get_attrib(heap, interner, value, "names")
+        .map(|id| string_vec(heap, interner, id))
+        .unwrap_or_default();
+    if !items.is_empty() && name_vec.is_empty() {
+        return Err(EvalError::Condition("attributes must be named".to_string()).into());
+    }
+    for (index, name) in name_vec.iter().enumerate().take(items.len()) {
+        if name.is_empty() || name == "\0NA" {
+            return Err(EvalError::Condition(format!(
+                "all attributes must have names [{} does not]",
+                index + 1
+            ))
+            .into());
+        }
+    }
+    let mut object = copy_with_attrib(heap, interner, operands[0], "\0clearall", ValueId::NIL)
         .map_err(RSignal::from)?;
     let is_s4_only = matches!(heap.object(object), Some(RObject::S4Object));
     if let Some(slot) = heap.get_mut(object) {
@@ -1084,23 +1175,38 @@ pub fn attributes_assign_primitive(
             slot.flags.s4 = false;
         }
     }
-    if operands[1] == ValueId::NIL {
-        return Ok(object);
-    }
-    let names = get_attrib(heap, interner, operands[1], "names");
-    let name_vec: Vec<String> = match names {
-        Some(id) => string_vec(heap, interner, id),
-        None => Vec::new(),
-    };
-    if let Some(RObject::List(items)) = heap.object(operands[1]).cloned() {
-        // Forward iteration: copy_with_attrib appends, so list order is
-        // preserved in the final chain exactly as GNU's insertion order.
-        for (i, item) in items.iter().enumerate() {
-            if let Some(name) = name_vec.get(i) {
-                object =
-                    copy_with_attrib(heap, interner, object, name, *item).map_err(RSignal::from)?;
+    let order = name_vec
+        .iter()
+        .enumerate()
+        .take(items.len())
+        .filter(|(_, n)| n.as_str() == "dim")
+        .chain(
+            name_vec
+                .iter()
+                .enumerate()
+                .take(items.len())
+                .filter(|(_, n)| n.as_str() != "dim"),
+        )
+        .map(|(i, n)| (i, n.clone()))
+        .collect::<Vec<_>>();
+    for (index, name) in order {
+        let item = items[index];
+        object = match name.as_str() {
+            "names" => {
+                names_attr_assign_core(heap, interner, object, item).map_err(RSignal::from)?
             }
-        }
+            "dim" => dim_assign_core(heap, interner, object, item)?,
+            "class" => {
+                let item = validate_class_value(heap, interner, object, item, false)?;
+                if vector_length(heap, item) == Some(0) {
+                    object
+                } else {
+                    copy_with_attrib(heap, interner, object, "class", item)
+                        .map_err(RSignal::from)?
+                }
+            }
+            _ => copy_with_attrib(heap, interner, object, &name, item).map_err(RSignal::from)?,
+        };
     }
     Ok(object)
 }
@@ -1570,16 +1676,9 @@ pub(super) fn dot_class2_builtin(
         classes = cached.clone();
     }
     if classes.is_empty() {
-        classes = match heap.object(operands[0]) {
-            Some(RObject::Real(_)) => vec!["numeric".to_string()],
-            Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
-            Some(RObject::Logical(_)) => vec!["logical".to_string()],
-            Some(RObject::String(_)) => vec!["character".to_string()],
-            Some(RObject::Complex(_)) => vec!["complex".to_string()],
-            Some(RObject::Raw(_)) => vec!["raw".to_string()],
-            Some(RObject::List(_)) => vec!["list".to_string()],
-            _ => vec!["numeric".to_string()],
-        };
+        // GNU's R_data_class2: the implicit class lattice with the
+        // matrix/array prefix and the double/integer + numeric tail.
+        classes = dispatch::implicit_class_vector(heap, interner, operands[0]);
     }
     let interned: Vec<_> = classes.iter().map(|c| interner.intern_string(c)).collect();
     Ok(heap.alloc(RObject::String(interned)))

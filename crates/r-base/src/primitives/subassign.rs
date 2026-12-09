@@ -604,11 +604,18 @@ fn resolve_array_margin(
                     .collect();
                 Ok((0..extent).filter(|i| !excluded.contains(i)).collect())
             } else {
+                // GNU's arraySubscript: a positive index past the extent is
+                // an error for matrix/array replacement, never an extension.
+                if ints
+                    .iter()
+                    .any(|v| *v != r_core::object::NA_INTEGER && *v as i64 > extent as i64)
+                {
+                    return Err(EvalError::Condition("subscript out of bounds".to_string()).into());
+                }
                 Ok(ints
                     .iter()
                     .filter(|v| **v > 0 && **v != r_core::object::NA_INTEGER)
                     .map(|v| (*v - 1) as usize)
-                    .filter(|&i| i < extent)
                     .collect())
             }
         }
@@ -620,8 +627,13 @@ fn resolve_array_margin(
                 .collect();
             let mut positions = Vec::new();
             for t in &targets {
-                if let Some(pos) = names.iter().position(|n| n == t) {
-                    positions.push(pos);
+                match names.iter().position(|n| n == t) {
+                    Some(pos) => positions.push(pos),
+                    None => {
+                        return Err(
+                            EvalError::Condition("subscript out of bounds".to_string()).into()
+                        );
+                    }
                 }
             }
             Ok(positions)
@@ -994,8 +1006,11 @@ pub fn subset2_assign_primitive(
             }
         };
         let sym = interner.intern_symbol(&name);
-        r_core::env::define(heap, object, sym, value)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("env define")))?;
+        r_core::env::define(heap, object, sym, value).map_err(|error| {
+            RSignal::Error(EvalError::Condition(
+                error.message(interner.symbol_name(sym)),
+            ))
+        })?;
         return Ok(object);
     }
 
@@ -1643,6 +1658,15 @@ fn subset_replace_core(
             }
         }
         Some(RObject::Real(values)) => {
+            // An index beyond the integer range would grow the target past
+            // what can be allocated; GNU reports the allocation failure
+            // rather than saturating the subscript.
+            if let Some(huge) = values.iter().find(|v| **v >= i32::MAX as f64 + 1.0) {
+                return Err(EvalError::Condition(format!(
+                    "cannot allocate vector of length {}",
+                    *huge as i64
+                )));
+            }
             let truncs: Vec<i32> = values
                 .iter()
                 .map(|v| {

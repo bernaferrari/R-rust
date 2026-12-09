@@ -556,6 +556,8 @@ fn main() -> Result<()> {
         io::stderr().write_all(result.stderr.as_bytes())?;
         if !interactive && matches!(result.typed, r_runtime::embed::RValue::Error(_)) {
             session.close();
+            // GNU's non-interactive top-level error epilogue.
+            eprintln!("Execution halted");
             std::process::exit(1);
         }
 
