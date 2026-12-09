@@ -718,14 +718,22 @@ pub fn colon_primitive(
     }
     let numeric = |value: ValueId| -> Result<(f64, bool), RSignal> {
         match heap.object(value) {
-            Some(RObject::Integer(v)) if !v.is_empty() => Ok((v[0] as f64, true)),
+            Some(RObject::Integer(v) | RObject::Logical(v)) if !v.is_empty() => {
+                if v[0] == r_core::object::NA_INTEGER {
+                    Ok((f64::NAN, true))
+                } else {
+                    Ok((v[0] as f64, true))
+                }
+            }
             Some(RObject::Real(v)) if !v.is_empty() => Ok((v[0], false)),
-            Some(RObject::Logical(v)) if !v.is_empty() => Ok((v[0] as f64, true)),
             _ => Err(EvalError::TypeError("NA/NaN argument").into()),
         }
     };
     let (from, _from_type) = numeric(operands[0])?;
     let (to, _to_type) = numeric(operands[1])?;
+    if from.is_nan() || to.is_nan() {
+        return Err(EvalError::Condition("NA/NaN argument".to_string()).into());
+    }
     // GNU seq.c's seq_colon exactly. Fractional endpoints first determine
     // the sequence length from abs(to - from) + 1 + FLT_EPSILON; integer
     // storage then depends on the integral starting value and on whether the
@@ -1456,14 +1464,18 @@ pub fn seq_primitive(
             for cls in string_vec(heap, interner, class_attr) {
                 let method_name = format!("seq.{cls}");
                 let method_sym = interner.intern_symbol(&method_name);
-                if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
-                    && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
+                if let Some((method, lexical)) =
+                    dispatch::resolve_s3_method(heap, interner, caller_env, method_sym)?
                 {
-                    let head = heap.alloc(RObject::Symbol {
-                        name: method_sym,
-                        value: ValueId::NIL,
-                        internal: ValueId::NIL,
-                    });
+                    let head = if lexical {
+                        heap.alloc(RObject::Symbol {
+                            name: method_sym,
+                            value: ValueId::NIL,
+                            internal: ValueId::NIL,
+                        })
+                    } else {
+                        method
+                    };
                     let call = heap.alloc(RObject::Language {
                         car: head,
                         cdr: clean_args,
@@ -1628,16 +1640,51 @@ pub fn seq_primitive(
     {
         let len = value_len(heap, from);
         if by_opt.is_none() && length_out.is_none() {
-            // GNU's single-argument lattice: seq(n) or seq(vec).
-            let n = if len == 1 {
-                first_real(heap, from).map_err(RSignal::from)? as i64
-            } else {
-                len as i64
-            };
+            // GNU's seq.default single-argument lattice: a numeric scalar
+            // must be finite and answers 1L:from (so seq(0) is c(1L, 0L)
+            // and seq(-2) counts down); anything else answers seq_len of
+            // its length.
+            let numeric_scalar = len == 1
+                && matches!(
+                    heap.object(from),
+                    Some(RObject::Integer(_) | RObject::Real(_))
+                )
+                && get_attrib(heap, interner, from, "class").is_none();
+            if numeric_scalar {
+                let to = first_real(heap, from).map_err(RSignal::from)?;
+                let is_na_int = matches!(heap.object(from), Some(RObject::Integer(v)) if v[0] == r_core::object::NA_INTEGER);
+                if !to.is_finite() || is_na_int {
+                    return Err(
+                        EvalError::Condition("'from' must be a finite number".to_string()).into(),
+                    );
+                }
+                let count = ((to - 1.0).abs() + 1.0 + f32::EPSILON as f64).floor() as i64;
+                if to.abs() > i32::MAX as f64 {
+                    let out: Vec<f64> = (0..count)
+                        .map(|k| {
+                            if to >= 1.0 {
+                                1.0 + k as f64
+                            } else {
+                                1.0 - k as f64
+                            }
+                        })
+                        .collect();
+                    return Ok(heap.alloc(RObject::Real(out)));
+                }
+                let last = if to >= 1.0 {
+                    count as i32
+                } else {
+                    2 - count as i32
+                };
+                let sequence = r_core::altrep::CompactSeq::int_range(1, last)
+                    .expect("seq endpoints are finite integers in range");
+                return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
+            }
+            let n = len as i32;
             if n < 1 {
                 return Ok(heap.alloc(RObject::Integer(Vec::new())));
             }
-            let out: Vec<i32> = (1..=n).map(|i| i as i32).collect();
+            let out: Vec<i32> = (1..=n).collect();
             return Ok(heap.alloc(RObject::Integer(out)));
         }
         if len != 1 {

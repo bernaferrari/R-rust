@@ -164,6 +164,49 @@ pub fn dispatch_or_eval_probe(
 /// lattice, dispatch through the method exactly as UseMethod arranges,
 /// the first argument passing evaluated exactly as dispatch arranges.
 /// Returns Some(result) when dispatch occurred, None for the default path.
+/// GNU's R_LookupMethod for internal-generic dispatch: the calling
+/// environment chain answers first (lazily bound promises forced,
+/// non-function bindings skipped), then base's registered S3-methods table
+/// supplies namespace-registered methods the chain cannot reach. The flag
+/// reports whether the method is lexically visible, so callers may keep the
+/// method-name symbol as the visible call head; a table-only method must
+/// head its call with the closure itself because the symbol cannot resolve.
+pub(super) fn resolve_s3_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    sym: r_core::intern::SymId,
+) -> Result<Option<(ValueId, bool)>, RSignal> {
+    if let Some(method) = lookup_method_function_in_chain(heap, interner, caller_env, sym)?
+        && matches!(heap.object(method), Some(RObject::Closure { .. }))
+    {
+        return Ok(Some((method, true)));
+    }
+    Ok(
+        lookup_chain_or_base_s3_method(heap, interner, ValueId::EMPTY_ENV, sym)?
+            .map(|method| (method, false)),
+    )
+}
+
+/// The visible head for an S3 method call: the method-name symbol when the
+/// method is lexically visible from the caller, the closure otherwise.
+fn s3_method_call_head(
+    heap: &mut Heap,
+    sym: r_core::intern::SymId,
+    method: ValueId,
+    lexical: bool,
+) -> ValueId {
+    if lexical {
+        heap.alloc(RObject::Symbol {
+            name: sym,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        })
+    } else {
+        method
+    }
+}
+
 pub fn try_method_dispatch(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -182,9 +225,8 @@ pub fn try_method_dispatch(
         for cls in classes {
             let name = format!("{generic}.{cls}");
             let sym = interner.intern_symbol(&name);
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-                let method = binding.value;
-                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+            if let Some((method, lexical)) = resolve_s3_method(heap, interner, caller_env, sym)? {
+                {
                     // The argument lattice carries the call's tags exactly
                     // as the original pairlist arranges.
                     let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
@@ -216,11 +258,7 @@ pub fn try_method_dispatch(
                     // attribution and match.call reading `print.zz(x)`
                     // exactly as the oracle deparses — while the closure
                     // itself answers the application.
-                    let head = heap.alloc(RObject::Symbol {
-                        name: sym,
-                        value: ValueId::NIL,
-                        internal: ValueId::NIL,
-                    });
+                    let head = s3_method_call_head(heap, sym, method, lexical);
                     let call = heap.alloc(RObject::Language {
                         car: head,
                         cdr: node,
@@ -237,9 +275,9 @@ pub fn try_method_dispatch(
         // primitive-default fallthrough arranges.
         let default_name = format!("{generic}.default");
         let default_sym = interner.intern_symbol(&default_name);
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym) {
-            let method = binding.value;
-            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+        if let Some((method, lexical)) = resolve_s3_method(heap, interner, caller_env, default_sym)?
+        {
+            {
                 let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
                 let mut cursor = args;
                 let mut first = true;
@@ -264,11 +302,7 @@ pub fn try_method_dispatch(
                         tag: *tag,
                     });
                 }
-                let head = heap.alloc(RObject::Symbol {
-                    name: default_sym,
-                    value: ValueId::NIL,
-                    internal: ValueId::NIL,
-                });
+                let head = s3_method_call_head(heap, default_sym, method, lexical);
                 let call = heap.alloc(RObject::Language {
                     car: head,
                     cdr: node,
@@ -323,7 +357,9 @@ pub fn try_method_dispatch_evaluated(
     }
     let apply = |heap: &mut Heap,
                  interner: &mut SymbolInterner,
-                 method_sym: r_core::intern::SymId|
+                 method_sym: r_core::intern::SymId,
+                 method: ValueId,
+                 lexical: bool|
      -> Result<ValueId, RSignal> {
         let mut node = ValueId::NIL;
         for (index, operand) in operands.iter().enumerate().rev() {
@@ -342,11 +378,7 @@ pub fn try_method_dispatch_evaluated(
         // arranges: the visible call head stays the method-name symbol so
         // error attribution and match.call read the method invocation
         // exactly as the oracle deparses.
-        let head = heap.alloc(RObject::Symbol {
-            name: method_sym,
-            value: ValueId::NIL,
-            internal: ValueId::NIL,
-        });
+        let head = s3_method_call_head(heap, method_sym, method, lexical);
         let call = heap.alloc(RObject::Language {
             car: head,
             cdr: node,
@@ -358,10 +390,8 @@ pub fn try_method_dispatch_evaluated(
     for cls in &classes {
         let name = format!("{generic}.{cls}");
         let sym = interner.intern_symbol(&name);
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym)
-            && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
-        {
-            return apply(heap, interner, sym).map(Some);
+        if let Some((method, lexical)) = resolve_s3_method(heap, interner, caller_env, sym)? {
+            return apply(heap, interner, sym, method, lexical).map(Some);
         }
     }
     // GNU's DispatchOrEval default-method fallback exactly: the class
@@ -369,10 +399,8 @@ pub fn try_method_dispatch_evaluated(
     // environment chain carries it.
     let default_name = format!("{generic}.default");
     let default_sym = interner.intern_symbol(&default_name);
-    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym)
-        && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
-    {
-        return apply(heap, interner, default_sym).map(Some);
+    if let Some((method, lexical)) = resolve_s3_method(heap, interner, caller_env, default_sym)? {
+        return apply(heap, interner, default_sym, method, lexical).map(Some);
     }
     Ok(None)
 }

@@ -464,9 +464,10 @@ pub fn replace_s3_dispatch(
     for (index, cls) in classes.iter().enumerate() {
         let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-            let method = binding.value;
-            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+        if let Some((method, lexical)) =
+            dispatch::resolve_s3_method(heap, interner, caller_env, sym)?
+        {
+            {
                 // GNU's replacement-time internal genericity exactly — the
                 // method runs with the same dispatch state UseMethod would
                 // have pushed, NextMethod walking the remaining class
@@ -509,11 +510,15 @@ pub fn replace_s3_dispatch(
                         tag,
                     });
                 }
-                let head = heap.alloc(RObject::Symbol {
-                    name: sym,
-                    value: ValueId::NIL,
-                    internal: ValueId::NIL,
-                });
+                let head = if lexical {
+                    heap.alloc(RObject::Symbol {
+                        name: sym,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    })
+                } else {
+                    method
+                };
                 let call = heap.alloc(RObject::Language {
                     car: head,
                     cdr: node,
@@ -1604,8 +1609,13 @@ fn subset_replace_core(
             let is_logical = matches!(heap.object(index), Some(RObject::Logical(_)));
             if is_logical {
                 let mut out = Vec::new();
-                for i in 0..length.max(values.len()) {
-                    let flag = values[i % values.len().max(1)];
+                let extent = if values.is_empty() {
+                    0
+                } else {
+                    length.max(values.len())
+                };
+                for i in 0..extent {
+                    let flag = values[i % values.len()];
                     if flag != 0 && flag != r_core::object::NA_INTEGER {
                         out.push(i);
                     }

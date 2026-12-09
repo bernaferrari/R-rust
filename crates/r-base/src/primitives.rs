@@ -1743,9 +1743,38 @@ fn call_primitive_cold(
         }
         SEQ_LEN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let n = first_real(heap, operands[0])? as i64;
-            if n < 0 {
-                return Err(EvalError::TypeError("seq_len requires non-negative").into());
+            // GNU's do_seq_len: asXLength answers -999 for empty, NA,
+            // non-finite or negative lengths, all one error.
+            let coerce_error = || -> RSignal {
+                EvalError::Condition(
+                    "argument must be coercible to non-negative integer".to_string(),
+                )
+                .into()
+            };
+            if vector_length(heap, operands[0]).unwrap_or(0) != 1
+                && vector_length(heap, operands[0]).unwrap_or(0) > 0
+            {
+                conditions::signal_warning(
+                    heap,
+                    interner,
+                    "first element used of 'length.out' argument",
+                    caller_env,
+                )?;
+            }
+            let n = match heap.object(operands[0]) {
+                Some(RObject::Integer(v) | RObject::Logical(v)) if !v.is_empty() => {
+                    if v[0] == r_core::object::NA_INTEGER {
+                        return Err(coerce_error());
+                    }
+                    v[0] as f64
+                }
+                _ if vector_length(heap, operands[0]).unwrap_or(0) == 0 => {
+                    return Err(coerce_error());
+                }
+                _ => first_real(heap, operands[0]).map_err(|_| coerce_error())?,
+            };
+            if !n.is_finite() || n < 0.0 || n > i32::MAX as f64 {
+                return Err(coerce_error());
             }
             let last = n as i32;
             let sequence = r_core::altrep::CompactSeq::new(last.max(0) as usize, 1, 1)

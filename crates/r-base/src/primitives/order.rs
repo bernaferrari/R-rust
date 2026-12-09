@@ -1453,12 +1453,11 @@ pub fn xtfrm_primitive(
                 continue;
             }
             let sym = interner.intern_symbol(&format!("xtfrm.{class}"));
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-                let candidate = force_if_promise(heap, interner, binding.value)?;
-                if matches!(heap.object(candidate), Some(RObject::Closure { .. })) {
-                    method = Some(candidate);
-                    break;
-                }
+            if let Some((candidate, _)) =
+                dispatch::resolve_s3_method(heap, interner, caller_env, sym)?
+            {
+                method = Some(candidate);
+                break;
             }
         }
     }

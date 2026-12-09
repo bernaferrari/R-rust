@@ -339,9 +339,10 @@ pub fn data_frame_primitive(
             if !classes.iter().any(|c| c == "AsIs") {
                 for cls in &classes {
                     let method_sym = interner.intern_symbol(&format!("as.data.frame.{cls}"));
-                    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
-                        let method = force_if_promise(heap, interner, binding.value)?;
-                        if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    if let Some((method, _)) =
+                        dispatch::resolve_s3_method(heap, interner, caller_env, method_sym)?
+                    {
+                        {
                             let opt_sym = interner.intern_symbol("optional");
                             let opt_tag = heap.alloc(RObject::Symbol {
                                 name: opt_sym,
@@ -1344,8 +1345,8 @@ pub fn subset_df_primitive(
     let positions: Vec<i32> = match heap.object(cond) {
         Some(RObject::Logical(values)) => {
             let mut out = Vec::new();
-            for i in 0..nrow {
-                let flag = values[i % values.len().max(1)];
+            for i in 0..if values.is_empty() { 0 } else { nrow } {
+                let flag = values[i % values.len()];
                 if flag != 0 && flag != r_core::object::NA_INTEGER {
                     out.push((i + 1) as i32);
                 }
@@ -1702,9 +1703,10 @@ pub fn as_data_frame_primitive(
         let classes = string_vec(heap, interner, class_id);
         for cls in &classes {
             let method_sym = interner.intern_symbol(&format!("as.data.frame.{cls}"));
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
-                let method = force_if_promise(heap, interner, binding.value)?;
-                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+            if let Some((method, _)) =
+                dispatch::resolve_s3_method(heap, interner, caller_env, method_sym)?
+            {
+                {
                     return dispatch::s3_apply_args_named(
                         heap,
                         interner,

@@ -1376,10 +1376,10 @@ pub fn substitute_in_tree(
                     expr: promise_expr, ..
                 }) = heap.object(binding.value)
                 {
-                    if *promise_expr != ValueId::MISSING {
-                        return *promise_expr;
-                    }
-                } else if binding.value != ValueId::MISSING && binding.value != ValueId::UNBOUND {
+                    return *promise_expr;
+                } else if binding.value != ValueId::UNBOUND {
+                    // A missing formal binds R_MissingArg, which GNU's
+                    // substitute returns as-is: the empty symbol.
                     return binding.value;
                 }
             }
@@ -1651,8 +1651,17 @@ pub(super) fn missing_builtin(
                 }
                 false
             };
+            // The missing-formal mark lives only while the binding is still
+            // the formal's own default promise: any assignment replaces the
+            // binding and clears it, exactly as GNU's defineVar resets the
+            // frame cell's MISSING bit.
+            let still_default = matches!(
+                heap.object(value),
+                Some(RObject::Promise { env, .. }) if *env == frame
+            );
             if value_is_missing(value)
                 || ((frame, name) == (caller_env, sym)
+                    && still_default
                     && heap.eval.missing_formals.contains(&(frame, name)))
             {
                 missing = true;
@@ -2282,39 +2291,46 @@ pub(super) fn forceandcall_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // forceAndCall(n, fun, ...) — strictness makes forcing a no-op;
-    // dispatch the trailing arguments exactly as do.call splices.
+    // GNU's do_forceAndCall: the call `FUN(...)` evaluates exactly as an
+    // ordinary call in the caller frame — the trailing arguments keep
+    // their tags, `...` expands through the standard matching lattice,
+    // and the callee receives promises (strict forcing of the first `n`
+    // follows from the callee's own evaluation).
     let raw = raw_args(heap, args);
     if raw.len() < 2 {
         return Err(EvalError::TypeError("forceAndCall requires arguments").into());
     }
+    let mut call_args = args;
+    for _ in 0..2 {
+        call_args = match heap.object(call_args) {
+            Some(RObject::Pairlist { cdr, .. }) => *cdr,
+            _ => ValueId::NIL,
+        };
+    }
     let fun = eval(heap, interner, raw[1], caller_env)?;
-    let mut arg_node = ValueId::NIL;
-    for expr in raw[2..].iter().rev() {
-        let v = eval(heap, interner, *expr, caller_env)?;
-        let forced = heap.alloc(RObject::Promise {
-            expr: v,
-            env: caller_env,
-            value: v,
-        });
-        arg_node = heap.alloc(RObject::Pairlist {
-            car: forced,
-            cdr: arg_node,
-            tag: ValueId::NIL,
-        });
+    let fun = force_if_promise(heap, interner, fun)?;
+    if !matches!(
+        heap.object(fun),
+        Some(RObject::Closure { .. } | RObject::Primitive(_))
+    ) {
+        return Err(EvalError::TypeError("attempt to apply non-function").into());
     }
-    match heap.object(fun).cloned() {
-        Some(RObject::Closure { formals, body, env }) => {
-            let applied = r_core::eval::apply_closure_with_id(
-                heap, interner, formals, body, env, arg_node, caller_env, fun,
-            )?;
-            force_if_promise(heap, interner, applied)
-        }
-        Some(RObject::Primitive(builtin)) => {
-            call_primitive_inner(heap, interner, builtin, arg_node, caller_env)
-        }
-        _ => Err(EvalError::TypeError("forceAndCall requires a function").into()),
-    }
+    // The call head keeps the caller's FUN expression when it is a symbol
+    // naming this very function (so sys.call() answers `FUN(...)` as GNU
+    // does); any other head carries the evaluated function itself.
+    let head = match heap.object(raw[1]) {
+        Some(RObject::Symbol { .. }) => raw[1],
+        _ => fun,
+    };
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(fun);
+    let call = heap.alloc(RObject::Language {
+        car: head,
+        cdr: call_args,
+        tag: ValueId::NIL,
+    });
+    roots.protect(call);
+    eval(heap, interner, call, caller_env)
 }
 
 pub(super) fn do_call_builtin(

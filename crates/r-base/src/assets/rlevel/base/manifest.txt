@@ -148,3 +148,6 @@ s3extensions.R
 traceback.R
 taskCallback.R
 pmax.R
+apply.R
+match.arg.R
+trimws.R

@@ -2818,6 +2818,23 @@ fn reduction_fold(
     // GNU type fidelity: integer/logical inputs fold in integer arithmetic
     // for sum/prod and preserve type for min/max; real inputs fold in real.
     if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) = heap.object(input) {
+        // GNU's rprod accumulates integers in long double and always
+        // answers a double, so products never wrap.
+        if op == PROD {
+            let mut product = 1.0f64;
+            for &v in values {
+                if v == r_core::object::NA_INTEGER {
+                    if na_rm {
+                        continue;
+                    }
+                    return Ok(heap.alloc(RObject::Real(vec![f64::from_bits(
+                        r_core::object::NA_REAL_BITS,
+                    )])));
+                }
+                product *= v as f64;
+            }
+            return Ok(heap.alloc(RObject::Real(vec![product])));
+        }
         let mut values = Cow::Borrowed(values.as_slice());
         if values.contains(&r_core::object::NA_INTEGER) {
             if !na_rm {
@@ -2838,7 +2855,6 @@ fn reduction_fold(
             return Ok(heap.alloc(RObject::Real(vec![extreme])));
         }
         let result: i32 = match op {
-            PROD => values.iter().copied().fold(1i32, |a, b| a.wrapping_mul(b)),
             MIN => values.iter().copied().fold(i32::MAX, i32::min),
             _ => values.iter().copied().fold(i32::MIN, i32::max),
         };

@@ -140,24 +140,11 @@ pub fn extract_s3_dispatch(
     // caller-chain walk cannot reach, exactly as R_findMethod's fallback
     // arranges for `[` and `[[` on namespace-registered classes such as
     // stats' `[.terms`.
-    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
-    let method_table = heap
-        .packages
-        .base_namespace_id
-        .and_then(|home| r_core::env::lookup_in_frame(heap, home, table_sym))
-        .map(|binding| binding.value);
     for (index, cls) in classes.iter().enumerate() {
         let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
-        let chained = r_core::env::lookup(heap, caller_env, sym);
-        let registered = if chained.is_none() {
-            method_table.and_then(|table| {
-                r_core::env::lookup_in_frame(heap, table, sym).map(|binding| binding.value)
-            })
-        } else {
-            None
-        };
-        let selected = chained.map(|(_, binding)| binding.value).or(registered);
+        let selected =
+            dispatch::resolve_s3_method(heap, interner, caller_env, sym)?.map(|(method, _)| method);
         if let Some(method) = selected
             && matches!(heap.object(method), Some(RObject::Closure { .. }))
         {
@@ -1379,8 +1366,8 @@ pub fn matrix_subset(
                 )),
                 Some(RObject::Logical(values)) => {
                     let mut positions = Vec::new();
-                    for i in 0..extent {
-                        let flag = values[i % values.len().max(1)];
+                    for i in 0..if values.is_empty() { 0 } else { extent } {
+                        let flag = values[i % values.len()];
                         if flag == r_core::object::NA_INTEGER {
                             positions.push(usize::MAX);
                         } else if flag != 0 {
@@ -2028,8 +2015,14 @@ pub fn subset_impl(
         Some(RObject::Logical(values)) => {
             // GNU: a logical index longer than the vector extends the
             // selection — out-of-range TRUE positions yield NA elements.
+            // A zero-length logical index selects nothing (GNU's
+            // logicalSubscript with nmax 0), never recycling an empty mask.
             let mut positions = Vec::new();
-            let extent = source_length.max(values.len());
+            let extent = if values.is_empty() {
+                0
+            } else {
+                source_length.max(values.len())
+            };
             for i in 0..extent {
                 let flag = values[i % values.len().max(1)];
                 if flag == r_core::object::NA_INTEGER {
@@ -2506,6 +2499,27 @@ fn extraction_length(heap: &Heap, value: ValueId) -> usize {
 }
 
 fn extraction_names(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    // Pairlist and call names live on the cell tags (GNU's getAttrib
+    // synthesizes them from TAG), not in a names attribute.
+    if matches!(
+        heap.object(value),
+        Some(RObject::Pairlist { .. } | RObject::Language { .. })
+    ) {
+        let mut names = Vec::new();
+        let mut cursor = value;
+        while let Some(RObject::Pairlist { tag, cdr, .. } | RObject::Language { tag, cdr, .. }) =
+            heap.object(cursor)
+        {
+            names.push(match heap.object(*tag) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => String::new(),
+            });
+            cursor = *cdr;
+        }
+        if names.iter().any(|n| !n.is_empty()) {
+            return names;
+        }
+    }
     get_attrib(heap, interner, value, "names")
         .map(|names| string_vec(heap, interner, names))
         .unwrap_or_default()

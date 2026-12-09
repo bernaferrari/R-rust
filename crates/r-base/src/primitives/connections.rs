@@ -1738,6 +1738,14 @@ pub fn scan_primitive(
             "skipNul",
         ],
     )?;
+    // GNU's nlines lattice exactly — the line cap trimming the input
+    // exactly as the arrangement arranges.
+    let nlines_val = bound[8].unwrap_or(ValueId::NIL);
+    let nlines_cap = numerics_of(heap, nlines_val)
+        .ok()
+        .and_then(|v| v.first().copied())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v as usize);
     // GNU's text lattice exactly — the string input substituting for the
     // file exactly as the arrangement arranges.
     let text_val = bound[20].unwrap_or(ValueId::NIL);
@@ -1759,9 +1767,22 @@ pub fn scan_primitive(
                 // scan(1) fills its input buffer through the connection;
                 // the connection position therefore advances over the
                 // buffered bytes even when nmax consumes fewer fields.
-                let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
-                let text = String::from_utf8_lossy(rest).into_owned();
-                state.cursor = state.read_buf.len();
+                // An nlines cap stops the reader right after the last
+                // requested line exactly as GNU's scanchar loop does, so a
+                // following scan() or readLines() resumes on the next line.
+                let start = state.cursor.min(state.read_buf.len());
+                let rest = &state.read_buf[start..];
+                let consumed = match nlines_cap {
+                    Some(cap) => rest
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, byte)| **byte == b'\n')
+                        .nth(cap - 1)
+                        .map_or(rest.len(), |(at, _)| at + 1),
+                    None => rest.len(),
+                };
+                let text = String::from_utf8_lossy(&rest[..consumed]).into_owned();
+                state.cursor = start + consumed;
                 Some(text)
             });
             match taken {
@@ -1779,14 +1800,6 @@ pub fn scan_primitive(
     let want_character = matches!(heap.object(what), Some(RObject::String(_)));
     let want_integer = matches!(heap.object(what), Some(RObject::Integer(_)));
     let want_logical = matches!(heap.object(what), Some(RObject::Logical(_)));
-    // GNU's nlines lattice exactly — the line cap trimming the input
-    // exactly as the arrangement arranges.
-    let nlines_val = bound[8].unwrap_or(ValueId::NIL);
-    let nlines_cap = numerics_of(heap, nlines_val)
-        .ok()
-        .and_then(|v| v.first().copied())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .map(|v| v as usize);
     let capped_content = if let Some(cap) = nlines_cap {
         content.lines().take(cap).collect::<Vec<_>>().join("\n")
     } else {

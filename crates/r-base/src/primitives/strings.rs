@@ -824,6 +824,31 @@ pub fn case_transform_primitive(
 
 /// chartr(old, new, x) — character-by-character translation exactly as
 /// GNU: each old character maps to its positional new partner.
+/// GNU's tr_build_spec: `a-z` ranges expand, a leading or trailing `-` is
+/// literal, and a decreasing range is an error.
+fn chartr_spec(text: &str) -> Result<Vec<char>, RSignal> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if i + 2 < chars.len() && chars[i + 1] == '-' {
+            let (lo, hi) = (chars[i], chars[i + 2]);
+            if lo > hi {
+                return Err(EvalError::Condition(format!(
+                    "decreasing range specification ('{lo}-{hi}')"
+                ))
+                .into());
+            }
+            out.extend((lo as u32..=hi as u32).filter_map(char::from_u32));
+            i += 3;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
 pub fn chartr_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -831,29 +856,47 @@ pub fn chartr_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let old_chars: Vec<char> = string_operand(heap, interner, operands[0])
-        .unwrap_or_default()
-        .chars()
-        .collect();
-    let new_chars: Vec<char> = string_operand(heap, interner, operands[1])
-        .unwrap_or_default()
-        .chars()
-        .collect();
+    let old_chars = chartr_spec(&string_operand(heap, interner, operands[0]).unwrap_or_default())?;
+    let new_chars = chartr_spec(&string_operand(heap, interner, operands[1]).unwrap_or_default())?;
+    if old_chars.len() > new_chars.len() {
+        return Err(EvalError::Condition("'old' is longer than 'new'".to_string()).into());
+    }
+    // GNU fills its translation table in spec order, so a repeated `old`
+    // character maps to its last partner.
+    let mut table: std::collections::HashMap<char, char> = std::collections::HashMap::new();
+    for (o, n) in old_chars.iter().zip(&new_chars) {
+        table.insert(*o, *n);
+    }
     let vals = transform_strings(heap, interner, operands[2]).map_err(RSignal::from)?;
     let out: Vec<_> = vals
         .iter()
         .map(|v| {
-            let text = interner.string_text(*v).to_string();
-            if text == "\0NA" {
-                interner.intern_string("\0NA")
-            } else {
-                let translated: String = text
-                    .chars()
-                    .map(|c| match old_chars.iter().position(|&o| o == c) {
-                        Some(i) if i < new_chars.len() => new_chars[i],
-                        _ => c,
+            let bytes = interner.string_bytes(*v);
+            if bytes == b"\0NA" {
+                return *v;
+            }
+            // A latin1-marked input translates its decoded characters and
+            // answers UTF-8, exactly as GNU's chartr translates through
+            // the UTF-8 lane in a UTF-8 session.
+            if interner.enc_mark(*v) == r_core::intern::EncMark::Latin1 {
+                let text: String = bytes
+                    .iter()
+                    .map(|&b| {
+                        let c = b as char;
+                        table.get(&c).copied().unwrap_or(c)
                     })
                     .collect();
+                return interner.intern_string_marked(&text, r_core::intern::EncMark::Utf8);
+            }
+            let mark = interner.enc_mark(*v);
+            let text = interner.string_text(*v).to_string();
+            let translated: String = text
+                .chars()
+                .map(|c| table.get(&c).copied().unwrap_or(c))
+                .collect();
+            if mark == r_core::intern::EncMark::Utf8 {
+                interner.intern_string_marked(&translated, mark)
+            } else {
                 interner.intern_string(&translated)
             }
         })
@@ -2601,10 +2644,18 @@ pub(super) fn substr_builtin(
         }
         let start = start as isize;
         let stop = stop as isize;
-        let byte_mode = source_ids
+        // Bytes and latin1 strings are single-byte encodings: character
+        // positions are byte positions, and the piece keeps the mark.
+        let single_byte_mark = source_ids
             .get(index)
-            .map(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes)
-            .unwrap_or(false);
+            .map(|id| interner.enc_mark(*id))
+            .filter(|mark| {
+                matches!(
+                    mark,
+                    r_core::intern::EncMark::Bytes | r_core::intern::EncMark::Latin1
+                )
+            });
+        let byte_mode = single_byte_mark.is_some();
         if byte_mode {
             let source_bytes: Vec<u8> = source_ids
                 .get(index)
@@ -2623,7 +2674,10 @@ pub(super) fn substr_builtin(
             // non-ASCII bytes survive (ASCII normalizing to
             // unknown inside the interner exactly as GNU).
             out_enc.push("unknown".to_string());
-            out.push(interner.intern_bytes_marked(&piece, r_core::intern::EncMark::Bytes));
+            out.push(interner.intern_bytes_marked(
+                &piece,
+                single_byte_mark.unwrap_or(r_core::intern::EncMark::Bytes),
+            ));
         } else {
             let chars: Vec<char> = text.chars().collect();
             let lo = (start.max(1) - 1).max(0) as usize;
@@ -2673,17 +2727,71 @@ pub(super) fn nzchar_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Elementwise non-empty test exactly as GNU — NA stays NA.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let texts = string_vec(heap, interner, operands[0]);
+    // GNU's do_nzchar: factors are rejected, other vectors coerce to
+    // character (lists elementwise), names are dropped, and NA answers TRUE
+    // unless keepNA = TRUE, which keeps it NA.
+    let tagged = raw_args_tagged(heap, args);
+    let mut x = ValueId::NIL;
+    let mut keep_na = false;
+    let mut position = 0usize;
+    for (expr, tag) in tagged {
+        let value = eval(heap, interner, expr, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        let tag_name = pairlist_tag_text(heap, interner, tag);
+        if tag_name == "keepNA" || (tag_name.is_empty() && position == 1) {
+            keep_na =
+                matches!(heap.object(value), Some(RObject::Logical(v)) if v.first() == Some(&1));
+        } else if tag_name.is_empty() || tag_name == "x" {
+            x = value;
+        }
+        if tag_name.is_empty() {
+            position += 1;
+        }
+    }
+    if class_contains(heap, interner, x, "factor") {
+        return Err(
+            EvalError::Condition("'nzchar()' requires a character vector".to_string()).into(),
+        );
+    }
+    let texts: Vec<Option<bool>> = match heap.object(x).cloned() {
+        Some(RObject::List(items)) => items
+            .iter()
+            .map(|&item| {
+                strings_of_value(heap, interner, item)
+                    .ok()
+                    .and_then(|v| v.first().copied())
+                    .map(|s| {
+                        let bytes = interner.string_bytes(s);
+                        (bytes != b"\0NA").then_some(!bytes.is_empty())
+                    })
+                    .unwrap_or(Some(true))
+            })
+            .collect(),
+        Some(RObject::Nil) | None => Vec::new(),
+        // Atomic NA coerces to NA_STRING (NaN stays the text "NaN").
+        Some(RObject::Logical(v) | RObject::Integer(v)) => v
+            .iter()
+            .map(|&x| (x != r_core::object::NA_INTEGER).then_some(true))
+            .collect(),
+        Some(RObject::Real(v)) => v
+            .iter()
+            .map(|&x| (x.to_bits() != r_core::object::NA_REAL_BITS).then_some(true))
+            .collect(),
+        _ => strings_of_value(heap, interner, x)
+            .map_err(RSignal::from)?
+            .iter()
+            .map(|&s| {
+                let bytes = interner.string_bytes(s);
+                (bytes != b"\0NA").then_some(!bytes.is_empty())
+            })
+            .collect(),
+    };
     let out: Vec<i32> = texts
-        .iter()
-        .map(|s| {
-            if s.starts_with('\0') {
-                r_core::object::NA_INTEGER
-            } else {
-                (!s.is_empty()) as i32
-            }
+        .into_iter()
+        .map(|t| match t {
+            Some(nonempty) => nonempty as i32,
+            None if keep_na => r_core::object::NA_INTEGER,
+            None => 1,
         })
         .collect();
     Ok(heap.alloc(RObject::Logical(out)))

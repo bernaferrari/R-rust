@@ -796,22 +796,16 @@ fn brace_form(
     result
 }
 
-/// `if (test) yes else no` with the same coercion lattice as the primitive
-/// implementation: logical/integer/numeric nonzero, string spellings of
-/// logicals, NA and over-length conditions as errors.
-fn if_form(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let parts = control_args(heap, args);
-    if parts.len() < 2 || parts.len() > 3 {
-        return Err(EvalError::UnsupportedForm("if arity").into());
-    }
+/// GNU's asLogicalNoNA for `if` and `while` conditions: logical, numeric,
+/// string spellings of logicals and raw scalars; NA, empty and over-length
+/// conditions are errors.
+fn condition_truth(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    test: ValueId,
+    form: &str,
+) -> Result<bool, RSignal> {
     let truth = {
-        let test = eval(heap, interner, parts[0], caller_env)?;
-        let test = force_if_promise(heap, interner, test)?;
         match heap.object(test) {
             Some(RObject::Logical(values)) if !values.is_empty() => {
                 if values.len() > 1 {
@@ -874,9 +868,35 @@ fn if_form(
                 return Err(EvalError::TypeError("argument is of length zero").into());
             }
             _ => {
-                return Err(EvalError::TypeError("if condition must be logical").into());
+                return Err(EvalError::TypeError(if form == "if" {
+                    "if condition must be logical"
+                } else {
+                    "argument is not interpretable as logical"
+                })
+                .into());
             }
         }
+    };
+    Ok(truth)
+}
+
+/// `if (test) yes else no` with the same coercion lattice as the primitive
+/// implementation: logical/integer/numeric nonzero, string spellings of
+/// logicals, NA and over-length conditions as errors.
+fn if_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = control_args(heap, args);
+    if parts.len() < 2 || parts.len() > 3 {
+        return Err(EvalError::UnsupportedForm("if arity").into());
+    }
+    let truth = {
+        let test = eval(heap, interner, parts[0], caller_env)?;
+        let test = force_if_promise(heap, interner, test)?;
+        condition_truth(heap, interner, test, "if")?
     };
     if truth {
         eval(heap, interner, parts[1], caller_env)
@@ -885,21 +905,6 @@ fn if_form(
     } else {
         heap.eval.visible = false;
         Ok(ValueId::NIL)
-    }
-}
-
-/// The loop condition coercion exactly as the evaluator's existing loop
-/// forms implement it: first element of a nonempty logical/integer/real,
-/// other shapes a type error.
-fn loop_truthy(heap: &Heap, value: ValueId) -> Result<bool, RSignal> {
-    match heap.object(value) {
-        Some(RObject::Logical(values)) if !values.is_empty() => Ok(values[0] != 0),
-        Some(RObject::Integer(values)) if !values.is_empty() => Ok(values[0] != 0),
-        Some(RObject::Real(values)) if !values.is_empty() => Ok(values[0] != 0.0),
-        // GNU's asLogical coercion accepts raw bytes as nonzero truth exactly
-        // as the C-level scalar condition lattice arranges.
-        Some(RObject::Raw(values)) if !values.is_empty() => Ok(values[0] != 0),
-        _ => Err(EvalError::TypeError("condition must be logical").into()),
     }
 }
 
@@ -926,7 +931,7 @@ fn while_form(
         let truth = {
             let test = eval(heap, interner, parts[0], caller_env)?;
             let test = force_if_promise(heap, interner, test)?;
-            loop_truthy(heap, test)?
+            condition_truth(heap, interner, test, "while")?
         };
         if !truth {
             return Ok(invisible_nil(heap));
@@ -975,6 +980,34 @@ fn repeat_form(
 /// `for (var in seq) body`. Integer payloads are copied before the body
 /// can change the source and boxed only when an iteration uses them.
 /// Sequences of heap handles keep all pending values rooted across GC.
+/// GNU's do_for factor coercion: `for` iterates a factor through
+/// asCharacterFactor, binding the level labels rather than the codes.
+fn factor_as_character(heap: &mut Heap, interner: &mut SymbolInterner, seq: ValueId) -> ValueId {
+    let is_factor = crate::attrib::get_attrib_public(heap, interner, seq, "class")
+        .map(|class| crate::attrib::string_vec(heap, interner, class))
+        .is_some_and(|classes| classes.iter().any(|c| c == "factor"));
+    let Some(RObject::Integer(codes)) = heap.object(seq).filter(|_| is_factor).cloned() else {
+        return seq;
+    };
+    let levels = crate::attrib::get_attrib_public(heap, interner, seq, "levels")
+        .map(|levels| crate::attrib::string_vec(heap, interner, levels))
+        .unwrap_or_default();
+    let na = interner.intern_string("\0NA");
+    let labels = codes
+        .iter()
+        .map(|&code| {
+            if code == crate::object::NA_INTEGER || code < 1 {
+                na
+            } else {
+                levels
+                    .get(code as usize - 1)
+                    .map_or(na, |label| interner.intern_string(label))
+            }
+        })
+        .collect();
+    heap.alloc(RObject::String(labels))
+}
+
 fn for_form(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -991,6 +1024,7 @@ fn for_form(
     };
     let seq = eval(heap, interner, parts[1], caller_env)?;
     let seq = force_if_promise(heap, interner, seq)?;
+    let seq = factor_as_character(heap, interner, seq);
     enum IterationValues {
         Integers(Vec<i32>),
         References(Vec<ValueId>),

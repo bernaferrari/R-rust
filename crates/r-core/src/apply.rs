@@ -1347,10 +1347,10 @@ fn substitute_in_tree(
                     expr: promise_expr, ..
                 }) = heap.object(binding.value)
                 {
-                    if *promise_expr != ValueId::MISSING {
-                        return *promise_expr;
-                    }
-                } else if binding.value != ValueId::MISSING && binding.value != ValueId::UNBOUND {
+                    return *promise_expr;
+                } else if binding.value != ValueId::UNBOUND {
+                    // A missing formal binds R_MissingArg, which GNU's
+                    // substitute returns as-is: the empty symbol.
                     return binding.value;
                 }
             }
