@@ -51,7 +51,93 @@ pub fn gnu_seq(from: f64, to: f64, n: usize) -> Vec<f64> {
     (0..n).map(|i| from + i as f64 * by).collect()
 }
 
-/// hsv(h, s, v) — recycling exactly as GNU's longest-rule.
+/// C's `%g` rendering, used by colors.c's range diagnostics.
+fn c_format_g(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".to_string();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    if x == 0.0 {
+        return "0".to_string();
+    }
+    let strip = |t: String| -> String {
+        if t.contains('.') {
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            t
+        }
+    };
+    let sci = format!("{:.5e}", x);
+    let (mantissa, exponent) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exponent.parse().unwrap_or(0);
+    if !(-4..6).contains(&exp) {
+        let sign = if exp < 0 { '-' } else { '+' };
+        format!("{}e{}{:02}", strip(mantissa.to_string()), sign, exp.abs())
+    } else {
+        let decimals = (5 - exp).max(0) as usize;
+        strip(format!("{:.*}", decimals, x))
+    }
+}
+
+fn color_error(message: String) -> RSignal {
+    RSignal::from(EvalError::Condition(message))
+}
+
+/// colors.c ScaleColor.
+fn scale_color(x: f64) -> Result<u32, RSignal> {
+    if r_core::object::is_na_real(x) {
+        return Err(color_error("color intensity NA, not in [0,1]".to_string()));
+    }
+    if !x.is_finite() || !(0.0..=1.0).contains(&x) {
+        return Err(color_error(format!(
+            "color intensity {}, not in [0,1]",
+            c_format_g(x)
+        )));
+    }
+    Ok((255.0 * x + 0.5) as u32)
+}
+
+/// colors.c ScaleAlpha.
+fn scale_alpha(x: f64) -> Result<u32, RSignal> {
+    if r_core::object::is_na_real(x) {
+        return Err(color_error("alpha level NA, not in [0,1]".to_string()));
+    }
+    if !x.is_finite() || !(0.0..=1.0).contains(&x) {
+        return Err(color_error(format!(
+            "alpha level {}, not in [0,1]",
+            c_format_g(x)
+        )));
+    }
+    Ok((255.0 * x + 0.5) as u32)
+}
+
+/// colors.c CheckColor / CheckAlpha for maxColorValue = 255.
+fn check_byte(x: f64, what: &str) -> Result<u32, RSignal> {
+    if x.is_nan() {
+        return Err(color_error(format!("{what} NA, not in 0:255")));
+    }
+    let v = x.trunc();
+    if !(0.0..=255.0).contains(&v) {
+        return Err(color_error(format!("{what} {}, not in 0:255", v as i64)));
+    }
+    Ok(v as u32)
+}
+
+fn hex_rgba(r: u32, g: u32, b: u32, a: u32) -> String {
+    format!("#{:02X}{:02X}{:02X}{:02X}", r, g, b, a)
+}
+
+fn real_slot(heap: &Heap, slot: Option<ValueId>) -> Result<Option<Vec<f64>>, RSignal> {
+    match slot {
+        None => Ok(None),
+        Some(v) if matches!(heap.object(v), Some(RObject::Nil)) => Ok(None),
+        Some(v) => reals_of_value(heap, v).map(Some).map_err(RSignal::from),
+    }
+}
+
+/// hsv(h, s, v, alpha) — colors.c hsv().
 pub fn hsv_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -59,29 +145,37 @@ pub fn hsv_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["h", "s", "v", "alpha"])?;
-    let channel = |index: usize, default: f64| -> Vec<f64> {
-        match slots[index] {
-            Some(v) => reals_of_value(heap, v).unwrap_or_default(),
-            None => vec![default],
-        }
+    let channel = |index: usize| -> Result<Vec<f64>, RSignal> {
+        Ok(real_slot(heap, slots[index])?.unwrap_or_else(|| vec![1.0]))
     };
-    let hs = channel(0, 1.0);
-    let ss = channel(1, 1.0);
-    let vs = channel(2, 1.0);
-    let n = hs.len().max(ss.len()).max(vs.len());
-    if n == 0 {
+    let hs = channel(0)?;
+    let ss = channel(1)?;
+    let vs = channel(2)?;
+    let alpha = real_slot(heap, slots[3])?;
+    let na = alpha.as_ref().map_or(1, Vec::len);
+    if hs.is_empty() || ss.is_empty() || vs.is_empty() || na == 0 {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
-    let out: Vec<r_core::intern::InternedStr> = (0..n)
-        .map(|i| {
-            let (r, g, b) = gnu_hsv2rgb(hs[i % hs.len()], ss[i % ss.len()], vs[i % vs.len()]);
-            interner.intern_string(&hex_rgb(r, g, b))
-        })
-        .collect();
+    let n = hs.len().max(ss.len()).max(vs.len()).max(na);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (h, s, v) = (hs[i % hs.len()], ss[i % ss.len()], vs[i % vs.len()]);
+        let a = alpha.as_ref().map(|a| a[i % a.len()]);
+        let bad = |x: f64| !(0.0..=1.0).contains(&x);
+        if bad(h) || bad(s) || bad(v) || a.is_some_and(bad) {
+            return Err(color_error("invalid hsv color".to_string()));
+        }
+        let (r, g, b) = gnu_hsv2rgb(h, s, v);
+        let text = match a {
+            None => hex_rgb(r, g, b),
+            Some(a) => hex_rgba(r, g, b, scale_alpha(a)?),
+        };
+        out.push(interner.intern_string(&text));
+    }
     Ok(heap.alloc(RObject::String(out)))
 }
 
-/// gray(level) — GNU's rgb(level, level, level) exactly.
+/// gray(level, alpha) — colors.c gray().
 pub fn gray_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -89,17 +183,31 @@ pub fn gray_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["level", "alpha"])?;
-    let levels = match slots[0] {
-        Some(v) => reals_of_value(heap, v).map_err(RSignal::from)?,
-        None => Vec::new(),
+    let levels = real_slot(heap, slots[0])?.unwrap_or_default();
+    if levels.is_empty() {
+        return Ok(heap.alloc(RObject::String(Vec::new())));
+    }
+    let alpha = real_slot(heap, slots[1])?;
+    let n = match &alpha {
+        None => levels.len(),
+        Some(a) => levels.len().max(a.len()),
     };
-    let out: Vec<r_core::intern::InternedStr> = levels
-        .iter()
-        .map(|&lv| {
-            let scaled = (255.0 * lv + 0.5) as u32;
-            interner.intern_string(&hex_rgb(scaled, scaled, scaled))
-        })
-        .collect();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let level = levels[i % levels.len()];
+        if level.is_nan() || !(0.0..=1.0).contains(&level) {
+            return Err(color_error(
+                "invalid gray level, must be in [0,1].".to_string(),
+            ));
+        }
+        let scaled = (255.0 * level + 0.5) as u32;
+        let text = match &alpha {
+            None => hex_rgb(scaled, scaled, scaled),
+            Some(a) if a.is_empty() => hex_rgb(scaled, scaled, scaled),
+            Some(a) => hex_rgba(scaled, scaled, scaled, scale_alpha(a[i % a.len()])?),
+        };
+        out.push(interner.intern_string(&text));
+    }
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -739,9 +847,8 @@ pub fn rgb2hsv_primitive(
     Ok(result)
 }
 
-/// rgb(red, green, blue, alpha, maxColorValue) — GNU's hex composition
-/// exactly: channels scale by 255/maxColorValue, round half away, and
-/// the hex renders uppercase exactly as #RRGGBB.
+/// rgb(red, green, blue, alpha, names, maxColorValue) — colorstuff.R's
+/// matrix splitting followed by colors.c rgb().
 pub fn rgb_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -753,41 +860,94 @@ pub fn rgb_primitive(
         interner,
         args,
         caller_env,
-        &["red", "green", "blue", "alpha", "maxColorValue", "names"],
+        &["red", "green", "blue", "alpha", "names", "maxColorValue"],
     )?;
-    let max_value = positional
-        .get(4)
-        .copied()
-        .flatten()
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(1.0);
-    let channel = |index: usize| -> Vec<f64> {
-        positional
-            .get(index)
-            .copied()
-            .flatten()
-            .and_then(|v| reals_of_value(heap, v).ok())
-            .unwrap_or_default()
+    let max_value = match positional[5] {
+        Some(v) => reals_of_value(heap, v)
+            .ok()
+            .and_then(|r| r.first().copied())
+            .unwrap_or(f64::NAN),
+        None => 1.0,
     };
-    let reds = channel(0);
-    let greens = channel(1);
-    let blues = channel(2);
-    let n = reds.len().max(greens.len()).max(blues.len());
-    if n == 0 {
+    let (mut reds, mut greens, mut blues) = (
+        real_slot(heap, positional[0])?.unwrap_or_default(),
+        real_slot(heap, positional[1])?,
+        real_slot(heap, positional[2])?,
+    );
+    if greens.is_none()
+        && blues.is_none()
+        && let Some(red) = positional[0]
+        && let Some(dim) = get_attrib(heap, interner, red, "dim")
+        && let Ok(dims) = reals_of_value(heap, dim)
+        && dims.len() == 2
+    {
+        let nr = dims[0] as usize;
+        if (dims[1] as usize) < 3 {
+            return Err(color_error("at least 3 columns needed".to_string()));
+        }
+        let all = reds.clone();
+        greens = Some(all[nr..2 * nr].to_vec());
+        blues = Some(all[2 * nr..3 * nr].to_vec());
+        reds = all[..nr].to_vec();
+    }
+    let greens = greens
+        .ok_or_else(|| color_error("argument \"green\" is missing, with no default".to_string()))?;
+    let blues = blues
+        .ok_or_else(|| color_error("argument \"blue\" is missing, with no default".to_string()))?;
+    if !max_value.is_finite() || max_value == 0.0 {
+        return Err(color_error("invalid value of 'maxColorValue'".to_string()));
+    }
+    let alpha = real_slot(heap, positional[3])?;
+    let na = alpha.as_ref().map_or(1, Vec::len);
+    if reds.is_empty() || greens.is_empty() || blues.is_empty() || na == 0 {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
-    let quant = |v: f64| -> u32 {
-        let scaled = (v / max_value * 255.0).round();
-        scaled.clamp(0.0, 255.0) as u32
+    let n = reds.len().max(greens.len()).max(blues.len()).max(na);
+    let names: Vec<String> = match positional[4] {
+        Some(v) if !matches!(heap.object(v), Some(RObject::Nil)) => string_vec(heap, interner, v),
+        _ => Vec::new(),
     };
-    let out: Vec<r_core::intern::InternedStr> = (0..n)
-        .map(|i| {
-            let r = quant(reds[i % reds.len().max(1)]);
-            let g = quant(greens[i % greens.len().max(1)]);
-            let b = quant(blues[i % blues.len().max(1)]);
-            interner.intern_string(&format!("#{:02X}{:02X}{:02X}", r, g, b))
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
+    if !names.is_empty() && names.len() != n {
+        return Err(color_error("invalid 'names' vector".to_string()));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (r, g, b) = (
+            reds[i % reds.len()],
+            greens[i % greens.len()],
+            blues[i % blues.len()],
+        );
+        let a = alpha.as_ref().map(|a| a[i % a.len()]);
+        let text = if max_value == 255.0 {
+            let (r, g, b) = (
+                check_byte(r, "color intensity")?,
+                check_byte(g, "color intensity")?,
+                check_byte(b, "color intensity")?,
+            );
+            match a {
+                None => hex_rgb(r, g, b),
+                Some(a) => hex_rgba(r, g, b, check_byte(a, "alpha level")?),
+            }
+        } else {
+            let scale = if max_value == 1.0 { 1.0 } else { max_value };
+            let (r, g, b) = (
+                scale_color(r / scale)?,
+                scale_color(g / scale)?,
+                scale_color(b / scale)?,
+            );
+            match a {
+                None => hex_rgb(r, g, b),
+                Some(a) => hex_rgba(r, g, b, scale_alpha(a / scale)?),
+            }
+        };
+        out.push(interner.intern_string(&text));
+    }
+    let result = heap.alloc(RObject::String(out));
+    if names.is_empty() {
+        Ok(result)
+    } else {
+        let interned: Vec<_> = names.iter().map(|t| interner.intern_string(t)).collect();
+        let names = heap.alloc(RObject::String(interned));
+        copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
+    }
 }

@@ -154,3 +154,4 @@ trimws.R
 sets.R
 summary-dates.R
 which.R
+grepraw.R

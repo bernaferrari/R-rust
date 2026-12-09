@@ -1,18 +1,7 @@
-# GNU's qtukey exactly — bisection inversion of the ptukey arrangement
-# exactly as the quantile lattice arranges.
-qtukey <- function(p, nmeans, df, ...) {
-    lo <- 0
-    hi <- 1
-    while (ptukey(hi, nmeans, df) < p && hi < 1e6) hi <- hi * 2
-    for (iter in 1:200) {
-        mid <- (lo + hi) / 2
-        if (ptukey(mid, nmeans, df) < p) {
-            lo <- mid
-        } else {
-            hi <- mid
-        }
-    }
-    (lo + hi) / 2
-}
+# GNU stats/R/distn.R ptukey/qtukey verbatim.
+ptukey <- function(q, nmeans, df, nranges=1, lower.tail = TRUE, log.p = FALSE)
+    .Call(C_ptukey, q, nranges, nmeans, df, lower.tail, log.p)
+qtukey <- function(p, nmeans, df, nranges=1, lower.tail = TRUE, log.p = FALSE)
+    .Call(C_qtukey, p, nranges, nmeans, df, lower.tail, log.p)
 
 

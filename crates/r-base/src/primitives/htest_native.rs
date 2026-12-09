@@ -587,3 +587,41 @@ pub(super) fn smirnov_sim(
     r_stats::sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(results)))
 }
+
+// ---- d2x2xk.c -----------------------------------------------------------
+
+/// Exact conditional distribution of the sum of the (1,1) cells of K 2x2
+/// tables with fixed margins (mantelhaen.test(exact = TRUE)).
+pub(super) fn d2x2xk(heap: &mut Heap, values: &[ValueId]) -> EvalResult {
+    arity(values, 5, "d2x2xk")?;
+    let k = scalar_int(heap, values[0]).max(0) as usize;
+    let m = real_vector(heap, values[1])?;
+    let n = real_vector(heap, values[2])?;
+    let t = real_vector(heap, values[3])?;
+    let rn = scalar_int(heap, values[4]).max(0) as usize;
+    if m.len() < k || n.len() < k || t.len() < k {
+        return Err(EvalError::Condition("invalid table margins".to_string()).into());
+    }
+    let mut c: Vec<f64> = vec![1.0];
+    let mut l = 0usize;
+    for i in 0..k {
+        let y = 0.max((t[i] - n[i]) as i64);
+        let z = (m[i] as i64).min(t[i] as i64);
+        let width = (z - y).max(-1);
+        let mut next = vec![0.0; (l as i64 + width + 1).max(0) as usize];
+        for j in 0..=width {
+            let u = r_math::dist::hypergeometric::dhyper((j + y) as f64, m[i], n[i], t[i], 0);
+            for w in 0..=l {
+                next[w + j as usize] += c[w] * u;
+            }
+        }
+        l = (l as i64 + width).max(0) as usize;
+        c = next;
+    }
+    let total: f64 = c.iter().take(l + 1).sum();
+    let mut out = vec![0.0; rn];
+    for (j, slot) in out.iter_mut().enumerate().take(l + 1) {
+        *slot = c.get(j).copied().unwrap_or(0.0) / total;
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}

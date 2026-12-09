@@ -697,7 +697,11 @@ pub fn grep_raw_primitive(
 
     if fixed {
         if pattern.is_empty() {
-            return Ok(heap.alloc(RObject::Integer(empty_int)));
+            return Ok(heap.alloc(match (value, all) {
+                (true, true) => RObject::List(Vec::new()),
+                (true, false) => RObject::Raw(Vec::new()),
+                _ => RObject::Integer(empty_int),
+            }));
         }
         if !all {
             match fixed_find(&text, &pattern, start) {
@@ -764,13 +768,13 @@ pub fn grep_raw_primitive(
             return Ok(list);
         }
         if value {
-            // value=TRUE with all=TRUE answers the matched bytes repeated —
-            // each match is exactly the pattern in the fixed lattice.
-            let mut bytes = Vec::new();
-            for _ in &positions {
-                bytes.extend_from_slice(&pattern);
-            }
-            return Ok(raw_result(heap, &bytes));
+            // value=TRUE with all=TRUE answers a list repeating the pattern
+            // once per match, exactly as do_grepraw's rep(pat, nmatches).
+            let items: Vec<ValueId> = positions
+                .iter()
+                .map(|_| raw_result(heap, &pattern))
+                .collect();
+            return Ok(heap.alloc(RObject::List(items)));
         }
         return Ok(heap.alloc(RObject::Integer(positions)));
     }
@@ -798,19 +802,40 @@ pub fn grep_raw_primitive(
             }
         }
     }
-    if positions.is_empty() {
-        return Ok(heap.alloc(if value {
-            RObject::Raw(Vec::new())
-        } else {
-            RObject::Integer(Vec::new())
-        }));
+    if !all && value {
+        // do_grepraw's single-match value lattice: no match (or an empty
+        // one) answers the text under invert and raw(0) otherwise.
+        return Ok(match positions.first() {
+            Some(&(mstart, mend)) if mend > mstart => {
+                if invert {
+                    let mut bytes = text[..mstart].to_vec();
+                    bytes.extend_from_slice(&text[mend..]);
+                    raw_result(heap, &bytes)
+                } else {
+                    raw_result(heap, &text[mstart..mend])
+                }
+            }
+            _ if invert => raw_result(heap, &text),
+            _ => heap.alloc(RObject::Raw(Vec::new())),
+        });
     }
     if value {
-        let mut bytes = Vec::new();
+        // all=TRUE value lattice: a list of the matched pieces, or under
+        // invert the nmatches + 1 pieces between them.
+        let mut items = Vec::with_capacity(positions.len() + 1);
+        let mut inv_start = 0usize;
         for &(mstart, mend) in &positions {
-            bytes.extend_from_slice(&text[mstart..mend]);
+            if invert {
+                items.push(raw_result(heap, &text[inv_start..mstart]));
+                inv_start = mend;
+            } else {
+                items.push(raw_result(heap, &text[mstart..mend]));
+            }
         }
-        return Ok(raw_result(heap, &bytes));
+        if invert {
+            items.push(raw_result(heap, &text[inv_start..]));
+        }
+        return Ok(heap.alloc(RObject::List(items)));
     }
     Ok(heap.alloc(RObject::Integer(
         positions.iter().map(|&(m, _)| (m + 1) as i32).collect(),

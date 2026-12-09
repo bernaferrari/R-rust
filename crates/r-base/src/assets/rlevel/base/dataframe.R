@@ -878,3 +878,70 @@ rbind.data.frame <- function(..., deparse.level = 1, make.row.names = TRUE,
                   row.names = rlabs %||% .set_row_names(nrow))
     }
 }
+
+## GNU base/R/dataframe.R .rowNamesDF<- verbatim.
+`.rowNamesDF<-` <- function(x, make.names = FALSE, value)
+{
+    if (!is.data.frame(x)) x <- as.data.frame(x)
+    n <- .row_names_info(x, 2L)
+    if(is.null(value)) { # set automatic row.names
+        attr(x, "row.names") <- .set_row_names(n)
+        return(x)
+    }
+    ## do this here, as e.g. POSIXlt changes length when coerced.
+    if( is.object(value) || !is.integer(value) )
+        value <- as.character(value)
+    if(n == 0L) {
+        ## we have to be careful here.  This could be a
+        ## 0-row data frame or an invalid one being constructed.
+        if(!is.null(attr(x, "row.names")) && length(value) > 0L)
+           stop("invalid 'row.names' length")
+    }
+    else if (length(value) != n) {
+	if(isFALSE(make.names)) stop("invalid 'row.names' length")
+        else if(is.na(make.names)) { # automatic row.names
+            attr(x, "row.names") <- .set_row_names(n)
+            return(x)
+        }
+        else if(!isTRUE(make.names)) stop("invalid 'make.names'")
+        ## else  make.names = TRUE: amend 'value' to correct ones:
+        else if((nv <- length(value)) < n)
+            value <- c(value, rep_len(value[nv], n-nv))
+        else # length(value) > n
+            value <- value[seq_len(n)]
+    }
+    if (anyDuplicated(value)) {
+        if(isFALSE(make.names)) {
+            nonuniq <- sort(unique(value[duplicated(value)]))
+            ## warning + stop ?? FIXME: s/warning/stop/ and drop (2nd) stop ??
+            warning(ngettext(length(nonuniq),
+                             sprintf("non-unique value when setting 'row.names': %s",
+                                     sQuote(nonuniq[1L])),
+                             sprintf("non-unique values when setting 'row.names': %s",
+                                     paste(sQuote(nonuniq), collapse = ", "))),
+                domain = NA, call. = FALSE)
+            stop("duplicate 'row.names' are not allowed")
+        }
+        else if(is.na(make.names)) { # automatic row.names
+            value <- .set_row_names( # find nrow(.) in case 'n' is not usable:
+                if(n == 0L && is.null(.row_names_info(x, 0L)) && length(x) > 0L)
+                    length(x[[1L]])
+                else n)
+        }
+        else if(!isTRUE(make.names)) stop("invalid 'make.names'")
+        else # make.names = TRUE: amend 'value' to correct ones:
+            value <- make.names(value, unique=TRUE)
+        ## NB: 'value' is now guaranteed to have no NA's ==> can use 'else if' :
+    }
+    else if (anyNA(value)) {
+        if(isFALSE(make.names))
+            stop("missing values in 'row.names' are not allowed")
+        if(is.na(make.names)) # automatic row.names
+            value <- .set_row_names(if(n > 0) n else length(value))
+        else if(!isTRUE(make.names)) stop("invalid 'make.names'")
+        else # make.names = TRUE: amend 'value' to correct ones:
+            value <- make.names(value, unique=TRUE)
+    }
+    attr(x, "row.names") <- value
+    x
+}

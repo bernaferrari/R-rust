@@ -3719,6 +3719,7 @@ fn call_primitive_cold(
                     ("stats", "ARIMA_CSS") => arima_css_native_adapter(heap, interner, &values),
                     ("stats", "TSconv") => tsconv_native_adapter(heap, interner, &values),
                     ("stats", "pKendall") => htest_native::p_kendall(heap, &values),
+                    ("stats", "d2x2xk") => htest_native::d2x2xk(heap, &values),
                     ("stats", "pRho") => htest_native::p_rho(heap, &values),
                     ("stats", "pAnsari") => htest_native::p_ansari(heap, &values),
                     ("stats", "qAnsari") => htest_native::q_ansari(heap, &values),

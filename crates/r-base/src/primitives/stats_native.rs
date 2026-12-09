@@ -733,7 +733,7 @@ fn coerce_real_column(heap: &Heap, value: ValueId) -> Result<Vec<f64>, ()> {
             .iter()
             .map(|item| {
                 if *item == i32::MIN {
-                    f64::NAN
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
                 } else {
                     *item as f64
                 }
@@ -743,7 +743,7 @@ fn coerce_real_column(heap: &Heap, value: ValueId) -> Result<Vec<f64>, ()> {
             .iter()
             .map(|item| {
                 if *item == i32::MIN {
-                    f64::NAN
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
                 } else {
                     *item as f64
                 }
@@ -816,6 +816,18 @@ pub(super) fn dpq_native_adapter(
         let x = cols[0][i % cols[0].len()];
         let pick = |col: usize| cols[col][i % cols[col].len()];
         let input_nan = (0..=nparams).any(|col| pick(col).is_nan());
+        // stats/src/arithmetic.c's if_NA_MathN_set: an NA operand answers
+        // NA_real_ and any other NaN operand answers NaN, before the
+        // density/distribution routine ever runs.
+        if input_nan {
+            let any_na = (0..=nparams).any(|col| r_core::object::is_na_real(pick(col)));
+            out.push(if any_na {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                f64::NAN
+            });
+            continue;
+        }
         let value = match entry {
             DpqEntry::D1(f) => f(x, pick(1), flag_a),
             DpqEntry::D2(f) => f(x, pick(1), pick(2), flag_a),
