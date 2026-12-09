@@ -9,7 +9,7 @@ gpar <- function(...) structure(list(...), class = "gpar")
                 mm=7L, points=8L, picas=9L, bigpts=10L, dida=11L, cicero=12L, scaledpts=13L,
                 centimetre=1L, centimetres=1L, centimeter=1L, centimeters=1L,
                 "in"=2L, inch=2L, line=3L, millimetre=7L, millimetres=7L,
-                millimeter=7L, millimeters=7L, point=8L, pt=8L)
+                millimeter=7L, millimeters=7L, point=8L, pt=8L, char=18L)
 unit <- function(x, units, data = NULL) {
     if (is.unit(x)) return(x)
     if (!length(x) || !length(units)) stop("'x' and 'units' must have length > 0")
@@ -62,7 +62,7 @@ grid.draw <- function(x, recording = TRUE) {
         if (length(unsupported)) stop(paste("unsupported grid graphical parameter:", unsupported[1L]))
         hj <- resolveHJust(x$just, x$hjust)
         vj <- resolveVJust(x$just, x$vjust)
-        size <- .param(gp, "fontsize", 12) * .param(gp, "cex", 1)
+        size <- .param(gp, "fontsize", .rootFontsize()) * .param(gp, "cex", 1)
         line <- size * .param(gp, "lineheight", 1.2)
         col <- .param(gp, "col", "black")
         if (inherits(x, "rect"))
@@ -77,4 +77,96 @@ grid.draw <- function(x, recording = TRUE) {
     }
     if (recording) .Internal(rportGrid("record", "draw", x))
     invisible(NULL)
+}
+
+# The root gpar exactly as GNU's initGPar: fontsize is the device
+# pointsize, the rest are the engine defaults.
+.rootFontsize <- function() as.numeric(graphics::par("ps"))
+get.gpar <- function(names = NULL) {
+    gp <- list(fill = "transparent", col = "black", lty = "solid", lwd = 1,
+               cex = 1, fontsize = .rootFontsize(), lineheight = 1.2,
+               font = 1L, fontfamily = "", alpha = 1, lineend = "round",
+               linejoin = "round", linemitre = 10, lex = 1)
+    if (!is.null(names)) {
+        if (!is.character(names) || !all(names %in% names(gp)))
+            stop("must specify only valid 'gpar' names")
+        gp <- gp[names]
+    }
+    structure(gp, class = "gpar")
+}
+print.gpar <- function(x, ...) {
+    print(unclass(x), ...)
+    invisible(x)
+}
+
+.unitNames <- c("npc", "cm", "inches", "lines", "native", "null", "snpc", "mm",
+                "points", "picas", "bigpts", "dida", "cicero", "scaledpts")
+.unitName <- function(code)
+    if (code == 18L) "char" else .unitNames[code + 1L]
+.unitPairs <- function(x) {
+    if (inherits(x, "simpleUnit"))
+        return(list(values = as.numeric(unclass(x)),
+                    codes = rep(attr(x, "unit"), length(x))))
+    list(values = vapply(unclass(x), function(u) u[[1L]], 0),
+         codes = vapply(unclass(x), function(u) u[[3L]], 0L))
+}
+as.character.unit <- function(x, ...) {
+    p <- .unitPairs(x)
+    paste0(as.character(p$values), vapply(p$codes, .unitName, ""))
+}
+print.unit <- function(x, ...) {
+    print(as.character(x), quote = FALSE, ...)
+    invisible(x)
+}
+
+# Root-viewport conversion through inches (the only viewport whose
+# geometry the portable device exposes to R code).
+.unitInches <- function(value, code, extent, fs) {
+    switch(as.character(code),
+           "0" = , "4" = value * extent,
+           "1" = value / 2.54,
+           "2" = value,
+           "3" = value * fs * 1.2 / 72,
+           "5" = 0 * value,
+           "6" = value * min(graphics::par("din")),
+           "7" = value / 25.4,
+           "8" = value / 72.27,
+           "9" = value * 12 / 72.27,
+           "10" = value / 72,
+           "11" = value * 1238 / 1157 / 72.27,
+           "12" = value * 12 * 1238 / 1157 / 72.27,
+           "13" = value / 65536 / 72.27,
+           "18" = value * fs / 72,
+           stop("unsupported grid unit conversion"))
+}
+convertUnit <- function(x, unitTo, axisFrom = "x", typeFrom = "location",
+                        axisTo = axisFrom, typeTo = typeFrom, valueOnly = FALSE) {
+    if (!is.unit(x)) stop("'x' argument must be a unit object")
+    codeTo <- .unitCodes[match(unitTo, names(.unitCodes))]
+    if (anyNA(codeTo)) stop("invalid 'unitTo' argument")
+    din <- graphics::par("din")
+    extentFrom <- if (axisFrom == "x") din[1L] else din[2L]
+    extentTo <- if (axisTo == "x") din[1L] else din[2L]
+    fs <- .rootFontsize()
+    p <- .unitPairs(x)
+    inches <- mapply(.unitInches, p$values, p$codes,
+                     MoreArgs = list(extent = extentFrom, fs = fs))
+    per <- .unitInches(1, unname(codeTo), extentTo, fs)
+    value <- as.numeric(inches / per)
+    if (valueOnly) value else unit(value, unitTo)
+}
+convertX <- function(x, unitTo, valueOnly = FALSE)
+    convertUnit(x, unitTo, "x", "location", "x", "location", valueOnly = valueOnly)
+convertY <- function(x, unitTo, valueOnly = FALSE)
+    convertUnit(x, unitTo, "y", "location", "y", "location", valueOnly = valueOnly)
+convertWidth <- function(x, unitTo, valueOnly = FALSE)
+    convertUnit(x, unitTo, "x", "dimension", "x", "dimension", valueOnly = valueOnly)
+convertHeight <- function(x, unitTo, valueOnly = FALSE)
+    convertUnit(x, unitTo, "y", "dimension", "y", "dimension", valueOnly = valueOnly)
+
+# grid.pretty: GEPretty's tick coverage expanded as CreateAtVector.
+grid.pretty <- function(range, n = 5) {
+    if (!is.numeric(range)) stop("'range' must be numeric")
+    ap <- grDevices:::.axisPars(range, FALSE, n)
+    seq.int(ap$axp[1L], ap$axp[2L], length.out = ap$n + 1L)
 }

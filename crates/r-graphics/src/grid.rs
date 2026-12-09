@@ -77,7 +77,7 @@ impl UnitVector {
         Ok(value * scale)
     }
 
-    fn layout_lengths(&self, axis: f64, snpc: f64) -> Result<Vec<f64>, EvalError> {
+    fn layout_lengths(&self, axis: f64, snpc: f64, line: f64) -> Result<Vec<f64>, EvalError> {
         let mut fixed = 0.0;
         let mut weight = 0.0;
         let mut lengths = Vec::with_capacity(self.0.len());
@@ -86,7 +86,7 @@ impl UnitVector {
                 weight += value;
                 lengths.push(0.0);
             } else {
-                let size = self.points(index, axis, snpc, 14.4)?;
+                let size = self.points(index, axis, snpc, line)?;
                 fixed += size;
                 lengths.push(size);
             }
@@ -148,6 +148,9 @@ fn viewport(
         return Err(EvalError::TypeError("invalid grid viewport"));
     };
     let (dw, dh) = heap.graphics.layout.device_size();
+    // One grid line is the root gpar fontsize (the device pointsize)
+    // times lineheight 1.2.
+    let line = heap.graphics.device_pointsize() * 1.2;
     let root = GridViewport {
         left: 0.0,
         bottom: 0.0,
@@ -168,7 +171,7 @@ fn viewport(
         )
     } else {
         let snpc = parent.width.min(parent.height);
-        let points = |id, axis| UnitVector::read(heap, interner, id)?.points(0, axis, snpc, 14.4);
+        let points = |id, axis| UnitVector::read(heap, interner, id)?.points(0, axis, snpc, line);
         let width = points(w, parent.width)?;
         let height = points(h, parent.height)?;
         let left = parent.left + points(x, parent.width)? - width * numbers(heap, hj)?[0];
@@ -187,12 +190,12 @@ fn viewport(
     let columns = if widths == ValueId::NIL {
         Vec::new()
     } else {
-        UnitVector::read(heap, interner, widths)?.layout_lengths(width, snpc)?
+        UnitVector::read(heap, interner, widths)?.layout_lengths(width, snpc, line)?
     };
     let rows = if heights == ValueId::NIL {
         Vec::new()
     } else {
-        UnitVector::read(heap, interner, heights)?.layout_lengths(height, snpc)?
+        UnitVector::read(heap, interner, heights)?.layout_lengths(height, snpc, line)?
     };
     Ok(GridViewport {
         left,
