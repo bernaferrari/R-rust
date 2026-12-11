@@ -1164,8 +1164,9 @@ pub fn title_primitive(
         _ => 1.0,
     };
     let font = (12.0 * cex) as f32;
-    let emit = |heap: &mut Heap, text: String, x: f32, y: f32, angle: f32| {
-        heap.graphics.scene_mut().push(DrawOperation::Text {
+    let mut operations = Vec::new();
+    let mut emit = |text: String, x: f32, y: f32, angle: f32| {
+        operations.push(DrawOperation::Text {
             text,
             position: Point { x, y },
             params: PlotParameters {
@@ -1184,23 +1185,24 @@ pub fn title_primitive(
     if let Some(xlab) = text_of(2)
         && !xlab.is_empty()
     {
-        emit(heap, xlab, center_x, plot[3] as f32 + 2.5 * line, 0.0);
+        emit(xlab, center_x, plot[3] as f32 + 2.5 * line, 0.0);
     }
     if let Some(ylab) = text_of(3)
         && !ylab.is_empty()
     {
-        emit(heap, ylab, plot[0] as f32 - 2.5 * line, center_y, 90.0);
+        emit(ylab, plot[0] as f32 - 2.5 * line, center_y, 90.0);
     }
     if let Some(main) = text_of(0)
         && !main.is_empty()
     {
-        emit(heap, main, center_x, plot[1] as f32 - 1.0 * line, 0.0);
+        emit(main, center_x, plot[1] as f32 - 1.0 * line, 0.0);
     }
     if let Some(sub) = text_of(1)
         && !sub.is_empty()
     {
-        emit(heap, sub, center_x, plot[3] as f32 + 3.5 * line, 0.0);
+        emit(sub, center_x, plot[3] as f32 + 3.5 * line, 0.0);
     }
+    crate::draw_in_margins(heap, operations);
     Ok(ValueId::NIL)
 }
 
@@ -1268,17 +1270,20 @@ pub fn mtext_primitive(
         _ => (center_x, plot[1] as f32 - (line + 0.4) * line_height),
     };
     let color = col.unwrap_or(Color::BLACK);
-    heap.graphics.scene_mut().push(DrawOperation::Text {
-        text,
-        position: Point { x, y },
-        params: PlotParameters {
-            font_size: font,
-            text_color: color,
-            dpi: 72.0,
-            text_anchor: TextAnchor::Middle,
-            ..Default::default()
-        },
-    });
+    crate::draw_in_margins(
+        heap,
+        [DrawOperation::Text {
+            text,
+            position: Point { x, y },
+            params: PlotParameters {
+                font_size: font,
+                text_color: color,
+                dpi: 72.0,
+                text_anchor: TextAnchor::Middle,
+                ..Default::default()
+            },
+        }],
+    );
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }

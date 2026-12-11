@@ -2010,6 +2010,29 @@ fn graphics_axis_emit_line_ticks_and_labels() {
 }
 
 #[test]
+fn graphics_margin_text_is_visible_and_restores_data_clip() {
+    use r_graphics_engine::DrawOperation;
+    let mut session = PureSession::new();
+    session.eval("plot(1:3, main='LOESS μ'); mtext('note', side=3); lines(1:3)");
+    let graphics = &session.session.heap.graphics;
+    let regions = graphics.layout.regions();
+    let mut clip = None;
+    let mut labels = Vec::new();
+    for op in graphics.scene().operations() {
+        match op {
+            DrawOperation::Clip(rect) => clip = *rect,
+            DrawOperation::Text { text, .. } => {
+                assert_eq!(clip, Some(regions.figure.map(|v| v as f32)), "{text}");
+                labels.push(text.as_str());
+            }
+            _ => {}
+        }
+    }
+    assert!(labels.contains(&"LOESS μ") && labels.contains(&"note"));
+    assert_eq!(clip, Some(regions.plot.map(|v| v as f32)));
+}
+
+#[test]
 fn graphics_plot_composes_the_full_frame() {
     use r_graphics_engine::DrawOperation;
     let mut session = PureSession::new();

@@ -663,12 +663,13 @@ pub fn axis_primitive(
             (across as f32, along as f32)
         }
     };
+    let mut operations = Vec::new();
     if doticks {
         if lwd > 0.0 {
             let (x0, y0) = point(axis_low, axis_base);
             let (x1, y1) = point(axis_high, axis_base);
             let stroke = stroke_for(heap, &col, lwd);
-            heap.graphics.scene_mut().push(DrawOperation::Path(Path {
+            operations.push(DrawOperation::Path(Path {
                 commands: vec![PathCommand::MoveTo(x0, y0), PathCommand::LineTo(x1, y1)],
                 stroke,
                 anti_alias: true,
@@ -688,7 +689,7 @@ pub fn axis_primitive(
             }
             if !commands.is_empty() {
                 let stroke = stroke_for(heap, &col_ticks, lwd_ticks);
-                heap.graphics.scene_mut().push(DrawOperation::Path(Path {
+                operations.push(DrawOperation::Path(Path {
                     commands,
                     stroke,
                     anti_alias: true,
@@ -763,7 +764,7 @@ pub fn axis_primitive(
                 (false, true) => (0.0, point(along + shift, across)),
             };
             let anchor = TextAnchor::Adjust(adj as f32);
-            heap.graphics.scene_mut().push(DrawOperation::Text {
+            operations.push(DrawOperation::Text {
                 text,
                 position: Point {
                     x: position.0,
@@ -781,6 +782,7 @@ pub fn axis_primitive(
             });
         }
     }
+    crate::draw_in_margins(heap, operations);
     heap.eval.visible = false;
     Ok(result)
 }
