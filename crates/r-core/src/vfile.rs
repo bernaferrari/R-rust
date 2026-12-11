@@ -85,7 +85,7 @@ pub fn write_file(heap: &mut Heap, path: &str, bytes: &[u8]) -> io::Result<()> {
         *file = bytes.to_vec();
         return Ok(());
     }
-    match crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path) {
+    match crate::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path) {
         Some(host) => std::fs::write(&host, bytes),
         None => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -147,7 +147,7 @@ pub fn write_file_at(
         return Ok(end);
     }
     use std::io::{Seek, SeekFrom, Write};
-    let host = crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+    let host = crate::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path)
         .ok_or(io::ErrorKind::PermissionDenied)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -204,7 +204,7 @@ pub fn remove_file(heap: &mut Heap, path: &str) -> io::Result<()> {
     if heap.io.browser_files.remove(path).is_some() {
         return Ok(());
     }
-    match crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path) {
+    match crate::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path) {
         Some(host) => std::fs::remove_file(&host),
         None => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

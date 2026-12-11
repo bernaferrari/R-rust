@@ -167,6 +167,11 @@ fn expand_dataset_frames(output_dir: &Path) {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let output_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        && env::var_os("CARGO_FEATURE_BROWSER_ANALYSIS_TOOLS").is_some()
+    {
+        pack_analysis_tools(&output_dir);
+    }
     expand_dataset_frames(&output_dir);
     let rlevel = Path::new("src/assets/rlevel");
     for (package, output_name) in [
@@ -178,4 +183,48 @@ fn main() {
     ] {
         concatenate_package(&rlevel.join(package), &output_dir, package, output_name);
     }
+}
+
+// The native generator checks each retained record. Recheck the source and
+// packed hashes here so the overlay cannot silently drift from its database.
+fn pack_analysis_tools(output: &Path) {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let dir = Path::new("src/assets/packages/tools");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let overlay = dir.join("browser-analysis");
+    let source = fs::read(dir.join("tools.rdb")).expect("tools database");
+    let manifest = fs::read_to_string(overlay.join("ranges.txt")).expect("tools overlay ranges");
+    let mut lines = manifest.lines();
+    let expected = lines.next().expect("tools overlay digest");
+    let mut cursor = 0;
+    let mut packed = Vec::new();
+    for line in lines {
+        let (start, end) = line.split_once(' ').expect("tools record range");
+        let start: usize = start.parse().expect("record offset");
+        let end: usize = end.parse().expect("record end");
+        assert!(
+            cursor <= start && start < end && end <= source.len(),
+            "invalid tools record range"
+        );
+        packed.extend_from_slice(&source[cursor..start]);
+        cursor = end;
+    }
+    packed.extend_from_slice(&source[cursor..]);
+    packed.extend_from_slice(&fs::read(overlay.join("refusal.rdb")).expect("tools refusal record"));
+    let digest = Sha256::new()
+        .chain_update(fs::read(dir.join("index.rds")).expect("tools index"))
+        .chain_update(&source)
+        .chain_update(fs::read(overlay.join("index.rds")).expect("tools overlay index"))
+        .chain_update(&packed)
+        .finalize();
+    let mut actual = String::new();
+    for byte in digest {
+        write!(actual, "{byte:02x}").unwrap();
+    }
+    assert_eq!(
+        actual, expected,
+        "stale tools overlay; regenerate with the pack_browser_analysis_tools example"
+    );
+    fs::write(output.join("tools-analysis.rdb"), packed).expect("write tools overlay");
 }

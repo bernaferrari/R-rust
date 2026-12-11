@@ -301,7 +301,7 @@ The remaining 970 records are byte-identical to the full archive.
 Package loading, dependency queries and ordinary `tools` helpers use
 their existing code. The full archive is the default.
 
-The optimized analysis module uses 23,429,095 bytes, saving 554,207
+At checkpoint `650ceb87`, the optimized analysis module used 23,429,095 bytes, saving 554,207
 bytes. The Workbench runtime bundle leaves 2,750,272 bytes below 25 MiB.
 The default Wasm module matches the previous release byte for byte.
 The analysis build passed all 332 Wasm contract runs, the pinned R6 package
@@ -315,10 +315,12 @@ RPORT_WASM_FEATURES=browser-analysis-tools \
 ```
 
 The build assembles the smaller archive from the pinned full archive
-and a compact overlay. When updating the pinned `tools` assets, run
-`pack_browser_analysis_tools.R` with pinned GNU R and pass the full
-asset directory and its `browser-analysis` subdirectory as arguments.
-The build detects an overlay generated from a different input archive.
+and a compact overlay. After updating the pinned RBG1 `tools` assets, run
+`scripts/cargo_dev.sh run -p r-base --example pack_browser_analysis_tools`.
+The generator checks every retained record against the original. The Wasm
+build verifies the full and packed indexes and databases together with SHA-256.
+Run `node tests/browser/browser-analysis-tools.mjs pkg-analysis` to exercise
+the six diagnostics, analysis helpers and graphics exports.
 
 ### Size experiments
 

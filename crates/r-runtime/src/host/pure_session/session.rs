@@ -113,10 +113,14 @@ impl PureSession {
     /// permissive constructor is `new` exactly as the native default.
     pub fn new_with_path_policy(allowed_roots: Vec<String>, virtual_root: &str) -> Self {
         let mut session = Self::new();
-        session.session.heap.io.path_policy = Some(crate::value::path_policy::PathPolicy::new(
-            allowed_roots,
-            virtual_root,
-        ));
+        let policy = crate::value::path_policy::PathPolicy::new(allowed_roots, virtual_root);
+        session
+            .session
+            .heap
+            .packages
+            .lib_paths
+            .retain(|path| policy.resolve(path).is_ok());
+        session.session.heap.io.path_policy = Some(policy);
         session
     }
 
@@ -483,13 +487,15 @@ impl PureSession {
         self.runtime_paths.library_paths()
     }
 
-    /// Metadata for one baked package exactly as the facade's filesystem
-    /// scan answers it — the pure world's inventory is the pinned
-    /// registry, with fields read from the baked DESCRIPTION assets.
-    /// Android host bootstrap — the type alias collapses onto RuntimePaths
-    /// exactly as the facade's does, so configuration is path replacement.
+    /// Restrict host I/O to app-owned files, cache and the optional
+    /// read-only package tree. Relative paths start in app_files_dir.
     pub fn configure_android_runtime(&mut self, paths: &super::facade::AndroidRuntimePaths) {
-        self.session.heap.packages.lib_paths = paths.library_paths();
-        self.runtime_paths = paths.clone();
+        let mut roots = vec![paths.app_files_dir.clone(), paths.cache_dir.clone()];
+        roots.extend(paths.bundled_library_dir.iter().cloned());
+        let mut policy = crate::value::path_policy::PathPolicy::new(roots, &paths.app_files_dir);
+        policy.read_only_root = paths.bundled_library_dir.clone();
+        self.session.heap.io.path_policy = Some(policy);
+        self.session.heap.io.temp_dir = Some(paths.temp_dir());
+        self.configure_runtime_paths(paths.clone());
     }
 }

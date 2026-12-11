@@ -648,3 +648,94 @@ fn malformed_script_is_atomic_at_uniffi_boundary() {
         "[1] FALSE"
     );
 }
+
+#[test]
+fn worker_starts_confined_and_only_uses_configured_directories() {
+    let (root, package) = make_test_package("rport-uniffi-confined");
+    let session = RSession::new().unwrap();
+    let limits = session.resource_limits().unwrap();
+    assert_eq!(limits.max_eval_depth, 1000);
+    assert_eq!(limits.max_execution_time_ms, 15_000);
+    assert_eq!(limits.max_alloc_bytes, 64 * 1024 * 1024);
+    assert_eq!(limits.max_arena_nodes, 500_000);
+
+    let files = root.join("files");
+    let cache = root.join("cache");
+    let outside = root.join("outside");
+    std::fs::write(&outside, "original").unwrap();
+    let forbidden = format!("{:?}", outside.to_string_lossy());
+    let description = package.join("DESCRIPTION");
+    let original = std::fs::read(&description).unwrap();
+    let assert_denied = |code: String| {
+        assert!(session.eval(code.clone()).is_err(), "{code}");
+        assert_eq!(session.eval("1 + 1".into()).unwrap(), "[1] 2");
+    };
+    assert_denied("system('echo denied')".into());
+    assert_denied(format!("readLines({forbidden})"));
+    assert_denied(format!("writeLines('no', {forbidden})"));
+    assert_denied("writeLines('no', 'unconfigured.txt')".into());
+    assert!(
+        session
+            .configure_android_paths(".".into(), ".".into(), None)
+            .is_err()
+    );
+
+    session
+        .configure_android_paths(
+            files.to_string_lossy().into_owned(),
+            cache.to_string_lossy().into_owned(),
+            Some(package.parent().unwrap().to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    session
+        .eval(
+            "writeLines('local', 'test.txt'); writeLines('temp', file.path(tempdir(), 'temp.txt'))"
+                .into(),
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(files.join("test.txt")).unwrap(),
+        "local\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cache.join("Rtmp/temp.txt")).unwrap(),
+        "temp\n"
+    );
+    assert_denied("writeLines('no', '../outside')".into());
+    assert_denied(format!("sink({forbidden})"));
+    assert_denied(format!("readChar({forbidden}, 1L)"));
+    assert_denied(format!(
+        "writeLines('no', {:?})",
+        description.to_string_lossy()
+    ));
+    assert!(session.package_available("tiny".into()).unwrap());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, files.join("link")).unwrap();
+        assert_denied("writeLines('no', 'link')".into());
+        std::os::unix::fs::symlink(&root, files.join("redirect")).unwrap();
+        for code in ["list.files(recursive=TRUE)", "list.dirs(recursive=TRUE)"] {
+            let listing = session.eval(code.into()).unwrap();
+            assert!(
+                !listing.contains("outside") && !listing.contains("redirect/"),
+                "{listing}"
+            );
+        }
+        let redirected = root.join("redirected");
+        std::fs::create_dir(&redirected).unwrap();
+        std::os::unix::fs::symlink(&root, redirected.join("R")).unwrap();
+        assert!(
+            session
+                .configure_android_paths(
+                    redirected.to_string_lossy().into_owned(),
+                    cache.to_string_lossy().into_owned(),
+                    None
+                )
+                .is_err()
+        );
+        assert!(!root.join("library").exists());
+    }
+    assert_eq!(std::fs::read(&description).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "original");
+    std::fs::remove_dir_all(root).unwrap();
+}

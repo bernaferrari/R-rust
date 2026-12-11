@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 name = "r_runtime"
 
 [features]
-browser-analysis-tools = []
+browser-analysis-tools = ["r-base/browser-analysis-tools"]
 default = []
 # Enable RenderPlot-backed GE device for high-quality skia output inside real R graphics (plot, grid, etc.)
 # Pulls r-graphics-engine (kept optional so pure-math WASM builds stay small).

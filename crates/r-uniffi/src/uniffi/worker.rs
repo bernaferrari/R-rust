@@ -265,7 +265,20 @@ pub(crate) type WorkerInit =
     Box<dyn FnOnce() -> Result<r_runtime::embed::PureSession, String> + Send>;
 
 pub(crate) fn default_init() -> WorkerInit {
-    Box::new(|| Ok(r_runtime::embed::PureSession::new()))
+    Box::new(|| {
+        // App-private roots are granted later by ConfigurePaths. Until
+        // then no absolute path or relative working directory is shared.
+        let mut session = r_runtime::embed::PureSession::new_with_path_policy(Vec::new(), "");
+        session.set_resource_limits(r_runtime::embed::RResourceLimits {
+            max_eval_depth: 1000,
+            max_execution_time_ms: 15_000,
+            max_alloc_bytes: 64 * 1024 * 1024,
+            max_arena_nodes: 500_000,
+        });
+        session.set_output_limit(Some(1024 * 1024));
+        session.set_result_limit(Some(1024 * 1024));
+        Ok(session)
+    })
 }
 
 pub(crate) struct WorkerConfig {
@@ -361,6 +374,46 @@ fn execute_operation(
                     paths.cache_dir,
                     paths.bundled_library_dir,
                 );
+                for root in [
+                    Some(&embed_paths.app_files_dir),
+                    Some(&embed_paths.cache_dir),
+                    embed_paths.bundled_library_dir.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let path = std::path::Path::new(root);
+                    if !path.is_absolute()
+                        || path.parent().is_none()
+                        || path
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir)
+                    {
+                        return Err(RError::InvalidInput(
+                            "expected an absolute app-private directory".into(),
+                        ));
+                    }
+                }
+                for (base, dir) in [
+                    (&embed_paths.cache_dir, embed_paths.temp_dir()),
+                    (&embed_paths.app_files_dir, embed_paths.user_library_dir()),
+                ] {
+                    let root = std::path::Path::new(base);
+                    let path = std::path::Path::new(&dir);
+                    if path
+                        .ancestors()
+                        .take_while(|p| *p != root)
+                        .any(|p| p.is_symlink())
+                        || embed_paths
+                            .bundled_library_dir
+                            .as_ref()
+                            .is_some_and(|bundle| path.starts_with(bundle))
+                    {
+                        return Err(RError::InvalidInput("invalid app storage directory".into()));
+                    }
+                    std::fs::create_dir_all(dir)
+                        .map_err(|error| RError::InvalidInput(error.to_string()))?;
+                }
                 session.configure_android_runtime(&embed_paths);
                 Ok(())
             });

@@ -450,6 +450,8 @@ pub struct IoState {
     pub runtime_resource_keys: std::collections::HashSet<String>,
     pub browser_directories: std::collections::HashSet<String>,
     pub browser_cwd: String,
+    /// Application-owned temporary directory, when configured.
+    pub temp_dir: Option<String>,
     /// When set, the virtual store IS the filesystem exactly as the
     /// browser facade's contract: reads never fall through to the host,
     /// writes never escape — the confined-session semantics wasm needs.

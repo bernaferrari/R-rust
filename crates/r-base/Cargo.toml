@@ -12,6 +12,7 @@ crate-type = ["rlib"]
 name = "r_base"
 
 [features]
+browser-analysis-tools = []
 renderplot-device = ["r-graphics/renderplot-device"]
 
 [dependencies]
@@ -33,6 +34,7 @@ fancy-regex = "0.19"
 hashbrown.workspace = true
 
 [build-dependencies]
+sha2 = "0.11"
 lzma-rust2 = { version = "0.21", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

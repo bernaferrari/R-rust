@@ -1729,7 +1729,7 @@ fn zip_central_directory(bytes: &[u8]) -> Result<Vec<ZipEntry>, ()> {
     let mut offset = le32(eocd + 16) as usize;
     let mut entries = Vec::new();
     for _ in 0..count {
-        if offset + 46 > bytes.len() || le32(offset) != 0x0201_4b50 {
+        if offset.saturating_add(46) > bytes.len() || le32(offset) != 0x0201_4b50 {
             return Err(());
         }
         let method = le16(offset + 10);
@@ -1741,7 +1741,7 @@ fn zip_central_directory(bytes: &[u8]) -> Result<Vec<ZipEntry>, ()> {
         let extra_len = le16(offset + 30) as usize;
         let comment_len = le16(offset + 32) as usize;
         let local_offset = le32(offset + 42) as u64;
-        if offset + 46 + name_len > bytes.len() {
+        if offset.saturating_add(46 + name_len + extra_len + comment_len) > bytes.len() {
             return Err(());
         }
         let name = String::from_utf8_lossy(&bytes[offset + 46..offset + 46 + name_len]).to_string();
@@ -1807,14 +1807,20 @@ fn unzip_native_adapter(
         _ => return Err(EvalError::Condition("invalid 'files' argument".to_string()).into()),
     };
     let exdir = string_scalar(values[2], "exdir")?;
-    if !std::path::Path::new(&exdir).is_dir() {
+    let directory_exists = if heap.io.browser_files_enabled {
+        r_core::vfile::browser_dir_exists(heap, &exdir)
+    } else {
+        r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &exdir)
+            .is_some_and(|dir| std::path::Path::new(&dir).is_dir())
+    };
+    if !directory_exists {
         return Err(EvalError::Condition("'exdir' does not exist".to_string()).into());
     }
     let list = logical_scalar(values[3], "list")?;
     let overwrite = logical_scalar(values[4], "overwrite")?;
     let junkpaths = logical_scalar(values[5], "junkpaths")?;
     let _set_times = logical_scalar(values[6], "setTimes")?;
-    let bytes = std::fs::read(&zipfile).map_err(|_| {
+    let bytes = r_core::vfile::read_file(heap, &zipfile).map_err(|_| {
         RSignal::Error(EvalError::Condition(format!(
             "zip file '{zipfile}' cannot be opened"
         )))
@@ -1862,7 +1868,7 @@ fn unzip_native_adapter(
             continue;
         };
         let local = entry.local_offset as usize;
-        if local + 30 > bytes.len() {
+        if local.saturating_add(30) > bytes.len() {
             continue;
         }
         let le16 = |at: usize| -> u16 { u16::from_le_bytes([bytes[at], bytes[at + 1]]) };
@@ -1874,19 +1880,25 @@ fn unzip_native_adapter(
         }
         let name_len = le16(local + 26) as usize;
         let extra_len = le16(local + 28) as usize;
-        let data_start = local + 30 + name_len + extra_len;
-        let data_end = data_start + entry.compressed_size as usize;
+        let data_start = local.saturating_add(30 + name_len + extra_len);
+        let data_end = data_start.saturating_add(entry.compressed_size as usize);
         if data_end > bytes.len() {
             continue;
         }
+        heap.check_allocation(entry.uncompressed_size as usize, 1)?;
         let payload: Vec<u8> = match entry.method {
-            0 => bytes[data_start..data_end].to_vec(),
+            0 if entry.compressed_size == entry.uncompressed_size => {
+                bytes[data_start..data_end].to_vec()
+            }
             8 => {
                 use flate2::read::DeflateDecoder;
                 use std::io::Read;
-                let mut decoder = DeflateDecoder::new(&bytes[data_start..data_end]);
+                let mut decoder = DeflateDecoder::new(&bytes[data_start..data_end])
+                    .take(entry.uncompressed_size + 1);
                 let mut out = Vec::new();
-                if decoder.read_to_end(&mut out).is_err() {
+                if decoder.read_to_end(&mut out).is_err()
+                    || out.len() as u64 != entry.uncompressed_size
+                {
                     continue;
                 }
                 out
@@ -1906,14 +1918,36 @@ fn unzip_native_adapter(
         if entry.name.ends_with('/') {
             continue;
         }
-        let target = std::path::Path::new(&exdir).join(&relative);
-        if target.exists() && !overwrite {
+        // Archive members are relative to the extraction directory.
+        let member = std::path::Path::new(&relative);
+        if member.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            return Err(EvalError::TypeError("invalid archive member path").into());
+        }
+        let target = std::path::Path::new(&exdir).join(member);
+        let Some(path) = target.to_str() else {
+            continue;
+        };
+        if !overwrite && r_core::vfile::file_exists(heap, path) {
             continue;
         }
-        if let Some(parent) = target.parent() {
+        if heap.io.browser_files_enabled {
+            if let Some(parent) = target.parent().and_then(|p| p.to_str())
+                && !r_core::vfile::browser_dir_exists(heap, parent)
+            {
+                let _ = r_core::vfile::browser_create_dir(heap, parent, true);
+            }
+        } else if let Some(host) =
+            r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path)
+            && let Some(parent) = std::path::Path::new(&host).parent()
+        {
             let _ = std::fs::create_dir_all(parent);
         }
-        if std::fs::write(&target, &payload).is_ok() {
+        if r_core::vfile::write_file(heap, path, &payload).is_ok() {
             extracted.push(relative);
         }
     }

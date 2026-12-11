@@ -7,10 +7,19 @@ impl PureSession {
     /// The package's install directory when it exists under any library
     /// path — GNU's find.package scan order exactly: first hit wins.
     fn find_package_dir(&self, package: &str) -> Option<std::path::PathBuf> {
+        let io = &self.session.heap.io;
+        if io.browser_files_enabled {
+            return None;
+        }
         for library in self.runtime_paths.library_paths() {
-            let candidate = std::path::PathBuf::from(library).join(package);
-            if candidate.join("DESCRIPTION").is_file() {
-                return Some(candidate);
+            let dir = std::path::PathBuf::from(library).join(package);
+            let description = dir.join("DESCRIPTION");
+            if let Some(host) = r_core::path_policy::resolve_host_path(
+                io.path_policy.as_ref(),
+                description.to_str()?,
+            ) && std::path::Path::new(&host).is_file()
+            {
+                return Some(dir);
             }
         }
         None

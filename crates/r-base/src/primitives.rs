@@ -3833,9 +3833,13 @@ fn call_primitive_cold(
                 let cwd = r_core::vfile::browser_getwd(heap);
                 return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])));
             }
-            let cwd = std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string());
+            let cwd = if let Some(policy) = &heap.io.path_policy {
+                policy.virtual_root.clone()
+            } else {
+                std::env::current_dir()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| ".".to_string())
+            };
             Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])))
         }
         SETWD => {
@@ -4373,11 +4377,7 @@ fn call_primitive_cold(
         GREPRAW => regex::grep_raw_primitive(heap, interner, args, caller_env),
         REGEXPR => regexpr_primitive(heap, interner, args, caller_env),
         TEMPDIR => {
-            let temp = if heap.io.browser_files_enabled {
-                "/tmp".to_owned()
-            } else {
-                system::temporary_directory()
-            };
+            let temp = system::temporary_directory(heap);
             let text = interner.intern_string(&temp);
             Ok(heap.alloc(RObject::String(vec![text])))
         }

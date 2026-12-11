@@ -1,0 +1,134 @@
+//! Generate the browser overlay from the same RBG1 records the runtime loads.
+//! Run natively so the input always comes from the full tools database.
+use flate2::{
+    Compression,
+    write::{GzEncoder, ZlibEncoder},
+};
+use r_base::{
+    packages::{asset_for_package, decode_index_inventory, inflate_outer_gzip},
+    session::Session,
+};
+use r_core::{id::ValueId, object::RObject, rbg1};
+use sha2::{Digest, Sha256};
+use std::{fmt::Write as _, fs, io::Write, path::Path};
+
+const OMIT: [&str; 6] = [
+    ".check_packages",
+    ".install_packages",
+    ".build_packages",
+    ".check_package_CRAN_incoming",
+    "format.check_package_CRAN_incoming",
+    "check_packages_in_dir",
+];
+
+fn main() {
+    let tools = asset_for_package("tools").unwrap();
+    let mut session = Session::new();
+    let function = session
+        .eval_value(r#"function(...) stop("unavailable in the slim browser build", call. = FALSE)"#)
+        .unwrap();
+    let Session { heap, interner, .. } = &mut session;
+    let Some(RObject::Closure { env, .. }) = heap.object_mut(function) else {
+        panic!("expected refusal closure")
+    };
+    *env = ValueId::BASE_ENV;
+    let frame = rbg1::encode_rds(heap, interner, function);
+    let mut encoder = ZlibEncoder::new(
+        (frame.len() as u32).to_be_bytes().to_vec(),
+        Compression::best(),
+    );
+    encoder.write_all(&frame).unwrap();
+    let stub = encoder.finish().unwrap();
+
+    let (variables, references, _) =
+        decode_index_inventory(heap, interner, tools.index, ValueId::NIL).unwrap();
+    let mut ranges = OMIT.map(|name| variables[name]);
+    ranges.sort_unstable();
+    let mut packed = Vec::new();
+    let mut cursor = 0;
+    let mut spans = String::new();
+    for (offset, size) in ranges {
+        packed.extend_from_slice(&tools.database[cursor..offset as usize]);
+        cursor = (offset + size) as usize;
+        writeln!(spans, "{offset} {cursor}").unwrap();
+    }
+    packed.extend_from_slice(&tools.database[cursor..]);
+    let stub_offset = packed.len();
+    packed.extend_from_slice(&stub);
+
+    let index = rbg1::decode_rds(
+        heap,
+        interner,
+        &inflate_outer_gzip(tools.index).unwrap(),
+        ValueId::NIL,
+    )
+    .unwrap();
+    let Some(RObject::List(fields)) = heap.object(index).cloned() else {
+        panic!("invalid tools index")
+    };
+    for field in &fields[..2] {
+        let Some(RObject::List(entries)) = heap.object(*field).cloned() else {
+            panic!("invalid inventory")
+        };
+        for entry in entries {
+            let Some(RObject::Integer(pair)) = heap.object_mut(entry) else {
+                panic!("invalid offset")
+            };
+            let key = (pair[0] as u32, pair[1] as u32);
+            if ranges.contains(&key) {
+                pair[0] = stub_offset as i32;
+                pair[1] = stub.len() as i32;
+            } else {
+                for &(start, size) in &ranges {
+                    if start < key.0 {
+                        pair[0] -= size as i32;
+                    }
+                }
+            }
+        }
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(&rbg1::encode_rds(heap, interner, index))
+        .unwrap();
+    let index = encoder.finish().unwrap();
+    let (new_vars, new_refs, _) =
+        decode_index_inventory(heap, interner, &index, ValueId::NIL).unwrap();
+    for (old, new) in [(&variables, &new_vars), (&references, &new_refs)] {
+        assert_eq!(old.len(), new.len());
+        for (name, &(start, size)) in old {
+            let (offset, len) = new[name];
+            let expected = if OMIT.contains(&name.as_str()) {
+                &stub[..]
+            } else {
+                &tools.database[start as usize..(start + size) as usize]
+            };
+            assert_eq!(
+                &packed[offset as usize..(offset + len) as usize],
+                expected,
+                "{name}"
+            );
+        }
+    }
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/assets/packages/tools/browser-analysis");
+    fs::create_dir_all(&dir).unwrap();
+    let hash = Sha256::new()
+        .chain_update(tools.index)
+        .chain_update(tools.database)
+        .chain_update(&index)
+        .chain_update(&packed)
+        .finalize();
+    let mut digest = String::new();
+    for byte in hash {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    fs::write(dir.join("ranges.txt"), format!("{digest}\n{spans}")).unwrap();
+    fs::write(dir.join("index.rds"), index).unwrap();
+    fs::write(dir.join("refusal.rdb"), stub).unwrap();
+    println!(
+        "Verified {} retained records and six refusals, saved {} bytes",
+        variables.len() + references.len() - 6,
+        tools.database.len() - packed.len()
+    );
+}

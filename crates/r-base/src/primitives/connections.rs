@@ -1071,7 +1071,7 @@ pub fn file_copy_primitive(
         return Ok(heap.alloc(RObject::Logical(vec![i32::from(ok)])));
     }
     let host_from = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &from);
-    let host_to = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &to);
+    let host_to = r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), &to);
     // Virtual / baked runtime files (e.g. /rport/builtin-library/base/DESCRIPTION)
     // live in browser_files even on host sessions; copy them to host_to cleanly.
     if let Some(bytes) = heap.io.browser_files.get(&from).cloned() {
@@ -1088,7 +1088,9 @@ pub fn file_copy_primitive(
             } else {
                 host_to_path.clone()
             };
-            if target.exists() && !overwrite {
+            if (heap.io.path_policy.is_some() && target.is_symlink())
+                || (target.exists() && !overwrite)
+            {
                 false
             } else {
                 std::fs::write(&target, &bytes).is_ok()
@@ -1113,10 +1115,17 @@ pub fn file_copy_primitive(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let dest_root = host_to.join(&base);
+            if dest_root.starts_with(&host_from) {
+                return Ok(heap.alloc(RObject::Logical(vec![0])));
+            }
             let mut all_ok = true;
             let mut stack: Vec<(std::path::PathBuf, std::path::PathBuf)> =
                 vec![(host_from.clone(), dest_root.clone())];
             while let Some((src_dir, dst_dir)) = stack.pop() {
+                if src_dir.is_symlink() || dst_dir.is_symlink() {
+                    all_ok = false;
+                    continue;
+                }
                 if !dst_dir.exists() && std::fs::create_dir_all(&dst_dir).is_err() {
                     all_ok = false;
                     continue;
@@ -1131,6 +1140,10 @@ pub fn file_copy_primitive(
                 for entry in entries.flatten() {
                     let sp = entry.path();
                     let dp = dst_dir.join(entry.file_name());
+                    if heap.io.path_policy.is_some() && (sp.is_symlink() || dp.is_symlink()) {
+                        all_ok = false;
+                        continue;
+                    }
                     if sp.is_dir() {
                         stack.push((sp, dp));
                     } else {
@@ -1213,8 +1226,8 @@ pub fn file_rename_primitive(
         }
     } else {
         match (
-            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &from),
-            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &to),
+            r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), &from),
+            r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), &to),
         ) {
             (Some(host_from), Some(host_to)) => std::fs::rename(&host_from, &host_to).is_ok(),
             _ => false,
@@ -1627,6 +1640,8 @@ pub fn sink_primitive(
         return Ok(ValueId::NIL);
     }
     let path = string_operand(heap, interner, file).unwrap_or_default();
+    let path = r_core::path_policy::gate_host_write_path(heap.io.path_policy.as_ref(), &path)
+        .map_err(|_| EvalError::TypeError("cannot open sink file"))?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -2900,6 +2915,8 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
             .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
     } else {
         use std::io::Write;
+        let path = r_core::path_policy::gate_host_write_path(heap.io.path_policy.as_ref(), &path)
+            .map_err(|_| EvalError::TypeError("cannot open the connection"))?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -3312,7 +3329,8 @@ pub fn readchar_primitive(
         };
     }
     if let Some(path) = string_operand(heap, interner, operands[0]) {
-        let bytes = std::fs::read(&path).unwrap_or_default();
+        let bytes = r_core::vfile::read_file(heap, &path)
+            .map_err(|_| EvalError::TypeError("cannot open the connection"))?;
         let slice: Vec<u8> = bytes.into_iter().take(n).collect();
         let text: String = slice.iter().map(|b| *b as char).collect();
         return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));

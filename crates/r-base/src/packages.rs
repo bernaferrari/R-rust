@@ -29,7 +29,7 @@ pub struct PackageAsset {
 /// The package set whose lazy databases ship in the pinned conversion.
 /// stats4 and tools are registered exactly as the existing export-manifest
 /// arrangement does, even though they are not default search-path packages.
-pub const PACKAGE_ASSETS: &[PackageAsset] = &[
+pub static PACKAGE_ASSETS: &[PackageAsset] = &[
     PackageAsset {
         name: "stats",
         index: include_bytes!("assets/packages/stats/index.rds"),
@@ -80,7 +80,13 @@ pub const PACKAGE_ASSETS: &[PackageAsset] = &[
     },
     PackageAsset {
         name: "tools",
+        #[cfg(all(target_arch = "wasm32", feature = "browser-analysis-tools"))]
+        index: include_bytes!("assets/packages/tools/browser-analysis/index.rds"),
+        #[cfg(all(target_arch = "wasm32", feature = "browser-analysis-tools"))]
+        database: include_bytes!(concat!(env!("OUT_DIR"), "/tools-analysis.rdb")),
+        #[cfg(not(all(target_arch = "wasm32", feature = "browser-analysis-tools")))]
         index: include_bytes!("assets/packages/tools/index.rds"),
+        #[cfg(not(all(target_arch = "wasm32", feature = "browser-analysis-tools")))]
         database: include_bytes!("assets/packages/tools/tools.rdb"),
         exports: include_bytes!("assets/packages/tools/exports.rds"),
         imports: None,

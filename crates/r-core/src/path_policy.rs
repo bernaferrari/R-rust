@@ -1,24 +1,15 @@
-//! Host filesystem confinement — the pure world's runtime path policy.
-//!
-//! Embedded contexts (browser, mobile sandboxes) must not reach the host
-//! filesystem outside their virtual root. The policy is a cheap pure-data
-//! decision: normalize the candidate path lexically, refuse absolute paths
-//! and any escape above the root, and map the survivor onto the virtual
-//! root for the host operation. No filesystem access happens here — the
-//! gate is deterministic exactly as the architecture's ownership rules
-//! need, testable without fixtures.
+//! Session filesystem policy. Resolution is lexical. Host operations also
+//! reject symlinks below trusted roots. Hosts must keep those directories
+//! private to prevent concurrent replacement between checks and I/O.
 
-/// Filesystem access policy for one session.
-///
-/// `allowed_roots` prefixes pass through untouched (system library paths
-/// the host explicitly shares); every other path resolves inside
-/// `virtual_root`. Lexical normalization resolves `.` and `..` without
-/// touching the filesystem exactly as GNU's path normalization does —
-/// symlinks are the host's concern, not the policy's.
+/// Absolute paths require a matching grant. Relative paths resolve under
+/// the virtual root, or fail when the host has not provided one.
 #[derive(Debug, Clone, Default)]
 pub struct PathPolicy {
     pub allowed_roots: Vec<String>,
     pub virtual_root: String,
+    /// Optional bundled package tree. It can be read, never replaced.
+    pub read_only_root: Option<String>,
 }
 
 impl PathPolicy {
@@ -26,6 +17,7 @@ impl PathPolicy {
         PathPolicy {
             allowed_roots,
             virtual_root: virtual_root.into(),
+            read_only_root: None,
         }
     }
 
@@ -68,6 +60,26 @@ impl PathPolicy {
     /// or the refusal reason. Absolute paths pass only inside an allowed
     /// root; relative paths and escapes resolve inside the virtual root.
     pub fn resolve(&self, path: &str) -> Result<String, String> {
+        #[cfg(windows)]
+        let normalized_input = path.replace('\\', "/");
+        #[cfg(windows)]
+        let path = normalized_input.as_str();
+        #[cfg(windows)]
+        if path.contains(':') {
+            let candidate = std::path::Path::new(path);
+            if candidate.is_absolute()
+                && !candidate
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+                && self
+                    .allowed_roots
+                    .iter()
+                    .any(|root| candidate.starts_with(root))
+            {
+                return Ok(path.to_owned());
+            }
+            return Err("path outside the session's permitted roots".into());
+        }
         let (absolute, segments) = PathPolicy::normalize(path);
         let normalized = segments.join("/");
         if absolute {
@@ -84,6 +96,9 @@ impl PathPolicy {
             return Err(format!(
                 "absolute path '{path}' is outside the session's permitted roots"
             ));
+        }
+        if self.virtual_root.is_empty() {
+            return Err("no host working directory has been configured".to_string());
         }
         if PathPolicy::escapes(path) {
             return Err(format!("path '{path}' escapes the session's virtual root"));
@@ -109,12 +124,45 @@ pub fn resolve_host_path(policy: Option<&PathPolicy>, path: &str) -> Option<Stri
 /// as the native default, enforcing otherwise. Returns the path the host
 /// operation may use.
 pub fn gate_host_path(policy: Option<&PathPolicy>, path: &str) -> std::io::Result<String> {
-    match policy {
-        None => Ok(path.to_string()),
-        Some(policy) => policy
-            .resolve(path)
-            .map_err(|reason| std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason)),
+    let Some(policy) = policy else {
+        return Ok(path.to_owned());
+    };
+    let host = policy
+        .resolve(path)
+        .map_err(|reason| std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason))?;
+    // App roots are supplied by the host. A link beneath a root must
+    // not redirect a file operation outside that grant.
+    let candidate = std::path::Path::new(&host);
+    for part in candidate.ancestors() {
+        if part == std::path::Path::new(&policy.virtual_root)
+            || policy
+                .allowed_roots
+                .iter()
+                .any(|root| part == std::path::Path::new(root))
+        {
+            break;
+        }
+        if part.is_symlink() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
     }
+    Ok(host)
+}
+
+pub fn gate_host_write_path(policy: Option<&PathPolicy>, path: &str) -> std::io::Result<String> {
+    let host = gate_host_path(policy, path)?;
+    if let Some(root) = policy.and_then(|p| p.read_only_root.as_ref()) {
+        let candidate = std::path::Path::new(&host);
+        let root = std::path::Path::new(root);
+        if candidate.starts_with(root) || root.starts_with(candidate) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(host)
+}
+
+pub fn resolve_host_write_path(policy: Option<&PathPolicy>, path: &str) -> Option<String> {
+    gate_host_write_path(policy, path).ok()
 }
 
 #[cfg(test)]
@@ -153,6 +201,14 @@ mod tests {
         );
         assert!(policy().resolve("/etc/passwd").is_err());
         assert!(policy().resolve("/system/libevil/x").is_err());
+    }
+
+    #[test]
+    fn empty_policy_denies_both_relative_and_absolute_host_access() {
+        let policy = PathPolicy::default();
+        for path in ["", ".", "file", "sub/file", "../file", "/file"] {
+            assert!(policy.resolve(path).is_err(), "{path}");
+        }
     }
 
     #[test]

@@ -26,11 +26,7 @@ pub fn tempfile_primitive(
         caller_env,
         &["pattern", "tmpdir", "fileext"],
     )?;
-    let default_dir = if heap.io.browser_files_enabled {
-        "/tmp".to_owned()
-    } else {
-        temporary_directory()
-    };
+    let default_dir = temporary_directory(heap);
     let component = |value, default: String, invalid, empty| -> Result<Vec<String>, EvalError> {
         let Some(value) = value else {
             return Ok(vec![default]);
@@ -99,7 +95,13 @@ pub(super) fn process_id() -> u32 {
     }
 }
 
-pub(super) fn temporary_directory() -> String {
+pub(super) fn temporary_directory(heap: &Heap) -> String {
+    if heap.io.browser_files_enabled {
+        return "/tmp".to_owned();
+    }
+    if let Some(temp) = &heap.io.temp_dir {
+        return temp.clone();
+    }
     #[cfg(target_arch = "wasm32")]
     {
         "/tmp".to_owned()
@@ -416,7 +418,7 @@ pub(super) fn unlink_builtin(
         if !virtual_hit
             && !heap.io.browser_files_enabled
             && let Some(host) =
-                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
+                r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), &path)
         {
             let p = std::path::Path::new(&host);
             if p.is_dir() {
@@ -464,7 +466,8 @@ pub(super) fn dir_create_builtin(
             created &= r_core::vfile::browser_create_dir(heap, &path, recursive).is_ok();
             continue;
         }
-        let host_path = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path);
+        let host_path =
+            r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), &path);
         let result = match &host_path {
             Some(host) => {
                 if recursive {
@@ -590,7 +593,13 @@ pub(super) fn list_dirs_builtin(
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 let mut names: Vec<String> = entries
                     .flatten()
-                    .filter(|e| e.path().is_dir())
+                    .filter(|e| {
+                        if heap.io.path_policy.is_some() {
+                            e.file_type().is_ok_and(|ty| ty.is_dir())
+                        } else {
+                            e.path().is_dir()
+                        }
+                    })
                     .map(|e| e.file_name().to_string_lossy().to_string())
                     .collect();
                 names.sort();
@@ -712,7 +721,7 @@ pub(super) fn sys_chmod_builtin(
                 // GNU keys it on, nothing more.
                 r_core::vfile::file_exists(heap, path)
             } else {
-                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+                r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path)
                     .and_then(|host| {
                         std::fs::metadata(&host)
                             .map(|_| {
@@ -1387,163 +1396,6 @@ pub(super) fn list_files_builtin(
         }
     };
     let mut out: Vec<String> = Vec::new();
-    let mut scan = |dir: &str, prefix: &str, out: &mut Vec<String>, depth: usize| {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(rd) => rd,
-            Err(_) => return,
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        names.sort();
-        for name in names {
-            let hidden = name.starts_with('.');
-            if hidden && !all_files {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{}/{}", prefix, name)
-            };
-            let full = format!("{}/{}", dir, name);
-            let is_dir = std::path::Path::new(&full).is_dir();
-            if matches_pattern(&name) {
-                out.push(rel.clone());
-            }
-            if recursive && is_dir && depth < 64 {
-                // Recursive descent continues into subdirectories
-                // regardless of the pattern exactly as GNU.
-                let mut sub_out = Vec::new();
-                scan_dir_entries(
-                    &full,
-                    &rel,
-                    &mut sub_out,
-                    depth + 1,
-                    all_files,
-                    recursive,
-                    include_dirs,
-                    &matches_pattern,
-                );
-                out.extend(sub_out);
-            }
-        }
-    };
-    #[allow(clippy::too_many_arguments)] // algorithm-shaped signature exactly as the GNU/Fortran port arranges
-    fn scan_dir_entries(
-        dir: &str,
-        prefix: &str,
-        out: &mut Vec<String>,
-        depth: usize,
-        all_files: bool,
-        recursive: bool,
-        include_dirs: bool,
-        matches_pattern: &dyn Fn(&str) -> bool,
-    ) {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(rd) => rd,
-            Err(_) => return,
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        names.sort();
-        for name in names {
-            let hidden = name.starts_with('.');
-            if hidden && !all_files {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{}/{}", prefix, name)
-            };
-            let full = format!("{}/{}", dir, name);
-            let is_dir = std::path::Path::new(&full).is_dir();
-            // Recursive listings skip directory entries themselves
-            // unless include.dirs — descent happens either way
-            // exactly as GNU.
-            let skip_dir_entry = recursive && is_dir && !include_dirs;
-            if !skip_dir_entry && matches_pattern(&name) {
-                out.push(rel.clone());
-            }
-            if recursive && is_dir && depth < 64 {
-                scan_dir_entries(
-                    &full,
-                    &rel,
-                    out,
-                    depth + 1,
-                    all_files,
-                    recursive,
-                    include_dirs,
-                    matches_pattern,
-                );
-            }
-        }
-    }
-    #[allow(clippy::too_many_arguments)] // mirrors scan_dir_entries exactly over the byte-store tree
-    fn scan_virtual_entries(
-        keys: &[String],
-        dir: &str,
-        prefix: &str,
-        out: &mut Vec<String>,
-        depth: usize,
-        all_files: bool,
-        recursive: bool,
-        include_dirs: bool,
-        matches_pattern: &dyn Fn(&str) -> bool,
-    ) {
-        // The session filesystem carries pinned resources even when browser
-        // mode is off: reads hit those exact paths through vfile, so directory
-        // listing must reconstruct the same tree. Directories are implicit in
-        // the key prefixes exactly as the browser store's entries helper
-        // arranges.
-        let dir_prefix = format!("{}/", dir.trim_end_matches('/'));
-        let mut children: std::collections::BTreeMap<String, bool> =
-            std::collections::BTreeMap::new();
-        for key in keys {
-            let Some(rest) = key.strip_prefix(&dir_prefix) else {
-                continue;
-            };
-            let Some((name, tail)) = rest.split_once('/') else {
-                children.insert(rest.to_string(), false);
-                continue;
-            };
-            if !name.is_empty() && !tail.is_empty() {
-                children.insert(name.to_string(), true);
-            }
-        }
-        for (name, is_dir) in children {
-            let hidden = name.starts_with('.');
-            if hidden && !all_files {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{}/{}", prefix, name)
-            };
-            let skip_dir_entry = recursive && is_dir && !include_dirs;
-            if !skip_dir_entry && matches_pattern(&name) {
-                out.push(rel.clone());
-            }
-            if recursive && is_dir && depth < 64 {
-                scan_virtual_entries(
-                    keys,
-                    &format!("{}/{}", dir.trim_end_matches('/'), name),
-                    &rel,
-                    out,
-                    depth + 1,
-                    all_files,
-                    recursive,
-                    include_dirs,
-                    matches_pattern,
-                );
-            }
-        }
-    }
     let scan_matches = |out: &mut Vec<String>| {
         if all_files && !no_dots && !recursive {
             out.insert(0, "..".to_string());
@@ -1563,32 +1415,58 @@ pub(super) fn list_files_builtin(
             }
         }
     } else {
-        scan_dir_entries(
-            &host_root,
-            "",
-            &mut out,
-            0,
-            all_files,
-            recursive,
-            include_dirs,
-            &matches_pattern,
-        );
-        let virtual_keys: Vec<String> = heap.io.browser_files.keys().cloned().collect();
-        let mut virtual_out = Vec::new();
-        scan_virtual_entries(
-            &virtual_keys,
-            &root,
-            "",
-            &mut virtual_out,
-            0,
-            all_files,
-            recursive,
-            include_dirs,
-            &matches_pattern,
-        );
-        for entry in virtual_out {
-            if !out.iter().any(|existing| existing == &entry) {
-                out.push(entry);
+        let mut pending = vec![(std::path::PathBuf::from(host_root), String::new(), 0)];
+        while let Some((dir, prefix, depth)) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !all_files && name.starts_with('.') {
+                    continue;
+                }
+                let relative = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                // A confined traversal must never follow a child link.
+                let directory = if heap.io.path_policy.is_some() {
+                    entry.file_type().is_ok_and(|ty| ty.is_dir())
+                } else {
+                    entry.path().is_dir()
+                };
+                if (!recursive || !directory || include_dirs) && matches_pattern(&name) {
+                    out.push(relative.clone());
+                }
+                if recursive && directory && depth < 64 {
+                    pending.push((entry.path(), relative, depth + 1));
+                }
+            }
+        }
+        // Pinned resources also exist outside browser mode. Their keys
+        // imply parent directories, so no recursive rescan is needed.
+        let base = format!("{}/", root.trim_end_matches('/'));
+        for key in heap.io.browser_files.keys() {
+            let Some(relative) = key.strip_prefix(&base) else {
+                continue;
+            };
+            let mut parts = relative.split('/').peekable();
+            let mut path = String::new();
+            while let Some(name) = parts.next() {
+                if name.is_empty() || (!all_files && name.starts_with('.')) {
+                    break;
+                }
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(name);
+                if (!recursive || include_dirs || parts.peek().is_none()) && matches_pattern(name) {
+                    out.push(path.clone());
+                }
+                if !recursive {
+                    break;
+                }
             }
         }
     }
@@ -1596,13 +1474,12 @@ pub(super) fn list_files_builtin(
     // GNU byte-sorts the entire result — dots, hidden, visible
     // in one ordering exactly as the oracle pins.
     out.sort();
+    out.dedup();
     if full_names {
         for entry in &mut out {
             *entry = format!("{}/{entry}", root.trim_end_matches('/'));
         }
     }
-    let _ = &mut scan;
-    let _ = recursive;
     let interned: Vec<_> = out.iter().map(|s| interner.intern_string(s)).collect();
     Ok(heap.alloc(RObject::String(interned)))
 }
@@ -1679,14 +1556,17 @@ pub(super) fn file_append_builtin(
                 .and_then(|host_source| std::fs::read(&host_source).ok())
                 .and_then(|bytes| {
                     use std::io::Write;
-                    r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), target)
-                        .and_then(|host_target| {
-                            std::fs::OpenOptions::new()
-                                .append(true)
-                                .open(&host_target)
-                                .and_then(|mut f| f.write_all(&bytes))
-                                .ok()
-                        })
+                    r_core::path_policy::resolve_host_write_path(
+                        heap.io.path_policy.as_ref(),
+                        target,
+                    )
+                    .and_then(|host_target| {
+                        std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&host_target)
+                            .and_then(|mut f| f.write_all(&bytes))
+                            .ok()
+                    })
                 })
                 .is_some()
         };
@@ -1706,25 +1586,23 @@ pub(super) fn file_link_builtin(
     let from = string_vec(heap, interner, operands[0]);
     let to = string_vec(heap, interner, operands[1]);
     let n = from.len().max(to.len());
+    if heap.io.browser_files_enabled
+        || heap.io.path_policy.is_some()
+        || from.is_empty()
+        || to.is_empty()
+    {
+        return Ok(heap.alloc(RObject::Logical(vec![0; n])));
+    }
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let f = &from[i % from.len().max(1)];
-        let t = &to[i % to.len().max(1)];
-        let host_t = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), t);
+        let f = &from[i % from.len()];
+        let t = &to[i % to.len()];
         let success = if id == FILE_LINK {
-            match (
-                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), f),
-                host_t,
-            ) {
-                (Some(host_f), Some(host_t)) => std::fs::hard_link(&host_f, &host_t).is_ok(),
-                _ => false,
-            }
+            std::fs::hard_link(f, t).is_ok()
         } else {
             #[cfg(unix)]
             {
-                host_t
-                    .map(|ht| std::os::unix::fs::symlink(f, &ht).is_ok())
-                    .unwrap_or(false)
+                std::os::unix::fs::symlink(f, t).is_ok()
             }
             #[cfg(not(unix))]
             {
@@ -1908,15 +1786,15 @@ pub(super) fn file_create_builtin(
                     0
                 };
             }
-            let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p);
-            if host
-                .as_deref()
-                .map(|h| std::path::Path::new(h).exists())
-                .unwrap_or(true)
-            {
+            let Some(host) =
+                r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), p)
+            else {
+                return 0;
+            };
+            if std::path::Path::new(&host).exists() {
                 0
             } else {
-                match std::fs::File::create(host.as_deref().unwrap_or(p)) {
+                match std::fs::File::create(&host) {
                     Ok(_) => {
                         // GNU applies the process mask at creation —
                         // 0666 & ~umask — shadowed through the heap
@@ -1926,7 +1804,7 @@ pub(super) fn file_create_builtin(
                             use std::os::unix::fs::PermissionsExt;
                             let mode = 0o666 & !heap.io.umask_state & 0o7777;
                             let _ = std::fs::set_permissions(
-                                p,
+                                &host,
                                 std::fs::Permissions::from_mode(mode as u32),
                             );
                         }

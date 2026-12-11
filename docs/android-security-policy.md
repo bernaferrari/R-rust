@@ -7,6 +7,9 @@ runtime core.
 
 ## Files And Paths
 
+- A fresh UniFFI worker starts without host file access. Baked packages
+  remain available. Configure trusted, absolute app-private directories
+  before using host files. Relative paths start in the app files directory.
 - Android hosts configure paths with `configure_android_paths(app_files_dir,
   cache_dir, bundled_library_dir)`.
 - The writable package library is always derived as
@@ -68,8 +71,10 @@ runtime core.
 
 - Long-running evaluation uses cooperative cancellation through explicit tokens.
   Cancellation is scoped to the evaluation call and restored afterward.
-- Android hosts can set per-session limits for evaluation depth, cooperative
-  wall-clock checks, arena bytes, and arena node count.
+- A new worker starts with the browser budgets of 1,000 evaluation levels,
+  15 seconds per evaluation, 64 MiB of arena payloads and 500,000 nodes.
+  Output and result delivery each have a 1 MiB budget. Hosts can override the
+  evaluation and arena budgets using `set_resource_limits`.
 - Cancellation and time checks cover evaluator loops and common Android-facing
   entry points. Native blocking calls should be avoided or wrapped in future
   host-owned policies before they become Android-facing.
