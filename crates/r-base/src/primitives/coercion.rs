@@ -805,6 +805,31 @@ pub fn unify_slice_elements(
     }
 }
 
+/// Admit the entire expansion before allocating the first scalar. Heap::alloc
+/// records pressure, but the evaluator cannot check it inside this loop.
+fn scalar_items(heap: &mut Heap, source: ValueId, named: bool) -> Result<Vec<ValueId>, RSignal> {
+    let len = vector_length(heap, source).unwrap_or(0);
+    // copy_with_attrib creates a symbol, an attribute cell and a second list.
+    let nodes = len.saturating_add(if named { 4 } else { 1 });
+    if heap
+        .limits
+        .node_cap
+        .is_some_and(|cap| nodes > cap.saturating_sub(heap.live_count()))
+    {
+        return Err(EvalError::Condition("arena node limit exceeded".into()).into());
+    }
+    if let Some(body) = heap.object(source) {
+        let scalars = r_core::heap::payload_estimate(body);
+        let handles = len
+            .saturating_mul(size_of::<ValueId>())
+            .saturating_mul(if named { 2 } else { 1 });
+        heap.check_allocation(scalars.saturating_add(handles), 1)?;
+    }
+    (0..len)
+        .map(|i| subset::extract_element_at(heap, source, i))
+        .collect()
+}
+
 pub(super) fn as_list_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -812,10 +837,13 @@ pub(super) fn as_list_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    as_list_value(heap, interner, operands[0])
+}
+
+fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> EvalResult {
     // Language and pairlist chains flatten to their node cars with
     // names carried from the tags exactly as GNU's as.list; lists
     // pass through and atomic vectors become element lists.
-    let v = operands[0];
     let mut items: Vec<ValueId> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut is_chain = false;
@@ -971,37 +999,10 @@ pub(super) fn as_list_builtin(
             Ok(result)
         }
         _ => {
-            let len = vector_length(heap, v).unwrap_or(0);
-            let mut out = Vec::new();
-            for i in 0..len {
-                let idx = heap.alloc(RObject::Real(vec![(i + 1) as f64]));
-                let inner = heap.alloc(RObject::Pairlist {
-                    car: idx,
-                    cdr: ValueId::NIL,
-                    tag: ValueId::NIL,
-                });
-                let call_args = heap.alloc(RObject::Pairlist {
-                    car: v,
-                    cdr: inner,
-                    tag: ValueId::NIL,
-                });
-                if let Ok(elem) = extract_primitive(heap, interner, call_args, caller_env) {
-                    // Classed vectors preserve their class on each
-                    // element exactly as GNU's extraction arranges.
-                    let elem = match get_attrib(heap, interner, v, "class") {
-                        Some(class_id) if class_id != ValueId::NIL => {
-                            copy_with_attrib(heap, interner, elem, "class", class_id)
-                                .unwrap_or(elem)
-                        }
-                        _ => elem,
-                    };
-                    out.push(elem);
-                }
-            }
+            let names = get_attrib(heap, interner, v, "names");
+            let out = scalar_items(heap, v, names.is_some())?;
             let result = heap.alloc(RObject::List(out));
-            // Element names ride the list exactly as GNU — the
-            // vector's names attribute transfers positionally.
-            if let Some(names_id) = get_attrib(heap, interner, v, "names") {
+            if let Some(names_id) = names {
                 return copy_with_attrib(heap, interner, result, "names", names_id)
                     .map_err(Into::into);
             }
@@ -1028,96 +1029,68 @@ pub(super) fn as_vector_builtin(
     let raw = raw_args(heap, probe.promised_args);
     let first = eval(heap, interner, raw[0], caller_env)?;
     let first = force_if_promise(heap, interner, first)?;
+    let mode = if let Some(mode_expr) = raw.get(1).copied() {
+        let evaluated = eval(heap, interner, mode_expr, caller_env)?;
+        let mode_v = force_if_promise(heap, interner, evaluated)?;
+        string_operand(heap, interner, mode_v)
+    } else {
+        None
+    };
+    if matches!(mode.as_deref(), Some("list" | "expression"))
+        && let Some(RObject::Altrep(provider)) = heap.object(first)
+    {
+        // Budget dense expansion before asking the provider for storage.
+        let width = match provider.logical_type() {
+            r_core::object::AltrepLogicalType::Real => 8,
+            _ => 4,
+        };
+        heap.check_allocation(provider.len(), width)?;
+        materialize_operand(heap, first)?;
+    }
+    if mode.as_deref() == Some("list") {
+        let type_name = match heap.object(first) {
+            Some(RObject::Closure { .. }) => Some("closure"),
+            Some(RObject::Primitive(_)) => Some("builtin"),
+            Some(RObject::Environment { .. }) => Some("environment"),
+            _ => None,
+        };
+        if let Some(type_name) = type_name {
+            return Err(EvalError::Condition(format!(
+                "cannot coerce type '{type_name}' to vector of type 'list'"
+            ))
+            .into());
+        }
+        return as_list_value(heap, interner, first);
+    }
+    if mode.as_deref() == Some("expression") {
+        let items = match heap.object(first) {
+            Some(RObject::Expression(items) | RObject::List(items)) => {
+                heap.check_allocation(items.len(), size_of::<ValueId>())?;
+                items.clone()
+            }
+            Some(
+                RObject::Integer(_)
+                | RObject::Logical(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_),
+            ) => scalar_items(heap, first, false)?,
+            Some(RObject::Nil) | None => Vec::new(),
+            _ => vec![first],
+        };
+        return Ok(heap.alloc(RObject::Expression(items)));
+    }
     let stripped = match heap.object(first) {
         Some(RObject::Nil) | None => ValueId::NIL,
         Some(object) => heap.alloc(object.clone()),
     };
-    if let Some(mode_expr) = raw.get(1).copied() {
-        let evaluated = eval(heap, interner, mode_expr, caller_env)?;
-        let mode_v = force_if_promise(heap, interner, evaluated)?;
-        if let Some(mode) = string_operand(heap, interner, mode_v) {
-            if mode == "logical" {
-                return coerce_logical(heap, interner, stripped);
-            }
-            if mode == "character" {
-                return coerce_character(heap, interner, stripped);
-            }
-            if mode == "expression" {
-                if let Some(RObject::Expression(items)) = heap.object(stripped) {
-                    let items = items.clone();
-                    return Ok(heap.alloc(RObject::Expression(items)));
-                }
-                if let Some(RObject::List(items)) = heap.object(stripped) {
-                    let items = items.clone();
-                    return Ok(heap.alloc(RObject::Expression(items)));
-                }
-                let len = vector_length(heap, stripped).unwrap_or(0);
-                let mut out = Vec::with_capacity(len);
-                for i in 0..len {
-                    let item = match heap.object(stripped) {
-                        Some(RObject::Logical(values)) => {
-                            heap.alloc(RObject::Logical(vec![values[i]]))
-                        }
-                        Some(RObject::Integer(values)) => {
-                            heap.alloc(RObject::Integer(vec![values[i]]))
-                        }
-                        Some(RObject::Real(values)) => heap.alloc(RObject::Real(vec![values[i]])),
-                        Some(RObject::Complex(values)) => {
-                            heap.alloc(RObject::Complex(vec![values[i]]))
-                        }
-                        Some(RObject::String(values)) => {
-                            heap.alloc(RObject::String(vec![values[i]]))
-                        }
-                        Some(RObject::Raw(values)) => heap.alloc(RObject::Raw(vec![values[i]])),
-                        // GNU's non-atomic payloads enter the expression as
-                        // their whole object exactly as as.expression arranges.
-                        _ => stripped,
-                    };
-                    out.push(item);
-                    if matches!(
-                        heap.object(stripped),
-                        Some(
-                            RObject::Language { .. }
-                                | RObject::Symbol { .. }
-                                | RObject::Closure { .. }
-                                | RObject::Primitive(_)
-                                | RObject::Environment { .. }
-                        )
-                    ) {
-                        break;
-                    }
-                }
-                return Ok(heap.alloc(RObject::Expression(out)));
-            }
-            if mode == "list" {
-                let type_name = match heap.object(first) {
-                    Some(RObject::Closure { .. }) => Some("closure"),
-                    Some(RObject::Primitive(_)) => Some("builtin"),
-                    Some(RObject::Environment { .. }) => Some("environment"),
-                    _ => None,
-                };
-                if let Some(type_name) = type_name {
-                    return Err(EvalError::Condition(format!(
-                        "cannot coerce type '{type_name}' to vector of type 'list'"
-                    ))
-                    .into());
-                }
-                // as_list_builtin expects the primitive's unevaluated argument
-                // lattice. A pre-forced promise carries the already evaluated
-                // value transparently, preventing language objects from being
-                // invoked while letting the shared conversion lattice answer.
-                let cell = heap.alloc(RObject::Promise {
-                    expr: first,
-                    env: caller_env,
-                    value: first,
-                });
-                let node = heap.alloc(RObject::Pairlist {
-                    car: cell,
-                    cdr: ValueId::NIL,
-                    tag: ValueId::NIL,
-                });
-                return as_list_builtin(heap, interner, node, caller_env);
-            }
+    if let Some(mode) = mode {
+        if mode == "logical" {
+            return coerce_logical(heap, interner, stripped);
+        }
+        if mode == "character" {
+            return coerce_character(heap, interner, stripped);
         }
     }
     Ok(stripped)

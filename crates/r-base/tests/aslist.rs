@@ -144,3 +144,44 @@ custom custom-fired
 "#
     );
 }
+
+#[test]
+fn atomic_list_and_expression_items_match_gnu() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            r#"cat(identical(as.list(c(a=1L,b=NA_integer_)),list(a=1L,b=NA_integer_)),
+    identical(as.list(c(TRUE,NA)),list(TRUE,NA)),
+    identical(as.list(c("é",NA_character_)),list("é",NA_character_)),
+    identical(as.list(as.raw(1:2)),list(as.raw(1),as.raw(2))),
+    identical(as.list(c(1+2i,3+4i)),list(1+2i,3+4i)),
+    identical(as.list(structure(c(a=1,b=2),class="foo")),list(a=1,b=2)),
+    identical(as.vector(1:3,"expression"),expression(1L,2L,3L)),
+    identical(as.list(integer(0)),list()),sep="|")
+"#,
+        )
+        .unwrap();
+    assert_eq!(output, "TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE");
+}
+
+#[test]
+fn failed_expansion_preserves_the_session_and_input() {
+    for nodes in [true, false] {
+        let mut session = Session::new();
+        session.eval_script("x <- numeric(10000)").unwrap();
+        let reason = if nodes {
+            session.heap.limits.node_cap = Some(session.heap.live_count() + 2000);
+            "arena node limit exceeded"
+        } else {
+            session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 120000);
+            "memory limit exceeded"
+        };
+        for code in ["as.list(x)", "as.vector(x, 'expression')"] {
+            let error = session.eval_script(code).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(!session.heap.limits.node_cap_tripped);
+            assert!(!session.heap.limits.memory_cap_tripped);
+            assert_eq!(session.eval_script("length(x)").unwrap(), "[1] 10000\n");
+        }
+    }
+}

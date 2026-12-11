@@ -2715,8 +2715,8 @@ fn is_vector_index_container(heap: &Heap, value: ValueId) -> bool {
     )
 }
 
-fn extract_element_at(heap: &mut Heap, source: ValueId, position: usize) -> EvalResult {
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(source).cloned() {
+pub(super) fn extract_element_at(heap: &mut Heap, source: ValueId, position: usize) -> EvalResult {
+    if let Some(&RObject::Language { car, cdr, .. }) = heap.object(source) {
         if position == 0 {
             return Ok(car);
         }
