@@ -1210,12 +1210,7 @@ pub(super) fn coerce_symbol(
             let first = subset::extract_element_at(heap, value, 0)?;
             coerce_character(heap, interner, first)?
         }
-        _ if value == ValueId::NIL => {
-            return Err(
-                EvalError::TypeError("invalid type/length (symbol/0) in vector allocation").into(),
-            );
-        }
-        Some(RObject::Nil | RObject::List(_) | RObject::Pairlist { .. }) => {
+        None | Some(RObject::Nil | RObject::List(_) | RObject::Pairlist { .. }) => {
             let n = vector_length(heap, value).unwrap_or(0);
             return Err(EvalError::Condition(format!(
                 "invalid type/length (symbol/{n}) in vector allocation"

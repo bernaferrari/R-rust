@@ -1,124 +1,143 @@
-# GNU's kmeans() signature and multi-dimensional clustering surface.
+# GNU's kmeans() using registered AS 136 Hartigan-Wong (C_kmns),
+# Lloyd-Forgy (C_kmeans_Lloyd), and MacQueen (C_kmeans_MacQueen) kernels.
 kmeans <- function(x, centers, iter.max = 10L, nstart = 1L,
                    algorithm = c("Hartigan-Wong", "Lloyd", "Forgy", "MacQueen"),
                    trace = FALSE) {
+    .Mimax <- .Machine$integer.max
+    do_one <- function(nmeth) {
+        switch(nmeth,
+               { # 1 : Hartigan-Wong
+                   isteps.Qtran <- as.integer(min(.Mimax, 50 * m))
+                   iTran <- c(isteps.Qtran, integer(k))
+                   Z <- .Fortran(C_kmns, x, m, p,
+                                 centers = centers,
+                                 as.integer(k), c1 = integer(m), c2 = integer(m),
+                                 nc = integer(k), double(k), double(k), ncp = integer(k),
+                                 D = double(m), iTran = iTran, live = integer(k),
+                                 iter = iter.max, wss = double(k),
+                                 ifault = as.integer(trace))
+                   switch(Z$ifault,
+                          stop("empty cluster: try a better set of initial centers",
+                               call. = FALSE),
+                          Z$iter <- max(Z$iter, iter.max + 1L),
+                          stop("number of cluster centres must lie between 1 and nrow(x)",
+                               call. = FALSE),
+                          warning(gettextf("Quick-TRANSfer stage steps exceeded maximum (= %d)",
+                                           isteps.Qtran),
+                                  call. = FALSE))
+               },
+               { # 2 : Lloyd-Forgy
+                   Z <- .C(C_kmeans_Lloyd, x, m, p,
+                           centers = centers, k,
+                           c1 = integer(m), iter = iter.max,
+                           nc = integer(k), wss = double(k))
+               },
+               { # 3 : MacQueen
+                   Z <- .C(C_kmeans_MacQueen, x, m, p,
+                           centers = as.double(centers), k,
+                           c1 = integer(m), iter = iter.max,
+                           nc = integer(k), wss = double(k))
+               })
+
+        if (m23 <- any(nmeth == c(2L, 3L))) {
+            if (any(Z$nc == 0))
+                warning("empty cluster: try a better set of initial centers",
+                        call. = FALSE)
+        }
+        if (Z$iter > iter.max) {
+            warning(sprintf(ngettext(iter.max,
+                                     "did not converge in %d iteration",
+                                     "did not converge in %d iterations"),
+                            iter.max), call. = FALSE, domain = NA)
+            if (m23) Z$ifault <- 2L
+        }
+        Z
+    }
     x <- as.matrix(x)
-    m <- as.integer(nrow(x))
-    if (is.na(m)) stop("invalid nrow(x)")
-    p <- as.integer(ncol(x))
-    if (is.na(p)) stop("invalid ncol(x)")
-    if (missing(centers)) stop("'centers' must be a number or a matrix")
+    m <- as.integer(nrow(x)); if (is.na(m)) stop("invalid nrow(x)")
+    p <- as.integer(ncol(x)); if (is.na(p)) stop("invalid ncol(x)")
+    if (missing(centers))
+        stop("'centers' must be a number or a matrix")
     nmeth <- switch(match.arg(algorithm),
                     "Hartigan-Wong" = 1L,
                     "Lloyd" = 2L, "Forgy" = 2L,
                     "MacQueen" = 3L)
     storage.mode(x) <- "double"
     if (length(centers) == 1L) {
-        k <- as.integer(centers)
-        if (is.na(k)) stop("invalid value of 'k'")
-        if (k < 1L || k > m)
-            stop("number of cluster centres must lie between 1 and nrow(x)", call. = FALSE)
-        cn <- unique(x)
-        mm <- nrow(cn)
-        if (mm < k) stop("more cluster centers than distinct data points.")
-        init_centers <- function() {
-            if (nstart == 1L) {
-                c0 <- x[sample.int(m, k), , drop = FALSE]
-                if (!any(duplicated(c0))) return(c0)
-            }
-            cn[sample.int(mm, k), , drop = FALSE]
+        k <- centers
+        if (nstart == 1L)
+            centers <- x[sample.int(m, k), , drop = FALSE]
+        if (nstart >= 2L || any(duplicated(centers))) {
+            cn <- unique(x)
+            mm <- nrow(cn)
+            if (mm < k)
+                stop("more cluster centers than distinct data points.")
+            centers <- cn[sample.int(mm, k), , drop = FALSE]
         }
     } else {
         centers <- as.matrix(centers)
-        if (any(duplicated(centers))) stop("initial centers are not distinct")
-        k <- as.integer(nrow(centers))
-        if (is.na(k)) stop("invalid value of 'k'")
-        if (m < k) stop("more cluster centers than data points")
-        if (ncol(centers) != p) stop("must have same number of columns in 'x' and 'centers'")
-        storage.mode(centers) <- "double"
-        nstart <- 1L
-        init_centers <- function() centers
+        if (any(duplicated(centers)))
+            stop("initial centers are not distinct")
+        cn <- NULL
+        k <- nrow(centers)
+        if (m < k)
+            stop("more cluster centers than data points")
     }
+    k <- as.integer(k)
+    if (is.na(k)) stop(gettextf("invalid value of %s", "'k'"), domain = NA)
+    if (k == 1L) nmeth <- 3L
     iter.max <- as.integer(iter.max)
     if (is.na(iter.max) || iter.max < 1L) stop("'iter.max' must be positive")
-    if (k == 1L) nmeth <- 3L
-
-    run_once <- function(cent) {
-        if (k == 1L) {
-            cl <- rep(1L, m)
-            cent[1L, ] <- colMeans(x)
-            d2 <- rowSums((x - matrix(cent[1L, ], nrow = m, ncol = p, byrow = TRUE))^2)
-            wss <- sum(d2)
-            return(list(cluster = cl, centers = cent, wss = wss, size = m, iter = 1L, ifault = NULL))
-        }
-        cl <- integer(m)
-        for (iter in seq_len(iter.max)) {
-            for (i in seq_len(m)) {
-                xi <- x[i, ]
-                best <- 1L
-                bd <- sum((xi - cent[1L, ])^2)
-                for (j in 2L:k) {
-                    d <- sum((xi - cent[j, ])^2)
-                    if (d < bd) {
-                        bd <- d
-                        best <- j
-                    }
-                }
-                cl[i] <- best
-            }
-            nc <- cent
-            for (j in seq_len(k)) {
-                idx <- which(cl == j)
-                if (length(idx) > 0L) {
-                    nc[j, ] <- colMeans(x[idx, , drop = FALSE])
-                }
-            }
-            if (isTRUE(as.integer(trace) > 0L)) {
-                cat(sprintf("KMNS(*, k=%d): iter=%3d\n", k, iter))
-            }
-            if (all(abs(nc - cent) < 1e-12)) {
-                cent <- nc
-                break
-            }
-            cent <- nc
-        }
-        sizes <- integer(k)
-        wss <- numeric(k)
-        for (j in seq_len(k)) {
-            idx <- which(cl == j)
-            sizes[j] <- length(idx)
-            if (length(idx) > 0L) {
-                subx <- x[idx, , drop = FALSE]
-                wss[j] <- sum((subx - matrix(cent[j, ], nrow = length(idx), ncol = p, byrow = TRUE))^2)
+    if (ncol(x) != ncol(centers))
+        stop("must have same number of columns in 'x' and 'centers'")
+    storage.mode(centers) <- "double"
+    Z <- do_one(nmeth)
+    best <- sum(Z$wss)
+    if (nstart >= 2L && !is.null(cn))
+        for (i in 2:nstart) {
+            centers <- cn[sample.int(mm, k), , drop = FALSE]
+            ZZ <- do_one(nmeth)
+            if ((z <- sum(ZZ$wss)) < best) {
+                Z <- ZZ
+                best <- z
             }
         }
-        list(cluster = cl, centers = cent, wss = wss, size = sizes, iter = iter,
-             ifault = if (nmeth == 1L) 0L else NULL)
-    }
-
-    best <- run_once(init_centers())
-    if (nstart >= 2L && k > 1L) {
-        best_tot <- sum(best$wss)
-        for (s in 2L:nstart) {
-            cand <- run_once(init_centers())
-            cand_tot <- sum(cand$wss)
-            if (cand_tot < best_tot) {
-                best <- cand
-                best_tot <- cand_tot
-            }
-        }
-    }
-    cent <- best$centers
-    dimnames(cent) <- list(as.character(seq_len(k)), colnames(x))
-    cl <- best$cluster
-    names(cl) <- rownames(x)
+    centers <- matrix(Z$centers, k)
+    dimnames(centers) <- list(1L:k, dimnames(x)[[2L]])
+    cluster <- Z$c1
+    if (!is.null(rn <- rownames(x)))
+        names(cluster) <- rn
     totss <- sum(scale(x, scale = FALSE)^2)
-    tot.withinss <- sum(best$wss)
-    structure(
-        list(cluster = cl, centers = cent, totss = totss,
-             withinss = best$wss, tot.withinss = tot.withinss,
-             betweenss = totss - tot.withinss,
-             size = best$size, iter = best$iter, ifault = best$ifault),
-        class = "kmeans"
-    )
+    structure(list(cluster = cluster, centers = centers, totss = totss,
+                   withinss = Z$wss, tot.withinss = best,
+                   betweenss = totss - best, size = Z$nc,
+                   iter = Z$iter, ifault = Z$ifault),
+              class = "kmeans")
+}
+
+print.kmeans <- function(x, ...) {
+    cat("K-means clustering with ", length(x$size), " clusters of sizes ",
+        paste(x$size, collapse = ", "), "\n", sep = "")
+    cat("\nCluster means:\n")
+    print(x$centers, ...)
+    cat("\nClustering vector:\n")
+    print(x$cluster, ...)
+    cat("\nWithin cluster sum of squares by cluster:\n")
+    print(x$withinss, ...)
+    ratio <- sprintf(" (between_SS / total_SS = %5.1f %%)\n",
+                     100 * x$betweenss / x$totss)
+    cat(sub(".", getOption("OutDec"), ratio, fixed = TRUE),
+        "Available components:\n", sep = "\n")
+    print(names(x))
+    if (!is.null(x$ifault) && x$ifault == 2L)
+        cat("Warning: did *not* converge in specified number of iterations\n")
+    invisible(x)
+}
+
+fitted.kmeans <- function(object, method = c("centers", "classes"), ...) {
+    method <- match.arg(method)
+    if (method == "centers")
+        object$centers[object$cluster, , drop = FALSE]
+    else
+        object$cluster
 }

@@ -1975,15 +1975,17 @@ fn graphics_axis_emit_line_ticks_and_labels() {
             _ => None,
         })
         .collect();
-    assert_eq!(paths.len(), 1, "one axis path");
-    // usr (0,1) pretty-ticks at 0,.2,...,1 — the axis line plus
-    // six two-segment ticks exactly.
-    let moves = paths[0]
-        .commands
+    // Axis and tick strokes have independently configurable color and width.
+    let moves: Vec<_> = paths
         .iter()
-        .filter(|c| matches!(c, PathCommand::MoveTo(_, _)))
-        .count();
-    assert_eq!(moves, 7, "axis line plus six ticks");
+        .map(|path| {
+            path.commands
+                .iter()
+                .filter(|c| matches!(c, PathCommand::MoveTo(_, _)))
+                .count()
+        })
+        .collect();
+    assert_eq!(moves, [1, 6], "one baseline and six ticks");
     let labels = ops
         .iter()
         .filter(|op| matches!(op, DrawOperation::Text { .. }))

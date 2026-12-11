@@ -2131,6 +2131,8 @@ pub fn foreign_interface_stub(
                             | "HoltWinters"
                             | "multi_burg"
                             | "rcont2"
+                            | "kmeans_Lloyd"
+                            | "kmeans_MacQueen"
                     ))
                     || (registration.package == "tools" && registration.symbol == "Renctest"))
             {
@@ -2160,6 +2162,15 @@ pub fn foreign_interface_stub(
                         &native_tagged,
                         &values,
                         caller_env,
+                    );
+                }
+                if matches!(registration.symbol, "kmeans_Lloyd" | "kmeans_MacQueen") {
+                    return kmeans_simple_c_native_adapter(
+                        heap,
+                        interner,
+                        &native_tagged,
+                        &values,
+                        registration.symbol,
                     );
                 }
                 return loess_c_native_adapter(
@@ -2204,6 +2215,7 @@ pub fn foreign_interface_stub(
                         | "smart"
                         | "hclust"
                         | "hcass2"
+                        | "kmns"
                 )
             {
                 let (native_tagged, naok) =
@@ -2236,6 +2248,9 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "hclust" {
                     return hclust_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "kmns" {
+                    return kmns_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 if registration.symbol == "hcass2" {
                     return hcass2_fortran_native_adapter(heap, interner, &native_tagged, &values);
@@ -2520,6 +2535,153 @@ fn edit_native_adapter(
         *target_env = env;
     }
     Ok(result)
+}
+
+/// `.Fortran(C_kmns, x, m, p, centers, k, c1, c2, nc, an1, an2, ncp, D,
+///           iTran, live, iter, wss, ifault)` — GNU's AS 136 Hartigan-Wong
+/// adapter in `src/library/stats/src/kmns.f`.
+fn kmns_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "kmns";
+    if values.len() != 17 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 17));
+    }
+    let a = foreign_real_arg(heap, values, 0, SYMBOL)?;
+    let m = foreign_scalar_integer(heap, values, 1, SYMBOL)?;
+    let n = foreign_scalar_integer(heap, values, 2, SYMBOL)?;
+    let mut c = foreign_real_arg(heap, values, 3, SYMBOL)?;
+    let k = foreign_scalar_integer(heap, values, 4, SYMBOL)?;
+    let mut ic1 = foreign_integer_arg(heap, values, 5, SYMBOL)?;
+    let mut ic2 = foreign_integer_arg(heap, values, 6, SYMBOL)?;
+    let mut nc = foreign_integer_arg(heap, values, 7, SYMBOL)?;
+    let mut an1 = foreign_real_arg(heap, values, 8, SYMBOL)?;
+    let mut an2 = foreign_real_arg(heap, values, 9, SYMBOL)?;
+    let mut ncp = foreign_integer_arg(heap, values, 10, SYMBOL)?;
+    let mut d = foreign_real_arg(heap, values, 11, SYMBOL)?;
+    let mut itran = foreign_integer_arg(heap, values, 12, SYMBOL)?;
+    let mut live = foreign_integer_arg(heap, values, 13, SYMBOL)?;
+    let mut iter = foreign_scalar_integer(heap, values, 14, SYMBOL)?;
+    let mut wss = foreign_real_arg(heap, values, 15, SYMBOL)?;
+    let mut ifault = foreign_scalar_integer(heap, values, 16, SYMBOL)?;
+
+    if m <= 0 || n <= 0 || k <= 0 || iter <= 0 {
+        return Err(EvalError::Condition("invalid dimensions in 'kmns'".to_string()).into());
+    }
+    let (m_u, n_u, k_u) = (m as usize, n as usize, k as usize);
+    require_foreign_length(SYMBOL, 0, a.len(), m_u.saturating_mul(n_u))?;
+    require_foreign_length(SYMBOL, 3, c.len(), k_u.saturating_mul(n_u))?;
+    require_foreign_length(SYMBOL, 5, ic1.len(), m_u)?;
+    require_foreign_length(SYMBOL, 6, ic2.len(), m_u)?;
+    require_foreign_length(SYMBOL, 7, nc.len(), k_u)?;
+    require_foreign_length(SYMBOL, 8, an1.len(), k_u)?;
+    require_foreign_length(SYMBOL, 9, an2.len(), k_u)?;
+    require_foreign_length(SYMBOL, 10, ncp.len(), k_u)?;
+    require_foreign_length(SYMBOL, 11, d.len(), m_u)?;
+    require_foreign_length(SYMBOL, 12, itran.len(), k_u + 1)?;
+    require_foreign_length(SYMBOL, 13, live.len(), k_u)?;
+    require_foreign_length(SYMBOL, 15, wss.len(), k_u)?;
+
+    let trace_events = r_stats::kmns::kmns(&mut r_stats::kmns::KmnsState {
+        a: &a,
+        m: m_u,
+        n: n_u,
+        c: &mut c,
+        k: k_u,
+        ic1: &mut ic1,
+        ic2: &mut ic2,
+        nc: &mut nc,
+        an1: &mut an1,
+        an2: &mut an2,
+        ncp: &mut ncp,
+        d: &mut d,
+        itran: &mut itran,
+        live: &mut live,
+        iter: &mut iter,
+        wss: &mut wss,
+        ifault: &mut ifault,
+    });
+    for event in trace_events {
+        heap.emit(&event.format_gnu());
+    }
+
+    let updates = [
+        (3, real_copyback(heap, values[3], c)),
+        (5, integer_copyback(heap, values[5], ic1)),
+        (6, integer_copyback(heap, values[6], ic2)),
+        (7, integer_copyback(heap, values[7], nc)),
+        (8, real_copyback(heap, values[8], an1)),
+        (9, real_copyback(heap, values[9], an2)),
+        (10, integer_copyback(heap, values[10], ncp)),
+        (11, real_copyback(heap, values[11], d)),
+        (12, integer_copyback(heap, values[12], itran)),
+        (13, integer_copyback(heap, values[13], live)),
+        (14, integer_copyback(heap, values[14], vec![iter])),
+        (15, real_copyback(heap, values[15], wss)),
+        (16, integer_copyback(heap, values[16], vec![ifault])),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
+/// `.C(C_kmeans_Lloyd | C_kmeans_MacQueen, x, m, p, centers, k, c1, iter, nc, wss)`
+fn kmeans_simple_c_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+    symbol: &str,
+) -> EvalResult {
+    if values.len() != 9 {
+        return Err(incorrect_foreign_count(symbol, values.len(), 9));
+    }
+    let x = foreign_real_arg(heap, values, 0, symbol)?;
+    let n = foreign_scalar_integer(heap, values, 1, symbol)?;
+    let p = foreign_scalar_integer(heap, values, 2, symbol)?;
+    let mut cen = foreign_real_arg(heap, values, 3, symbol)?;
+    let k = foreign_scalar_integer(heap, values, 4, symbol)?;
+    let mut cl = foreign_integer_arg(heap, values, 5, symbol)?;
+    let mut maxiter = foreign_scalar_integer(heap, values, 6, symbol)?;
+    let mut nc = foreign_integer_arg(heap, values, 7, symbol)?;
+    let mut wss = foreign_real_arg(heap, values, 8, symbol)?;
+
+    if n <= 0 || p <= 0 || k <= 0 || k > n || maxiter <= 0 {
+        return Err(EvalError::Condition(format!("invalid dimensions in '{symbol}'")).into());
+    }
+    let (n_u, p_u, k_u) = (n as usize, p as usize, k as usize);
+    require_foreign_length(symbol, 0, x.len(), n_u.saturating_mul(p_u))?;
+    require_foreign_length(symbol, 3, cen.len(), k_u.saturating_mul(p_u))?;
+    require_foreign_length(symbol, 5, cl.len(), n_u)?;
+    require_foreign_length(symbol, 7, nc.len(), k_u)?;
+    require_foreign_length(symbol, 8, wss.len(), k_u)?;
+
+    let mut state = r_stats::kmns::KmeansSimpleState {
+        x: &x,
+        n: n_u,
+        p: p_u,
+        cen: &mut cen,
+        k: k_u,
+        cl: &mut cl,
+        maxiter: &mut maxiter,
+        nc: &mut nc,
+        wss: &mut wss,
+    };
+    if symbol == "kmeans_Lloyd" {
+        r_stats::kmns::kmeans_lloyd(&mut state);
+    } else {
+        r_stats::kmns::kmeans_macqueen(&mut state);
+    }
+
+    let updates = [
+        (3, real_copyback(heap, values[3], cen)),
+        (5, integer_copyback(heap, values[5], cl)),
+        (6, integer_copyback(heap, values[6], vec![maxiter])),
+        (7, integer_copyback(heap, values[7], nc)),
+        (8, real_copyback(heap, values[8], wss)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
 #[cfg(test)]

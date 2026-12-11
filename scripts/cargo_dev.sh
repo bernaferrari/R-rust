@@ -43,6 +43,10 @@ cargo "$@"
 result=$?
 case "${1:-}" in
     build|check|test|clippy)
+        # The cache pruner relies on Unix file locks and executable layouts.
+        if [[ "${OS:-}" == Windows_NT ]]; then
+            exit "$result"
+        fi
         prune_options=(--target-dir "$PRUNE_TARGET_DIR" --profile "$PRUNE_PROFILE" --apply)
         if [[ -n "${RPORT_CARGO_ARTIFACTS_JSON:-}" ]]; then
             prune_options+=(--artifacts-json "$RPORT_CARGO_ARTIFACTS_JSON")

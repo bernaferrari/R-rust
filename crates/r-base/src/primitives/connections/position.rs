@@ -113,8 +113,8 @@ pub(in crate::primitives) fn get_all_connections(
 ) -> EvalResult {
     let _ = eval_args(heap, interner, args, caller, 0)?;
     let mut indexes = vec![0, 1, 2];
-    for index in 3..heap.io.connection_table.len() {
-        if heap.io.connection_table[index].is_some() {
+    for (index, slot) in heap.io.connection_table.iter().enumerate().skip(3) {
+        if slot.is_some() {
             indexes.push(index as i32);
         }
     }

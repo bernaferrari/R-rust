@@ -1491,14 +1491,10 @@ fn bytes_print_projection(bytes: &[u8]) -> Vec<u8> {
 /// characters such as U+200B and private-use scalars print literally in
 /// GNU's table, so they remain printable here.
 fn unicode_scalar_prints(scalar: u32) -> bool {
-    if scalar < 0x20
+    !(scalar < 0x20
         || (0x7f..0xa0).contains(&scalar)
         || matches!(scalar, 0x2028 | 0x2029)
-        || (scalar & 0xfffe) == 0xfffe
-    {
-        return false;
-    }
-    true
+        || (scalar & 0xfffe) == 0xfffe)
 }
 
 fn push_unicode_escape(body: &mut String, scalar: u32) {

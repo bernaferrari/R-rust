@@ -321,14 +321,14 @@ impl DeflateState<'_> {
 
     /// `init_block` — zero the dynamic trees for a new block.
     pub(crate) fn init_block(&mut self) {
-        for n in 0..L_CODES {
-            self.dyn_ltree[n].fc = 0;
+        for node in &mut self.dyn_ltree[..L_CODES] {
+            node.fc = 0;
         }
-        for n in 0..D_CODES {
-            self.dyn_dtree[n].fc = 0;
+        for node in &mut self.dyn_dtree[..D_CODES] {
+            node.fc = 0;
         }
-        for n in 0..BL_CODES {
-            self.bl_tree[n].fc = 0;
+        for node in &mut self.bl_tree[..BL_CODES] {
+            node.fc = 0;
         }
         self.dyn_ltree[END_BLOCK].fc = 1;
         self.opt_len = 0;
@@ -398,9 +398,7 @@ impl DeflateState<'_> {
         let max_length = d.max_length;
         let mut overflow = 0i32;
 
-        for bits in 0..=MAX_BITS {
-            self.bl_count[bits] = 0;
-        }
+        self.bl_count[..=MAX_BITS].fill(0);
 
         tree[self.heap[self.heap_max] as usize].dl = 0; // root of the heap
 

@@ -24,20 +24,21 @@ class RunnerEmissionTests(unittest.TestCase):
         stub.write_text('''
 pub mod value {
     pub mod session {
-        pub struct SessionError(String);
-        impl std::fmt::Display for SessionError {
-            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str(&self.0)
-            }
+        pub struct Full {
+            pub error: Option<()>,
+            pub output_bytes: Vec<u8>,
         }
         pub struct Session;
         impl Session {
             pub fn new() -> Self { Self }
-            pub fn eval_script(&mut self, code: &str) -> Result<String, SessionError> {
-                match code.strip_prefix("ERROR:") {
-                    Some(error) => Err(SessionError(error.into())),
-                    None => Ok(code.into()),
-                }
+            pub fn eval_full(&mut self, code: &str) -> Full {
+                let (error, transcript) = match code.strip_prefix("ERROR:") {
+                    Some(bytes) => (Some(()), bytes),
+                    None => (None, code),
+                };
+                let mut output_bytes = transcript.as_bytes().to_vec();
+                if error.is_some() { output_bytes.insert(0, 255); }
+                Full { error, output_bytes }
             }
         }
     }
@@ -68,11 +69,12 @@ pub mod value {
         self.assertEqual(result.stdout, b"output  ")
         self.assertEqual(result.stderr, b"")
 
-    def test_error_stream_preserves_newlines_and_failure_status(self):
-        result = self.invoke(b"ERROR:failed  \nwhile evaluating")
+    def test_error_preserves_ordered_native_bytes_and_failure_status(self):
+        transcript = b"before\nError: failed  \nwhile evaluating\n"
+        result = self.invoke(b"ERROR:" + transcript)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr, b"Error: failed  \nwhile evaluating\n")
+        self.assertEqual(result.stdout, b"\xff" + transcript)
+        self.assertEqual(result.stderr, b"")
 
     def test_missing_case_argument_is_a_usage_error(self):
         result = subprocess.run([str(self.binary)], capture_output=True, check=False)

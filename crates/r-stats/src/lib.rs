@@ -19,6 +19,7 @@ pub mod fftc;
 pub mod hclust;
 pub mod holtwinters;
 pub mod integrate;
+pub mod kmns;
 /// Density/distribution family over nmath's pure-Rust cores — GNU's exact
 /// positional+named argument resolution with scalar parameter defaults,
 /// vectorized over the first argument exactly as GNU's DPQ dispatch.

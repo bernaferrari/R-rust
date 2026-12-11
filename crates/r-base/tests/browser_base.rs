@@ -88,3 +88,12 @@ fn alternate_library_loads_imports_and_attaches_depends() {
         )
         .unwrap();
 }
+
+#[test]
+fn clustering_summaries_and_call_modes_match_gnu() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(include_str!("fixtures/clustering.R"))
+        .unwrap();
+    assert_eq!(output, include_str!("fixtures/clustering.out"));
+}

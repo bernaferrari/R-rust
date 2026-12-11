@@ -906,7 +906,7 @@ fn exclusive_rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Re
 }
 
 #[cfg(all(
-    unix,
+    not(target_arch = "wasm32"),
     not(any(target_os = "macos", target_os = "linux", target_os = "redox"))
 ))]
 fn exclusive_rename(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {

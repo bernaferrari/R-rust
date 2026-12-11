@@ -960,48 +960,24 @@ pub(super) fn mode_builtin(
     // mode collapses the numeric family and renames the object
     // types exactly as GNU's mode; storage.mode keeps the storage
     // precision names.
-    let storage = match heap.object(operands[0]) {
-        Some(RObject::Nil) => "NULL",
-        None if operands[0] == ValueId::EMPTY_ENV => "environment",
-        None => "NULL",
-        Some(RObject::Logical(_)) => "logical",
-        Some(RObject::Integer(_)) => "integer",
-        Some(RObject::Real(_)) => "double",
-        Some(RObject::Complex(_)) => "complex",
-        Some(RObject::String(_)) => "character",
-        Some(RObject::Raw(_)) => "raw",
-        Some(RObject::List(_)) => "list",
-        Some(RObject::Symbol { .. }) => "symbol",
-        Some(RObject::Language { car, .. }) => match heap.object(*car) {
-            Some(RObject::Symbol { name, .. }) => match interner.symbol_name(*name) {
-                "if" | "for" | "while" | "=" | "<-" | "(" | "{" => interner.symbol_name(*name),
-                _ => "language",
-            },
-            _ => "language",
-        },
-        Some(RObject::Expression(_)) => "expression",
-        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => "function",
-        Some(RObject::Environment { .. }) => "environment",
-        Some(RObject::Pairlist { .. }) => "pairlist",
-        Some(RObject::Promise { .. }) => "promise",
-        Some(RObject::Bytecode(_)) => "bytecode",
-        Some(RObject::S4Object) => "S4",
-        Some(RObject::External(_)) => "externalptr",
-        Some(RObject::WeakRef { .. }) => "weakref",
-        _ => "unknown",
-    };
-    let text = if id == STORAGE_MODE {
-        storage
-    } else {
-        match storage {
-            "integer" | "double" => "numeric",
-            "symbol" => "name",
-            "language" => "call",
-            other => other,
+    let value = operands[0];
+    let text = match type_name(heap, value) {
+        "closure" | "builtin" | "special" => "function",
+        storage if id == STORAGE_MODE => storage,
+        "integer" | "double" => "numeric",
+        "symbol" => "name",
+        "language" => {
+            if let Some(RObject::Language { car, .. }) = heap.object(value)
+                && matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "(")
+            {
+                "("
+            } else {
+                "call"
+            }
         }
+        other => other,
     };
-    let text = text.to_owned();
-    Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
+    Ok(heap.alloc(RObject::String(vec![interner.intern_string(text)])))
 }
 
 pub(super) fn is_numeric_builtin(
