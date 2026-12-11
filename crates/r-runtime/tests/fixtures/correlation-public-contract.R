@@ -1,3 +1,4 @@
+correlation_options <- options(useFancyQuotes = TRUE)
 probe <- function(label, expr) {
     warnings <- character()
     result <- tryCatch(withCallingHandlers(force(expr), warning=function(e) {
@@ -59,3 +60,4 @@ probe("no columns everything", cor(matrix(numeric(),3,0)))
 probe("no columns pairwise", cor(matrix(numeric(),3,0),use="pairwise.complete.obs"))
 rm(probe,x,y)
 invisible(NULL)
+options(correlation_options)

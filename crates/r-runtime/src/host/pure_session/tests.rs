@@ -1226,7 +1226,7 @@ fn missing_package_errors_with_gnu_message() {
         .eval_output("library(nonexistent)")
         .expect_err("expected an error");
     assert!(
-        err.contains("there is no package called 'nonexistent'"),
+        err.contains("there is no package called ‘nonexistent’"),
         "err: {err}"
     );
 }

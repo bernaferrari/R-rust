@@ -1620,6 +1620,7 @@ dependencies = [
  "r-system-math",
  "rustix",
  "sha2",
+ "stacker",
  "web-time",
  "zlib-bitexact-rs",
 ]

@@ -227,9 +227,7 @@ jobs:
           key: ${{ runner.os }}-r-oracle-${{ steps.oracle.outputs.manifest_sha256 }}
 
       - name: Install exact R oracle build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gfortran libbz2-dev libcurl4-openssl-dev libicu-dev liblzma-dev libpcre2-dev libreadline-dev libzstd-dev
+        run: scripts/install_oracle_dependencies.sh
 
       - name: Build or restore exact R oracle
         run: |

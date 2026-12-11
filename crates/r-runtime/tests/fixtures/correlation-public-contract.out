@@ -1087,7 +1087,7 @@ $case
 
 $result
 $result$error
-[1] "'arg' should be one of \"pearson\", \"kendall\", \"spearman\""
+[1] "'arg' should be one of “pearson”, “kendall”, “spearman”"
 
 
 $warnings

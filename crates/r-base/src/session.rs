@@ -70,6 +70,15 @@ impl Session {
         heap.eval.primitive_dispatcher = Some(crate::primitives::call_primitive);
         heap.eval.primitive_lookup = Some(crate::primitives::primitive_id_for_name);
         let mut interner = SymbolInterner::new();
+        // A small host stack can trip the evaluator guard while installing
+        // base functions, silently leaving a partial namespace. Give only
+        // trusted startup code a separate stack when the host needs it.
+        #[cfg(not(target_arch = "wasm32"))]
+        let global_env = {
+            const STACK: usize = r_core::eval::DEFAULT_EVAL_STACK_BUDGET * 2;
+            stacker::maybe_grow(STACK / 2, STACK, || bootstrap_env(&mut heap, &mut interner))
+        };
+        #[cfg(target_arch = "wasm32")]
         let global_env = bootstrap_env(&mut heap, &mut interner);
         let mut session = Self {
             heap,

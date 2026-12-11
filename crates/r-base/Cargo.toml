@@ -37,3 +37,4 @@ lzma-rust2 = { version = "0.21", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+stacker = "0.1"

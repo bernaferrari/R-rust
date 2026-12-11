@@ -1,3 +1,7 @@
 /tests/upstream-r/vendor/** -text
 /crates/rmath/src/library/methods/portable/assets/examples.data -whitespace
 /crates/rmath/src/library/portable_package/assets/*/examples.data -whitespace
+
+# Embedded R sources and serialized data must retain their exact Git bytes.
+/crates/r-base/src/assets/** -text
+/crates/r-runtime/tests/fixtures/** -text

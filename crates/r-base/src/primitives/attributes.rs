@@ -1503,6 +1503,22 @@ fn dim_assign_core(
             .map_err(RSignal::from)?;
         return Ok(stripped);
     }
+    // dimgets requires an atomic vector. as.integer also accepts lists,
+    // which are not valid replacements here.
+    if !matches!(
+        heap.object(value),
+        Some(
+            RObject::Integer(_)
+                | RObject::Logical(_)
+                | RObject::Real(_)
+                | RObject::String(_)
+                | RObject::Complex(_)
+                | RObject::Raw(_)
+                | RObject::Altrep(_)
+        )
+    ) {
+        return Err(EvalError::TypeError("invalid second argument, must be vector or NULL").into());
+    }
     let dim = coerce_integer(heap, interner, value, caller_env)?;
     let Some(RObject::Integer(dims)) = heap.object(dim) else {
         return Err(EvalError::TypeError("invalid second argument, must be vector or NULL").into());
