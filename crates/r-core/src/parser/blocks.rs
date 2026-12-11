@@ -75,7 +75,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             let whole = self.srcref_from_ints(1, 0, rl, rb, 0, rc)?;
             let refs_id = self.heap.alloc(RObject::List(refs));
             out = crate::prim::copy_with_attrib(self.heap, self.interner, out, "srcref", refs_id)
-                .map_err(|_| ParseError("srcref attribute".to_string()))?;
+                .map_err(|_| ParseError::plain("srcref attribute".to_string()))?;
             out = crate::prim::copy_with_attrib(
                 self.heap,
                 self.interner,
@@ -83,9 +83,9 @@ impl<'h, 'i> Parser<'h, 'i> {
                 "srcfile",
                 self.srcfile,
             )
-            .map_err(|_| ParseError("srcfile attribute".to_string()))?;
+            .map_err(|_| ParseError::plain("srcfile attribute".to_string()))?;
             crate::prim::copy_with_attrib(self.heap, self.interner, out, "wholeSrcref", whole)
-                .map_err(|_| ParseError("wholeSrcref attribute".to_string()))?
+                .map_err(|_| ParseError::plain("wholeSrcref attribute".to_string()))?
         } else {
             call
         };

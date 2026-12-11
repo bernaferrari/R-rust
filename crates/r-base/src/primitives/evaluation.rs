@@ -1011,17 +1011,56 @@ pub fn parse_primitive(
         None
     };
 
-    if srcfile.is_some() || n_limit.is_some() {
-        let mut parser = r_core::parser::Parser::new(&source, heap, interner);
-        if let Some(env) = srcfile {
-            parser.set_srcfile(env);
-        }
-        parser.set_file_input(is_file);
-        return parser
-            .parse_with_srcrefs(n_limit)
-            .map_err(|error| RSignal::from(EvalError::Condition(error.0)));
+    let mut parser = r_core::parser::Parser::new(&source, heap, interner);
+    if let Some(env) = srcfile {
+        parser.set_srcfile(env);
     }
-    parse_source(heap, interner, &source)
+    parser.set_file_input(is_file);
+    let parsed = if srcfile.is_some() || n_limit.is_some() {
+        parser.parse_with_srcrefs(n_limit)
+    } else {
+        parser
+            .parse_top_level_expressions()
+            .map(|items| heap.alloc(RObject::Expression(items)))
+    };
+    let error = match parsed {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    if let Some(info) = error.1 {
+        let message = heap.alloc(RObject::String(vec![interner.intern_string(&error.0)]));
+        let filename = heap.alloc(RObject::String(vec![interner.intern_string("<input>")]));
+        let line = heap.alloc(RObject::Integer(vec![info.line as i32]));
+        let column = heap.alloc(RObject::Integer(vec![info.column as i32]));
+        let object = r_core::prim::named_list(
+            heap,
+            interner,
+            vec![
+                ("message", message),
+                ("call", info.call),
+                ("value", ValueId::NIL),
+                ("filename", filename),
+                ("lineno", line),
+                ("colno", column),
+            ],
+        )?;
+        let classes = heap.alloc(RObject::String(
+            [info.subclass, "parseError", "error", "condition"]
+                .iter()
+                .map(|s| interner.intern_string(s))
+                .collect(),
+        ));
+        let condition = r_core::prim::copy_with_attrib(heap, interner, object, "class", classes)?;
+        heap.conditions.err_message = error.0.as_bytes().to_vec();
+        if info.call == ValueId::NIL {
+            heap.conditions.error_call = ValueId::NO_CALL;
+        } else {
+            r_core::eval::set_error_call(heap, interner, info.call);
+        }
+        r_core::apply::signal_condition(heap, interner, condition, caller_env)?;
+        heap.conditions.error_signaled = true;
+    }
+    Err(EvalError::Condition(error.0).into())
 }
 
 /// The synthesized srcfile environment exactly as parse.R's srcfilecopy

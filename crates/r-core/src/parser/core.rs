@@ -107,7 +107,7 @@ impl<'h, 'i> Parser<'h, 'i> {
         let usage = base.abs_diff(watermark);
         if usage + crate::eval::EVAL_STACK_RESERVE > crate::eval::effective_stack_budget(self.heap)
         {
-            return Err(ParseError("node stack overflow".to_string()));
+            return Err(ParseError::plain("node stack overflow".to_string()));
         }
         Ok(())
     }
@@ -191,12 +191,12 @@ impl<'h, 'i> Parser<'h, 'i> {
         let id = self.heap.alloc(RObject::Integer(ints));
         let id =
             crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
-                .map_err(|_| ParseError("srcref attribute".to_string()))?;
+                .map_err(|_| ParseError::plain("srcref attribute".to_string()))?;
         let class = self
             .heap
             .alloc(RObject::String(vec![self.interner.intern_string("srcref")]));
         let id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "class", class)
-            .map_err(|_| ParseError("srcref class".to_string()))?;
+            .map_err(|_| ParseError::plain("srcref class".to_string()))?;
         Ok(id)
     }
 
@@ -240,11 +240,11 @@ impl<'h, 'i> Parser<'h, 'i> {
         let refs_id = self.heap.alloc(RObject::List(refs));
         let mut id =
             crate::prim::copy_with_attrib(self.heap, self.interner, expr_id, "srcref", refs_id)
-                .map_err(|_| ParseError("srcref attribute".to_string()))?;
+                .map_err(|_| ParseError::plain("srcref attribute".to_string()))?;
         id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
-            .map_err(|_| ParseError("srcfile attribute".to_string()))?;
+            .map_err(|_| ParseError::plain("srcfile attribute".to_string()))?;
         id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "wholeSrcref", whole)
-            .map_err(|_| ParseError("wholeSrcref attribute".to_string()))?;
+            .map_err(|_| ParseError::plain("wholeSrcref attribute".to_string()))?;
         Ok(id)
     }
 
@@ -500,7 +500,7 @@ impl<'h, 'i> Parser<'h, 'i> {
         let tok = self.tokens.get(index).cloned().unwrap_or(Token::Eof);
         let head = format!("unexpected {}", token_display(&tok));
         if matches!(tok, Token::Eof) {
-            return ParseError(head);
+            return ParseError::plain(head);
         }
         let (start, end_span) = self
             .spans
@@ -521,9 +521,9 @@ impl<'h, 'i> Parser<'h, 'i> {
             lines.pop();
         }
         match lines.as_slice() {
-            [] | [""] => ParseError(format!("{head}{loc}")),
-            [line] => ParseError(format!("{head} in \"{line}\"{loc}")),
-            lines => ParseError(format!(
+            [] | [""] => ParseError::plain(format!("{head}{loc}")),
+            [line] => ParseError::plain(format!("{head} in \"{line}\"{loc}")),
+            lines => ParseError::plain(format!(
                 "{head} in:\n\"{}\n{}\"{loc}",
                 lines[lines.len() - 2],
                 lines[lines.len() - 1]
@@ -562,6 +562,33 @@ impl<'h, 'i> Parser<'h, 'i> {
     }
 
     /// Render `<msg> (<input>:line:col)` for a token index.
+    pub(super) fn pipe_error(
+        &self,
+        index: usize,
+        subclass: &'static str,
+        call: ValueId,
+        message: &str,
+    ) -> ParseError {
+        let start = self
+            .spans
+            .get(index)
+            .map_or(self.source.len(), |span| span.0);
+        let (line, col) = self.line_col(start);
+        let column = match self.tokens.get(index) {
+            Some(Token::Newline | Token::Eof) | None => 0,
+            _ => col + 1,
+        };
+        ParseError(
+            format!("{message} (<input>:{line}:{column})"),
+            Some(ParseCondition {
+                subclass,
+                call,
+                line,
+                column,
+            }),
+        )
+    }
+
     pub fn token_position_error(&self, index: usize, msg: &str) -> ParseError {
         let (start, _) = self
             .spans
@@ -569,7 +596,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             .copied()
             .unwrap_or((self.source.len(), self.source.len()));
         let (line, col) = self.line_col(start);
-        ParseError(format!("{msg} (<input>:{line}:{})", col + 1))
+        ParseError::plain(format!("{msg} (<input>:{line}:{})", col + 1))
     }
 
     /// Position for the post-parse per-expression checks (gram.y's
@@ -584,11 +611,11 @@ impl<'h, 'i> Parser<'h, 'i> {
         let (line, _) = self.line_col(start);
         match self.tokens.get(index) {
             Some(Token::Newline) | Some(Token::Eof) | None => {
-                ParseError(format!("{msg} (<input>:{line}:0)"))
+                ParseError::plain(format!("{msg} (<input>:{line}:0)"))
             }
             _ => {
                 let (_, col) = self.line_col(start);
-                ParseError(format!("{msg} (<input>:{line}:{})", col + 1))
+                ParseError::plain(format!("{msg} (<input>:{line}:{})", col + 1))
             }
         }
     }
@@ -681,7 +708,12 @@ impl<'h, 'i> Parser<'h, 'i> {
             let start_char = self.spans.get(self.pos).map(|&(a, _)| a).unwrap_or(0);
             let expr = self.parse_expr()?;
             if self.expr_contains_placeholder(expr) {
-                return Err(ParseError("invalid use of pipe placeholder".to_string()));
+                return Err(self.pipe_error(
+                    self.pos,
+                    "invalidPlaceholder",
+                    expr,
+                    "invalid use of pipe placeholder",
+                ));
             }
             if self.have_pipebind && self.expr_contains_pipebind(expr) {
                 return Err(self.pipebind_position_error("invalid use of pipe bind symbol"));

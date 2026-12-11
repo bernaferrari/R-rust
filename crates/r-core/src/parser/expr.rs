@@ -409,8 +409,10 @@ impl<'h, 'i> Parser<'h, 'i> {
         rhs_start: usize,
     ) -> Result<ValueId, ParseError> {
         if !self.is_language(rhs) {
-            return Err(self.token_position_error(
+            return Err(self.pipe_error(
                 rhs_start,
+                "RHSnotFnCall",
+                rhs,
                 "The pipe operator requires a function call as RHS",
             ));
         }
@@ -444,8 +446,10 @@ impl<'h, 'i> Parser<'h, 'i> {
 
         // A placeholder in the function position is never substitutable.
         if self.expr_contains_placeholder(fun) {
-            return Err(self.token_position_error(
+            return Err(self.pipe_error(
                 rhs_start,
+                "placeholderInRHSFn",
+                ValueId::NIL,
                 "pipe placeholder cannot be used in the RHS function",
             ));
         }
@@ -456,8 +460,12 @@ impl<'h, 'i> Parser<'h, 'i> {
             let mut rest = self.cdr(self.cdr(rhs));
             while rest != nil {
                 if self.expr_contains_placeholder(self.car(rest)) {
-                    return Err(self
-                        .token_position_error(rhs_start, "pipe placeholder may only appear once"));
+                    return Err(self.pipe_error(
+                        rhs_start,
+                        "tooManyPlaceholders",
+                        rhs,
+                        "pipe placeholder may only appear once",
+                    ));
                 }
                 rest = self.cdr(rest);
             }
@@ -472,16 +480,20 @@ impl<'h, 'i> Parser<'h, 'i> {
             if self.car(cell) == placeholder {
                 let tag = self.tag(cell);
                 if tag == ValueId::NIL || tag == nil {
-                    return Err(self.token_position_error(
+                    return Err(self.pipe_error(
                         rhs_start,
+                        "placeholderNotNamed",
+                        rhs,
                         "pipe placeholder can only be used as a named argument",
                     ));
                 }
                 let mut rest = self.cdr(cell);
                 while rest != nil {
                     if self.car(rest) == placeholder {
-                        return Err(self.token_position_error(
+                        return Err(self.pipe_error(
                             rhs_start,
+                            "tooManyPlaceholders",
+                            rhs,
                             "pipe placeholder may only appear once",
                         ));
                     }
@@ -497,8 +509,10 @@ impl<'h, 'i> Parser<'h, 'i> {
         if self.is_symbol(fun) {
             let name = self.symbol_name_string(fun);
             if is_special_rhs_function(&name) {
-                return Err(self.token_position_error(
+                return Err(self.pipe_error(
                     rhs_start,
+                    "unsupportedInPipe",
+                    rhs,
                     &format!("function '{name}' not supported in RHS call of a pipe"),
                 ));
             }

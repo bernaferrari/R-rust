@@ -119,8 +119,7 @@ print.unit <- function(x, ...) {
     invisible(x)
 }
 
-# Root-viewport conversion through inches (the only viewport whose
-# geometry the portable device exposes to R code).
+# Convert against the active viewport on the current device.
 .unitInches <- function(value, code, extent, fs) {
     switch(as.character(code),
            "0" = , "4" = value * extent,
@@ -128,7 +127,7 @@ print.unit <- function(x, ...) {
            "2" = value,
            "3" = value * fs * 1.2 / 72,
            "5" = 0 * value,
-           "6" = value * min(graphics::par("din")),
+           "6" = value * min(.Internal(rportGrid("inches"))),
            "7" = value / 25.4,
            "8" = value / 72.27,
            "9" = value * 12 / 72.27,
@@ -144,7 +143,7 @@ convertUnit <- function(x, unitTo, axisFrom = "x", typeFrom = "location",
     if (!is.unit(x)) stop("'x' argument must be a unit object")
     codeTo <- .unitCodes[match(unitTo, names(.unitCodes))]
     if (anyNA(codeTo)) stop("invalid 'unitTo' argument")
-    din <- graphics::par("din")
+    din <- .Internal(rportGrid("inches"))
     extentFrom <- if (axisFrom == "x") din[1L] else din[2L]
     extentTo <- if (axisTo == "x") din[1L] else din[2L]
     fs <- .rootFontsize()

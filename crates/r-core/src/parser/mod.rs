@@ -25,7 +25,23 @@ use crate::object::RObject;
 
 /// A parse failure rendered in upstream's exact shape.
 #[derive(Debug, Clone)]
-pub struct ParseError(pub String);
+pub struct ParseError(pub String, pub Option<ParseCondition>);
+
+/// Parser-owned condition data preserved until parse() can signal it in R.
+/// The call is an expression in the same session heap, never reparsed text.
+#[derive(Debug, Clone)]
+pub struct ParseCondition {
+    pub subclass: &'static str,
+    pub call: ValueId,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl ParseError {
+    fn plain(message: String) -> Self {
+        Self(message, None)
+    }
+}
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

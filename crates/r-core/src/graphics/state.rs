@@ -175,7 +175,11 @@ pub struct GridViewport {
 
 #[derive(Debug, Clone, Default)]
 pub struct GridState {
-    pub viewports: Vec<GridViewport>,
+    pub viewports: BTreeMap<Vec<String>, GridViewport>,
+    pub path: Vec<String>,
+    pub next_viewport: usize,
+    pub viewport_bytes: usize,
+    pub command_bytes: usize,
     pub commands: Vec<(String, Vec<u8>)>,
     pub drawing_operations: usize,
 }
@@ -363,6 +367,7 @@ impl GraphicsParState {
         } else {
             self.recording_start = None;
             self.grid.commands.clear();
+            self.grid.command_bytes = 0;
             self.grid.drawing_operations = 0;
         }
     }

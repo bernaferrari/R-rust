@@ -159,7 +159,12 @@ fn viewport(
         columns: Vec::new(),
         rows: Vec::new(),
     };
-    let parent = heap.graphics.grid.viewports.last().unwrap_or(&root);
+    let parent = heap
+        .graphics
+        .grid
+        .viewports
+        .get(&heap.graphics.grid.path)
+        .unwrap_or(&root);
     let (left, bottom, width, height) = if row != ValueId::NIL || col != ValueId::NIL {
         let (x, w) = panel_bounds(heap, col, &parent.columns, parent.width)?;
         let (top, h) = panel_bounds(heap, row, &parent.rows, parent.height)?;
@@ -207,6 +212,30 @@ fn viewport(
     })
 }
 
+// Account for the full retained path, including repeated ancestors. Nested
+// paths otherwise multiply a large name across the viewport tree.
+fn viewport_bytes(path: &[String], vp: &GridViewport) -> usize {
+    let geometry = size_of::<GridViewport>()
+        .saturating_add(size_of_val(vp.rows.as_slice()))
+        .saturating_add(size_of_val(vp.columns.as_slice()));
+    path.iter()
+        .fold(geometry.saturating_add(size_of_val(path)), |bytes, name| {
+            bytes.saturating_add(name.len())
+        })
+}
+
+fn remove_branch(grid: &mut r_core::graphics::state::GridState, depth: usize) {
+    let branch = &grid.path[..depth];
+    grid.viewports.retain(|path, vp| {
+        if path.starts_with(branch) {
+            grid.viewport_bytes -= viewport_bytes(path, vp);
+            false
+        } else {
+            true
+        }
+    });
+}
+
 pub fn grid_device(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -224,7 +253,7 @@ pub fn grid_device(
         .graphics
         .grid
         .viewports
-        .last()
+        .get(&heap.graphics.grid.path)
         .map_or((0.0, 0.0, dw, dh), |vp| {
             (vp.left, vp.bottom, vp.width, vp.height)
         });
@@ -241,24 +270,87 @@ pub fn grid_device(
                 heap.graphics.grid.drawing_operations = 1;
             }
         }
-        ("push", _) => {
-            let vp = viewport(heap, interner, operands)?;
-            heap.graphics.grid.viewports.push(vp);
+        ("inches", []) => {
+            return Ok(heap.alloc(RObject::Real(vec![vw / 72.0, vh / 72.0])));
         }
-        ("pop", &[n]) => {
+        ("push", [name, geometry @ ..]) => {
+            let vp = viewport(heap, interner, geometry)?;
+            let name = string_operand(heap, interner, *name).unwrap_or_else(|| {
+                heap.graphics.grid.next_viewport += 1;
+                format!("GRID.VP.{}", heap.graphics.grid.next_viewport)
+            });
+            if name.is_empty() || name.contains("::") {
+                return Err(EvalError::TypeError("invalid viewport name").into());
+            }
+            let grid = &heap.graphics.grid;
+            let extra = viewport_bytes(&grid.path, &vp)
+                .saturating_add(size_of::<String>())
+                .saturating_add(name.len());
+            heap.check_allocation(
+                grid.viewport_bytes
+                    .saturating_add(grid.command_bytes)
+                    .saturating_add(extra),
+                1,
+            )?;
+            let grid = &mut heap.graphics.grid;
+            grid.path.push(name);
+            if grid.viewports.contains_key(&grid.path) {
+                remove_branch(grid, grid.path.len());
+            }
+            grid.viewport_bytes += extra;
+            grid.viewports.insert(grid.path.clone(), vp);
+        }
+        ("pop" | "up", &[n]) => {
             let n = numbers(heap, n)?[0];
-            let len = heap.graphics.grid.viewports.len();
+            let grid = &mut heap.graphics.grid;
+            let len = grid.path.len();
             if !n.is_finite() || n.fract() != 0.0 || n < 0.0 || n > len as f64 {
                 return Err(EvalError::TypeError("cannot pop the root viewport").into());
             }
-            heap.graphics.grid.viewports.truncate(len - n as usize);
+            let keep = if n == 0.0 { 0 } else { len - n as usize };
+            if action == "pop" && keep < len {
+                remove_branch(grid, keep + 1);
+            }
+            grid.path.truncate(keep);
+        }
+        ("down" | "seek", &[name, strict]) => {
+            let name = string_operand(heap, interner, name)
+                .ok_or(EvalError::TypeError("invalid viewport path"))?;
+            let suffix: Vec<_> = name.split("::").map(str::to_owned).collect();
+            let strict = numbers(heap, strict)?[0] != 0.0;
+            let grid = &mut heap.graphics.grid;
+            let base = if action == "seek" {
+                &[][..]
+            } else {
+                &grid.path[..]
+            };
+            let target = grid
+                .viewports
+                .keys()
+                .filter(|key| {
+                    key.starts_with(base)
+                        && key[base.len()..].ends_with(&suffix)
+                        && (!strict || key.len() == base.len() + suffix.len())
+                })
+                .min_by_key(|key| key.len())
+                .ok_or_else(|| EvalError::Condition(format!("Viewport '{name}' was not found")))?;
+            let depth = target.len() - base.len();
+            grid.path.clone_from(target);
+            return Ok(heap.alloc(RObject::Integer(vec![depth as i32])));
         }
         ("record", &[kind, value]) => {
             if heap.graphics.display_list_recording() {
                 let kind = string_operand(heap, interner, kind)
                     .ok_or(EvalError::TypeError("invalid grid recording command"))?;
                 let bytes = r_core::rbg1::encode_rds(heap, interner, value);
-                heap.check_allocation(bytes.len(), 1)?;
+                let grid = &heap.graphics.grid;
+                let next = grid
+                    .command_bytes
+                    .saturating_add(bytes.len())
+                    .saturating_add(kind.len())
+                    .saturating_add(size_of::<(String, Vec<u8>)>());
+                heap.check_allocation(next.saturating_add(grid.viewport_bytes), 1)?;
+                heap.graphics.grid.command_bytes = next;
                 heap.graphics.grid.commands.push((kind, bytes));
             }
         }
