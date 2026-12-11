@@ -155,3 +155,8 @@ sets.R
 summary-dates.R
 which.R
 grepraw.R
+vector-helpers.R
+gregexec.R
+sequence.R
+save.image.R
+eapply.R

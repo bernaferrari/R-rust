@@ -329,6 +329,8 @@ pub struct EvalState {
 /// Errors, warnings, handlers and restart state for this session.
 #[derive(Debug, Default)]
 pub struct ConditionState {
+    /// GNU warns once per session about the upcoming sequence recycling default.
+    pub warned_sequence_recycle: bool,
     /// The last error message — GNU's geterrmessage/seterrmessage state.
     pub err_message: Vec<u8>,
     /// Deferred warning texts — GNU's end-of-task warning queue. The harness

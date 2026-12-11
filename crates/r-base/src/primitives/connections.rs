@@ -1199,22 +1199,17 @@ pub fn file_rename_primitive(
         .ok_or(EvalError::TypeError("file.rename source"))?;
     let to = string_operand(heap, interner, operands[1])
         .ok_or(EvalError::TypeError("file.rename target"))?;
-    // Rename is copy-and-remove through the virtual layer exactly as the
-    // store's flat keyspace arranges — bytes move between keys rather
-    // than host inodes.
-    let virtual_mode = heap.io.browser_files_enabled
-        || heap.io.browser_files.contains_key(&from)
-        || heap.io.browser_files.contains_key(&to);
-    let ok = if virtual_mode {
-        match r_core::vfile::read_file(heap, &from) {
-            Ok(bytes) => {
-                if r_core::vfile::write_file(heap, &to, &bytes).is_ok() {
-                    r_core::vfile::remove_file(heap, &from).is_ok()
-                } else {
-                    false
-                }
-            }
-            Err(_) => false,
+    let ok = if heap.io.browser_files_enabled {
+        r_core::vfile::browser_rename_file(heap, &from, &to).is_ok()
+    } else if heap.io.browser_files.contains_key(&from) || heap.io.browser_files.contains_key(&to) {
+        if from == to {
+            true
+        } else {
+            let bytes = r_core::vfile::read_file(heap, &from);
+            bytes.is_ok_and(|bytes| {
+                r_core::vfile::write_file(heap, &to, &bytes).is_ok()
+                    && r_core::vfile::remove_file(heap, &from).is_ok()
+            })
         }
     } else {
         match (

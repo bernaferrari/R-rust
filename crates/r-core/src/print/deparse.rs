@@ -36,6 +36,7 @@ pub const DEFAULT_DEPARSE_OPTS: u32 = KEEPINTEGER | SHOWATTRIBUTES | KEEPNA | NI
 /// so no shared cell can leak state across entries or hosts.
 #[derive(Clone, Copy)]
 struct DeparseCtx {
+    backtick: bool,
     control: u32,
     incurly: u32,
     inlist: u32,
@@ -45,10 +46,27 @@ struct DeparseCtx {
 impl DeparseCtx {
     fn new(control: u32) -> DeparseCtx {
         DeparseCtx {
+            backtick: true,
             control,
             incurly: 0,
             inlist: 0,
             skip_s4: false,
+        }
+    }
+
+    fn symbol(self, text: &str) -> String {
+        if self.backtick {
+            deparse_name(text)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    fn tag(self, text: &str) -> String {
+        if self.backtick || is_syntactic_name(text) {
+            deparse_name(text)
+        } else {
+            format!("\"{}\"", deparse_escape_string(text))
         }
     }
 
@@ -1047,10 +1065,7 @@ fn deparse_sourceable_walk(
     true
 }
 
-/// Deparse with the user-facing `backtick` control applied to a bare
-/// top-level symbol. Nested non-syntactic names keep their independent
-/// quoting lattice exactly as GNU — x$`a b` remains quoted even when the
-/// bare-symbol control is FALSE.
+/// The backtick choice applies throughout the expression, except to call heads.
 pub fn deparse_with_backtick(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -1087,10 +1102,10 @@ pub fn deparse_with_width_control(
     cutoff: usize,
     control: u32,
 ) -> String {
-    if !backtick && let Some(RObject::Symbol { name, .. }) = heap.object(value) {
-        return interner.symbol_name(*name).to_string();
-    }
-    let ctx = DeparseCtx::new(control);
+    let ctx = DeparseCtx {
+        backtick,
+        ..DeparseCtx::new(control)
+    };
     deparse_wrap_cutoff(&deparse_attributed(ctx, heap, interner, value, 0), cutoff)
 }
 
@@ -1538,7 +1553,7 @@ fn deparse_base(
             if sym_name.is_empty() {
                 String::new()
             } else {
-                let rendered = deparse_name(sym_name);
+                let rendered = ctx.symbol(sym_name);
                 if depth > 0 && ctx.control & QUOTEEXPRESSIONS != 0 {
                     format!("quote({rendered})")
                 } else {
@@ -1820,11 +1835,11 @@ fn deparse_base(
                             || matches!(heap.object(*car), Some(RObject::Nil))
                             || matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
                         if is_missing {
-                            formal_parts.push(deparse_name(&name));
+                            formal_parts.push(ctx.tag(&name));
                         } else {
                             formal_parts.push(format!(
                                 "{} = {}",
-                                deparse_name(&name),
+                                ctx.tag(&name),
                                 deparse_at_depth(clos_ctx, heap, interner, *car, depth + 1)
                             ));
                         }
@@ -2128,7 +2143,7 @@ fn deparse_language(
                     deparse_at_depth(item_ctx, heap, interner, *v, depth + 1)
                 };
                 match item_tags.get(i).cloned().flatten() {
-                    Some(tag) => format!("{} = {}", deparse_name(&tag), value_text),
+                    Some(tag) => format!("{} = {}", ctx.tag(&tag), value_text),
                     None => value_text,
                 }
             })
@@ -2266,7 +2281,7 @@ fn deparse_language(
             .map(|(offset, item)| {
                 let text = missing_or_empty(heap, interner, *item);
                 match item_tags.get(offset + 1).cloned().flatten() {
-                    Some(tag) => format!("{} = {}", deparse_name(&tag), text),
+                    Some(tag) => format!("{} = {}", ctx.tag(&tag), text),
                     None => text,
                 }
             })
@@ -2281,7 +2296,7 @@ fn deparse_language(
             .map(|(offset, item)| {
                 let text = missing_or_empty(heap, interner, *item);
                 match item_tags.get(offset + 1).cloned().flatten() {
-                    Some(tag) => format!("{} = {}", deparse_name(&tag), text),
+                    Some(tag) => format!("{} = {}", ctx.tag(&tag), text),
                     None => text,
                 }
             })
@@ -2316,16 +2331,16 @@ fn deparse_language(
     }
     if matches!(op_text.as_str(), "::" | ":::") && items.len() == 2 {
         let pkg = match heap.object(items[0]) {
-            Some(RObject::Symbol { name, .. }) => deparse_name(interner.symbol_name(*name)),
+            Some(RObject::Symbol { name, .. }) => ctx.symbol(interner.symbol_name(*name)),
             Some(RObject::String(vals)) if !vals.is_empty() => {
-                deparse_name(interner.string_text(vals[0]))
+                ctx.symbol(interner.string_text(vals[0]))
             }
             _ => deparse_at_depth(ctx, heap, interner, items[0], depth + 1),
         };
         let member = match heap.object(items[1]) {
-            Some(RObject::Symbol { name, .. }) => deparse_name(interner.symbol_name(*name)),
+            Some(RObject::Symbol { name, .. }) => ctx.symbol(interner.symbol_name(*name)),
             Some(RObject::String(vals)) if !vals.is_empty() => {
-                deparse_name(interner.string_text(vals[0]))
+                ctx.symbol(interner.string_text(vals[0]))
             }
             _ => deparse_at_depth(ctx, heap, interner, items[1], depth + 1),
         };
@@ -2378,11 +2393,11 @@ fn deparse_language(
                         || matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
                         || matches!(heap.object(*car), Some(RObject::Nil));
                     if is_missing {
-                        formal_parts.push(deparse_name(&name));
+                        formal_parts.push(ctx.tag(&name));
                     } else {
                         formal_parts.push(format!(
                             "{} = {}",
-                            deparse_name(&name),
+                            ctx.tag(&name),
                             deparse_at_depth(ctx, heap, interner, *car, depth + 1)
                         ));
                     }

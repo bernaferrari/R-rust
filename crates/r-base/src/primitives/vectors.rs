@@ -2595,60 +2595,81 @@ pub fn collect_variadic_inputs(
     Ok((inputs, na_rm, evaluated_args))
 }
 
-/// sequence(nvec, from, by) — concatenated per-element sequences exactly
-/// as GNU: defaults from=1 by=1 with recycling across the expansion.
+/// Internal integer sequence kernel, following GNU R src/main/seq.c.
 pub fn sequence_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let mut positional: Vec<ValueId> = Vec::new();
-    let mut from_arg = ValueId::NIL;
-    let mut by_arg = ValueId::NIL;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        match tag_name.as_deref() {
-            Some("from") => from_arg = v,
-            Some("by") => by_arg = v,
-            _ => positional.push(v),
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+    let values = eval_args(heap, interner, args, caller_env, 4)?;
+    let recycle = match first_as_logical(heap, values[3]) {
+        Some(0) => false,
+        Some(1) => true,
+        _ => return Err(EvalError::TypeError("invalid 'recycle' argument").into()),
+    };
+    let len = |id| vector_length(heap, id).unwrap_or(0);
+    let n = len(values[0]);
+    let max_len = n.max(len(values[1])).max(len(values[2]));
+    if !recycle
+        && n > 0
+        && n < max_len
+        && matches!(heap.object(values[3]), Some(RObject::Integer(_)))
+        && !heap.conditions.warned_sequence_recycle
+    {
+        heap.conditions.warned_sequence_recycle = true;
+        signal_warning(
+            heap,
+            interner,
+            &format!(
+                "length(nvec) = {n} < {max_len} = max(length(from), length(by)) -- future R's default 'recycle = TRUE' will recycle 'nvec'"
+            ),
+            caller_env,
+        )?;
     }
-    let lengths: Vec<i64> = match positional.first().and_then(|v| heap.object(*v)) {
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-            vals.iter().map(|v| *v as i64).collect()
-        }
-        Some(RObject::Real(vals)) => vals.iter().map(|v| *v as i64).collect(),
-        _ => Vec::new(),
+    let integer = |id, name| match heap.object(id) {
+        Some(RObject::Integer(v)) => Ok(v.as_slice()),
+        _ => Err(EvalError::Condition(format!(
+            "'{name}' is not of mode integer"
+        ))),
     };
-    let numerics_at = |value: ValueId, index: usize, default: f64| -> f64 {
-        if value == ValueId::NIL {
-            return default;
+    let lengths = integer(values[0], "nvec")?;
+    let from = integer(values[1], "from")?;
+    let by = integer(values[2], "by")?;
+    if n == 0 || (recycle && (from.is_empty() || by.is_empty())) {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    if from.is_empty() || by.is_empty() {
+        let name = if from.is_empty() { "from" } else { "by" };
+        return Err(EvalError::Condition(format!(
+            "'{name}' has length 0, but not 'nvec'; 'recycle = TRUE' returns empty here"
+        ))
+        .into());
+    }
+    let groups = if recycle { max_len } else { n };
+    let mut total = 0usize;
+    for i in 0..groups {
+        let count = usize::try_from(lengths[i % n]).map_err(|_| {
+            EvalError::TypeError("'nvec' must be a vector of non-negative integers")
+        })?;
+        if count > 0 && from[i % from.len()] == r_core::object::NA_INTEGER {
+            return Err(EvalError::TypeError("'from' contains NAs").into());
         }
-        match heap.object(value) {
-            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) if !vals.is_empty() => {
-                vals[index % vals.len()] as f64
-            }
-            Some(RObject::Real(vals)) if !vals.is_empty() => vals[index % vals.len()],
-            _ => default,
+        if count > 1 && by[i % by.len()] == r_core::object::NA_INTEGER {
+            return Err(EvalError::TypeError("'by' contains NAs").into());
         }
-    };
-    let mut out: Vec<i32> = Vec::new();
-    for (index, len) in lengths.iter().enumerate() {
-        let from = numerics_at(from_arg, index, 1.0);
-        let by = numerics_at(by_arg, index, 1.0);
-        for i in 0..(*len).max(0) {
-            out.push((from + by * i as f64) as i32);
+        total = total
+            .checked_add(count)
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+    }
+    heap.check_allocation(total, size_of::<i32>())?;
+    let mut out = Vec::with_capacity(total);
+    for i in 0..groups {
+        let mut value = from[i % from.len()];
+        let step = by[i % by.len()];
+        for _ in 0..lengths[i % n] {
+            out.push(value);
+            value = value.wrapping_add(step);
         }
     }
     Ok(heap.alloc(RObject::Integer(out)))

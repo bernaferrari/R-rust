@@ -175,6 +175,20 @@ pub fn file_exists(heap: &Heap, path: &str) -> bool {
     }
 }
 
+/// Move a virtual file without duplicating its payload or temporarily
+/// consuming another file slot. Validate both paths before removing anything.
+pub fn browser_rename_file(heap: &mut Heap, from: &str, to: &str) -> io::Result<()> {
+    let source = browser_key(heap, from)?;
+    let target = browser_key(heap, to)?;
+    if !is_directory(heap, parent(&target)) || is_directory(heap, &target) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let files = &mut heap.io.browser_files;
+    let bytes = files.remove(&source).ok_or(io::ErrorKind::NotFound)?;
+    files.insert(target, bytes);
+    Ok(())
+}
+
 /// Removal exactly as the write contract — virtual entries drop, and
 /// enabled mode never reaches the host.
 pub fn remove_file(heap: &mut Heap, path: &str) -> io::Result<()> {

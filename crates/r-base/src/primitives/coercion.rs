@@ -535,50 +535,79 @@ pub fn coerce_integer(
         }
         v.trunc() as i32
     };
+    let string_to_int = |v, warn: &mut u32| {
+        let text = interner.string_text(v);
+        if text == "\0NA" || text.trim().is_empty() {
+            return r_core::object::NA_INTEGER;
+        }
+        match parse_gnu_double(text) {
+            Some(x) if !x.is_nan() => double_to_int(x, warn),
+            _ => {
+                *warn |= WARN_NA;
+                r_core::object::NA_INTEGER
+            }
+        }
+    };
+    let complex_to_int = |z: r_core::object::RComplex, warn: &mut u32| {
+        if z.r.is_nan() || z.i.is_nan() {
+            return r_core::object::NA_INTEGER;
+        }
+        let n = double_to_int(z.r, warn);
+        if n != r_core::object::NA_INTEGER && z.i != 0.0 {
+            *warn |= WARN_IMAG;
+        }
+        n
+    };
     let out: Vec<i32> = match heap.object(value) {
-        Some(RObject::Integer(values)) => values.clone(),
-        Some(RObject::Logical(values)) => values.clone(),
+        Some(RObject::Integer(values) | RObject::Logical(values)) => values.clone(),
         Some(RObject::Real(values)) => values
             .iter()
             .map(|v| double_to_int(*v, &mut warn))
             .collect(),
         Some(RObject::String(values)) => values
             .iter()
-            .map(|v| {
-                let text = interner.string_text(*v);
-                if text == "\0NA" || text.trim().is_empty() {
-                    r_core::object::NA_INTEGER
-                } else {
-                    match parse_gnu_double(text) {
-                        Some(x) if !x.is_nan() => double_to_int(x, &mut warn),
-                        _ => {
-                            warn |= WARN_NA;
-                            r_core::object::NA_INTEGER
-                        }
-                    }
-                }
-            })
+            .map(|v| string_to_int(*v, &mut warn))
             .collect(),
         Some(RObject::Raw(values)) => values.iter().map(|v| *v as i32).collect(),
-        // Complex drops the imaginary part exactly as GNU's coercion —
-        // the warning fires for every nonzero imaginary component while
-        // the real payload still converts.
         Some(RObject::Complex(values)) => values
             .iter()
-            .map(|z| {
-                if z.r.is_nan() || z.i.is_nan() {
-                    return r_core::object::NA_INTEGER;
-                }
-                if z.r >= 2147483648.0 || z.r <= -2147483648.0 {
-                    warn |= WARN_INT_NA;
-                    return r_core::object::NA_INTEGER;
-                }
-                if z.i != 0.0 {
-                    warn |= WARN_IMAG;
-                }
-                z.r.trunc() as i32
-            })
+            .map(|z| complex_to_int(*z, &mut warn))
             .collect(),
+        Some(RObject::List(items)) => {
+            heap.check_allocation(items.len(), size_of::<i32>())?;
+            let mut out = Vec::with_capacity(items.len());
+            for &item in items {
+                let body = heap.object(item);
+                let n = match body.and_then(r_core::altrep::vector_len) {
+                    Some(0) => r_core::object::NA_INTEGER,
+                    Some(1) => match body {
+                        Some(RObject::Integer(v) | RObject::Logical(v)) => v[0],
+                        Some(RObject::Real(v)) => double_to_int(v[0], &mut warn),
+                        Some(RObject::Complex(v)) => complex_to_int(v[0], &mut warn),
+                        Some(RObject::String(v)) => string_to_int(v[0], &mut warn),
+                        Some(RObject::Raw(v)) => i32::from(v[0]),
+                        Some(RObject::Altrep(provider)) => provider
+                            .elt_int(0)
+                            .or_else(|| provider.elt_real(0).map(|x| double_to_int(x, &mut warn)))
+                            .unwrap_or(r_core::object::NA_INTEGER),
+                        _ => r_core::object::NA_INTEGER,
+                    },
+                    _ => {
+                        return Err(EvalError::TypeError(
+                            "'list' object cannot be coerced to type 'integer'",
+                        )
+                        .into());
+                    }
+                };
+                out.push(n);
+            }
+            out
+        }
+        Some(RObject::Expression(_)) => {
+            return Err(
+                EvalError::TypeError("'list' object cannot be coerced to type 'integer'").into(),
+            );
+        }
         _ => Vec::new(),
     };
     // CoercionWarning's emission order exactly: the plain coercion warning
