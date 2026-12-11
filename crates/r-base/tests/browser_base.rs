@@ -97,3 +97,12 @@ fn clustering_summaries_and_call_modes_match_gnu() {
         .unwrap();
     assert_eq!(output, include_str!("fixtures/clustering.out"));
 }
+
+#[test]
+fn reshape_validates_extents_and_drops_only_the_expected_labels() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(include_str!("fixtures/dimensions.R"))
+        .unwrap();
+    assert_eq!(output, include_str!("fixtures/dimensions.out"));
+}

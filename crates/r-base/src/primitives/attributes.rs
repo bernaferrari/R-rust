@@ -1072,7 +1072,7 @@ pub fn attr_assign_primitive(
     // attr(x, "dim")<- is the same validated integer-coercing reshape as
     // dim<- in GNU, not a raw attribute write.
     if name == "dim" {
-        return dim_assign_core(heap, interner, x, value);
+        return dim_assign_core(heap, interner, x, value, caller_env);
     }
     // GNU classgets treats a zero-length character class vector exactly
     // like NULL: the attribute is removed and the object bit clears.
@@ -1195,7 +1195,7 @@ pub fn attributes_assign_primitive(
             "names" => {
                 names_attr_assign_core(heap, interner, object, item).map_err(RSignal::from)?
             }
-            "dim" => dim_assign_core(heap, interner, object, item)?,
+            "dim" => dim_assign_core(heap, interner, object, item, caller_env)?,
             "class" => {
                 let item = validate_class_value(heap, interner, object, item, false)?;
                 if vector_length(heap, item) == Some(0) {
@@ -1479,7 +1479,13 @@ pub fn dim_assign_primitive(
         return Ok(dispatched);
     }
     let operands = eval_args(heap, interner, probe.promised_args, caller_env, 2)?;
-    dim_assign_core(heap, interner, operands[0], operands[1])
+    // Only dim<- removes names. Direct attr(x, "dim") assignment preserves them.
+    let result = dim_assign_core(heap, interner, operands[0], operands[1], caller_env)?;
+    if get_attrib(heap, interner, result, "names").is_some() {
+        return copy_with_attrib(heap, interner, result, "names", ValueId::NIL)
+            .map_err(RSignal::from);
+    }
+    Ok(result)
 }
 
 fn dim_assign_core(
@@ -1487,6 +1493,7 @@ fn dim_assign_core(
     interner: &mut SymbolInterner,
     object: ValueId,
     value: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
     // NULL removes the dimension exactly as GNU.
     if value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil)) {
@@ -1496,43 +1503,30 @@ fn dim_assign_core(
             .map_err(RSignal::from)?;
         return Ok(stripped);
     }
-    // Coerce the dimension vector — characters truncate through numeric
-    // parsing exactly as GNU's integer coercion.
-    let raw_dims: Vec<f64> = match heap.object(value) {
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-            vals.iter().map(|v| *v as f64).collect()
-        }
-        Some(RObject::Real(vals)) => vals.clone(),
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| {
-                interner
-                    .string_text(*v)
-                    .trim()
-                    .parse::<f64>()
-                    .unwrap_or(f64::NAN)
-            })
-            .collect(),
-        _ => {
-            return Err(EvalError::Condition(
-                "invalid second argument, must be vector or NULL".to_string(),
-            )
-            .into());
-        }
+    let dim = coerce_integer(heap, interner, value, caller_env)?;
+    let Some(RObject::Integer(dims)) = heap.object(dim) else {
+        return Err(EvalError::TypeError("invalid second argument, must be vector or NULL").into());
     };
-    if raw_dims.is_empty() {
-        return Err(EvalError::Condition(
-            "invalid second argument, must be vector or NULL".to_string(),
-        )
-        .into());
+    if dims.is_empty() {
+        return Err(EvalError::TypeError("'dim' cannot be of length 0").into());
     }
-    if raw_dims.iter().any(|d| d.is_nan()) {
-        return Err(EvalError::Condition("the dims contain missing values".to_string()).into());
+    if dims.contains(&r_core::object::NA_INTEGER) {
+        return Err(EvalError::TypeError("the dims contain missing values").into());
     }
-    if raw_dims.iter().any(|d| *d < 0.0) {
-        return Err(EvalError::Condition("the dims contain negative values".to_string()).into());
+    if dims.iter().any(|d| *d < 0) {
+        return Err(EvalError::TypeError("the dims contain negative values").into());
     }
-    let dims: Vec<i64> = raw_dims.iter().map(|d| d.trunc() as i64).collect();
+    // R_XLEN_T_MAX is 2^52. A zero extent makes the entire array empty,
+    // including when the product of earlier dimensions would overflow.
+    let product = if dims.contains(&0) {
+        0
+    } else {
+        dims.iter()
+            .try_fold(1i64, |n, &d| {
+                n.checked_mul(i64::from(d)).filter(|&size| size <= 1 << 52)
+            })
+            .ok_or(EvalError::TypeError("too many elements specified"))?
+    };
     let length = if matches!(heap.object(object), Some(RObject::Pairlist { .. })) {
         let mut count = 0i64;
         let mut cursor = object;
@@ -1547,7 +1541,6 @@ fn dim_assign_core(
     } else {
         vector_length(heap, object).unwrap_or(0) as i64
     };
-    let product: i64 = dims.iter().product();
     if product != length {
         return Err(EvalError::Condition(format!(
             "dims [product {}] do not match the length of object [{}]",
@@ -1555,32 +1548,12 @@ fn dim_assign_core(
         ))
         .into());
     }
-    // The reshape drops names outright and drops dimnames whenever the
-    // new shape disagrees with the old exactly as GNU.
-    let mut result =
-        copy_with_attrib(heap, interner, object, "names", ValueId::NIL).map_err(RSignal::from)?;
-    let dimnames_compat = match get_attrib(heap, interner, object, "dimnames") {
-        Some(dn) => {
-            // Compatibility: the dimnames list length matches the new dim
-            // count and every dimension's label count matches exactly.
-            match (heap.object(dn), get_attrib(heap, interner, object, "dim")) {
-                (Some(RObject::List(items)), Some(old_dim_id)) => {
-                    let old_dims: Vec<i64> = match heap.object(old_dim_id) {
-                        Some(RObject::Integer(vals)) => vals.iter().map(|v| *v as i64).collect(),
-                        _ => Vec::new(),
-                    };
-                    items.len() == dims.len() && old_dims == dims
-                }
-                _ => false,
-            }
-        }
-        None => true,
+    let mut dim_obj = dim;
+    let result = if get_attrib(heap, interner, object, "dimnames").is_some() {
+        copy_with_attrib(heap, interner, object, "dimnames", ValueId::NIL).map_err(RSignal::from)?
+    } else {
+        object
     };
-    if !dimnames_compat {
-        result = copy_with_attrib(heap, interner, result, "dimnames", ValueId::NIL)
-            .map_err(RSignal::from)?;
-    }
-    let mut dim_obj = heap.alloc(RObject::Integer(dims.iter().map(|d| *d as i32).collect()));
     // GNU stores the dimension as a vector object rather than stripping
     // its metadata: names(dim(x)) therefore survives dim<- and aperm can
     // permute those names later. Coercion still rebuilds the integer

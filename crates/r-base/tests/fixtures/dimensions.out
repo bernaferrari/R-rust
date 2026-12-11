@@ -1,0 +1,18 @@
+NULL
+$names
+[1] "a" "b"
+
+$dim
+[1] 2
+
+$dim
+[1] 2
+
+$dim
+[1] 2 2
+
+[1] "the dims contain missing values"
+[1] "too many elements specified"
+[1] 1073741824 1073741824 1073741824          0
+[1] "'dim' cannot be of length 0"
+[1] "dims [product 3] do not match the length of object [0]"
