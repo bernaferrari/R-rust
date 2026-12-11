@@ -1,4 +1,4 @@
-//! Non-symmetric real eigendecomposition through the pure-Rust Schur lattice.
+//! Non-symmetric real and complex eigendecomposition through the pure-Rust Schur lattice.
 
 use r_core::attrib::get_attrib;
 use r_core::eval::{EvalError, EvalResult, RSignal, force_if_promise};
@@ -8,10 +8,6 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{copy_with_attrib, eval_args, logical_or_na, named_list, reals_of_value};
 
-/// .eigen_general — the non-symmetric real eigendecomposition through
-/// faer's pure-Rust Schur lattice exactly as GNU's rsgeev/zgeev arrange:
-/// descending-modulus eigenvalues, complex output exactly when any
-/// imaginary part escapes the round-off lattice.
 pub fn eigen_general_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -21,12 +17,6 @@ pub fn eigen_general_primitive(
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
     let x = force_if_promise(heap, interner, operands[0])?;
     let only_values = logical_or_na(heap, operands[1]).unwrap_or(false);
-    if matches!(heap.object(x), Some(RObject::Complex(_))) {
-        return Err(EvalError::Condition(
-            "complex input is not supported in .eigen_general".to_string(),
-        )
-        .into());
-    }
     let dims: Vec<usize> =
         match get_attrib(heap, interner, x, "dim").and_then(|d| match heap.object(d) {
             Some(RObject::Integer(v)) => Some(v.iter().map(|e| (*e).max(0) as usize).collect()),
@@ -43,14 +33,50 @@ pub fn eigen_general_primitive(
     if n == 0 {
         return Err(EvalError::Condition("0 x 0 matrix".to_string()).into());
     }
+    let Some(size) = n.checked_mul(n) else {
+        return Err(EvalError::Condition("allocation is too large".to_string()).into());
+    };
+    let invalid_size = || EvalError::Condition("non-square matrix in 'eigen'".to_string());
+    let invalid_entry = || EvalError::Condition("infinite or missing values in 'x'".to_string());
+    // Account for the input copy and complex Schur workspace before
+    // handing a potentially large matrix to the external solver.
+    crate::qr::admit_alloc(
+        heap,
+        size.saturating_mul(if only_values { 2 } else { 5 }),
+        16,
+    )?;
+    if let Some(RObject::Complex(data)) = heap.object(x) {
+        if data.len() != size {
+            return Err(invalid_size().into());
+        }
+        if data.iter().any(|z| !z.r.is_finite() || !z.i.is_finite()) {
+            return Err(invalid_entry().into());
+        }
+        let a = faer::Mat::from_fn(n, n, |i, j| {
+            let z = data[i + j * n];
+            faer::c64::new(z.r, z.i)
+        });
+        return decompose(heap, interner, a, only_values, true);
+    }
     let data = reals_of_value(heap, x)?;
-    if data.len() != n * n {
-        return Err(EvalError::Condition("non-square matrix in 'eigen'".to_string()).into());
+    if data.len() != size {
+        return Err(invalid_size().into());
     }
     if data.iter().any(|v| !v.is_finite()) {
-        return Err(EvalError::Condition("infinite or missing values in 'x'".to_string()).into());
+        return Err(invalid_entry().into());
     }
-    let a = faer::Mat::<f64>::from_fn(n, n, |i, j| data[i + j * n]);
+    let a = faer::Mat::from_fn(n, n, |i, j| data[i + j * n]);
+    decompose(heap, interner, a, only_values, false)
+}
+
+fn decompose<T: faer::traits::ComplexField<Real = f64>>(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    a: faer::Mat<T>,
+    only_values: bool,
+    complex_input: bool,
+) -> EvalResult {
+    let n = a.nrows();
     let evd_err = || EvalError::Condition("eigen decomposition failed".to_string());
     let mut values: Vec<(f64, f64)> = Vec::new();
     let mut vectors: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -92,8 +118,8 @@ pub fn eigen_general_primitive(
             vectors.push(col);
         }
     }
-    // GNU's ordering exactly — descending modulus, stable, the positive
-    // imaginary member of an exact-modulus conjugate pair first.
+    // Sort by decreasing modulus. Real conjugate pairs have a positive
+    // imaginary member first. For complex inputs preserve the solver's ties.
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&ia, &ib| {
         let (ra, ima) = values[ia];
@@ -102,7 +128,13 @@ pub fn eigen_general_primitive(
         let mb = rb.hypot(imb);
         mb.partial_cmp(&ma)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| imb.partial_cmp(&ima).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                if complex_input {
+                    std::cmp::Ordering::Equal
+                } else {
+                    imb.total_cmp(&ima)
+                }
+            })
     });
     let sorted_values: Vec<(f64, f64)> = order.iter().map(|&i| values[i]).collect();
     let sorted_vectors: Vec<Vec<(f64, f64)>> = if only_values {
@@ -112,9 +144,10 @@ pub fn eigen_general_primitive(
     };
     // GNU's complex lattice exactly — one escaping imaginary part makes
     // the whole answer complex.
-    let is_complex = sorted_values
-        .iter()
-        .any(|&(re, im)| im.abs() > 10.0 * f64::EPSILON * re.abs());
+    let is_complex = complex_input
+        || sorted_values
+            .iter()
+            .any(|&(re, im)| im.abs() > 10.0 * f64::EPSILON * re.abs());
     let values_id = if is_complex {
         let vals: Vec<r_core::object::RComplex> = sorted_values
             .iter()

@@ -5,6 +5,8 @@ det <- function(x, ...) {
     m <- ncol(x)
     if (n != m) stop("'x' must be a square matrix")
     if (n == 0L) return(1)
+    if (is.complex(x))
+        stop("'determinant' not currently defined for complex matrices")
     a <- matrix(as.numeric(x), n, m)
     sign <- 1
     result <- 1

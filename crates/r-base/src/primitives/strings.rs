@@ -76,6 +76,10 @@ pub fn strings_of_value(
             .iter()
             .map(|v| interner.intern_string(&r_core::print::format_real_scalar_d(*v, 15)))
             .collect()),
+        Some(RObject::Complex(values)) => Ok(values
+            .iter()
+            .map(|&z| interner.intern_string(&r_core::print::format_complex_scalar_d(z, 15)))
+            .collect()),
         Some(RObject::Raw(values)) => Ok(values
             .iter()
             .map(|v| interner.intern_string(&format!("{v:02x}")))
@@ -742,7 +746,7 @@ pub fn transform_strings(
             .iter()
             .map(|v| {
                 if *v == r_core::object::NA_INTEGER {
-                    interner.intern_string(" NA")
+                    interner.intern_string("\0NA")
                 } else if *v != 0 {
                     interner.intern_string("TRUE")
                 } else {
@@ -754,7 +758,7 @@ pub fn transform_strings(
             .iter()
             .map(|v| {
                 if *v == r_core::object::NA_INTEGER {
-                    interner.intern_string(" NA")
+                    interner.intern_string("\0NA")
                 } else {
                     interner.intern_string(&v.to_string())
                 }

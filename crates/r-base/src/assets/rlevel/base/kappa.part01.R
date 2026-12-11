@@ -1,28 +1,22 @@
-# GNU's norm exactly — the matrix norms exactly as the arrangements arrange.
 norm <- function(x, type = c("O", "I", "F", "M", "2")) {
-    type <- type[1]
-    nr <- nrow(x)
-    nc <- ncol(x)
-    if (type == "O" || type == "1") {
-        best <- 0
-        for (j in 1:nc) {
-            acc <- 0
-            for (i in 1:nr) acc <- acc + abs(x[i, j])
-            if (acc > best) best <- acc
-        }
-        return(best)
+    if (identical(type, "2")) {
+        if (!length(x)) return(0)
+        if (anyNA(x)) return(NA_real_)
+        return(svd(x, nu = 0L, nv = 0L)$d[1L])
     }
-    if (type == "I") {
-        best <- 0
-        for (i in 1:nr) {
-            acc <- 0
-            for (j in 1:nc) acc <- acc + abs(x[i, j])
-            if (acc > best) best <- acc
-        }
-        return(best)
-    }
-    if (type == "F") return(sqrt(sum(x^2)))
-    if (type == "M") return(max(abs(x)))
-    max(abs(x))
+    if (!is.numeric(x) && !is.logical(x) && !is.complex(x))
+        stop(sprintf("invalid 'x': type \"%s\"", typeof(x)))
+    if (!is.matrix(x)) stop("'A' must be a numeric matrix")
+    type <- toupper(substr(type[1L], 1L, 1L))
+    if (!type %in% c("M", "1", "O", "I", "F", "E"))
+        stop(sprintf("argument type[1]='%s' must be one of 'M','1','O','I','F' or 'E'", type))
+    if (!length(x)) return(0)
+    a <- abs(x)
+    if (type == "M") return(max(a))
+    if (type == "I") return(max(rowSums(a)))
+    if (type == "O" || type == "1") return(max(colSums(a)))
+    # Scale first so squaring cannot overflow or underflow the entire sum.
+    scale <- max(a)
+    if (!is.finite(scale) || scale == 0) return(scale)
+    scale * sqrt(sum((a / scale)^2))
 }
-

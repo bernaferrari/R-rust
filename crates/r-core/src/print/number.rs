@@ -291,7 +291,7 @@ pub fn format_complex(z: crate::object::RComplex) -> String {
     format_complex_scalar_d(z, 7)
 }
 
-pub(super) fn format_complex_scalar_d(z: crate::object::RComplex, digits: i32) -> String {
+pub fn format_complex_scalar_d(z: crate::object::RComplex, digits: i32) -> String {
     if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
         return "NA".to_string();
     }
