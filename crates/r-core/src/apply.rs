@@ -428,6 +428,80 @@ pub fn lapply_form(
     result
 }
 
+/// Keep the local environment, expressions and suspended exit handlers
+/// reachable so loops in the body can use the evaluator's GC safepoints.
+pub fn local_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's base closure `local(envir = new.env(), ...)` in
+    // special-form shape: the body expressions evaluate inside
+    // the target environment — a fresh child of the calling
+    // frame by default, the supplied envir otherwise — and the
+    // last value answers with the inner visibility exactly as
+    // eval does.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect_all(&[args, caller_env]);
+    let mut target: Option<ValueId> = None;
+    let mut body_exprs: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        let (car, tag, cdr) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tag_is_envir = if tag == ValueId::NIL {
+            false
+        } else {
+            matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "envir")
+        };
+        if tag_is_envir {
+            let value = crate::eval::eval(heap, interner, car, caller_env)?;
+            match heap.object(value) {
+                Some(RObject::Environment { .. }) => {
+                    roots.protect(value);
+                    target = Some(value);
+                }
+                _ => {
+                    return Err(EvalError::TypeError("'envir' must be an environment").into());
+                }
+            }
+        } else {
+            body_exprs.push(car);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let target_env = match target {
+        Some(env) => env,
+        None => crate::env::new_environment(heap, caller_env),
+    };
+    // The evaluation has its own cleanup extent even if the caller's
+    // environment is passed explicitly.
+    roots.protect(target_env);
+    for &expr in &body_exprs {
+        roots.protect(expr);
+    }
+    let outer_handlers = heap.eval.exit_handlers.remove(&target_env);
+    if let Some(handlers) = &outer_handlers {
+        for &handler in handlers {
+            roots.protect(handler);
+        }
+    }
+    let result = body_exprs.into_iter().try_fold(ValueId::NIL, |_, expr| {
+        crate::eval::eval(heap, interner, expr, target_env)
+    });
+    let result = crate::eval::finish_closure_activation(heap, interner, target_env, result);
+    if let Some(handlers) = outer_handlers {
+        heap.eval.exit_handlers.insert(target_env, handlers);
+    }
+    result
+}
+
 /// Resolve the callback in the calling environment, as match.fun does.
 pub fn resolve_apply_function(
     heap: &mut Heap,

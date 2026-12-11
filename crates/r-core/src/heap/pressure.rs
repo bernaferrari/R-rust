@@ -77,7 +77,20 @@ impl Heap {
     /// and live payload bytes (the memory measure, which catches exactly
     /// the wide-vector loop garbage mid-evaluation collection exists for).
     pub fn gc_pressure(&self) -> bool {
-        self.arena.allocations_since_gc >= self.arena.next_gc_threshold
+        // With a bounded arena the geometric threshold can exceed all
+        // remaining space. Collect halfway through the available slots.
+        let threshold = self
+            .limits
+            .node_cap
+            .map_or(self.arena.next_gc_threshold, |cap| {
+                let survivors = self
+                    .live_count()
+                    .saturating_sub(self.arena.allocations_since_gc);
+                self.arena
+                    .next_gc_threshold
+                    .min((cap.saturating_sub(survivors) / 2).max(1024))
+            });
+        self.arena.allocations_since_gc >= threshold
             || self.arena.payload_bytes >= self.arena.next_gc_byte_threshold
     }
 

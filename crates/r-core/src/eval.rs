@@ -1353,6 +1353,9 @@ fn call(
                 // opaque activation would otherwise veto wholesale, and
                 // substitute shares the same special-form treatment for
                 // its evaluated environment operand.
+                crate::primitive_ids::LOCAL_FN => {
+                    crate::apply::local_form(heap, interner, args, caller_env)
+                }
                 crate::primitive_ids::EVAL_FN => {
                     crate::apply::eval_form(heap, interner, args, caller_env, call_expr)
                 }

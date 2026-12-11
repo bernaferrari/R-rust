@@ -4320,7 +4320,7 @@ fn call_primitive_cold(
         PUSH_BACK_LENGTH => {
             connections::push_back_length_internal(heap, interner, args, caller_env)
         }
-        LOCAL_FN => environment::local_builtin(heap, interner, args, caller_env),
+        LOCAL_FN => r_core::apply::local_form(heap, interner, args, caller_env),
         EVAL_FN => evaluation::eval_builtin(heap, interner, args, caller_env),
         EXEC => evaluation::exec_builtin(heap, interner, args, caller_env),
         TAILCALL => evaluation::tailcall_builtin(heap, interner, args, caller_env),
