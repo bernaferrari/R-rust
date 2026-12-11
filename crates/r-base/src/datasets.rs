@@ -1,8 +1,5 @@
-//! The pinned datasets database, loaded into the pure world: the same
-//! RBG1-frame lazy database the legacy world regenerated during the wire
-//! migration. The build expands the pinned packed records into their
-//! original frames. Each session materializes its own heap values using
-//! the flat-graph codec.
+//! Pinned RBG1 dataset frames. Each session forces and caches only the
+//! bindings it uses, sharing the compressed database with other sessions.
 
 use r_core::heap::Heap;
 use r_core::id::ValueId;
@@ -13,21 +10,14 @@ mod records;
 
 pub use records::{DATABASE, OBJECTS};
 
-const FRAMES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dataset-frames.rbg"));
-// The bounds table rides as little-endian bytes exactly as the frames do:
-// byte includes cannot smuggle item declarations past the Android
-// mutable-global inventory the way a syntactic `include!` expansion can.
-const FRAME_BOUNDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dataset-frame-bounds.bin"));
-
-fn dataset_frame(index: usize) -> Option<&'static [u8]> {
-    let (entries, _) = FRAME_BOUNDS.as_chunks::<16>();
-    let entry = entries.get(index)?;
-    let start = u64::from_le_bytes(entry[..8].try_into().ok()?) as usize;
-    let end = u64::from_le_bytes(entry[8..].try_into().ok()?) as usize;
-    FRAMES.get(start..end)
+fn dataset_frame(index: usize) -> Option<Vec<u8>> {
+    let &(_, offset, length) = OBJECTS.get(index)?;
+    let start = offset as usize;
+    let record = DATABASE.get(start..start.checked_add(length as usize)?)?;
+    crate::lazyload::decompress_record(record, 3)
 }
 
-/// Load one dataset by name from its build-time-expanded frame. Absent names
+/// Load one dataset by name from its packed record. Absent names
 /// and corrupt records both answer None; the caller distinguishes with
 /// the inventory exactly as GNU's lazyLoad error discipline does.
 pub fn load_dataset(
@@ -37,7 +27,7 @@ pub fn load_dataset(
     default_env: ValueId,
 ) -> Option<ValueId> {
     let index = OBJECTS.iter().position(|(object, _, _)| *object == name)?;
-    r_core::rbg1::decode_rds(heap, interner, dataset_frame(index)?, default_env)
+    r_core::rbg1::decode_rds(heap, interner, &dataset_frame(index)?, default_env)
 }
 
 /// The object names in inventory order — the data() enumeration exactly.
@@ -114,7 +104,7 @@ mod tests {
                 violations.push(format!("{name}: out of range"));
                 continue;
             };
-            match r_core::rbg1::scan_char_meta_details(frame) {
+            match r_core::rbg1::scan_char_meta_details(&frame) {
                 Some(hits) => {
                     // The migration's exact invariant — low-bit metadata
                     // on non-ASCII content would reinterpret as encoding

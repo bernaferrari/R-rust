@@ -1650,7 +1650,7 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
     // Base functions install into the base environment itself exactly as
     // GNU's base R sources do; package functions install into their
     // namespace environments.
-    for &(package, source) in crate::assets::RLEVEL_SOURCES {
+    for (package, source) in crate::assets::namespace_sources() {
         let target = if package == "base" {
             heap.packages
                 .base_namespace_id
@@ -1675,7 +1675,7 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
         let Some(namespace) = target else {
             continue;
         };
-        let Ok(expressions) = parse_native_expressions(source, heap, interner) else {
+        let Ok(expressions) = parse_native_expressions(source.as_ref(), heap, interner) else {
             continue;
         };
         for expr in &expressions {
@@ -1729,11 +1729,12 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     let lazydata = env::new_environment(heap, ValueId::EMPTY_ENV);
     let _ = env::define(heap, info, interner.intern_symbol("lazydata"), lazydata);
     for (object, _, _) in crate::datasets::OBJECTS {
-        if let Some(value) = crate::datasets::load_dataset(heap, interner, object, datasets) {
-            let sym = interner.intern_symbol(object);
-            let _ = env::define(heap, lazydata, sym, value);
-            let _ = env::define(heap, attached, sym, value);
-        }
+        let promise = crate::packages::make_lazy_variable_promise(
+            heap, interner, "datasets", object, datasets,
+        );
+        let sym = interner.intern_symbol(object);
+        let _ = env::define(heap, lazydata, sym, promise);
+        let _ = env::define(heap, attached, sym, promise);
     }
     heap.register_loaded_namespace("datasets", datasets);
     let runtime = heap
@@ -1852,6 +1853,36 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
 #[cfg(test)]
 mod tests {
     use super::Session;
+
+    #[test]
+    fn dataset_attachment_shares_the_namespace_promise() {
+        use r_core::{env, id::ValueId, object::RObject};
+
+        let mut session = Session::new();
+        let symbol = session.interner.intern_symbol("iris");
+        let runtime = &session.heap.packages.namespace_runtime["datasets"];
+        let binding = |frame| {
+            env::lookup_in_frame(&session.heap, frame, symbol)
+                .unwrap()
+                .value
+        };
+        let promise = binding(runtime.lazydata_env.unwrap());
+        assert_eq!(promise, binding(runtime.attached_env.unwrap()));
+        let cached = |session: &Session| match session.heap.object(promise) {
+            Some(RObject::Promise { value, .. }) => *value,
+            _ => panic!("expected a lazy dataset"),
+        };
+        assert_eq!(cached(&session), ValueId::UNBOUND);
+        session
+            .eval_script("stopifnot(nrow(datasets::iris) == 150L)")
+            .unwrap();
+        let original = cached(&session);
+        assert_ne!(original, ValueId::UNBOUND);
+        session
+            .eval_script("iris[1,1] <- -1; stopifnot(datasets::iris[1,1] == 5.1)")
+            .unwrap();
+        assert_eq!(cached(&session), original);
+    }
 
     /// GNU collates the public assign() wrapper before zzz.R, so zzz.R's
     /// prototype tables are populated through that wrapper; do_args then

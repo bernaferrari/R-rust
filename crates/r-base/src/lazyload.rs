@@ -813,55 +813,43 @@ fn decode_database_index(
     Some((variables, references, compressed))
 }
 
-fn inflate_zlib_record(record: &[u8], prefix: usize) -> Option<Vec<u8>> {
-    let expected = u32::from_be_bytes(record.get(..4)?.try_into().ok()?) as usize;
-    let compressed = record.get(prefix..)?;
-    let mut out = Vec::with_capacity(expected);
-    flate2::read::ZlibDecoder::new(compressed)
+/// Check the declared length without reserving space from an untrusted header.
+/// Reading one extra byte distinguishes a long record from an exact match.
+fn read_record(reader: impl Read, expected: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    reader
+        .take(u64::from(expected) + 1)
         .read_to_end(&mut out)
         .ok()?;
-    (out.len() == expected).then_some(out)
+    (out.len() == expected as usize).then_some(out)
 }
 
-fn inflate_bzip2_record(record: &[u8], prefix: usize) -> Option<Vec<u8>> {
-    let expected = u32::from_be_bytes(record.get(..4)?.try_into().ok()?) as usize;
-    let compressed = record.get(prefix..)?;
-    let mut out = Vec::with_capacity(expected);
-    bzip2::read::BzDecoder::new(compressed)
-        .read_to_end(&mut out)
-        .ok()?;
-    (out.len() == expected).then_some(out)
-}
-
-fn inflate_lzma2_record(record: &[u8], prefix: usize) -> Option<Vec<u8>> {
-    let expected = u32::from_be_bytes(record.get(..4)?.try_into().ok()?) as usize;
-    let compressed = record.get(prefix..)?;
-    let mut out = Vec::with_capacity(expected);
-    lzma_rust2::Lzma2Reader::new(compressed, lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT, None)
-        .read_to_end(&mut out)
-        .ok()?;
-    (out.len() == expected).then_some(out)
-}
-
-/// Inflate one raw `.rdb` record exactly as R_decompress1/2/3 arrange. The
-/// four system-independent length bytes are part of compressed records and
-/// are included in the index length; uncompressed records have no envelope.
-fn decompress_record(record: &[u8], compressed: i32) -> Option<Vec<u8>> {
-    match compressed {
-        0 => Some(record.to_vec()),
-        1 => inflate_zlib_record(record, 4),
+/// GNU compression mode 1 implies zlib. Modes 2 and 3 add a codec tag
+/// after the big-endian length, including for stored records.
+pub(crate) fn decompress_record(record: &[u8], compressed: i32) -> Option<Vec<u8>> {
+    if compressed == 0 {
+        return Some(record.to_vec());
+    }
+    let (header, body) = record.split_first_chunk::<4>()?;
+    let expected = u32::from_be_bytes(*header);
+    let (tag, bytes) = match compressed {
+        1 => (b'1', body),
         2 | 3 => {
-            let expected = u32::from_be_bytes(record.get(..4)?.try_into().ok()?) as usize;
-            match *record.get(4)? {
-                b'0' => {
-                    let out = record.get(5..)?.to_vec();
-                    (out.len() == expected).then_some(out)
-                }
-                b'1' => inflate_zlib_record(record, 5),
-                b'2' => inflate_bzip2_record(record, 5),
-                b'Z' if compressed == 3 => inflate_lzma2_record(record, 5),
-                _ => None,
-            }
+            let (&tag, bytes) = body.split_first()?;
+            (tag, bytes)
+        }
+        _ => return None,
+    };
+    match tag {
+        b'0' => (bytes.len() == expected as usize).then(|| bytes.to_vec()),
+        b'1' => read_record(flate2::read::ZlibDecoder::new(bytes), expected),
+        b'2' => read_record(bzip2::read::BzDecoder::new(bytes), expected),
+        b'Z' if compressed == 3 => {
+            // Independent records cannot refer back farther than their own output.
+            let window = expected
+                .clamp(4096, lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT)
+                .next_power_of_two();
+            read_record(lzma_rust2::Lzma2Reader::new(bytes, window, None), expected)
         }
         _ => None,
     }
@@ -1731,6 +1719,19 @@ parsed <- parse(text="a <- 1\na", keep.source=TRUE)
             decompress_record(&enveloped(payload, b'Z', &lzma), 3).as_deref(),
             Some(payload.as_slice())
         );
+
+        for (tag, bytes) in [
+            (b'1', &zlib[..]),
+            (b'2', &bz),
+            (b'Z', &lzma),
+            (b'0', payload),
+        ] {
+            let mut record = enveloped(payload, tag, bytes);
+            for size in [0, payload.len() as u32 - 1, u32::MAX] {
+                record[..4].copy_from_slice(&size.to_be_bytes());
+                assert!(decompress_record(&record, 3).is_none());
+            }
+        }
 
         // Compression writers may decline expansion and store plaintext after
         // a type-zero marker in both the bzip2 and xz lattice generations.

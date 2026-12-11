@@ -602,6 +602,10 @@ pub fn load_package_variable(
     package: &str,
     name: &str,
 ) -> Option<ValueId> {
+    if package == "datasets" {
+        let namespace = heap.packages.package_registry.get(package).copied()?;
+        return crate::datasets::load_dataset(heap, interner, name, namespace);
+    }
     if let Some(value) = crate::lazyload::load_database_variable(heap, interner, package, name) {
         return Some(value);
     }

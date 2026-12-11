@@ -4,31 +4,51 @@
 //! crate consumes these tables; the bytes live here because include_str
 //! is compile-time crate-local.
 
-/// The R-level namespace sources evaluated into their package
-/// environments at bootstrap — GNU's base/utils R-layer functions
-/// exactly as the package sources define them.
-pub const RLEVEL_SOURCES: &[(&str, &str)] = &[
-    ("base", include_str!(concat!(env!("OUT_DIR"), "/base.R"))),
-    ("stats", include_str!(concat!(env!("OUT_DIR"), "/stats.R"))),
-    // The rehomed byte-cut fragments and the older hand-maintained utils
-    // additions both belong to the utils namespace. They remain separate
-    // entries because the latter has not yet been split into byte-cut files.
-    (
-        "utils",
-        include_str!(concat!(env!("OUT_DIR"), "/utils-fragments.R")),
-    ),
-    ("utils", include_str!("assets/rlevel/utils.R")),
-    (
-        "grDevices",
-        include_str!(concat!(env!("OUT_DIR"), "/grDevices.R")),
-    ),
-    (
-        "methods",
-        include_str!(concat!(env!("OUT_DIR"), "/methods.R")),
-    ),
-    ("compiler", include_str!("assets/rlevel/compiler.R")),
-    ("tools", include_str!("assets/rlevel/tools.R")),
-];
+// Bootstrap order is significant. In particular the two utils sources
+// share a namespace and later definitions can replace earlier ones.
+macro_rules! namespace_sources {
+    ($(($package:literal, $file:literal)),+ $(,)?) => {
+        /// Sources in namespace installation order, including both utils layers.
+        pub const RLEVEL_SOURCES: &[(&str, &str)] = &[
+            $(($package, include_str!(concat!(env!("OUT_DIR"), "/", $file)))),+
+        ];
+
+        #[cfg(target_arch = "wasm32")]
+        const PACKED_SOURCES: &[(&str, &[u8])] = &[
+            $(($package, include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".z")))),+
+        ];
+    };
+}
+
+namespace_sources! {
+    ("base", "base.R"),
+    ("stats", "stats.R"),
+    ("utils", "utils-fragments.R"),
+    ("utils", "utils.R"),
+    ("grDevices", "grDevices.R"),
+    ("methods", "methods.R"),
+    ("compiler", "compiler.R"),
+    ("tools", "tools.R"),
+}
+
+pub(crate) fn namespace_sources()
+-> impl Iterator<Item = (&'static str, std::borrow::Cow<'static, str>)> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use std::io::Read;
+        PACKED_SOURCES.iter().map(|&(package, bytes)| {
+            let mut source = String::new();
+            flate2::read::ZlibDecoder::new(bytes)
+                .read_to_string(&mut source)
+                .expect("built-in R source");
+            (package, source.into())
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    RLEVEL_SOURCES
+        .iter()
+        .map(|&(package, source)| (package, source.into()))
+}
 
 /// The pinned baked-package export manifests, gzipped rds exactly as
 /// the pinned metadata declares them.
