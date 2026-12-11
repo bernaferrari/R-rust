@@ -3,3 +3,53 @@ print("print.default" %in% m)
 print("print.data.frame" %in% m)
 print("summary.data.frame" %in% methods("summary"))
 print("as.data.frame" %in% suppressWarnings(methods("as")))
+
+# Look up methods through both public interfaces, including variable names.
+for (method in c("format.factor", "summary.Date", "summary.POSIXct",
+                 "duplicated.POSIXlt", "unique.POSIXlt", "solve.qr", "t.data.frame",
+                 "merge.default", "rep.difftime", "xtfrm.data.frame")) {
+    generic <- sub("\\..*", "", method)
+    cls <- sub("^[^.]+\\.", "", method)
+    cat(method, is.function(getS3method(generic, cls, optional = TRUE)),
+        method %in% methods(generic), "\n", sep = "|")
+}
+for (pkg in c("base", "stats", "utils")) {
+    nm <- switch(pkg, base = "is.na", stats = "median", utils = "modifyList")
+    package <- paste0("package:", pkg)
+    cat(nm, nm %in% ls(package), exists(nm, envir = asNamespace(pkg), inherits = FALSE),
+        is.function(get(nm, envir = as.environment(package), inherits = FALSE)), "\n", sep = "|")
+}
+m <- t(data.frame(a = 1:2, b = 3:4))
+dput(as.vector(m))
+dput(dimnames(m))
+z <- as.POSIXlt(as.POSIXct(c(0,1,0), origin = "1970-01-01", tz = "UTC"), tz = "UTC")
+dput(duplicated(z))
+dput(as.numeric(unique(z)))
+dput(round(solve(qr(diag(2))), 7))
+dput(format(factor(c("a","b"))))
+dput(class(summary(as.Date("2023-01-01"))))
+dput(class(summary(as.POSIXct("2023-01-01", tz = "UTC"))))
+dput(rep(as.difftime(1, units = "days"), 2))
+joined <- merge(1:2, 2:3)
+dput(names(joined))
+dput(joined[[1]])
+dput(joined[[2]])
+dput(tryCatch(xtfrm(data.frame(x = 1:2)), error = function(e) conditionMessage(e)))
+dput(dim(m))
+dput(class(joined))
+dput(dim(joined))
+dput(tryCatch(rank(data.frame(a = c(2,1,3))), error = function(e) conditionMessage(e)))
+s <- summary(c(1+1i, 2+2i))
+dput(class(s))
+cat(paste(names(s), collapse = ","), "\n", sep = "")
+dput(round(as.numeric(s), 6))
+dput(rep(as.difftime(1:2, units = "days"), 2))
+dput(duplicated(as.POSIXlt(c("2020-01-01", "2020-01-01"), tz = "UTC")))
+print(c("print.default","print.data.frame","summary.data.frame","as.data.frame") %in% ls(baseenv()))
+print(c("print.default","print.data.frame","summary.data.frame","as.data.frame") %in% ls(asNamespace("base")))
+print("print.data.frame" %in% methods(print))
+print("print.data.frame" %in% methods(class="data.frame"))
+print("print.integer" %in% methods("print"))
+print("print.numeric" %in% methods("print"))
+print("print.matrix" %in% methods("print"))
+print("print.list" %in% methods("print"))

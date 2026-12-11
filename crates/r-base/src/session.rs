@@ -1848,6 +1848,49 @@ mod tests {
     use super::Session;
 
     #[test]
+    fn embedded_base_assignments_are_installed() {
+        use r_core::{env, object::RObject, parser::parse_native_expressions};
+
+        let mut session = Session::new();
+        let namespace = session.heap.packages.base_namespace_id.unwrap();
+        let (_, source) = crate::assets::namespace_sources()
+            .find(|(name, _)| *name == "base")
+            .unwrap();
+        let assignments =
+            parse_native_expressions(&source, &mut session.heap, &mut session.interner)
+                .expect("embedded base source must parse");
+        let heap = &session.heap;
+        let mut missing = Vec::new();
+        let mut checked = 0;
+        for mut expr in assignments {
+            // Chained assignments install every left-hand symbol.
+            while let Some(RObject::Language { car, cdr, .. }) = heap.object(expr) {
+                let Some(RObject::Symbol { name, .. }) = heap.object(*car) else {
+                    break;
+                };
+                if !matches!(session.interner.symbol_name(*name), "<-" | "=") {
+                    break;
+                }
+                let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(*cdr) else {
+                    break;
+                };
+                if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
+                    checked += 1;
+                    if env::lookup_in_frame(heap, namespace, *name).is_none() {
+                        missing.push(session.interner.symbol_name(*name));
+                    }
+                }
+                let Some(RObject::Pairlist { car, .. }) = heap.object(*cdr) else {
+                    break;
+                };
+                expr = *car;
+            }
+        }
+        assert!(checked > 0, "no base assignments found");
+        assert!(missing.is_empty(), "unbound base definitions: {missing:?}");
+    }
+
+    #[test]
     fn dataset_attachment_shares_the_namespace_promise() {
         use r_core::{env, id::ValueId, object::RObject};
 

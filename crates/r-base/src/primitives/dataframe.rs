@@ -2010,14 +2010,12 @@ pub fn merge_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let probe = dispatch_or_eval_probe(heap, interner, "merge", args, caller_env)?;
-    if let Some(dispatched) = probe.dispatched {
-        return Ok(dispatched);
-    }
+    // The R generic has already selected merge.data.frame. Dispatching
+    // again here would recurse on the same two frames.
     let positional = eval_matched_args(
         heap,
         interner,
-        probe.promised_args,
+        args,
         caller_env,
         &[
             "x",

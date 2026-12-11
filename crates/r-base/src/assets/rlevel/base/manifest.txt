@@ -160,3 +160,4 @@ gregexec.R
 sequence.R
 save.image.R
 eapply.R
+base-methods.R

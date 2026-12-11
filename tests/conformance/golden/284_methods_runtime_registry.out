@@ -2,3 +2,46 @@
 [1] TRUE
 [1] TRUE
 [1] TRUE
+format.factor|TRUE|TRUE|
+summary.Date|TRUE|TRUE|
+summary.POSIXct|TRUE|TRUE|
+duplicated.POSIXlt|TRUE|TRUE|
+unique.POSIXlt|TRUE|TRUE|
+solve.qr|TRUE|TRUE|
+t.data.frame|TRUE|TRUE|
+merge.default|TRUE|TRUE|
+rep.difftime|TRUE|TRUE|
+xtfrm.data.frame|TRUE|TRUE|
+is.na|TRUE|TRUE|TRUE|
+median|TRUE|TRUE|TRUE|
+modifyList|TRUE|TRUE|TRUE|
+c(1L, 3L, 2L, 4L)
+list(c("a", "b"), NULL)
+c(FALSE, FALSE, TRUE)
+c(0, 1)
+structure(c(1, 0, 0, 1), dim = c(2L, 2L))
+c("a", "b")
+c("summaryDefault", "Date")
+c("summaryDefault", "POSIXct", "POSIXt")
+structure(c(1, 1), class = "difftime", units = "days")
+c("x", "y")
+c(1L, 2L, 1L, 2L)
+c(2L, 2L, 3L, 3L)
+"cannot xtfrm data frames"
+c(2L, 2L)
+"data.frame"
+c(4L, 2L)
+structure(c(2, 1, 3), names = c("a", NA, NA))
+c("summaryDefault", "table")
+Min.Mod,Median.Mod,Max.Mod,Min.Arg,Median.Arg,Max.Arg
+c(1.414214, 2.12132, 2.828427, 0.785398, 0.785398, 0.785398)
+structure(c(1, 2, 1, 2), class = "difftime", units = "days")
+c(FALSE, TRUE)
+[1] TRUE TRUE TRUE TRUE
+[1] TRUE TRUE TRUE TRUE
+[1] TRUE
+[1] TRUE
+[1] FALSE
+[1] FALSE
+[1] FALSE
+[1] FALSE

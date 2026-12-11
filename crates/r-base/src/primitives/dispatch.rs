@@ -2553,20 +2553,14 @@ pub(super) fn methods_builtin(
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        // GNU methods() uses substitute() for a non-character first
-        // argument: methods(na.omit) names the generic without evaluating
-        // the function binding. Character constants and tagged character
-        // arguments still evaluate normally.
-        let text = if let Some(RObject::Symbol { name, .. }) = heap.object(car) {
-            Some(interner.symbol_name(*name).to_string())
-        } else {
-            let evaluated = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, evaluated)?;
-            if v == ValueId::NIL {
-                None
-            } else {
-                string_operand(heap, interner, v)
-            }
+        // Character variables name the requested generic. A function
+        // symbol instead contributes its spelling, as with substitute().
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        let text = match (heap.object(value), heap.object(car)) {
+            (Some(RObject::String(_)), _) => string_operand(heap, interner, value),
+            (_, Some(RObject::Symbol { name, .. })) => Some(interner.symbol_name(*name).to_owned()),
+            _ => None,
         };
         match tag_name.as_deref() {
             Some("generic.function") => generic = text,
@@ -2584,56 +2578,6 @@ pub(super) fn methods_builtin(
         }
         cursor = cdr;
     }
-    // The hard registry exactly as the runtime's known S3 method table —
-    // entries the byte-compiled base closures provide even before the
-    // environment scan reaches them.
-    const KNOWN: &[&str] = &[
-        "print.default",
-        "print.data.frame",
-        "print.factor",
-        "print.table",
-        "print.matrix",
-        "print.list",
-        "print.numeric",
-        "print.integer",
-        "print.logical",
-        "print.character",
-        "print.Date",
-        "print.POSIXct",
-        "print.POSIXt",
-        "print.difftime",
-        "print.octmode",
-        "print.summaryDefault",
-        "print.ts",
-        "print.by",
-        "print.connection",
-        "summary.default",
-        "summary.data.frame",
-        "summary.factor",
-        "summary.matrix",
-        "as.data.frame",
-        "as.data.frame.default",
-        "as.data.frame.list",
-        "as.data.frame.matrix",
-        "as.data.frame.vector",
-        "as.data.frame.ts",
-        "as.list",
-        "as.list.default",
-        "format.default",
-        "format.data.frame",
-        "format.factor",
-        "format.Date",
-        "format.POSIXct",
-        "plot.default",
-        "mean.default",
-        "median.default",
-        "sort.default",
-        "rev.default",
-        "as.character.default",
-        "as.numeric.default",
-        "unique.default",
-        "t.default",
-    ];
     let matches = |name: &str| -> bool {
         if let Some(cls) = class.as_deref() {
             // GNU's class scan matches the `.class` suffix exactly as the
@@ -2648,15 +2592,8 @@ pub(super) fn methods_builtin(
             false
         }
     };
-    let mut found: Vec<String> = KNOWN
-        .iter()
-        .filter(|m| matches(m))
-        .map(|m| m.to_string())
-        .collect();
-    let mut origins: Vec<(String, String, bool, bool)> = found
-        .iter()
-        .map(|name| (name.clone(), "base".to_string(), true, false))
-        .collect();
+    let mut found = Vec::new();
+    let mut origins = Vec::new();
     // The search-path scan — every environment in the enclosure chain
     // from the user environment, function bindings matching the pattern
     // exactly as GNU's per-environment listing arranges. Bindings still
