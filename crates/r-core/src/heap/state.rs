@@ -452,6 +452,8 @@ pub struct IoState {
     /// browser facade's contract: reads never fall through to the host,
     /// writes never escape — the confined-session semantics wasm needs.
     pub browser_files_enabled: bool,
+    /// Only trusted native script hosts can grant process access.
+    pub(super) host_process_enabled: bool,
     /// Host filesystem confinement exactly as the facade's runtime path
     /// policy contracts: when set, absolute paths and paths escaping the
     /// virtual root are refused before any host access. None is the
@@ -577,6 +579,18 @@ impl PackageState {
 }
 
 impl IoState {
+    /// Confinement takes precedence even if enabled after the grant.
+    pub fn host_process_allowed(&self) -> bool {
+        !cfg!(any(target_arch = "wasm32", target_os = "android"))
+            && self.host_process_enabled
+            && !self.browser_files_enabled
+            && self.path_policy.is_none()
+    }
+
+    pub fn enable_host_process_capabilities(&mut self) {
+        self.host_process_enabled = true;
+    }
+
     /// Emit output bytes: diverted to the sink file while one is active,
     /// the capture buffer otherwise — GNU's sink() diversion point.
     pub fn emit(&mut self, text: &str) {

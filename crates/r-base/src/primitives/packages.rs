@@ -1065,6 +1065,9 @@ pub fn source_primitive(
             }
         }
     }
+    if chdir && !heap.io.browser_files_enabled {
+        system::require_host_process(heap)?;
+    }
     let content = r_core::vfile::read_to_string(heap, &path)
         .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?;
     let target_env = if let Some(env) = local_env {
@@ -1154,13 +1157,15 @@ pub fn source_primitive(
         None
     };
     let previous_wd = if chdir && !heap.io.browser_files_enabled {
-        let prior = std::env::current_dir().ok();
+        let prior = std::env::current_dir()
+            .map_err(|_| EvalError::TypeError("cannot determine working directory"))?;
         if let Some(parent) = std::path::Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
         {
-            let _ = std::env::set_current_dir(parent);
+            std::env::set_current_dir(parent)
+                .map_err(|_| EvalError::TypeError("cannot change working directory"))?;
         }
-        prior
+        Some(prior)
     } else {
         None
     };
@@ -1177,107 +1182,100 @@ pub fn source_primitive(
     let prompt = prompt_echo_arg.unwrap_or_else(|| option_text(heap, interner, "prompt", "> "));
     let continue_prompt =
         continue_echo_arg.unwrap_or_else(|| option_text(heap, interner, "continue", "+ "));
-    let mut result: Result<ValueId, RSignal> = Ok(ValueId::NIL);
-    let mut last = ValueId::NIL;
-    let mut last_visible = false;
-    let mut ran_any = false;
-    let mut lastshown = skip_echo;
-    let iterations = expressions.len() + usize::from(echo);
-    for index in 0..iterations {
-        let tail = index >= expressions.len();
-        if echo {
-            let srcref = if tail {
-                whole_srcref
-            } else {
-                srcrefs.get(index).copied()
-            };
-            if let Some((firstl, lastl)) = srcref.and_then(|id| srcref_line_span(heap, id)) {
-                if lastshown < lastl {
-                    let end = lastl.min(source_lines.len());
-                    if lastshown < end {
-                        let dep = &source_lines[lastshown..end];
-                        let leading = if tail {
-                            dep.len()
-                        } else {
-                            firstl.saturating_sub(lastshown)
-                        };
-                        emit_source_echo_lines(heap, dep, leading, &prompt, &continue_prompt, true);
+    // Keep every fallible step inside the scope so failures in echo,
+    // forcing or printing also restore the caller's directory.
+    let result = (|| -> Result<_, RSignal> {
+        let mut last_result = None;
+        let mut lastshown = skip_echo;
+        let iterations = expressions.len() + usize::from(echo);
+        for index in 0..iterations {
+            let tail = index >= expressions.len();
+            if echo {
+                let srcref = if tail {
+                    whole_srcref
+                } else {
+                    srcrefs.get(index).copied()
+                };
+                if let Some((firstl, lastl)) = srcref.and_then(|id| srcref_line_span(heap, id)) {
+                    if lastshown < lastl {
+                        let end = lastl.min(source_lines.len());
+                        if lastshown < end {
+                            let dep = &source_lines[lastshown..end];
+                            let leading = if tail {
+                                dep.len()
+                            } else {
+                                firstl.saturating_sub(lastshown)
+                            };
+                            emit_source_echo_lines(
+                                heap,
+                                dep,
+                                leading,
+                                &prompt,
+                                &continue_prompt,
+                                true,
+                            );
+                        }
+                        lastshown = lastl;
                     }
-                    lastshown = lastl;
-                }
-            } else if !tail {
-                let (width_cutoff, deparse_control, max_deparse_length) =
-                    echo_control_args(heap, interner, args, caller_env)?;
-                echo_deparsed_expression(
-                    heap,
-                    interner,
-                    expressions[index],
-                    &EchoConfig {
-                        prompt: &prompt,
-                        continue_prompt: &continue_prompt,
-                        width_cutoff,
-                        control: deparse_control,
-                        max_deparse_length,
-                        spaced: true,
-                    },
-                );
-            }
-        }
-        if tail {
-            break;
-        }
-        match eval(heap, interner, expressions[index], target_env) {
-            Ok(v) => {
-                last = v;
-                if let Ok(forced) = force_if_promise(heap, interner, last) {
-                    last = forced;
-                }
-                last_visible = heap.eval.visible;
-                ran_any = true;
-                if echo && print_eval && heap.eval.visible {
-                    let forced = heap.alloc(RObject::Promise {
-                        expr: last,
-                        env: target_env,
-                        value: last,
-                    });
-                    let print_args = heap.alloc(RObject::Pairlist {
-                        car: forced,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    let _ = call_primitive(heap, interner, PRINT, print_args, target_env)?;
+                } else if !tail {
+                    let (width_cutoff, deparse_control, max_deparse_length) =
+                        echo_control_args(heap, interner, args, caller_env)?;
+                    echo_deparsed_expression(
+                        heap,
+                        interner,
+                        expressions[index],
+                        &EchoConfig {
+                            prompt: &prompt,
+                            continue_prompt: &continue_prompt,
+                            width_cutoff,
+                            control: deparse_control,
+                            max_deparse_length,
+                            spaced: true,
+                        },
+                    );
                 }
             }
-            Err(sig) => {
-                result = Err(sig);
+            if tail {
                 break;
             }
+            let value = eval(heap, interner, expressions[index], target_env)?;
+            let last = force_if_promise(heap, interner, value)?;
+            last_result = Some((last, heap.eval.visible));
+            if echo && print_eval && heap.eval.visible {
+                let forced = heap.alloc(RObject::Promise {
+                    expr: last,
+                    env: target_env,
+                    value: last,
+                });
+                let print_args = heap.alloc(RObject::Pairlist {
+                    car: forced,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                let _ = call_primitive(heap, interner, PRINT, print_args, target_env)?;
+            }
         }
-    }
+        Ok(last_result)
+    })();
     if let Some(prior) = browser_wd {
-        let _ = r_core::vfile::browser_setwd(heap, &prior);
+        r_core::vfile::browser_setwd(heap, &prior)
+            .map_err(|_| EvalError::TypeError("cannot restore working directory"))?;
     }
     if let Some(prior) = previous_wd {
-        let _ = std::env::set_current_dir(prior);
+        std::env::set_current_dir(prior)
+            .map_err(|_| EvalError::TypeError("cannot restore working directory"))?;
     }
     heap.eval.visible = false;
-    match result {
-        Err(sig) => Err(sig),
-        Ok(_) => {
-            // GNU's invisible(yy) exactly — the final withVisible() pair
-            // as a named list, NULL when no expression ran.
-            if !ran_any {
-                return Ok(ValueId::NIL);
-            }
-            let vis = heap.alloc(RObject::Logical(vec![i32::from(last_visible)]));
-            let pair = heap.alloc(RObject::List(vec![last, vis]));
-            let names_obj = heap.alloc(RObject::String(vec![
-                interner.intern_string("value"),
-                interner.intern_string("visible"),
-            ]));
-            copy_with_attrib(heap, interner, pair, "names", names_obj).map_err(Into::into)
-        }
-    }
+    let Some((last, last_visible)) = result? else {
+        return Ok(ValueId::NIL);
+    };
+    let vis = heap.alloc(RObject::Logical(vec![i32::from(last_visible)]));
+    let pair = heap.alloc(RObject::List(vec![last, vis]));
+    let names_obj = heap.alloc(RObject::String(vec![
+        interner.intern_string("value"),
+        interner.intern_string("visible"),
+    ]));
+    copy_with_attrib(heap, interner, pair, "names", names_obj).map_err(Into::into)
 }
 
 pub(super) fn lib_paths_builtin(

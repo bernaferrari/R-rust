@@ -59,6 +59,7 @@ fn main() -> ExitCode {
         .stack_size(1024 * 1024 * 1024)
         .spawn(move || {
             let mut session = PureSession::new();
+            session.enable_host_process_capabilities();
             let result = session.eval(&code);
             let _ = tx.send(result);
         })

@@ -255,8 +255,7 @@ use subset::{language_from_subset_list, parse_diag_dim, prepare_first_operand};
 
 mod system;
 pub use system::{
-    path_expand_primitive, run_command_output, system_time_primitive, system2_primitive,
-    tempfile_primitive,
+    path_expand_primitive, system_time_primitive, system2_primitive, tempfile_primitive,
 };
 
 mod types;
@@ -630,6 +629,7 @@ pub fn call_primitive(
                 | FILE_REMOVE
                 | FILE_COPY
                 | FILE_RENAME
+                | SETWD
                 | SYS_SETENV
                 | SYS_UNSETENV
                 | UNLINK
@@ -3844,19 +3844,16 @@ fn call_primitive_cold(
             if heap.io.browser_files_enabled {
                 let cwd = r_core::vfile::browser_setwd(heap, &target)
                     .map_err(|_| EvalError::TypeError("cannot change working directory"))?;
-                heap.eval.visible = false;
                 return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])));
             }
-            let resolved =
-                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &target)
-                    .unwrap_or(target);
-            if std::env::set_current_dir(&resolved).is_err() {
-                return Err(EvalError::TypeError("cannot change working directory").into());
-            }
-            let cwd = std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string());
-            Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])))
+            system::require_host_process(heap)?;
+            let previous = std::env::current_dir()
+                .map_err(|_| EvalError::TypeError("cannot determine working directory"))?;
+            std::env::set_current_dir(&target)
+                .map_err(|_| EvalError::TypeError("cannot change working directory"))?;
+            Ok(heap.alloc(RObject::String(vec![
+                interner.intern_string(&previous.to_string_lossy()),
+            ])))
         }
         RCAUCHY => rcauchy_primitive(heap, interner, args, caller_env),
         RGEOM => rgeom_primitive(heap, interner, args, caller_env),

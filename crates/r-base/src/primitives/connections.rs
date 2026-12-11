@@ -2687,6 +2687,7 @@ pub fn pipe_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    system::require_host_process(heap)?;
     let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
     let command = string_operand(heap, interner, operands[0]).ok_or(EvalError::TypeError(
         "'description' must be a character string",
@@ -2830,6 +2831,7 @@ pub fn close_primitive(
     match outcome {
         Some((pipe_write, mut pipe_status)) => {
             if let Some((command, payload)) = pipe_write {
+                system::require_host_process(heap)?;
                 let child = std::process::Command::new("/bin/sh")
                     .arg("-c")
                     .arg(&command)

@@ -46,9 +46,13 @@ runtime core.
 
 ## Processes And Shell
 
-- On Android, `system()` is disabled by runtime policy and reports an R error.
-- On host platforms, `system()` keeps stock-R-like behavior for conformance
-  tests and development parity.
+- Embedded sessions deny child processes, host working-directory changes,
+  and external editors by default. The same restriction applies to
+  `source(chdir = TRUE)` on the host filesystem.
+- The desktop CLI and trusted script test runners explicitly enable process
+  access. Calling `enable_host_process_capabilities()` cannot override Android,
+  Wasm, a virtual filesystem, or a configured path policy.
+- Virtual sessions can still use `setwd()` inside their own file store.
 - Forking and Unix process helpers are outside the Android embedding surface.
 
 ## Network

@@ -31,3 +31,21 @@ fn preserves_output_before_a_script_error() {
             .contains("selected error")
     );
 }
+
+#[test]
+fn setwd_returns_the_previous_directory_invisibly() {
+    let result = run_script(b"old <- getwd()\nsetwd('..')\nparent <- getwd()\nstopifnot(identical(setwd(old), parent), identical(getwd(), old))\ncat('ok')\n");
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(result.stdout, b"ok");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn uncaught_error_reports_the_call_chain_and_halt() {
+    let result = run_script(b"f <- function() g(); g <- function() stop('x'); f()\n");
+    assert!(!result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "Error in g() : x\nCalls: f -> g\nExecution halted\n"
+    );
+}

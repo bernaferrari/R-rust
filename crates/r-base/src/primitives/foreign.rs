@@ -2503,6 +2503,7 @@ fn edit_native_adapter(
     interner: &mut SymbolInterner,
     values: &[ValueId],
 ) -> EvalResult {
+    system::require_host_process(heap)?;
     let x = values[0];
     let saved_env = match heap.object(x) {
         Some(RObject::Closure { env, .. }) => Some(*env),

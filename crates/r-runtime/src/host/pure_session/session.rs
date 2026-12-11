@@ -434,9 +434,11 @@ impl PureSession {
         }
     }
 
-    /// Process-capability opt-in — a no-op in the pure world, where the
-    /// capability surface has no legacy process state to unlock.
-    pub fn enable_host_process_capabilities(&mut self) {}
+    /// Allow trusted native scripts to launch processes and change the host
+    /// working directory. Confined, Android and Wasm sessions always refuse.
+    pub fn enable_host_process_capabilities(&mut self) {
+        self.session.heap.io.enable_host_process_capabilities();
+    }
 
     /// Close the session — the pure world's heap is plain owned memory,
     /// so closing is a no-op beyond dropping.

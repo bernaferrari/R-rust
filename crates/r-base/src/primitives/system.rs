@@ -1,5 +1,15 @@
 use super::*;
 
+pub(super) fn require_host_process(heap: &Heap) -> Result<(), EvalError> {
+    if heap.io.host_process_allowed() {
+        Ok(())
+    } else {
+        Err(EvalError::TypeError(
+            "host process access is disabled for this session",
+        ))
+    }
+}
+
 /// `tempfile()`: a unique non-existent path inside the system tempdir —
 /// process id plus a counter makes collision impossible within the session
 /// exactly as GNU's pattern randomization does across sessions.
@@ -176,6 +186,7 @@ pub fn system2_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    require_host_process(heap)?;
     let bound = bind_formals(
         heap,
         interner,
@@ -265,7 +276,10 @@ pub fn path_expand_primitive(
 
 /// Run a command capturing stdout trimmed — the system identity shells
 /// share exactly.
-pub fn run_command_output(cmd: &str, args: &[&str]) -> Result<String, std::io::Error> {
+fn run_command_output(heap: &Heap, cmd: &str, args: &[&str]) -> Result<String, std::io::Error> {
+    if !heap.io.host_process_allowed() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     let output = std::process::Command::new(cmd).args(args).output()?;
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -613,6 +627,7 @@ pub(super) fn system_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    require_host_process(heap)?;
     // system(cmd, intern): intern=FALSE streams child output and
     // returns the exit status invisibly; intern=TRUE captures
     // stdout into a character vector — one element per line —
@@ -1014,7 +1029,7 @@ pub(super) fn sys_setlocale_builtin(
         return Ok(heap.alloc(RObject::String(vec![locale])));
     }
     let supported = matches!(requested.as_str(), "C" | "POSIX")
-        || run_command_output("locale", &["-a"])
+        || run_command_output(heap, "locale", &["-a"])
             .map(|out| out.lines().any(|line| line.trim() == requested))
             .unwrap_or(false);
     if supported {
@@ -1040,15 +1055,20 @@ pub(super) fn sys_setlocale_builtin(
 pub(super) fn sys_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
     // The eight-field system identity vector exactly as GNU's
     // ordering — uname fields first, user identity trailing.
-    let sysname = run_command_output("uname", &["-s"]).unwrap_or_else(|_| "unknown".to_string());
-    let release = run_command_output("uname", &["-r"]).unwrap_or_else(|_| "unknown".to_string());
-    let version = run_command_output("uname", &["-v"]).unwrap_or_else(|_| "unknown".to_string());
-    let nodename = run_command_output("uname", &["-n"]).unwrap_or_else(|_| "unknown".to_string());
-    let machine = run_command_output("uname", &["-m"]).unwrap_or_else(|_| "unknown".to_string());
+    let sysname =
+        run_command_output(heap, "uname", &["-s"]).unwrap_or_else(|_| "unknown".to_string());
+    let release =
+        run_command_output(heap, "uname", &["-r"]).unwrap_or_else(|_| "unknown".to_string());
+    let version =
+        run_command_output(heap, "uname", &["-v"]).unwrap_or_else(|_| "unknown".to_string());
+    let nodename =
+        run_command_output(heap, "uname", &["-n"]).unwrap_or_else(|_| "unknown".to_string());
+    let machine =
+        run_command_output(heap, "uname", &["-m"]).unwrap_or_else(|_| "unknown".to_string());
     let user = std::env::var("USER").unwrap_or_else(|_| "unknown".to_string());
     // GNU R reads `login` from getlogin() (exposed portably via `logname`),
     // falling back to "unknown" when no login session is attached.
-    let login = run_command_output("logname", &[])
+    let login = run_command_output(heap, "logname", &[])
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
