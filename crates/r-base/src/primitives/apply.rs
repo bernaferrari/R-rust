@@ -457,9 +457,9 @@ pub fn simplify_sapply(
             // hierarchy arranges — logical, integer and real scalars lift
             // into complex with a zero imaginary part.
             (Some(Kind::Complex), _) | (_, Kind::Complex) => kind = Some(Kind::Complex),
-            // Mixed numeric kinds simplify upward to real in GNU's exact
-            // shape; logical/integer mixtures stay integer. The slice
-            // simplifies any numeric mixture to real, documented.
+            (Some(Kind::Logical), Kind::Integer) | (Some(Kind::Integer), Kind::Logical) => {
+                kind = Some(Kind::Integer)
+            }
             _ => kind = Some(Kind::Real),
         }
     }
@@ -478,7 +478,7 @@ pub fn simplify_sapply(
             let mut out = Vec::new();
             for result in results {
                 match heap.object(result) {
-                    Some(RObject::Integer(v)) => out.push(v[0]),
+                    Some(RObject::Integer(v) | RObject::Logical(v)) => out.push(v[0]),
                     _ => return Err(EvalError::TypeError("simplify kind drift").into()),
                 }
             }
@@ -581,14 +581,13 @@ pub fn simplify_sapply(
             for result in results {
                 match heap.object(result) {
                     Some(RObject::Real(v)) => out.push(v[0]),
-                    Some(RObject::Integer(v)) => {
+                    Some(RObject::Integer(v) | RObject::Logical(v)) => {
                         if v[0] == r_core::object::NA_INTEGER {
                             out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                         } else {
                             out.push(v[0] as f64);
                         }
                     }
-                    Some(RObject::Logical(v)) => out.push(v[0] as f64),
                     _ => return Err(EvalError::TypeError("simplify kind drift").into()),
                 }
             }
