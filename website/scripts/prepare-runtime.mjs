@@ -1,6 +1,6 @@
 import { cp, mkdir, readFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
-import { assertBoundedMemory } from "./wasm-memory-limit.mjs"
+import { checkBrowserPackage } from "./browser-package.mjs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -16,7 +16,7 @@ const required = [
 ]
 const existing = required.every((file) => existsSync(join(destination, file)))
 if (!configured && existing) {
-  assertBoundedMemory(await readFile(join(destination, "r_wasm_bg.wasm")))
+  await checkBrowserPackage(destination)
   console.log(`Using prepared R Wasm runtime in ${destination}`)
   process.exit(0)
 }
@@ -29,6 +29,7 @@ if (
   )
 if (!configured)
   candidates.push(
+    join(root, "target/website-runtime"),
     join(
       root,
       "apps/workbench/webApp/build/dist/wasmJs/productionExecutable/rust-runtime"
@@ -40,9 +41,9 @@ const source = candidates.find((candidate) =>
 )
 if (!source)
   throw new Error(
-    `R Wasm package missing. Set RPORT_WASM_PKG to a directory containing ${required.join(" and ")}, or build it with scripts/build_wasm_runtime.sh.`
+    `R Wasm package missing. Set RPORT_WASM_PKG to a directory containing ${required.join(" and ")}, or run pnpm build:runtime.`
   )
-assertBoundedMemory(await readFile(join(source, "r_wasm_bg.wasm")))
+await checkBrowserPackage(source)
 await mkdir(destination, { recursive: true })
 for (const file of required)
   await cp(join(source, file), join(destination, file))

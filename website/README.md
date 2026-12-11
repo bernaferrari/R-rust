@@ -10,10 +10,13 @@ From this directory:
 
 ```bash
 pnpm install --frozen-lockfile
-RPORT_WASM_PKG=/absolute/path/to/r-wasm/pkg pnpm dev
+pnpm build:runtime
+pnpm dev
 ```
 
-`RPORT_WASM_PKG` must contain `r_wasm.js` and `r_wasm_bg.wasm`. An existing prepared runtime is reused when the variable is omitted. To build a fresh package from a clean checkout, run `pnpm build:runtime`; it invokes the repository-root build with `--target web` and an absolute output path at `target/website-runtime`, then prepares that exact package. An explicit `RPORT_WASM_PKG` pointing at a missing or incomplete package fails loudly.
+Run `pnpm build:runtime` again after changing Rust code. It builds the web package in `target/website-runtime` and prepares the worker assets. The dev server and production build reuse those assets.
+
+To use a prebuilt package, set `RPORT_WASM_PKG` to the output directory from `wasm-pack --target web`. Include the JavaScript, Wasm binary, and both TypeScript declaration files. Preparation rejects Node bindings and binaries without the 256 MiB memory ceiling before copying files.
 
 The browser model in Local AI loads only after the user requests it and requires WebGPU. Ollama is optional; run it locally and allow this site's origin with `OLLAMA_ORIGINS` if the browser blocks localhost requests.
 
@@ -44,8 +47,7 @@ node scripts/generate-previews.cjs
 The generator runs every example in a fresh browser R worker, checks that plots contain PNG bytes or console examples contain output, and writes plot previews to `public/examples/`.
 
 Prerequisites for `build:runtime`: Rust nightly-2026-08-25 with `rust-src` and
-`wasm32-unknown-unknown`, plus `wasm-pack` on PATH. The root build script preserves
-Wasm exception handling so R errors and control flow can unwind safely.
+`wasm32-unknown-unknown`, plus `wasm-pack` on PATH. The runtime propagates R errors through Rust results and uses the stock Wasm standard library.
 
 The website uses CPU Vello rendering in an isolated worker. The separate optional
 GPU package exposes direct canvas and native window presentation; see

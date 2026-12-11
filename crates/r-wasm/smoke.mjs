@@ -1,10 +1,11 @@
 // M3 smoke test (docs/web-architecture.md): instantiate the wasm-bindgen
 // package, open one session, and assert the oracle string. Run via
 // scripts/wasm_m3_smoke.sh, which builds crates/r-wasm with wasm-pack first.
-// (wasm-pack --target nodejs emits CommonJS that self-initializes at load,
-// so there is no async init() to await — the ESM named import binds after
-// the module has fully loaded.)
-import { WasmRSession } from './pkg/r_wasm.js';
+// The Node package initializes synchronously when required.
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+const require = createRequire(import.meta.url);
+const { WasmRSession } = require(process.argv[2] ? resolve(process.argv[2], 'r_wasm.js') : './pkg/r_wasm.js');
 
 const s = new WasmRSession();
 
@@ -37,6 +38,15 @@ if (runtime.eval_string("paste(c('a','b'), collapse='|')") !== 'a|b') throw new 
 let rejected = false;
 try { runtime.eval_checked("stop('expected failure')"); } catch (_) { rejected = true; }
 if (!rejected) throw new Error('errors must reject checked evaluation');
+// A non-half-integer shape exercises the lgamma branch in stirlerr.
+const density = runtime.eval_string('sprintf("%.12f", dgamma(2.5, 3.25))');
+if (density !== '0.253055161496') throw new Error('GNU gamma density mismatch: ' + density);
+for (const code of ["as.list(numeric(600000))", "as.vector(1:600000, 'expression')"]) {
+    let message = '';
+    try { runtime.eval_checked(code); } catch (error) { message = error.message; }
+    if (!message.includes('arena node limit exceeded')) throw new Error(code + ': ' + message);
+    if (runtime.eval_checked('1+1') !== '[1] 2\n') throw new Error('session did not recover after ' + code);
+}
 runtime.eval_checked("stopifnot(identical(mapply(function(x)x,1:3),1:3)); a <- matrix(c(1,2,3,4),2); stopifnot(isTRUE(all.equal(solve(a,c(5,6)),c(-1,2))))");
 for (const kind of ['numeric', 'complex']) {
     if (runtime.eval(`rcond(matrix(${kind}(), 0, 0))`) !== '[1] Inf\n') throw new Error(`public empty ${kind} rcond`);

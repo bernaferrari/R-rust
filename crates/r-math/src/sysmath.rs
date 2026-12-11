@@ -18,6 +18,7 @@
 // not reimplement — the only unsafe in the crate lives behind these
 // thin wrappers, scoped here exactly as the linkage boundary arranges.
 unsafe extern "C" {
+    #[cfg(not(target_arch = "wasm32"))]
     #[link_name = "lgamma"]
     fn c_lgamma(x: f64) -> f64;
     #[link_name = "tgamma"]
@@ -58,7 +59,11 @@ unsafe extern "C" {
     fn c_atanh(x: f64) -> f64;
 }
 
-/// System lgamma exactly as stirlerr's small-n corridor links it.
+// Bare Wasm has no host libm to supply lgamma for stirlerr.
+#[cfg(target_arch = "wasm32")]
+pub use libm::lgamma;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn lgamma(x: f64) -> f64 {
     unsafe { c_lgamma(x) }

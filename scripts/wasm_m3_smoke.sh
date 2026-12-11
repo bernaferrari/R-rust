@@ -23,11 +23,12 @@ rustup target add wasm32-unknown-unknown >/dev/null 2>&1 || true
 
 cd "$ROOT_DIR"
 echo "Building r-wasm with wasm-pack (nodejs target)..."
-bash scripts/build_wasm_runtime.sh --target nodejs --release
+NODE_PKG="$ROOT_DIR/target/node-runtime"
+bash scripts/build_wasm_runtime.sh --target nodejs --release --out-dir "$NODE_PKG"
 
 echo "Running node smoke test..."
 cd "$CRATE_DIR"
-node smoke.mjs
+node smoke.mjs "$NODE_PKG"
 
 # Binary-connection coverage for the current artifact. The pre-split fixtures
 # (the pre-split runtime filename-wasm.cjs and anonymous-wasm.cjs contracts) validated the
@@ -85,7 +86,7 @@ try {
 }
 console.log('binary connection smoke: all assertions passed');
 EOF
-node "$CONNECTION_SMOKE" "$CRATE_DIR/pkg"
+node "$CONNECTION_SMOKE" "$NODE_PKG"
 
-node serialization-files-smoke.cjs "$CRATE_DIR/pkg"
-node loess-isolation-smoke.mjs "$CRATE_DIR/pkg"
+node serialization-files-smoke.cjs "$NODE_PKG"
+node loess-isolation-smoke.mjs "$NODE_PKG"
