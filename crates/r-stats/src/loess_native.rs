@@ -15,6 +15,39 @@
 // Fortran-shaped workspace layout likewise remains explicit.
 use crate::loessf::{self, LoessState};
 
+/// The interpolator retains vertex coefficients and indices while computing
+/// two dense leverage matrices. Prediction can additionally hold both row
+/// vectors and a flattened copy. Direct fits skip the vertex workspace.
+pub enum Workspace {
+    Interpolate { span: f64, predictions: usize },
+    Direct { queries: usize, matrices: usize },
+}
+
+pub fn check_workspace(
+    heap: &r_core::heap::Heap,
+    n: usize,
+    d: usize,
+    work: Workspace,
+) -> Result<(), r_core::eval::EvalError> {
+    use r_core::eval::EvalError;
+    if !(1..=4).contains(&d) || n == 0 {
+        return Err(EvalError::TypeError("invalid loess dimensions"));
+    }
+    let cells = match work {
+        Workspace::Interpolate { span, predictions } => {
+            let nf = n.min((n as f64 * span + 1e-5).floor() as usize);
+            let vertices = n.max(200).saturating_mul(nf).saturating_mul(d + 2);
+            let dense = n.saturating_mul(n.max(predictions)).saturating_mul(2);
+            vertices.saturating_add(dense)
+        }
+        Workspace::Direct { queries, matrices } => {
+            n.saturating_mul(queries).saturating_mul(matrices)
+        }
+    };
+    heap.check_allocation(cells, size_of::<f64>())
+        .map_err(|_| EvalError::TypeError("LOESS workspace limit exceeded"))
+}
+
 fn expand(values: &[f64], n: usize) -> Vec<f64> {
     if values.len() == n {
         values.to_vec()

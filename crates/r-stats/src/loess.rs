@@ -1,6 +1,7 @@
 //! Loess fitting and prediction — the Netlib interpolation chain and the
 //! predict integration that consumes its stored fit state.
 
+use crate::loess_native::{Workspace, check_workspace};
 use r_core::attrib::get_attrib;
 use r_core::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use r_core::heap::Heap;
@@ -482,6 +483,15 @@ pub fn loess_primitive(
     // The exact fit chain exactly as simpleLoess arranges: the first
     // iteration computes the statistics, robustness iterations reweight
     // through lowesw's bisquare and refit with statistics none.
+    check_workspace(
+        heap,
+        xs.len(),
+        1,
+        Workspace::Interpolate {
+            span,
+            predictions: 0,
+        },
+    )?;
     let mut robust = vec![1.0f64; xs.len()];
     let effw: Vec<f64> = weights
         .iter()
@@ -924,6 +934,15 @@ pub fn predict_primitive(
         let (Some(s_val), Some(d1), Some(d2)) = (s_val, d1, d2) else {
             return Err(corrupted_loess_error());
         };
+        check_workspace(
+            heap,
+            n,
+            d,
+            Workspace::Interpolate {
+                span,
+                predictions: newdata.as_ref().map_or(n, Vec::len),
+            },
+        )?;
         let direct_surface = pars.len() > 4 && pars[4] != 0.0;
         let state =
             crate::loessf::loess_fit_exact_weighted(&xs, &ys, &ws, &rb, span, degree, span * cell);

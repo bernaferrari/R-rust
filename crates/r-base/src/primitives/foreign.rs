@@ -1149,6 +1149,16 @@ fn loess_c_native_adapter(
     values: &[ValueId],
     symbol: &str,
 ) -> EvalResult {
+    use r_stats::loess_native::{Workspace, check_workspace};
+    let validate = |n: usize, d: usize, x: &[f64], y: &[f64], queries: Option<(usize, &[f64])>| {
+        if x.len() < n.saturating_mul(d)
+            || y.len() < n
+            || queries.is_some_and(|(m, xe)| xe.len() < m.saturating_mul(d))
+        {
+            return Err(EvalError::TypeError("invalid loess dimensions"));
+        }
+        Ok(())
+    };
     let mut updates: Vec<(usize, ValueId)> = Vec::new();
     match symbol {
         "loess_raw" => {
@@ -1174,6 +1184,23 @@ fn loess_c_native_adapter(
             } else {
                 cell_effective
             };
+            validate(n, d, &x, &y, None)?;
+            check_workspace(
+                heap,
+                n,
+                d,
+                if surf.starts_with("interpolate/") {
+                    Workspace::Interpolate {
+                        span,
+                        predictions: 0,
+                    }
+                } else {
+                    Workspace::Direct {
+                        queries: n,
+                        matrices: if surf.ends_with("/exact") { 3 } else { 1 },
+                    }
+                },
+            )?;
             let out = r_stats::loess_native::raw(
                 &y, &x, &weights, &robust, d, n, span, degree, cell, &surf, setlf,
             );
@@ -1221,6 +1248,16 @@ fn loess_c_native_adapter(
             let d = int_arg(heap, values, 9).max(1) as usize;
             let n = int_arg(heap, values, 10).max(0) as usize;
             let m = int_arg(heap, values, 11).max(0) as usize;
+            validate(n, d, &x, &y, Some((m, &xe)))?;
+            check_workspace(
+                heap,
+                n,
+                d,
+                Workspace::Direct {
+                    queries: m,
+                    matrices: 1,
+                },
+            )?;
             let fit = r_stats::loess_native::dfit(&y, &x, &xe, &weights, span, degree, d, n, m);
             updates.push((12, replace_real_prefix(heap, values[12], &fit)));
         }
@@ -1239,13 +1276,19 @@ fn loess_c_native_adapter(
             let d = int_arg(heap, values, 11).max(1) as usize;
             let n = int_arg(heap, values, 12).max(0) as usize;
             let m = int_arg(heap, values, 13).max(0) as usize;
+            validate(n, d, &x, &y, Some((m, &xe)))?;
+            check_workspace(
+                heap,
+                n,
+                d,
+                Workspace::Direct {
+                    queries: m,
+                    matrices: 2,
+                },
+            )?;
             let (fit, l) = r_stats::loess_native::dfitse(
                 &y, &x, &xe, &weights, &robust, family, span, degree, d, n, m,
             );
-            updates.push((15, replace_real_prefix(heap, values[15], &fit)));
-            // Wait — argument 15 is L; fit is argument 14 in GNU's arity-16
-            // signature. Install fit after reading both positions exactly.
-            updates.pop();
             updates.push((14, replace_real_prefix(heap, values[14], &fit)));
             updates.push((15, replace_real_prefix(heap, values[15], &l)));
         }
@@ -1285,6 +1328,16 @@ fn loess_c_native_adapter(
             } else {
                 cell_effective
             };
+            validate(n, d, &x, &y, Some((m, &xe)))?;
+            check_workspace(
+                heap,
+                n,
+                d,
+                Workspace::Interpolate {
+                    span,
+                    predictions: m,
+                },
+            )?;
             let l = r_stats::loess_native::ise(&y, &x, &xe, &weights, span, degree, cell, d, n, m);
             // loess_ise leaves fit untouched and writes only L (argument 14).
             updates.push((14, replace_real_prefix(heap, values[14], &l)));

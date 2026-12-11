@@ -16,6 +16,12 @@ const original=new runtime.WasmRSession();
 let bytes;
 try {
     check(original,fixture);
+    original.eval_checked("marker <- 41L");
+    assert.throws(
+        () => original.eval_checked("lx<-seq(0,1,length.out=5000);ly<-sin(lx);loess(ly~lx)"),
+        /LOESS workspace limit exceeded/,
+    );
+    check(original, "marker + 1L == 42L");
     original.eval_checked("x<-seq(0,1,length.out=30);y<-sin(5*x);f<-loess(y~x);q<-c(.15,.45,.75);expected<-predict(f,q);saveRDS(list(model=f,q=q,expected=expected),'model.rds',compress=FALSE)");
     bytes=original.export_file('model.rds');
 } finally {dispose(original);}
