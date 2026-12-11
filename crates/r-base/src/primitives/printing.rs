@@ -2920,6 +2920,8 @@ pub(super) fn format_builtin(
                 })
                 .unwrap_or(7)
                 .clamp(1, 22);
+            let mut trim = false;
+            let mut width = 0;
             let mut nsmall = 0usize;
             let mut scientific_arg: Option<i32> = None;
             let mut cursor = args;
@@ -2936,6 +2938,17 @@ pub(super) fn format_builtin(
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
                     match tag_name.as_deref().and_then(format_control_tag) {
+                        Some("trim") => trim = logical_scalar(heap, v),
+                        Some("width") if v != ValueId::NIL => {
+                            let requested = coercion::first_as_integer(heap, v);
+                            if requested == r_core::object::NA_INTEGER {
+                                return Err(EvalError::Condition(
+                                    "invalid 'width' argument".into(),
+                                )
+                                .into());
+                            }
+                            width = requested.max(0) as usize;
+                        }
                         Some("digits") => {
                             if let Some(RObject::Real(vals)) = heap.object(v)
                                 && let Some(&d) = vals.first()
@@ -3063,9 +3076,22 @@ pub(super) fn format_builtin(
             } else {
                 0
             };
-            let wr = wr.max(re_floor);
-            let wi = wi.max(im_floor);
-            let total = wr + 1 + wi + 1;
+            let wr = if trim {
+                width
+            } else {
+                width.max(wr).max(re_floor)
+            };
+            let wi = if trim {
+                width
+            } else {
+                width.max(wi).max(im_floor)
+            };
+            let total = wr
+                .checked_add(wi)
+                .and_then(|n| n.checked_add(2))
+                .filter(|&n| n <= i32::MAX as usize)
+                .ok_or(EvalError::TypeError("complex format width is too large"))?;
+            heap.check_allocation(zvals.len(), total)?;
             let out: Vec<r_core::intern::InternedStr> = zvals
                 .iter()
                 .map(|z| {

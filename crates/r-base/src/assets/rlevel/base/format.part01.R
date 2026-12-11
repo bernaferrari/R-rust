@@ -98,7 +98,28 @@ format.data.frame <- function(x, ..., justify = "none", cut.names = TRUE)
 }
 
 format <- function(x, ...) UseMethod("format")
-format.default <- function(x, ...) .Internal(format(x,...))
+format.default <- function(x, ...) {
+    if (!is.complex(x)) return(.Internal(format(x, ...)))
+    .format_complex(x, ...)
+}
+
+# The two components have independent field widths. Apply prettyNum to
+# their combined text, as base does for decimal marks and trailing zeros.
+.format_complex <- function(x, trim = FALSE, digits = NULL, nsmall = 0L,
+                            justify = c("left", "right", "centre", "none"),
+                            width = NULL, na.encode = TRUE, scientific = NA,
+                            big.mark = "", big.interval = 3L, small.mark = "",
+                            small.interval = 5L, decimal.mark = getOption("OutDec"),
+                            zero.print = NULL, drop0trailing = FALSE, ...) {
+    match.arg(justify)
+    text <- .Internal(format(x, trim = trim, digits = digits, nsmall = nsmall,
+                             width = width, scientific = scientific))
+    prettyNum(text, big.mark = big.mark, big.interval = big.interval,
+              small.mark = small.mark, small.interval = small.interval,
+              decimal.mark = decimal.mark, input.d.mark = ".",
+              zero.print = zero.print, drop0trailing = drop0trailing,
+              is.cmplx = TRUE)
+}
 
 ## GNU's toString lattice exactly as base defines it — comma-collapse first,
 ## then width truncation with the four-dot overflow marker and the minimum

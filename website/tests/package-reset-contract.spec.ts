@@ -63,3 +63,34 @@ test("original package and compiled method contracts survive a public runtime re
     )
   )
 })
+
+test("console preserves explicit bytes across errors and nested capture", async ({
+  page,
+}) => {
+  await page.goto("/console/")
+  const results = await page.evaluate(async () => {
+    const { RRuntime } = await import("/src/runtime/r-runtime.ts")
+    const runtime = new RRuntime()
+    try {
+      const values = []
+      for (const source of [
+        "cat('first'); 1+1; cat(' \\n\\nsecond\\t'); invisible(42)",
+        "cat('partial  '); stop('broken')",
+        "z <- capture.output({cat('line 1\\n'); y <- capture.output(cat('line 2')); cat('line 3')}); dput(y); dput(z); cat('recovered')",
+        "cat('ok'); 42",
+      ]) {
+        const { output, error } = await runtime.run(source, "interactive")
+        values.push({ output, error: error ?? null })
+      }
+      return values
+    } finally {
+      runtime.dispose()
+    }
+  })
+  expect(results).toEqual([
+    { output: "first[1] 2\n \n\nsecond\t", error: null },
+    { output: "partial  ", error: expect.stringContaining("broken") },
+    { output: '"line 2"\nc("line 1", "line 3")\nrecovered', error: null },
+    { output: "ok[1] 42\n", error: null },
+  ])
+})

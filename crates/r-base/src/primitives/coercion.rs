@@ -421,12 +421,18 @@ pub fn coerce_character(
             .collect();
         return Ok(heap.alloc(RObject::String(out)));
     }
-    // Complex input renders elementwise exactly as as.character of a
-    // complex vector — the same formatting print uses.
+    // Character coercion uses DBL_DIG precision. Preserve NA as a
+    // missing string until an output operation explicitly renders it.
     if let Some(RObject::Complex(values)) = heap.object(value) {
         let out: Vec<r_core::intern::InternedStr> = values
             .iter()
-            .map(|&z| interner.intern_string(&r_core::print::format_complex(z)))
+            .map(|&z| {
+                if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
+                    interner.intern_string("\0NA")
+                } else {
+                    interner.intern_string(&r_core::print::format_complex_scalar_d(z, 15))
+                }
+            })
             .collect();
         return Ok(heap.alloc(RObject::String(out)));
     }

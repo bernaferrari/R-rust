@@ -57,11 +57,15 @@ test("interactive errors keep partial console output and plots", async ({
 }) => {
   await page.goto("/console/")
   const command = page.getByRole("textbox", { name: "R command", exact: true })
-  await command.fill("cat('partial\\n'); plot(1:2); stop('boom')")
+  await command.fill("cat('  partial  \\n\\n'); plot(1:2); stop('boom')")
   await page.getByRole("button", { name: "Run command", exact: true }).click()
   await waitForConsoleExecution(page)
   await expect(page.getByRole("log")).toContainText("partial")
-  await expect(page.getByRole("log")).toContainText("boom")
+  const response = page.getByRole("log").locator("pre").last()
+  await expect(response).toHaveText(/^  partial  \n\nboom$/)
+  await command.fill("cat('  recovered  \\n\\n')")
+  await page.getByRole("button", { name: "Run command", exact: true }).click()
+  await expect(response).toHaveText(/^  recovered  \n\n$/)
   await expect(
     page.getByRole("img", { name: "Plot from command 1" })
   ).toBeVisible()

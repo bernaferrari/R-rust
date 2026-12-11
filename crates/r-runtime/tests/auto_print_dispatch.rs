@@ -55,3 +55,34 @@ cat("never-reached\n")
     let result = session.eval_output(script);
     assert!(result.is_err());
 }
+
+#[test]
+fn console_bytes_survive_nested_capture_failure_and_recovery() {
+    use r_runtime::embed::RValue;
+    let mut session = PureSession::new();
+    let result = session.eval(
+        r#"cat("first")
+1+1
+cat(" \n\nsecond\t")
+invisible(42)
+z <- capture.output({
+  cat("line 1\n")
+  y <- capture.output(cat("line 2"))
+  cat("line 3")
+})
+dput(y)
+dput(z)
+cat("recovered")"#,
+    );
+    let expected = "first[1] 2\n \n\nsecond\t\"line 2\"\nc(\"line 1\", \"line 3\")\nrecovered";
+    assert_eq!(result.stdout_bytes, expected.as_bytes());
+    assert_eq!(result.emission_output, expected);
+    assert_eq!(result.output, expected);
+    let failed = session.eval("cat('partial  '); stop('broken')");
+    assert!(matches!(failed.typed, RValue::Error(_)));
+    assert_eq!(failed.stdout_bytes, b"partial  ");
+    assert_eq!(failed.emission_output, "partial  ");
+    let recovered = session.eval("cat('ok'); 42");
+    assert_eq!(recovered.value, 42.0);
+    assert_eq!(recovered.output, "ok[1] 42\n");
+}

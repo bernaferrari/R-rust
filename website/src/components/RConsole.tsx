@@ -388,12 +388,12 @@ export function RConsole() {
                                     {entry.error ? (
                                       <pre>
                                         {entry.output
-                                          ? `${entry.output.trim()}\n${entry.error}`
+                                          ? `${entry.output}${entry.output.endsWith("\n") ? "" : "\n"}${entry.error}`
                                           : entry.error}
                                       </pre>
                                     ) : entry.ms !== undefined ? (
                                       <pre>
-                                        {(entry.output ?? "").trim() ||
+                                        {entry.output ||
                                           (entry.image ? "" : "Done.")}
                                       </pre>
                                     ) : (
