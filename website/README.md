@@ -20,6 +20,14 @@ To use a prebuilt package, set `RPORT_WASM_PKG` to the output directory from `wa
 
 The browser model in Local AI loads only after the user requests it and requires WebGPU. Ollama is optional; run it locally and allow this site's origin with `OLLAMA_ORIGINS` if the browser blocks localhost requests.
 
+## Browser distribution
+
+Run `pnpm build:runtime` from a clean checkout of the release commit, then
+`pnpm pack:runtime` to package that build. The second command checks the
+optimized binary against its SHA-256 receipt and writes an installable
+`r-wasm-<version>.tgz` under `target/release-artifacts`. It uses npm locally
+and does not publish. See the [worker example](../crates/r-wasm/README.md).
+
 ## Checks and production build
 
 ```bash

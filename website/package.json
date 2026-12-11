@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "predev": "node scripts/prepare-runtime.mjs",
+    "pack:runtime": "node scripts/package-runtime.mjs",
     "build:runtime": "node scripts/build-runtime.mjs",
     "build": "tsc -b && vite build && vite build --ssr src/entry-server.tsx --outDir dist-server && node scripts/prerender.mjs",
     "prebuild": "node scripts/prepare-runtime.mjs",
