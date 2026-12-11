@@ -66,6 +66,7 @@ export function RConsole() {
   // TanStack owns row measurement; Message Scroller owns the surrounding viewport controls.
   const virtualizer = useVirtualizer({
     count: entries.length,
+    useFlushSync: false,
     getScrollElement: () => viewport.current,
     estimateSize: () => 260,
     overscan: 4,
