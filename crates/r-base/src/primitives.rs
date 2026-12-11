@@ -223,6 +223,7 @@ pub use stats_native::{
     stl_fit_primitive, supsmu_primitive,
 };
 
+mod bits;
 mod iconv;
 mod native_encoding;
 mod strings;
@@ -2186,6 +2187,12 @@ fn call_primitive_cold(
                                 "as.function.default" => {
                                     return evaluation::as_function_default(
                                         heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "rawToBits" | "intToBits" | "numToBits" | "numToInts"
+                                | "packBits" | "rawShift" => {
+                                    return bits::convert(
+                                        heap, interner, &head, inner_args, caller_env,
                                     );
                                 }
                                 "rportTimezoneName" => {
