@@ -2,22 +2,39 @@
 
 use r_uniffi::RSession;
 
-fn temp_file(stem: &str) -> String {
-    std::env::temp_dir()
-        .join(format!(
-            "rport-device-{stem}-{}-{}.png",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock")
-                .as_nanos()
-        ))
-        .to_string_lossy()
-        .into_owned()
+struct AppDirectory(std::path::PathBuf);
+
+impl AppDirectory {
+    fn new(session: &RSession, stem: &str) -> Self {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "rport-device-{stem}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let dir = Self(root);
+        session
+            .configure_android_paths(
+                dir.0.join("files").to_string_lossy().into_owned(),
+                dir.0.join("cache").to_string_lossy().into_owned(),
+                None,
+            )
+            .expect("configure app storage");
+        dir
+    }
+
+    fn png(&self) -> std::path::PathBuf {
+        self.0.join("files/plot.png")
+    }
 }
 
-fn r_string(path: &str) -> String {
-    path.replace('\\', "\\\\").replace('\'', "\\'")
+impl Drop for AppDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn png_dimensions(png: &[u8]) -> (u32, u32) {
@@ -31,8 +48,8 @@ fn png_dimensions(png: &[u8]) -> (u32, u32) {
 #[test]
 fn device_switch_mid_render_preserves_host_dimensions() {
     let session = RSession::new().expect("session");
-    let file = temp_file("switch");
-    let code = format!("png('{}'); plot(1:3)", r_string(&file));
+    let dir = AppDirectory::new(&session, "switch");
+    let code = "png('plot.png'); plot(1:3)".to_string();
 
     let plot = session.render(code, 320, 240).expect("render");
 
@@ -43,17 +60,16 @@ fn device_switch_mid_render_preserves_host_dimensions() {
     );
     assert_eq!((plot.width, plot.height), (320, 240));
     session.eval("dev.off()".to_string()).expect("dev.off");
-    let file_bytes = std::fs::read(&file).expect("switched-to file device output");
+    let file_bytes = std::fs::read(dir.png()).expect("switched-to file device output");
     assert_eq!(png_dimensions(&file_bytes), (480, 480));
-    let _ = std::fs::remove_file(file);
 }
 
 #[test]
 fn file_device_survives_host_render_at_own_geometry() {
     let session = RSession::new().expect("session");
-    let file = temp_file("leak");
+    let dir = AppDirectory::new(&session, "leak");
     session
-        .eval(format!("png('{}'); plot(1:3)", r_string(&file)))
+        .eval("png('plot.png'); plot(1:3)".to_string())
         .expect("open png device");
 
     let plot = session
@@ -62,26 +78,24 @@ fn file_device_survives_host_render_at_own_geometry() {
 
     assert_eq!(png_dimensions(&plot.png_bytes), (320, 240));
     session.eval("dev.off()".to_string()).expect("dev.off");
-    let file_bytes = std::fs::read(&file).expect("file device output");
+    let file_bytes = std::fs::read(dir.png()).expect("file device output");
     assert_eq!(
         png_dimensions(&file_bytes),
         (480, 480),
         "host rendering must not overwrite the open file device's pending page"
     );
-    let _ = std::fs::remove_file(file);
 }
 
 #[test]
 fn worker_shutdown_flushes_pending_file_device() {
     let session = RSession::new().expect("session");
-    let file = temp_file("close");
+    let dir = AppDirectory::new(&session, "close");
     session
-        .eval(format!("png('{}'); plot(1:3)", r_string(&file)))
+        .eval("png('plot.png'); plot(1:3)".to_string())
         .expect("open png device");
 
     session.shutdown_worker();
 
-    let file_bytes = std::fs::read(&file).expect("shutdown flushes pending file output");
+    let file_bytes = std::fs::read(dir.png()).expect("shutdown flushes pending file output");
     assert_eq!(png_dimensions(&file_bytes), (480, 480));
-    let _ = std::fs::remove_file(file);
 }

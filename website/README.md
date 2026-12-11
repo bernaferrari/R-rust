@@ -87,8 +87,10 @@ SITE_URL=https://your-domain.example/ pnpm build
 Replace the example with the actual website URL. A subdirectory is supported:
 `SITE_URL=https://your-domain.example/rove/ pnpm build` sets asset and page paths
 accordingly. The build generates canonical URLs, Open Graph image/URL metadata,
-`sitemap.xml`, and `robots.txt` from that address. Without `SITE_URL`, local builds
-omit canonical URLs and the XML sitemap instead of publishing a guessed domain.
+`sitemap.xml`, and `robots.txt` from that address. When `SITE_URL` is unset, the
+build uses `https://rove.example/`, a reserved preview address. Set `SITE_URL`
+to the real public address before publishing so search engines and link
+previews point to the deployed pages.
 
 Serve `dist/` with directory index support (`/editor/` → `/editor/index.html`).
 Use `404.html` as the host's custom **404 response**, rather than rewriting every

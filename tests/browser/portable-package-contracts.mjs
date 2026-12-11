@@ -159,6 +159,28 @@ for (let generation = 0; generation < 2; generation++) {
       console.log(JSON.stringify({ phase: 'public-contract', generation, source,
         elapsed_ms: performance.now() - started, status: matched && recovered ? 'pass' : 'fail' }));
     }
+    check('GNU XZ workspace, denial and retry', () => {
+      const input = readFileSync(resolve(root, 'crates/r-base/tests/fixtures/gnu-large-window.rda'));
+      const damaged = Buffer.from(input);
+      damaged[20] ^= 1;
+      session.import_file('damaged.rda', damaged);
+      session.import_file('original.rda', input);
+      session.eval_checked('xz_target <- new.env(); xz_target$answer <- 42L');
+      assert.throws(() => session.eval_checked('load("damaged.rda", envir=xz_target)'));
+      assert.equal(session.eval_checked('xz_target$answer'), '[1] 42\n');
+      assert.deepEqual(Buffer.from(session.export_file('damaged.rda')), damaged);
+      session.eval_checked(`
+        load("original.rda", envir=xz_target)
+        stopifnot(identical(xz_target$answer, c(1L, 2L, NA_integer_)))
+        save(list="answer", envir=xz_target, file="copy.rda", compress="xz")
+        load("copy.rda", envir=xz_target)
+        stopifnot(identical(xz_target$answer, c(1L, 2L, NA_integer_)))
+        rm(xz_target)
+      `);
+      assert.deepEqual(Buffer.from(session.export_file('original.rda')), input);
+      assert.deepEqual(Buffer.from(session.export_file('copy.rda')).subarray(0, 6), input.subarray(0, 6));
+      session.eval_checked('unlink(c("damaged.rda","original.rda","copy.rda"))');
+    });
     check('default byte diagnostics', () => {
       const defaultChecks = runDefaultByteDiagnostics(session, generation);
       console.log(JSON.stringify({ generation, default_byte_diagnostic_checks: defaultChecks }));

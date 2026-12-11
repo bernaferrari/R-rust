@@ -762,7 +762,7 @@ pub fn readlines_primitive(
         r_core::vfile::read_file(heap, &path)
             .map_err(|_| EvalError::TypeError("readLines: cannot open file"))
             .and_then(|bytes| {
-                String::from_utf8(decompress_transparent(bytes))
+                String::from_utf8(super::serialization::decode_container(heap, bytes)?)
                     .map_err(|_| EvalError::TypeError("readLines: invalid utf8"))
             })
             .map_err(|_| RSignal::Error(EvalError::TypeError("readLines: cannot open file")))?
@@ -1987,12 +1987,17 @@ pub enum CompressionCodec {
 /// while binary mode exposes the exact source bytes to readBin and to
 /// compression wrappers. Update modes cannot transparently decode because
 /// writes must address the original byte stream.
-fn file_open_bytes(bytes: Vec<u8>, mode: &str, compressed_flavor: bool) -> Vec<u8> {
+fn file_open_bytes(
+    heap: &Heap,
+    bytes: Vec<u8>,
+    mode: &str,
+    compressed_flavor: bool,
+) -> Result<Vec<u8>, EvalError> {
     let read_mode = mode.is_empty() || mode.starts_with('r');
     if read_mode && !mode.contains('+') && (compressed_flavor || !mode.ends_with('b')) {
-        decompress_transparent(bytes)
+        super::serialization::decode_container(heap, bytes)
     } else {
-        bytes
+        Ok(bytes)
     }
 }
 
@@ -2202,10 +2207,11 @@ pub fn open_file_connection(
             let bytes = r_core::vfile::read_file(heap, &path)
                 .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
             read_buf = file_open_bytes(
+                heap,
                 bytes,
                 &mode,
                 matches!(flavor, "gzfile" | "bzfile" | "xzfile"),
-            );
+            )?;
         } else if !existing_append {
             r_core::vfile::write_file(heap, &path, &[])
                 .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
@@ -2244,7 +2250,8 @@ pub fn open_file_connection(
 /// codecs emit it: gzip carries mtime zero and the Unix OS byte, bzip2
 /// uses the requested block level, and xz uses liblzma's CRC32 check —
 /// the header shape GNU R's connections produce.
-fn compress_connection_bytes(
+pub(super) fn compress_connection_bytes(
+    heap: &Heap,
     bytes: &[u8],
     codec: CompressionCodec,
     level: i32,
@@ -2275,14 +2282,7 @@ fn compress_connection_bytes(
             let preset = level.unsigned_abs().min(9);
             let mut options = lzma_rust2::XzOptions::with_preset(preset);
             options.set_check_sum_type(lzma_rust2::CheckType::Crc32);
-            let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
-                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
-            encoder
-                .write_all(bytes)
-                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
-            encoder
-                .finish()
-                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))
+            super::serialization::encode_xz(heap, bytes, options)
         }
     }
 }
@@ -2293,7 +2293,7 @@ fn compress_connection_bytes(
 /// settings with a CRC32 stream check. The zlib deflater is the vendored
 /// pure-Rust stock-zlib port so the emitted bytes are canonical zlib's,
 /// not merely another valid deflate stream.
-fn compress_mem_bytes(bytes: &[u8], codec: i32) -> Result<Vec<u8>, EvalError> {
+fn compress_mem_bytes(heap: &Heap, bytes: &[u8], codec: i32) -> Result<Vec<u8>, EvalError> {
     use std::io::Write;
     match codec {
         1 => Ok(bytes.to_vec()),
@@ -2321,14 +2321,7 @@ fn compress_mem_bytes(bytes: &[u8], codec: i32) -> Result<Vec<u8>, EvalError> {
             let mut options = lzma_rust2::XzOptions::with_preset(9);
             options.lzma_options = lzma_options;
             options.set_check_sum_type(lzma_rust2::CheckType::Crc32);
-            let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
-                .map_err(|e| EvalError::Condition(format!("internal error in memCompress: {e}")))?;
-            encoder
-                .write_all(bytes)
-                .map_err(|e| EvalError::Condition(format!("internal error in memCompress: {e}")))?;
-            encoder
-                .finish()
-                .map_err(|e| EvalError::Condition(format!("internal error in memCompress: {e}")))
+            super::serialization::encode_xz(heap, bytes, options)
         }
         5 => Err(EvalError::Condition(
             "Zstd compression support was not included in this R binary.".to_string(),
@@ -2359,48 +2352,32 @@ pub fn mem_compress_primitive(
         Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0),
         _ => 0,
     };
-    let compressed = compress_mem_bytes(&input, codec)?;
+    let compressed = compress_mem_bytes(heap, &input, codec)?;
     heap.eval.visible = true;
     Ok(heap.alloc(RObject::Raw(compressed)))
 }
 
-fn inflate_zlib_or_gzip(input: &[u8]) -> Result<Vec<u8>, EvalError> {
-    use std::io::Read;
-    let mut out = Vec::new();
-    let result = if input.len() >= 2 && input[0] == 0x1f && input[1] == 0x8b {
-        flate2::read::GzDecoder::new(input).read_to_end(&mut out)
+fn inflate_zlib_or_gzip(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
+    let result = if input.starts_with(&[0x1f, 0x8b]) {
+        super::serialization::read_payload(Some(heap), flate2::read::GzDecoder::new(input))
     } else {
-        flate2::read::ZlibDecoder::new(input).read_to_end(&mut out)
+        super::serialization::read_payload(Some(heap), flate2::read::ZlibDecoder::new(input))
     };
-    result
-        .map_err(|_| {
-            EvalError::Condition("internal error -3 in memDecompress(type = \"gzip\")".to_string())
-        })
-        .map(|_| out)
+    result.map_err(|_| {
+        EvalError::Condition(r#"internal error -3 in memDecompress(type = "gzip")"#.into())
+    })
 }
 
-fn inflate_bzip2_mem(input: &[u8]) -> Result<Vec<u8>, EvalError> {
-    use std::io::Read;
-    let mut out = Vec::new();
-    bzip2::read::BzDecoder::new(input)
-        .read_to_end(&mut out)
-        .map_err(|_| {
-            EvalError::Condition("internal error -5 in memDecompress(type = \"bzip2\")".to_string())
-        })
-        .map(|_| out)
+fn inflate_bzip2_mem(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
+    super::serialization::read_payload(Some(heap), bzip2::read::BzDecoder::new(input)).map_err(
+        |_| EvalError::Condition(r#"internal error -5 in memDecompress(type = "bzip2")"#.into()),
+    )
 }
 
-fn inflate_xz_mem(input: &[u8]) -> Result<Vec<u8>, EvalError> {
-    use std::io::Read;
-    let mut out = Vec::new();
-    lzma_rust2::XzReader::new(input, true)
-        .read_to_end(&mut out)
-        .map_err(|_| {
-            EvalError::Condition(
-                "internal error 7 in memDecompress(type = \"xz\") at 1".to_string(),
-            )
-        })
-        .map(|_| out)
+fn inflate_xz_mem(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
+    super::serialization::read_xz(Some(heap), input).map_err(|_| {
+        EvalError::Condition(r#"internal error 7 in memDecompress(type = "xz") at 1"#.into())
+    })
 }
 
 /// GNU internal memDecompress(from, type). The unknown codec sniffs the
@@ -2454,9 +2431,9 @@ pub fn mem_decompress_primitive(
     }
     let plain = match codec {
         1 => input,
-        2 => inflate_zlib_or_gzip(&input)?,
-        3 => inflate_bzip2_mem(&input)?,
-        4 => inflate_xz_mem(&input)?,
+        2 => inflate_zlib_or_gzip(heap, &input)?,
+        3 => inflate_bzip2_mem(heap, &input)?,
+        4 => inflate_xz_mem(heap, &input)?,
         6 => {
             return Err(EvalError::Condition(
                 "Zstd compression support was not included in this R binary.".to_string(),
@@ -2488,7 +2465,13 @@ fn finish_compressed_write(heap: &mut Heap, con: ValueId) -> Result<bool, EvalEr
     let Some((codec, level, payload, path, append)) = pending else {
         return Ok(with_conn(heap, con, |state| state.compression.is_some()).unwrap_or(false));
     };
-    let compressed = compress_connection_bytes(&payload, codec, level)?;
+    let compressed = match compress_connection_bytes(heap, &payload, codec, level) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            with_conn(heap, con, |state| state.compression_buf = payload);
+            return Err(error);
+        }
+    };
     if let Some(path) = path {
         let pos = if append {
             r_core::vfile::file_len(heap, &path).unwrap_or(0)
@@ -2956,7 +2939,7 @@ pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(),
     };
     let bytes = r_core::vfile::read_file(heap, &path)
         .map_err(|_| EvalError::Condition("cannot open the connection".to_owned()))?;
-    let plain = file_open_bytes(bytes, &mode, compressed_flavor);
+    let plain = file_open_bytes(heap, bytes, &mode, compressed_flavor)?;
     let opened = with_conn(heap, con, |state| {
         state.open = true;
         state.readable = true;
@@ -3014,7 +2997,7 @@ pub fn open_connection_internal(
         if readable {
             let bytes = r_core::vfile::read_file(heap, &path)
                 .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
-            let plain = file_open_bytes(bytes, &mode, compressed_flavor);
+            let plain = file_open_bytes(heap, bytes, &mode, compressed_flavor)?;
             let _ = with_conn(heap, con, |state| {
                 state.open = true;
                 state.readable = true;

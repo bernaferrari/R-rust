@@ -2648,25 +2648,34 @@ stopifnot(err == 'RBG1 does not support reference hooks')
         // passing through uncompressed, and every wrapper sniffing back
         // to the identical frame bytes.
         let frame = b"RBG1 frame payload bytes";
-        let gzip =
-            crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Gzip)
-                .expect("gzip wrap");
+        let gzip = crate::primitives::compress_rds_bytes(
+            &session.heap,
+            frame,
+            crate::primitives::RdsCompression::Gzip,
+        )
+        .expect("gzip wrap");
         assert_eq!(&gzip[..2], &[0x1f, 0x8b]);
         assert_eq!(
             crate::primitives::sniff_decompress(&gzip).as_deref(),
             Some(&frame[..])
         );
-        let bzip =
-            crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Bzip2)
-                .expect("bzip2 wrap");
+        let bzip = crate::primitives::compress_rds_bytes(
+            &session.heap,
+            frame,
+            crate::primitives::RdsCompression::Bzip2,
+        )
+        .expect("bzip2 wrap");
         assert_eq!(&bzip[..4], b"BZh9");
         assert_eq!(
             crate::primitives::sniff_decompress(&bzip).as_deref(),
             Some(&frame[..])
         );
-        let xz =
-            crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Xz)
-                .expect("xz wrap");
+        let xz = crate::primitives::compress_rds_bytes(
+            &session.heap,
+            frame,
+            crate::primitives::RdsCompression::Xz,
+        )
+        .expect("xz wrap");
         assert_eq!(&xz[..6], &[0xfd, b'7', b'z', b'X', b'Z', 0x00]);
         assert_eq!(
             crate::primitives::sniff_decompress(&xz).as_deref(),

@@ -50,7 +50,7 @@ fn gnu_decode_save(
     interner: &mut SymbolInterner,
     bytes: &[u8],
 ) -> Option<Vec<(String, ValueId)>> {
-    let bytes = decompress_transparent(bytes.to_vec());
+    let bytes = decode_container(heap, bytes.to_vec()).ok()?;
     // The magic line — RDA/RDX followed by a generation digit and the
     // newline — precedes the serialization stream exactly as GNU's
     // RestoreInitialAlloc arrangement reads it. A stream without it is
@@ -105,7 +105,8 @@ pub fn save_primitive(
     let mut envir = caller_env;
     let mut names: Vec<String> = Vec::new();
     let mut save_ascii: Option<bool> = None;
-    let mut save_compress: Option<bool> = None;
+    let mut save_compress = None;
+    let mut compression_level = None;
     let mut save_version: u32 = 3;
     // Positional-mode detection: any non-symbol untagged argument means
     // the call follows .Internal's positional ordering — names vector,
@@ -155,7 +156,7 @@ pub fn save_primitive(
             Some("compress") => {
                 let evaluated = eval(heap, interner, car, caller_env)?;
                 let v = force_if_promise(heap, interner, evaluated)?;
-                save_compress = coerce_logical_scalar(heap, v).unwrap_or(None);
+                save_compress = Some(parse_compress_argument(heap, interner, v)?);
             }
             Some("version") => {
                 let evaluated = eval(heap, interner, car, caller_env)?;
@@ -173,7 +174,16 @@ pub fn save_primitive(
                     save_version = n[0] as u32;
                 }
             }
-            Some("eval.promises") | Some("compression_level") => {}
+            Some("compression_level") => {
+                let value = eval(heap, interner, car, caller_env)?;
+                let value = force_if_promise(heap, interner, value)?;
+                compression_level = match heap.object(value) {
+                    Some(RObject::Integer(v)) => v.first().copied(),
+                    Some(RObject::Real(v)) => v.first().map(|&n| n as i32),
+                    _ => None,
+                };
+            }
+            Some("eval.promises") => {}
             _ => {
                 if positional_mode {
                     // .Internal ordering: position 1 names, 2 file, 5 envir.
@@ -209,10 +219,26 @@ pub fn save_primitive(
     let ascii = save_ascii.unwrap_or(false);
     // GNU's compression default exactly — binary streams gzip unless
     // told otherwise, ASCII streams write plain.
-    let compress = save_compress.unwrap_or(!ascii);
+    let method = save_compress.unwrap_or(if ascii {
+        RdsCompression::None
+    } else {
+        RdsCompression::Gzip
+    });
     let mut bytes = gnu_encode_save(heap, interner, &bindings, ascii, save_version);
-    if compress {
-        bytes = compress_rds_bytes(&bytes, RdsCompression::Gzip).map_err(RSignal::Error)?;
+    use super::connections::{CompressionCodec, compress_connection_bytes};
+    let codec = match method {
+        RdsCompression::None => None,
+        RdsCompression::Gzip => Some((CompressionCodec::Gzip, 6)),
+        RdsCompression::Bzip2 => Some((CompressionCodec::Bzip2, 9)),
+        RdsCompression::Xz => Some((CompressionCodec::Xz, 9)),
+    };
+    if let Some((codec, default_level)) = codec {
+        bytes = compress_connection_bytes(
+            heap,
+            &bytes,
+            codec,
+            compression_level.unwrap_or(default_level),
+        )?;
     }
     r_core::vfile::write_file(heap, &path, &bytes)
         .map_err(|_| EvalError::TypeError("save write failed"))?;
@@ -423,55 +449,159 @@ pub fn data_primitive(
     Ok(heap.alloc(RObject::String(loaded)))
 }
 
-/// Sniff the compression container magic exactly as GNU's gzfile read
-/// arrangement detects it — gzip's 1f 8b, bzip2's BZh-block magic and
-/// xz's FD 37 7A 58 5A stream header — answering the transparently
-/// decompressed payload, or None when the bytes carry no recognized
-/// wrapper. Concatenated members inflate through exactly as the
-/// multi-stream decoders arrange.
-pub fn sniff_decompress(bytes: &[u8]) -> Option<Vec<u8>> {
-    use std::io::Read;
-    if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        let mut plain = Vec::new();
-        if flate2::read::MultiGzDecoder::new(bytes)
-            .read_to_end(&mut plain)
-            .is_ok()
-        {
-            return Some(plain);
+/// Decode a container before publishing bytes or installing bindings. A
+/// session limit applies to the whole stream, including concatenated members.
+pub(super) fn read_payload(
+    heap: Option<&Heap>,
+    mut reader: impl std::io::Read,
+) -> std::io::Result<Vec<u8>> {
+    let mut plain = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        let count = reader.read(&mut chunk)?;
+        if count == 0 {
+            return Ok(plain);
         }
-        return None;
+        if let Some(heap) = heap {
+            heap.check_allocation(plain.len().saturating_add(count), 1)
+                .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        }
+        plain
+            .try_reserve(count)
+            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        plain.extend_from_slice(&chunk[..count]);
     }
-    // GNU's comp_type_from_memory exactly — the block-size digit and the
-    // pi/sqrt-pi block magic reduce false positives on uncompressed
-    // content that happens to open with BZh.
+}
+
+fn crc32(bytes: &[u8]) -> [u8; 4] {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum().to_le_bytes()
+}
+
+/// Keep the preset's public dictionary declaration while allocating only
+/// a useful history window. No match can span more than the entire input.
+/// Bounded sessions can also use a smaller window for larger files.
+pub(super) fn encode_xz(
+    heap: &Heap,
+    bytes: &[u8],
+    mut options: lzma_rust2::XzOptions,
+) -> Result<Vec<u8>, EvalError> {
+    use std::io::Write;
+    let config = &mut options.lzma_options;
+    // lzma-rust2 0.21 adds the byte-sized input buffer to KiB counts
+    // in get_memory_usage(). Budget directly for the binary tree (8 bytes
+    // per position), hash table (up to 4), sliding buffer (1.5) and fixed
+    // tables, encoder state and lookahead. The output is checked separately.
+    let workspace = |window: u32| 2 * 1024 * 1024 + 16 * window as usize;
+    let original = config.dict_size;
+    while config.dict_size > 4096
+        && (config.dict_size as usize / 2 >= bytes.len()
+            || heap
+                .check_allocation(workspace(config.dict_size), 1)
+                .is_err())
+    {
+        config.dict_size /= 2;
+    }
+    heap.check_allocation(workspace(config.dict_size), 1)?;
+    let changed = config.dict_size != original;
+    let failure =
+        |error: std::io::Error| EvalError::Condition(format!("xz compression failed: {error}"));
+    let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options).map_err(failure)?;
+    encoder.write_all(bytes).map_err(failure)?;
+    let mut out = encoder.finish().map_err(failure)?;
+    if changed && out.len() >= 24 && out[12..16] == [2, 0, 0x21, 1] && original.is_power_of_two() {
+        out[16] = ((original.ilog2() - 12) * 2) as u8;
+        let checksum = crc32(&out[12..20]);
+        out[20..24].copy_from_slice(&checksum);
+    }
+    heap.check_allocation(out.len(), 1)?;
+    Ok(out)
+}
+
+/// GNU save(compress="xz") advertises a 64 MiB LZMA2 window even for a
+/// single tiny binding. A match cannot reach further back than the bytes
+/// already decoded. For GNU's single-filter block, narrow the window in a
+/// private header after validating the original CRC. The decoder still
+/// verifies match distances, content checksum, index and footer. Other
+/// blocks and streams always go through the same decoder memory check.
+pub(super) fn read_xz(heap: Option<&Heap>, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let limit = heap.and_then(|h| {
+        h.limits
+            .memory_cap_bytes
+            .map(|cap| cap.saturating_sub(h.payload_bytes()))
+    });
+    let Some(available) = limit else {
+        return read_payload(heap, lzma_rust2::XzReader::new(bytes, true));
+    };
+    let kib = (available / 1024).min(16 * 1024) as u32;
+    let mut header = [0u8; 24];
+    let mut prefix: &[u8] = &[];
+    let mut rest = bytes;
+    if bytes.len() >= 24
+        && bytes[12..16] == [2, 0, 0x21, 1]
+        && bytes[17..20] == [0; 3]
+        && bytes[16] <= 40
+    {
+        if crc32(&bytes[12..20]) != bytes[20..24] {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let property = (0..=22u8)
+            .rev()
+            .find(|&p| {
+                let dict = (2 | u32::from(p & 1)) << (p / 2 + 11);
+                lzma_rust2::lzma2_get_memory_usage(dict) <= kib
+            })
+            .ok_or(std::io::ErrorKind::OutOfMemory)?;
+        if bytes[16] > property {
+            header.copy_from_slice(&bytes[..24]);
+            header[16] = property;
+            let check = crc32(&header[12..20]);
+            header[20..24].copy_from_slice(&check);
+            prefix = &header;
+            rest = &bytes[24..];
+        }
+    }
+    read_payload(
+        heap,
+        lzma_rust2::XzReader::new_mem_limit(prefix.chain(rest), true, kib),
+    )
+}
+
+fn unpack(heap: Option<&Heap>, bytes: &[u8]) -> Option<std::io::Result<Vec<u8>>> {
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return Some(read_payload(heap, flate2::read::MultiGzDecoder::new(bytes)));
+    }
     if bytes.len() >= 10
-        && bytes[0] == b'B'
-        && bytes[1] == b'Z'
-        && bytes[2] == b'h'
+        && bytes.starts_with(b"BZh")
         && (b'1'..=b'9').contains(&bytes[3])
         && (bytes[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
             || bytes[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
     {
-        let mut plain = Vec::new();
-        if bzip2::read::MultiBzDecoder::new(bytes)
-            .read_to_end(&mut plain)
-            .is_ok()
-        {
-            return Some(plain);
-        }
-        return None;
+        return Some(read_payload(heap, bzip2::read::MultiBzDecoder::new(bytes)));
     }
-    if bytes.len() >= 6 && bytes[0] == 0xfd && &bytes[1..5] == b"7zXZ" {
-        let mut plain = Vec::new();
-        if lzma_rust2::XzReader::new(bytes, true)
-            .read_to_end(&mut plain)
-            .is_ok()
-        {
-            return Some(plain);
-        }
-        return None;
+    if bytes.starts_with(b"\xfd7zXZ\0") {
+        return Some(read_xz(heap, bytes));
     }
     None
+}
+
+pub(super) fn decode_container(heap: &Heap, bytes: Vec<u8>) -> Result<Vec<u8>, EvalError> {
+    match unpack(Some(heap), &bytes) {
+        None => Ok(bytes),
+        Some(result) => result.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::OutOfMemory {
+                EvalError::TypeError("memory limit exceeded")
+            } else {
+                EvalError::TypeError("invalid compressed data")
+            }
+        }),
+    }
+}
+
+pub fn sniff_decompress(bytes: &[u8]) -> Option<Vec<u8>> {
+    unpack(None, bytes)?.ok()
 }
 
 /// GNU's transparent compression arrangement exactly — content opening
@@ -603,6 +733,7 @@ fn parse_compress_argument(
 /// arrangement emits it, bzip2 at level 9 and xz at preset 6 exactly as
 /// GNU's connection defaults arrange.
 pub(crate) fn compress_rds_bytes(
+    heap: &Heap,
     bytes: &[u8],
     method: RdsCompression,
 ) -> Result<Vec<u8>, EvalError> {
@@ -626,14 +757,7 @@ pub(crate) fn compress_rds_bytes(
         }
         RdsCompression::Xz => {
             let options = lzma_rust2::XzOptions::with_preset(6);
-            let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
-                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
-            encoder
-                .write_all(bytes)
-                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
-            encoder
-                .finish()
-                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))
+            encode_xz(heap, bytes, options)
         }
     }
 }
@@ -748,7 +872,7 @@ pub fn save_rds_primitive(
         heap.eval.visible = false;
         return Ok(ValueId::NIL);
     };
-    let bytes = compress_rds_bytes(&frame, method).map_err(RSignal::from)?;
+    let bytes = compress_rds_bytes(heap, &frame, method).map_err(RSignal::from)?;
     // The browser store's write contract exactly as the wasm
     // host's import discipline arranges: paths never escape the
     // virtual root, payloads never exceed the byte budget, and a
@@ -833,7 +957,7 @@ fn read_frame_from_connection(
             Err(EvalError::Condition("error reading from connection".to_string()).into())
         }
         Some(Read::Frame(bytes, _len)) => {
-            let bytes = decompress_transparent(bytes);
+            let bytes = decode_container(heap, bytes)?;
             match r_core::gnuser::decode_rds(heap, interner, &bytes, caller_env, &gnu_prim_lookup) {
                 Some((value, consumed)) => {
                     // ASCII frames leave one trailing newline in the
@@ -886,7 +1010,7 @@ pub fn read_rds_primitive(
             let bytes = r_core::vfile::read_file(heap, &path).map_err(|e| {
                 RSignal::from(EvalError::Condition(format!("cannot read file: {e}")))
             })?;
-            let plain = decompress_transparent(bytes);
+            let plain = decode_container(heap, bytes)?;
             r_core::gnuser::decode_rds(heap, interner, &plain, caller_env, &gnu_prim_lookup)
                 .map(|(value, _)| value)
                 .ok_or(EvalError::TypeError("malformed RDS stream").into())
@@ -1055,7 +1179,7 @@ pub fn unserialize_primitive(
     // exactly as the readRDS path arranges, so a compressed stream read
     // into a raw vector decodes identically to the file form.
     if let Some(RObject::Raw(vals)) = heap.object(connection).cloned() {
-        let vals = decompress_transparent(vals);
+        let vals = decode_container(heap, vals)?;
         return r_core::gnuser::decode_rds(heap, interner, &vals, caller_env, &gnu_prim_lookup)
             .map(|(value, _consumed)| value)
             .ok_or(EvalError::TypeError("malformed serialization stream").into());
@@ -1281,5 +1405,55 @@ pub(super) fn dget_builtin(
     match items.first() {
         Some(first) => r_core::eval::eval(heap, interner, *first, caller_env),
         None => Ok(ValueId::NIL),
+    }
+}
+#[cfg(test)]
+mod bounded_container_tests {
+    use super::*;
+
+    // GNU R 4.7, save(answer, file="pinned.rda", compress="xz") with
+    // answer <- c(1L, 2L, NA_integer_). The declared dictionary is 64 MiB.
+    const WORKSPACE: &[u8] = include_bytes!("../../tests/fixtures/gnu-large-window.rda");
+
+    #[test]
+    fn large_xz_dictionary_is_bounded_without_changing_the_workspace() {
+        let mut heap = Heap::new();
+        let full = sniff_decompress(WORKSPACE).unwrap();
+        assert!(full.starts_with(b"RDX3\n"));
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 1024 * 1024);
+        assert_eq!(read_xz(Some(&heap), WORKSPACE).unwrap(), full);
+        let mut damaged = WORKSPACE.to_vec();
+        damaged[20] ^= 1;
+        assert!(read_xz(Some(&heap), &damaged).is_err());
+        assert!(read_xz(Some(&heap), &WORKSPACE[..WORKSPACE.len() - 2]).is_err());
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 1024);
+        assert!(read_xz(Some(&heap), WORKSPACE).is_err());
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 1024 * 1024);
+        assert_eq!(read_xz(Some(&heap), WORKSPACE).unwrap(), full);
+    }
+
+    #[test]
+    fn short_xz_writes_fit_a_bounded_session_and_keep_the_preset() {
+        let mut heap = Heap::new();
+        let encode = |heap: &Heap| encode_xz(heap, b"test", lzma_rust2::XzOptions::with_preset(9));
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 1024);
+        assert!(encode(&heap).is_err());
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 16 * 1024 * 1024);
+        let packed = encode(&heap).unwrap();
+        assert_eq!(packed[16], 28);
+        assert_eq!(read_xz(Some(&heap), &packed).unwrap(), b"test");
+    }
+
+    #[test]
+    fn output_budget_covers_all_members_and_can_be_retried() {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&[b'x'; 8192]).unwrap();
+        let members = encoder.finish().unwrap().repeat(2);
+        let mut heap = Heap::new();
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 16383);
+        assert!(decode_container(&heap, members.clone()).is_err());
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 16384);
+        assert_eq!(decode_container(&heap, members).unwrap(), vec![b'x'; 16384]);
     }
 }
