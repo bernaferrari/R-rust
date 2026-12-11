@@ -140,11 +140,6 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // A weakref's value becomes strongly reachable when its key is reachable.
     // Only reachable weakrefs participate. Tracing a value can discover
     // further weakrefs or keep their keys alive, so repeat to a fixpoint.
-    // Imported compiled closures ride the same fixpoint: the bytecode object
-    // is strongly reachable exactly while its closure is, reproducing the
-    // body-slot edge GNU traces directly. Bytecode constants can themselves
-    // reach closures carrying their own associations — and weakref values
-    // can reach compiled closures — so both passes share one loop.
     loop {
         let mut progress = false;
         for index in 0..weak_edges.len() {
@@ -152,18 +147,6 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
             let key_live = key.is_sentinel() || is_marked(&marks, key);
             if key_live && !is_marked(&marks, value) && heap.get(value).is_some() {
                 worklist.push(value);
-                mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
-                    false
-                });
-                progress = true;
-            }
-        }
-        for (closure, bytecode) in heap.compiled_body_entries() {
-            if is_marked(&marks, closure)
-                && !is_marked(&marks, bytecode)
-                && heap.get(bytecode).is_some()
-            {
-                worklist.push(bytecode);
                 mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
                     false
                 });
@@ -337,6 +320,15 @@ fn mark_reachable(
             weak_edges.push((*key, *value));
         }
         match &slot.body {
+            // A compiled body is a strong edge of its closure. Following it
+            // here also includes constant pools in the package snapshot and
+            // in traces started by weak values or resurrected finalizer keys.
+            RObject::Closure { .. } => {
+                slot.body.trace_edges(worklist);
+                if let Some(code) = heap.compiled_body(id) {
+                    worklist.push(code);
+                }
+            }
             // Plain atomic children have no edges to enqueue. The packed
             // generation table lets large lists mark them without loading
             // their slots. Other children take the ordinary trace path.
@@ -460,6 +452,45 @@ mod tests {
         items.push(stale);
         assert_eq!(collect(&mut heap, &roots).collected, 1);
         assert!(!heap.is_live(fresh));
+    }
+
+    #[test]
+    fn cached_closure_tracks_compiled_body_replacement_and_withdrawal() {
+        let mut heap = Heap::new();
+        let base = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        heap.packages.base_env_id = Some(base);
+        let closure = heap.alloc(RObject::Closure {
+            formals: ValueId::NIL,
+            body: ValueId::NIL,
+            env: base,
+        });
+        let sym = crate::intern::SymbolInterner::new().intern_symbol("f");
+        crate::env::define(&mut heap, base, sym, closure).unwrap();
+        collect_empty(&mut heap);
+
+        let mut previous = None;
+        for n in 1..=2 {
+            let constant = heap.alloc(RObject::Integer(vec![n]));
+            let code = heap.alloc(RObject::Bytecode(std::rc::Rc::new(
+                crate::object::BytecodeChunk {
+                    code: vec![],
+                    constants: vec![constant],
+                },
+            )));
+            heap.register_compiled_body(closure, code);
+            collect_empty(&mut heap);
+            collect_empty(&mut heap);
+            let snapshot = heap.arena.package_reachability.as_ref().unwrap();
+            assert!(snapshot.contains(code) && snapshot.contains(constant));
+            if let Some(old) = previous {
+                assert!(!heap.is_live(old));
+            }
+            previous = Some(constant);
+        }
+        heap.withdraw_compiled_body(closure);
+        collect_empty(&mut heap);
+        assert!(heap.is_live(closure));
+        assert!(!heap.is_live(previous.unwrap()));
     }
 
     #[test]

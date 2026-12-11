@@ -162,7 +162,9 @@ impl Heap {
     /// source expression into the closure body while the original opcode
     /// lattice stays reachable through this association.
     pub fn register_compiled_body(&mut self, closure: ValueId, bytecode: ValueId) {
-        self.arena.compiled_bodies.insert(closure, bytecode);
+        if self.arena.compiled_bodies.insert(closure, bytecode) != Some(bytecode) {
+            self.invalidate_package_edges(closure);
+        }
     }
 
     /// The bytecode object an imported compiled closure was deserialized
@@ -176,18 +178,13 @@ impl Heap {
     /// world mirrors that by construction since replacement builds a fresh
     /// closure object; in-place mutations withdraw the association here.
     pub fn withdraw_compiled_body(&mut self, closure: ValueId) {
-        self.arena.compiled_bodies.remove(&closure);
+        if self.arena.compiled_bodies.remove(&closure).is_some() {
+            self.invalidate_package_edges(closure);
+        }
     }
 
     pub(crate) fn retain_compiled_bodies(&mut self, mut is_live: impl FnMut(ValueId) -> bool) {
         self.arena.compiled_bodies.retain(|&id, _| is_live(id));
-    }
-
-    pub(crate) fn compiled_body_entries(&self) -> impl Iterator<Item = (ValueId, ValueId)> + '_ {
-        self.arena
-            .compiled_bodies
-            .iter()
-            .map(|(&closure, &bytecode)| (closure, bytecode))
     }
 
     /// True when the handle currently addresses a live object.

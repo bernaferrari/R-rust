@@ -253,19 +253,24 @@ impl Runtime {
         }
     }
 
+    /// Invalidate cached strong edges on slot or out-of-line body edits.
+    fn invalidate_package_edges(&mut self, id: ValueId) {
+        if self
+            .arena
+            .package_reachability
+            .as_ref()
+            .is_some_and(|cache| cache.contains(id))
+        {
+            self.arena.package_reachability = None;
+        }
+    }
+
     /// Generation-checked mutable access.
     pub fn get_mut(&mut self, id: ValueId) -> Option<&mut Slot> {
+        self.invalidate_package_edges(id);
         let index = id.slot_index()?;
         match self.arena.slots.get_mut(index)? {
             SlotState::Occupied(slot) if slot.generation == id.generation() => {
-                if self
-                    .arena
-                    .package_reachability
-                    .as_ref()
-                    .is_some_and(|cache| cache.contains(id))
-                {
-                    self.arena.package_reachability = None;
-                }
                 self.arena.atomic_leaf_generations[index] = 0;
                 if matches!(slot.body, RObject::Integer(_) | RObject::Real(_)) {
                     self.arena.sequence_sums.remove(&id);

@@ -1,56 +1,63 @@
-# Safe API Audit
+# Safe API audit
 
-The workspace is memory-safe by construction, enforced at compile time
-rather than audited by inspection: every computational crate carries
-`#![forbid(unsafe_code)]` — `r-math`, `r-core`, `r-base`, `r-stats`,
-`r-graphics`, and `r-runtime`. There is no `SEXP`, no raw interpreter
-pointer type, and no `unsafe` block anywhere in the runtime; the C-ABI
-compatibility shims and the unsafe-op allowlist (`docs/unsafe-op-allowlist.tsv`)
-were retired with the pure-Rust foundation.
+The interpreter stores R objects in a session-owned heap. The evaluator,
+collector and package loaders use generation-checked handles. Native math,
+resource accounting and CLI signal handling still call platform APIs.
 
-## Crate DAG and boundary shapes
+## Written Rust safety inventory
 
-| Layer | Public shape | Safety enforcement |
-| --- | --- | --- |
-| `r-math` | Pure statistical functions over `&mut MathState` and explicit RNGs | `#![forbid(unsafe_code)]` |
-| `r-core` | `ValueId(slot, generation)` + `Heap<Slot>` + `RObject` enum; parser, evaluator, environments | `#![forbid(unsafe_code)]` |
-| `r-stats` | Statistical builtins over `r-core`/`r-math` | `#![forbid(unsafe_code)]` |
-| `r-graphics` | Graphics builtins over `r-core`/`r-graphics-engine` | `#![forbid(unsafe_code)]` |
-| `r-base` | The primitive registry and session bootstrap | `#![forbid(unsafe_code)]` |
-| `r-runtime` | Host integration: `r_runtime::embed` re-export boundary, session facade, owned `RValue` snapshots | `#![forbid(unsafe_code)]` |
-| `r-uniffi` | UniFFI records, enums, objects over `r-runtime` | Owned values only |
-| `r-wasm` | `WasmRSession` over `r-runtime::embed` | Owned values across the JS boundary |
-| `r-host-cli` | CLI host over `r-runtime` | Owned values only |
+The same parser counted the original runtime and CLI source directories at
+`094136f0` and every workspace crate's `src` directory at `d426469aa`.
+The broader current scan found 23 sites, a reduction of 23,285. The production
+scan excludes explicit test-only modules and items. Neither scan expands
+macros or audits dependencies, generated bindings or external libraries.
 
-The dependency order is one-way, verified cycle-free:
-`r-math < r-core < {r-stats, r-graphics} < r-base < r-runtime < adapters`.
+| Source scope | Blocks | Unsafe functions | Unsafe function types | Unsafe impls | Foreign modules | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original including tests | 14,649 | 8,413 | 213 | 5 | 28 | 23,308 |
+| Original production | 9,614 | 8,187 | 200 | 5 | 28 | 18,034 |
+| Current including tests | 21 | 0 | 0 | 0 | 2 | 23 |
+| Current production | 21 | 0 | 0 | 0 | 2 | 23 |
 
-## Ownership model
+Reproduce the counts with `ast-grep` installed. The two reports for each
+revision include per-file counts. The baseline uses the three source trees
+from its original audit.
 
-- Values are 8-byte `Copy` `ValueId(slot, generation)` handles into a
-  direct O(1) generational `Heap<Slot>`. Object payloads are the typed
-  `RObject` enum — no untyped pointer projections exist.
-- All runtime state is explicit: `&mut Heap`, `&mut SymbolInterner`,
-  `&mut RngState`/`&mut MathState` thread through signatures. No
-  `thread_local!` ambient state remains in the runtime.
-- Control flow is `Result<ValueId, RSignal>` end to end; there is no
-  panic-based error channel, so `panic = "abort"` targets (wasm,
-  Android) are sound.
-- GC uses generational mark-and-sweep over explicit root tables; roots
-  are values in `Heap`-owned structures, not a manual protection ledger.
+```sh
+baseline=$(mktemp -d)
+git archive 094136f0 crates/rmath/src crates/nmath/src crates/r-host-cli/src |
+    tar -xf - -C "$baseline"
+python3 scripts/unsafe_syntax_report.py --source-root "$baseline"
+python3 scripts/unsafe_syntax_report.py --source-root "$baseline" --production
+python3 scripts/unsafe_syntax_report.py
+python3 scripts/unsafe_syntax_report.py --production
+bash scripts/audit_safe_api.sh
+```
 
-## Lint policy
+## Remaining platform boundaries
 
-Clippy correctness lints are enabled workspace-wide, including
-`never_loop`, `while_immutable_condition`, `mut_range_bound`,
-`absurd_extreme_comparisons`, `drop_non_drop`, and `dead_code`. The
-workspace is clippy-green under `-D warnings`. There are no crate-wide
-clippy suppression tails in `r-math` or `r-runtime`. Site-specific allows carry justification
-comments where a lint pattern is intentional (Fortran range-bound reuse,
-regex greediness flags retained for the unimplemented GNU extension
-surface, parser bookkeeping fields).
+| Source | Sites | Purpose |
+| --- | ---: | --- |
+| [r-math sysmath](../crates/r-math/src/sysmath.rs) | 14 | A foreign module and 13 calls to host math functions. The crate denies unsafe code by default and makes an exception for this module. |
+| [r-system-math](../crates/r-system-math/src/lib.rs) | 7 | A foreign module, four math calls and initialization and collection of resource usage. |
+| [r-host-cli](../crates/r-host-cli/src/main.rs) | 2 | Install the interrupt handler and write the prompt from the handler. |
 
-The standard for app-facing additions is unchanged: return owned values
-or lifetime-bound wrappers; never expose raw handles through
-`r-runtime::embed` or `r-uniffi`. The compile-time forbid makes most of
-the historical audit categories impossible rather than merely audited.
+## Session ownership
+
+The `r-core`, `r-base`, `r-stats`, `r-graphics` and `r-runtime` crate roots
+forbid unsafe code. A session owns its heap and symbol interner. The heap
+owns the random stream, math state and evaluation context. Interpreter
+operations borrow that state explicitly. No thread-local current interpreter
+or raw instance callback is needed.
+
+A `ValueId` identifies a slot and its generation. Reusing a slot increments
+the generation so stale handles fail lookup. Collection traces roots held
+by the heap, stack, root table and evaluation boundary. Weak references and
+pending finalizers have separate lifetime rules. The `value_heap` and
+`for_loop_gc` integration tests exercise slot reuse and collection during
+evaluation.
+
+The embedding facade returns owned snapshots. Keep raw interpreter handles
+out of the UniFFI and Wasm interfaces. The app-facing audit checks for
+specific public C types and unsafe syntax. Run it alongside the workspace
+inventory and the Android global declaration audit.
