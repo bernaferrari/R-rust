@@ -4,9 +4,9 @@ get <- function(x, pos = -1L, envir = as.environment(pos), mode = "any", inherit
 get0 <- function(x, envir = pos.to.env(-1L), mode = "any", inherits = TRUE, ifnotfound = NULL)
     .Internal(get0(x, envir, mode, inherits, ifnotfound))
 
-mget <- function(x, envir = as.environment(-1), mode = "any",
+mget <- function(x, envir = as.environment(pos), mode = "any",
                  ifnotfound = list(function(x) stop(sprintf("value for '%s' not found", x))),
-                 inherits = FALSE) {
+                 inherits = FALSE, pos = -1L) {
     if (!is.character(x)) stop("invalid first argument")
     if (!length(x)) return(structure(list(), names = character()))
     if (!length(mode) %in% c(1L, length(x))) stop("wrong length for 'mode' argument")

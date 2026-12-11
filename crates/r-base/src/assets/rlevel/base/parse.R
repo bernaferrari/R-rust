@@ -67,7 +67,21 @@ parse <- function(file = "", n = NULL, text = NULL, prompt = "?",
                 )
                 if (!inherits(parsed, "error")) {
                     res <- parsed
-                    if (length(res) >= n_target) break
+                    if (length(res) >= n_target) {
+                        # A semicolon may leave more expressions on this line.
+                        # The parser locates the end even inside quoted text.
+                        if (!grepl(";", line, fixed = TRUE)) break
+                        located <- if (!is.null(attr(res, "srcref"))) res else
+                            .parse_prim(file = "", n = n_target, text = buf, prompt = prompt,
+                                        keep.source = TRUE, encoding = encoding)
+                        last <- attr(located, "srcref")[[n_target]]
+                        rest <- substring(line, last[6L] + 1L)
+                        if (grepl("^[[:space:]]*;", rest)) {
+                            rest <- sub("^[[:space:]]*;", "", rest)
+                            if (nzchar(rest)) pushBack(rest, file)
+                        }
+                        break
+                    }
                 }
             }
             if (length(res) == 0L && length(buf) > 0L) {

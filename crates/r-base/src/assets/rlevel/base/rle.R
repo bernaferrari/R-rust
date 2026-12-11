@@ -11,9 +11,12 @@ rle <- function(x) {
     i <- c(which(y | is.na(y)), n)
     structure(list(lengths = diff(c(0L, i)), values = x[i]), class = "rle")
 }
-# GNU's inverse.rle exactly — the repetition arrangement.
-inverse.rle <- function(x) {
-    rep(x$values, x$lengths)
+inverse.rle <- function (x, ...)
+{
+    if (is.null(le <- x$lengths) || is.null(v <- x$values) ||
+        length(le) != length(v))
+        stop("invalid 'rle' structure")
+    rep.int(v, le)
 }
 # GNU's print.rle exactly as base/R/rle.R arranges.
 print.rle <- function(x, digits = getOption("digits"), prefix = "", ...) {

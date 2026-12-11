@@ -1,14 +1,23 @@
-## GNU's match.fun exactly — the function resolution exactly as the
-## arrangement arranges.
-match.fun <- function(FUN, descend = TRUE) {
-    if (is.function(FUN)) return(FUN)
-    if (is.character(FUN)) {
-        fn <- get(FUN, mode = "function", envir = parent.frame())
-        return(fn)
+match.fun <- function (FUN, descend = TRUE)
+{
+    if (is.function(FUN))
+        return(FUN)
+    if (!(is.character(FUN) && length(FUN) == 1L || is.symbol(FUN))) {
+        FUN <- eval.parent(substitute(substitute(FUN)))
+        if (!is.symbol(FUN))
+            stop(gettextf("'%s' is not a function, character or symbol",
+                deparse(FUN)), domain = NA)
     }
-    stop("argument not interpretable as function")
+    envir <- parent.frame(2)
+    if (descend)
+        FUN <- get(as.character(FUN), mode = "function", envir = envir)
+    else {
+        FUN <- get(as.character(FUN), mode = "any", envir = envir)
+        if (!is.function(FUN))
+            stop(gettextf("found non-function '%s'", FUN), domain = NA)
+    }
+    return(FUN)
 }
-
 
 # GNU's char.expand verbatim — the eval(nomatch) forcing arrangement
 # surfacing promise evaluation exactly as the oracle attributes it.

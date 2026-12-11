@@ -1,2 +1,22 @@
 y,x,z
 ~,y,+,x,z
+names: "f"
+vars: character(0)
+nested: c("x", "y")
+sh: c("\"a'b\"", "\"a\\$bc\"", "\"a\\\"b\"", "\"\"")
+csh: c("'a'\"'\"'b'", "'a$bc'", "'a\"b'", "''")
+cmd: c("\"a'b\"", "\"a$bc\"", "\"a\\\"b\"", "\"\"")
+cmd2: c("a'b", "a$bc", "a^\"b", "")
+parse: expression(x <- "a;b")
+parse: expression(y <- 2)
+parse: expression(z <- 3)
+labels: list(c("1", "2"), c("1", "2", "3"))
+labels: list(c("a", "b"), c("1", "2"))
+mget: list(a = 42)
+unique: ERROR 'names' must be a character vector
+sep: ERROR 'sep' must be a character string
+inverse: c(1, 2, 2)
+invalid: ERROR invalid 'rle' structure
+trim: "a\tb"
+descend: 15L
+no descend: ERROR found non-function '42'

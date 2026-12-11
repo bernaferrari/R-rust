@@ -1,6 +1,6 @@
 make.unique <- function(names, sep = ".") {
-    ## GNU's arrangement exactly — duplicates numbering from 1 in order
-    ## of occurrence exactly as make.unique arranges.
+    if (!is.character(names)) stop("'names' must be a character vector")
+    if (!is.character(sep) || length(sep) != 1L) stop("'sep' must be a character string")
     seen <- character(0)
     out <- names
     for (i in seq_along(names)) {
