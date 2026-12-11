@@ -194,9 +194,6 @@ pub enum PrimitiveId {
     IS_ARRAY = 185,
     /// The Date surface — ISO parsing, calendar labels, difftime.
     AS_DATE = 186,
-    WEEKDAYS = 187,
-    MONTHS = 188,
-    QUARTERS = 189,
     FORMAT = 190,
     IS_UNSORTED = 191,
     TOSTRING = 192,

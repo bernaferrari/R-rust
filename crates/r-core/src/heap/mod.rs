@@ -253,6 +253,27 @@ impl Runtime {
         }
     }
 
+    /// Update GNU R's base .Last.value binding. This is the only write
+    /// allowed to bypass package invalidation. The collector reads the
+    /// current binding on every pass, even on a package cache hit.
+    pub fn set_last_value(&mut self, interner: &mut crate::intern::SymbolInterner, value: ValueId) {
+        let Some(base) = self.packages.base_env_id else {
+            return;
+        };
+        let sym = interner.intern_symbol(".Last.value");
+        if self.arena.last_value_binding != Some((base, sym)) {
+            self.arena.package_reachability = None;
+            self.arena.last_value_binding = Some((base, sym));
+        }
+        if let Some(Slot {
+            body: RObject::Environment { frame, .. },
+            ..
+        }) = self.slot_mut(base)
+        {
+            frame.insert(sym, value);
+        }
+    }
+
     /// Invalidate cached strong edges on slot or out-of-line body edits.
     fn invalidate_package_edges(&mut self, id: ValueId) {
         if self
@@ -268,6 +289,11 @@ impl Runtime {
     /// Generation-checked mutable access.
     pub fn get_mut(&mut self, id: ValueId) -> Option<&mut Slot> {
         self.invalidate_package_edges(id);
+        self.slot_mut(id)
+    }
+
+    // Only use after invalidating package edges or for the separately traced binding.
+    fn slot_mut(&mut self, id: ValueId) -> Option<&mut Slot> {
         let index = id.slot_index()?;
         match self.arena.slots.get_mut(index)? {
             SlotState::Occupied(slot) if slot.generation == id.generation() => {

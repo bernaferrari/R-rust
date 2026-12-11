@@ -555,6 +555,20 @@ impl EnvFrame {
         }
     }
 
+    /// Exclude a binding by name, preserving aliases of its current value.
+    pub(crate) fn trace_except(&self, excluded: SymId, out: &mut Vec<ValueId>) {
+        let include =
+            |(name, binding): (SymId, Binding)| (name != excluded).then_some(binding.value);
+        match self {
+            Self::Hash(map) => out.extend(map.entries().filter_map(include)),
+            Self::List(bindings) => {
+                out.extend(bindings.as_slice().iter().copied().filter_map(include))
+            }
+            Self::Single(entry) => out.extend(include(*entry)),
+            Self::Empty => {}
+        }
+    }
+
     /// Collect every binding edge for GC tracing.
     pub fn trace_edges(&self, out: &mut Vec<ValueId>) {
         match self {

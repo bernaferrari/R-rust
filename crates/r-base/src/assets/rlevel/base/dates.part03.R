@@ -1,17 +1,13 @@
-# GNU's Date method lattice exactly — the calendar accessors decompose
-# through the POSIXlt arrangement exactly as the method dispatch arranges.
-weekdays.Date <- function(x, abbreviate = FALSE) {
-    lt <- as.POSIXlt(x)
-    wd <- lt$wday
-    names_full <- c("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
-    vapply(seq_along(wd), function(i) names_full[wd[i] + 1], character(1))
-}
-months.Date <- function(x, abbreviate = FALSE) {
-    lt <- as.POSIXlt(x)
-    mn <- lt$mon
-    names_full <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
-    vapply(seq_along(mn), function(i) names_full[mn[i] + 1], character(1))
-}
+weekdays <- function(x, abbreviate) UseMethod("weekdays")
+months <- function(x, abbreviate) UseMethod("months")
+quarters <- function(x, abbreviate) UseMethod("quarters")
+
+weekdays.Date <- function(x, abbreviate = FALSE)
+    format(x, ifelse(abbreviate, "%a", "%A"))
+
+months.Date <- function(x, abbreviate = FALSE)
+    format(x, ifelse(abbreviate, "%b", "%B"))
+
 quarters.Date <- function(x, abbreviate = FALSE) {
     lt <- as.POSIXlt(x)
     mn <- lt$mon

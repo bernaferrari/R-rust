@@ -37,6 +37,7 @@ pub struct RootSet<'a> {
 #[derive(Debug)]
 pub(crate) struct PackageReachability {
     roots: Vec<ValueId>,
+    base: Option<ValueId>,
     marks: Vec<u32>,
     frontier: HashSet<ValueId>,
 }
@@ -52,12 +53,21 @@ impl PackageReachability {
         // A package entry can alias the global environment. Treat it as
         // a dynamic root in either case.
         roots.retain(|&id| Some(id) != heap.packages.global_env_id);
+        let base = heap.packages.base_env_id;
+        if let Some((env, sym)) = heap.arena.last_value_binding
+            && Some(env) == base
+            && let Some(binding) = crate::env::lookup_in_frame(heap, env, sym)
+        {
+            worklist.push(binding.value);
+        }
+
         if roots.is_empty() {
             heap.arena.package_reachability = None;
             return;
         }
 
         if let Some(cache) = &heap.arena.package_reachability
+            && cache.base == base
             && cache.roots == roots
         {
             marks[..cache.marks.len()].copy_from_slice(&cache.marks);
@@ -112,6 +122,7 @@ impl PackageReachability {
             .map_or(0, |i| i + 1);
         heap.arena.package_reachability = Some(Self {
             roots,
+            base,
             marks: marks[..len].to_vec(),
             frontier,
         });
@@ -320,6 +331,16 @@ fn mark_reachable(
             weak_edges.push((*key, *value));
         }
         match &slot.body {
+            RObject::Environment { frame, enclos } if Some(id) == heap.packages.base_env_id => {
+                if let Some((base, sym)) = heap.arena.last_value_binding
+                    && base == id
+                {
+                    frame.trace_except(sym, worklist);
+                    worklist.push(*enclos);
+                } else {
+                    slot.body.trace_edges(worklist);
+                }
+            }
             // A compiled body is a strong edge of its closure. Following it
             // here also includes constant pools in the package snapshot and
             // in traces started by weak values or resurrected finalizer keys.
@@ -452,6 +473,33 @@ mod tests {
         items.push(stale);
         assert_eq!(collect(&mut heap, &roots).collected, 1);
         assert!(!heap.is_live(fresh));
+    }
+
+    #[test]
+    fn last_value_survives_cache_hits_and_releases_only_its_own_edge() {
+        let mut heap = Heap::new();
+        let base = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        heap.packages.base_env_id = Some(base);
+        let mut interner = crate::intern::SymbolInterner::new();
+        let shared = heap.alloc(RObject::Integer(vec![1]));
+        crate::env::define(&mut heap, base, interner.intern_symbol("keep"), shared).unwrap();
+        heap.set_last_value(&mut interner, shared);
+        collect_empty(&mut heap);
+
+        let child = heap.alloc(RObject::Integer(vec![2]));
+        let temporary = heap.alloc(RObject::List(vec![child]));
+        heap.set_last_value(&mut interner, temporary);
+        assert!(heap.arena.package_reachability.is_some());
+        collect_empty(&mut heap);
+        assert!(heap.is_live(temporary) && heap.is_live(child) && heap.is_live(shared));
+
+        // Rebuild the snapshot while .Last.value is the only owner.
+        heap.arena.package_reachability = None;
+        collect_empty(&mut heap);
+        heap.set_last_value(&mut interner, ValueId::NIL);
+        collect_empty(&mut heap);
+        assert!(!heap.is_live(temporary) && !heap.is_live(child));
+        assert!(heap.is_live(shared));
     }
 
     #[test]

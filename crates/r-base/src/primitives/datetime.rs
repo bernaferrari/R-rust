@@ -1205,62 +1205,6 @@ fn date_result(heap: &mut Heap, interner: &mut SymbolInterner, out: Vec<f64>) ->
     copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)
 }
 
-pub(super) fn weekdays_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    id: PrimitiveId,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let mut days = numeric_vector(heap, operands[0]);
-    // POSIXct input carries seconds — the calendar labels floor
-    // into days exactly as the Date conversion does.
-    if is_posixct_classed(heap, interner, operands[0]) {
-        days = days
-            .iter()
-            .map(|&s| {
-                if s.is_nan() {
-                    s
-                } else {
-                    (s as i64).div_euclid(86400) as f64
-                }
-            })
-            .collect();
-    }
-    let out: Vec<r_core::intern::InternedStr> = days
-        .iter()
-        .map(|&d| {
-            if d.is_nan() {
-                // GNU: quarters renders NA as the literal "QNA"
-                // while weekdays and months use the NA sentinel.
-                if id == QUARTERS {
-                    interner.intern_string("QNA")
-                } else {
-                    interner.intern_string("\0NA")
-                }
-            } else {
-                let day_count = d as i64;
-                let text = match id {
-                    WEEKDAYS => r_core::civil::WEEKDAY_NAMES
-                        [r_core::civil::weekday_of(day_count) as usize]
-                        .to_string(),
-                    MONTHS => {
-                        let (_, m, _) = r_core::civil::civil_from_days(day_count);
-                        r_core::civil::MONTH_NAMES[(m - 1) as usize].to_string()
-                    }
-                    _ => {
-                        let (_, m, _) = r_core::civil::civil_from_days(day_count);
-                        format!("Q{}", (m - 1) / 3 + 1)
-                    }
-                };
-                interner.intern_string(&text)
-            }
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
-}
-
 pub(super) fn as_posixct_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

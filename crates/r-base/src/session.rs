@@ -678,13 +678,6 @@ impl Session {
         self.eval_script_loop(&expressions)
     }
 
-    fn set_last_value(&mut self, value: ValueId) {
-        if let Some(base) = self.heap.packages.base_env_id {
-            let last_sym = self.interner.intern_symbol(".Last.value");
-            let _ = env::define_unlocked_internal(&mut self.heap, base, last_sym, value);
-        }
-    }
-
     fn eval_script_loop(&mut self, expressions: &[ValueId]) -> Result<String, SessionError> {
         for (expr_index, expr) in expressions.iter().enumerate() {
             let value = match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
@@ -713,7 +706,7 @@ impl Session {
             }
             // GNU updates `.Last.value` in baseenv after each top-level
             // expression completes.
-            self.set_last_value(value);
+            self.heap.set_last_value(&mut self.interner, value);
             // Primitive writes (cat/print/writeLines) and auto-printed
             // values interleave in evaluation order exactly as GNU's
             // stdout does — both append to the one output buffer.
@@ -793,7 +786,7 @@ impl Session {
                     text,
                 ))));
             }
-            self.set_last_value(last);
+            self.heap.set_last_value(&mut self.interner, last);
             self.drain_finalizers_into_output();
         }
         Ok(last)
@@ -881,7 +874,7 @@ impl Session {
                         full.error = Some(text);
                         return full;
                     }
-                    self.set_last_value(value);
+                    self.heap.set_last_value(&mut self.interner, value);
                     // Primitive writes accumulate in the output buffer; the
                     // auto-printed value joins them before the chunk is
                     // lifted — the interleave is evaluation order exactly.

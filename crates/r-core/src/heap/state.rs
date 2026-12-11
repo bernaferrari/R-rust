@@ -143,6 +143,9 @@ pub struct Arena {
     pub(crate) atomic_leaf_generations: Vec<u32>,
     /// Exact sequence summaries for dense vectors built by a range producer.
     pub(super) sequence_sums: std::collections::HashMap<ValueId, f64>,
+    /// The base binding updated after every top-level evaluation. Its
+    /// current value is traced separately from stable package edges.
+    pub(crate) last_value_binding: Option<(ValueId, crate::intern::SymId)>,
     pub(crate) package_reachability: Option<crate::gc::PackageReachability>,
     /// Canonical symbol objects keyed by their exact payload fields. The
     /// table is a reuse cache rather than a root: entries are validated
