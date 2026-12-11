@@ -28,7 +28,7 @@ fn main() {
     // session's chronological transcript rather than discarding stdout when
     // a later expression raises. eval_full preserves exactly that ordering.
     let mut session = r_runtime::value::session::Session::new();
-    session.heap.io.enable_host_process_capabilities();
+    session.enable_host_process_capabilities();
     let full = session.eval_full(&code);
     let failed = full.error.is_some();
     // Rscript's redirected transcript is a byte stream, not a Unicode

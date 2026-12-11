@@ -96,7 +96,12 @@ impl Session {
         session
     }
 
-    /// Evaluate R source with GNU's exact script contract: expressions
+    /// Grant process access to this trusted native script session.
+    /// A virtual filesystem or host path policy still forbids access.
+    pub fn enable_host_process_capabilities(&mut self) {
+        self.heap.io.enable_host_process_capabilities();
+    }
+
     /// Boundary maintenance after one top-level expression — the safe
     /// point where no evaluator locals exist, so the root set is exactly
     /// the session's reachable state. Collection runs when pressured or
@@ -259,7 +264,7 @@ impl Session {
                 .push((weakref, finalizer));
         }
         self.drain_finalizers_into_output();
-        self.take_output_capture().0
+        self.take_output_capture().stdout
     }
 
     /// Drain finalizers into the merged output contract used by eval_script
@@ -281,14 +286,20 @@ impl Session {
     /// Take the statement's console capture in both representations. The
     /// text lane is the long-standing embedder projection; the byte lane is
     /// authoritative for native Rprintf output that need not be valid UTF-8.
-    fn take_output_capture(&mut self) -> (String, Vec<u8>, String, String, Vec<u8>) {
-        (
-            std::mem::take(&mut self.heap.io.output),
-            std::mem::take(&mut self.heap.io.output_bytes),
-            std::mem::take(&mut self.heap.io.message_output),
-            std::mem::take(&mut self.heap.io.transcript),
-            std::mem::take(&mut self.heap.io.transcript_bytes),
-        )
+    fn take_output_capture(&mut self) -> OutputCapture {
+        let io = &mut self.heap.io;
+        OutputCapture {
+            stdout: std::mem::take(&mut io.output),
+            stdout_bytes: std::mem::take(&mut io.output_bytes),
+            messages: std::mem::take(&mut io.message_output),
+            transcript: std::mem::take(&mut io.transcript),
+            transcript_bytes: std::mem::take(&mut io.transcript_bytes),
+            message_ranges: io
+                .message_ranges
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default(),
+        }
     }
 
     /// Drain finalizers into the comprehensive stream contract. Finalizer
@@ -299,12 +310,10 @@ impl Session {
         append_capture_to_full(full, self.take_output_capture());
         for error in drain.errors {
             let line = format!("Error in finalizer: {error}\n");
-            full.stderr.push_str(&line);
-            append_full_output_text(full, &line);
+            full.append_diagnostic(&line);
         }
         if let Some(warnings) = drain.warnings {
-            full.stderr.push_str(&warnings);
-            append_full_output_text(full, &warnings);
+            full.append_diagnostic(&warnings);
         }
     }
 
@@ -749,7 +758,7 @@ impl Session {
             let visible = self.heap.eval.visible;
             self.run_task_callbacks(*expr, value, true, visible);
         }
-        Ok(self.take_output_capture().0)
+        Ok(self.take_output_capture().stdout)
     }
 
     /// Evaluate R source and return the final expression's value handle —
@@ -790,6 +799,30 @@ impl Session {
         Ok(last)
     }
 
+    /// Replay native bytes in emission order. A flush at every stream
+    /// change preserves that order when both descriptors share a sink.
+    pub fn eval_to_streams(
+        &mut self,
+        source: &str,
+        stdout: &mut impl std::io::Write,
+        stderr: &mut impl std::io::Write,
+    ) -> std::io::Result<bool> {
+        self.heap.io.message_ranges = Some(Vec::new());
+        let full = self.eval_full(source);
+        self.heap.io.message_ranges = None;
+        let mut cursor = 0;
+        for range in full.stderr_ranges.into_iter().flatten() {
+            stdout.write_all(&full.output_bytes[cursor..range.start])?;
+            stdout.flush()?;
+            cursor = range.end;
+            stderr.write_all(&full.output_bytes[range])?;
+            stderr.flush()?;
+        }
+        stdout.write_all(&full.output_bytes[cursor..])?;
+        stdout.flush()?;
+        Ok(full.error.is_none())
+    }
+
     /// Evaluate R source into the comprehensive result the host facade
     /// consumes: per-expression output chunks join stdout exactly as GNU's
     /// Rscript, deferred warnings and the final error render onto stderr,
@@ -798,14 +831,16 @@ impl Session {
     pub fn eval_full(&mut self, source: &str) -> FullEval {
         self.heap.io.output_bytes_emitted = 0;
         self.heap.io.output_capture_truncated = false;
-        let mut full = FullEval::default();
+        let mut full = FullEval {
+            stderr_ranges: self.heap.io.message_ranges.as_ref().map(|_| Vec::new()),
+            ..FullEval::default()
+        };
         let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner)
         {
             Ok(expressions) => expressions,
             Err(error) => {
                 let text = format!("{error}");
-                full.stderr.push_str(&format!("Error: {text}\n"));
-                append_full_output_text(&mut full, &format!("Error: {text}\n"));
+                full.append_diagnostic(&format!("Error: {text}\n"));
                 full.error = Some(text);
                 return full;
             }
@@ -842,8 +877,7 @@ impl Session {
                         append_capture_to_full(&mut full, self.take_output_capture());
                         self.drain_finalizers_into_full(&mut full);
                         let line = format!("Error: {text}\n");
-                        full.stderr.push_str(&line);
-                        append_full_output_text(&mut full, &line);
+                        full.append_diagnostic(&line);
                         full.error = Some(text);
                         return full;
                     }
@@ -861,8 +895,7 @@ impl Session {
                         self.drain_finalizers_into_full(&mut full);
                         let composed = self.compose_uncaught_error(&signal);
                         self.last_uncaught_error = Some(composed.clone());
-                        full.stderr.push_str(&composed);
-                        append_full_output_text(&mut full, &composed);
+                        full.append_diagnostic(&composed);
                         if self.catch_script_errors_enabled() {
                             continue;
                         }
@@ -874,8 +907,7 @@ impl Session {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         save_last_warning(&mut self.heap, &mut self.interner, &pending);
                         let block = format_warning_block(&pending);
-                        full.stderr.push_str(&block);
-                        append_full_output_text(&mut full, &block);
+                        full.append_diagnostic(&block);
                     }
                     // The statement's output and deferred-warning task are
                     // complete before finalizer cleanup runs. Its stdout and
@@ -901,8 +933,7 @@ impl Session {
                     append_capture_to_full(&mut full, self.take_output_capture());
                     self.drain_finalizers_into_full(&mut full);
                     let text = render_eval_error(&signal);
-                    full.stderr.push_str(&composed);
-                    append_full_output_text(&mut full, &composed);
+                    full.append_diagnostic(&composed);
                     // GNU prints an uncaught error first and then drains the
                     // deferred warning queue under the `In addition:` header.
                     // compile-time regex diagnostics depend on this ordering:
@@ -912,8 +943,7 @@ impl Session {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         save_last_warning(&mut self.heap, &mut self.interner, &pending);
                         let block = format!("In addition: {}", format_warning_block(&pending));
-                        full.stderr.push_str(&block);
-                        append_full_output_text(&mut full, &block);
+                        full.append_diagnostic(&block);
                     }
                     // GNU's non-interactive REPL jumps back to top level after
                     // rendering the error. catch.script.errors=TRUE keeps the
@@ -934,38 +964,52 @@ impl Session {
             let marker = "\n[captured console output truncated by runtime limit]";
             full.stdout.push_str(marker);
             full.stdout_bytes.extend_from_slice(marker.as_bytes());
-            append_full_output_text(&mut full, marker);
+            full.output.push_str(marker);
+            full.output_bytes.extend_from_slice(marker.as_bytes());
             full.emission_output.push_str(marker);
         }
         full
     }
 }
 
-/// Append valid-UTF-8 diagnostic or delimiter text to the chronological
-/// transcript in both projections. GNU's transcript itself is bytes; the
-/// String lane remains the embedder-facing projection.
-fn append_full_output_text(full: &mut FullEval, text: &str) {
-    full.output.push_str(text);
-    full.output_bytes.extend_from_slice(text.as_bytes());
+struct OutputCapture {
+    stdout: String,
+    stdout_bytes: Vec<u8>,
+    messages: String,
+    transcript: String,
+    transcript_bytes: Vec<u8>,
+    message_ranges: Vec<std::ops::Range<usize>>,
 }
 
-/// Append one drained console capture to every host-facing stream. The
-/// transcript chunk already carries stdout and message emissions in
-/// chronological order. `output` is that user-emission transcript plus the
-/// warning/error diagnostics eval_full appends at their task boundaries;
-/// `emission_output` deliberately remains the user-emission lane without
-/// those diagnostic renderings.
-fn append_capture_to_full(
-    full: &mut FullEval,
-    capture: (String, Vec<u8>, String, String, Vec<u8>),
-) {
-    let (chunk, chunk_bytes, messages, transcript, transcript_bytes) = capture;
-    full.stdout.push_str(&chunk);
-    full.stdout_bytes.extend_from_slice(&chunk_bytes);
-    full.stderr.push_str(&messages);
-    full.output.push_str(&transcript);
-    full.output_bytes.extend_from_slice(&transcript_bytes);
-    full.emission_output.push_str(&transcript);
+fn append_capture_to_full(full: &mut FullEval, capture: OutputCapture) {
+    let base = full.output_bytes.len();
+    if let Some(ranges) = &mut full.stderr_ranges {
+        ranges.extend(
+            capture
+                .message_ranges
+                .into_iter()
+                .map(|range| base + range.start..base + range.end),
+        );
+    }
+    full.stdout.push_str(&capture.stdout);
+    full.stdout_bytes.extend_from_slice(&capture.stdout_bytes);
+    full.stderr.push_str(&capture.messages);
+    full.output.push_str(&capture.transcript);
+    full.output_bytes
+        .extend_from_slice(&capture.transcript_bytes);
+    full.emission_output.push_str(&capture.transcript);
+}
+
+impl FullEval {
+    fn append_diagnostic(&mut self, text: &str) {
+        let start = self.output_bytes.len();
+        self.stderr.push_str(text);
+        self.output.push_str(text);
+        self.output_bytes.extend_from_slice(text.as_bytes());
+        if let Some(ranges) = &mut self.stderr_ranges {
+            ranges.push(start..self.output_bytes.len());
+        }
+    }
 }
 
 /// The comprehensive evaluation result the host facade consumes —
@@ -973,6 +1017,7 @@ fn append_capture_to_full(
 /// final value handle, and the rendered error when evaluation failed.
 #[derive(Debug, Default)]
 pub struct FullEval {
+    stderr_ranges: Option<Vec<std::ops::Range<usize>>>,
     /// print/cat/auto-print output — Rscript's stdout exactly.
     pub stdout: String,
     /// Byte-exact stdout for native hosts. This equals `stdout` for valid

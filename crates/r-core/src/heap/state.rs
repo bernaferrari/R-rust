@@ -407,7 +407,9 @@ pub struct IoState {
     pub output_bytes: Vec<u8>,
     /// GNU's message lane before it is drained onto stderr.
     pub message_output: String,
-    pub message_output_bytes: Vec<u8>,
+    /// Byte ranges in the current transcript when the host requests
+    /// separate, chronologically ordered streams.
+    pub message_ranges: Option<Vec<std::ops::Range<usize>>>,
     /// Chronological console transcript across stdout and message emissions.
     pub transcript: String,
     /// Byte-exact chronological transcript parallel to `transcript`. GNU's
@@ -650,8 +652,17 @@ impl IoState {
                 let before = self.message_output.len();
                 append(&mut self.message_output);
                 let added = self.message_output[before..].to_string();
-                self.message_output_bytes
-                    .extend_from_slice(added.as_bytes());
+                if !added.is_empty()
+                    && let Some(ranges) = &mut self.message_ranges
+                {
+                    let start = self.transcript_bytes.len();
+                    let end = start + added.len();
+                    if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
+                        last.end = end;
+                    } else {
+                        ranges.push(start..end);
+                    }
+                }
                 self.transcript_bytes.extend_from_slice(added.as_bytes());
                 self.transcript.push_str(&added);
             }

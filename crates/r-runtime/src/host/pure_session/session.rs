@@ -212,6 +212,22 @@ impl PureSession {
         Self::into_eval_output(self.eval_cancellable(code, cancellation))
     }
 
+    /// Evaluate a native script with ordered stdout and diagnostic writes.
+    /// Returns false on an R error after delivering its diagnostics.
+    pub fn eval_to_streams(
+        &mut self,
+        code: &str,
+        cancellation: &super::facade::HostCancellationToken,
+        stdout: &mut impl std::io::Write,
+        stderr: &mut impl std::io::Write,
+    ) -> std::io::Result<bool> {
+        self.begin_evaluation();
+        self.session.heap.limits.cancellation = Some(cancellation.shared_flag());
+        let result = self.session.eval_to_streams(code, stdout, stderr);
+        self.session.heap.limits.cancellation = None;
+        result
+    }
+
     /// Evaluate with cancellation and keep the stdout and stderr streams even on error.
     pub fn eval_cancellable(
         &mut self,
@@ -437,7 +453,7 @@ impl PureSession {
     /// Allow trusted native scripts to launch processes and change the host
     /// working directory. Confined, Android and Wasm sessions always refuse.
     pub fn enable_host_process_capabilities(&mut self) {
-        self.session.heap.io.enable_host_process_capabilities();
+        self.session.enable_host_process_capabilities();
     }
 
     /// Close the session — the pure world's heap is plain owned memory,

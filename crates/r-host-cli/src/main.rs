@@ -31,12 +31,9 @@ impl CliSession {
     fn is_input_complete(&mut self, code: &str) -> std::result::Result<bool, String> {
         self.session.is_input_complete(code)
     }
-    fn eval_cancellable(
-        &mut self,
-        code: &str,
-        token: &CancellationToken,
-    ) -> r_runtime::embed::RResult {
-        self.session.eval_cancellable(code, token)
+    fn eval_cancellable(&mut self, code: &str, token: &CancellationToken) -> io::Result<bool> {
+        self.session
+            .eval_to_streams(code, token, &mut io::stdout(), &mut io::stderr())
     }
     fn close(&mut self) {
         self.session.close();
@@ -551,10 +548,7 @@ fn main() -> Result<()> {
         let result = session.eval_cancellable(&command, &EVAL_TOKEN);
         EVAL_IN_PROGRESS.store(false, Ordering::Relaxed);
 
-        io::stdout().write_all(&result.stdout_bytes)?;
-        io::stdout().flush()?;
-        io::stderr().write_all(result.stderr.as_bytes())?;
-        if !interactive && matches!(result.typed, r_runtime::embed::RValue::Error(_)) {
+        if !result? && !interactive {
             session.close();
             // GNU's non-interactive top-level error epilogue.
             eprintln!("Execution halted");

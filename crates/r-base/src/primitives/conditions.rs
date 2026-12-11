@@ -1008,9 +1008,8 @@ pub(super) fn warning_builtin(
     Ok(heap.alloc(RObject::String(vec![interned])))
 }
 
-/// Signal GNU's simpleMessage/default-action pair for text already
-/// concatenated by message(). The condition carries the trailing newline;
-/// an un-muffled, unsuppressed message writes the visible line immediately.
+/// The message text already includes the optional line ending. Handlers
+/// and the default action must see exactly the same bytes.
 fn signal_simple_message_text(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1018,7 +1017,6 @@ fn signal_simple_message_text(
     caller_env: ValueId,
     explicit_call: Option<ValueId>,
 ) -> Result<(), RSignal> {
-    let condition_text = format!("{text}\n");
     if r_core::apply::has_condition_handlers(heap) {
         let call = match explicit_call {
             Some(c) if c != ValueId::NIL => c,
@@ -1027,7 +1025,7 @@ fn signal_simple_message_text(
         let condition = r_core::apply::make_condition(
             heap,
             interner,
-            &condition_text,
+            text,
             call,
             &["simpleMessage", "message", "condition"],
             None,
@@ -1038,7 +1036,6 @@ fn signal_simple_message_text(
     }
     if heap.conditions.message_suppressed == 0 {
         heap.io.emit_message(text);
-        heap.io.emit_message("\n");
     }
     Ok(())
 }
@@ -1049,70 +1046,78 @@ pub(super) fn message_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // message(...) concatenates paste0-style and writes one line to
-    // the message stream immediately — the harness merges streams
-    // in order, so direct output exactly matches GNU's interleave.
-    // Capture the message(...) call before evaluating nested argument
-    // expressions so conditionCall() matches GNU's `sys.call()` inside
-    // base::message().
     let msg_call = heap.eval.primitive_call;
-    let message_roots = heap.eval.eval_roots.frame();
-    message_roots.protect(args);
-    message_roots.protect(caller_env);
-    message_roots.protect(msg_call);
-    let raw = raw_args(heap, args);
-    if raw.len() == 1 {
-        let evaluated = eval(heap, interner, raw[0], caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        if is_condition(heap, interner, v) {
-            if r_core::apply::has_condition_handlers(heap)
-                && signal_with_muffle(heap, interner, v, caller_env, "muffleMessage")?
-            {
-                heap.eval.visible = false;
-                return Ok(ValueId::NIL);
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    roots.protect(msg_call);
+    // After ... only exact names match. Delay the controls until the
+    // message arguments have been forced, as in base::.makeMessage.
+    let mut domain = None;
+    let mut append_lf = None;
+    let mut dots = Vec::new();
+    for (expr, tag) in raw_args_tagged(heap, args) {
+        let name = pairlist_tag_text(heap, interner, tag);
+        let slot = match name.as_str() {
+            "domain" => &mut domain,
+            "appendLF" => &mut append_lf,
+            _ => {
+                dots.push(expr);
+                continue;
             }
-            if heap.conditions.message_suppressed == 0 {
-                let text = condition_text(heap, interner, v);
-                heap.io.emit_message(&text);
-                if !text.ends_with('\n') {
-                    heap.io.emit_message("\n");
-                }
+        };
+        if slot.replace(expr).is_some() {
+            return Err(EvalError::Condition(format!(
+                "formal argument \"{name}\" matched by multiple actual arguments"
+            ))
+            .into());
+        }
+    }
+    let mut text = String::new();
+    for &expr in &dots {
+        let evaluated = eval(heap, interner, expr, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        roots.protect(value);
+        if dots.len() == 1 && is_condition(heap, interner, value) {
+            if domain.is_some() || append_lf.is_some() {
+                signal_warning(
+                    heap,
+                    interner,
+                    "additional arguments ignored in message()",
+                    caller_env,
+                )?;
+            }
+            let muffled = r_core::apply::has_condition_handlers(heap)
+                && signal_with_muffle(heap, interner, value, caller_env, "muffleMessage")?;
+            if !muffled && heap.conditions.message_suppressed == 0 {
+                let body = condition_text(heap, interner, value);
+                heap.io.emit_message(&body);
             }
             heap.eval.visible = false;
             return Ok(ValueId::NIL);
         }
-        let v = if matches!(heap.object(v), Some(RObject::String(_))) || v == ValueId::NIL {
-            v
-        } else {
-            crate::primitives::coercion::coerce_character(heap, interner, v)?
-        };
-        let mut text = String::new();
-        for piece in string_vec(heap, interner, v) {
-            if piece != "\0NA" {
-                text.push_str(&piece);
+        if value != ValueId::NIL {
+            let strings = crate::primitives::coercion::coerce_character(heap, interner, value)?;
+            for piece in string_vec(heap, interner, strings) {
+                text.push_str(if piece == "\0NA" { "NA" } else { &piece });
             }
         }
-        signal_simple_message_text(heap, interner, &text, caller_env, Some(msg_call))?;
-        heap.eval.visible = false;
-        return Ok(ValueId::NIL);
     }
-    let mut text = String::new();
-    for expr in &raw {
-        let evaluated = eval(heap, interner, *expr, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        // GNU's paste0 arrangement exactly — non-character arguments
-        // coerce through as.character before concatenation, the numeric
-        // zero rendering "0" exactly as the coercion lattice arranges.
-        let v = if matches!(heap.object(v), Some(RObject::String(_))) || v == ValueId::NIL {
-            v
-        } else {
-            crate::primitives::coercion::coerce_character(heap, interner, v)?
-        };
-        for piece in string_vec(heap, interner, v) {
-            if piece != "\0NA" {
-                text.push_str(&piece);
-            }
-        }
+    if !dots.is_empty()
+        && let Some(expr) = domain
+    {
+        let value = eval(heap, interner, expr, caller_env)?;
+        force_if_promise(heap, interner, value)?;
+    }
+    let newline = if let Some(expr) = append_lf {
+        let value = eval(heap, interner, expr, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        gnu_boolean_scalar(heap, interner, value)?
+    } else {
+        true
+    };
+    if newline {
+        text.push('\n');
     }
     signal_simple_message_text(heap, interner, &text, caller_env, Some(msg_call))?;
     heap.eval.visible = false;
@@ -1371,7 +1376,7 @@ pub(super) fn global_handlers(
             signal_simple_message_text(
                 heap,
                 names,
-                &format!("pushing duplicate `{class}` handler on top of the stack"),
+                &format!("pushing duplicate `{class}` handler on top of the stack\n"),
                 caller_env,
                 None,
             )?;

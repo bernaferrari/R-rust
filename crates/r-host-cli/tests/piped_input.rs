@@ -49,3 +49,51 @@ fn uncaught_error_reports_the_call_chain_and_halt() {
         "Error in g() : x\nCalls: f -> g\nExecution halted\n"
     );
 }
+
+#[test]
+fn merged_streams_keep_warnings_and_messages_in_expression_order() {
+    use std::io::Read;
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_r-host-cli"))
+        .stdin(Stdio::piped())
+        .stdout(writer.try_clone().unwrap())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(
+        b"f <- function() warning('sample'); f(); print(1)\n{cat('A'); message('B'); cat('C')}\n"
+    ).unwrap();
+    let mut output = Vec::new();
+    reader.read_to_end(&mut output).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(output, b"Warning message:\nIn f() : sample\n[1] 1\nAB\nC");
+}
+
+#[test]
+fn separate_streams_preserve_the_diagnostic_channel() {
+    let result = run_script(b"cat('out'); message('err'); warning('sample'); print(1)\n");
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"out[1] 1\n");
+    assert_eq!(result.stderr, b"err\nWarning message:\nsample \n");
+}
+
+#[test]
+fn message_controls_and_condition_objects_keep_exact_line_endings() {
+    let result = run_script(
+        br#"
+message('A', domain=NA, appendLF=FALSE)
+message('B')
+message(NA_character_,NULL,1:2)
+message(simpleMessage('bare'))
+message('end')
+withCallingHandlers(message('text', appendLF=FALSE), message=function(m) {
+    print(conditionMessage(m))
+    invokeRestart('muffleMessage')
+})
+methods:::.message('hello', ' world')
+"#,
+    );
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"[1] \"text\"\n");
+    assert_eq!(result.stderr, b"AB\nNA12\nbareend\nhello world\n");
+}

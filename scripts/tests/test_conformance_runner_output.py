@@ -28,10 +28,12 @@ pub mod value {
             pub error: Option<()>,
             pub output_bytes: Vec<u8>,
         }
-        pub struct Session;
+        pub struct Session { trusted: bool }
         impl Session {
-            pub fn new() -> Self { Self }
+            pub fn new() -> Self { Self { trusted: false } }
+            pub fn enable_host_process_capabilities(&mut self) { self.trusted = true; }
             pub fn eval_full(&mut self, code: &str) -> Full {
+                assert!(self.trusted, "conformance scripts need explicit host opt-in");
                 let (error, transcript) = match code.strip_prefix("ERROR:") {
                     Some(bytes) => (Some(()), bytes),
                     None => (None, code),

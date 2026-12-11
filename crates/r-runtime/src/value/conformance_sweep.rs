@@ -96,7 +96,7 @@ fn conformance_sweep_cross_world() {
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("cannot read {name}: {error}"));
         let mut session = crate::value::session::Session::new();
-        session.heap.io.enable_host_process_capabilities();
+        session.enable_host_process_capabilities();
         match session.eval_script(&source) {
             Ok(output) => {
                 if normalize(&output) == normalize(&golden) {
@@ -183,7 +183,7 @@ fn sweep_case_diff_probe() {
     let source = std::fs::read_to_string(cases_dir.join(&name)).expect("case source");
     let golden = read_golden(cases_dir.parent().unwrap(), stem).expect("golden");
     let mut session = crate::value::session::Session::new();
-    session.heap.io.enable_host_process_capabilities();
+    session.enable_host_process_capabilities();
     match session.eval_script(&source) {
         Ok(output) => {
             println!("=== golden ===\n{golden}\n=== pure ===\n{output}\n=== end ===");
