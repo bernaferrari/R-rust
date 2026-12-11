@@ -545,21 +545,29 @@ pub fn library_primitive(
             }
         }
     };
-    let roots = heap.packages.lib_paths.clone();
-    let is_builtin = heap.packages.namespace_runtime.contains_key(&pkg_name)
-        && source::directory(heap, &pkg_name, &roots).is_none();
+    let frame = heap.eval.eval_roots.frame();
+    let mut option = |index: usize| -> EvalResult {
+        let Some(&expr) = raw.get(index) else {
+            return Ok(ValueId::NIL);
+        };
+        let value = eval(heap, interner, expr, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        frame.protect(value);
+        Ok(value)
+    };
+    let lib = option(1)?;
+    let pos = option(2)?;
+    let quiet = option(3)?;
+    let roots = if lib == ValueId::NIL {
+        heap.packages.lib_paths.clone()
+    } else {
+        string_vec(heap, interner, lib)
+    };
+    let pos = first_as_integer(heap, pos).max(2) as usize;
+    let quietly = first_as_logical(heap, quiet) == Some(1);
     let namespace = (|| {
-        if !is_builtin
-            && pkg_name != "grid"
-            && !heap.packages.package_registry.contains_key(&pkg_name)
-            && source::directory(heap, &pkg_name, &roots).is_none()
-        {
-            return Err(
-                EvalError::Condition(format!("there is no package called '{pkg_name}'")).into(),
-            );
-        }
-        source::attach_dependencies(heap, interner, &pkg_name)?;
-        load_namespace_impl(heap, interner, &pkg_name)
+        source::attach_dependencies(heap, interner, &pkg_name, &roots, caller_env)?;
+        source::load_checked(heap, interner, &pkg_name, &roots, None)
     })();
     let namespace = match namespace {
         Ok(namespace) => namespace,
@@ -574,8 +582,8 @@ pub fn library_primitive(
         .iter()
         .any(|name| name == &format!("package:{pkg_name}"));
     if !already {
-        attach_namespace_env(heap, interner, namespace, caller_env, 2)?;
-        if require_form {
+        attach_namespace_env(heap, interner, namespace, caller_env, pos)?;
+        if require_form && !quietly {
             heap.io
                 .emit_message(&format!("Loading required package: {pkg_name}\n"));
         }

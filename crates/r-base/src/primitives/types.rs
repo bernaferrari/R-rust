@@ -665,9 +665,14 @@ pub(super) fn typeof_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let type_name = match heap.object(operands[0]) {
+    let type_name = type_name(heap, operands[0]);
+    Ok(heap.alloc(RObject::String(vec![interner.intern_string(type_name)])))
+}
+
+pub(super) fn type_name(heap: &Heap, value: ValueId) -> &'static str {
+    match heap.object(value) {
         Some(RObject::Nil) => "NULL",
-        None if operands[0] == ValueId::EMPTY_ENV => "environment",
+        None if value == ValueId::EMPTY_ENV => "environment",
         None => "NULL",
         Some(RObject::Logical(_)) => "logical",
         Some(RObject::Integer(_)) => "integer",
@@ -691,8 +696,7 @@ pub(super) fn typeof_builtin(
         Some(RObject::External(_)) => "externalptr",
         Some(RObject::WeakRef { .. }) => "weakref",
         _ => "unknown",
-    };
-    Ok(heap.alloc(RObject::String(vec![interner.intern_string(type_name)])))
+    }
 }
 
 pub(super) fn is_vector_builtin(

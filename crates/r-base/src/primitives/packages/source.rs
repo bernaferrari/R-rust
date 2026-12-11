@@ -417,25 +417,56 @@ fn register_s3_directives(
     Ok(())
 }
 
+// GNU looks up the requested package in lib.loc, then appends the
+// session library path for its dependencies without changing .libPaths().
+fn dependency_roots(heap: &Heap, roots: &[String]) -> Vec<String> {
+    let mut paths = roots.to_vec();
+    for root in &heap.packages.lib_paths {
+        if !paths.contains(root) {
+            paths.push(root.clone());
+        }
+    }
+    paths
+}
+
 pub(super) fn attach_dependencies(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     package: &str,
+    roots: &[String],
+    caller_env: ValueId,
 ) -> Result<(), RSignal> {
-    let roots = heap.packages.lib_paths.clone();
-    let Some(dir) = directory(heap, package, &roots) else {
+    let Some(dir) = directory(heap, package, roots) else {
         return Ok(());
     };
-    let fields = description(heap, &dir)?;
-    for dependency in dependencies(fields.get("Depends")) {
-        if dependency.package != "R" {
-            load_checked(
-                heap,
-                interner,
-                &dependency.package,
-                &roots,
-                dependency.requirement.as_ref(),
-            )?;
+    let roots = dependency_roots(heap, roots);
+    let genv = heap.packages.global_env_id.unwrap_or(caller_env);
+    let mut seen = std::collections::HashSet::from([package.to_owned()]);
+    let mut pending = dependencies(description(heap, &dir)?.get("Depends"));
+    // Resolve the entire graph before touching the search path. Using an
+    // explicit stack keeps long or cyclic Depends chains off the wasm stack.
+    let mut resolved = Vec::new();
+    while let Some(dep) = pending.pop() {
+        if dep.package == "R" {
+            continue;
+        }
+        let ns = load_checked(
+            heap,
+            interner,
+            &dep.package,
+            &roots,
+            dep.requirement.as_ref(),
+        )?;
+        if seen.insert(dep.package.clone()) {
+            if let Some(dir) = directory(heap, &dep.package, &roots) {
+                pending.extend(dependencies(description(heap, &dir)?.get("Depends")));
+            }
+            resolved.push((dep.package, ns));
+        }
+    }
+    for (name, ns) in resolved.into_iter().rev() {
+        if !search_path_names(heap, interner, genv).contains(&format!("package:{name}")) {
+            attach_namespace_env(heap, interner, ns, caller_env, 2)?;
         }
     }
     Ok(())
@@ -473,7 +504,17 @@ pub(super) fn load_checked(
         ))
         .into());
     }
-    let result = load(heap, interner, package, &dir, roots, requirement);
+    let roots = dependency_roots(heap, roots);
+    let result = load(heap, interner, package, &dir, &roots, requirement);
+    if result.is_err() {
+        // Lazy databases register early to resolve namespace self references.
+        // A failed import or export must not leave that partial identity cached.
+        heap.packages.package_registry.remove(package);
+        heap.packages
+            .loaded_namespace_order
+            .retain(|name| name != package);
+        heap.packages.namespace_runtime.remove(package);
+    }
     heap.packages.loading_source_packages.remove(package);
     result
 }
@@ -591,7 +632,7 @@ fn load(
     saved.protect(imports);
     let namespace = env::new_environment(heap, imports);
     saved.protect(namespace);
-    let mut metadata = env::new_environment(heap, ValueId::EMPTY_ENV);
+    let metadata = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(metadata);
     let mut exports = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(exports);
@@ -643,20 +684,11 @@ fn load(
         // closure environments cross as NAMESPACESXP self references and must
         // resolve to this in-progress identity rather than a fresh substitute.
         heap.register_loaded_namespace(package, namespace);
-        if let Err(message) = crate::lazyload::install_namespace_database(
+        let (_, loaded_exports, _) = crate::lazyload::install_namespace_database(
             heap, interner, package, namespace, dir, exports,
         )
-        .map(|(loaded_metadata, loaded_exports, _)| {
-            metadata = loaded_metadata;
-            exports = loaded_exports;
-        }) {
-            heap.packages.package_registry.remove(package);
-            heap.packages
-                .loaded_namespace_order
-                .retain(|name| name != package);
-            heap.packages.namespace_runtime.remove(package);
-            return Err(EvalError::Condition(message).into());
-        }
+        .map_err(EvalError::Condition)?;
+        exports = loaded_exports;
     }
 
     if let Some(directives) = &directives {

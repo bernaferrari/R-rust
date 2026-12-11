@@ -35,3 +35,56 @@ cat("OK\n")
         .unwrap();
     assert_eq!(output, "OK\n");
 }
+
+#[test]
+fn alternate_library_loads_imports_and_attaches_depends() {
+    let mut session = Session::new();
+    r_core::vfile::enable_browser_files(&mut session.heap);
+    for (name, dependencies, namespace, code) in [
+        (
+            "ShipImport",
+            "",
+            "export(answer)",
+            "answer <- function() 7L",
+        ),
+        ("ShipDep", "", "export(dep)", "dep <- function() 8L"),
+        (
+            "ShipTop",
+            "Imports: ShipImport (>= 1.0)\nDepends: ShipDep",
+            "importFrom(ShipImport, answer)\nexport(run)",
+            "run <- function() answer()",
+        ),
+        (
+            "ShipBroken",
+            "Imports: ShipImport (>= 2.0)",
+            "importFrom(ShipImport, answer)\nexport(run)",
+            "run <- function() answer()",
+        ),
+    ] {
+        let description = format!("Package: {name}\nVersion: 1.0\n{dependencies}\n");
+        for (path, content) in [
+            ("DESCRIPTION", description.as_str()),
+            ("NAMESPACE", namespace),
+            ("R/f.R", code),
+        ] {
+            r_core::vfile::import_browser_file(
+                &mut session.heap,
+                &format!("alternate/{name}/{path}"),
+                content.as_bytes().to_vec(),
+            )
+            .unwrap();
+        }
+    }
+    let output = session
+        .eval_script(include_str!("fixtures/alternate-library.R"))
+        .unwrap();
+    assert_eq!(output, include_str!("fixtures/alternate-library.out"));
+    session
+        .eval_script(
+            r#"
+        stopifnot(!requireNamespace("ShipBroken", lib.loc="alternate", quietly=TRUE))
+        stopifnot(!isNamespaceLoaded("ShipBroken"), run() == 7L)
+    "#,
+        )
+        .unwrap();
+}

@@ -1182,3 +1182,69 @@ pub(super) fn as_raw_builtin(
     };
     Ok(heap.alloc(RObject::Raw(out)))
 }
+
+/// as.name uses only the first atomic element. Avoid materializing a
+/// character vector for the unused tail, especially on wasm.
+pub(super) fn coerce_symbol(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> EvalResult {
+    let mode = types::type_name(heap, value);
+    let text = match heap.object(value) {
+        Some(RObject::Symbol { .. }) => return Ok(value),
+        Some(RObject::String(_)) => value,
+        Some(
+            RObject::Logical(_)
+            | RObject::Integer(_)
+            | RObject::Real(_)
+            | RObject::Complex(_)
+            | RObject::Raw(_),
+        ) => {
+            if vector_length(heap, value) == Some(0) {
+                return Err(EvalError::Condition(format!(
+                    "invalid data of mode '{mode}' (too short)"
+                ))
+                .into());
+            }
+            let first = subset::extract_element_at(heap, value, 0)?;
+            coerce_character(heap, interner, first)?
+        }
+        _ if value == ValueId::NIL => {
+            return Err(
+                EvalError::TypeError("invalid type/length (symbol/0) in vector allocation").into(),
+            );
+        }
+        Some(RObject::Nil | RObject::List(_) | RObject::Pairlist { .. }) => {
+            let n = vector_length(heap, value).unwrap_or(0);
+            return Err(EvalError::Condition(format!(
+                "invalid type/length (symbol/{n}) in vector allocation"
+            ))
+            .into());
+        }
+        Some(RObject::Language { .. } | RObject::Expression(_)) => {
+            let kind = if mode == "expression" { "list" } else { mode };
+            return Err(EvalError::Condition(format!(
+                "'{kind}' object cannot be coerced to type 'symbol'"
+            ))
+            .into());
+        }
+        _ => {
+            return Err(EvalError::Condition(format!(
+                "cannot coerce type '{mode}' to vector of type 'symbol'"
+            ))
+            .into());
+        }
+    };
+    let name = string_operand(heap, interner, text).ok_or(EvalError::TypeError(
+        "invalid data of mode 'character' (too short)",
+    ))?;
+    if name.is_empty() {
+        return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
+    }
+    Ok(heap.alloc(RObject::Symbol {
+        name: interner.intern_symbol(if name == "\0NA" { "NA" } else { &name }),
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    }))
+}

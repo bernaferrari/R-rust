@@ -1449,9 +1449,9 @@ attachNamespace <- function(ns, pos = 2L, ...) {
 }
 loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
 isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
-library <- function(package, ...) {
-    pkg <- substitute(package)
-    res <- .Internal(library(substitute(package)))
+library <- function(package, help, pos = 2L, lib.loc = NULL, character.only = FALSE, logical.return = FALSE, warn.conflicts, quietly = FALSE, ...) {
+    pkg <- if (character.only) package else substitute(package)
+    res <- if (logical.return) .Internal(require(identity(pkg), lib.loc, pos, TRUE)) else .Internal(library(identity(pkg), lib.loc, pos, quietly))
     pkg_name <- if (is.symbol(pkg)) as.character(pkg) else if (is.character(pkg) && length(pkg) == 1L) pkg else \"\"
     if (nzchar(pkg_name) && isNamespaceLoaded(\"methods\") && !identical(pkg_name, \"methods\") && paste0(\"package:\", pkg_name) %in% search()) {
         env <- as.environment(paste0(\"package:\", pkg_name))
@@ -1459,9 +1459,9 @@ library <- function(package, ...) {
     }
     invisible(res)
 }
-require <- function(package, ...) {
-    pkg <- substitute(package)
-    res <- .Internal(require(substitute(package)))
+require <- function(package, lib.loc = NULL, quietly = FALSE, warn.conflicts, character.only = FALSE, ...) {
+    pkg <- if (character.only) package else substitute(package)
+    res <- .Internal(require(identity(pkg), lib.loc, 2L, quietly))
     pkg_name <- if (is.symbol(pkg)) as.character(pkg) else if (is.character(pkg) && length(pkg) == 1L) pkg else \"\"
     if (isTRUE(res) && nzchar(pkg_name) && isNamespaceLoaded(\"methods\") && !identical(pkg_name, \"methods\") && paste0(\"package:\", pkg_name) %in% search()) {
         env <- as.environment(paste0(\"package:\", pkg_name))

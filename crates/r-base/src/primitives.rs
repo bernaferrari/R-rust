@@ -2998,17 +2998,8 @@ fn call_primitive_cold(
         }
         MATCHCALL => matchcall_primitive(heap, interner, args, caller_env),
         AS_NAME => {
-            // GNU's as.name/as.symbol — the character string becomes a
-            // symbol object exactly as the primitive coercion.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            match string_operand(heap, interner, operands[0]) {
-                Some(text) => Ok(heap.alloc(RObject::Symbol {
-                    name: interner.intern_symbol(&text),
-                    value: ValueId::NIL,
-                    internal: ValueId::NIL,
-                })),
-                None => Err(EvalError::TypeError("as.name requires a character argument").into()),
-            }
+            coercion::coerce_symbol(heap, interner, operands[0])
         }
         PARENT_FRAME => evaluation::parent_frame_builtin(heap, interner, args, caller_env),
         IS_FUNCTION => {
