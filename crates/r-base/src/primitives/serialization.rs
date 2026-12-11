@@ -349,6 +349,23 @@ pub fn data_primitive(
         }
         cursor = cdr;
     }
+    // Match requests only against enumerated filenames. A dataset argument
+    // never becomes a path, even if it contains host path separators.
+    let mut sources = std::collections::BTreeMap::new();
+    if let Some(package) = package_filter.as_deref()
+        && let Some(dir) =
+            packages::source_package_directory(heap, package, &heap.packages.lib_paths)
+        && !dir.starts_with(crate::assets::BAKED_LIBRARY_ROOT)
+    {
+        let data_dir = format!("{dir}/data");
+        for file in packages::source_files(heap, &data_dir)? {
+            if let Some((stem, _)) = file.rsplit_once('.') {
+                sources
+                    .entry(stem.to_owned())
+                    .or_insert((data_dir.clone(), file));
+            }
+        }
+    }
     if names.is_empty() {
         let mut rows: Vec<(String, String)> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -359,6 +376,14 @@ pub fn data_primitive(
             for item in crate::datasets::dataset_names() {
                 if seen.insert(("datasets".to_string(), item.to_string())) {
                     rows.push(("datasets".to_string(), item.to_string()));
+                }
+            }
+        }
+        if let Some(package) = &package_filter {
+            for item in sources.keys() {
+                let row = (package.clone(), item.clone());
+                if seen.insert(row.clone()) {
+                    rows.push(row);
                 }
             }
         }
@@ -427,21 +452,37 @@ pub fn data_primitive(
             };
             let sym = interner.intern_symbol(name);
             if let Some(binding) = r_core::env::lookup_in_frame(heap, data_env, sym) {
-                value = force_if_promise(heap, interner, binding.value).ok();
-                if value.is_some() {
-                    break;
-                }
+                value = Some(force_if_promise(heap, interner, binding.value)?);
+                break;
             }
         }
-        let value = match value {
-            Some(value) => value,
-            None => crate::datasets::load_dataset(heap, interner, name, caller_env)
-                .ok_or(RSignal::Error(EvalError::TypeError("dataset not found")))?,
-        };
-        let sym = interner.intern_symbol(name);
-        r_core::env::define(heap, envir, sym, value)
-            .map_err(|_| RSignal::Error(EvalError::TypeError("cannot add binding")))?;
         loaded.push(interner.intern_string(name));
+        if value.is_none()
+            && let Some((dir, file)) = sources.get(name)
+        {
+            packages::eval_source_file(heap, interner, dir, file, envir)?;
+            continue;
+        }
+        if value.is_none()
+            && package_filter
+                .as_deref()
+                .is_none_or(|pkg| pkg == "datasets")
+        {
+            value = crate::datasets::load_dataset(heap, interner, name, caller_env);
+        }
+        if let Some(value) = value {
+            let sym = interner.intern_symbol(name);
+            r_core::env::define(heap, envir, sym, value)
+                .map_err(|_| RSignal::Error(EvalError::TypeError("cannot add binding")))?;
+        } else {
+            let (left, right) = attributes::squote_marks(heap, interner);
+            conditions::signal_warning(
+                heap,
+                interner,
+                &format!("data set {left}{name}{right} not found"),
+                caller_env,
+            )?;
+        }
     }
     // GNU returns the loaded names invisibly — the visibility flag drops
     // exactly as the central invisible-returning discipline encodes.

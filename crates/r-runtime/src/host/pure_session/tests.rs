@@ -2867,6 +2867,8 @@ fn filesystem_package_loads_and_evaluates() {
     .expect("description");
     std::fs::write(r_dir.join("tiny.R"), "tiny_value <- function() 42L\n").expect("source");
 
+    std::fs::create_dir_all(library.join("tiny/data")).unwrap();
+    std::fs::write(library.join("tiny/data/tiny_data.R"), "tiny_data <- 55L\n").unwrap();
     let mut session = PureSession::new();
     session.configure_android_runtime(&crate::host::facade::AndroidRuntimePaths::new(
         root.join("files").to_string_lossy().into_owned(),
@@ -2881,14 +2883,79 @@ fn filesystem_package_loads_and_evaluates() {
             .ends_with("tiny")
     );
     session.load_package("tiny").expect("library should load");
-    let result = session.eval("tiny_value()");
-    assert_eq!(
-        result.output.trim(),
-        "[1] 42",
-        "eval output: {}",
-        result.output
-    );
+    assert_eq!(session.eval_output("tiny_value()").unwrap(), "[1] 42\n");
+    let listing = session
+        .eval_output(
+            "class(data(package='tiny'))
+         unname(data(package='tiny')$results[,'Item'])
+         data('tiny_data',package='tiny')
+         tiny_data",
+        )
+        .unwrap();
+    assert_eq!(listing, "[1] \"packageIQR\"\n[1] \"tiny_data\"\n[1] 55\n");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn parallel_sessions_keep_package_data_dispatch_and_output_isolated() {
+    fn exercise(value: i32) {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+        session.import_file(
+            "lib/tiny/DESCRIPTION",
+            b"Package: tiny\nVersion: 0.0.1\nTitle: Tiny\n",
+        );
+        session.import_file(
+            "lib/tiny/NAMESPACE",
+            b"export(tiny_generic)\nS3method(tiny_generic,tinything)\n",
+        );
+        let code = format!(
+            "tiny_generic <- function(x) UseMethod('tiny_generic')\n\
+             tiny_generic.tinything <- function(x) {value}L\n"
+        );
+        session.import_file("lib/tiny/R/tiny.R", code.as_bytes());
+        let data = format!("tiny_data <- {value}L\nextra <- tiny_data + 1L\n");
+        session.import_file("lib/tiny/data/tiny_data.R", data.as_bytes());
+        session.eval_output(".libPaths('lib')").unwrap();
+        session.load_package("tiny").unwrap();
+        let scalar = format!("[1] {value}\n");
+        let dispatched = session
+            .eval_output("tiny_generic(structure(1,class='tinything'))")
+            .unwrap();
+        assert_eq!(dispatched, scalar);
+        let output = session
+            .eval_output(
+                "class(data(package='tiny'))
+             unname(data(package='tiny')$results[,'Item'])
+             e <- new.env()
+             data('tiny_data',package='tiny',envir=e)
+             e$tiny_data
+             e$extra
+             exists('tiny_data',inherits=FALSE)",
+            )
+            .unwrap();
+        assert_eq!(
+            output,
+            format!(
+                "[1] \"packageIQR\"\n[1] \"tiny_data\"\n{scalar}[1] {}\n[1] FALSE\n",
+                value + 1
+            )
+        );
+        let missing = session
+            .eval_output(
+                "suppressWarnings(data('iris','../R/tiny',package='tiny',envir=e))
+             sort(ls(e))",
+            )
+            .unwrap();
+        assert_eq!(missing, "[1] \"extra\"     \"tiny_data\"\n");
+        assert_eq!(session.eval_output("e$tiny_data").unwrap(), scalar);
+    }
+    let workers: Vec<_> = (100..104)
+        .map(|value| std::thread::spawn(move || exercise(value)))
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
 }
 
 #[test]

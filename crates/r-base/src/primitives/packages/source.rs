@@ -542,6 +542,59 @@ fn resident_virtual_files(heap: &Heap, dir: &str) -> Vec<String> {
     out
 }
 
+pub(in crate::primitives) fn source_files(
+    heap: &Heap,
+    dir: &str,
+) -> Result<Vec<String>, EvalError> {
+    let resident_files = resident_virtual_files(heap, dir);
+    let mut files = if !resident_files.is_empty() {
+        resident_files
+    } else if heap.io.browser_files_enabled {
+        vfile::browser_entries(heap, dir)
+            .into_iter()
+            .filter(|(name, directory)| !directory && !name.contains('/'))
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+    } else {
+        let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), dir)
+            .ok_or(EvalError::TypeError("package source path refused"))?;
+        std::fs::read_dir(host)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
+    };
+    files.retain(|name| name.ends_with(".R") || name.ends_with(".r"));
+    files.sort_unstable();
+
+    Ok(files)
+}
+
+pub(in crate::primitives) fn eval_source_file(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    dir: &str,
+    file: &str,
+    target: ValueId,
+) -> Result<(), RSignal> {
+    let text = vfile::read_to_string(heap, &format!("{dir}/{file}")).map_err(|error| {
+        EvalError::Condition(format!("cannot read package source {file}: {error}"))
+    })?;
+    let expressions =
+        r_core::parser::parse_native_expressions(&text, heap, interner).map_err(|error| {
+            EvalError::Condition(format!("cannot parse package source {file}: {error}"))
+        })?;
+    let batch = heap.eval.eval_roots.frame();
+    for expression in &expressions {
+        batch.protect(*expression);
+    }
+    for expression in expressions {
+        eval(heap, interner, expression, target)?;
+    }
+    Ok(())
+}
+
 fn load(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -600,27 +653,7 @@ fn load(
         }
     };
     let r_dir = format!("{dir}/R");
-    let resident_files = resident_virtual_files(heap, &r_dir);
-    let mut files = if !resident_files.is_empty() {
-        resident_files
-    } else if heap.io.browser_files_enabled {
-        vfile::browser_entries(heap, &r_dir)
-            .into_iter()
-            .filter(|(name, directory)| !directory && !name.contains('/'))
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>()
-    } else {
-        let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &r_dir)
-            .ok_or(EvalError::TypeError("package source path refused"))?;
-        std::fs::read_dir(host)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect()
-    };
-    files.retain(|name| name.ends_with(".R") || name.ends_with(".r"));
-    files.sort_unstable();
+    let files = source_files(heap, &r_dir)?;
 
     let base = heap
         .packages
@@ -724,20 +757,7 @@ fn load(
         }
     }
     for file in files.iter().filter(|_| !use_lazy_database) {
-        let text = vfile::read_to_string(heap, &format!("{r_dir}/{file}")).map_err(|error| {
-            EvalError::Condition(format!("cannot read package source {file}: {error}"))
-        })?;
-        let expressions =
-            r_core::parser::parse_native_expressions(&text, heap, interner).map_err(|error| {
-                EvalError::Condition(format!("cannot parse package source {file}: {error}"))
-            })?;
-        let batch = heap.eval.eval_roots.frame();
-        for expression in &expressions {
-            batch.protect(*expression);
-        }
-        for expression in expressions {
-            eval(heap, interner, expression, namespace)?;
-        }
+        eval_source_file(heap, interner, &r_dir, file, namespace)?;
     }
     if let Some(directives) = &directives {
         for name in &directives.exports {

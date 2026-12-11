@@ -1,5 +1,5 @@
 mod source;
-pub(super) use source::directory as source_package_directory;
+pub(super) use source::{directory as source_package_directory, eval_source_file, source_files};
 
 use super::*;
 

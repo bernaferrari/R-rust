@@ -33,3 +33,28 @@ try {
 } finally {
   session.free();
 }
+
+// Use a fresh virtual library so package paths cannot affect the scans above.
+const isolated = new WasmRSession();
+try {
+  const files = {
+    DESCRIPTION: 'Package: tiny\nVersion: 0.0.1\nTitle: Tiny\n',
+    NAMESPACE: 'export(tiny_generic)\nS3method(tiny_generic,tinything)\n',
+    'R/tiny.R': "tiny_generic <- function(x) UseMethod('tiny_generic')\ntiny_generic.tinything <- function(x) 42L\n",
+    'data/tiny_data.R': 'tiny_data <- 55L\n',
+  };
+  for (const [path, code] of Object.entries(files)) {
+    isolated.import_file('lib/tiny/' + path, Buffer.from(code));
+  }
+  assert.equal(isolated.eval_checked(`
+    .libPaths('lib')
+    library(tiny)
+    class(data(package='tiny'))
+    unname(data(package='tiny')$results[,'Item'])
+    data('tiny_data', package='tiny')
+    tiny_data
+    tiny_generic(structure(1, class='tinything'))
+  `), '[1] "packageIQR"\n[1] "tiny_data"\n[1] 55\n[1] 42\n');
+} finally {
+  isolated.free();
+}
