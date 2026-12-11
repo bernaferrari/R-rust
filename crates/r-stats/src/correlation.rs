@@ -156,7 +156,7 @@ pub fn native(
             } else if policy == 4 && rows.iter().any(|&r| xx[r].is_nan() || yy[r].is_nan()) {
                 NA
             } else {
-                let (value, zero) = pair(xx, yy, &rows, kendall, policy == 3, correlation);
+                let (value, zero) = pair(xx, yy, &rows, kendall, policy, correlation);
                 zero_sd |= zero;
                 value
             };
@@ -180,9 +180,10 @@ fn pair(
     y: &[f64],
     rows: &[usize],
     kendall: bool,
-    pairwise: bool,
+    policy: i32,
     correlation: bool,
 ) -> (f64, bool) {
+    let pairwise = policy == 3;
     let (mut sum, mut vx, mut vy) = (0.0, 0.0, 0.0);
     if kendall {
         let sign = |a: f64, b: f64| {
@@ -217,9 +218,18 @@ fn pair(
         for &r in rows {
             let dx = x[r] - mx;
             let dy = y[r] - my;
-            sum += dx * dy;
-            vx += dx * dx;
-            vy += dy * dy;
+            // The pinned GNU build contracts the filtered loops in
+            // cov.c, while the unfiltered "everything" loop rounds the
+            // products separately. This affects StructTS initial scaling.
+            if policy == 4 {
+                sum += dx * dy;
+                vx += dx * dx;
+                vy += dy * dy;
+            } else {
+                sum = dx.mul_add(dy, sum);
+                vx = dx.mul_add(dx, vx);
+                vy = dy.mul_add(dy, vy);
+            }
         }
         let n1 = (rows.len() - 1) as f64;
         sum /= n1;

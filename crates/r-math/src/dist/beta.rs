@@ -1464,8 +1464,8 @@ mod tests {
     /// compiled standalone (clang -O2 with its default FMA contraction, and
     /// a counting unif_rand): every iteration consumes exactly one (u1, u2)
     /// pair and the accept/reject decisions match on all sequences below.
-    /// Expected bits are the port's own deterministic output (pure-Rust
-    /// libm, IEEE ops and mul_add are platform-stable).
+    /// Expected bits come from the pinned GNU rbeta.c compiled with
+    /// clang -O2 on arm64 macOS using the same system libm as sysmath.
     #[test]
     fn rbeta_consumption_order_matches_c_reference() {
         let mut ms_state = crate::state::MathState::default();
@@ -1549,7 +1549,7 @@ mod tests {
                 "BB s > t break",
                 2.0, 5.0,
                 &[0.36930567779794926, 0.96001240144484012],
-                2, 0x3fcc8b9f26b71c37,
+                2, 0x3fcc8b9f26b71c38,
             ),
             (
                 "BB shapes 1+eps (contracted init)",
@@ -1567,7 +1567,7 @@ mod tests {
                 "BB do-while exit (a = b = 2.5)",
                 2.5, 2.5,
                 &[0.8566246498042307, 0.62739101974931322],
-                2, 0x3fe830a4573f71aa,
+                2, 0x3fe830a4573f71a9,
             ),
             (
                 "point mass (0,0): single uniform",

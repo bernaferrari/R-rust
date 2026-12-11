@@ -187,7 +187,7 @@ jobs:
               "features": ["r-runtime/default", "r-runtime/renderplot-device"],
               "numerical_backend": "faer",
               "device": "owned renderplot scene",
-              "package_policies": ["native/default", "portable/explicit-empty"],
+              "package_policies": ["native/default", "native/empty-roots", "portable/browser-files"],
               "host_rscript": shutil.which("Rscript"),
               "r_home": os.environ.get("R_HOME"),
               "timeout_seconds": 2400,
@@ -203,6 +203,9 @@ jobs:
           --cwd "$PWD" --timeout 2400 --separate-streams --
           scripts/cargo_dev.sh test -p r-runtime --release
           --features renderplot-device --lib
+          --test package_startup --test package_reset --test package_callbacks
+          --test namespace_queries --test s4_namespace
+          --test condition_dispatch --test auto_print_dispatch
 
       - name: Upload durable public package evidence
         if: always()
@@ -248,6 +251,10 @@ jobs:
         run: |
           bash scripts/install_r_oracle.sh
           echo "${{ steps.oracle.outputs.cache_dir }}/bin" >> "$GITHUB_PATH"
+
+      - name: Record platform-sensitive GNU numerical references
+        if: matrix.shard == 0
+        run: Rscript --vanilla scripts/numerical_oracle.R
 
       - name: Exact-oracle conformance parity
         env:
