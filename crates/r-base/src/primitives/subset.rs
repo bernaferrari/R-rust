@@ -143,9 +143,8 @@ pub fn extract_s3_dispatch(
     for (index, cls) in classes.iter().enumerate() {
         let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
-        let selected =
-            dispatch::resolve_s3_method(heap, interner, caller_env, sym)?.map(|(method, _)| method);
-        if let Some(method) = selected
+        let selected = dispatch::resolve_s3_method(heap, interner, caller_env, sym)?;
+        if let Some((method, _)) = selected
             && matches!(heap.object(method), Some(RObject::Closure { .. }))
         {
             // GNU's primitive-method dispatch exactly: `[` and `[[`
@@ -157,20 +156,10 @@ pub fn extract_s3_dispatch(
             let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
             let remaining = classes[index + 1..].to_vec();
             heap.eval.s3_dispatch.push((generic, source, remaining));
-            // The original argument chain rides the method call
-            // exactly as GNU arranges — the object pre-forced, the
-            // subscripts lazy with their tags untouched.  The selected
-            // closure heads the call itself exactly as the internal
-            // generic's direct invocation arranges, the namespace-held
-            // method never re-resolving through the caller chain.
-            let call = heap.alloc(RObject::Language {
-                car: method,
-                cdr: args,
-                tag: ValueId::NIL,
-            });
-            let result = eval(heap, interner, call, caller_env);
+            let result =
+                dispatch::apply_primitive_method(heap, interner, method, args, caller_env, sym);
             heap.eval.s3_dispatch.pop();
-            return Ok(Some(force_if_promise(heap, interner, result?)?));
+            return result.map(Some);
         }
     }
     Ok(None)
@@ -195,7 +184,8 @@ pub fn subset_primitive(
         return Ok(result);
     }
     let raw_count = raw_args(heap, args).len();
-    if raw_count >= 2
+    if dispatch
+        && raw_count >= 2
         && let Some(dispatched) =
             extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[.")?
     {
@@ -774,6 +764,76 @@ fn multi_subscript_subset(
     array_subset_nd(heap, interner, object, subscripts, drop, caller_env)
 }
 
+// A missing row produces NA values. An undefined column instead rejects
+// the entire selection, for both x[j] and x[i, j].
+fn frame_columns(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    index: ValueId,
+    ncol: usize,
+    names: &[String],
+) -> Result<Vec<usize>, RSignal> {
+    let numeric = |values: &[i32]| -> Result<Vec<usize>, RSignal> {
+        if values
+            .iter()
+            .any(|&v| v < 0 && v != r_core::object::NA_INTEGER)
+            && values
+                .iter()
+                .any(|&v| v > 0 || v == r_core::object::NA_INTEGER)
+        {
+            return Err(EvalError::Condition(
+                "only 0's may be mixed with negative subscripts".into(),
+            )
+            .into());
+        }
+        if values.iter().any(|&v| v > 0 && v as usize > ncol) {
+            return Err(EvalError::Condition("undefined columns selected".into()).into());
+        }
+        array_integer_positions(values, ncol)
+    };
+    let positions: Vec<usize> = match heap.object(index) {
+        Some(RObject::Nil) => Vec::new(),
+        Some(RObject::String(values)) => values
+            .iter()
+            .map(|v| {
+                let text = interner.string_text(*v);
+                names
+                    .iter()
+                    .position(|n| !text.is_empty() && text != "\0NA" && n == text)
+                    .unwrap_or(usize::MAX)
+            })
+            .collect(),
+        Some(RObject::Integer(values)) => numeric(values)?,
+        Some(RObject::Real(values)) => {
+            let indices: Vec<_> = values
+                .iter()
+                .map(|&v| {
+                    if !v.is_finite() {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        v.max(-f64::from(i32::MAX)) as i32
+                    }
+                })
+                .collect();
+            numeric(&indices)?
+        }
+        Some(RObject::Logical(values)) if values.is_empty() => Vec::new(),
+        Some(RObject::Logical(values)) => (0..ncol.max(values.len()))
+            .filter_map(|i| match values[i % values.len()] {
+                0 => None,
+                r_core::object::NA_INTEGER => Some(usize::MAX),
+                _ => Some(i),
+            })
+            .collect(),
+        _ if index == ValueId::NIL => Vec::new(),
+        _ => return Err(EvalError::TypeError("unsupported subscript type").into()),
+    };
+    if positions.iter().any(|&p| p >= ncol) {
+        return Err(EvalError::Condition("undefined columns selected".into()).into());
+    }
+    Ok(positions)
+}
+
 /// Matrix two-index subsetting: `x[i, j]` where either index may be the
 /// missing sentinel meaning the whole extent. Column-major linearization —
 /// element (r, c) lives at c*nrow + r zero-based, GNU exactly. Result keeps
@@ -907,24 +967,15 @@ pub fn data_frame_matrix_subset(
     let row_subscript_missing = is_missing_arg(heap, interner, raw[1]);
     let (rows_raw, _) = resolve(heap, interner, raw[1], nrow, &row_name_texts)?;
     let rows = complement(rows_raw, nrow);
-    let (cols_raw, cols_character) = resolve(heap, interner, raw[2], ncol, &col_names)?;
-    // GNU's `[.data.frame` character-column lattice exactly: unlike `$`,
-    // bracket selection never partial-matches and an unmatched name is an
-    // undefined-columns error rather than an NA column. Row-name misses
-    // still carry the ordinary NA-row arrangement.
-    if cols_character && cols_raw.contains(&usize::MAX) {
-        if heap.eval.primitive_call != ValueId::NIL {
-            let method_call = r_core::eval::rewrite_call_head(
-                heap,
-                interner,
-                heap.eval.primitive_call,
-                "[.data.frame",
-            );
-            r_core::eval::set_error_call(heap, interner, method_call);
-        }
-        return Err(EvalError::Condition("undefined columns selected".to_string()).into());
-    }
-    let cols = complement(cols_raw, ncol);
+    let cols = if is_missing_arg(heap, interner, raw[2]) {
+        (0..ncol).collect()
+    } else {
+        let index = eval(heap, interner, raw[2], caller_env)?;
+        let index = force_if_promise(heap, interner, index)?;
+        frame_columns(heap, interner, index, ncol, &col_names).map_err(|err| {
+            dispatch::attribute_native_method_error(heap, interner, "[", "data.frame", err)
+        })?
+    };
     // drop semantics: an explicit third margin argument drop=FALSE keeps
     // the frame exactly as GNU.
     let drop = match raw.get(3) {
@@ -1084,7 +1135,7 @@ pub fn data_frame_matrix_subset(
         columns.push(extract_column(heap, columns_src[*col], &rows)?);
         names.push(col_names.get(*col).cloned().unwrap_or_default());
     }
-    let mut frame = build_data_frame(heap, interner, columns, names)?;
+    let mut frame = build_data_frame(heap, interner, columns, make_unique_names(&names))?;
     let mut source_attributes = heap.get(object).map_or(ValueId::NIL, |slot| slot.attrib);
     while let Some((value, next, tag)) = pairlist_parts(heap, source_attributes) {
         if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
@@ -1136,7 +1187,7 @@ pub fn data_frame_matrix_subset(
                             }
                         })
                         .collect();
-                    let unique = make_unique_row_names(&raw);
+                    let unique = make_unique_names(&raw);
                     let texts: Vec<_> = unique
                         .iter()
                         .map(|text| interner.intern_string(text))
@@ -1184,7 +1235,7 @@ pub fn data_frame_matrix_subset(
                         })
                         .collect();
                     let raw = if rows.contains(&usize::MAX) {
-                        make_unique_row_names(&raw)
+                        make_unique_names(&raw)
                     } else {
                         raw
                     };
@@ -1209,7 +1260,7 @@ fn is_compact_row_names(names: &[i32]) -> bool {
 /// GNU make.unique for row names materialized through NA selection:
 /// duplicates number from one in order of occurrence, avoiding both the
 /// already emitted names and the original vector exactly as make.unique.
-fn make_unique_row_names(names: &[String]) -> Vec<String> {
+fn make_unique_names(names: &[String]) -> Vec<String> {
     let original: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(names.len());
@@ -1785,75 +1836,9 @@ pub fn subset_impl(
             Some(id) => string_vec(heap, interner, id),
             None => Vec::new(),
         };
-        let positions: Vec<usize> = match heap.object(index) {
-            Some(RObject::String(values)) => values
-                .iter()
-                .filter_map(|v| {
-                    let text = interner.string_text(*v).to_string();
-                    col_names.iter().position(|n| *n == text)
-                })
-                .collect(),
-            Some(RObject::Real(values)) => {
-                let ints: Vec<i64> = values
-                    .iter()
-                    .filter(|v| !v.is_nan())
-                    .map(|v| *v as i64)
-                    .collect();
-                if ints.iter().any(|v| *v < 0) {
-                    if ints.iter().any(|v| *v > 0) {
-                        return Err(EvalError::TypeError(
-                            "cannot mix positive and negative subscripts",
-                        )
-                        .into());
-                    }
-                    let excluded: std::collections::HashSet<usize> = ints
-                        .iter()
-                        .filter(|v| **v < 0)
-                        .map(|v| (-*v - 1) as usize)
-                        .collect();
-                    (0..ncol).filter(|i| !excluded.contains(i)).collect()
-                } else {
-                    ints.iter()
-                        .filter(|v| **v >= 1)
-                        .map(|v| (*v as usize) - 1)
-                        .filter(|p| *p < ncol)
-                        .collect()
-                }
-            }
-            Some(RObject::Integer(values)) => {
-                if values
-                    .iter()
-                    .any(|v| *v < 0 && *v != r_core::object::NA_INTEGER)
-                {
-                    if values.iter().any(|v| *v > 0) {
-                        return Err(EvalError::TypeError(
-                            "cannot mix positive and negative subscripts",
-                        )
-                        .into());
-                    }
-                    let excluded: std::collections::HashSet<usize> = values
-                        .iter()
-                        .filter(|v| **v < 0 && **v != r_core::object::NA_INTEGER)
-                        .map(|v| (-*v - 1) as usize)
-                        .collect();
-                    (0..ncol).filter(|i| !excluded.contains(i)).collect()
-                } else {
-                    values
-                        .iter()
-                        .filter(|v| **v >= 1 && **v != r_core::object::NA_INTEGER)
-                        .map(|v| (*v as usize) - 1)
-                        .filter(|p| *p < ncol)
-                        .collect()
-                }
-            }
-            Some(RObject::Logical(values)) if !values.is_empty() => (0..ncol)
-                .filter(|i| {
-                    let flag = values[*i % values.len()];
-                    flag != 0 && flag != r_core::object::NA_INTEGER
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let positions = frame_columns(heap, interner, index, ncol, &col_names).map_err(|err| {
+            dispatch::attribute_native_method_error(heap, interner, "[", "data.frame", err)
+        })?;
         let columns = match heap.object(source) {
             Some(RObject::List(items)) => items.clone(),
             _ => Vec::new(),
@@ -1866,7 +1851,7 @@ pub fn subset_impl(
             .iter()
             .filter_map(|p| col_names.get(*p).cloned())
             .collect();
-        let frame = build_data_frame(heap, interner, selected, selected_names)?;
+        let frame = build_data_frame(heap, interner, selected, make_unique_names(&selected_names))?;
         // Single-margin column selection preserves the source row names
         // verbatim exactly as `[.data.frame`: no row extraction occurs, so
         // compact versus materialized integer representation rides through

@@ -188,6 +188,33 @@ pub(super) fn resolve_s3_method(
     )
 }
 
+/// A native S3 implementation has no closure frame to supply the call
+/// for a condition. Use the selected class and the original arguments,
+/// preserving lazy subscripts and any call already set by nested code.
+pub(super) fn attribute_native_method_error(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    class: &str,
+    error: RSignal,
+) -> RSignal {
+    if heap.conditions.error_call == ValueId::NIL && heap.eval.primitive_call != ValueId::NIL {
+        let name = format!("{generic}.{class}");
+        let method_call =
+            r_core::eval::rewrite_call_head(heap, interner, heap.eval.primitive_call, &name);
+        r_core::eval::set_error_call(heap, interner, method_call);
+        heap.conditions.error_traceback.push(generic.to_owned());
+        heap.conditions.error_traceback.push(name);
+        heap.conditions
+            .error_traceback_calls
+            .insert(0, (heap.eval.primitive_call, ValueId::NIL));
+        heap.conditions
+            .error_traceback_calls
+            .insert(0, (method_call, ValueId::NIL));
+    }
+    error
+}
+
 /// The visible head for an S3 method call: the method-name symbol when the
 /// method is lexically visible from the caller, the closure otherwise.
 fn s3_method_call_head(
@@ -642,6 +669,28 @@ pub(super) fn s3_apply_args_named(
     )
 }
 
+/// The supplied arguments include cached promises. Keep the primitive's
+/// original syntax separately for sys.call(), conditionCall() and forwarding.
+pub(super) fn apply_primitive_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    args: ValueId,
+    caller_env: ValueId,
+    name: r_core::intern::SymId,
+) -> EvalResult {
+    s3_apply_args_named_with_call(
+        heap,
+        interner,
+        method,
+        args,
+        caller_env,
+        Some(name),
+        Some(heap.eval.primitive_call),
+        Some(caller_env),
+    )
+}
+
 /// Invoke an S3 method with explicit call metadata when the generic entry
 /// point is primitive. Closure generics already carry their invocation in
 /// the evaluator context stack; primitive graphics generics do not, so the
@@ -1000,16 +1049,8 @@ fn graphics_s3_probe(
                 heap.eval
                     .s3_dispatch
                     .push((generic.to_string(), object, remaining));
-                let result = s3_apply_args_named_with_call(
-                    heap,
-                    interner,
-                    method,
-                    promised_args,
-                    caller_env,
-                    Some(sym),
-                    Some(heap.eval.primitive_call),
-                    Some(caller_env),
-                );
+                let result =
+                    apply_primitive_method(heap, interner, method, promised_args, caller_env, sym);
                 heap.eval.s3_dispatch.pop();
                 return result.map(|value| (Some(value), promised_args));
             }
@@ -1412,8 +1453,8 @@ fn nextmethod_primitive_extraction(
         .iter()
         .rev()
         .find(|ctx| ctx.frame == caller_env)
-        .map(|ctx| (ctx.supplied, ctx.closure));
-    let Some((supplied, closure)) = method_context else {
+        .map(|ctx| (ctx.supplied, ctx.closure, ctx.call));
+    let Some((supplied, closure, method_call)) = method_context else {
         return Ok(None);
     };
     // GNU's primitive fallback receives the same patched lattice a method
@@ -1449,7 +1490,16 @@ fn nextmethod_primitive_extraction(
     // replacement walk keeps the object whole and answers the default
     // lattice directly rather than re-entering the dispatching entry.
     let replacement = matches!(generic, "[<-" | "[[<-" | "$<-");
-    let stripped = if replacement {
+    // A native method still participates in the remaining S3 walk.
+    // Preserve its data-frame shape when a subclass delegates to it.
+    let frame_method = generic == "["
+        && heap
+            .eval
+            .s3_dispatch
+            .last()
+            .is_some_and(|(_, _, remaining)| remaining.iter().any(|class| class == "data.frame"))
+        && data_frame_shape(heap, interner, first).is_some();
+    let stripped = if replacement || frame_method {
         first
     } else {
         copy_with_attrib(heap, interner, first, "class", ValueId::NIL).map_err(RSignal::from)?
@@ -1472,6 +1522,15 @@ fn nextmethod_primitive_extraction(
         });
     }
     let result = match generic {
+        "[" if frame_method => {
+            let saved = heap.eval.primitive_call;
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(saved);
+            heap.eval.primitive_call = method_call;
+            let result = subset_primitive(heap, interner, rebuilt, caller_env, false);
+            heap.eval.primitive_call = saved;
+            result?
+        }
         "[" => subset_primitive(heap, interner, rebuilt, caller_env, false)?,
         "[[" => extract_primitive(heap, interner, rebuilt, caller_env)?,
         "$" => dollar_primitive(heap, interner, rebuilt, caller_env)?,

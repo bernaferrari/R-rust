@@ -422,10 +422,21 @@ impl Session {
                 .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
                 .unwrap_or(true);
         if !bare && show_calls {
-            let error_head = dcall_text
-                .split(|c: char| c == '(' || c.is_whitespace())
-                .next()
-                .unwrap_or("");
+            // GNU prints a quoted method in the diagnostic, but the
+            // concise traceback uses the underlying symbol name.
+            let error_head = match self.heap.object(call) {
+                Some(RObject::Language { car, .. }) => match self.heap.object(*car) {
+                    Some(RObject::Symbol { name, .. }) => Some(self.interner.symbol_name(*name)),
+                    _ => None,
+                },
+                _ => None,
+            }
+            .unwrap_or_else(|| {
+                dcall_text
+                    .split(|c: char| c == '(' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("")
+            });
             let mut traceback = self.heap.conditions.error_traceback.clone();
             if !error_head.is_empty() && traceback.last().map(String::as_str) != Some(error_head) {
                 traceback.push(error_head.to_string());

@@ -74,3 +74,39 @@ cat('evaluations', n, '\n')
         .expect("single evaluation");
     assert_eq!(output, "[1] 1\nevaluations 1 \n");
 }
+
+#[test]
+fn data_frame_column_errors_keep_the_selected_call() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        fred <- data.frame(happy=c(TRUE,FALSE,TRUE), sad=7:9)
+        z <- try(fred[c(FALSE,FALSE,TRUE,TRUE)], silent=TRUE)
+        stopifnot(inherits(z,"try-error"),
+                  identical(conditionCall(attr(z,"condition")),
+                            quote(`[.data.frame`(fred, c(FALSE,FALSE,TRUE,TRUE)))),
+                  identical(names(fred[c(FALSE,TRUE,FALSE)]), "sad"),
+                  identical(names(fred[c(2,2)]), c("sad","sad.1")),
+                  identical(fred[], fred))
+        for (i in list(3, "missing", NA, c(TRUE,NA), 1e12)) {
+            first <- tryCatch(fred[i], error=identity)
+            second <- tryCatch(fred[,i], error=identity)
+            stopifnot(identical(conditionMessage(first), "undefined columns selected"),
+                      identical(conditionMessage(second), "undefined columns selected"),
+                      identical(conditionCall(first), quote(`[.data.frame`(fred, i))),
+                      identical(conditionCall(second), quote(`[.data.frame`(fred, , i))))
+        }
+        `[.marked` <- function(x,i,...) {invisible(gc()); stop("marked")}
+        x <- structure(1:3, class="marked")
+        err <- tryCatch(x[1], error=identity)
+        stopifnot(identical(conditionCall(err), quote(`[.marked`(x, 1))))
+        `[.first` <- function(x,i,...) NextMethod()
+        class(fred) <- c("first","data.frame")
+        stopifnot(identical(names(fred[2]), "sad"))
+        err <- tryCatch(fred[3], error=identity)
+        stopifnot(identical(conditionCall(err), quote(`[.data.frame`(fred, 3))))
+    "#,
+        )
+        .unwrap();
+}
