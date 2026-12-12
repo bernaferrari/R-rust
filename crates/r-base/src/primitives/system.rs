@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(all(unix, not(target_os = "android")))]
+mod unix_process;
+
 pub(super) fn require_host_process(heap: &Heap) -> Result<(), EvalError> {
     if heap.io.host_process_allowed() {
         Ok(())
@@ -182,6 +185,17 @@ pub fn system_time_primitive(
 
 /// system2 — command execution: stdout=TRUE captures output lines as a
 /// character vector; the bare form returns the exit status invisibly.
+#[cfg(all(unix, not(target_os = "android")))]
+pub fn system2_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    unix_process::run(heap, interner, args, caller_env, true)
+}
+
+#[cfg(not(all(unix, not(target_os = "android"))))]
 pub fn system2_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -630,6 +644,17 @@ pub(super) fn list_dirs_builtin(
     Ok(heap.alloc(RObject::String(out)))
 }
 
+#[cfg(all(unix, not(target_os = "android")))]
+pub(super) fn system_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    unix_process::run(heap, interner, args, caller_env, false)
+}
+
+#[cfg(not(all(unix, not(target_os = "android"))))]
 pub(super) fn system_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

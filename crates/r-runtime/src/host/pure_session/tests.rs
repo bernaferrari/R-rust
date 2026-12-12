@@ -2188,7 +2188,7 @@ fn data_loads_datasets_into_the_calling_environment() {
         shape.typed
     );
     // Bare-symbol and character forms name datasets alike exactly as
-    // GNU's list capture, and missing datasets error readably.
+    // GNU's list capture. Missing datasets warn and return the name invisibly.
     session.eval("data(\"AirPassengers\")");
     let ts = session.eval("length(AirPassengers)");
     assert!(
@@ -2199,11 +2199,27 @@ fn data_loads_datasets_into_the_calling_environment() {
         "length: {:?}",
         ts.typed
     );
+    session
+        .eval_output("options(useFancyQuotes=FALSE)")
+        .unwrap();
     let missing = session.eval("data(no_such_dataset)");
+    assert_eq!(
+        missing.typed,
+        RValue::StringVector(vec![Some("no_such_dataset".into())])
+    );
+    assert_eq!(missing.stdout_bytes, b"");
     assert!(
-        matches!(missing.typed, RValue::Error { .. }),
-        "typed: {:?}",
-        missing.typed
+        missing
+            .stderr
+            .contains("data set 'no_such_dataset' not found"),
+        "{:?}",
+        missing.stderr
+    );
+    assert_eq!(
+        session
+            .eval_output("exists('no_such_dataset', inherits=FALSE)")
+            .unwrap(),
+        "[1] FALSE\n"
     );
 }
 

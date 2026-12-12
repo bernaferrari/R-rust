@@ -66,3 +66,51 @@ fn native_opt_in_is_session_local() {
     );
     assert_process_denied(&mut PureSession::new());
 }
+
+#[cfg(all(unix, not(target_os = "android")))]
+#[test]
+fn trusted_process_streams_and_nonzero_status_are_distinct() {
+    let mut session = PureSession::new();
+    session.enable_host_process_capabilities();
+    let result = session.eval("system('echo diagnostic >&2'); cat('ok')");
+    assert_eq!(result.stdout_bytes, b"ok");
+    assert_eq!(result.emission_output, "diagnostic\nok");
+    let output = session
+        .eval_output(
+            r#"x <- suppressWarnings(system("printf 'a\\n\\nb\\n'; exit 7", intern=TRUE))
+           stopifnot(identical(attr(x,"status"),7L))
+           dput(as.character(x))"#,
+        )
+        .unwrap();
+    assert_eq!(output, "c(\"a\", \"\", \"b\")\n");
+    assert_eq!(
+        session.eval_output("system2('true',wait=FALSE)").unwrap(),
+        ""
+    );
+    assert!(
+        session
+            .eval_output("system2('rport_no_such_command',stdout=TRUE,stderr=FALSE)")
+            .is_err()
+    );
+    assert_eq!(
+        session
+            .eval_output("system2('printf','ok',stdout=TRUE)")
+            .unwrap(),
+        "[1] \"ok\"\n"
+    );
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+#[test]
+fn trusted_process_timeout_keeps_partial_output_and_session() {
+    let mut session = PureSession::new();
+    session.enable_host_process_capabilities();
+    let result = session.eval("dput(system('printf hi; sleep 10', timeout=1, intern=TRUE))");
+    assert_eq!(result.stdout, "structure(\"hi\", status = 124L)\n");
+    assert!(
+        result.stderr.contains("timed out after 1s"),
+        "{:?}",
+        result.stderr
+    );
+    assert_eq!(session.eval_output("1+1").unwrap(), "[1] 2\n");
+}

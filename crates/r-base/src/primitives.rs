@@ -589,6 +589,7 @@ pub fn call_primitive(
         && id != STANDARDGENERIC
         && id != PLOT_FN
         && id != SYSTEM
+        && id != SYSTEM2
         && id != OPTIONS_FN
         && id != WITH_RESTARTS
         && id != WITH_CALLING_HANDLERS

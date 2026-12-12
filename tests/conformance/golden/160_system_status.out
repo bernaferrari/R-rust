@@ -1,1 +1,14 @@
 [1] 1
+diagnostic
+warning running command 'printf 'a\n\nb\n'; exit 7' had status 7
+structure(c("a", "", "b"), status = 7L)
+15L
+c("a", "", "b")
+c("A", "", "B")
+"7"
+warning running command ''sh' -c 'echo bad >&2; exit 3' 2>&1' had status 3
+structure("bad", status = 3L)
+warning error in running command
+127L
+0L
+c("one", "two")

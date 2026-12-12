@@ -625,3 +625,19 @@ including exact local/default/qualified/global print visibility under native
 and portable constructors. No runtime lookup was changed to satisfy the old
 incorrect expectation. Full workspace and broad GNU compatibility remain
 separate gates.
+
+## Trusted Unix process calls
+
+Only native sessions that explicitly enable host process access can start
+commands. Browser files, Android and path confinement override that opt-in.
+On Unix, `system()` accepts shell code. As in GNU R, `system2()` quotes the
+executable and redirection paths, while `args` and `env` participate in shell
+parsing. Use `shQuote()` on literal arguments. Never pass untrusted shell
+expressions or grant process access to an untrusted script.
+
+Synchronous calls capture child output before returning. Separate stdout
+and stderr pipes preserve the contents of each stream. Request both with
+`stdout = TRUE, stderr = TRUE` for a single ordered stream. Background calls
+inherit the parent streams and return immediately. A timeout applies to
+the launched process group. The portable runtime does not emulate a
+terminal or forward interactive console signals.
