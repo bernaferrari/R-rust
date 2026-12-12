@@ -334,6 +334,8 @@ pub type PersistentNamer<'a> = dyn Fn(ValueId) -> Option<Vec<String>> + 'a;
 /// identity it denotes.
 pub type PersistentResolver<'a> = dyn Fn(&[String]) -> Option<ValueId> + 'a;
 
+pub(crate) mod bytecode;
+pub use bytecode::BytecodeIssue;
 pub const GNU_BC_MIN_VERSION: i32 = 9;
 pub const GNU_BC_VERSION: i32 = 12;
 
@@ -347,10 +349,15 @@ pub type RestoreHook<'a> = dyn Fn(&mut Heap, &mut SymbolInterner, ValueId) -> Op
 #[derive(Clone, Copy)]
 pub enum PersistentRestore<'a> {
     Lookup(&'a PersistentResolver<'a>),
+    Package {
+        resolve: &'a PersistentResolver<'a>,
+        issue: &'a std::cell::Cell<Option<BytecodeIssue>>,
+    },
     Hook(&'a RestoreHook<'a>),
     LazyFetch {
         restore: &'a RestoreHook<'a>,
         namespace: &'a NamespaceRestore<'a>,
+        issue: &'a std::cell::Cell<Option<BytecodeIssue>>,
     },
 }
 
@@ -1915,11 +1922,7 @@ fn read_item_with_flags(
 ) -> Option<Item> {
     // A public fetch may target arbitrary bytes. Check before descending
     // again, including nested types reached through an iterative chain.
-    if (reader.public
-        || matches!(
-            reader.persistent_resolver,
-            Some(PersistentRestore::Hook(_) | PersistentRestore::LazyFetch { .. })
-        ))
+    if (reader.public || reader.persistent_resolver.is_some())
         && crate::eval::traversal_stack_remaining(heap) == 0
     {
         return None;
@@ -1979,7 +1982,7 @@ fn read_item_with_flags(
                 return None;
             }
             let value = match reader.persistent_resolver? {
-                PersistentRestore::Lookup(resolve) => {
+                PersistentRestore::Lookup(resolve) | PersistentRestore::Package { resolve, .. } => {
                     let bytes = names.iter().try_fold(reader.pending_bytes, |total, id| {
                         total
                             .checked_add(size_of::<String>() + size_of::<InternedStr>())?
@@ -2400,23 +2403,55 @@ fn read_bytecode(
                 let Some(RObject::Integer(words)) = heap.object(opcodes) else {
                     return None;
                 };
-                // Public fetch hooks can return arbitrary pre-existing R
-                // graphs. Validate only actual wire bytecode while reading,
-                // before its promise or closure can execute.
-                if !reader.public
-                    && matches!(
-                        reader.persistent_resolver,
-                        Some(PersistentRestore::Hook(_) | PersistentRestore::LazyFetch { .. })
-                    )
-                    && !matches!(
-                        words.first().copied(),
-                        Some(GNU_BC_MIN_VERSION..=GNU_BC_VERSION)
-                    )
-                {
-                    return None;
-                }
-                let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
                 let remaining = usize::try_from(reader.in_int()?).ok()?;
+                // Inspect every wire chunk, including nested code and promise
+                // tails, before link_chain_tail can substitute constant zero.
+                // A hook may return an unrelated pre-existing object graph.
+                let report = match reader.persistent_resolver {
+                    Some(
+                        PersistentRestore::Package { issue, .. }
+                        | PersistentRestore::LazyFetch { issue, .. },
+                    ) => Some(issue),
+                    _ => None,
+                };
+                let version = {
+                    let mut boundaries = Vec::new();
+                    if report.is_some() {
+                        heap.check_allocation(reader.pending_bytes.checked_add(words.len())?, 1)
+                            .ok()?;
+                        boundaries.try_reserve_exact(words.len()).ok()?;
+                        boundaries.resize(words.len(), 0);
+                    }
+                    match bytecode::validate(
+                        words,
+                        remaining,
+                        report.map(|_| boundaries.as_mut_slice()),
+                    ) {
+                        Ok(version) => version,
+                        Err(problem) => {
+                            if let Some(report) = report {
+                                report.set(Some(problem));
+                            } else if reader.public {
+                                reader.error = Some(match problem {
+                                    BytecodeIssue::Unknown { .. } => {
+                                        "unknown instruction code".to_owned()
+                                    }
+                                    _ => problem.to_string(),
+                                });
+                            }
+                            return None;
+                        }
+                    }
+                };
+                let bytes = words.len().checked_mul(size_of::<i32>())?;
+                heap.check_allocation(reader.pending_bytes.checked_add(bytes)?, 1)
+                    .ok()?;
+                let mut code = Vec::new();
+                code.try_reserve_exact(bytes).ok()?;
+                code.extend_from_slice(&version.to_le_bytes());
+                for word in &words[1..] {
+                    code.extend_from_slice(&word.to_le_bytes());
+                }
                 tasks.push(Task::Constants {
                     code,
                     start: values.len(),

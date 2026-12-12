@@ -1,6 +1,52 @@
 use super::*;
 mod perl_dialect;
 
+use r_core::heap::WorkspaceCharge;
+use r_core::intern::InternedStr;
+
+/// The owner stays live across nested calls and GC. At publication the
+/// caller drops the ticket immediately before transferring the Vec to R.
+fn workspace_vec<T>(heap: &mut Heap, count: usize) -> Result<(Vec<T>, WorkspaceCharge), EvalError> {
+    let charge = heap.reserve_workspace(count.saturating_mul(size_of::<T>()))?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    Ok((values, charge))
+}
+
+fn subject_snapshot(
+    heap: &mut Heap,
+    x: ValueId,
+) -> Result<(Vec<InternedStr>, WorkspaceCharge), EvalError> {
+    let (mut values, charge) = workspace_vec(heap, regex_subject_ids(heap, x).len())?;
+    values.extend_from_slice(regex_subject_ids(heap, x));
+    Ok((values, charge))
+}
+
+fn wide_chars(heap: &mut Heap, text: &str) -> Result<(Vec<char>, WorkspaceCharge), EvalError> {
+    let (mut values, charge) = workspace_vec(heap, text.chars().count())?;
+    values.extend(text.chars());
+    Ok((values, charge))
+}
+
+/// This attribute helper copies the vector payload. Account for the
+/// complete old and new payloads before cloning either result type.
+fn result_attribute(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    name: &str,
+    value: ValueId,
+) -> Result<ValueId, EvalError> {
+    match heap.object(target) {
+        Some(RObject::Integer(v)) => heap.check_allocation(v.len(), size_of::<i32>())?,
+        Some(RObject::String(v)) => heap.check_allocation(v.len(), size_of::<InternedStr>())?,
+        _ => return Err(EvalError::TypeError("invalid regex result")),
+    }
+    copy_with_attrib(heap, interner, target, name, value)
+}
+
 /// GNU grep.c's `reg_report` arrangement: TRE compile failures first
 /// signal the compilation warning and then raise the invalid-regexp error
 /// with the same `tre_regerror` reason text. Letting the warning machinery
@@ -566,12 +612,20 @@ pub fn grep_primitive(
     let invert = gnu_boolean_scalar(heap, interner, operands[7]).map_err(RSignal::from)?;
     let (ignore_case, perl) = fixed_flags(heap, interner, caller_env, fixed, ignore_case, perl)?;
     let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
-    let subjects = regex_subject_ids(heap, x_arg).to_vec();
+    let (subjects, _subject_charge) = subject_snapshot(heap, x_arg)?;
 
     // GNU's NA-pattern lattice: grep/grepl answer one missing value per
     // input element regardless of mode; value=TRUE is a character missing
     // vector rather than a selection.
     if interner.string_bytes(pattern_id) == b"\0NA" {
+        heap.check_allocation(
+            subjects.len(),
+            if value_mode && !logical {
+                size_of::<InternedStr>()
+            } else {
+                size_of::<i32>()
+            },
+        )?;
         if logical {
             return Ok(heap.alloc(RObject::Logical(vec![
                 r_core::object::NA_INTEGER;
@@ -582,7 +636,7 @@ pub fn grep_primitive(
             let sentinel = interner.intern_string("\0NA");
             let out = heap.alloc(RObject::String(vec![sentinel; subjects.len()]));
             if let Some(names) = get_attrib(heap, interner, x_arg, "names") {
-                return copy_with_attrib(heap, interner, out, "names", names)
+                return result_attribute(heap, interner, out, "names", names)
                     .map_err(RSignal::from);
             }
             return Ok(out);
@@ -631,7 +685,8 @@ pub fn grep_primitive(
     // Without a marked argument or multibyte locale, GNU calls
     // tre_regcompb/tre_regexecb on the original native bytes.
     let tre_bytes = !fixed && !perl && !wide;
-    let pattern = position_text(heap, interner, pattern_id, use_bytes || tre_bytes)?;
+    let (pattern, _pattern_charge) =
+        position_text(heap, interner, pattern_id, use_bytes || tre_bytes)?;
     if !fixed && !perl {
         regex_workspace_guard(&pattern)?;
         validate_tre_pattern(heap, interner, &pattern, caller_env)?;
@@ -666,8 +721,11 @@ pub fn grep_primitive(
         None
     };
     let mut warnings = 0;
-    let mut matches = Vec::with_capacity(subjects.len());
+    let (mut matches, match_charge) = workspace_vec::<i32>(heap, subjects.len())?;
     for (i, &id) in subjects.iter().enumerate() {
+        if i.is_multiple_of(512) {
+            heap.check_numerical_limits()?;
+        }
         if invalid(interner, id) {
             if wide {
                 invalid_wide_input(heap, interner, id, caller_env)?;
@@ -681,14 +739,15 @@ pub fn grep_primitive(
                 )?;
                 warnings += 1;
             }
-            matches.push(false);
+            matches.push(0);
             continue;
         }
         if interner.string_bytes(id) == b"\0NA" {
-            matches.push(invert);
+            matches.push(i32::from(invert));
             continue;
         }
-        let haystack = position_text(heap, interner, id, use_bytes || tre_bytes)?;
+        let (haystack, _haystack_charge) =
+            position_text(heap, interner, id, use_bytes || tre_bytes)?;
         let found = if fixed {
             haystack.contains(&pattern)
         } else if let Some(re) = &compiled {
@@ -697,51 +756,60 @@ pub fn grep_primitive(
         } else if let Some(re) = &extended {
             re.find(&haystack).ok().flatten().is_some()
         } else {
-            heap.check_allocation(haystack.chars().count(), size_of::<char>())?;
+            let (chars, _chars) = wide_chars(heap, &haystack)?;
             posix
                 .as_ref()
-                .is_some_and(|re| re.find(&haystack.chars().collect::<Vec<_>>(), 0).is_some())
+                .is_some_and(|re| re.find(&chars, 0).is_some())
         };
-        matches.push(found != invert);
+        matches.push(i32::from(found != invert));
     }
     if logical {
-        let out: Vec<i32> = matches.iter().map(|m| if *m { 1 } else { 0 }).collect();
-        return Ok(heap.alloc(RObject::Logical(out)));
+        drop(match_charge);
+        return Ok(heap.alloc(RObject::Logical(matches)));
     }
-    let selected: Vec<usize> = matches
-        .iter()
-        .enumerate()
-        .filter_map(|(i, matched)| if *matched { Some(i) } else { None })
-        .collect();
-    if value_mode {
-        let out = selected.iter().map(|index| subjects[*index]).collect();
-        let mut result = heap.alloc(RObject::String(out));
-        // value=TRUE preserves the selected input names exactly as GNU.
-        if let Some(names_id) = get_attrib(heap, interner, x_arg, "names") {
-            let input_names = string_vec(heap, interner, names_id);
-            if !input_names.is_empty() {
-                let selected_names: Vec<r_core::intern::InternedStr> = selected
-                    .iter()
-                    .map(|i| {
-                        interner
-                            .intern_string(input_names.get(*i).map(String::as_str).unwrap_or(""))
-                    })
-                    .collect();
-                let names_obj = heap.alloc(RObject::String(selected_names));
-                result = copy_with_attrib(heap, interner, result, "names", names_obj)
-                    .map_err(RSignal::from)?;
-            }
+    // Compact the mask into one-based indices in its existing backing
+    // storage. No second subject-sized Vec or string conversion is needed.
+    let mut count = 0;
+    for i in 0..matches.len() {
+        if matches[i] != 0 {
+            matches[count] = i32::try_from(i + 1)
+                .map_err(|_| EvalError::TypeError("long vectors not supported yet"))?;
+            count += 1;
         }
-        return Ok(result);
     }
-    let out: Vec<i32> = selected.iter().map(|i| *i as i32 + 1).collect();
-    Ok(heap.alloc(RObject::Integer(out)))
+    matches.truncate(count);
+    if !value_mode {
+        drop(match_charge);
+        return Ok(heap.alloc(RObject::Integer(matches)));
+    }
+    let (mut out, charge) = workspace_vec(heap, count)?;
+    out.extend(matches.iter().map(|&i| subjects[i as usize - 1]));
+    drop(charge);
+    let result = roots.protect(heap.alloc(RObject::String(out)));
+    if let Some(names) = get_attrib(heap, interner, x_arg, "names")
+        && !regex_subject_ids(heap, names).is_empty()
+    {
+        let (mut selected, charge) = workspace_vec(heap, count)?;
+        let input = regex_subject_ids(heap, names);
+        let empty = interner.intern_string("");
+        selected.extend(
+            matches
+                .iter()
+                .map(|&i| input.get(i as usize - 1).copied().unwrap_or(empty)),
+        );
+        drop(charge);
+        let selected = roots.protect(heap.alloc(RObject::String(selected)));
+        return result_attribute(heap, interner, result, "names", selected).map_err(RSignal::from);
+    }
+    Ok(result)
 }
 
 /// grep.c selects a single encoding for the pattern and the entire
 /// subject vector. Never pass byte-marked strings through a lossy UTF-8
 /// conversion. A mapped scalar represents exactly one original byte.
 struct PositionInputs {
+    _pattern_charge: WorkspaceCharge,
+    _subject_charge: WorkspaceCharge,
     pattern: String,
     subjects: Vec<r_core::intern::InternedStr>,
     bytes: bool,
@@ -868,26 +936,35 @@ fn translation_warning(
 }
 
 fn position_text(
-    heap: &Heap,
+    heap: &mut Heap,
     names: &SymbolInterner,
-    id: r_core::intern::InternedStr,
+    id: InternedStr,
     bytes: bool,
-) -> Result<String, EvalError> {
+) -> Result<(String, WorkspaceCharge), EvalError> {
     let raw = names.string_bytes(id);
     if bytes {
-        heap.check_allocation(raw.len(), 2)?;
-        Ok(bytes_as_regex_text(raw))
-    } else {
-        heap.check_allocation(
-            raw.len(),
-            if names.enc_mark(id) == r_core::intern::EncMark::Latin1 {
-                4
-            } else {
-                1
-            },
-        )?;
-        Ok(names.utf8_text(id).into_owned())
+        let len = raw
+            .len()
+            .saturating_add(raw.iter().filter(|b| !b.is_ascii()).count());
+        let charge = heap.reserve_workspace(len)?;
+        let mut text = String::new();
+        text.try_reserve_exact(len)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        text.extend(raw.iter().copied().map(char::from));
+        return Ok((text, charge));
     }
+    if names.enc_mark(id) == r_core::intern::EncMark::Latin1 {
+        // The Windows-1252 compatibility translation emits at most four
+        // bytes per input byte, with geometric String growth.
+        let peak = heap.reserve_workspace(raw.len().saturating_mul(12).max(8))?;
+        let text = names.utf8_text(id).into_owned();
+        drop(peak);
+        let charge = heap.reserve_workspace(text.capacity())?;
+        return Ok((text, charge));
+    }
+    let text = names.string_text(id);
+    let charge = heap.reserve_workspace(text.len())?;
+    Ok((text.to_owned(), charge))
 }
 
 fn position_inputs(
@@ -932,11 +1009,14 @@ fn position_inputs(
         return Err(EvalError::TypeError("regular expression is invalid").into());
     }
     let bytes = bytes || tre && !wide;
-    let pattern = position_text(heap, names, pattern, bytes)?;
+    let (pattern, _pattern_charge) = position_text(heap, names, pattern, bytes)?;
     regex_workspace_guard(&pattern)?;
+    let (subjects, _subject_charge) = subject_snapshot(heap, subjects)?;
     Ok(PositionInputs {
         pattern,
-        subjects: regex_subject_ids(heap, subjects).to_vec(),
+        subjects,
+        _pattern_charge,
+        _subject_charge,
         bytes,
         wide,
         label,
@@ -1002,7 +1082,7 @@ impl MatchRows {
         self,
         heap: &mut Heap,
         interner: &mut SymbolInterner,
-        group_names: &[String],
+        group_names: &[&str],
         index_type: Option<&str>,
     ) -> EvalResult {
         let n = self.positions.len();
@@ -1010,15 +1090,16 @@ impl MatchRows {
         let start = heap.alloc(RObject::Integer(self.positions));
         drop(self.length_charge);
         let len = heap.alloc(RObject::Integer(self.lengths));
-        let mut result = copy_with_attrib(heap, interner, start, "match.length", len)?;
+        let mut result = result_attribute(heap, interner, start, "match.length", len)?;
         if let Some(label) = index_type {
             let index = heap.alloc(RObject::String(vec![interner.intern_string(label)]));
-            result = copy_with_attrib(heap, interner, result, "index.type", index)?;
+            result = result_attribute(heap, interner, result, "index.type", index)?;
             let bytes = heap.alloc(RObject::Logical(vec![1]));
-            result = copy_with_attrib(heap, interner, result, "useBytes", bytes)?;
+            result = result_attribute(heap, interner, result, "useBytes", bytes)?;
         }
         let g = group_names.len();
         if g > 0 {
+            heap.check_allocation(g, size_of::<InternedStr>())?;
             let names = heap.alloc(RObject::String(
                 group_names
                     .iter()
@@ -1045,11 +1126,11 @@ impl MatchRows {
                     }
                 }
                 let matrix = heap.alloc(RObject::Integer(values));
-                let matrix = copy_with_attrib(heap, interner, matrix, "dim", dim)?;
-                let matrix = copy_with_attrib(heap, interner, matrix, "dimnames", dimnames)?;
-                result = copy_with_attrib(heap, interner, result, name, matrix)?;
+                let matrix = result_attribute(heap, interner, matrix, "dim", dim)?;
+                let matrix = result_attribute(heap, interner, matrix, "dimnames", dimnames)?;
+                result = result_attribute(heap, interner, result, name, matrix)?;
             }
-            result = copy_with_attrib(heap, interner, result, "capture.names", names)?;
+            result = result_attribute(heap, interner, result, "capture.names", names)?;
         }
         Ok(result)
     }
@@ -1567,6 +1648,8 @@ fn match_positions(
     let (ignore, perl) = fixed_flags(heap, interner, caller_env, fixed, ignore, perl)?;
     let PositionInputs {
         pattern,
+        _pattern_charge,
+        _subject_charge,
         subjects,
         bytes,
         wide,
@@ -1598,14 +1681,13 @@ fn match_positions(
     let posix = (!fixed && !perl)
         .then(|| r_core::regex::SessionPattern::search_with_case(heap, &pattern, ignore))
         .transpose()?;
-    let groups: Vec<_> = compiled
-        .iter()
-        .flat_map(|r| {
-            r.capture_names()
-                .skip(1)
-                .map(|n| n.unwrap_or("").to_owned())
-        })
-        .collect();
+    let count = compiled
+        .as_ref()
+        .map_or(0, |r| r.capture_names().skip(1).count());
+    let (mut groups, _groups_charge) = workspace_vec(heap, count)?;
+    if let Some(re) = &compiled {
+        groups.extend(re.capture_names().skip(1).map(Option::unwrap_or_default));
+    }
     let mut interior = None;
     let keep_start = perl && global && pattern.contains(r"\G");
     let mut rows = MatchRows::default();
@@ -1613,7 +1695,8 @@ fn match_positions(
         // Every subject contributes a row, including NA and no match.
         rows.reserve(heap, subjects.len(), groups.len())?;
     }
-    let mut results = Vec::new();
+    let (mut results, result_charge) =
+        workspace_vec(heap, if global { subjects.len() } else { 0 })?;
     let mut warnings = 0;
     for (element, id) in subjects.into_iter().enumerate() {
         let missing = interner.string_bytes(id) == b"\0NA";
@@ -1630,21 +1713,16 @@ fn match_positions(
             rows.push(heap, -1, -1, groups.len())?;
         } else if !missing {
             let original_len = interner.string_bytes(id).len();
-            let text = position_text(heap, interner, id, bytes)?;
-            heap.check_allocation(
-                text.chars().count().saturating_add(1),
-                size_of::<usize>() + size_of::<char>(),
-            )?;
-            let offsets: Vec<_> = text
-                .char_indices()
-                .map(|(i, _)| i)
-                .chain(std::iter::once(text.len()))
-                .collect();
-            let chars: Vec<_> = if posix.is_some() {
-                text.chars().collect()
-            } else {
-                Vec::new()
-            };
+            let (text, _text_charge) = position_text(heap, interner, id, bytes)?;
+            let count = text.chars().count();
+            let (mut offsets, _offset_charge) = workspace_vec(heap, count.saturating_add(1))?;
+            offsets.extend(text.char_indices().map(|(i, _)| i));
+            offsets.push(text.len());
+            let (mut chars, _chars_charge) =
+                workspace_vec(heap, if posix.is_some() { count } else { 0 })?;
+            if posix.is_some() {
+                chars.extend(text.chars());
+            }
             let position = |i: usize| offsets.partition_point(|&b| b < i);
             let start_rows = rows.positions.len();
             let mut cursor = 0;
@@ -1787,6 +1865,7 @@ fn match_positions(
         }
     }
     if global {
+        drop(result_charge);
         Ok(heap.alloc(RObject::List(results)))
     } else {
         rows.into_value(heap, interner, &groups, label)
@@ -1829,6 +1908,8 @@ pub fn regexec_primitive(
     let (ignore, _) = fixed_flags(heap, interner, caller_env, fixed, ignore, false)?;
     let PositionInputs {
         pattern,
+        _pattern_charge,
+        _subject_charge,
         subjects,
         bytes,
         wide,
@@ -1849,8 +1930,11 @@ pub fn regexec_primitive(
         .then(|| r_core::regex::SessionPattern::captures_with_case(heap, &pattern, ignore))
         .transpose()?;
     let mut compiled = None;
-    let mut entries = Vec::new();
+    let (mut entries, entry_charge) = workspace_vec(heap, subjects.len())?;
     for (element, id) in subjects.into_iter().enumerate() {
+        if element.is_multiple_of(512) {
+            heap.check_numerical_limits()?;
+        }
         if wide && invalid_wide_input(heap, interner, id, caller_env)? {
             return Err(EvalError::Condition(format!(
                 "input string {} is invalid in this locale",
@@ -1858,34 +1942,32 @@ pub fn regexec_primitive(
             ))
             .into());
         }
-        let mut positions = Vec::new();
-        let mut lengths = Vec::new();
+        let mut rows = MatchRows::default();
         let missing = interner.string_bytes(id) == b"\0NA";
         if !missing {
-            let text = position_text(heap, interner, id, bytes)?;
+            let (text, _text_charge) = position_text(heap, interner, id, bytes)?;
             // Each matcher reports in the units of the mapped subject.
             // Only the literal and extension paths return UTF-8 offsets.
             let span = |start: usize, end: usize| {
                 (text[..start].chars().count(), text[..end].chars().count())
             };
-            let mut push = |matched: Option<(usize, usize)>| {
+            let mut push = |heap: &mut Heap, matched: Option<(usize, usize)>| {
                 let (position, len) = matched.map_or((0, 0), |(start, end)| {
                     (start as i32 + 1, (end - start) as i32)
                 });
-                positions.push(position);
-                lengths.push(len);
+                rows.push(heap, position, len, 0)
             };
             if fixed {
                 if let Some(start) = text.find(&pattern) {
-                    push(Some(span(start, start + pattern.len())));
+                    push(heap, Some(span(start, start + pattern.len())))?;
                 }
             } else {
                 let fallback = if let Some(re) = &posix {
-                    heap.check_allocation(text.chars().count(), size_of::<char>())?;
-                    match re.find_captures(&text.chars().collect::<Vec<_>>(), 0) {
+                    let (chars, _chars) = wide_chars(heap, &text)?;
+                    match re.find_captures(&chars, 0) {
                         Ok(Some(found)) => {
                             for capture in found.captures {
-                                push(capture);
+                                push(heap, capture)?;
                             }
                             false
                         }
@@ -1904,48 +1986,28 @@ pub fn regexec_primitive(
                     });
                     if let Some(caps) = re.as_ref().and_then(|r| r.captures(&text).ok().flatten()) {
                         for capture in caps.iter() {
-                            push(capture.map(|m| span(m.start(), m.end())));
+                            push(heap, capture.map(|m| span(m.start(), m.end())))?;
                         }
                     }
                 }
             }
         }
-        if positions.is_empty() {
+        if rows.positions.is_empty() {
             let value = if missing {
                 r_core::object::NA_INTEGER
             } else {
                 -1
             };
-            positions.push(value);
-            lengths.push(value);
+            rows.push(heap, value, value, 0)?;
         }
-        let local = heap.eval.eval_roots.frame();
-        let entry = local.protect(heap.alloc(RObject::Integer(positions)));
-        let lengths = local.protect(heap.alloc(RObject::Integer(lengths)));
-        let mut entry = local.protect(copy_with_attrib(
+        entries.push(roots.protect(rows.into_value(
             heap,
             interner,
-            entry,
-            "match.length",
-            lengths,
-        )?);
-        if !missing && let Some(label) = label {
-            let index =
-                local.protect(heap.alloc(RObject::String(vec![interner.intern_string(label)])));
-            entry = local.protect(copy_with_attrib(
-                heap,
-                interner,
-                entry,
-                "index.type",
-                index,
-            )?);
-            let use_bytes = local.protect(heap.alloc(RObject::Logical(vec![1])));
-            entry = local.protect(copy_with_attrib(
-                heap, interner, entry, "useBytes", use_bytes,
-            )?);
-        }
-        entries.push(roots.protect(entry));
+            &[],
+            if missing { None } else { label },
+        )?));
     }
+    drop(entry_charge);
     Ok(heap.alloc(RObject::List(entries)))
 }
 
@@ -1980,7 +2042,7 @@ fn bytes_regex_is_literal(bytes: &[u8]) -> bool {
 }
 
 fn escape_literal_bytes_regex(bytes: &[u8]) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for &b in bytes {
         if b".^$*+?()[]{}|\\".contains(&b) {
             out.push('\\');
@@ -1994,20 +2056,32 @@ fn mapped_index(mapped: &str, byte_pos: usize) -> usize {
     mapped[..byte_pos].chars().count()
 }
 
+fn byte_snapshot(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    id: InternedStr,
+) -> Result<(Vec<u8>, WorkspaceCharge), EvalError> {
+    let bytes = interner.string_bytes(id);
+    let (mut out, charge) = workspace_vec(heap, bytes.len())?;
+    out.extend_from_slice(bytes);
+    Ok((out, charge))
+}
+
 fn expand_perl_replacement_bytes(
+    heap: &mut Heap,
     replacement: &[u8],
     subject: &[u8],
     mapped: &str,
     caps: &PerlCaptures<'_>,
-    out: &mut Vec<u8>,
-) {
+    out: &mut ReplacementOutput,
+) -> Result<(), EvalError> {
     let mut mode = None;
     let mut index = 0;
     while index < replacement.len() {
         let byte = replacement[index];
         index += 1;
         if byte != b'\\' {
-            out.push(byte);
+            out.append(heap, &[byte])?;
             continue;
         }
         let Some(&escaped) = replacement.get(index) else {
@@ -2022,32 +2096,36 @@ fn expand_perl_replacement_bytes(
                     let start = mapped_index(mapped, group.start());
                     let end = mapped_index(mapped, group.end());
                     let capture = &subject[start..end];
+                    let start = out.bytes.len();
+                    out.append(heap, capture)?;
                     match mode {
-                        Some(b'U') => out.extend(capture.iter().map(u8::to_ascii_uppercase)),
-                        Some(b'L') => out.extend(capture.iter().map(u8::to_ascii_lowercase)),
-                        _ => out.extend_from_slice(capture),
+                        Some(b'U') => out.bytes[start..].make_ascii_uppercase(),
+                        Some(b'L') => out.bytes[start..].make_ascii_lowercase(),
+                        _ => {}
                     }
                 }
             }
             // PCRE's replacement adjuster copies any other escaped byte
             // verbatim and drops a terminal backslash.
-            other => out.push(other),
+            other => out.append(heap, &[other])?,
         }
     }
+    Ok(())
 }
 
 fn expand_tre_replacement_bytes(
+    heap: &mut Heap,
     replacement: &[u8],
     subject: &[u8],
     captures: &[Option<(usize, usize)>],
-    out: &mut Vec<u8>,
-) {
+    out: &mut ReplacementOutput,
+) -> Result<(), EvalError> {
     let mut index = 0usize;
     while index < replacement.len() {
         let byte = replacement[index];
         index += 1;
         if byte != b'\\' {
-            out.push(byte);
+            out.append(heap, &[byte])?;
             continue;
         }
         let Some(&escaped) = replacement.get(index) else {
@@ -2057,14 +2135,15 @@ fn expand_tre_replacement_bytes(
         match escaped {
             d @ b'1'..=b'9' => {
                 if let Some(Some((start, end))) = captures.get((d - b'0') as usize) {
-                    out.extend_from_slice(&subject[*start..*end]);
+                    out.append(heap, &subject[*start..*end])?;
                 }
             }
             // TRE's replacement adjuster copies every non-digit escape
             // verbatim; a terminal backslash drops away.
-            other => out.push(other),
+            other => out.append(heap, &[other])?,
         }
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -2081,31 +2160,31 @@ struct ByteReplacement {
 fn posix_bytes_substitute(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    pattern_bytes: &[u8],
+    pattern_text: &str,
     ignore_case: bool,
     replacement_id: ByteReplacement,
     originals: &[r_core::intern::InternedStr],
     op: PrimitiveId,
 ) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
-    let pattern_text = bytes_as_regex_text(pattern_bytes);
-    let regex =
-        r_core::regex::SessionPattern::captures_with_case(heap, &pattern_text, ignore_case)?;
-    let replacement = interner.string_bytes(replacement_id.id).to_vec();
+    let regex = r_core::regex::SessionPattern::captures_with_case(heap, pattern_text, ignore_case)?;
+    let (replacement, _replacement) = byte_snapshot(heap, interner, replacement_id.id)?;
     let replacement_missing = replacement == b"\0NA";
     let mut out = Vec::with_capacity(originals.len());
     for &original in originals {
-        let subject = interner.string_bytes(original).to_vec();
+        let (subject, _subject) = byte_snapshot(heap, interner, original)?;
         if subject == b"\0NA" {
             out.push(original);
             continue;
         }
-        let mapped: Vec<char> = subject.iter().map(|&byte| char::from(byte)).collect();
-        let mut result = Vec::with_capacity(subject.len());
+        let (mut mapped, _mapped) = workspace_vec::<char>(heap, subject.len())?;
+        mapped.extend(subject.iter().copied().map(char::from));
+        let mut result = ReplacementOutput::default();
         let mut copied = 0usize;
         let mut cursor = 0usize;
         let mut last_end = None;
         let mut missing = false;
         while cursor <= mapped.len() {
+            heap.check_numerical_limits()?;
             let Some(found) = regex.find_captures(&mapped, cursor).map_err(|_| {
                 EvalError::Condition("regular expression is too complex".to_string())
             })?
@@ -2118,9 +2197,15 @@ fn posix_bytes_substitute(
                 missing = true;
                 break;
             }
-            result.extend_from_slice(&subject[copied..start]);
+            result.append(heap, &subject[copied..start])?;
             if last_end != Some(end) {
-                expand_tre_replacement_bytes(&replacement, &subject, &found.captures, &mut result);
+                expand_tre_replacement_bytes(
+                    heap,
+                    &replacement,
+                    &subject,
+                    &found.captures,
+                    &mut result,
+                )?;
                 last_end = Some(end);
             }
             copied = end;
@@ -2133,18 +2218,18 @@ fn posix_bytes_substitute(
             if start == end {
                 // GNU's empty-match loop emits the byte at the empty match
                 // verbatim before searching again after it.
-                result.push(subject[copied]);
+                result.append(heap, &[subject[copied]])?;
                 copied += 1;
             }
             cursor = copied;
         }
-        result.extend_from_slice(&subject[copied.min(subject.len())..]);
+        result.append(heap, &subject[copied.min(subject.len())..])?;
         out.push(if missing {
             interner.intern_bytes(b"\0NA")
         } else if last_end.is_none() {
             original
         } else {
-            interner.intern_bytes_marked(&result, replacement_id.mark)
+            result.store(heap, interner, replacement_id.mark)?
         });
     }
     Ok(out)
@@ -2161,25 +2246,36 @@ enum BytesReplacementMode {
 /// of a match. Retain the exact bytes until interning, checking growth
 /// before allocation even for repeated capture expansion.
 #[derive(Default)]
-struct PerlOutput(Vec<u8>);
+struct ReplacementOutput {
+    bytes: Vec<u8>,
+    charge: Option<WorkspaceCharge>,
+}
 
-impl PerlOutput {
-    fn append(&mut self, heap: &Heap, bytes: &[u8]) -> Result<(), EvalError> {
-        let n = self.0.len().saturating_add(bytes.len());
-        if n > self.0.capacity() {
-            let target = n.max(self.0.capacity().saturating_mul(2)).max(8);
-            heap.check_allocation(target, 1)?;
-            self.0
-                .try_reserve_exact(target - self.0.len())
-                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+impl ReplacementOutput {
+    fn append(&mut self, heap: &mut Heap, bytes: &[u8]) -> Result<(), EvalError> {
+        let n = self.bytes.len().saturating_add(bytes.len());
+        if n > self.bytes.capacity() {
+            heap.check_numerical_limits()?;
+            MatchRows::grow(heap, &mut self.bytes, &mut self.charge, n.max(8))?;
         }
-        self.0.extend_from_slice(bytes);
+        self.bytes.extend_from_slice(bytes);
         Ok(())
+    }
+
+    fn store(
+        &self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        mark: r_core::intern::EncMark,
+    ) -> Result<InternedStr, EvalError> {
+        // The temporary bytes are already charged. The interner takes
+        // a separate ticket only when it creates a new retained value.
+        interner.intern_bytes_marked_checked(heap, &self.bytes, mark, 0)
     }
 
     fn expand(
         &mut self,
-        heap: &Heap,
+        heap: &mut Heap,
         replacement: &str,
         caps: &PerlCaptures<'_>,
     ) -> Result<(), EvalError> {
@@ -2242,25 +2338,25 @@ fn regex_bytes_substitute(
     op: PrimitiveId,
     replacement_mode: BytesReplacementMode,
 ) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
-    let replacement = interner.string_bytes(replacement_id.id).to_vec();
+    let (heap, caller) = context;
+    let (replacement, _replacement) = byte_snapshot(heap, interner, replacement_id.id)?;
     let replacement_missing = replacement == b"\0NA";
     let mut out = Vec::with_capacity(originals.len());
     for (element, &original) in originals.iter().enumerate() {
-        let subject = interner.string_bytes(original).to_vec();
+        let (subject, _subject) = byte_snapshot(heap, interner, original)?;
         if subject == b"\0NA" {
             out.push(original);
             continue;
         }
-        let mapped = bytes_as_regex_text(&subject);
-        let mut result = Vec::with_capacity(subject.len());
+        let (mapped, _mapped) = position_text(heap, interner, original, true)?;
+        let mut result = ReplacementOutput::default();
         let mut copied = 0usize;
         let mut cursor = 0usize;
         let mut last_end = None;
         let mut missing = false;
         while cursor <= mapped.len() {
-            let Some(caps) =
-                re.reported(&mapped, cursor, element, context.0, interner, context.1)?
-            else {
+            heap.check_numerical_limits()?;
+            let Some(caps) = re.reported(&mapped, cursor, element, heap, interner, caller)? else {
                 break;
             };
             let m = caps.get(0).unwrap();
@@ -2271,15 +2367,16 @@ fn regex_bytes_substitute(
                     missing = true;
                     break;
                 }
-                result.extend_from_slice(&subject[copied..start]);
+                result.append(heap, &subject[copied..start])?;
                 match replacement_mode {
                     BytesReplacementMode::Perl => expand_perl_replacement_bytes(
+                        heap,
                         &replacement,
                         &subject,
                         &mapped,
                         &caps,
                         &mut result,
-                    ),
+                    )?,
                     BytesReplacementMode::Tre => {
                         // GNU's byte-oriented ERE adjuster expands only
                         // numeric backreferences; every other escaped byte is
@@ -2287,26 +2384,29 @@ fn regex_bytes_substitute(
                         // lattice. Translate the fancy engine's UTF-8 byte
                         // offsets in the one-char-per-input-byte mapping back
                         // to subject byte positions.
-                        let captures: Vec<Option<(usize, usize)>> = (0..caps.len())
-                            .map(|group| {
-                                caps.get(group).map(|capture| {
-                                    (
-                                        mapped_index(&mapped, capture.start()),
-                                        mapped_index(&mapped, capture.end()),
-                                    )
-                                })
+                        // Only numeric references from 1 to 9 are accepted.
+                        let captures: [Option<(usize, usize)>; 10] = std::array::from_fn(|group| {
+                            if group >= caps.len() {
+                                return None;
+                            }
+                            caps.get(group).map(|capture| {
+                                (
+                                    mapped_index(&mapped, capture.start()),
+                                    mapped_index(&mapped, capture.end()),
+                                )
                             })
-                            .collect();
+                        });
                         expand_tre_replacement_bytes(
+                            heap,
                             &replacement,
                             &subject,
                             &captures,
                             &mut result,
-                        );
+                        )?;
                     }
                     // fixed=TRUE substitution copies the replacement as a
                     // literal string; backslashes have no adjuster meaning.
-                    BytesReplacementMode::Fixed => result.extend_from_slice(&replacement),
+                    BytesReplacementMode::Fixed => result.append(heap, &replacement)?,
                 }
                 copied = end;
                 last_end = Some(end);
@@ -2322,13 +2422,13 @@ fn regex_bytes_substitute(
                 break;
             }
         }
-        result.extend_from_slice(&subject[copied..]);
+        result.append(heap, &subject[copied..])?;
         out.push(if missing {
             interner.intern_bytes(b"\0NA")
         } else if last_end.is_none() {
             original
         } else {
-            interner.intern_bytes_marked(&result, replacement_id.mark)
+            result.store(heap, interner, replacement_id.mark)?
         });
     }
     Ok(out)
@@ -2461,7 +2561,7 @@ pub fn gsub_primitive(
     let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
     let replacement_id =
         regex_scalar_operand_id(heap, interner, operands[1], "replacement", caller_env)?;
-    use r_core::intern::{EncMark, InternedStr};
+    use r_core::intern::EncMark;
     use r_core::locale::NativeEncoding;
     let subjects = regex_subject_ids(heap, operands[2]);
     heap.check_allocation(subjects.len(), size_of::<InternedStr>())?;
@@ -2510,14 +2610,9 @@ pub fn gsub_primitive(
         SubstitutionInput::Replacement,
         caller_env,
     )?;
-    let subjects = regex_subject_ids(heap, operands[2]);
-    let originals = subjects.to_vec();
-    let _ids = heap.reserve_diagnostic(
-        originals
-            .capacity()
-            .saturating_mul(size_of::<InternedStr>()),
-    )?;
-    heap.check_allocation(originals.len(), size_of::<InternedStr>())?;
+    let (originals, _ids) = subject_snapshot(heap, operands[2])?;
+    let output_ids =
+        heap.reserve_workspace(originals.len().saturating_mul(size_of::<InternedStr>()))?;
     let byte_replacement = ByteReplacement {
         id: replacement_id,
         mark: if marked {
@@ -2526,19 +2621,11 @@ pub fn gsub_primitive(
             EncMark::Unknown
         },
     };
-    let pattern_raw = position_text(heap, interner, pattern_id, use_bytes)?;
-    let replacement = position_text(heap, interner, replacement_id, use_bytes)?;
-    let pattern = if ignore_case && !perl {
-        if use_bytes {
-            pattern_raw.to_ascii_lowercase()
-        } else {
-            pattern_raw.to_lowercase()
-        }
-    } else {
-        pattern_raw.clone()
-    };
+    let (pattern_raw, _pattern_raw_charge) = position_text(heap, interner, pattern_id, use_bytes)?;
+    let (replacement, _replacement_charge) =
+        position_text(heap, interner, replacement_id, use_bytes)?;
     if !fixed {
-        regex_workspace_guard(&pattern)?;
+        regex_workspace_guard(&pattern_raw)?;
     }
     // GNU validates an empty fixed pattern before allocating the answer,
     // so even character(0) input and an NA replacement raise the same
@@ -2553,16 +2640,18 @@ pub fn gsub_primitive(
     // lattice. Invalid native bytes therefore survive substitution
     // byte-for-byte instead of becoming U+FFFD.
     if use_bytes && !perl {
-        let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
-        let literal_regex = if fixed {
-            Some(escape_literal_bytes_regex(&pattern_bytes))
-        } else if !ignore_case && bytes_regex_is_literal(&pattern_bytes) {
-            Some(bytes_as_regex_text(&pattern_bytes))
-        } else {
-            None
-        };
-        if let Some(regex_text) = literal_regex {
-            let re = compile_perl(heap, &regex_text, ignore_case, true)?;
+        let pattern_bytes = interner.string_bytes(pattern_id);
+        if fixed || (!ignore_case && bytes_regex_is_literal(pattern_bytes)) {
+            let _literal_charge;
+            let escaped;
+            let regex_text = if fixed {
+                _literal_charge = heap.reserve_workspace(pattern_bytes.len().saturating_mul(2))?;
+                escaped = escape_literal_bytes_regex(pattern_bytes);
+                &escaped
+            } else {
+                &pattern_raw
+            };
+            let re = compile_perl(heap, regex_text, ignore_case, true)?;
             let mode = if fixed {
                 BytesReplacementMode::Fixed
             } else {
@@ -2577,6 +2666,7 @@ pub fn gsub_primitive(
                 op,
                 mode,
             )?;
+            drop(output_ids);
             let value = heap.alloc(RObject::String(out));
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
@@ -2586,18 +2676,18 @@ pub fn gsub_primitive(
         // The tagged-NFA POSIX engine covers that lattice directly in the
         // byte-mapped coordinate system, including case variants.
         if !fixed {
-            let regex_text = bytes_as_regex_text(&pattern_bytes);
-            validate_tre_pattern(heap, interner, &regex_text, caller_env)?;
-            if r_core::regex::capture_engine_supports(&regex_text) {
+            validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
+            if r_core::regex::capture_engine_supports(&pattern_raw) {
                 let out = posix_bytes_substitute(
                     heap,
                     interner,
-                    &pattern_bytes,
+                    &pattern_raw,
                     ignore_case,
                     byte_replacement,
                     &originals,
                     op,
                 )?;
+                drop(output_ids);
                 let value = heap.alloc(RObject::String(out));
                 copy_shallow_attributes(heap, operands[2], value);
                 return Ok(value);
@@ -2606,12 +2696,10 @@ pub fn gsub_primitive(
     }
     if perl && !fixed {
         if use_bytes {
-            let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
-            let regex_text = bytes_as_regex_text(&pattern_bytes);
             let re = compile_perl_with_report(
                 heap,
                 interner,
-                &regex_text,
+                &pattern_raw,
                 ignore_case,
                 true,
                 caller_env,
@@ -2625,6 +2713,7 @@ pub fn gsub_primitive(
                 op,
                 BytesReplacementMode::Perl,
             )?;
+            drop(output_ids);
             let value = heap.alloc(RObject::String(out));
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
@@ -2640,12 +2729,12 @@ pub fn gsub_primitive(
                 SubstitutionInput::Subject(element),
                 caller_env,
             )?;
-            let text = position_text(heap, interner, *original, false)?;
+            let (text, _text_charge) = position_text(heap, interner, *original, false)?;
             if text == "\0NA" {
                 out.push(*original);
                 continue;
             }
-            let mut result = PerlOutput::default();
+            let mut result = ReplacementOutput::default();
             let mut copied = 0;
             let mut cursor = 0;
             let mut last_end = None;
@@ -2687,14 +2776,10 @@ pub fn gsub_primitive(
             } else if last_end.is_none() {
                 *original
             } else {
-                interner.intern_bytes_marked_checked(
-                    heap,
-                    &result.0,
-                    r_core::intern::EncMark::Utf8,
-                    result.0.capacity(),
-                )?
+                result.store(heap, interner, EncMark::Utf8)?
             });
         }
+        drop(output_ids);
         let value = heap.alloc(RObject::String(out));
         copy_shallow_attributes(heap, operands[2], value);
         return Ok(value);
@@ -2726,7 +2811,15 @@ pub fn gsub_primitive(
     let fancy = if fixed || tagged {
         None
     } else {
-        let source = translate_posix_classes(if ascii_fold { &pattern } else { &pattern_raw });
+        let _pattern_fold;
+        let folded;
+        let source = translate_posix_classes(if ascii_fold {
+            _pattern_fold = heap.reserve_workspace(pattern_raw.len())?;
+            folded = pattern_raw.to_ascii_lowercase();
+            &folded
+        } else {
+            &pattern_raw
+        });
         let mut builder = fancy_regex::RegexBuilder::new(&source);
         builder.case_insensitive(ignore_case && !use_bytes);
         builder.build().ok()
@@ -2749,25 +2842,30 @@ pub fn gsub_primitive(
             SubstitutionInput::Subject(element),
             caller_env,
         )?;
-        let text = position_text(heap, interner, original, use_bytes)?;
+        let (text, _text_charge) = position_text(heap, interner, original, use_bytes)?;
         if text == "\0NA" {
             out.push(original);
             continue;
         }
         let folded;
+        let _folded;
         let hay = if ascii_fold {
+            _folded = heap.reserve_workspace(text.len())?;
             folded = text.to_ascii_lowercase();
             folded.as_str()
         } else {
             text.as_str()
         };
-        let mapped = fallback.as_ref().map(|_| {
-            let chars: Vec<char> = text.chars().collect();
-            let mut offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        let mapped = if fallback.is_some() {
+            let (chars, chars_charge) = wide_chars(heap, &text)?;
+            let (mut offsets, offset_charge) = workspace_vec(heap, chars.len().saturating_add(1))?;
+            offsets.extend(text.char_indices().map(|(i, _)| i));
             offsets.push(text.len());
-            (chars, offsets)
-        });
-        let mut result = Vec::new();
+            Some((chars, offsets, chars_charge, offset_charge))
+        } else {
+            None
+        };
+        let mut result = ReplacementOutput::default();
         let mut cursor = 0usize;
         let mut last_end = None;
         while cursor <= text.len() {
@@ -2789,7 +2887,7 @@ pub fn gsub_primitive(
                     break;
                 };
                 bounds
-            } else if let (Some(re), Some((chars, offsets))) = (&fallback, &mapped) {
+            } else if let (Some(re), Some((chars, offsets, _, _))) = (&fallback, &mapped) {
                 let from = offsets.partition_point(|&x| x < cursor);
                 let (start, end) = if tagged {
                     let Some(found) = re
@@ -2814,7 +2912,7 @@ pub fn gsub_primitive(
                 };
                 (cursor + pos, cursor + pos + pattern_raw.len())
             };
-            result.extend_from_slice(&text.as_bytes()[cursor..start]);
+            result.append(heap, &text.as_bytes()[cursor..start])?;
             // GNU suppresses a second replacement for an empty match
             // immediately after a nonempty match, but still advances.
             if last_end != Some(end) {
@@ -2823,14 +2921,15 @@ pub fn gsub_primitive(
                     break;
                 }
                 if fixed {
-                    result.extend_from_slice(replacement.as_bytes());
+                    result.append(heap, replacement.as_bytes())?;
                 } else {
                     expand_tre_replacement_bytes(
+                        heap,
                         replacement.as_bytes(),
                         text.as_bytes(),
                         &captures,
                         &mut result,
-                    );
+                    )?;
                 }
             }
             cursor = end;
@@ -2841,7 +2940,7 @@ pub fn gsub_primitive(
                 && let Some(ch) = text[cursor..].chars().next()
             {
                 let next = cursor + ch.len_utf8();
-                result.extend_from_slice(&text.as_bytes()[cursor..next]);
+                result.append(heap, &text.as_bytes()[cursor..next])?;
                 cursor = next;
             }
         }
@@ -2850,10 +2949,11 @@ pub fn gsub_primitive(
         } else if replacement_is_na {
             interner.intern_string("\0NA")
         } else {
-            result.extend_from_slice(&text.as_bytes()[cursor..]);
-            interner.intern_bytes(&result)
+            result.append(heap, &text.as_bytes()[cursor..])?;
+            result.store(heap, interner, EncMark::Unknown)?
         });
     }
+    drop(output_ids);
     let value = heap.alloc(RObject::String(out));
     copy_shallow_attributes(heap, operands[2], value);
     Ok(value)

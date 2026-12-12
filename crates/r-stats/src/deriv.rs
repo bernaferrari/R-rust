@@ -5,9 +5,9 @@
 //! function family with the chain rule threaded through.
 
 use r_core::eval::EvalError;
-use r_core::heap::Heap;
+use r_core::heap::{Heap, WorkspaceCharge};
 use r_core::id::ValueId;
-use r_core::intern::SymbolInterner;
+use r_core::intern::{InternedStr, SymId, SymbolInterner};
 use r_core::object::RObject;
 
 fn sym(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> ValueId {
@@ -353,7 +353,7 @@ fn differentiate_checked(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     expr: ValueId,
-    var_name: &str,
+    var_name: SymId,
 ) -> Result<ValueId, EvalError> {
     let result = differentiate(heap, interner, expr, var_name).map_err(EvalError::Condition)?;
     check_derivative_graph(heap, result)?;
@@ -371,7 +371,8 @@ pub fn d_expr(
         EvalError::TypeError(reason) => reason.to_owned(),
         _ => "node stack overflow".to_owned(),
     })?;
-    differentiate(heap, interner, expr, var_name)
+    let variable = interner.intern_symbol(var_name);
+    differentiate(heap, interner, expr, variable)
 }
 
 /// D exactly as the recursive table arranges — the chain rule threading
@@ -380,7 +381,7 @@ fn differentiate(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     expr: ValueId,
-    var_name: &str,
+    var_name: SymId,
 ) -> Result<ValueId, String> {
     match heap.object(expr) {
         Some(RObject::Logical(_))
@@ -389,8 +390,7 @@ fn differentiate(
         | Some(RObject::Complex(_))
         | Some(RObject::Altrep(_)) => Ok(constant(heap, 0.0)),
         Some(RObject::Symbol { name, .. }) => {
-            let text = interner.symbol_name(*name).to_string();
-            if text == var_name {
+            if *name == var_name {
                 Ok(constant(heap, 1.0))
             } else {
                 Ok(constant(heap, 0.0))
@@ -714,8 +714,9 @@ pub fn d_primitive(
     var_text: &str,
 ) -> Result<ValueId, EvalError> {
     check_derivative_graph(heap, expr_value)?;
-    let value = differentiate_checked(heap, interner, expr_value, var_text)?;
-    Ok(add_parens(heap, interner, value))
+    let variable = interner.intern_symbol(var_text);
+    let value = differentiate_checked(heap, interner, expr_value, variable)?;
+    add_parens(heap, interner, value)
 }
 
 /// Every evaluated input GNU's C_deriv entry needs. The public R-level
@@ -737,37 +738,35 @@ fn string_constant(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -
     heap.alloc(RObject::String(vec![interned]))
 }
 
-/// Collect one language object's argument cells as (value, tag) pairs. The
-/// argument spine itself is pairlist-shaped exactly as GNU's CDR chain.
-fn call_items(heap: &Heap, expr: ValueId) -> Vec<(ValueId, ValueId)> {
-    let mut out = Vec::new();
-    let Some(RObject::Language { cdr, .. }) = heap.object(expr) else {
-        return out;
-    };
-    let mut cursor = *cdr;
-    while cursor != ValueId::NIL {
-        match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, tag }) => {
-                out.push((*car, *tag));
-                if *cdr == ValueId::NIL {
-                    break;
-                }
-                cursor = *cdr;
-            }
-            _ => break,
-        }
+/// The caller has checked the path, including the argument spine, for
+/// cycles and depth. Rewalk the immutable chain to reserve its exact size
+/// before descending into children with the parent's buffer still live.
+fn call_items(
+    heap: &mut Heap,
+    mut cursor: ValueId,
+) -> Result<Workspace<(ValueId, ValueId)>, EvalError> {
+    let mut end = cursor;
+    let mut count = 0;
+    while let Some(RObject::Pairlist { cdr, .. }) = heap.object(end) {
+        end = *cdr;
+        count += 1;
     }
-    out
+    let mut args = Workspace::new(heap, count)?;
+    while let Some(&RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
+        args.items.push((car, tag));
+        cursor = cdr;
+    }
+    Ok(args)
 }
 
-fn rebuild_language(heap: &mut Heap, head: ValueId, items: &[(ValueId, ValueId)]) -> ValueId {
+fn rebuild_language(
+    heap: &mut Heap,
+    head: ValueId,
+    items: impl DoubleEndedIterator<Item = (ValueId, ValueId)>,
+) -> ValueId {
     let mut cdr = ValueId::NIL;
-    for (car, tag) in items.iter().rev() {
-        cdr = heap.alloc(RObject::Pairlist {
-            car: *car,
-            cdr,
-            tag: *tag,
-        });
+    for (car, tag) in items.rev() {
+        cdr = heap.alloc(RObject::Pairlist { car, cdr, tag });
     }
     heap.alloc(RObject::Language {
         car: head,
@@ -778,8 +777,7 @@ fn rebuild_language(heap: &mut Heap, head: ValueId, items: &[(ValueId, ValueId)]
 
 fn langn(heap: &mut Heap, interner: &mut SymbolInterner, head: &str, args: &[ValueId]) -> ValueId {
     let head = sym(heap, interner, head);
-    let items: Vec<(ValueId, ValueId)> = args.iter().map(|v| (*v, ValueId::NIL)).collect();
-    rebuild_language(heap, head, &items)
+    rebuild_language(heap, head, args.iter().map(|&v| (v, ValueId::NIL)))
 }
 
 fn head_is(heap: &Heap, interner: &SymbolInterner, expr: ValueId, text: &str) -> bool {
@@ -833,11 +831,10 @@ fn form_len_is(
 /// the lattice. Symbols compare by interned name because rport allocates
 /// per-node symbol objects rather than GNU's singletons.
 fn equal_expr(heap: &Heap, a: ValueId, b: ValueId) -> bool {
-    if a == b {
-        return true;
-    }
+    // Do not short-circuit identity: even a shared leaf containing
+    // NaN fails GNU's numeric equality test.
     if a == ValueId::MISSING || b == ValueId::MISSING {
-        return false;
+        return a == b;
     }
     let a_nil = a == ValueId::NIL || matches!(heap.object(a), Some(RObject::Nil));
     let b_nil = b == ValueId::NIL || matches!(heap.object(b), Some(RObject::Nil));
@@ -878,14 +875,60 @@ fn equal_expr(heap: &Heap, a: ValueId, b: ValueId) -> bool {
     }
 }
 
-fn accumulate_subexpr(heap: &Heap, entries: &mut Vec<ValueId>, expr: ValueId) -> usize {
-    for (index, existing) in entries.iter().enumerate() {
-        if equal_expr(heap, *existing, expr) {
-            return index + 1;
-        }
+/// Scratch storage held across arena allocations. During growth both
+/// buffers must fit, then only the new capacity stays charged.
+struct Workspace<T> {
+    items: Vec<T>,
+    charge: Option<WorkspaceCharge>,
+}
+
+impl<T> Workspace<T> {
+    fn new(heap: &mut Heap, count: usize) -> Result<Self, EvalError> {
+        let mut result = Self {
+            items: Vec::new(),
+            charge: None,
+        };
+        result.reserve(heap, count)?;
+        Ok(result)
     }
-    entries.push(expr);
-    entries.len()
+
+    fn reserve(&mut self, heap: &mut Heap, count: usize) -> Result<(), EvalError> {
+        let required = self
+            .items
+            .len()
+            .checked_add(count)
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        if required <= self.items.capacity() {
+            return Ok(());
+        }
+        let bytes = required
+            .checked_mul(size_of::<T>())
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        let charge = heap.reserve_workspace(bytes)?;
+        self.items
+            .try_reserve_exact(count)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        self.charge = Some(charge);
+        Ok(())
+    }
+}
+
+impl Workspace<ValueId> {
+    fn accumulate(&mut self, heap: &mut Heap, expr: ValueId) -> Result<usize, EvalError> {
+        for (index, existing) in self.items.iter().enumerate() {
+            if index % 256 == 0 {
+                heap.check_numerical_limits()?;
+            }
+            if equal_expr(heap, *existing, expr) {
+                return Ok(index + 1);
+            }
+        }
+        if self.items.len() == self.items.capacity() {
+            self.reserve(heap, self.items.len().max(4))?;
+        }
+        self.items.push(expr);
+        Ok(self.items.len())
+    }
 }
 
 /// FindSubexprs transformed into a pure rebuilding walk. GNU mutates a
@@ -897,11 +940,11 @@ fn find_subexprs(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     expr: ValueId,
-    entries: &mut Vec<ValueId>,
+    entries: &mut Workspace<ValueId>,
     tag: &str,
-) -> Result<(ValueId, usize), String> {
+) -> Result<usize, EvalError> {
     if expr == ValueId::MISSING {
-        return Ok((expr, 0));
+        return Ok(0);
     }
     match heap.object(expr) {
         Some(RObject::Symbol { .. })
@@ -909,9 +952,8 @@ fn find_subexprs(
         | Some(RObject::Integer(_))
         | Some(RObject::Real(_))
         | Some(RObject::Complex(_))
-        | Some(RObject::Altrep(_)) => Ok((expr, 0)),
-        Some(RObject::Language { car, .. }) => {
-            let car = *car;
+        | Some(RObject::Altrep(_)) => Ok(0),
+        Some(&RObject::Language { car, cdr, .. }) => {
             if matches!(
                 heap.object(car),
                 Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "("
@@ -919,26 +961,24 @@ fn find_subexprs(
                 let inner = cadr(heap, expr);
                 return find_subexprs(heap, interner, inner, entries, tag);
             }
-            let items = call_items(heap, expr);
-            let mut rebuilt_items = Vec::with_capacity(items.len());
-            for (item, item_tag) in items {
-                let (transformed, index) = find_subexprs(heap, interner, item, entries, tag)?;
-                let child = if index != 0 {
-                    make_variable(heap, interner, index, tag)
-                } else {
-                    transformed
-                };
-                rebuilt_items.push((child, item_tag));
+            let mut args = call_items(heap, cdr)?;
+            for (item, _) in &mut args.items {
+                let index = find_subexprs(heap, interner, *item, entries, tag)?;
+                // GNU only overwrites the argument when it found a
+                // temporary. In particular, (x) retains its parentheses.
+                if index != 0 {
+                    *item = make_variable(heap, interner, index, tag);
+                }
             }
-            let rebuilt = rebuild_language(heap, car, &rebuilt_items);
-            let index = accumulate_subexpr(heap, entries, rebuilt);
+            let rebuilt = rebuild_language(heap, car, args.items.iter().copied());
+            let index = entries.accumulate(heap, rebuilt)?;
             // GNU MakeVariable formats into 64 bytes including the terminator.
             if tag.len() + index.ilog10() as usize >= 63 {
-                return Err("too many variables".into());
+                return Err(condition("too many variables"));
             }
-            Ok((rebuilt, index))
+            Ok(index)
         }
-        _ => Err("invalid expression in 'FindSubexprs'".to_string()),
+        _ => Err(condition("invalid expression in 'FindSubexprs'")),
     }
 }
 
@@ -973,13 +1013,15 @@ fn replace_symbol(
     if symbol_is(heap, interner, expr, variable) {
         return replacement;
     }
-    match heap.object(expr).cloned() {
+    match heap.object(expr) {
         Some(RObject::Language { car, cdr, tag }) => {
+            let (car, cdr, tag) = (*car, *cdr, *tag);
             let car = replace_symbol(heap, interner, variable, replacement, car);
             let cdr = replace_symbol(heap, interner, variable, replacement, cdr);
             heap.alloc(RObject::Language { car, cdr, tag })
         }
         Some(RObject::Pairlist { car, cdr, tag }) => {
+            let (car, cdr, tag) = (*car, *cdr, *tag);
             let car = replace_symbol(heap, interner, variable, replacement, car);
             let cdr = replace_symbol(heap, interner, variable, replacement, cdr);
             heap.alloc(RObject::Pairlist { car, cdr, tag })
@@ -991,20 +1033,25 @@ fn replace_symbol(
 /// AddParens exactly as GNU's algebra-preserving annotation arranges. The
 /// tree rebuilds rather than mutating in place; parenthesization decisions
 /// remain the C table's operator-shape tests verbatim.
-fn add_parens(heap: &mut Heap, interner: &mut SymbolInterner, expr: ValueId) -> ValueId {
-    let Some(RObject::Language { car, .. }) = heap.object(expr).cloned() else {
-        return expr;
+fn add_parens(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+) -> Result<ValueId, EvalError> {
+    let Some(&RObject::Language { car, cdr, .. }) = heap.object(expr) else {
+        return Ok(expr);
     };
-    let mut items = call_items(heap, expr);
-    for item in &mut items {
-        item.0 = add_parens(heap, interner, item.0);
+    let mut args = call_items(heap, cdr)?;
+    let items = &mut args.items;
+    for item in items.iter_mut() {
+        item.0 = add_parens(heap, interner, item.0)?;
     }
     let head_text = match heap.object(car) {
-        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-        _ => String::new(),
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name),
+        _ => "",
     };
     if items.len() == 2 {
-        match head_text.as_str() {
+        match head_text {
             "+" => {
                 if form_len_is(heap, interner, items[1].0, "+", 3) {
                     items[1].0 = make_paren(heap, interner, items[1].0);
@@ -1046,7 +1093,7 @@ fn add_parens(heap: &mut Heap, interner: &mut SymbolInterner, expr: ValueId) -> 
             _ => {}
         }
     }
-    rebuild_language(heap, car, &items)
+    Ok(rebuild_language(heap, car, items.iter().copied()))
 }
 
 fn assignment(
@@ -1058,12 +1105,22 @@ fn assignment(
     lang3(heap, interner, "<-", target, value)
 }
 
-fn c_string_call(heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]) -> ValueId {
-    let values: Vec<ValueId> = names
-        .iter()
-        .map(|name| string_constant(heap, interner, name))
-        .collect();
-    langn(heap, interner, "c", &values)
+fn c_string_call(heap: &mut Heap, interner: &mut SymbolInterner, names: &[InternedStr]) -> ValueId {
+    let mut cdr = ValueId::NIL;
+    for &name in names.iter().rev() {
+        let car = heap.alloc(RObject::String(vec![name]));
+        cdr = heap.alloc(RObject::Pairlist {
+            car,
+            cdr,
+            tag: ValueId::NIL,
+        });
+    }
+    let car = sym(heap, interner, "c");
+    heap.alloc(RObject::Language {
+        car,
+        cdr,
+        tag: ValueId::NIL,
+    })
 }
 
 fn length_value_call(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
@@ -1071,7 +1128,7 @@ fn length_value_call(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     lang2(heap, interner, "length", value_sym)
 }
 
-fn create_grad(heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]) -> ValueId {
+fn create_grad(heap: &mut Heap, interner: &mut SymbolInterner, names: &[InternedStr]) -> ValueId {
     let nil = ValueId::NIL;
     let names_c = c_string_call(heap, interner, names);
     let dimnames = langn(heap, interner, "list", &[nil, names_c]);
@@ -1084,7 +1141,7 @@ fn create_grad(heap: &mut Heap, interner: &mut SymbolInterner, names: &[String])
     assignment(heap, interner, target, array)
 }
 
-fn create_hess(heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]) -> ValueId {
+fn create_hess(heap: &mut Heap, interner: &mut SymbolInterner, names: &[InternedStr]) -> ValueId {
     let nil = ValueId::NIL;
     let names_c1 = c_string_call(heap, interner, names);
     let names_c2 = c_string_call(heap, interner, names);
@@ -1106,18 +1163,18 @@ fn bracket_call(
     indices: &[ValueId],
 ) -> ValueId {
     let target = sym(heap, interner, target_name);
-    let mut args = vec![target];
-    args.extend_from_slice(indices);
-    langn(heap, interner, "[", &args)
+    let head = sym(heap, interner, "[");
+    let args = std::iter::once(target).chain(indices.iter().copied());
+    rebuild_language(heap, head, args.map(|v| (v, ValueId::NIL)))
 }
 
 fn deriv_assign(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    name: &str,
+    name: InternedStr,
     expr: ValueId,
 ) -> ValueId {
-    let string = string_constant(heap, interner, name);
+    let string = heap.alloc(RObject::String(vec![name]));
     let target = bracket_call(heap, interner, ".grad", &[ValueId::MISSING, string]);
     assignment(heap, interner, target, expr)
 }
@@ -1125,11 +1182,11 @@ fn deriv_assign(
 fn hess_assign1(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    name: &str,
+    name: InternedStr,
     expr: ValueId,
 ) -> ValueId {
-    let string1 = string_constant(heap, interner, name);
-    let string2 = string_constant(heap, interner, name);
+    let string1 = heap.alloc(RObject::String(vec![name]));
+    let string2 = heap.alloc(RObject::String(vec![name]));
     let target = bracket_call(
         heap,
         interner,
@@ -1142,15 +1199,15 @@ fn hess_assign1(
 fn hess_assign2(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    name1: &str,
-    name2: &str,
+    name1: InternedStr,
+    name2: InternedStr,
     expr: ValueId,
 ) -> ValueId {
-    let n1a = string_constant(heap, interner, name1);
-    let n2a = string_constant(heap, interner, name2);
+    let n1a = heap.alloc(RObject::String(vec![name1]));
+    let n2a = heap.alloc(RObject::String(vec![name2]));
     let target1 = bracket_call(heap, interner, ".hessian", &[ValueId::MISSING, n1a, n2a]);
-    let n1b = string_constant(heap, interner, name1);
-    let n2b = string_constant(heap, interner, name2);
+    let n1b = heap.alloc(RObject::String(vec![name1]));
+    let n2b = heap.alloc(RObject::String(vec![name2]));
     let target2 = bracket_call(heap, interner, ".hessian", &[ValueId::MISSING, n2b, n1b]);
     let inner = assignment(heap, interner, target2, expr);
     assignment(heap, interner, target1, inner)
@@ -1172,14 +1229,28 @@ fn add_hessian_attr(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
     assignment(heap, interner, target, hess)
 }
 
-fn string_vector_values(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
-    match heap.object(value) {
-        Some(RObject::String(values)) => values
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
-        _ => Vec::new(),
+// installTrChar translates NA_STRING to the symbol "NA". Keep the
+// actual NA string intact in array dimnames and subscripts.
+fn variable_symbol(interner: &mut SymbolInterner, name: InternedStr) -> Result<SymId, EvalError> {
+    match interner.string_text(name) {
+        "" => Err(condition("attempt to use zero-length variable name")),
+        "\0NA" => Ok(interner.intern_symbol("NA")),
+        _ if interner.string_bytes(name).len() > 10000 => {
+            Err(condition("variable names are limited to 10000 bytes"))
+        }
+        _ => Ok(interner.intern_native_symbol(name)),
     }
+}
+
+fn derivative_for(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    name: InternedStr,
+) -> Result<ValueId, EvalError> {
+    heap.check_numerical_limits()?;
+    let variable = variable_symbol(interner, name)?;
+    differentiate_checked(heap, interner, expr, variable)
 }
 
 /// GNU's asLogical exactly for the derivative hessian switch: atomic vectors
@@ -1276,19 +1347,19 @@ pub fn deriv_primitive(
     interner: &mut SymbolInterner,
     request: DerivativeRequest,
 ) -> Result<ValueId, EvalError> {
-    let names = string_vector_values(heap, interner, request.names);
-    if names.is_empty() {
-        return Err(condition("invalid variable names"));
+    // No R callbacks occur in the builder. Arena allocations request
+    // collection at the next evaluator boundary, not during assembly.
+    let roots = heap.eval.eval_roots.frame();
+    for id in [
+        request.expr,
+        request.names,
+        request.function_arg,
+        request.tag,
+        request.hessian,
+        request.global_env,
+    ] {
+        roots.protect(id);
     }
-    let tag_values = string_vector_values(heap, interner, request.tag);
-    let Some(tag) = tag_values.first().cloned() else {
-        return Err(condition("invalid tag"));
-    };
-    if tag.is_empty() || tag.len() > 60 {
-        return Err(condition("invalid tag"));
-    }
-    let hessian = deriv_as_logical(heap, interner, request.hessian) != 0;
-
     // .External(C_deriv) receives the first element when the public input is
     // an expression vector exactly as isExpression/VECTOR_ELT arranges.
     let mut expr = request.expr;
@@ -1298,37 +1369,60 @@ pub fn deriv_primitive(
             .ok_or_else(|| condition("attempt access index 0/0 in VECTOR_ELT"))?;
     }
 
-    check_derivative_graph(heap, expr)?;
-    let nderiv = names.len();
-    let triangular = checked_derivative_workspace(heap, nderiv, hessian)?;
-    let mut entries: Vec<ValueId> = Vec::new();
-    let (_, f_index) =
-        find_subexprs(heap, interner, expr, &mut entries, &tag).map_err(EvalError::Condition)?;
-
-    if names.iter().any(String::is_empty) {
-        return Err(condition("attempt to use zero-length variable name"));
+    let nderiv = match heap.object(request.names) {
+        Some(RObject::String(values)) if !values.is_empty() => values.len(),
+        _ => return Err(condition("invalid variable names")),
+    };
+    let tag = match heap.object(request.tag) {
+        Some(RObject::String(values)) if !values.is_empty() => {
+            match interner.string_text(values[0]) {
+                "" => return Err(condition("invalid tag")),
+                "\0NA" => "NA",
+                text if text.len() <= 60 => text,
+                _ => return Err(condition("invalid tag")),
+            }
+        }
+        _ => return Err(condition("invalid tag")),
     }
-    let mut d_index = vec![0usize; nderiv];
-    let mut d2_index = vec![0usize; triangular];
+    .to_owned();
+    let hessian = deriv_as_logical(heap, interner, request.hessian) != 0;
+    check_derivative_graph(heap, expr)?;
+    let triangular = checked_derivative_workspace(heap, nderiv, hessian)?;
+    let mut variables = Workspace::new(heap, nderiv)?;
+    if let Some(RObject::String(values)) = heap.object(request.names) {
+        variables.items.extend_from_slice(values);
+    }
+    let names = &variables.items;
+    let mut entries = Workspace::new(heap, 0)?;
+    let f_index = find_subexprs(heap, interner, expr, &mut entries, &tag)?;
+
+    let mut indices = Workspace::new(heap, nderiv + triangular)?;
+    indices.items.resize(nderiv + triangular, 0usize);
+    let (d_index, d2_index) = indices.items.split_at_mut(nderiv);
     let mut k = 0usize;
-    for (i, name) in names.iter().enumerate() {
-        let d1 = differentiate_checked(heap, interner, expr, name)?;
-        let (_, index) =
-            find_subexprs(heap, interner, d1, &mut entries, &tag).map_err(EvalError::Condition)?;
-        d_index[i] = index;
+    for (i, &name) in names.iter().enumerate() {
+        let d1 = derivative_for(heap, interner, expr, name)?;
+        d_index[i] = find_subexprs(heap, interner, d1, &mut entries, &tag)?;
         if hessian {
-            for name2 in names.iter().skip(i) {
-                let d2 = differentiate_checked(heap, interner, d1, name2)?;
-                let (_, index2) = find_subexprs(heap, interner, d2, &mut entries, &tag)
-                    .map_err(EvalError::Condition)?;
-                d2_index[k] = index2;
+            for &name2 in names.iter().skip(i) {
+                let d2 = derivative_for(heap, interner, d1, name2)?;
+                d2_index[k] = find_subexprs(heap, interner, d2, &mut entries, &tag)?;
                 k += 1;
             }
         }
     }
 
-    let nexpr = entries.len();
-    let mut slots = entries;
+    let nexpr = entries.items.len();
+    // .value assignment, .grad, final gradient attribute and .value,
+    // plus .hessian and its attribute if requested.
+    let extra = indices
+        .items
+        .len()
+        .checked_add(if hessian { 6 } else { 4 })
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    entries.reserve(heap, extra)?;
+    let slots = &mut entries.items;
+    let (d_index, d2_index) = indices.items.split_at(nderiv);
 
     // The appended expression positions mirror the nil placeholders GNU
     // appends before overwriting them with assignments. Keeping the positions
@@ -1346,33 +1440,33 @@ pub fn deriv_primitive(
     }
 
     k = 0;
-    for (i, name) in names.iter().enumerate() {
+    for (i, &name) in names.iter().enumerate() {
         if d_index[i] != 0 {
             let v = make_variable(heap, interner, d_index[i], &tag);
             slots.push(v);
             if hessian {
-                let d1 = differentiate_checked(heap, interner, expr, name)?;
-                for name2 in names.iter().skip(i) {
+                let d1 = derivative_for(heap, interner, expr, name)?;
+                for &name2 in names.iter().skip(i) {
                     if d2_index[k] != 0 {
                         let v2 = make_variable(heap, interner, d2_index[k], &tag);
                         slots.push(v2);
                     } else {
-                        let d2 = differentiate_checked(heap, interner, d1, name2)?;
+                        let d2 = derivative_for(heap, interner, d1, name2)?;
                         slots.push(d2);
                     }
                     k += 1;
                 }
             }
         } else {
-            let d1 = differentiate_checked(heap, interner, expr, name)?;
+            let d1 = derivative_for(heap, interner, expr, name)?;
             slots.push(d1);
             if hessian {
-                for name2 in names.iter().skip(i) {
+                for &name2 in names.iter().skip(i) {
                     if d2_index[k] != 0 {
                         let v2 = make_variable(heap, interner, d2_index[k], &tag);
                         slots.push(v2);
                     } else {
-                        let d2 = differentiate_checked(heap, interner, d1, name2)?;
+                        let d2 = derivative_for(heap, interner, d1, name2)?;
                         if is_zero(heap, d2) {
                             slots.push(ValueId::MISSING);
                         } else {
@@ -1385,6 +1479,7 @@ pub fn deriv_primitive(
         }
     }
 
+    drop(indices);
     slots.push(ValueId::NIL); // attr(.value, "gradient")
     if hessian {
         slots.push(ValueId::NIL); // attr(.value, "hessian")
@@ -1394,6 +1489,7 @@ pub fn deriv_primitive(
     // Inline subexpressions used fewer than twice downstream; otherwise turn
     // their slot into the temporary assignment exactly as GNU's pruning pass.
     for i in 0..nexpr {
+        heap.check_numerical_limits()?;
         let variable = make_variable_text(i + 1, &tag);
         // The only relevant counts are zero, one, and more than one.
         // Keep the unique destination to avoid rebuilding unrelated slots.
@@ -1419,32 +1515,32 @@ pub fn deriv_primitive(
             slots[i] = ValueId::MISSING;
         } else {
             let target = make_variable(heap, interner, i + 1, &tag);
-            let value = add_parens(heap, interner, slots[i]);
+            let value = add_parens(heap, interner, slots[i])?;
             slots[i] = assignment(heap, interner, target, value);
         }
     }
 
     let mut pos = nexpr;
-    let value = add_parens(heap, interner, slots[pos]);
+    let value = add_parens(heap, interner, slots[pos])?;
     let target = sym(heap, interner, ".value");
     slots[pos] = assignment(heap, interner, target, value);
     pos += 1;
 
-    slots[pos] = create_grad(heap, interner, &names);
+    slots[pos] = create_grad(heap, interner, names);
     pos += 1;
     if hessian {
-        slots[pos] = create_hess(heap, interner, &names);
+        slots[pos] = create_hess(heap, interner, names);
         pos += 1;
     }
 
-    for (i, name) in names.iter().enumerate() {
-        let value = add_parens(heap, interner, slots[pos]);
+    for (i, &name) in names.iter().enumerate() {
+        let value = add_parens(heap, interner, slots[pos])?;
         slots[pos] = deriv_assign(heap, interner, name, value);
         pos += 1;
         if hessian {
-            for (j, name2) in names.iter().enumerate().skip(i) {
+            for (j, &name2) in names.iter().enumerate().skip(i) {
                 if slots[pos] != ValueId::MISSING {
-                    let value = add_parens(heap, interner, slots[pos]);
+                    let value = add_parens(heap, interner, slots[pos])?;
                     slots[pos] = if i == j {
                         hess_assign1(heap, interner, name, value)
                     } else {
@@ -1456,6 +1552,7 @@ pub fn deriv_primitive(
         }
     }
 
+    drop(variables);
     slots[pos] = add_gradient_attr(heap, interner);
     pos += 1;
     if hessian {
@@ -1465,13 +1562,19 @@ pub fn deriv_primitive(
     slots[pos] = sym(heap, interner, ".value");
 
     let mut tail = ValueId::NIL;
-    for car in slots.into_iter().rev().filter(|&v| v != ValueId::MISSING) {
+    for car in slots
+        .iter()
+        .rev()
+        .copied()
+        .filter(|&v| v != ValueId::MISSING)
+    {
         tail = heap.alloc(RObject::Pairlist {
             car,
             cdr: tail,
             tag: ValueId::NIL,
         });
     }
+    drop(entries);
     let car = sym(heap, interner, "{");
     let body = heap.alloc(RObject::Language {
         car,
@@ -1492,21 +1595,22 @@ pub fn deriv_primitive(
         function_arg = request.names;
     }
 
-    match heap.object(function_arg).cloned() {
-        Some(RObject::Closure { formals, env, .. }) => {
+    match heap.object(function_arg) {
+        Some(&RObject::Closure { formals, env, .. }) => {
             Ok(heap.alloc(RObject::Closure { formals, body, env }))
         }
         Some(RObject::String(values)) => {
-            let formal_names: Vec<String> = values
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect();
-            if formal_names.iter().any(String::is_empty) {
-                return Err(condition("attempt to use zero-length variable name"));
+            let count = values.len();
+            for &name in values {
+                variable_symbol(interner, name)?;
             }
             let mut formals = ValueId::NIL;
-            for name in formal_names.iter().rev() {
-                let tag_sym = interner.intern_symbol(name);
+            for i in (0..count).rev() {
+                heap.check_numerical_limits()?;
+                let Some(RObject::String(values)) = heap.object(function_arg) else {
+                    unreachable!()
+                };
+                let tag_sym = variable_symbol(interner, values[i])?;
                 let tag = heap.alloc(RObject::Symbol {
                     name: tag_sym,
                     value: ValueId::NIL,
@@ -1651,5 +1755,121 @@ mod tests {
         assert_eq!(checked_derivative_workspace(&heap, 2, false).unwrap(), 0);
         heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + bytes);
         assert_eq!(checked_derivative_workspace(&heap, 2, true).unwrap(), 3);
+    }
+
+    #[test]
+    fn graph_workspace_charges_growth_and_releases_on_error() {
+        let mut heap = Heap::new();
+        let initial = heap.payload_bytes();
+        let width = size_of::<ValueId>();
+        let mut entries = Workspace::new(&mut heap, 2).unwrap();
+        entries
+            .items
+            .extend_from_slice(&[ValueId::NIL, ValueId::MISSING]);
+        assert_eq!(heap.payload_bytes(), initial + 2 * width);
+
+        // The old buffer stays live until the replacement has been admitted.
+        heap.limits.memory_cap_bytes = Some(initial + 6 * width - 1);
+        assert_eq!(
+            entries.reserve(&mut heap, 2),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        assert_eq!(entries.items.len(), 2);
+        assert_eq!(heap.payload_bytes(), initial + 2 * width);
+        heap.limits.memory_cap_bytes = Some(initial + 6 * width);
+        entries.reserve(&mut heap, 2).unwrap();
+        assert_eq!(heap.payload_bytes(), initial + 4 * width);
+        drop(entries);
+        assert_eq!(heap.payload_bytes(), initial);
+    }
+
+    #[test]
+    fn hessian_result_outlives_source_and_releases_its_graph() {
+        use r_core::gc::{RootSet, collect};
+        use r_core::roots::{RootStack, RootTable};
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let x = sym(&mut heap, &mut interner, "x");
+        let square = lang3(&mut heap, &mut interner, "*", x, x);
+        let expr = heap.alloc(RObject::Expression(vec![square]));
+        let names = string_constant(&mut heap, &mut interner, "x");
+        let tag = string_constant(&mut heap, &mut interner, ".tmp");
+        let hessian = heap.alloc(RObject::Logical(vec![1]));
+        let request = DerivativeRequest {
+            expr,
+            names,
+            function_arg: names,
+            tag,
+            hessian,
+            global_env: ValueId::NIL,
+        };
+        let before = heap.payload_bytes();
+        // Fail after reserving the index, name and CSE buffers, before
+        // publication. Full collection reclaims the partial graph.
+        heap.limits.memory_cap_bytes = Some(
+            before
+                + 4 * size_of::<(ValueId, Option<ValueId>)>()
+                + 4 * size_of::<ValueId>()
+                + size_of::<InternedStr>()
+                + 2 * size_of::<usize>(),
+        );
+        assert_eq!(
+            deriv_primitive(&mut heap, &mut interner, request),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        assert!(
+            heap.payload_bytes() > before,
+            "expected a partial derivative before denial"
+        );
+        heap.limits.memory_cap_bytes = None;
+        let stack = RootStack::new();
+        let table = RootTable::new();
+        let sweep = |heap: &mut Heap, extra: &[ValueId]| {
+            collect(
+                heap,
+                &RootSet {
+                    stack: &stack,
+                    table: &table,
+                    extra,
+                },
+            );
+        };
+        sweep(&mut heap, &[expr, names, tag, hessian]);
+        assert_eq!(heap.payload_bytes(), before);
+        let result = deriv_primitive(&mut heap, &mut interner, request).unwrap();
+        sweep(&mut heap, &[result]);
+        assert!(!heap.is_live(expr));
+        assert!(!heap.is_live(names));
+        let Some(&RObject::Closure { formals, body, .. }) = heap.object(result) else {
+            panic!("expected generated function")
+        };
+        assert!(head_is(&heap, &interner, body, "{"));
+        assert!(heap.is_live(formals));
+        assert!(heap.is_live(x));
+        sweep(&mut heap, &[]);
+        assert!(!heap.is_live(result));
+        assert!(!heap.is_live(body));
+        assert!(!heap.is_live(formals));
+    }
+
+    #[test]
+    fn nested_argument_buffers_share_the_live_limit() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let x = sym(&mut heap, &mut interner, "x");
+        let inner = lang2(&mut heap, &mut interner, "sin", x);
+        let call = lang2(&mut heap, &mut interner, "cos", inner);
+        let before = heap.payload_bytes();
+        let two = 2 * size_of::<(ValueId, ValueId)>();
+        heap.limits.memory_cap_bytes = Some(before + two - 1);
+        assert_eq!(
+            add_parens(&mut heap, &mut interner, call),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        assert_eq!(heap.payload_bytes(), before);
+        heap.limits.memory_cap_bytes = Some(before + two);
+        let result = add_parens(&mut heap, &mut interner, call).unwrap();
+        assert!(equal_expr(&heap, call, result));
+        assert_eq!(heap.payload_bytes(), before);
     }
 }

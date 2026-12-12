@@ -3,6 +3,7 @@ use r_core::support::extended::{Extended, USE_EXTENDED};
 use r_math::special::mlutils::R_pow_di as pow_di;
 use std::borrow::Cow;
 
+mod complex_ops;
 mod subtotal;
 
 /// Evaluate every actual operand of an Ops call before entering the
@@ -1794,33 +1795,43 @@ fn comparison_inner(
             return copy_with_attrib(heap, interner, logical, "dim", dim).map_err(RSignal::from);
         }
     }
-    // Complex comparison exactly as GNU: equality and inequality compare
-    // componentwise bitwise with NA poisoning either side; ordering is
-    // the invalid-comparison error GNU raises.
-    let complex_involved = matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
-        || matches!(heap.object(operands[1]), Some(RObject::Complex(_)));
-    if complex_involved {
-        if op == EQ || op == NE {
-            let a = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
-            let b = as_complex_vec(heap, interner, operands[1]).map_err(RSignal::from)?;
-            let n = a.len().max(b.len());
-            if n == 0 {
-                return Ok(heap.alloc(RObject::Logical(Vec::new())));
-            }
-            let mut out: Vec<i32> = Vec::with_capacity(n);
-            for i in 0..n {
-                let x = a[i % a.len().max(1)];
-                let y = b[i % b.len().max(1)];
-                if complex_na(x) || complex_na(y) {
-                    out.push(r_core::object::NA_INTEGER);
-                } else {
-                    let equal = x.r == y.r && x.i == y.i;
-                    out.push((if op == EQ { equal } else { !equal }) as i32);
+    // Character comparison has precedence over complex comparison.
+    if operands
+        .iter()
+        .any(|&v| matches!(heap.object(v), Some(RObject::Complex(_))))
+    {
+        if operands
+            .iter()
+            .any(|&v| matches!(heap.object(v), Some(RObject::String(_))))
+        {
+            for operand in &mut operands {
+                if matches!(heap.object(*operand), Some(RObject::Complex(_))) {
+                    let labels = coercion::character_labels(heap, interner, *operand)?;
+                    *operand = converted_roots.protect(heap.alloc(RObject::String(labels)));
                 }
             }
+        } else {
+            let a = as_complex_vec(heap, interner, operands[0])?;
+            let b = as_complex_vec(heap, interner, operands[1])?;
+            if a.is_empty() || b.is_empty() {
+                return Ok(heap.alloc(RObject::Logical(Vec::new())));
+            }
+            if op != EQ && op != NE {
+                return Err(EvalError::TypeError("invalid comparison with complex values").into());
+            }
+            let out = (0..a.len().max(b.len()))
+                .map(|i| {
+                    let x = a[i % a.len()];
+                    let y = b[i % b.len()];
+                    if x.r.is_nan() || x.i.is_nan() || y.r.is_nan() || y.i.is_nan() {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        i32::from((op == EQ) == (x.r == y.r && x.i == y.i))
+                    }
+                })
+                .collect();
             return Ok(heap.alloc(RObject::Logical(out)));
         }
-        return Err(EvalError::TypeError("invalid comparison with complex values").into());
     }
     // Classed comparison matrix — datetime and ordered-factor operands
     // intercept before the plain character lattice exactly as GNU's
@@ -3474,13 +3485,10 @@ fn math_unary_inner(
                                 i: m * z.i.sin(),
                             }
                         }
-                        LOG => {
-                            let modulus = (z.r * z.r + z.i * z.i).sqrt();
-                            r_core::object::RComplex {
-                                r: modulus.ln(),
-                                i: z.i.atan2(z.r),
-                            }
-                        }
+                        LOG => r_core::object::RComplex {
+                            r: complex_ops::log_abs(*z),
+                            i: z.i.atan2(z.r),
+                        },
                         SQRT => complex_sqrt(*z),
                         ACOSH => complex_zacosh(*z),
                         ASINH => complex_zasinh(*z),
@@ -4117,12 +4125,11 @@ pub(super) fn as_complex_vec_checked(
 
 /// Is this complex element NA — either part carrying GNU's NA payload.
 pub fn complex_na(z: r_core::object::RComplex) -> bool {
-    z.r.to_bits() == r_core::object::NA_REAL_BITS || z.i.to_bits() == r_core::object::NA_REAL_BITS
+    r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i)
 }
 
-/// Binary complex arithmetic with GNU recycling and NA propagation — an
-/// NA operand element poisons both parts of the result element exactly as
-/// GNU's complex NA semantics.
+/// Binary arithmetic preserves partially missing components and recycles
+/// only when both operands have at least one element.
 pub fn complex_arithmetic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -4130,134 +4137,24 @@ pub fn complex_arithmetic(
     a_id: ValueId,
     b_id: ValueId,
 ) -> EvalResult {
-    use r_core::object::{NA_REAL_BITS, RComplex};
-    if op == MOD {
-        return Err(EvalError::TypeError("unimplemented complex operation").into());
-    }
-    let a = as_complex_vec(heap, interner, a_id).map_err(RSignal::from)?;
-    let b = as_complex_vec(heap, interner, b_id).map_err(RSignal::from)?;
-    let na = f64::from_bits(NA_REAL_BITS);
-    // GNU's complex equality exactly: both components compare bitwise,
-    // NA in either poisons to NA-logical, and the result is logical —
-    // ordering remains the type error GNU raises.
-    if op == EQ || op == NE {
-        let n = a.len().max(b.len());
-        let mut out: Vec<i32> = Vec::with_capacity(n);
-        for i in 0..n {
-            let x = a[i % a.len().max(1)];
-            let y = b[i % b.len().max(1)];
-            if complex_na(x) || complex_na(y) {
-                out.push(r_core::object::NA_INTEGER);
-            } else {
-                let equal = x.r == y.r && x.i == y.i;
-                out.push((if op == EQ { equal } else { !equal }) as i32);
-            }
-        }
-        return Ok(heap.alloc(RObject::Logical(out)));
-    }
-    if op == LT || op == LE || op == GT || op == GE {
-        return Err(EvalError::TypeError("invalid comparison with complex values").into());
-    }
-    let folded = fold_numeric(a, b, op, move |x, y| {
-        if complex_na(x) || complex_na(y) {
-            return RComplex { r: na, i: na };
-        }
-        match op {
-            ADD => RComplex {
-                r: x.r + y.r,
-                i: x.i + y.i,
-            },
-            SUB => RComplex {
-                r: x.r - y.r,
-                i: x.i - y.i,
-            },
-            MUL => RComplex {
-                r: x.r * y.r - x.i * y.i,
-                i: x.r * y.i + x.i * y.r,
-            },
-            DIV => {
-                // Smith's scaled division — resistant to overflow exactly
-                // as GNU's complex quotient.
-                let denom = y.r * y.r + y.i * y.i;
-                if denom == 0.0 {
-                    RComplex {
-                        r: f64::NAN,
-                        i: f64::NAN,
-                    }
-                } else {
-                    RComplex {
-                        r: (x.r * y.r + x.i * y.i) / denom,
-                        i: (x.i * y.r - x.r * y.i) / denom,
-                    }
-                }
-            }
-            POW => {
-                // z^w = exp(w * log z) on the principal branch — with
-                // GNU's zero-base discipline exactly: positive real
-                // exponents answer zero, the zero exponent one, negative
-                // real exponents the singularity the real power carries.
-                let modulus = (x.r * x.r + x.i * x.i).sqrt();
-                if modulus == 0.0 {
-                    if y.r > 0.0 {
-                        RComplex { r: 0.0, i: 0.0 }
-                    } else if y.r == 0.0 {
-                        RComplex { r: 1.0, i: 0.0 }
-                    } else {
-                        RComplex {
-                            r: f64::INFINITY,
-                            i: 0.0,
-                        }
-                    }
-                } else if y.i == 0.0 && y.r.fract() == 0.0 && y.r.abs() < 1048576.0 {
-                    // GNU's exactness contract for integral exponents —
-                    // the polar form's sin(pi) noise fails the bitwise
-                    // comparisons the regression suite asserts; binary
-                    // exponentiation through repeated multiplication is
-                    // exact exactly as C99 cpow arranges.
-                    let mut result = RComplex { r: 1.0, i: 0.0 };
-                    let mut base = x;
-                    let mut exponent = (y.r as i64).unsigned_abs();
-                    while exponent > 0 {
-                        if exponent & 1 == 1 {
-                            result = RComplex {
-                                r: result.r * base.r - result.i * base.i,
-                                i: result.r * base.i + result.i * base.r,
-                            };
-                        }
-                        base = RComplex {
-                            r: base.r * base.r - base.i * base.i,
-                            i: 2.0 * base.r * base.i,
-                        };
-                        exponent >>= 1;
-                    }
-                    if y.r < 0.0 {
-                        let denom = result.r * result.r + result.i * result.i;
-                        RComplex {
-                            r: result.r / denom,
-                            i: -result.i / denom,
-                        }
-                    } else {
-                        result
-                    }
-                } else {
-                    let theta = x.i.atan2(x.r);
-                    let lr = modulus.ln();
-                    let wr = y.r * lr - y.i * theta;
-                    let wi = y.r * theta + y.i * lr;
-                    let m = wr.exp();
-                    RComplex {
-                        r: m * wi.cos(),
-                        i: m * wi.sin(),
-                    }
-                }
-            }
-            _ => RComplex {
-                r: f64::NAN,
-                i: f64::NAN,
-            },
-        }
-    })
-    .map_err(RSignal::from)?;
+    use r_core::object::RComplex;
+    let a = as_complex_vec(heap, interner, a_id)?;
+    let b = as_complex_vec(heap, interner, b_id)?;
+    let folded = match op {
+        ADD => fold_recycled(&a, &b, |x, y| RComplex {
+            r: x.r + y.r,
+            i: x.i + y.i,
+        }),
+        SUB => fold_recycled(&a, &b, |x, y| RComplex {
+            r: x.r - y.r,
+            i: x.i - y.i,
+        }),
+        MUL => fold_recycled(&a, &b, complex_ops::multiply),
+        DIV => fold_recycled(&a, &b, complex_ops::divide),
+        POW => fold_recycled(&a, &b, complex_ops::power),
+        _ if a.is_empty() || b.is_empty() => Vec::new(),
+        _ => return Err(EvalError::TypeError("unimplemented complex operation").into()),
+    };
     let result = heap.alloc(RObject::Complex(folded));
     Ok(propagate_arithmetic_attributes(
         heap, interner, a_id, b_id, result,
@@ -7611,7 +7508,7 @@ pub(super) fn re_c_builtin(
             RE_C => z.r,
             IM_C if real_input => 0.0,
             IM_C => z.i,
-            MOD_C => (z.r * z.r + z.i * z.i).sqrt(),
+            MOD_C => z.r.hypot(z.i),
             _ => z.i.atan2(z.r),
         })
         .collect();

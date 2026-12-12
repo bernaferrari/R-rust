@@ -341,3 +341,36 @@ for (name in c(".validDataPartClass", "asMethodDefinition", "getDataPart", "newB
 }
 "#).unwrap();
 }
+
+#[test]
+fn wire_versions_normalize_and_unknown_opcodes_never_execute_retained_source() {
+    let fixture = include_bytes!("fixtures/gnu-bytecode-calls/identity-promise.rds");
+    let needle = [12_i32, 23].map(i32::to_be_bytes).concat();
+    let start = fixture
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .unwrap();
+    let mut session = Session::new();
+    for version in 8_i32..=13 {
+        let mut bytes = fixture.to_vec();
+        bytes[start..start + 4].copy_from_slice(&version.to_be_bytes());
+        install(&mut session, "f", &bytes);
+        if (9..=12).contains(&version) {
+            session.eval_script("stopifnot(.Internal(disassemble(.Internal(bodyCode(f))))[[2L]][1L]==12L, f(42L)==42L)").unwrap();
+        } else {
+            session
+                .eval_script("stopifnot(typeof(.Internal(bodyCode(f)))=='language', f(42L)==42L)")
+                .unwrap();
+        }
+    }
+    for opcode in [-1_i32, 129, i32::MAX] {
+        let mut bytes = fixture.to_vec();
+        bytes[start + 4..start + 8].copy_from_slice(&opcode.to_be_bytes());
+        let raw = bytes
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        session.eval_script(&format!("stopifnot(identical(tryCatch(unserialize(as.raw(c({raw}))),error=conditionMessage),'unknown instruction code'))")).unwrap();
+    }
+}

@@ -7,14 +7,8 @@
 //! opcodes. The JIT separately checks the operands of each supported plan.
 use super::{Heap, Parsed, T_CHAR, T_INT, T_LANG, T_STR};
 
-// GNU R r90451 src/main/eval.c OP(name, argc), in enum order.
-const WIDTHS: [u8; 129] = [
-    0, 0, 1, 2, 0, 0, 0, 2, 1, 0, 0, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1,
-    0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 2,
-    0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 1,
-    1, 1, 2, 1, 0, 0, 4, 0, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 2, 2, 1, 1, 1, 2, 0, 0, 1, 0,
-    0,
-];
+use crate::gnuser::bytecode::WIDTHS;
+
 const SWITCH: usize = 102;
 const UNSEEN: u16 = u16::MAX;
 const MAX_WORDS: usize = 8192;

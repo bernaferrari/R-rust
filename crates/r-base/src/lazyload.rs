@@ -18,7 +18,6 @@ use std::io::{Read, Write};
 
 pub(crate) type RecordInventory = std::collections::HashMap<String, (u32, u32)>;
 
-use gnuser::{GNU_BC_MIN_VERSION, GNU_BC_VERSION};
 const LAZY_DATABASE_SERIALIZE_VERSION: u32 = 3;
 const LAZY_REFERENCE_PREFIX: &str = "env::";
 
@@ -945,113 +944,15 @@ fn database_parts(
     None
 }
 
-fn bytecode_version_error(
-    heap: &r_core::heap::Heap,
-    root: ValueId,
+fn bytecode_error(
     path: &str,
-    pair: (u32, u32),
-) -> Option<String> {
-    fn visit(
-        heap: &r_core::heap::Heap,
-        value: ValueId,
-        seen: &mut std::collections::HashSet<ValueId>,
-        bad: &mut Option<(bool, i32)>,
-    ) {
-        if value.is_sentinel() || !seen.insert(value) || bad.is_some() {
-            return;
-        }
-        let attrib = heap
-            .get(value)
-            .map(|slot| slot.attrib)
-            .unwrap_or(ValueId::NIL);
-        match heap.object(value) {
-            Some(RObject::Bytecode(chunk)) => {
-                let version = chunk
-                    .code
-                    .get(..4)
-                    .and_then(|word| word.try_into().ok().map(i32::from_le_bytes));
-                match version {
-                    Some(GNU_BC_MIN_VERSION..=GNU_BC_VERSION) => {}
-                    Some(version) => {
-                        *bad = Some((false, version));
-                        return;
-                    }
-                    None => {
-                        *bad = Some((true, 0));
-                        return;
-                    }
-                }
-                for constant in chunk.constants.iter().copied() {
-                    visit(heap, constant, seen, bad);
-                }
-            }
-            Some(RObject::Closure { formals, body, .. }) => {
-                visit(heap, *formals, seen, bad);
-                visit(heap, *body, seen, bad);
-                // Deserialized compiled closures execute constant zero while the
-                // BCODESXP object itself rides this side-table edge exactly as
-                // GNU's BODY slot does; validate that original object too.
-                if let Some(compiled) = heap.compiled_body(value) {
-                    visit(heap, compiled, seen, bad);
-                }
-            }
-            Some(RObject::Pairlist { car, cdr, tag })
-            | Some(RObject::Language { car, cdr, tag }) => {
-                visit(heap, *car, seen, bad);
-                visit(heap, *cdr, seen, bad);
-                visit(heap, *tag, seen, bad);
-            }
-            Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
-                for item in items {
-                    visit(heap, *item, seen, bad);
-                }
-            }
-            Some(RObject::Promise { expr, env, value }) => {
-                visit(heap, *expr, seen, bad);
-                visit(heap, *value, seen, bad);
-                // The promise environment is object identity, not serialized
-                // record content; persistent environment records validate their
-                // own payloads when materialized.
-                let _ = env;
-            }
-            Some(RObject::External(payload)) => {
-                if let Some(pointer) = payload.downcast_ref::<r_core::object::ExternalPointer>() {
-                    visit(heap, pointer.protected, seen, bad);
-                    visit(heap, pointer.tag, seen, bad);
-                }
-            }
-            Some(RObject::WeakRef {
-                key,
-                value: weak_value,
-                finalizer,
-                ..
-            }) => {
-                visit(heap, *key, seen, bad);
-                visit(heap, *weak_value, seen, bad);
-                visit(heap, *finalizer, seen, bad);
-            }
-            _ => {}
-        }
-        if attrib != ValueId::NIL {
-            visit(heap, attrib, seen, bad);
-        }
-    }
-
-    let mut bad = None;
-    visit(heap, root, &mut std::collections::HashSet::new(), &mut bad);
-    bad.map(|(malformed, version)| {
-        if malformed {
-            format!(
-                "lazy-load database '{path}' record at offset {} length {} contains malformed bytecode without a version word",
-                pair.0, pair.1
-            )
-        } else {
-            format!(
-                "lazy-load database '{path}' record at offset {} length {} contains bytecode version {version}, outside the pinned GNU range {GNU_BC_MIN_VERSION}..{GNU_BC_VERSION}",
-                pair.0, pair.1
-            )
-        }
-    })
+    offset: usize,
+    length: usize,
+    issue: gnuser::BytecodeIssue,
+) -> String {
+    format!(
+        "lazy-load database '{path}' record at offset {offset} length {length} contains {issue}"
+    )
 }
 
 /// Read only the requested extent. Retain the encoded bytes across
@@ -1160,6 +1061,7 @@ pub(crate) fn fetch_record(
             }
         }
     };
+    let issue = std::cell::Cell::new(None);
     let decoded = record
         .decode(
             heap,
@@ -1168,6 +1070,7 @@ pub(crate) fn fetch_record(
             Some(gnuser::PersistentRestore::LazyFetch {
                 restore: &restore,
                 namespace: &namespace,
+                issue: &issue,
             }),
         )
         .map_err(|_| corrupt())?;
@@ -1176,6 +1079,9 @@ pub(crate) fn fetch_record(
     }
     heap.check_numerical_limits()?;
     let Some((value, _)) = decoded else {
+        if let Some(problem) = issue.get() {
+            return Err(EvalError::Condition(bytecode_error(path, offset, length, problem)).into());
+        }
         if mode == 0 && !matches!(raw.first(), Some(b'X' | b'B' | b'A' | b'\n')) {
             return Err(EvalError::TypeError("unknown input format").into());
         }
@@ -1226,15 +1132,27 @@ fn decode_database_record(
         encountered.borrow_mut().push(key.clone());
         placeholders.get(key).copied()
     };
+    let issue = std::cell::Cell::new(None);
     let Some((value, _)) = record
         .decode(
             heap,
             interner,
             default_env,
-            Some(gnuser::PersistentRestore::Lookup(&resolver)),
+            Some(gnuser::PersistentRestore::Package {
+                resolve: &resolver,
+                issue: &issue,
+            }),
         )
         .map_err(|_| invalid_envelope())?
     else {
+        if let Some(problem) = issue.get() {
+            return Err(bytecode_error(
+                path,
+                pair.0 as usize,
+                pair.1 as usize,
+                problem,
+            ));
+        }
         return Err(format!(
             "lazy-load database '{path}' record at offset {} length {} is not a valid GNU serialization stream",
             pair.0, pair.1
@@ -1243,12 +1161,6 @@ fn decode_database_record(
     drop(raw);
     let roots = heap.eval.eval_roots.frame();
     roots.protect(value);
-    // GNU admits/rejects bytecode while unserializing, before lazyLoadDBfetch
-    // forces a promise-shaped root. Keep that ordering so an incompatible
-    // record cannot produce evaluation side effects before its diagnostic.
-    if let Some(error) = bytecode_version_error(heap, value, path, pair) {
-        return Err(error);
-    }
     // GNU forces a promise if the serialized record itself is one. Package
     // records ordinarily are direct values, but keeping the rule here makes
     // the fetch primitive faithful rather than shape-dependent.
@@ -1663,32 +1575,67 @@ mod tests {
 
     #[test]
     fn bytecode_version_validation_reports_the_database_record_location() {
+        use r_core::object::BytecodeChunk;
         let mut heap = r_core::heap::Heap::new();
-        let mut code = Vec::new();
-        code.extend_from_slice(&13i32.to_le_bytes());
-        let bytecode = heap.alloc(RObject::Bytecode(std::rc::Rc::new(
-            r_core::object::BytecodeChunk {
-                code,
-                constants: Vec::new(),
-            },
-        )));
-        let error = bytecode_version_error(&heap, bytecode, "/lib/pkg/R/pkg.rdb", (128, 44))
-            .expect("unsupported bytecode version");
-        assert!(error.contains("/lib/pkg/R/pkg.rdb"), "{error}");
-        assert!(error.contains("offset 128 length 44"), "{error}");
-        assert!(error.contains("bytecode version 13"), "{error}");
-        assert!(error.contains("9..12"), "{error}");
-
-        let mut heap = r_core::heap::Heap::new();
-        let malformed = heap.alloc(RObject::Bytecode(std::rc::Rc::new(
-            r_core::object::BytecodeChunk {
-                code: vec![1, 2],
-                constants: Vec::new(),
-            },
-        )));
-        let error = bytecode_version_error(&heap, malformed, "/lib/pkg/R/pkg.rdb", (0, 2))
-            .expect("malformed bytecode");
-        assert!(error.contains("malformed bytecode"), "{error}");
+        let mut names = SymbolInterner::new();
+        heap.io.browser_files_enabled = true;
+        let path = "pkg.rdb";
+        for (words, problem) in [
+            (vec![], "malformed bytecode without a version word"),
+            (vec![8, 17, 1], "bytecode version 8"),
+            (vec![43, 17, 1], "bytecode version 43"),
+        ] {
+            let bad = heap.alloc(RObject::Bytecode(std::rc::Rc::new(BytecodeChunk {
+                code: words.into_iter().flat_map(i32::to_le_bytes).collect(),
+                constants: vec![ValueId::NIL],
+            })));
+            let nested = heap.alloc(RObject::Bytecode(std::rc::Rc::new(BytecodeChunk {
+                code: [12_i32, 17, 1]
+                    .into_iter()
+                    .flat_map(i32::to_le_bytes)
+                    .collect(),
+                constants: vec![ValueId::NIL, bad],
+            })));
+            let promise = heap.alloc(RObject::Promise {
+                expr: bad,
+                env: ValueId::GLOBAL_ENV,
+                value: ValueId::UNBOUND,
+            });
+            for value in [bad, nested, promise] {
+                let raw = gnuser::encode_rds(
+                    &heap,
+                    &names,
+                    value,
+                    gnuser::WireFormat::Xdr,
+                    3,
+                    &primitive_print_name,
+                );
+                let mut file = vec![0; 128];
+                file.extend_from_slice(&raw);
+                vfile::write_file(&mut heap, path, &file).unwrap();
+                let error = decode_database_record(
+                    &mut heap,
+                    &mut names,
+                    &LazyDatabaseBacking::SessionFile(path.to_owned()),
+                    0,
+                    (128, raw.len() as u32),
+                    ValueId::GLOBAL_ENV,
+                    &Default::default(),
+                )
+                .unwrap_err();
+                assert!(
+                    error.contains(&format!(
+                        "'pkg.rdb' record at offset 128 length {}",
+                        raw.len()
+                    )),
+                    "{error}"
+                );
+                assert!(error.contains(problem), "{error}");
+                if !error.contains("malformed") {
+                    assert!(error.contains("9..12"), "{error}");
+                }
+            }
+        }
     }
 
     #[test]
