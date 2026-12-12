@@ -46,3 +46,23 @@ cat('list deparse:', paste(as.character(list(NULL, character(0), 1:3, quote(g(a)
         )
     );
 }
+
+#[test]
+fn pairlist_and_vector_list_have_distinct_identity() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- pairlist(a=1,b=2)
+xx <- as.vector(x,"list")
+stopifnot(is.list(x),identical(typeof(xx),"list"),
+          !identical(x,xx),!identical(xx,x),!identical(x,as.list(x)),
+          identical(names(x),names(xx)),identical(x,as.pairlist(xx)),
+          !identical(list(1),pairlist(1)))
+f <- function(x,y=1) NULL
+a <- alist(x=,y=1)
+stopifnot(!identical(a,formals(f)),identical(a,as.list(formals(f))),
+          identical(as.list(as.list), alist(x = , ... = , UseMethod("as.list"))))
+"#,
+        )
+        .expect("pairlist and vector list have distinct identity");
+}

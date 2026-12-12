@@ -46,7 +46,7 @@ glm <- function(formula, family = gaussian, data, weights, subset, na.action,
     fit$control <- control
     fit$method <- method
     fit$contrasts <- attr(X, "contrasts")
-    fit$xlevels <- NULL
+    fit$xlevels <- .getXlevels(fit$terms, frame)
     if (model) fit$model <- frame
     if (x) fit$x <- X
     if (!y) fit$y <- NULL

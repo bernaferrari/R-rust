@@ -417,64 +417,6 @@ fn compare_identical(
                     ignore_body_source,
                 )
         }
-        // GNU's identical treats pairlists and lists as the same type —
-        // alist output compares equal to as.list(formals(f)) exactly as
-        // the language's dotted-pair heritage arranges. The pairlist's
-        // structural tags answer as the list's names: element count,
-        // element values, and tag sequence all compare pairwise, and the
-        // list side carries no attributes of its own in the comparison
-        // shape this pins.
-        (Some(RObject::List(items)), Some(RObject::Pairlist { .. }))
-        | (Some(RObject::Pairlist { .. }), Some(RObject::List(items))) => {
-            let pairlist_side = if matches!(heap.object(left), Some(RObject::Pairlist { .. })) {
-                left
-            } else {
-                right
-            };
-            let items = items.clone();
-            let mut chain_elements: Vec<(ValueId, String)> = Vec::new();
-            let mut cursor = pairlist_side;
-            while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
-                let tag_text = match heap.object(*tag) {
-                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-                    _ => String::new(),
-                };
-                chain_elements.push((*car, tag_text));
-                cursor = *cdr;
-            }
-            if chain_elements.len() != items.len() {
-                return false;
-            }
-            let list_names = get_attrib_public(
-                heap,
-                interner,
-                if matches!(heap.object(left), Some(RObject::List(_))) {
-                    left
-                } else {
-                    right
-                },
-                "names",
-            );
-            let names: Vec<String> = match list_names.and_then(|n| heap.object(n).cloned()) {
-                Some(RObject::String(entries)) => entries
-                    .iter()
-                    .map(|e| interner.string_text(*e).to_string())
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let payload_matches = items.iter().zip(chain_elements.iter()).enumerate().all(
-                |(i, (item, (chain_el, tag)))| {
-                    let name_matches = names.get(i).map(|n| n == tag).unwrap_or(tag.is_empty());
-                    name_matches && same(*item, *chain_el)
-                },
-            );
-            // The tags are the names exactly as GNU's equivalence arranges
-            // — comparing attribute chains as well would double-count the
-            // names, so the cross-type verdict returns complete here: the
-            // payload comparison plus the pairlist side's own attributes
-            // (empty in the canonical shapes this pins).
-            return payload_matches;
-        }
         (Some(RObject::Primitive(a)), Some(RObject::Primitive(b))) => a == b,
         (Some(RObject::Bytecode(a)), Some(RObject::Bytecode(b))) => {
             a.code == b.code

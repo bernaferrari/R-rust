@@ -3,7 +3,6 @@ stats-defunct.R
 hclust.R
 dendrogram.R
 loess.R
-diffinv.R
 nafns.part01.R
 ts.part01.R
 ARMAtheory.R
@@ -60,7 +59,6 @@ poisson.test.R
 prop.trend.test.R
 oneway.test.R
 mlm.R
-ts-tests.R
 approx.part02.R
 embed.R
 shapiro.test.R
@@ -213,7 +211,6 @@ lm.part16.R
 zzModels.part02.R
 selfStart.part04.R
 medpolish.R
-ar.part04.R
 glm.part04.R
 ts.part07.R
 dendrogram.part04.R

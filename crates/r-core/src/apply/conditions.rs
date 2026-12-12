@@ -287,9 +287,9 @@ fn truncate_byte_error(heap: &Heap, bytes: &[u8]) -> Vec<u8> {
 
 /// The backing errbuf stores bytes, including invalid bytes in the middle
 /// of a message. Its public setter trims incomplete trailing UTF-8.
-pub fn set_error_message_bytes(heap: &mut Heap, bytes: &[u8]) {
+pub fn set_error_message_bytes(heap: &mut Heap, bytes: &[u8]) -> Result<(), EvalError> {
     let end = byte_error_prefix_len(bytes, 8191);
-    heap.conditions.err_message = bytes[..end].to_vec();
+    heap.retain_error_message(&bytes[..end])
 }
 
 pub(crate) fn signal_eval_error(
@@ -327,7 +327,7 @@ pub(crate) fn signal_eval_error(
         EvalError::UnboundFunction(name) => make_condition(
             heap,
             names,
-            &format!("could not find function \"{name}\""),
+            &crate::diagnostic::checked_message(heap, crate::diagnostic::unbound_function(name))?,
             call,
             &[
                 "functionNotFoundError",
@@ -340,7 +340,7 @@ pub(crate) fn signal_eval_error(
         EvalError::UnboundVariable(name) => make_condition(
             heap,
             names,
-            &format!("object '{name}' not found"),
+            &crate::diagnostic::checked_message(heap, crate::diagnostic::unbound_variable(name))?,
             call,
             &["objectNotFoundError", "error", "condition"],
             Some((name, "any")),
@@ -348,7 +348,7 @@ pub(crate) fn signal_eval_error(
         EvalError::MissingArgument(name) => make_condition(
             heap,
             names,
-            &format!("argument \"{name}\" is missing, with no default"),
+            &crate::diagnostic::checked_message(heap, crate::diagnostic::missing_argument(name))?,
             call,
             &["evalError", "missingArgError", "error", "condition"],
             None,
@@ -356,7 +356,7 @@ pub(crate) fn signal_eval_error(
         EvalError::GetMissingArgument(name) => make_condition(
             heap,
             names,
-            &format!("argument \"{name}\" is missing, with no default"),
+            &crate::diagnostic::checked_message(heap, crate::diagnostic::missing_argument(name))?,
             call,
             &["getMissingError", "missingArgError", "error", "condition"],
             None,
@@ -374,18 +374,19 @@ pub(crate) fn signal_eval_error(
             )?
         }
         other => {
-            let message = match other {
-                EvalError::Condition(text) => text.clone(),
-                EvalError::TypeError(text) => text.to_string(),
-                EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name) => {
-                    format!("argument \"{name}\" is missing, with no default")
+            let fallback;
+            let message: &str = match other {
+                EvalError::Condition(text) => text,
+                EvalError::TypeError(text) => text,
+                other => {
+                    fallback = format!("{other:?}");
+                    &fallback
                 }
-                other => format!("{other:?}"),
             };
             make_condition(
                 heap,
                 names,
-                &message,
+                message,
                 call,
                 &["simpleError", "error", "condition"],
                 None,
@@ -393,14 +394,14 @@ pub(crate) fn signal_eval_error(
         }
     };
     if let Some(bytes) = &owned_bytes {
-        heap.conditions.err_message.clone_from(bytes);
+        heap.retain_error_message(bytes)?;
     }
     let outcome = signal_condition(heap, names, condition, env);
     if let Some(bytes) = owned_bytes
         && (outcome.is_ok()
             || matches!(&outcome, Err(RSignal::RestartInvoke { args, .. }) if args.as_slice() == [condition]))
     {
-        heap.conditions.err_message = bytes;
+        heap.retain_error_message(&bytes)?;
     }
     outcome?;
     heap.conditions.error_signaled = true;

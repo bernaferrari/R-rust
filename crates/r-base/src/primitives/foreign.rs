@@ -1,7 +1,9 @@
 use super::*;
 
 mod ar;
-pub(super) use ar::{acf, burg};
+pub(super) use ar::{acf, ar2ma, burg};
+mod series;
+pub(super) use series::{intgrt_vec, pp_sum};
 mod distance;
 pub(super) use distance::cdist;
 pub(super) mod nnet;

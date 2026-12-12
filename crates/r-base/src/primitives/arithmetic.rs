@@ -748,7 +748,7 @@ pub(super) fn install_attribute_in_place(
 /// GNU `copyMostAttrib`: every attribute except names, dim and dimnames
 /// copies in source-chain order. The object-level S4 bit follows the input
 /// exactly as the C implementation's explicit bit copy arranges.
-fn copy_most_attribs(
+pub(super) fn copy_most_attribs(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     source: ValueId,
@@ -4151,29 +4151,8 @@ pub fn seq_int_primitive(
     {
         return Err(EvalError::Condition("'by' must be of length 1".to_string()).into());
     }
-    let from = bound[0].and_then(|v| first_real(heap, v).ok());
-    if bound[1].is_none() && bound[2].is_none() && bound[3].is_none() && bound[4].is_none() {
-        // Single argument — the seq_len form: 1..n for positive n.
-        let n = from.unwrap_or(1.0);
-        let count = n.max(0.0) as i32;
-        let out: Vec<i32> = (1..=count).collect();
-        return Ok(heap.alloc(RObject::Integer(out)));
-    }
     let in_i32 = |v: f64| v.fract() == 0.0 && v >= (i32::MIN + 1) as f64 && v <= i32::MAX as f64;
-    let start_arg = from.unwrap_or(1.0);
-    let end = bound[1]
-        .and_then(|v| first_real(heap, v).ok())
-        .unwrap_or(1.0);
     let by_given = bound[2].is_some();
-    let by = bound[2]
-        .and_then(|v| first_real(heap, v).ok())
-        .unwrap_or_else(|| {
-            if bound[0].is_some() && bound[1].is_some() && end < start_arg {
-                -1.0
-            } else {
-                1.0
-            }
-        });
     // GNU do_seq selects the length-specified branches before considering
     // the step ratio. A zero step then denotes a constant sequence.
     let length_out = bound[4]
@@ -4270,53 +4249,122 @@ pub fn seq_int_primitive(
         };
         return Ok(heap.alloc(result));
     }
-    if by == 0.0 {
-        if start_arg != end {
-            return Err(EvalError::TypeError("invalid '(to - from)/by'").into());
+    // No explicit length. GNU seq.c computes the interval count once,
+    // then evaluates each point by index rather than accumulating steps.
+    let scalar = |index: usize, name: &str| -> Result<f64, EvalError> {
+        let Some(id) = bound[index] else {
+            return Ok(1.0);
+        };
+        if vector_length(heap, id) != Some(1) {
+            return Err(EvalError::Condition(format!(
+                "'{name}' must be of length 1"
+            )));
         }
-        if end == 0.0
-            && let Some(to) = bound[1]
-        {
-            return Ok(to);
+        let number = match heap.object(id) {
+            Some(RObject::String(v)) => {
+                parse_gnu_double(interner.string_text(v[0]).trim()).unwrap_or(f64::NAN)
+            }
+            Some(RObject::Complex(v)) => v[0].r,
+            Some(RObject::Logical(v)) if v[0] == r_core::object::NA_INTEGER => f64::NAN,
+            _ => first_real(heap, id).unwrap_or(f64::NAN),
+        };
+        if index != 2 && !number.is_finite() {
+            return Err(EvalError::Condition(format!(
+                "'{name}' must be a finite number"
+            )));
         }
-        return Ok(bound[0].unwrap_or_else(|| heap.alloc(RObject::Real(vec![start_arg]))));
-    }
-    let start = start_arg;
-    let mut out: Vec<f64> = Vec::new();
-    let mut cur = start;
-    let forward = by > 0.0;
-    let mut guard = 0usize;
-    while (forward && cur <= end) || (!forward && cur >= end) {
-        out.push(cur);
-        cur += by;
-        guard += 1;
-        if guard > 1_000_000 {
-            break;
+        Ok(number)
+    };
+    if let Some(id) = bound[0]
+        && bound[1..].iter().all(Option::is_none)
+    {
+        let len = vector_length(heap, id).unwrap_or_else(|| val_len(heap, id));
+        if len == 0 {
+            return Ok(heap.alloc(RObject::Integer(Vec::new())));
         }
+        let end = if len == 1
+            && matches!(
+                heap.object(id),
+                Some(RObject::Real(_) | RObject::Integer(_))
+            ) {
+            scalar(0, "from")?
+        } else {
+            len as f64
+        };
+        return vectors::seq_colon(heap, 1.0, end);
     }
-    // GNU do_seq_int integer fast path: returns INTSXP when all supplied
-    // (from, to, by) are integer-typed OR when |by| == 1 (the colon fast path)
-    // and every element fits in i32. With double endpoints and |by| != 1, or
-    // length-1 with real arg (e.g. seq.int(to = 1, by = 1)), GNU returns REALSXP.
-    let all_inputs_int = bound[0]
-        .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
-        .unwrap_or(true)
-        && bound[1]
-            .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
-            .unwrap_or(true)
-        && bound[2]
-            .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
-            .unwrap_or(true);
-    let unit_step = !by_given || by == 1.0 || by == -1.0;
-    let all_whole = out.iter().all(|v| in_i32(*v))
-        && start.fract() == 0.0
-        && by.fract() == 0.0
-        && !(out.len() == 1 && !all_inputs_int);
-    if all_whole && !out.is_empty() && (all_inputs_int || unit_step) {
-        let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
-        return Ok(heap.alloc(RObject::Integer(ints)));
+    let start = scalar(0, "from")?;
+    let end = scalar(1, "to")?;
+    if !by_given {
+        return vectors::seq_colon(heap, start, end);
     }
-    Ok(heap.alloc(RObject::Real(out)))
+    let delta = end - start;
+    if delta == 0.0
+        && end == 0.0
+        && let Some(to) = bound[1]
+    {
+        return Ok(to);
+    }
+    let by = scalar(2, "by")?;
+    if (by == 1.0 && delta > 0.0) || (by == -1.0 && delta < 0.0) {
+        return vectors::seq_colon(heap, start, end);
+    }
+    let steps = if delta.is_finite() {
+        delta / by
+    } else {
+        end / by - start / by
+    };
+    let first =
+        |heap: &mut Heap| bound[0].unwrap_or_else(|| heap.alloc(RObject::Real(vec![start])));
+    if !steps.is_finite() {
+        if delta == 0.0 && by == 0.0 {
+            return Ok(first(heap));
+        }
+        return Err(EvalError::TypeError("invalid '(to - from)/by'").into());
+    }
+    if delta.is_finite() && delta.abs() / start.abs().max(end.abs()) < 100.0 * f64::EPSILON {
+        return Ok(first(heap));
+    }
+    const FEPS: f64 = 1e-10;
+    let max_steps = if usize::BITS > 32 { 100.0 } else { 1.0 } * f64::from(i32::MAX);
+    if steps > max_steps {
+        return Err(EvalError::TypeError("'by' argument is much too small").into());
+    }
+    if steps < -FEPS {
+        return Err(EvalError::TypeError("wrong sign in 'by' argument").into());
+    }
+    let integer = bound[..3]
+        .iter()
+        .flatten()
+        .all(|&id| matches!(heap.object(id), Some(RObject::Integer(_))));
+    let last = if integer { steps } else { steps + FEPS } as usize;
+    let n = last + 1;
+    let size = if integer {
+        size_of::<i32>()
+    } else {
+        size_of::<f64>()
+    };
+    heap.check_allocation(n, size)?;
+    if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size {
+        return Err(EvalError::TypeError("allocation is too large").into());
+    }
+    if integer {
+        let values = (0..n).map(|i| (start + i as f64 * by) as i32).collect();
+        return Ok(heap.alloc(RObject::Integer(values)));
+    }
+    let mut values: Vec<f64> = (0..n)
+        .map(|i| {
+            if delta.is_finite() {
+                start + i as f64 * by
+            } else {
+                (start / 4.0 + i as f64 * (by / 4.0)) * 4.0
+            }
+        })
+        .collect();
+    if last > 0 && ((by > 0.0 && values[last] > end) || (by < 0.0 && values[last] < end)) {
+        values[last] = end;
+    }
+    Ok(heap.alloc(RObject::Real(values)))
 }
 
 /// Summary methods on classed times wrap the unclassed range result with
@@ -4349,6 +4397,7 @@ pub fn range_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
     let mut inputs: Vec<ValueId> = Vec::new();
     let mut evaluated_args: Vec<ValueId> = Vec::new();
     let mut na_rm = false;
@@ -4357,7 +4406,7 @@ pub fn range_primitive(
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
-        evaluated_args.push(value);
+        evaluated_args.push(roots.protect(value));
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
@@ -4390,6 +4439,12 @@ pub fn range_primitive(
         &evaluated_args,
     )? {
         return Ok(value);
+    }
+    // range.default concatenates via c(), which drops NULL arguments.
+    // Keep them during Summary dispatch and omit them only in the fallback.
+    inputs.retain(|&value| value != ValueId::NIL);
+    for &input in &inputs {
+        r_core::prim::materialize_operand(heap, input)?;
     }
     if inputs.is_empty() {
         warn_empty_extreme(heap, interner, MIN, caller_env)?;

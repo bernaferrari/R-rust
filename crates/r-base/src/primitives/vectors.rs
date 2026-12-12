@@ -749,36 +749,28 @@ pub fn colon_primitive(
     if from.is_nan() || to.is_nan() {
         return Err(EvalError::Condition("NA/NaN argument".to_string()).into());
     }
-    // GNU seq.c's seq_colon exactly. Fractional endpoints first determine
-    // the sequence length from abs(to - from) + 1 + FLT_EPSILON; integer
-    // storage then depends on the integral starting value and on whether the
-    // effective endpoint remains inside the int range. This is why
-    // (integer.max - 2):(integer.max + .1) is integer while the endpoint
-    // integer.max + 1 widens the whole sequence to double.
+    seq_colon(heap, from, to)
+}
+
+// Shared by colon and seq.int. The effective endpoint is the last unit
+// step within the range. INT_MIN is NA_INTEGER, so it requires doubles.
+pub(super) fn seq_colon(heap: &mut Heap, from: f64, to: f64) -> EvalResult {
     let span = (to - from).abs();
-    if !span.is_finite() || span >= i64::MAX as f64 {
-        return Err(EvalError::Condition("result would be too long a vector".to_string()).into());
+    if !span.is_finite() || span >= (1u64 << 52) as f64 {
+        return Err(EvalError::TypeError("result would be too long a vector").into());
     }
-    let in_i32 = |x: f64| x >= i32::MIN as f64 && x <= i32::MAX as f64;
-    if from == from.trunc() && to == to.trunc() && in_i32(from) && in_i32(to) {
-        let sequence = r_core::altrep::CompactSeq::int_range(from as i32, to as i32)
-            .expect("endpoints are nonmissing integers in range");
+    let n = (span + 1.0 + f64::from(f32::EPSILON)) as usize;
+    if from.fract() == 0.0
+        && from > f64::from(i32::MIN)
+        && from <= f64::from(i32::MAX)
+        && let Some(sequence) =
+            r_core::altrep::CompactSeq::new(n, from as i32, if from <= to { 1 } else { -1 })
+    {
         return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
     }
-    let n = (span + 1.0 + f32::EPSILON as f64) as usize;
-    let integral_start = from.fract() == 0.0 && from >= i32::MIN as f64 && from <= i32::MAX as f64;
-    if integral_start {
-        let start = from as i64;
-        let last = if from <= to {
-            start + n as i64 - 1
-        } else {
-            start - n as i64 + 1
-        };
-        if (i32::MIN as i64..=i32::MAX as i64).contains(&last) {
-            let sequence = r_core::altrep::CompactSeq::int_range(start as i32, last as i32)
-                .expect("effective endpoints are nonmissing integers in range");
-            return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
-        }
+    heap.check_allocation(n, size_of::<f64>())?;
+    if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<f64>() {
+        return Err(EvalError::TypeError("allocation is too large").into());
     }
     let mut out = Vec::with_capacity(n);
     for i in 0..n {

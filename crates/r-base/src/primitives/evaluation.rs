@@ -1018,18 +1018,53 @@ pub fn parse_primitive(
         None
     };
 
+    let warning_start = heap.conditions.parse_warning_schedule.len();
+    let keep_data = srcfile.is_some()
+        && lookup_option(heap, interner, "keep.parse.data")
+            .is_some_and(|value| logical_scalar(heap, value));
     let mut parser = r_core::parser::Parser::new(&source, heap, interner);
     if let Some(env) = srcfile {
         parser.set_srcfile(env);
     }
     parser.set_file_input(is_file);
     let parsed = if srcfile.is_some() || n_limit.is_some() {
-        parser.parse_with_srcrefs(n_limit)
+        parser.parse_with_srcrefs(n_limit).and_then(|value| {
+            if keep_data {
+                parser.record_parse_data()?;
+            }
+            Ok(value)
+        })
     } else {
         parser
             .parse_top_level_expressions()
             .map(|items| heap.alloc(RObject::Expression(items)))
     };
+    // An explicit parse() emits its own literal warnings in the current
+    // handler scope. Its expression numbers do not belong to the outer
+    // script's deferred warning schedule.
+    if heap.conditions.parse_warning_schedule.len() > warning_start {
+        let warnings = heap
+            .conditions
+            .parse_warning_schedule
+            .split_off(warning_start);
+        let roots = heap.eval.eval_roots.frame();
+        // Warning handlers may collect before parse() returns or signals
+        // a syntax error discovered after a completed expression.
+        match &parsed {
+            Ok(value) => {
+                roots.protect(*value);
+            }
+            Err(r_core::parser::ParseError(_, Some(info))) => {
+                roots.protect(info.call);
+            }
+            Err(_) => {}
+        }
+        for (_, message) in warnings {
+            // Literal warnings belong to the public parse() closure, not
+            // its private .parse_prim invocation with forwarded arguments.
+            super::conditions::signal_warning(heap, interner, &message, caller_env)?;
+        }
+    }
     let error = match parsed {
         Ok(value) => return Ok(value),
         Err(error) => error,
@@ -1058,7 +1093,7 @@ pub fn parse_primitive(
                 .collect(),
         ));
         let condition = r_core::prim::copy_with_attrib(heap, interner, object, "class", classes)?;
-        heap.conditions.err_message = error.0.as_bytes().to_vec();
+        heap.retain_error_message(error.0.as_bytes())?;
         if info.call == ValueId::NIL {
             heap.conditions.error_call = ValueId::NO_CALL;
         } else {
@@ -1072,7 +1107,7 @@ pub fn parse_primitive(
 
 /// The synthesized srcfile environment exactly as parse.R's srcfilecopy
 /// arranges — empty parent, the source lines and provenance fields,
-/// classed c('srcfilecopy','srcfile'), no parseData fabrication.
+/// classed c('srcfilecopy','srcfile'). The parser adds parseData after success.
 pub(crate) fn make_srcfilecopy(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

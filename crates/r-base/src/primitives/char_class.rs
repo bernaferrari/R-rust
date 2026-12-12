@@ -15,7 +15,7 @@ fn scalar_text(interner: &SymbolInterner, id: InternedStr) -> &str {
 
 // Do not format an arbitrarily large class name before truncating. Rvsnprintf
 // counts its trailing NUL and discards an incomplete UTF-8 scalar at the cut.
-fn invalid_class(heap: &Heap, interner: &mut SymbolInterner, id: InternedStr) -> EvalError {
+fn invalid_class(heap: &mut Heap, interner: &mut SymbolInterner, id: InternedStr) -> EvalError {
     let limit = lookup_option(heap, interner, "warning.length")
         .and_then(|v| match heap.object(v) {
             Some(RObject::Integer(v)) => v.first().copied(),
@@ -24,30 +24,26 @@ fn invalid_class(heap: &Heap, interner: &mut SymbolInterner, id: InternedStr) ->
         .unwrap_or(1000)
         .clamp(100, 8170) as usize
         - 1;
-    let parts = [
-        "character class \"",
-        scalar_text(interner, id),
-        "\" is invalid",
-    ];
-    let len = parts.iter().map(|s| s.len()).sum::<usize>().min(limit);
-    if let Err(err) = heap.check_allocation(len, 1) {
+    let parts = r_core::diagnostic::bounded_parts(
+        [
+            "character class \"",
+            scalar_text(interner, id),
+            "\" is invalid",
+        ],
+        limit,
+    );
+    let len = parts.iter().map(|s| s.len()).sum::<usize>();
+    // The signal and the session's errbuf coexist while handlers run.
+    let growth = len.saturating_sub(heap.error_message_bytes().len());
+    if let Err(err) = heap.check_allocation(len + growth, 1) {
         return err;
     }
-    let mut message = String::new();
-    if message.try_reserve_exact(len).is_err() {
-        return EvalError::TypeError("allocation is too large");
-    }
-    for part in parts {
-        let remaining = len - message.len();
-        if part.len() > remaining {
-            let mut end = remaining;
-            while !part.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.push_str(&part[..end]);
-            break;
-        }
-        message.push_str(part);
+    let message = match r_core::diagnostic::checked_message(heap, parts) {
+        Ok(text) => text,
+        Err(error) => return error,
+    };
+    if let Err(error) = heap.retain_error_message(message.as_bytes()) {
+        return error;
     }
     EvalError::Condition(message)
 }
@@ -140,7 +136,9 @@ pub(super) fn classify(
     let class_id = match heap.object(class) {
         Some(RObject::String(names)) if names.len() == 1 => names[0],
         _ => {
-            return Err(EvalError::TypeError("argument 'class' must be a character string").into());
+            let message = "argument 'class' must be a character string";
+            heap.retain_error_message(message.as_bytes())?;
+            return Err(EvalError::TypeError(message).into());
         }
     };
     let Some(test) = predicate(scalar_text(interner, class_id)) else {
@@ -151,10 +149,9 @@ pub(super) fn classify(
     let source = match heap.object(input) {
         Some(RObject::String(ids)) => {
             if ids.len() != 1 {
-                return Err(EvalError::TypeError(
-                    "argument 'x' must be a length-1 character vector",
-                )
-                .into());
+                let message = "argument 'x' must be a length-1 character vector";
+                heap.retain_error_message(message.as_bytes())?;
+                return Err(EvalError::TypeError(message).into());
             }
             let out = string_classes(heap, interner, ids[0], test)?;
             return Ok(heap.alloc(RObject::Logical(out)));
@@ -251,6 +248,16 @@ mod tests {
             ));
             assert_eq!(s.heap.payload_bytes(), before);
         }
+        // The signal fits in isolation, but storing its duplicate would
+        // exceed the cap. No partial message may be published.
+        s.heap.limits.memory_cap_bytes = Some(before + 1000);
+        let err = classify(&mut s.heap, &mut s.interner, input, invalid, s.global_env).unwrap_err();
+        assert!(matches!(
+            err,
+            RSignal::Error(EvalError::TypeError("memory limit exceeded"))
+        ));
+        assert!(s.heap.error_message_bytes().is_empty());
+        assert_eq!(s.heap.payload_bytes(), before);
         s.heap.limits.memory_cap_bytes = None;
         let result = classify(&mut s.heap, &mut s.interner, input, valid, s.global_env).unwrap();
         assert!(

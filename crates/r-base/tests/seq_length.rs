@@ -46,3 +46,30 @@ stopifnot(identical(seq.int(from=2,by=0,length.out=3), c(2L,2L,2L)),
           identical(tryCatch(seq.int(1,2,by=0,length.out=3),error=conditionMessage), "too many arguments"))
  "#).unwrap();
 }
+
+#[test]
+fn seq_int_checks_step_direction_and_computes_endpoints_by_index() {
+    Session::new()
+        .eval_script(
+            r#"
+err <- function(expr) tryCatch(expr, error=conditionMessage)
+stopifnot(identical(err(seq.int(1.2,1,by=1)),"wrong sign in 'by' argument"),
+          identical(err(seq.int(1,1.2,by=-1)),"wrong sign in 'by' argument"),
+          identical(err(seq.int(1:2,5,by=1)),"'from' must be of length 1"),
+          identical(err(seq.int(1,Inf)),"'to' must be a finite number"),
+          identical(err(seq.int(1,2,by=1e-30)),"'by' argument is much too small"),
+          identical(seq.int(0,.3,by=.1), c(0,.1,.2,.3)),
+          identical(seq.int(0,-.3,by=-.1), c(0,-.1,-.2,-.3)),
+          identical(seq.int(1e16,1e16-2,by=1), 1e16),
+          identical(seq.int(1,0,by=1e12), 1),
+          identical(seq.int(-1e308,1e308,by=1e308), c(-1e308,0,1e308)),
+          identical(seq.int(9L,1L,by=-2L),c(9L,7L,5L,3L,1L)),
+          identical(seq.int(9,1,by=-2),c(9,7,5,3,1)),
+          identical(seq.int(0),1:0),identical(seq.int(-2),1:-2),
+          identical(seq.int(8:12),1:5),
+          identical(seq.int(-2147483648,-2147483646), c(-2147483648,-2147483647,-2147483646)),
+          identical((-2147483646):(-2147483648),c(-2147483646,-2147483647,-2147483648)))
+"#,
+        )
+        .expect("seq int checks step direction and computes endpoints by index");
+}

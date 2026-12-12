@@ -99,6 +99,8 @@ format.data.frame <- function(x, ..., justify = "none", cut.names = TRUE)
 
 format <- function(x, ...) UseMethod("format")
 format.default <- function(x, ...) {
+    if (typeof(x) == "bytecode")
+        stop(gettextf("Found no format() method for class \"%s\"", class(x)), domain = NA)
     if (is.function(x) || is.call(x) || is.expression(x))
         return(deparse(x, backtick = TRUE))
     if (is.name(x)) return(deparse(x, backtick = FALSE))

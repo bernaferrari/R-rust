@@ -320,3 +320,54 @@ pub(in crate::primitives) fn acf(
     ]));
     Ok(copy_with_attrib(heap, interner, out, "dim", dim)?)
 }
+
+/// stats/src/pacf.c artoma: seed the impulse response with the AR
+/// coefficients and accumulate each lag's contribution in GNU order.
+/// The C routine drops its final p+1 cells. Never allocate or update
+/// that tail: its contributions cannot feed back into the requested lags.
+pub(in crate::primitives) fn ar2ma(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    let &[ar, count] = values else {
+        return Err(incorrect_foreign_count("ar2ma", values.len(), 2));
+    };
+    let roots = heap.eval.eval_roots.frame();
+    let ar = r_core::prim::materialize_operand(heap, ar)?;
+    let p = vector_length(heap, ar).unwrap_or_default();
+    heap.check_allocation(p, size_of::<f64>())?;
+    let ar = roots.protect(coercion::coerce_double(
+        heap,
+        interner,
+        ar,
+        Some(caller_env),
+    )?);
+    let count = r_core::prim::materialize_operand(heap, count)?;
+    let n = usize::try_from(first_as_integer(heap, count))
+        .map_err(|_| EvalError::TypeError("invalid 'length' argument"))?;
+    if n > (256 << 20) / size_of::<f64>() {
+        return Err(EvalError::TypeError("ar2ma workspace exceeds 256 MiB").into());
+    }
+    heap.check_allocation(n, size_of::<f64>())?;
+    let Some(RObject::Real(phi)) = heap.object(ar) else {
+        return Err(EvalError::TypeError("invalid autoregressive coefficients").into());
+    };
+    let mut psi = vec![0.0; n];
+    let seed = n.min(phi.len());
+    if seed == 0 {
+        return Ok(heap.alloc(RObject::Real(psi)));
+    }
+    psi[..seed].copy_from_slice(&phi[..seed]);
+    for i in 0..n {
+        let weight = psi[i];
+        for (j, (lag, coefficient)) in psi[i + 1..].iter_mut().zip(phi).enumerate() {
+            if j.is_multiple_of(4096) {
+                heap.check_numerical_limits()?;
+            }
+            *lag += coefficient * weight;
+        }
+    }
+    Ok(heap.alloc(RObject::Real(psi)))
+}

@@ -133,7 +133,6 @@ vector.R
 append.R
 namespace.R
 get.R
-attach.R
 formals.R
 diff.R
 mean.R
@@ -159,5 +158,6 @@ vector-helpers.R
 gregexec.R
 sequence.R
 save.image.R
+rm.R
 eapply.R
 base-methods.R

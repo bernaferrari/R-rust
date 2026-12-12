@@ -137,6 +137,8 @@ pub(crate) type CanonicalSymbolKey = (crate::intern::SymId, ValueId, ValueId);
 /// Generational slots, garbage collection and live allocation counters.
 #[derive(Debug, Default)]
 pub struct Arena {
+    /// Non-slot payload retained for geterrmessage(), charged until replaced.
+    pub(super) err_message: Vec<u8>,
     pub(crate) slots: Vec<SlotState>,
     /// A nonzero generation identifies a live atomic slot with no edges.
     /// Mutable access clears the entry before attributes or type can change.
@@ -343,8 +345,6 @@ pub struct EvalState {
 pub struct ConditionState {
     /// GNU warns once per session about the upcoming sequence recycling default.
     pub warned_sequence_recycle: bool,
-    /// The last error message — GNU's geterrmessage/seterrmessage state.
-    pub err_message: Vec<u8>,
     /// Deferred warning texts — GNU's end-of-task warning queue. The harness
     /// drains this into `Warning message:` blocks after each top-level task.
     pub pending_warnings: Vec<(String, Option<String>)>,
@@ -464,6 +464,10 @@ pub struct IoState {
     pub runtime_resource_keys: std::collections::HashSet<String>,
     pub browser_directories: std::collections::HashSet<String>,
     pub browser_cwd: String,
+    /// Lazily created for standalone native sessions. Dropping the session
+    /// cleans up only this directory, never an embedder-supplied path.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) session_temp: std::cell::OnceCell<SessionTemp>,
     /// Application-owned temporary directory, when configured.
     pub temp_dir: Option<String>,
     /// When set, the virtual store IS the filesystem exactly as the
@@ -703,5 +707,41 @@ impl IoState {
         self.output_bytes.extend_from_slice(added);
         self.transcript_bytes.extend_from_slice(added);
         self.transcript.push_str(&self.output[before..]);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub(super) struct SessionTemp(tempfile::TempDir);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for SessionTemp {
+    fn drop(&mut self) {
+        // setwd() is process-wide on native hosts. Never invalidate the
+        // working directory of a still-running host or another session.
+        if std::env::current_dir().is_ok_and(|cwd| cwd.starts_with(self.0.path())) {
+            self.0.disable_cleanup(true);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl IoState {
+    pub fn session_temp_path(&self) -> std::io::Result<&std::path::Path> {
+        if let Some(SessionTemp(dir)) = self.session_temp.get() {
+            return Ok(dir.path());
+        }
+        if self.path_policy.is_some() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("Rtmp").rand_bytes(12);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(std::env::temp_dir().canonicalize()?)?;
+        Ok(self.session_temp.get_or_init(|| SessionTemp(dir)).0.path())
     }
 }

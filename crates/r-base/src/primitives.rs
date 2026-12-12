@@ -460,6 +460,18 @@ fn splice_internal_dots(
     rebuilt
 }
 
+/// R.Version() returns the plain named list. Only the version constants
+/// carry the simple.list class for printing and subsetting.
+pub(crate) fn version_info(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
+    let fields = r_core::compatibility_target::FIELDS.map(|(name, text)| {
+        (
+            name,
+            heap.alloc(RObject::String(vec![interner.intern_string(text)])),
+        )
+    });
+    r_core::prim::named_list(heap, interner, fields.to_vec())
+}
+
 /// Hidden lazy-database variable fetch. Arguments are the package and
 /// variable strings embedded in the promise call; the returned object is
 /// cached by the ordinary promise-force machinery in r-core.
@@ -626,6 +638,7 @@ pub fn call_primitive(
                 | FILE_COPY
                 | FILE_RENAME
                 | SETWD
+                | SETERRMESSAGE
                 | SYS_SETENV
                 | SYS_UNSETENV
                 | UNLINK
@@ -703,6 +716,11 @@ fn transpose_with_dimnames(
         tag: first_tag,
     });
     let result = transpose_primitive(heap, interner, wrapped_args, caller_env)?;
+    // GNU do_transpose preserves all non-shape attributes, including
+    // the tokens and text columns used by utils::getParseData.
+    if result != x {
+        arithmetic::copy_most_attribs(heap, interner, x, result);
+    }
     if get_attrib(heap, interner, result, "dimnames").is_some() {
         return Ok(result);
     }
@@ -1704,11 +1722,11 @@ fn call_primitive_cold(
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
             let bytes = match heap.object(operands[0]) {
                 Some(RObject::String(vals)) if !vals.is_empty() => {
-                    interner.string_bytes(vals[0]).to_vec()
+                    r_core::diagnostic::vsnprintf_sized_bytes(interner.string_bytes(vals[0]), 8192)
                 }
                 _ => Vec::new(),
             };
-            heap.conditions.err_message.clone_from(&bytes);
+            heap.retain_error_message(&bytes)?;
             let carried = operands[1];
             let bare = carried == ValueId::NIL
                 || matches!(heap.object(carried), Some(RObject::Nil) | None);
@@ -1725,9 +1743,9 @@ fn call_primitive_cold(
                 r_core::apply::signal_condition(heap, interner, condition, caller_env)?;
                 heap.conditions.error_signaled = true;
             }
-            Err(match std::str::from_utf8(&bytes) {
-                Ok(text) => EvalError::Condition(text.to_string()),
-                Err(_) => EvalError::ByteCondition(bytes),
+            Err(match String::from_utf8(bytes) {
+                Ok(text) => EvalError::Condition(text),
+                Err(error) => EvalError::ByteCondition(error.into_bytes()),
             }
             .into())
         }
@@ -3220,10 +3238,8 @@ fn call_primitive_cold(
         }
         BINDTEXTDOMAIN => system::bindtextdomain_builtin(heap, interner, args, caller_env),
         GETERRMESSAGE => {
-            let text = interner.intern_bytes_marked(
-                &heap.conditions.err_message,
-                r_core::intern::EncMark::Unknown,
-            );
+            let text = interner
+                .intern_bytes_marked(heap.error_message_bytes(), r_core::intern::EncMark::Unknown);
             Ok(heap.alloc(RObject::String(vec![text])))
         }
         SETERRMESSAGE => {
@@ -3242,7 +3258,7 @@ fn call_primitive_cold(
             r_core::apply::set_error_message_bytes(
                 heap,
                 if bytes == b"\0NA" { b"NA" } else { bytes },
-            );
+            )?;
             Ok(ValueId::NIL)
         }
         INTERRUPTS_SUSPENDED => {
@@ -3342,14 +3358,7 @@ fn call_primitive_cold(
         BASEENV => Ok(heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV)),
         ENVIRONMENT_NAME => environment::environment_name_builtin(heap, interner, args, caller_env),
         ENVIRONMENT => environment::environment_builtin(heap, interner, args, caller_env),
-        R_VERSION_FN => {
-            let symbol = interner.intern_symbol("R.version");
-            Ok(heap
-                .packages
-                .base_namespace_id
-                .and_then(|base| r_core::env::lookup_in_frame(heap, base, symbol))
-                .map_or(ValueId::NIL, |binding| binding.value))
-        }
+        R_VERSION_FN => version_info(heap, interner),
         GET_RVERSION => {
             // GNU's numeric_version is a list of integer components —
             // typeof reports list exactly as the oracle pins.
@@ -3479,7 +3488,10 @@ fn call_primitive_cold(
                     ("stats", symbol @ ("logit_link" | "logit_linkinv" | "logit_mu_eta")) => {
                         foreign::logit(heap, interner, symbol, &values)
                     }
+                    ("stats", "intgrt_vec") => foreign::intgrt_vec(heap, interner, &values),
+                    ("stats", "pp_sum") => foreign::pp_sum(heap, interner, &values),
                     ("stats", "Cdist") => foreign::cdist(heap, interner, &values, caller_env),
+                    ("stats", "ar2ma") => foreign::ar2ma(heap, interner, &values, caller_env),
                     ("stats", "Burg" | "acf") => {
                         for v in &mut values {
                             *v = r_core::prim::materialize_operand(heap, *v)?;
@@ -4393,7 +4405,8 @@ fn call_primitive_cold(
         GREPRAW => regex::grep_raw_primitive(heap, interner, args, caller_env),
         REGEXPR => regexpr_primitive(heap, interner, args, caller_env),
         TEMPDIR => {
-            let temp = system::temporary_directory(heap);
+            let temp = system::temporary_directory(heap)
+                .map_err(|_| EvalError::TypeError("cannot create temporary directory"))?;
             let text = interner.intern_string(&temp);
             Ok(heap.alloc(RObject::String(vec![text])))
         }

@@ -62,3 +62,22 @@ stopifnot(identical(rownames(model.frame(ym ~ x, data=df)), rows),
         )
         .expect("response names supply missing model frame rows");
 }
+
+#[test]
+fn glm_stores_factor_levels_for_character_prediction_data() {
+    Session::new()
+        .eval_script(
+            r#"
+worms <- data.frame(sex=gl(2,6), Dose=factor(rep(2^(0:5),2)),
+                    deaths=c(1,4,9,13,18,20,0,2,6,10,12,16))
+worms$doselin <- unclass(worms$Dose)
+worms.glm <- glm(cbind(deaths, (20-deaths)) ~ sex+ doselin,
+                 data=worms, family=binomial)
+stopifnot(identical(worms.glm$xlevels, list(sex=c("1","2"))))
+p <- predict(worms.glm, newdata=data.frame(sex="1",doselin=6))
+q <- predict(worms.glm,newdata=data.frame(sex=factor("1",levels=c("1","2")),doselin=6))
+stopifnot(identical(p,q),is.finite(p),inherits(try(predict(worms.glm,newdata=data.frame(sex="3",doselin=6)),silent=TRUE),"try-error"))
+"#,
+        )
+        .expect("glm stores factor levels for character prediction data");
+}

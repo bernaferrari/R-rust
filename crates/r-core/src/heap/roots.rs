@@ -1,6 +1,8 @@
 //! Root-visibility guards for dynamic extents the evaluator cannot inspect.
 
-use super::Heap;
+use super::{Heap, SlotState};
+use crate::id::ValueId;
+use crate::object::RObject;
 
 /// RAII guard for one opaque primitive activation — while it is alive the
 /// loop-safepoint collector vetoes every mid-evaluation round because the
@@ -38,5 +40,48 @@ impl Heap {
     /// True while any opaque primitive activation is on the Rust stack.
     pub fn opaque_primitive_active(&self) -> bool {
         self.eval.opaque_primitive_depth.get() > 0
+    }
+
+    /// Commit a same-shape numeric array replacement into the old slot
+    /// when the write has detached it from every observable root. Only
+    /// the assignment itself may be opaque: an enclosing primitive could
+    /// still be holding the old value in an untraced local.
+    pub fn reuse_detached_array(&mut self, old: ValueId, new: ValueId, result: ValueId) -> bool {
+        if old == new || self.eval.opaque_primitive_depth.get() != 1 {
+            return false;
+        }
+        let (Some(before), Some(after)) = (self.get(old), self.get(new)) else {
+            return false;
+        };
+        if before.attrib != after.attrib || before.flags.s4 || after.flags.s4 {
+            return false;
+        }
+        let compatible = match (&before.body, &after.body) {
+            (RObject::Integer(a), RObject::Integer(b)) => a.len() == b.len(),
+            (RObject::Real(a), RObject::Real(b)) => a.len() == b.len(),
+            _ => false,
+        };
+        if !compatible || !crate::gc::detached_after_assignment(self, old, result) {
+            return false;
+        }
+        let (Some(i), Some(j)) = (old.slot_index(), new.slot_index()) else {
+            return false;
+        };
+        // Invalidate sequence summaries and atomic-leaf metadata through
+        // the ordinary mutable access path before borrowing both buffers.
+        if self.get_mut(old).is_none() {
+            return false;
+        }
+        let Ok([SlotState::Occupied(before), SlotState::Occupied(after)]) =
+            self.arena.slots.get_disjoint_mut([i, j])
+        else {
+            return false;
+        };
+        match (&mut before.body, &after.body) {
+            (RObject::Integer(a), RObject::Integer(b)) => a.copy_from_slice(b),
+            (RObject::Real(a), RObject::Real(b)) => a.copy_from_slice(b),
+            _ => return false,
+        }
+        true
     }
 }

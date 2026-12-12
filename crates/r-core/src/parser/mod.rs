@@ -9,6 +9,7 @@
 mod blocks;
 mod control;
 mod core;
+mod data;
 mod expr;
 mod lexer;
 mod postfix;

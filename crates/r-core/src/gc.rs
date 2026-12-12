@@ -129,6 +129,38 @@ impl PackageReachability {
     }
 }
 
+/// A replacement may reuse a detached array only if no reachable edge
+/// still observes it. Include the assignment's invisible result, held
+/// by the caller until the primitive returns. This is a read-only trace:
+/// no sweeping or finalization, and no changes to evaluation roots.
+pub(crate) fn detached_after_assignment(heap: &mut Heap, old: ValueId, result: ValueId) -> bool {
+    let count = heap.arena.slots.len();
+    if heap.check_allocation(count, size_of::<u32>()).is_err() {
+        return false;
+    }
+    let mut marks = Vec::new();
+    if marks.try_reserve_exact(count).is_err() {
+        return false;
+    }
+    marks.resize(count, 0);
+    let mut worklist = vec![result];
+    heap.extend_intrinsic_roots(&mut worklist);
+    PackageReachability::extend(heap, &mut marks, &mut worklist);
+    let mut weak_edges = Vec::new();
+    mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
+        false
+    });
+    // Conservatively retain both sides of weak references, even when
+    // their keys might otherwise be collected in the next GC cycle.
+    while let Some((key, value)) = weak_edges.pop() {
+        worklist.extend([key, value]);
+        mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
+            false
+        });
+    }
+    !is_marked(&marks, old)
+}
+
 /// Run a full mark-and-sweep collection.
 pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     let started = heap.arena.gc_timing.then(web_time::Instant::now);

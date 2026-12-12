@@ -41,3 +41,38 @@ fn parent_internal_arity_and_s4_environment_access() {
         )
         .unwrap();
 }
+
+#[test]
+fn remove_validates_unevaluated_dots_before_removing_bindings() {
+    Session::new()
+        .eval_script(
+            r#"
+e <- new.env(parent=emptyenv())
+e$a <- e$b <- e$c <- 1
+touched <- FALSE
+msg <- tryCatch(rm(a,c("a","b"),envir=e), error=conditionMessage)
+stopifnot(identical(msg, "... must contain names or character strings"),
+          identical(ls(e), c("a","b","c")))
+msg <- tryCatch(remove({ touched <- TRUE; "a" }, list={touched <- TRUE; "b"},envir=e),
+                error=conditionMessage)
+stopifnot(!touched,identical(ls(e),c("a","b","c")))
+rm(a, "b", envir=e)
+stopifnot(identical(ls(e), "c"))
+rm(list="c",envir=e)
+stopifnot(length(ls(e))==0)
+local({ z <- 1; rm(z); stopifnot(!exists("z",inherits=FALSE)) })
+inner <- new.env(parent=e)
+e$x <- 12
+rm("x",envir=inner,inherits=TRUE)
+stopifnot(!exists("x",e,inherits=FALSE))
+warning_text <- tryCatch(rm("absent",envir=e),warning=conditionMessage)
+stopifnot(identical(warning_text,"object 'absent' not found"))
+err <- function(expr) tryCatch(expr,error=conditionMessage)
+stopifnot(identical(err(rm(list=1L)), "invalid first argument"),
+          identical(err(rm(list="x",inherits=NA)), "invalid 'inherits' argument"),
+          identical(err(rm(list="x",envir=1L)), "invalid 'envir' argument"),
+          identical(err(rm(list="x",envir=NULL)), "use of NULL environment is defunct"))
+"#,
+        )
+        .expect("remove validates unevaluated dots before removing bindings");
+}

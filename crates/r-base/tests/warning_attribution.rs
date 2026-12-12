@@ -28,3 +28,17 @@ fn nested_handler_warning_uses_its_own_call_after_collection() {
         })
     "#).unwrap();
 }
+
+#[test]
+fn numeric_literal_warning_has_only_the_renderer_separator() {
+    let result = Session::new().eval_full("0x110p-5L\n1e-3L\nwarning('preserved ',call.=FALSE)\n");
+    assert!(result.error.is_none());
+    assert_eq!(
+        result.stderr,
+        concat!(
+            "Warning message:\nnon-integer value 0x110p-5L qualified with L; using numeric value \n",
+            "Warning message:\nnon-integer value 1e-3L qualified with L; using numeric value \n",
+            "Warning message:\npreserved  \n",
+        )
+    );
+}

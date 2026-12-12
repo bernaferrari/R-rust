@@ -1660,6 +1660,7 @@ dependencies = [
  "r-math",
  "smallvec",
  "stacker",
+ "tempfile",
  "web-time",
 ]
 

@@ -3,6 +3,39 @@
 use super::Heap;
 
 impl Heap {
+    /// GNU's errbuf preserves invalid bytes in the middle of messages.
+    pub fn error_message_bytes(&self) -> &[u8] {
+        &self.arena.err_message
+    }
+
+    /// Keep the retained bytes and their charge on the same arena. GC sweeps
+    /// slot payloads only, so this charge survives a collection in a handler.
+    pub fn retain_error_message(&mut self, bytes: &[u8]) -> Result<(), crate::eval::EvalError> {
+        let bytes = if bytes.len() > 8191 {
+            &bytes[..crate::diagnostic::mbcs_truncate_tail_len(&bytes[..8191])]
+        } else {
+            bytes
+        };
+        let old = self.arena.err_message.capacity();
+        if bytes.len() == self.arena.err_message.len() {
+            self.arena.err_message.copy_from_slice(bytes);
+            return Ok(());
+        }
+        // A denied growth leaves the previous message intact. Free the old
+        // storage before allocating so replacement fits even at the limit.
+        self.check_allocation(bytes.len().saturating_sub(old), 1)?;
+        drop(std::mem::take(&mut self.arena.err_message));
+        self.dec_payload(old);
+        let mut next = Vec::new();
+        next.try_reserve_exact(bytes.len())
+            .map_err(|_| crate::eval::EvalError::TypeError("allocation is too large"))?;
+        self.check_allocation(next.capacity(), 1)?;
+        self.admit_payload(next.capacity());
+        next.extend_from_slice(bytes);
+        self.arena.err_message = next;
+        Ok(())
+    }
+
     /// Cooperative cancellation for long-running numerical routines.
     pub fn check_numerical_limits(&self) -> Result<(), crate::eval::EvalError> {
         if self
@@ -147,5 +180,55 @@ impl Heap {
 
     pub fn allocations_since_gc(&self) -> usize {
         self.arena.allocations_since_gc
+    }
+}
+
+#[cfg(test)]
+mod retained_error_tests {
+    use super::*;
+    use crate::gc::{RootSet, collect};
+    use crate::roots::{RootStack, RootTable};
+
+    #[test]
+    fn retained_error_survives_gc_and_budget_denial_on_its_own_heap() {
+        let mut heap = Heap::new();
+        let base = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(base + 128);
+        heap.retain_error_message(&[b'x'; 128]).unwrap();
+        assert_eq!(heap.payload_bytes(), base + 128);
+        heap.retain_error_message(&[b'y'; 128]).unwrap();
+        assert!(matches!(
+            heap.retain_error_message(&[b'z'; 129]),
+            Err(crate::eval::EvalError::TypeError("memory limit exceeded"))
+        ));
+        let mut other = Heap::new();
+        other.retain_error_message(b"other session").unwrap();
+        drop(other);
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &RootStack::new(),
+                table: &RootTable::new(),
+                extra: &[],
+            },
+        );
+        assert_eq!(heap.error_message_bytes(), &[b'y'; 128]);
+        assert_eq!(heap.payload_bytes(), base + 128);
+        heap.retain_error_message(b"a\xff").unwrap();
+        assert_eq!(heap.error_message_bytes(), b"a\xff");
+        assert_eq!(heap.payload_bytes(), base + 2);
+        heap.retain_error_message(b"").unwrap();
+        assert_eq!(heap.payload_bytes(), base);
+    }
+
+    #[test]
+    fn retained_error_trims_a_split_scalar_at_the_errbuf_boundary() {
+        let mut heap = Heap::new();
+        let base = heap.payload_bytes();
+        let prefix = "a".repeat(8190);
+        heap.retain_error_message(format!("{prefix}本").as_bytes())
+            .unwrap();
+        assert_eq!(heap.error_message_bytes(), prefix.as_bytes());
+        assert_eq!(heap.payload_bytes(), base + prefix.len());
     }
 }

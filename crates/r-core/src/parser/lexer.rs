@@ -541,7 +541,7 @@ impl Lexer {
             ));
         } else {
             self.warn_literal(&format!(
-                "non-integer value {lexeme} qualified with L; using numeric value "
+                "non-integer value {lexeme} qualified with L; using numeric value"
             ));
         }
         Token::Number(v)

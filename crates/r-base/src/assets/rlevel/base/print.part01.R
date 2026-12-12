@@ -23,3 +23,11 @@ print.noquote <- function(x, quote = FALSE, right = FALSE, ...) {
 
 c.noquote <- function(..., recursive = FALSE)
     structure(NextMethod("c"), class = "noquote")
+
+## formerly same as [.AsIs
+`[.listof` <- function(x, i, ...) structure(NextMethod("["), class = class(x))
+`[.Dlist` <- `[.simple.list` <- `[.listof`
+
+## used for version:
+print.simple.list <- function(x, ...)
+    print(noquote(cbind("_"=unlist(x))), ...)

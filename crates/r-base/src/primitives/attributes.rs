@@ -1023,6 +1023,7 @@ pub(super) fn data_class(
                 },
                 _ => "call",
             },
+            Some(RObject::Bytecode(_)) => "bytecode",
             Some(RObject::External(_)) => "externalptr",
             _ => "NULL",
         }

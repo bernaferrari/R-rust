@@ -1984,90 +1984,70 @@ pub(super) fn rm_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // rm(x, y) — bare symbols name bindings to remove from the
-    // calling environment; list= and envir= follow GNU's exact
-    // forms with locked-environment errors surfacing.
-    let _raw = raw_args(heap, args);
-    let mut target_env = caller_env;
-    let mut explicit_envir = false;
-    let mut pos_val: Option<ValueId> = None;
-    let mut list_names: Vec<String> = Vec::new();
-    let mut positional_exprs: Vec<ValueId> = Vec::new();
-    let mut cursor = args;
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tname = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        match tname.as_deref() {
-            Some("envir") => {
-                let v = eval(heap, interner, car, caller_env)?;
-                target_env = force_if_promise(heap, interner, v)?;
-                explicit_envir = true;
-            }
-            Some("pos") => {
-                let v = eval(heap, interner, car, caller_env)?;
-                pos_val = Some(force_if_promise(heap, interner, v)?);
-            }
-            Some("inherits") => {
-                let _ = eval(heap, interner, car, caller_env)?;
-            }
-            Some("list") => {
-                let v = eval(heap, interner, car, caller_env)?;
-                let fv = force_if_promise(heap, interner, v)?;
-                list_names.extend(string_vec(heap, interner, fv));
-            }
-            _ => positional_exprs.push(car),
-        }
-        cursor = next;
+    // base/R/rm.R validates the unevaluated dots before this primitive
+    // receives .Internal(remove(list, envir, inherits)).
+    check_parent_arity(heap, args, "remove", 3)?;
+    let roots = heap.eval.eval_roots.frame();
+    let args = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 3, &roots)?;
+    if args[0] == ValueId::NIL {
+        return Ok(ValueId::NIL);
     }
-    if !explicit_envir && let Some(pv) = pos_val {
-        if matches!(heap.object(pv), Some(RObject::Environment { .. })) {
-            target_env = pv;
-        } else {
-            let as_env_args = heap.alloc(RObject::Pairlist {
-                car: pv,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            target_env = as_environment_builtin(heap, interner, as_env_args, caller_env)?;
-        }
-    }
-    let removal = |heap: &mut Heap, sym| -> Result<(), EvalError> {
-        match r_core::env::remove(heap, target_env, sym) {
-            Ok(_) => Ok(()),
-            Err(r_core::env::EnvError::LockedEnvironment) => Err(EvalError::Condition(
-                "cannot remove bindings from a locked environment".to_string(),
-            )),
-            Err(r_core::env::EnvError::LockedBinding) => Err(EvalError::Condition(
-                "cannot remove bindings from a locked environment".to_string(),
-            )),
-            Err(_) => Ok(()),
-        }
+    let Some(RObject::String(names)) = heap.object(args[0]) else {
+        return Err(EvalError::TypeError("invalid first argument").into());
     };
-    for expr in &positional_exprs {
-        if let Some(RObject::Symbol { name, .. }) = heap.object(*expr) {
-            let sym = *name;
-            removal(heap, sym)?;
-        } else {
-            let evaluated = eval(heap, interner, *expr, caller_env)?;
-            let v = force_if_promise(heap, interner, evaluated)?;
-            for text in string_vec(heap, interner, v) {
-                let sym = interner.intern_symbol(&text);
-                removal(heap, sym)?;
-            }
-        }
+    let names = names.clone();
+    if args[1] == ValueId::NIL {
+        return Err(EvalError::TypeError("use of NULL environment is defunct").into());
     }
-    for text in &list_names {
-        let sym = interner.intern_symbol(text);
-        removal(heap, sym)?;
+    let env = environment_operand(heap, interner, args[1])
+        .ok_or(EvalError::TypeError("invalid 'envir' argument"))?;
+    let flag = if vector_length(heap, args[2]).is_some_and(|n| n > 1) {
+        subset::extract_element_at(heap, args[2], 0)?
+    } else {
+        args[2]
+    };
+    let inherits = strings::gnu_boolean_scalar(heap, interner, flag)
+        .map_err(|_| EvalError::TypeError("invalid 'inherits' argument"))?;
+    for name in names {
+        let text = interner.string_text(name);
+        let text = if text == "\0NA" { "NA" } else { text }.to_string();
+        let sym = interner.intern_symbol(&text);
+        let mut target = env;
+        let mut removed = false;
+        for _ in 0..r_core::env::MAX_CHAIN_DEPTH {
+            if target == ValueId::EMPTY_ENV {
+                break;
+            }
+            if Some(target) == heap.packages.base_namespace_id {
+                return Err(
+                    EvalError::TypeError("cannot remove variables from base namespace").into(),
+                );
+            }
+            if Some(target) == heap.packages.base_env_id {
+                return Err(EvalError::TypeError(
+                    "cannot remove variables from the base environment",
+                )
+                .into());
+            }
+            removed = r_core::env::remove(heap, target, sym).map_err(|err| match err {
+                r_core::env::EnvError::LockedEnvironment | r_core::env::EnvError::LockedBinding => {
+                    EvalError::TypeError("cannot remove bindings from a locked environment")
+                }
+                _ => EvalError::TypeError("invalid 'envir' argument"),
+            })?;
+            if removed || !inherits {
+                break;
+            }
+            target = r_core::env::enclosure_of(heap, target).unwrap_or(ValueId::EMPTY_ENV);
+        }
+        if !removed {
+            signal_warning(
+                heap,
+                interner,
+                &format!("object '{text}' not found"),
+                caller_env,
+            )?;
+        }
     }
     Ok(ValueId::NIL)
 }

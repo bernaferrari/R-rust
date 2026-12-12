@@ -738,7 +738,10 @@ pub fn stopifnot_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let tagged = raw_args_tagged(heap, args);
-    let mut eval_env = caller_env;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let mut local_arg = None;
     let mut exprs_arg: Option<ValueId> = None;
     let mut expr_object_arg: Option<ValueId> = None;
     let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
@@ -747,34 +750,48 @@ pub fn stopifnot_primitive(
         match tag_name.as_str() {
             "exprs" => exprs_arg = Some(expr),
             "exprObject" => expr_object_arg = Some(expr),
-            "local" => {
-                let v = eval(heap, interner, expr, caller_env)?;
-                let v = force_if_promise(heap, interner, v)?;
-                if matches!(heap.object(v), Some(RObject::Environment { .. }))
-                    || v == ValueId::EMPTY_ENV
-                {
-                    eval_env = v;
-                } else if matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first() == Some(&0))
-                {
-                    let genv_sym = interner.intern_symbol(".GlobalEnv");
-                    if let Some((_, b)) = r_core::env::lookup(heap, caller_env, genv_sym) {
-                        eval_env = b.value;
-                    }
-                }
-            }
-            "allow.logical0" => {
-                let _ = eval(heap, interner, expr, caller_env)?;
-            }
+            "local" => local_arg = Some(expr),
             "" => items.push((None, expr)),
             custom => items.push((Some(custom.to_string()), expr)),
         }
     }
-    if let Some(exprs_node) = exprs_arg {
-        unpack_brace_or_expr(heap, interner, exprs_node, &mut items);
-    } else if let Some(obj_expr) = expr_object_arg {
-        let obj = eval(heap, interner, obj_expr, caller_env)?;
-        let obj = force_if_promise(heap, interner, obj)?;
-        unpack_brace_or_expr(heap, interner, obj, &mut items);
+    let mut eval_env = caller_env;
+    // In the R closure, ordinary dots never force local. Validate the
+    // mutually exclusive argument forms before forcing any promises.
+    if exprs_arg.is_some() || expr_object_arg.is_some() {
+        if !items.is_empty() || (exprs_arg.is_some() && expr_object_arg.is_some()) {
+            return Err(EvalError::Condition(
+                "Only one of 'exprs', 'exprObject' or expressions, not more".into(),
+            )
+            .into());
+        }
+        if let Some(expr) = local_arg {
+            let value = eval(heap, interner, expr, caller_env)?;
+            let value = force_if_promise(heap, interner, value)?;
+            eval_env = match heap.object(value) {
+                Some(RObject::Logical(vals)) if vals.as_slice() == [1] => caller_env,
+                Some(RObject::Logical(vals)) if vals.as_slice() == [0] => {
+                    heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV)
+                }
+                Some(RObject::Environment { .. }) => value,
+                _ if value == ValueId::EMPTY_ENV => value,
+                _ => {
+                    return Err(EvalError::Condition(
+                        "'local' must be TRUE, FALSE or an environment".into(),
+                    )
+                    .into());
+                }
+            };
+            roots.protect(eval_env);
+        }
+        if let Some(exprs_node) = exprs_arg {
+            unpack_brace_or_expr(heap, interner, exprs_node, &mut items);
+        } else if let Some(obj_expr) = expr_object_arg {
+            let obj = eval(heap, interner, obj_expr, caller_env)?;
+            let obj = force_if_promise(heap, interner, obj)?;
+            roots.protect(obj);
+            unpack_brace_or_expr(heap, interner, obj, &mut items);
+        }
     }
     // GNU's stopifnot is an R closure whose item promises force inside its
     // own frame, so a warning raised mid-item attributes `In stopifnot(...)`
@@ -1256,9 +1273,9 @@ fn condition_message_bytes(heap: &Heap, names: &SymbolInterner, value: ValueId) 
 /// the byte-carrying variant so the boundary rendering escapes them
 /// explicitly rather than flattening through replacement characters.
 fn stop_error_signal(bytes: Vec<u8>) -> EvalError {
-    match std::str::from_utf8(&bytes) {
-        Ok(text) => EvalError::Condition(text.to_string()),
-        Err(_) => EvalError::ByteCondition(bytes),
+    match String::from_utf8(bytes) {
+        Ok(text) => EvalError::Condition(text),
+        Err(error) => EvalError::ByteCondition(error.into_bytes()),
     }
 }
 
@@ -1304,18 +1321,37 @@ pub(super) fn stop_builtin(
         }
         let value = coercion::coerce_character(heap, names, value)?;
         if let Some(RObject::String(parts)) = heap.object(value) {
-            let parts = parts.clone();
-            for part in parts {
+            // GNU do_stop leaves 8190 payload bytes. Keep one extra
+            // byte to detect truncation even across argument boundaries.
+            for &part in parts {
                 let bytes = names.string_bytes(part);
-                if bytes == b"\0NA" {
-                    text_bytes.extend_from_slice(b"NA");
+                let bytes = if bytes == b"\0NA" {
+                    b"NA".as_slice()
                 } else {
-                    text_bytes.extend_from_slice(bytes);
+                    bytes
+                };
+                let take = bytes.len().min(8191 - text_bytes.len());
+                if text_bytes.len() == 8191 {
+                    break;
                 }
+                heap.check_allocation(text_bytes.len() + take, 1)?;
+                text_bytes
+                    .try_reserve_exact(take)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+                text_bytes.extend_from_slice(&bytes[..take]);
             }
         }
     }
-    heap.conditions.err_message.clone_from(&text_bytes);
+    if text_bytes.len() > 8190 {
+        text_bytes.truncate(r_core::diagnostic::mbcs_truncate_tail_len(
+            &text_bytes[..8190],
+        ));
+    }
+    let growth = text_bytes
+        .len()
+        .saturating_sub(heap.error_message_bytes().len());
+    heap.check_allocation(text_bytes.capacity() + growth, 1)?;
+    heap.retain_error_message(&text_bytes)?;
     // GNU's do_stop attribution exactly: the condition carries the
     // innermost closure's call when call. affirms, the deliberately
     // call-less NO_CALL when denied — and no closure frames existing at

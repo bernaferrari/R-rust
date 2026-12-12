@@ -11,6 +11,56 @@
 
 use std::fmt::Write;
 
+/// Slice borrowed fragments before allocating, just as Rvsnprintf_mbcs would
+/// trim the concatenation. If a scalar straddles the cut, no suffix can fit
+/// in the bytes freed by dropping the incomplete scalar.
+pub fn bounded_parts(mut parts: [&str; 3], mut remaining: usize) -> [&str; 3] {
+    for part in &mut parts {
+        if part.len() > remaining {
+            while !part.is_char_boundary(remaining) {
+                remaining -= 1;
+            }
+            let original = *part;
+            *part = &original[..remaining];
+        }
+        remaining -= part.len();
+    }
+    parts
+}
+
+pub fn unbound_variable(name: &str) -> [&str; 3] {
+    bounded_parts(["object '", name, "' not found"], 8191)
+}
+
+pub fn unbound_function(name: &str) -> [&str; 3] {
+    bounded_parts(["could not find function \"", name, "\""], 8191)
+}
+
+pub fn missing_argument(name: &str) -> [&str; 3] {
+    bounded_parts(
+        ["argument \"", name, "\" is missing, with no default"],
+        8191,
+    )
+}
+
+pub fn checked_message(
+    heap: &crate::heap::Heap,
+    parts: [&str; 3],
+) -> Result<String, crate::eval::EvalError> {
+    let len = parts
+        .iter()
+        .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
+        .ok_or(crate::eval::EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(len, 1)?;
+    let mut text = String::new();
+    text.try_reserve_exact(len)
+        .map_err(|_| crate::eval::EvalError::TypeError("allocation is too large"))?;
+    for part in parts {
+        text.push_str(part);
+    }
+    Ok(text)
+}
+
 /// Strict UTF-8 unit decode — the same validation the printing lattice's
 /// converter arranges, rejecting overlongs, surrogates, and truncation.
 /// Answers the scalar and its byte length, or None when the sequence at

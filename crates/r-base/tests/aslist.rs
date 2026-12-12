@@ -185,3 +185,18 @@ fn failed_expansion_preserves_the_session_and_input() {
         }
     }
 }
+
+#[test]
+fn simple_list_version_constants_and_plain_version_info() {
+    Session::new()
+        .eval_script(
+            r#"
+stopifnot(identical("simple.list",class(R.version[1:7])),identical(version,R.version),
+          identical(class(version[0]),"simple.list"),identical(R.version[["major"]],R.version$major),
+          identical(names(R.version[c("major","minor")]), c("major","minor")))
+print(R.version[c("major","minor")])
+stopifnot(identical(unclass(R.version), R.Version()),!is.object(R.Version()))
+"#,
+        )
+        .expect("simple list version constants and plain version info");
+}

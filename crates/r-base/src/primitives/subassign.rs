@@ -422,6 +422,11 @@ pub fn assign_replacement(
             .map(|(object, _, _)| r_core::print::deparse(heap, interner, object)),
         _ => None,
     };
+    let candidate = if outer {
+        None
+    } else {
+        array_write_candidate(heap, interner, target, caller_env)
+    };
     let outcome = complex_assignment_define(
         heap,
         interner,
@@ -457,7 +462,66 @@ pub fn assign_replacement(
             let _ = r_core::env::remove(heap, caller_env, tmp_sym);
         }
     }
+    // The setter has succeeded and *tmp* no longer holds the base.
+    // In particular, aliases created by a subscript are visible now.
+    if let (Some((sym, old)), Ok(result)) = (candidate, &outcome)
+        && let Some(binding) = r_core::env::lookup_in_frame(heap, caller_env, sym)
+        && !binding.locked
+        && !binding.active
+        && heap.reuse_detached_array(old, binding.value, *result)
+    {
+        write_replacement_binding(heap, interner, caller_env, sym, old)?;
+    }
     outcome
+}
+
+/// Restrict the extra trace to direct top-level array writes. Keep the
+/// ordinary copy-on-write path in loops and closures and whenever a custom
+/// replacement method can intervene.
+fn array_write_candidate(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    env: ValueId,
+) -> Option<(r_core::intern::SymId, ValueId)> {
+    if heap.packages.global_env_id != Some(env) || heap.eval.loop_depth != 0 {
+        return None;
+    }
+    let RObject::Language { car, cdr, .. } = heap.object(target)? else {
+        return None;
+    };
+    let RObject::Symbol { name: op, .. } = heap.object(*car)? else {
+        return None;
+    };
+    if interner.symbol_name(*op) != "[" {
+        return None;
+    }
+    let (x, _, _) = pairlist_parts(heap, *cdr)?;
+    let RObject::Symbol { name, .. } = heap.object(x)? else {
+        return None;
+    };
+    let binding = r_core::env::lookup_in_frame(heap, env, *name)?;
+    let old = binding.value;
+    if binding.locked
+        || binding.active
+        || !matches!(
+            heap.object(old),
+            Some(RObject::Integer(_) | RObject::Real(_))
+        )
+        || get_attrib(heap, interner, old, "class").is_some()
+        || get_attrib(heap, interner, old, "dim").is_none()
+    {
+        return None;
+    }
+    let setter = interner.intern_symbol("[<-");
+    let (_, method) = r_core::env::lookup(heap, env, setter)?;
+    if !matches!(
+        heap.object(method.value),
+        Some(RObject::Primitive(PrimitiveId::SUBSET_ASSIGN))
+    ) {
+        return None;
+    }
+    Some((*name, old))
 }
 
 /// `[<-` as a primitive: positional arguments object, index, value.

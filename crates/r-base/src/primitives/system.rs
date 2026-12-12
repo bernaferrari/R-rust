@@ -1,7 +1,10 @@
 use super::*;
 
+mod listing;
+
 #[cfg(all(unix, not(target_os = "android")))]
 mod unix_process;
+mod unlink;
 
 pub(super) fn require_host_process(heap: &Heap) -> Result<(), EvalError> {
     if heap.io.host_process_allowed() {
@@ -29,7 +32,12 @@ pub fn tempfile_primitive(
         caller_env,
         &["pattern", "tmpdir", "fileext"],
     )?;
-    let default_dir = temporary_directory(heap);
+    let default_dir = if values[1].is_none() {
+        temporary_directory(heap)
+            .map_err(|_| EvalError::TypeError("cannot create temporary directory"))?
+    } else {
+        String::new()
+    };
     let component = |value, default: String, invalid, empty| -> Result<Vec<String>, EvalError> {
         let Some(value) = value else {
             return Ok(vec![default]);
@@ -98,20 +106,24 @@ pub(super) fn process_id() -> u32 {
     }
 }
 
-pub(super) fn temporary_directory(heap: &Heap) -> String {
+pub(super) fn temporary_directory(heap: &Heap) -> std::io::Result<String> {
     if heap.io.browser_files_enabled {
-        return "/tmp".to_owned();
+        return Ok("/tmp".to_owned());
     }
     if let Some(temp) = &heap.io.temp_dir {
-        return temp.clone();
+        return Ok(temp.clone());
     }
     #[cfg(target_arch = "wasm32")]
     {
-        "/tmp".to_owned()
+        Ok("/tmp".to_owned())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        std::env::temp_dir().to_string_lossy().into_owned()
+        heap.io
+            .session_temp_path()?
+            .to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
     }
 }
 
@@ -416,30 +428,24 @@ pub(super) fn unlink_builtin(
         caller_env,
         &["x", "recursive", "force", "expand"],
     )?;
-    let recursive = values[1].is_some_and(|value| logical_scalar(heap, value));
+    let paths = string_vec(heap, interner, values[0].unwrap_or(ValueId::NIL));
+    if paths.is_empty() {
+        return Ok(heap.alloc(RObject::Integer(vec![0])));
+    }
+    // Validate every control before deleting anything. Never treat NA as true.
+    let recursive = unlink::flag(heap, interner, values[1], "recursive", false)?;
+    unlink::flag(heap, interner, values[2], "force", false)?;
+    let expand = unlink::flag(heap, interner, values[3], "expand", true)?;
     let mut failed = false;
-    for path in string_vec(heap, interner, values[0].unwrap_or(ValueId::NIL)) {
-        if heap.io.browser_files_enabled {
-            failed |= r_core::vfile::browser_unlink(heap, &path, recursive).is_err();
+    for path in paths {
+        if path == "\0NA" {
+            failed = true;
             continue;
         }
-        // The central contract owns removal exactly as the write
-        // path arranges — virtual entries drop, enabled mode
-        // never escapes to the host. Host directories keep their
-        // recursive removal where the host is reachable at all.
-        let virtual_hit = heap.io.browser_files.contains_key(&path);
-        let _ = r_core::vfile::remove_file(heap, &path);
-        if !virtual_hit
-            && !heap.io.browser_files_enabled
-            && let Some(host) =
-                r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), &path)
-        {
-            let p = std::path::Path::new(&host);
-            if p.is_dir() {
-                let _ = std::fs::remove_dir_all(p);
-            }
-        }
+        heap.check_numerical_limits()?;
+        failed |= unlink::remove(heap, &path, recursive, expand);
     }
+    heap.check_numerical_limits()?;
     Ok(heap.alloc(RObject::Integer(vec![i32::from(failed)])))
 }
 
@@ -564,82 +570,20 @@ pub(super) fn list_dirs_builtin(
     if roots.is_empty() {
         roots.push(".".to_string());
     }
-    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+    let mut listing = listing::Listing::new(heap, full_names, recursive, true);
+    let mut out = Vec::new();
     for root in &roots {
-        // GNU's recursive listing leads with the root itself —
-        // empty text under full.names=FALSE exactly as "." resolves.
-        if recursive {
-            let text = if full_names {
-                root.clone()
-            } else {
-                String::new()
-            };
-            out.push(interner.intern_string(&text));
+        if listing.scan(root, |_, dir| dir)? && recursive {
+            listing.push(root, "")?;
         }
-        let mut collected: Vec<String> = Vec::new();
-        // The echoed root line keeps the user-facing text exactly as
-        // GNU; descent walks the resolved host path, denial mirroring
-        // the unreadable-directory empty listing.
-        // Implied directories enumerate from key structure exactly
-        // as the flat store arranges — every ancestor segment of
-        // every key beneath the root is a directory that exists.
-        if heap.io.browser_files_enabled {
-            let mut entries = r_core::vfile::browser_entries(heap, root);
-            entries.sort_unstable();
-            for (relative, directory) in entries {
-                if directory && (recursive || !relative.contains('/')) {
-                    let text = if full_names {
-                        format!("{}/{relative}", root.trim_end_matches('/'))
-                    } else {
-                        relative
-                    };
-                    out.push(interner.intern_string(&text));
-                }
-            }
-            continue;
-        }
-        let host_root = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), root);
-        let mut stack: Vec<(String, String)> = match host_root {
-            Some(host) => vec![(host, String::new())],
-            None => Vec::new(),
-        };
-        while let Some((dir, rel)) = stack.pop() {
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                let mut names: Vec<String> = entries
-                    .flatten()
-                    .filter(|e| {
-                        if heap.io.path_policy.is_some() {
-                            e.file_type().is_ok_and(|ty| ty.is_dir())
-                        } else {
-                            e.path().is_dir()
-                        }
-                    })
-                    .map(|e| e.file_name().to_string_lossy().to_string())
-                    .collect();
-                names.sort();
-                for name in names {
-                    let child_rel = if rel.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{rel}/{name}")
-                    };
-                    collected.push(child_rel.clone());
-                    if recursive {
-                        stack.push((format!("{dir}/{name}"), child_rel));
-                    }
-                }
-            }
-        }
-        // GNU sorts the full relative listing byte-wise.
-        collected.sort();
-        for rel in collected {
-            let text = if full_names {
-                format!("{root}/{rel}")
-            } else {
-                rel
-            };
-            out.push(interner.intern_string(&text));
-        }
+        listing.paths.sort_unstable();
+        listing.paths.dedup();
+        out.extend(
+            listing
+                .paths
+                .drain(..)
+                .map(|path| interner.intern_string(&path)),
+        );
     }
     Ok(heap.alloc(RObject::String(out)))
 }
@@ -1387,12 +1331,6 @@ pub(super) fn list_files_builtin(
         None => ".".to_string(),
     };
     let full_names = lookup("full.names", 3).is_some_and(|value| logical_scalar(heap, value));
-    let host_root = if heap.io.browser_files_enabled {
-        String::new()
-    } else {
-        r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &root)
-            .unwrap_or_else(|| "\0refused".to_owned())
-    };
     let pattern = lookup("pattern", 1).and_then(|v| string_operand(heap, interner, v));
     let all_files = lookup("all.files", 2)
         .map(|v| logical_scalar(heap, v))
@@ -1425,93 +1363,25 @@ pub(super) fn list_files_builtin(
             }
         }
     };
-    let mut out: Vec<String> = Vec::new();
-    let scan_matches = |out: &mut Vec<String>| {
-        if all_files && !no_dots && !recursive {
-            out.insert(0, "..".to_string());
-            out.insert(0, ".".to_string());
-        }
-    };
-    if heap.io.browser_files_enabled {
-        for (relative, directory) in r_core::vfile::browser_entries(heap, &root) {
-            if (!recursive && relative.contains('/'))
-                || (recursive && directory && !include_dirs)
-                || (!all_files && relative.split('/').any(|part| part.starts_with('.')))
-            {
-                continue;
-            }
-            if matches_pattern(relative.rsplit('/').next().unwrap_or(&relative)) {
-                out.push(relative);
-            }
-        }
-    } else {
-        let mut pending = vec![(std::path::PathBuf::from(host_root), String::new(), 0)];
-        while let Some((dir, prefix, depth)) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !all_files && name.starts_with('.') {
-                    continue;
-                }
-                let relative = if prefix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                // A confined traversal must never follow a child link.
-                let directory = if heap.io.path_policy.is_some() {
-                    entry.file_type().is_ok_and(|ty| ty.is_dir())
-                } else {
-                    entry.path().is_dir()
-                };
-                if (!recursive || !directory || include_dirs) && matches_pattern(&name) {
-                    out.push(relative.clone());
-                }
-                if recursive && directory && depth < 64 {
-                    pending.push((entry.path(), relative, depth + 1));
-                }
-            }
-        }
-        // Pinned resources also exist outside browser mode. Their keys
-        // imply parent directories, so no recursive rescan is needed.
-        let base = format!("{}/", root.trim_end_matches('/'));
-        for key in heap.io.browser_files.keys() {
-            let Some(relative) = key.strip_prefix(&base) else {
-                continue;
-            };
-            let mut parts = relative.split('/').peekable();
-            let mut path = String::new();
-            while let Some(name) = parts.next() {
-                if name.is_empty() || (!all_files && name.starts_with('.')) {
-                    break;
-                }
-                if !path.is_empty() {
-                    path.push('/');
-                }
-                path.push_str(name);
-                if (!recursive || include_dirs || parts.peek().is_none()) && matches_pattern(name) {
-                    out.push(path.clone());
-                }
-                if !recursive {
-                    break;
-                }
+    let mut listing = listing::Listing::new(heap, full_names, recursive, all_files);
+    let opened = listing.scan(&root, |name, dir| {
+        (!recursive || !dir || include_dirs) && matches_pattern(name)
+    })?;
+    if opened && all_files && !no_dots && !recursive {
+        for dot in [".", ".."] {
+            if matches_pattern(dot) {
+                listing.push(&root, dot)?;
             }
         }
     }
-    scan_matches(&mut out);
-    // GNU byte-sorts the entire result — dots, hidden, visible
-    // in one ordering exactly as the oracle pins.
-    out.sort();
-    out.dedup();
-    if full_names {
-        for entry in &mut out {
-            *entry = format!("{}/{entry}", root.trim_end_matches('/'));
-        }
-    }
-    let interned: Vec<_> = out.iter().map(|s| interner.intern_string(s)).collect();
-    Ok(heap.alloc(RObject::String(interned)))
+    listing.paths.sort_unstable();
+    listing.paths.dedup();
+    let out = listing
+        .paths
+        .iter()
+        .map(|path| interner.intern_string(path))
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
 }
 
 pub(super) fn extsoftversion_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {

@@ -42,3 +42,20 @@ fn charclass_gnu_utf8_integer_errors_and_warning_reentry() {
         stopifnot(identical(out, c(TRUE,NA,FALSE)), warn == "NAs introduced by coercion to integer range")
     "#).unwrap();
 }
+
+#[test]
+fn charclass_records_bounded_errors_across_handler_gc() {
+    Session::new().eval_script(r#"
+        for (n in c(100L,1000L)) {
+            options(warning.length=n)
+            for (class in list(strrep("本",700),"invalid",NA_character_,character(),c("alpha","digit"))) {
+                .Internal(seterrmessage("old"))
+                z <- tryCatch(utils::charClass(65L,class),error=function(e) { invisible(gc()); conditionMessage(e) })
+                stopifnot(identical(z,geterrmessage()), validUTF8(z))
+                if (length(class) == 1 && !is.na(class) && nchar(class) == 700) stopifnot(nchar(z,"bytes") == n - 2L)
+            }
+        }
+        x <- tryCatch(utils::charClass(c("a","b"),"alpha"),error=conditionMessage)
+        stopifnot(identical(x,geterrmessage()))
+    "#).unwrap();
+}

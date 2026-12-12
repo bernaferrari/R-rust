@@ -423,9 +423,13 @@ impl Session {
     /// Unicode projection of those bytes — invalid bytes escape as
     /// literal `\xNN` sequences rather than replacement characters.
     fn compose_uncaught_error(&mut self, signal: &RSignal) -> String {
-        let message_bytes: Vec<u8> = match signal {
-            RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => bytes.clone(),
-            _ => render_eval_error(signal).into_bytes(),
+        use std::borrow::Cow;
+        let message_bytes: Cow<'_, [u8]> = match signal {
+            RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => Cow::Borrowed(bytes),
+            RSignal::Error(r_core::eval::EvalError::Condition(text)) => {
+                Cow::Borrowed(text.as_bytes())
+            }
+            _ => Cow::Owned(render_eval_error(signal).into_bytes()),
         };
         let call = self.heap.conditions.error_call;
         // GNU's prebuilt stack conditions carry no call. Deparsing a deeply
@@ -521,7 +525,9 @@ impl Session {
         // GNU's uncaught rendering writes back over the errbuf exactly as
         // verrorcall_dflt arranges — geterrmessage answers the composed
         // bytes, call attribution and traceback included.
-        self.heap.conditions.err_message.clone_from(&composed);
+        // When the cap prevents publication, report the original failure to
+        // the host without overwriting the last admitted message.
+        let _ = self.heap.retain_error_message(&composed);
         if let Some(base) = self.heap.packages.base_env_id {
             let entries = self.heap.conditions.error_traceback_calls.clone();
             if !entries.is_empty()
@@ -1211,17 +1217,17 @@ pub fn render_eval_error(signal: &RSignal) -> String {
             message.to_string()
         }
         RSignal::Error(r_core::eval::EvalError::UnboundVariable(name)) => {
-            format!("object '{name}' not found")
+            r_core::diagnostic::unbound_variable(name).concat()
         }
         RSignal::Error(r_core::eval::EvalError::UnboundFunction(name)) => {
-            format!("could not find function \"{name}\"")
+            r_core::diagnostic::unbound_function(name).concat()
         }
         RSignal::Error(r_core::eval::EvalError::NotCallable) => {
             "attempt to apply non-function".to_string()
         }
         RSignal::Error(r_core::eval::EvalError::MissingArgument(name))
         | RSignal::Error(r_core::eval::EvalError::GetMissingArgument(name)) => {
-            format!("argument \"{name}\" is missing, with no default")
+            r_core::diagnostic::missing_argument(name).concat()
         }
         RSignal::Error(r_core::eval::EvalError::RecursiveForcing) => {
             "promise already under evaluation: recursive default argument reference or earlier problems?"
@@ -1410,14 +1416,10 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // version and R.version share one list object — identical() over
     // them is TRUE exactly as GNU's aliased constants.
     {
-        let fields = r_core::compatibility_target::FIELDS.map(|(name, text)| {
-            (
-                name,
-                heap.alloc(RObject::String(vec![interner.intern_string(text)])),
-            )
-        });
-        let version_list =
-            r_core::prim::named_list(heap, interner, fields.to_vec()).expect("named version list");
+        let info = crate::primitives::version_info(heap, interner).expect("named version list");
+        let class = heap.alloc(RObject::String(vec![interner.intern_string("simple.list")]));
+        let version_list = r_core::prim::copy_with_attrib(heap, interner, info, "class", class)
+            .expect("classed version list");
         let vsym = interner.intern_symbol("version");
         env::define(heap, base, vsym, version_list).expect("version");
         let rsym = interner.intern_symbol("R.version");
@@ -1451,6 +1453,21 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     attach_default_packages(heap, interner, base, user);
     populate_rlevel_namespaces(heap, interner);
     install_internal_wrappers(heap, interner);
+    // The public ls and objects aliases share a compiled GNU closure.
+    // Decode directly because file.path and readRDS themselves depend on
+    // bootstrap wrappers. The namespace must exist before decoding its env.
+    let (ls, _) = r_core::gnuser::decode_rds(
+        heap,
+        interner,
+        include_bytes!("assets/packages/base/ls.rds"),
+        base_namespace,
+        &crate::primitives::primitive_id_for_name,
+    )
+    .expect("pinned base ls closure must decode");
+    for name in ["ls", "objects"] {
+        env::define(heap, base_namespace, interner.intern_symbol(name), ls)
+            .expect("base namespace must admit the pinned ls closure");
+    }
     // zzz.R's compatibility source spells the boot-time placeholder as
     // baseenv(); after the genuine namespace exists, both visible bindings
     // name the namespace object exactly as GNU's .BaseNamespaceEnv does.
