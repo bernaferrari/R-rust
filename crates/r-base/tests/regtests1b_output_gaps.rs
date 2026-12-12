@@ -177,3 +177,56 @@ fn logic_and_comparisons_keep_the_first_matching_labels() {
         )
         .unwrap();
 }
+
+#[test]
+fn empty_subassignment_avoids_growth_but_preserves_atomic_promotion() {
+    Session::new()
+        .eval_script(
+            r#"
+        x <- numeric()
+        x[1] <- numeric()
+        x["unused"] <- numeric()
+        stopifnot(identical(x, numeric()))
+        x[1:2] <- list()
+        stopifnot(identical(x, numeric()))
+        x[integer()] <- character()
+        stopifnot(identical(x, character()))
+        y <- NULL
+        y[1] <- NULL
+        y[3] <- integer()
+        y[,2] <- character()
+        y[3,4,5] <- list()
+        stopifnot(is.null(y))
+        y[character()] <- "A"
+        stopifnot(identical(y,character()))
+        m <- m0 <- matrix(,0,4)
+        m[,1:2] <- list()
+        a <- a0 <- array("",0:2)
+        a[,1,] <- expression()
+        stopifnot(identical(m,m0),identical(a,a0))
+        for (lhs in list(1:2, list(1))) {
+            for (rhs in list(numeric(), list(), expression())) {
+                x <- lhs
+                stopifnot(identical(tryCatch({x[1] <- rhs}, error=conditionMessage),
+                                    "replacement has length zero"))
+            }
+        }
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn symmetry_accepts_zero_square_matrices_before_eigen_rejects_them() {
+    Session::new()
+        .eval_script(
+            r#"
+        for (m in list(matrix(1,0,0),matrix(1+0i,0,0))) {
+            stopifnot(isSymmetric(m), identical(tryCatch(eigen(m), error=conditionMessage),
+                                               "0 x 0 matrix"))
+        }
+        stopifnot(!isSymmetric(matrix(1,0,2)), !isSymmetric(matrix(1,2,0)))
+    "#,
+        )
+        .unwrap();
+}

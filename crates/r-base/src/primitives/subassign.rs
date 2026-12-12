@@ -1376,6 +1376,21 @@ pub fn subset_replace(
     value: ValueId,
     caller_env: ValueId,
 ) -> Result<ValueId, EvalError> {
+    // GNU do_subassign returns before resolving a growth index when
+    // both vectors are empty and no atomic promotion can be required.
+    // Keep this outside the shared [[<- core, which must select a slot.
+    if object == ValueId::NIL && value == ValueId::NIL {
+        return Ok(object);
+    }
+    if vector_length(heap, value) == Some(0)
+        && (object == ValueId::NIL || vector_length(heap, object) == Some(0))
+        && let (Some(lhs), Some(rhs)) = (heap.object(object), heap.object(value))
+        && (object == ValueId::NIL
+            || std::mem::discriminant(lhs) == std::mem::discriminant(rhs)
+            || matches!(rhs, RObject::List(_) | RObject::Expression(_)))
+    {
+        return Ok(object);
+    }
     let result = subset_replace_core(heap, interner, object, index, value, caller_env)?;
     let mut out = result;
     // GNU's structural preservation exactly — the object's shape and
@@ -1752,6 +1767,12 @@ fn subset_replace_core(
             return Ok(result);
         }
         return Ok(object);
+    }
+
+    // With actual slots to replace, an empty vector cannot be recycled.
+    // NULL has separate deletion semantics for lists and expressions.
+    if value != ValueId::NIL && vector_length(heap, value) == Some(0) {
+        return Err(EvalError::TypeError("replacement has length zero"));
     }
 
     // GNU coercion discipline: target and replacement normalize to their

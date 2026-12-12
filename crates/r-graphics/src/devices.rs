@@ -1027,6 +1027,17 @@ mod tests {
     use r_core::graphics::state::{reconcile_file_device, suspend_file_device};
     use r_graphics_engine::{DrawOperation, RasterImage};
 
+    fn collect_with_roots(heap: &mut Heap, extra: &[ValueId]) {
+        r_core::gc::collect(
+            heap,
+            &r_core::gc::RootSet {
+                stack: &r_core::roots::RootStack::new(),
+                table: &r_core::roots::RootTable::new(),
+                extra,
+            },
+        );
+    }
+
     #[test]
     fn host_surface_raster_recording_outlives_source_heap() {
         let image = RasterImage::new(1, 2, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
@@ -1043,6 +1054,7 @@ mod tests {
             });
 
             let recording = graphics_snapshot(&mut source, &mut symbols).unwrap();
+            collect_with_roots(&mut source, &[recording]);
             let bytes = encode_rds(&source, &symbols, recording, WireFormat::Xdr, 3, &|_| None);
             assert!(reconcile_file_device(&mut source, capture).is_none());
             bytes
@@ -1055,7 +1067,10 @@ mod tests {
         let (recording, consumed) =
             decode_rds(&mut target, &mut symbols, &bytes, ValueId::NIL, &|_| None).unwrap();
         assert_eq!(consumed, bytes.len());
+        collect_with_roots(&mut target, &[recording]);
         play_graphics_snapshot(&mut target, &symbols, recording).unwrap();
+        collect_with_roots(&mut target, &[]);
+        assert!(!target.is_live(recording));
 
         let scene = target.graphics.host_surface_scene();
         assert_eq!(scene.dimensions(), (64, 64));
