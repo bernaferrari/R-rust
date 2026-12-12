@@ -855,7 +855,7 @@ pub fn boxplot_primitive(
             .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
     let with_names = copy_with_attrib(heap, interner, list, "names", names_obj)?;
-    heap.eval.visible = false;
+    heap.eval.visible = !do_plot;
     Ok(with_names)
 }
 
@@ -2377,7 +2377,7 @@ pub fn barplot_primitive(
     // shape them back to rows.
     let out: Vec<f64> = wm;
     let result = heap.alloc(RObject::Real(out));
-    heap.eval.visible = false;
+    heap.eval.visible = !do_plot;
     Ok(result)
 }
 

@@ -2106,6 +2106,93 @@ pub(super) fn setnames_builtin(
 mod cycle_tests {
     use super::*;
 
+    // A provider gets no &mut Heap. Shared provider state lets us exercise
+    // the observable order of two deferred reads without aliasing the arena.
+    #[derive(Debug)]
+    struct DeferredScalar {
+        later: std::rc::Rc<std::cell::Cell<Option<i32>>>,
+        first: bool,
+    }
+
+    impl r_core::object::AltrepProvider for DeferredScalar {
+        fn len(&self) -> usize {
+            1
+        }
+        fn logical_type(&self) -> r_core::object::AltrepLogicalType {
+            r_core::object::AltrepLogicalType::Integer
+        }
+        fn elt_int(&self, index: usize) -> Option<i32> {
+            if index != 0 {
+                return None;
+            }
+            if self.first {
+                self.later.set(Some(99));
+                Some(1)
+            } else {
+                self.later.get()
+            }
+        }
+    }
+
+    #[test]
+    fn pairlist_names_read_nested_deferred_values_in_order() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let later = std::rc::Rc::new(std::cell::Cell::new(Some(2)));
+        let scalar = |first| {
+            RObject::Altrep(std::rc::Rc::new(DeferredScalar {
+                first,
+                later: later.clone(),
+            }))
+        };
+        let target = heap.alloc(RObject::Integer(vec![5, 6]));
+        let first = heap.alloc(scalar(true));
+        let second = heap.alloc(scalar(false));
+        let nested = heap.alloc(RObject::List(vec![second]));
+        let tail = heap.alloc(RObject::Pairlist {
+            car: nested,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let pair = heap.alloc(RObject::Pairlist {
+            car: first,
+            cdr: tail,
+            tag: ValueId::NIL,
+        });
+        let roots = r_core::gc::RootSet {
+            stack: &r_core::roots::RootStack::new(),
+            table: &r_core::roots::RootTable::new(),
+            extra: &[target, pair],
+        };
+        r_core::gc::collect(&mut heap, &roots);
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before);
+        assert!(matches!(
+            names_attr_assign_core(&mut heap, &mut interner, target, pair),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        ));
+        assert_eq!(later.get(), Some(2));
+        assert_eq!(heap.payload_bytes(), before);
+        heap.limits.memory_cap_bytes = None;
+        let result = names_attr_assign_core(&mut heap, &mut interner, target, pair).unwrap();
+        let labels = get_attrib(&heap, &interner, result, "names").unwrap();
+        assert_eq!(string_vec(&heap, &interner, labels), ["1", "99"]);
+        assert!(matches!(heap.object(second), Some(RObject::Altrep(_))));
+
+        r_core::gc::collect(&mut heap, &roots);
+        later.set(None);
+        assert!(matches!(
+            names_attr_assign_core(&mut heap, &mut interner, target, pair),
+            Err(EvalError::TypeError("invalid ALTREP representation"))
+        ));
+        assert!(get_attrib(&heap, &interner, target, "names").is_none());
+
+        later.set(Some(7));
+        let result = names_assign_core(&mut heap, &mut interner, target, pair).unwrap();
+        let labels = get_attrib(&heap, &interner, result, "names").unwrap();
+        assert_eq!(string_vec(&heap, &interner, labels), ["1", "list(7)"]);
+    }
+
     #[test]
     fn pairlist_names_nested_cycle_is_bounded() {
         let mut heap = Heap::new();
@@ -2132,6 +2219,36 @@ mod cycle_tests {
 #[cfg(test)]
 mod names_spine_tests {
     use super::*;
+
+    #[test]
+    fn names_replacement_checks_pairlist_spine_before_coercion() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let target = heap.alloc(RObject::Integer(vec![1]));
+        let pair = heap.alloc(RObject::Pairlist {
+            car: target,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before);
+        assert!(matches!(
+            names_assign_core(&mut heap, &mut interner, target, pair),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        ));
+        assert_eq!(heap.payload_bytes(), before);
+        heap.limits.memory_cap_bytes = None;
+        let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(pair) else {
+            panic!()
+        };
+        *cdr = pair;
+        assert!(matches!(
+            names_assign_core(&mut heap, &mut interner, target, pair),
+            Err(EvalError::TypeError("cannot coerce a cyclic pairlist"))
+        ));
+        assert_eq!(heap.payload_bytes(), before);
+        assert!(get_attrib(&heap, &interner, target, "names").is_none());
+    }
 
     #[test]
     fn names_budget_denial_precedes_altrep_materialization_and_publication() {

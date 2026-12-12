@@ -24,6 +24,37 @@ class ProcessTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
+    def test_volatile_and_runtime_specific_values_still_fail_strict_comparison(self):
+        policy = execution.normalizer_policy()
+        phases = [{"engine": engine, "process": {"state": "finished", "exit_code": 0, "execution_complete": True}}
+                  for engine in ("gnu", "rust")]
+        # A variable field may coexist with missing output in the same driver.
+        # Exercise each shape alone so one difference cannot hide another.
+        cases = [
+            ("classes-methods.R", b"<environment: 0x123>\n", b"<environment: 0x456>\n"),
+            ("demos.R", b"srcfile <environment: 0x123>\n", b"srcfile <environment: 0x456>\n"),
+            ("demos.R", b"srcref\nsrcfile <environment: 0x123>\n", b"srcref\n"),
+            ("d-p-q-r-tests.R", b"Time    user  system elapsed\nTime   0.002   0.000   0.001\n",
+                                b"Time    user  system elapsed\nTime   0.002   0.000   0.002\n"),
+            ("reg-tests-1b.R", b'[1] "2026-12-12 06:30:52 UTC"\n', b'[1] "2026-12-12 06:30:56 UTC"\n'),
+            ("reg-tests-1b.R", b"  15938355      20816          1         26\n",
+                               b"    393216      50640          1         45\n"),
+            ("reg-tests-1b.R", b"<pointer: 0x6d>\n", b"<pointer: 0x6e>\n"),
+        ]
+        for index, (case, gnu, rust) in enumerate(cases):
+            with self.subTest(case=case, index=index):
+                directory = self.root / str(index)
+                norms = []
+                for engine, data in (("gnu", gnu), ("rust", rust)):
+                    source = directory / engine / "combined.log"
+                    source.parent.mkdir(parents=True)
+                    source.write_bytes(data)
+                    norms.append(execution.run_normalization(directory, engine, policy, 2))
+                    self.assertEqual((directory / (engine + "-normalize/stdout.log")).read_bytes(), data)
+                row = {"kind": "whole", "case": case, "disposition": "pass"}
+                self.assertEqual(execution.verdict(row, phases, directory, norms),
+                                 ("fail", "Rust output diverged from stock R"))
+
     def test_exact_streams_and_successful_finish_are_durable(self):
         phase = self.root / "phase"
         receipt = execution.run_process([sys.executable, "-c", "import os;os.write(1,b'a');os.write(2,b'b\\n')"],

@@ -220,6 +220,12 @@ pub use Runtime as Heap;
 
 impl Runtime {
     pub fn new() -> Self {
+        use crate::locale::formatting::{FormattingLocale, environment, selected};
+        let env_vars = environment();
+        let locale_monetary =
+            FormattingLocale::parse(selected(&env_vars, "LC_MONETARY")).unwrap_or_default();
+        let locale_time = selected(&env_vars, "LC_TIME").to_owned();
+        let locale_messages = selected(&env_vars, "LC_MESSAGES").to_owned();
         let locale_ctype = crate::locale::initial_ctype_locale();
         let locale_collate = crate::locale::initial_collate_locale();
         let native_encoding = crate::locale::NativeEncoding::from_locale(&locale_ctype);
@@ -237,6 +243,10 @@ impl Runtime {
                 umask_state: 0o022,
                 locale_ctype,
                 locale_collate,
+                env_vars,
+                locale_monetary,
+                locale_time,
+                locale_messages,
                 native_encoding,
                 ..IoState::default()
             },

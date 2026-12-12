@@ -119,6 +119,13 @@ pub struct BytecodeChunk {
     pub constants: Vec<ValueId>,
 }
 
+/// A connection keeps its identity across aliases, close and table slot reuse.
+/// The concrete connection state belongs to the base library.
+pub struct ConnectionIdentity {
+    pub serial: u64,
+    pub cell: Rc<dyn Any>,
+}
+
 /// Portable fields of an external pointer. Deserialization preserves the R
 /// objects it references and, like GNU, never restores a process address.
 #[derive(Clone, Copy, Debug)]

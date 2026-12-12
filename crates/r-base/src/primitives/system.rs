@@ -904,11 +904,23 @@ pub(super) fn file_info_builtin(
 fn session_locale(heap: &Heap, category: &str) -> String {
     let ctype = heap.io.locale_ctype.as_str();
     let collate = heap.io.locale_collate.as_str();
+    let monetary = heap.io.locale_monetary.name();
+    let numeric = heap.io.locale_numeric.name();
+    let time = heap.io.locale_time.as_str();
+    let messages = heap.io.locale_messages.as_str();
     match category {
         "LC_COLLATE" => collate.to_owned(),
-        "LC_NUMERIC" => "C".to_owned(),
-        "LC_ALL" | "" if collate != ctype || !matches!(ctype, "C" | "POSIX" | "") => {
-            format!("{collate}/{ctype}/{ctype}/C/{ctype}/{ctype}")
+        "LC_NUMERIC" => numeric.to_owned(),
+        "LC_MONETARY" => monetary.to_owned(),
+        "LC_TIME" => time.to_owned(),
+        "LC_MESSAGES" => messages.to_owned(),
+        "LC_ALL" | "" => {
+            let parts = [collate, ctype, monetary, numeric, time, messages];
+            if parts.iter().all(|name| *name == ctype) {
+                ctype.to_owned()
+            } else {
+                parts.join("/")
+            }
         }
         _ => ctype.to_owned(),
     }
@@ -994,32 +1006,93 @@ pub(super) fn sys_setlocale_builtin(
     if !valid.contains(&category.as_str()) {
         return Err(EvalError::Condition("invalid 'category' argument".to_string()).into());
     }
-    let requested = locale_arg
-        .and_then(|v| string_operand(heap, interner, v))
-        .unwrap_or_default();
-    if requested.is_empty() {
-        if matches!(category.as_str(), "LC_ALL" | "LC_COLLATE") {
-            heap.io.locale_collate = r_core::locale::initial_collate_locale();
-        }
-        if matches!(category.as_str(), "LC_ALL" | "LC_CTYPE") {
-            heap.io.locale_ctype = r_core::locale::initial_ctype_locale();
-        }
-        let text = session_locale(heap, &category);
-        let locale = interner.intern_string(&text);
-        return Ok(heap.alloc(RObject::String(vec![locale])));
+    use r_core::locale::formatting::{FormattingLocale, selected};
+    let requested = match locale_arg {
+        None => String::new(),
+        Some(value) => match heap.object(value) {
+            Some(RObject::String(names)) if names.len() == 1 => {
+                match interner.string_text(names[0]) {
+                    "\0NA" => "NA".to_owned(),
+                    other => other.to_owned(),
+                }
+            }
+            _ => return Err(EvalError::TypeError("invalid 'locale' argument").into()),
+        },
+    };
+    if category == "LC_NUMERIC" && requested != "C" {
+        let call = heap.eval.primitive_call;
+        crate::primitives::conditions::signal_warning_with_call(
+            heap,
+            interner,
+            "setting 'LC_NUMERIC' may cause R to function strangely",
+            caller_env,
+            call,
+        )?;
     }
-    let supported = matches!(requested.as_str(), "C" | "POSIX")
-        || run_command_output(heap, "locale", &["-a"])
-            .map(|out| out.lines().any(|line| line.trim() == requested))
-            .unwrap_or(false);
+    let formatting = matches!(category.as_str(), "LC_ALL" | "LC_NUMERIC" | "LC_MONETARY");
+    let effective = if !requested.is_empty() {
+        requested.as_str()
+    } else if category == "LC_ALL" {
+        selected(&heap.io.env_vars, "LC_MONETARY")
+    } else {
+        selected(&heap.io.env_vars, &category)
+    };
+    let profile = FormattingLocale::parse(effective);
+    let supported = if formatting {
+        profile.is_some()
+    } else {
+        requested.is_empty()
+            || matches!(requested.as_str(), "C" | "POSIX")
+            || run_command_output(heap, "locale", &["-a"])
+                .is_ok_and(|out| out.lines().any(|line| line.trim() == requested))
+    };
     if supported {
+        if let Some(value) = profile {
+            match category.as_str() {
+                "LC_ALL" | "LC_MONETARY" => heap.io.locale_monetary = value,
+                "LC_NUMERIC" => heap.io.locale_numeric = value,
+                _ => {}
+            }
+        }
+        // GNU do_setlocale(LC_ALL) leaves LC_NUMERIC and LC_MESSAGES alone.
         if matches!(category.as_str(), "LC_ALL" | "LC_COLLATE") {
-            heap.io.locale_collate = requested.clone();
+            heap.io.locale_collate = if requested.is_empty() {
+                if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+                    r_core::locale::initial_collate_locale()
+                } else {
+                    selected(&heap.io.env_vars, "LC_COLLATE").to_owned()
+                }
+            } else {
+                requested.clone()
+            };
         }
         if matches!(category.as_str(), "LC_ALL" | "LC_CTYPE") {
-            heap.io.locale_ctype = requested.clone();
+            heap.io.locale_ctype = if requested.is_empty() {
+                if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+                    r_core::locale::initial_ctype_locale()
+                } else {
+                    selected(&heap.io.env_vars, "LC_CTYPE").to_owned()
+                }
+            } else {
+                requested.clone()
+            };
         }
-        let locale = interner.intern_string(&requested);
+        if matches!(category.as_str(), "LC_ALL" | "LC_TIME") {
+            heap.io.locale_time = if requested.is_empty() {
+                selected(&heap.io.env_vars, "LC_TIME").to_owned()
+            } else {
+                requested.clone()
+            };
+        }
+        if category == "LC_MESSAGES" {
+            heap.io.locale_messages = effective.to_owned();
+        }
+        let text = if formatting || requested.is_empty() {
+            session_locale(heap, &category)
+        } else {
+            requested
+        };
+        let locale = interner.intern_string(&text);
         Ok(heap.alloc(RObject::String(vec![locale])))
     } else {
         let call = heap.eval.primitive_call;
@@ -1117,8 +1190,6 @@ pub(super) fn sys_which_builtin(
 }
 
 pub(super) fn sys_localeconv_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
-    // The C locale's conversion table exactly as a default POSIX
-    // session — 18 fields in GNU's order, numeric fields empty.
     let fields = [
         "decimal_point",
         "thousands_sep",
@@ -1139,9 +1210,13 @@ pub(super) fn sys_localeconv_builtin(heap: &mut Heap, interner: &mut SymbolInter
         "p_sign_posn",
         "n_sign_posn",
     ];
-    let values: Vec<r_core::intern::InternedStr> = fields
-        .iter()
-        .map(|f| interner.intern_string(if *f == "decimal_point" { "." } else { "" }))
+    let values = heap
+        .io
+        .locale_numeric
+        .numeric()
+        .into_iter()
+        .chain(heap.io.locale_monetary.monetary())
+        .map(|value| interner.intern_string(value))
         .collect();
     let names: Vec<_> = fields.iter().map(|f| interner.intern_string(f)).collect();
     let result = heap.alloc(RObject::String(values));
@@ -1155,25 +1230,18 @@ pub(super) fn sys_umask_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's mask is octal-rendered integer with the octmode class.
-    // The argument form sets and returns the OLD mask invisibly;
-    // the empty form reports the current one.
-    let raw = raw_args(heap, args);
-    let render = |heap: &mut Heap, interner: &mut SymbolInterner, mask: i64| -> EvalResult {
-        let value = heap.alloc(RObject::Integer(vec![mask as i32]));
-        let class = heap.alloc(RObject::String(vec![interner.intern_string("octmode")]));
-        copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)
-    };
-    if raw.is_empty() {
-        return render(heap, interner, heap.io.umask_state);
+    // GNU do_sysumask uses NA for a visible query and returns the old
+    // mask invisibly on a change. Only this interpreter's mask is changed.
+    let args = eval_args(heap, interner, args, caller_env, 1)?;
+    let mode = first_as_integer(heap, args[0]);
+    let old = heap.io.umask_state;
+    heap.eval.visible = mode == r_core::object::NA_INTEGER;
+    if mode != r_core::object::NA_INTEGER {
+        heap.io.umask_state = i64::from(mode);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let text = string_operand(heap, interner, operands[0]).unwrap_or_default();
-    let parsed = i64::from_str_radix(text.trim(), 8).unwrap_or(0);
-    let old_mask = heap.io.umask_state;
-    heap.io.umask_state = parsed;
-    heap.eval.visible = false;
-    render(heap, interner, old_mask)
+    let value = heap.alloc(RObject::Integer(vec![old as i32]));
+    let class = heap.alloc(RObject::String(vec![interner.intern_string("octmode")]));
+    copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)
 }
 
 pub(super) fn normalize_path_builtin(

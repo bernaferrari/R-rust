@@ -1165,9 +1165,8 @@ fn graphics_generic_or_primitive(
     if let Some(result) = dispatched {
         return Ok(result);
     }
-    let result = primitive(heap, interner, promised_args, caller_env)?;
-    heap.eval.visible = false;
-    Ok(result)
+    // The fallback may return statistics visibly when plot = FALSE.
+    primitive(heap, interner, promised_args, caller_env)
 }
 
 /// plot.default draws natively, but plot.xy validates the type after

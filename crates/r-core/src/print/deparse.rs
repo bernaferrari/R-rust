@@ -1722,7 +1722,36 @@ fn deparse_base(
     if value == ValueId::MISSING {
         return String::new();
     }
-    match heap.object(value) {
+    // Compact ranges have a constant-space rendering. Other providers
+    // need a checked read at the point they are visited, including when
+    // reached through a nested list during names coercion.
+    if let Some(RObject::Altrep(provider)) = heap.object(value)
+        && let Some(sequence) = provider.compact_integer_sequence()
+    {
+        return match sequence.length() {
+            0 => "integer(0)".into(),
+            1 => {
+                let (surround, parts) = deparse_int_elements(&[sequence.first()], ctx.control);
+                assemble_atomic(&parts, surround.then_some("as.integer"), false)
+            }
+            n => {
+                let first = i64::from(sequence.first());
+                let last = first + (n as i64 - 1) * i64::from(sequence.increment());
+                format!("{first}:{last}")
+            }
+        };
+    }
+    let read = match crate::prim::read_operand(heap, value) {
+        Ok(read) => read,
+        Err(error) => {
+            ctx.failure.set(Some(match error {
+                EvalError::TypeError(reason) => reason,
+                _ => "invalid ALTREP representation",
+            }));
+            return String::new();
+        }
+    };
+    match read.as_deref() {
         // Non-syntactic names quote through backticks exactly as GNU's
         // deparse validity discipline. The empty symbol (R_MissingArg)
         // deparses as empty text rather than `` exactly as GNU's deparse.c.
@@ -1778,23 +1807,6 @@ fn deparse_base(
             let opts = ctx.control;
             let (surround, parts) = deparse_real_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.double"), false)
-        }
-        Some(RObject::Altrep(provider)) => {
-            let Some(sequence) = provider.compact_integer_sequence() else {
-                return "?".to_string();
-            };
-            match sequence.length() {
-                0 => "integer(0)".into(),
-                1 => {
-                    let (surround, parts) = deparse_int_elements(&[sequence.first()], ctx.control);
-                    assemble_atomic(&parts, surround.then_some("as.integer"), false)
-                }
-                n => {
-                    let first = i64::from(sequence.first());
-                    let last = first + (n as i64 - 1) * i64::from(sequence.increment());
-                    format!("{first}:{last}")
-                }
-            }
         }
         Some(RObject::Integer(vals)) if vals.len() == 1 => {
             let opts = ctx.control;

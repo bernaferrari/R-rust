@@ -25,5 +25,5 @@ pub use number::{
 };
 pub use value::{
     closure_environment_line, encode_character_field, encode_environment, format_cat_element,
-    format_value, format_value_with_array_options,
+    format_cat_element_with_scipen, format_value, format_value_with_array_options,
 };

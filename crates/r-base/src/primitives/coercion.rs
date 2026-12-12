@@ -208,9 +208,14 @@ pub fn coerce_logical(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
+    let value = atomic_source(heap, interner, value, "logical")?;
     let out: Vec<i32> = match heap.object(value) {
+        _ if value == ValueId::NIL => Vec::new(),
         Some(RObject::Logical(values)) => values.clone(),
-        Some(RObject::Integer(values)) => values.clone(),
+        Some(RObject::Integer(values)) => values
+            .iter()
+            .map(|&v| if v == i32::MIN { v } else { i32::from(v != 0) })
+            .collect(),
         Some(RObject::Real(values)) => values
             .iter()
             .map(|v| {
@@ -244,23 +249,17 @@ pub fn coerce_logical(
                 }
             })
             .collect(),
-        Some(RObject::List(items)) => {
-            let items = items.clone();
-            let mut res = Vec::with_capacity(items.len());
-            for item in items {
-                let coerced = coerce_logical(heap, interner, item)?;
-                match heap.object(coerced) {
-                    Some(RObject::Logical(v)) if v.len() == 1 => res.push(v[0]),
-                    _ => {
-                        return Err(EvalError::Condition(
-                            "'list' object cannot be coerced to type 'logical'".to_string(),
-                        )
-                        .into());
-                    }
-                }
-            }
-            res
-        }
+        Some(RObject::List(_) | RObject::Expression(_)) => numeric_list(
+            heap,
+            interner,
+            value,
+            "logical",
+            i32::MIN,
+            |heap, interner, id| {
+                let coerced = coerce_logical(heap, interner, id)?;
+                Ok(first_as_integer(heap, coerced))
+            },
+        )?,
         _ => return Err(EvalError::TypeError("cannot coerce to logical").into()),
     };
     Ok(heap.alloc(RObject::Logical(out)))
@@ -270,8 +269,8 @@ pub fn coerce_logical(
 /// Every other value contributes a one-line deparse.
 fn list_character_element_text(
     control: u32,
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
+    heap: &Heap,
+    interner: &SymbolInterner,
     value: ValueId,
 ) -> Result<String, RSignal> {
     if let Some(RObject::String(values)) = heap.object(value)
@@ -285,6 +284,16 @@ fn list_character_element_text(
     )?)
 }
 
+// STRSXP payloads use the heap's eight-byte accounting per label. Admit
+// the complete result before inspecting any deferred elements.
+fn label_buffer(heap: &Heap, len: usize) -> Result<Vec<r_core::intern::InternedStr>, EvalError> {
+    heap.check_allocation(len, 8)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    Ok(out)
+}
+
 /// GNU's character coercion — integers and logicals render as decimal and
 /// TRUE/FALSE exactly as paste does, real NA becomes the sentinel.
 pub fn coerce_character(
@@ -292,57 +301,40 @@ pub fn coerce_character(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
-    // GNU's language lattice exactly — calls coercing elementwise exactly
-    // as as.character arranges, every element deparsing exactly as the
-    // string arrangement arranges.
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(value).cloned() {
-        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-        // GNU's head quirk exactly: the call head deparses without the
-        // non-syntactic-symbol backticks the argument positions carry.
-        let head_text = match heap.object(car) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => list_character_element_text(0, heap, interner, car)?,
-        };
-        out.push(interner.intern_string(&head_text));
-        let mut cursor = cdr;
-        for _ in 0..100_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr: next, .. }) => {
-                    let value = *car;
-                    cursor = *next;
-                    let text = list_character_element_text(0, heap, interner, value)?;
-                    out.push(interner.intern_string(&text));
-                }
-                _ => break,
-            }
-        }
-        return Ok(heap.alloc(RObject::String(out)));
-    }
-    // Pairlists coerce one top-level cell at a time exactly as GNU's
-    // vectorizable-list lattice: scalar atoms render as scalars, while
-    // multi-element or non-atomic payloads contribute their deparsed form.
-    if matches!(heap.object(value), Some(RObject::Pairlist { .. })) {
-        let mut cells = Vec::new();
+    // Validate the complete spine without retaining a second vector of
+    // cell IDs. The heap is read-only throughout both passes. No acyclic
+    // chain can contain more cells than the live heap.
+    if matches!(
+        heap.object(value),
+        Some(RObject::Pairlist { .. } | RObject::Language { .. })
+    ) {
         let mut cursor = value;
-        for _ in 0..100_000 {
-            if cursor == ValueId::NIL {
-                break;
+        let mut len = 0;
+        while let Some(RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. }) =
+            heap.object(cursor)
+        {
+            if len == heap.live_object_count() {
+                return Err(EvalError::TypeError("cannot coerce a cyclic pairlist").into());
             }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr: next, .. }) => {
-                    cells.push(*car);
-                    cursor = *next;
-                }
-                _ => break,
-            }
+            len += 1;
+            cursor = *cdr;
         }
-        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-        for cell in cells {
-            let text = list_character_element_text(0, heap, interner, cell)?;
-            out.push(interner.intern_string(&text));
+        let mut out = label_buffer(heap, len)?;
+        cursor = value;
+        while let Some(RObject::Pairlist { car, cdr, .. } | RObject::Language { car, cdr, .. }) =
+            heap.object(cursor)
+        {
+            // A call head is printed without argument-position backticks.
+            let label = if cursor == value
+                && matches!(heap.object(value), Some(RObject::Language { .. }))
+                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+            {
+                interner.symbol_name(*name).to_string()
+            } else {
+                list_character_element_text(0, heap, interner, *car)?
+            };
+            out.push(interner.intern_string(&label));
+            cursor = *cdr;
         }
         return Ok(heap.alloc(RObject::String(out)));
     }
@@ -509,8 +501,8 @@ pub(super) fn coerce_character_storage(
         // Lists and expressions produce one string per top-level
         // element, retaining names in nested calls and atomic vectors.
         Some(RObject::List(items) | RObject::Expression(items)) => {
-            let mut gathered: Vec<r_core::intern::InternedStr> = Vec::new();
-            for item in items.clone() {
+            let mut gathered = label_buffer(heap, items.len())?;
+            for &item in items {
                 let text =
                     list_character_element_text(r_core::print::NICE_NAMES, heap, interner, item)?;
                 gathered.push(interner.intern_string(&text));
@@ -567,6 +559,50 @@ pub(super) fn complex_from_text(text: &str, invalid: &mut bool) -> r_core::objec
         *invalid = true;
     }
     RComplex { r: na, i: na }
+}
+
+/// Preserve the original source type in diagnostics before flattening a
+/// pairlist. Calls are language objects even though they share its storage.
+fn atomic_source(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    target: &str,
+) -> EvalResult {
+    Ok(match heap.object(value) {
+        Some(RObject::Language { .. }) => {
+            return Err(EvalError::Condition(format!(
+                "'language' object cannot be coerced to type '{target}'"
+            ))
+            .into());
+        }
+        Some(RObject::Pairlist { .. }) => {
+            let list = as_list_value(heap, interner, value)?;
+            if let Some(RObject::List(items)) = heap.object(list)
+                && !items.iter().all(|&id| {
+                    matches!(
+                        heap.object(id).and_then(r_core::altrep::vector_len),
+                        Some(0 | 1)
+                    )
+                })
+            {
+                let source = types::type_name(heap, value);
+                return Err(EvalError::Condition(format!(
+                    "'{source}' object cannot be coerced to type '{target}'"
+                ))
+                .into());
+            }
+            list
+        }
+        _ if value != ValueId::NIL && vector_length(heap, value).is_none() => {
+            let source = types::type_name(heap, value);
+            return Err(EvalError::Condition(format!(
+                "cannot coerce type '{source}' to vector of type '{target}'"
+            ))
+            .into());
+        }
+        _ => value,
+    })
 }
 
 /// coerceVectorList validates every element before converting any of
@@ -654,6 +690,7 @@ pub(super) fn coerce_complex(
     value: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let value = atomic_source(heap, interner, value, "complex")?;
     if matches!(
         heap.object(value),
         Some(RObject::List(_) | RObject::Expression(_))
@@ -705,6 +742,7 @@ pub fn coerce_integer(
     value: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let value = atomic_source(heap, interner, value, "integer")?;
     let values = integer_values(heap, interner, value, caller_env, "integer")?;
     Ok(heap.alloc(RObject::Integer(values)))
 }
@@ -844,6 +882,7 @@ pub(super) fn coerce_double(
     value: ValueId,
     caller_env: Option<ValueId>,
 ) -> EvalResult {
+    let value = atomic_source(heap, interner, value, "double")?;
     let mut invalid = false;
     let mut imaginary = false;
     if let Some(result) = heap.widen_known_sequence(value)? {
@@ -1392,38 +1431,11 @@ pub(super) fn coerce_raw(
     let roots = heap.eval.eval_roots.frame();
     roots.protect(value);
     materialize_operand(heap, value)?;
-    let value = match heap.object(value) {
-        Some(RObject::Raw(bytes)) => {
-            heap.check_allocation(bytes.len(), 1)?;
-            return Ok(heap.alloc(RObject::Raw(bytes.clone())));
-        }
-        Some(RObject::Pairlist { .. } | RObject::Language { .. }) => {
-            let list = roots.protect(as_list_value(heap, interner, value)?);
-            if let Some(RObject::List(items)) = heap.object(list)
-                && !items.iter().all(|&id| {
-                    matches!(
-                        heap.object(id).and_then(r_core::altrep::vector_len),
-                        Some(0 | 1)
-                    )
-                })
-            {
-                let source = types::type_name(heap, value);
-                return Err(EvalError::Condition(format!(
-                    "'{source}' object cannot be coerced to type 'raw'"
-                ))
-                .into());
-            }
-            list
-        }
-        _ if value != ValueId::NIL && vector_length(heap, value).is_none() => {
-            let source = types::type_name(heap, value);
-            return Err(EvalError::Condition(format!(
-                "cannot coerce type '{source}' to vector of type 'raw'"
-            ))
-            .into());
-        }
-        _ => value,
-    };
+    if let Some(RObject::Raw(bytes)) = heap.object(value) {
+        heap.check_allocation(bytes.len(), 1)?;
+        return Ok(heap.alloc(RObject::Raw(bytes.clone())));
+    }
+    let value = roots.protect(atomic_source(heap, interner, value, "raw")?);
     heap.check_allocation(
         vector_length(heap, value).unwrap_or_default(),
         size_of::<i32>() + 1,

@@ -38,6 +38,19 @@ matching browser/Android formatting. The harness clears inherited `LC_ALL` and
 rejects an unavailable character locale before running cases. For a separate
 legacy character-locale check, set `RPORT_CONFORMANCE_CTYPE=C`.
 
+Native sessions also support a pinned US English formatting profile. Test it
+separately with `LC_ALL=en_US.UTF-8` and case 236. The 18 `Sys.localeconv()`
+fields follow the pinned GNU R macOS oracle for C and US English. The US
+values also match the [glibc 2.39 locale definition](https://github.com/bminor/glibc/blob/glibc-2.39/localedata/locales/en_US).
+The C profile uses the oracle's `127` sentinel on every target.
+`LC_NUMERIC` starts in C. Monetary startup selects the first nonempty value
+of `LC_ALL`, `LC_MONETARY` and `LANG`. An unsupported startup profile falls
+back to C. Explicit formatting changes only accept `C`, `POSIX`, `C.UTF-8`
+and, on native desktop, `en_US.UTF-8`. An unsupported request warns and
+leaves the session unchanged. Android and Wasm start with UTF-8 text and C
+formatting. This profile does not implement arbitrary host locales, translated
+messages, localized dates or platform-specific mixed `LC_ALL` strings.
+
 Exact UTF-8 expectations in `golden_utf8/` and `error_golden_utf8/` override only
 identically named base goldens; all other cases retain their original golden.
 The error087 override records pinned GNU R's default `useFancyQuotes=TRUE`

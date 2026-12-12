@@ -160,3 +160,7 @@ c.octmode <- function(...)
 c.hexmode <- function(...)
     `class<-`(unlist(lapply(list(...), as.hexmode), recursive = FALSE),
               "hexmode")
+
+## GNU base/R/files.R
+Sys.umask <- function(mode = NA)
+    .Internal(Sys.umask(if(is.na(mode)) NA_integer_ else as.octmode(mode)))

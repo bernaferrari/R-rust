@@ -11,8 +11,8 @@ use crate::unicode_width::display_width;
 
 use super::deparse::{deparse, deparse_name};
 use super::number::{
-    decimals_used, encode_real, fixed_exact, format_complex, format_complex_scalar_d, format_real,
-    format_real_params_d, format_real_scalar_d,
+    decimals_used, encode_real, fixed_exact, format_complex, format_complex_scalar_with_scipen,
+    format_real, format_real_params_d, format_real_scalar_with_scipen,
 };
 
 /// One element's display text — the per-type shapes GNU's print uses.
@@ -861,10 +861,18 @@ fn format_value_in_context(
             return out;
         }
         RObject::External(payload) => {
-            return format!(
-                "<pointer: 0x{:x}>",
-                std::rc::Rc::as_ptr(payload) as *const () as usize
-            );
+            // Never expose an Rc allocation address. GNU's connection IDs
+            // are serials, and deserialized pointers have no live address.
+            let identity = if let Some(connection) =
+                payload.downcast_ref::<crate::object::ConnectionIdentity>()
+            {
+                connection.serial
+            } else if payload.is::<crate::object::ExternalPointer>() {
+                0
+            } else {
+                display_identity(value)
+            };
+            return format!("<pointer: 0x{identity:x}>");
         }
         _ => return "<object>".to_string(),
     };
@@ -2785,13 +2793,23 @@ pub fn format_cat_element(
     index: usize,
     digits: i32,
 ) -> String {
+    format_cat_element_with_scipen(interner, value, index, digits, 0)
+}
+
+pub fn format_cat_element_with_scipen(
+    interner: &SymbolInterner,
+    value: &RObject,
+    index: usize,
+    digits: i32,
+    scipen: i32,
+) -> String {
     let Some(object_read) = crate::altrep::read_object(value) else {
         return "?".to_string();
     };
     let value = object_read.as_object();
     let digits = digits.max(1);
     match value {
-        RObject::Real(values) => format_real_scalar_d(values[index], digits),
+        RObject::Real(values) => format_real_scalar_with_scipen(values[index], digits, scipen),
         RObject::Integer(values) | RObject::Logical(values) => {
             let v = values[index];
             if v == NA_INTEGER {
@@ -2814,7 +2832,9 @@ pub fn format_cat_element(
                 text.to_string()
             }
         }
-        RObject::Complex(values) => format_complex_scalar_d(values[index], digits),
+        RObject::Complex(values) => {
+            format_complex_scalar_with_scipen(values[index], digits, scipen)
+        }
         RObject::Symbol { name, .. } => interner.symbol_name(*name).to_string(),
         RObject::Raw(values) => format!("{:02x}", values[index]),
         _ => "?".to_string(),
@@ -2935,6 +2955,12 @@ fn frame_value_by_name(
     None
 }
 
+fn display_identity(value: ValueId) -> u64 {
+    value.slot_index().map_or(0, |slot| {
+        (u64::from(value.generation()) << 32) | slot as u64
+    })
+}
+
 /// GNU printutils.c's EncodeEnvironment arrangement. Special environments
 /// print their canonical names, package environments print their package:
 /// label, namespaces print namespace:<spec>, and every other environment
@@ -2978,9 +3004,7 @@ pub fn encode_environment(heap: &Heap, interner: &SymbolInterner, env: ValueId) 
     {
         return format!("<environment: namespace:{}>", interner.string_text(*first));
     }
-    let identity = env
-        .slot_index()
-        .map_or(0, |slot| ((env.generation() as u64) << 32) | slot as u64);
+    let identity = display_identity(env);
     format!("<environment: 0x{identity:x}>")
 }
 
@@ -3228,6 +3252,18 @@ mod tests {
         assert_eq!(
             format_value(&heap, &interner, closure),
             "function (x) \n{\n    if (x > 1) \n        x\n    else 0\n}"
+        );
+    }
+
+    #[test]
+    fn opaque_external_pointer_uses_the_value_handle() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let opaque = heap.alloc(RObject::External(std::rc::Rc::new(())));
+        let handle = (u64::from(opaque.generation()) << 32) | opaque.slot_index().unwrap() as u64;
+        assert_eq!(
+            format_value(&heap, &interner, opaque),
+            format!("<pointer: 0x{handle:x}>")
         );
     }
 

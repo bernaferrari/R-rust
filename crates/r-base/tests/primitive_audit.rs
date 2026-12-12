@@ -19,3 +19,58 @@ cat('exec|', Exec(quote(1+2), baseenv()), '|', Tailcall(sum,1,2), '|\n', sep='')
         "classify|TRUE|FALSE|FALSE|TRUE|\npresence|TRUE,TRUE,TRUE,TRUE,TRUE|\nexec|3|3|\n"
     );
 }
+
+#[test]
+fn return_visibility_matches_gnu_primitive_and_wrapper_contracts() {
+    Session::new()
+        .eval_script(
+            r#"
+visible <- function(expr) withVisible(expr)$visible
+stopifnot(!visible(switch("missing",a=1)),!visible(switch(0L,1)),
+          !visible(suppressWarnings(switch("a"))),visible(switch("missing",a=1,NULL)),
+          !visible(switch("a",a=,b=invisible(2))),visible(switch(invisible(1),1L)),
+          visible((switch(0,1))), !visible(Exec(quote(invisible(2)),globalenv())),
+          visible(Exec(quote(identity(2)),globalenv())),
+          !visible((function() Tailcall(invisible,2))()),
+          visible((function() Tailcall(identity,2))()),
+          !visible((function(...) ...elt(1))(invisible(2))),
+          visible((function(...){...elt(1);...elt(invisible(1))})(invisible(2))),
+          visible(forceAndCall(1L,invisible,2)))
+f <- function() 42L
+stopifnot(!visible(.primTrace(f)),!visible(.primUntrace(f)),!visible(declare()),
+          !visible(browser(expr=FALSE)),!visible(.Internal(printDeferredWarnings())),
+          !visible(gctorture(FALSE)), visible(gctorture2(0,0)),
+          !visible(Sys.chmod(character(),"0600")),
+          visible(data()),visible(data(package="datasets")),!visible(data(iris)))
+old <- Sys.umask()
+stopifnot(visible(Sys.umask()),!visible(Sys.umask("077")),
+          visible(Sys.umask(NA)),visible(Sys.umask(NA_integer_)),
+          identical(as.integer(Sys.umask()),63L),!visible(Sys.umask(18L)),
+          identical(as.integer(Sys.umask()),18L),!visible(Sys.umask(old)),
+          identical(Sys.umask(),old))
+stopifnot(visible(barplot(1:5,plot=FALSE)),visible(boxplot(1:5,plot=FALSE)),
+          visible(hist(1:5,plot=FALSE)))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn file_operation_status_vectors_are_visible() {
+    let mut session = Session::new();
+    r_core::vfile::enable_browser_files(&mut session.heap);
+    session
+        .eval_script(
+            r#"
+visible <- function(expr) withVisible(expr)$visible
+a <- tempfile()
+b <- tempfile()
+d <- tempfile()
+stopifnot(file.create(a),visible(file.copy(a,b)),file.exists(b),
+          visible(file.rename(b,d)),file.exists(d),
+          visible(file.remove(a,d)),!any(file.exists(c(a,b,d))),
+          !visible(unlink(d)))
+"#,
+        )
+        .unwrap();
+}

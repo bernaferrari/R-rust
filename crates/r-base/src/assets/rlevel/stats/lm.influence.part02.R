@@ -2,6 +2,7 @@
 # hat-matrix diagonal and the deleted residual variance.
 covratio <- function(model, ...) {
     X <- model$x.matrix
+    if (is.null(X)) X <- model.matrix(model)
     r <- model$residuals
     # Older fitted objects stored the design before row omission.
     if (nrow(X) > length(r) && length(model$na.action))

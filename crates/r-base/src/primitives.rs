@@ -566,130 +566,131 @@ pub fn call_primitive(
             signal_warning_with_call(heap, interner, &clean, caller_env, call)?;
         }
     }
-    // .Internal propagates the inner evaluation's visibility exactly —
-    // the central discipline must not override what the wrapped call set.
-    // eval propagates the evaluated expression's own visibility exactly
-    // as .Internal does — the inner answer decides, not the wrapper.
-    // do.call shares GNU's pass-through print flag exactly as the
-    // hundreds-digit lattice arranges — the constructed call's own
-    // visibility answering, never the wrapper's.
-    // Braces propagate the final inner visibility, including an
-    // invisible result. Parentheses evaluate their operand and print the
-    // returned value like an ordinary builtin.
-    if result.is_ok()
-        && id != INTERNAL
-        && id != WRITEBIN
-        && id != RNGKIND
-        && id != EVAL_FN
-        && id != DO_CALL
-        && id != LOCAL_FN
-        && id != BRACE
-        && id != IF
-        && id != SERIALIZE
-        && id != SUPPRESS_WARNINGS
-        && id != USEMETHOD
-        && id != NEXTMETHOD
-        && id != MTEXT
-        && id != SUMMARY_FN
-        && id != STANDARDGENERIC
-        && id != PLOT_FN
-        && id != SYSTEM
-        && id != SYSTEM2
-        && id != OPTIONS_FN
-        && id != WITH_RESTARTS
-        && id != WITH_CALLING_HANDLERS
-        && id != PAR
-        && id != PALETTE_FN
-        && id != HIST
-        && id != BARPLOT
-        && id != BOXPLOT
-        && id != CURVE_FN
-        && id != MATPLOT
-        && id != SVG_FN
-        && id != PNG_FN
-        && id != PDF_FN
-        && id != POSTSCRIPT_FN
-        && id != DEV_OFF
-        && id != PIE_FN
-        && id != STRIPCHART
-        && id != DOTCHART
-        && id != DENSITY_FN
-        && id != GRID_FN
-        && id != RUG_FN
-        && id != CAPTURE_OUTPUT
-        && id != TRYCATCH
-        && id != WITH
-    {
-        heap.eval.visible = !matches!(
-            id,
+    // GNU's FUNTAB print flags (src/main/names.c) distinguish primitives
+    // that set visibility themselves from fixed visible/invisible results.
+    // Only the former may propagate the last evaluation's visibility. For
+    // ordinary builtins it may merely be the visibility of an argument.
+    if result.is_ok() {
+        heap.eval.visible = match id {
+            INTERNAL
+            | WRITEBIN
+            | RNGKIND
+            | EVAL_FN
+            | DO_CALL
+            | LOCAL_FN
+            | BRACE
+            | IF
+            | SERIALIZE
+            | SUPPRESS_WARNINGS
+            | USEMETHOD
+            | NEXTMETHOD
+            | MTEXT
+            | SUMMARY_FN
+            | STANDARDGENERIC
+            | PLOT_FN
+            | SYSTEM
+            | SYSTEM2
+            | OPTIONS_FN
+            | WITH_RESTARTS
+            | WITH_CALLING_HANDLERS
+            | PAR
+            | PALETTE_FN
+            | HIST
+            | BARPLOT
+            | BOXPLOT
+            | CURVE_FN
+            | MATPLOT
+            | SVG_FN
+            | PNG_FN
+            | PDF_FN
+            | POSTSCRIPT_FN
+            | DEV_OFF
+            | PIE_FN
+            | STRIPCHART
+            | DOTCHART
+            | DENSITY_FN
+            | GRID_FN
+            | RUG_FN
+            | CAPTURE_OUTPUT
+            | TRYCATCH
+            | WITH
+            | SWITCH
+            | EXEC
+            | TAILCALL
+            | DOTS_ELT
+            | DATA_FN
+            | SYS_UMASK => heap.eval.visible,
             ASSIGN
-                | SUPERASSIGN
-                | PRINT
-                | CAT
-                | INVISIBLE
-                | PrimitiveId::INSPECT
-                | WHILE
-                | REPEAT
-                | FOR
-                | PRINT_DEFAULT_INTERNAL
-                | WRITELINES
-                | ASSIGN_FN
-                | FILE_REMOVE
-                | FILE_COPY
-                | FILE_RENAME
-                | SETWD
-                | SETERRMESSAGE
-                | SYS_SETENV
-                | SYS_UNSETENV
-                | UNLINK
-                | DIR_CREATE
-                | SAVE
-                | LOAD
-                | RM
-                | DPUT
-                | WARNING
-                | MESSAGE_FN
-                | CLOSE_FN
-                | FLUSH_FN
-                | WRITECHAR
-                | SETCLASS
-                | STOPIFNOT
-                | ATTACH
-                | DETACH
-                | LOCK_BINDING
-                | UNLOCK_BINDING
-                | LOCK_ENVIRONMENT
-                | MAKE_ACTIVE_BINDING
-                | ON_EXIT
-                | LAYOUT
-                | LIB_PATHS
-                | SINK
-                | SOURCE
-                | SYS_SOURCE
-                | SUPPRESS_MESSAGES
-                | SAVE_RDS
-                | DATA_FN
-                | PLOT_NEW
-                | PLOT_WINDOW
-                | LINES_FN
-                | RECT_FN
-                | RASTER_IMAGE
-                | POINTS_FN
-                | TEXT_FN
-                | MTEXT
-                | AXIS_FN
-                | BOX_FN
-                | TITLE_FN
-                | SEGMENTS_FN
-                | ABLINE_FN
-                | POLYGON_FN
-                | ARROWS_FN
-                | STEM
-                | SET_SEED
-                | LIBRARY
-                | REQUIRE
-                | RPORT_ATTACHNAMESPACE
-        );
+            | SUPERASSIGN
+            | PRINT
+            | CAT
+            | INVISIBLE
+            | PrimitiveId::INSPECT
+            | WHILE
+            | REPEAT
+            | FOR
+            | PRINT_DEFAULT_INTERNAL
+            | WRITELINES
+            | ASSIGN_FN
+            | SETWD
+            | SETERRMESSAGE
+            | SYS_SETENV
+            | SYS_UNSETENV
+            | UNLINK
+            | DIR_CREATE
+            | SAVE
+            | LOAD
+            | RM
+            | DPUT
+            | WARNING
+            | MESSAGE_FN
+            | CLOSE_FN
+            | FLUSH_FN
+            | WRITECHAR
+            | SETCLASS
+            | STOPIFNOT
+            | ATTACH
+            | DETACH
+            | LOCK_BINDING
+            | UNLOCK_BINDING
+            | LOCK_ENVIRONMENT
+            | MAKE_ACTIVE_BINDING
+            | ON_EXIT
+            | LAYOUT
+            | LIB_PATHS
+            | SINK
+            | SOURCE
+            | SYS_SOURCE
+            | SUPPRESS_MESSAGES
+            | SAVE_RDS
+            | PLOT_NEW
+            | PLOT_WINDOW
+            | LINES_FN
+            | RECT_FN
+            | RASTER_IMAGE
+            | POINTS_FN
+            | TEXT_FN
+            | AXIS_FN
+            | BOX_FN
+            | TITLE_FN
+            | SEGMENTS_FN
+            | ABLINE_FN
+            | POLYGON_FN
+            | ARROWS_FN
+            | STEM
+            | SET_SEED
+            | LIBRARY
+            | REQUIRE
+            | RPORT_ATTACHNAMESPACE
+            | DECLARE
+            | PRIMTRACE
+            | PRIMUNTRACE
+            | BROWSER_FN
+            | PRINT_DEFERRED_WARNINGS
+            | GCTORTURE
+            | SYS_CHMOD => false,
+            _ => true,
+        };
     }
     result
 }
@@ -3141,12 +3142,7 @@ fn call_primitive_cold(
             environment::environment_assign_builtin(heap, interner, args, caller_env)
         }
         FORCEANDCALL => evaluation::forceandcall_builtin(heap, interner, args, caller_env),
-        DECLARE | PRIMTRACE | PRIMUNTRACE => {
-            // No-op instrumentation surface exactly as GNU's headless
-            // behavior — invisible NULL.
-            heap.eval.visible = false;
-            Ok(ValueId::NIL)
-        }
+        DECLARE | PRIMTRACE | PRIMUNTRACE => Ok(ValueId::NIL),
         STANDARDGENERIC => s4::standard_generic(heap, interner, args, caller_env),
         DWEIBULL => dpq_primitive(heap, interner, id, args, caller_env),
         DROP_FN => vectors::drop_builtin(heap, interner, args, caller_env),
@@ -3491,6 +3487,7 @@ fn call_primitive_cold(
                     ("stats", "intgrt_vec") => foreign::intgrt_vec(heap, interner, &values),
                     ("stats", "pp_sum") => foreign::pp_sum(heap, interner, &values),
                     ("stats", "Cdist") => foreign::cdist(heap, interner, &values, caller_env),
+                    ("stats", "runmed") => foreign::runmed(heap, interner, &values),
                     ("stats", "ar2ma") => foreign::ar2ma(heap, interner, &values, caller_env),
                     ("stats", "Burg" | "acf") => {
                         for v in &mut values {

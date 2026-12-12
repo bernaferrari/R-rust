@@ -66,3 +66,18 @@ stopifnot(!identical(a,formals(f)),identical(a,as.list(formals(f))),
         )
         .expect("pairlist and vector list have distinct identity");
 }
+
+#[test]
+fn long_pairlist_names_keep_the_final_label() {
+    Session::new()
+        .eval_script(
+            r#"
+        n <- 100001L
+        labels <- as.pairlist(rep(list("z"), n))
+        x <- integer(n)
+        names(x) <- labels
+        stopifnot(length(as.character(labels)) == n, identical(names(x)[n], "z"))
+    "#,
+        )
+        .unwrap();
+}

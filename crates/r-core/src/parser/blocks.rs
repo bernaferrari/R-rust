@@ -20,6 +20,7 @@ impl<'h, 'i> Parser<'h, 'i> {
                 .map(|&(a, _)| a)
                 .unwrap_or(lbrace_span.0);
             let expr = self.parse_expr()?;
+            self.check_separator(true)?;
             let stmt_end = if self.pos > 0 {
                 self.spans
                     .get(self.pos - 1)

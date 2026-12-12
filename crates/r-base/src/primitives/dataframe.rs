@@ -3979,7 +3979,7 @@ fn bind_primitive_with_deparse_level(
             _ => 0,
         });
     }
-    let mut lengths: Vec<usize> = operands
+    let lengths: Vec<usize> = operands
         .iter()
         .map(|v| bind_operand_length(heap, *v))
         .collect();
@@ -3990,7 +3990,6 @@ fn bind_primitive_with_deparse_level(
     if longest > 0 {
         let keep: Vec<usize> = (0..operands.len()).filter(|&i| lengths[i] > 0).collect();
         operands = keep.iter().map(|&i| operands[i]).collect();
-        lengths = keep.iter().map(|&i| lengths[i]).collect();
         tags = keep.iter().map(|&i| tags[i].clone()).collect();
     }
     // GNU's matrix-aware arrangement exactly — a matrix operand
@@ -4322,94 +4321,60 @@ fn bind_primitive_with_deparse_level(
     };
     let dim = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
     let matrix = copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from)?;
-    // GNU's margin names exactly: the non-binding orientation reads the
-    // operand names attributes — the first operand whose names span the
-    // margin supplying them.
-    // GNU's binding-orientation names exactly — matrix operands contribute
-    // their own margin names per column or row exactly as the dimnames
-    // lattice arranges, vector operands carrying their tag, the untagged
-    // receding empty.
-    let operand_margin_names =
-        |heap: &Heap, interner: &SymbolInterner, operand: ValueId, which: usize| -> Vec<String> {
-            if let Some(dn_id) = get_attrib(heap, interner, operand, "dimnames")
-                && let Some(RObject::List(entries)) = heap.object(dn_id)
-                && entries.len() == 2
-            {
-                let entry = entries[which];
-                if let Some(RObject::String(texts)) = heap.object(entry) {
-                    return texts
-                        .iter()
-                        .map(|t| interner.string_text(*t).to_string())
-                        .collect();
-                }
-            }
-            Vec::new()
+    // GNU treats only rank-two objects as matrices. A one-dimensional
+    // table contributes its first dimnames component as vector names.
+    // Keep the interned entries throughout so NA and "NA" stay distinct.
+    let axis_names = |operand, axis: usize| {
+        let id = get_attrib(heap, interner, operand, "dimnames")?;
+        let RObject::List(entries) = heap.object(id)? else {
+            return None;
         };
-    let mut margin_names: Option<Vec<String>> = None;
+        entries.get(axis).copied()
+    };
     let margin_extent = if op == CBIND { nrow } else { ncol };
     let margin_axis = usize::from(op != CBIND);
-    for (pos, operand) in operands.iter().enumerate() {
-        let axis_names = operand_margin_names(heap, interner, *operand, margin_axis);
-        if axis_names.len() == margin_extent && !axis_names.is_empty() {
-            margin_names = Some(axis_names);
-            break;
-        }
-        if lengths.get(pos).copied().unwrap_or(0) == margin_extent
-            && let Some(id) = get_attrib(heap, interner, *operand, "names")
-            && let Some(RObject::String(entries)) = heap.object(id)
-        {
-            let texts: Vec<String> = entries
-                .iter()
-                .map(|e| interner.string_text(*e).to_string())
-                .collect();
-            if texts.len() == margin_extent && texts.iter().any(|t| !t.is_empty()) {
-                margin_names = Some(texts);
-                break;
-            }
-        }
+    let margin_names = operands.iter().enumerate().find_map(|(k, &operand)| {
+        let value = if is_matrix_operand[k] {
+            axis_names(operand, margin_axis)?
+        } else if get_attrib(heap, interner, operand, "dim").is_some_and(
+            |id| matches!(heap.object(id),Some(RObject::Integer(dims)) if dims.len()==1),
+        ) {
+            axis_names(operand, 0)?
+        } else {
+            get_attrib(heap, interner, operand, "names")?
+        };
+        matches!(heap.object(value),Some(RObject::String(entries)) if entries.len()==margin_extent)
+            .then_some(value)
+    });
+    let bind_map = if op == CBIND { &col_map } else { &row_map };
+    let bind_axes: Vec<_> = operands
+        .iter()
+        .map(|&operand| axis_names(operand, 1 - margin_axis))
+        .collect();
+    let empty = interner.intern_string("");
+    let mut any_bind_names = false;
+    let mut bind_names = Vec::with_capacity(bind_map.len());
+    for &(k, m) in bind_map {
+        let label = if is_matrix_operand[k] {
+            bind_axes[k].and_then(|id| match heap.object(id) {
+                Some(RObject::String(entries)) => entries.get(m).copied(),
+                _ => None,
+            })
+        } else {
+            tags.get(k)
+                .and_then(Option::as_deref)
+                .map(|s| interner.intern_string(s))
+        };
+        any_bind_names |= label.is_some();
+        bind_names.push(label.unwrap_or(empty));
     }
-    let bind_names: Vec<String> = if op == CBIND {
-        col_map
-            .iter()
-            .map(|(k, m)| {
-                let names = operand_margin_names(heap, interner, operands[*k], 1);
-                if get_attrib(heap, interner, operands[*k], "dim").is_some() {
-                    return names.get(*m).cloned().unwrap_or_default();
-                }
-                tags.get(*k).cloned().flatten().unwrap_or_default()
-            })
-            .collect()
-    } else {
-        row_map
-            .iter()
-            .map(|(k, m)| {
-                let names = operand_margin_names(heap, interner, operands[*k], 0);
-                if get_attrib(heap, interner, operands[*k], "dim").is_some() {
-                    return names.get(*m).cloned().unwrap_or_default();
-                }
-                tags.get(*k).cloned().flatten().unwrap_or_default()
-            })
-            .collect()
-    };
-    let any_bind_names = bind_names.iter().any(|t| !t.is_empty());
     if any_bind_names || margin_names.is_some() {
         let tag_vec = if any_bind_names {
-            let tag_texts: Vec<r_core::intern::InternedStr> = bind_names
-                .iter()
-                .map(|t| interner.intern_string(t))
-                .collect();
-            heap.alloc(RObject::String(tag_texts))
+            heap.alloc(RObject::String(bind_names))
         } else {
             ValueId::NIL
         };
-        let margin_vec = match &margin_names {
-            Some(texts) => {
-                let interned: Vec<r_core::intern::InternedStr> =
-                    texts.iter().map(|t| interner.intern_string(t)).collect();
-                heap.alloc(RObject::String(interned))
-            }
-            None => ValueId::NIL,
-        };
+        let margin_vec = margin_names.unwrap_or(ValueId::NIL);
         // The untagged orientation carries NULL exactly as GNU — an empty
         // character vector would read non-null to is.null.
         let (first, second) = if op == CBIND {

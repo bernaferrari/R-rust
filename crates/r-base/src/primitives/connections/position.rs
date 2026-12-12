@@ -154,26 +154,20 @@ pub(in crate::primitives) fn get_connection(
     let Some(external) = external else {
         return Err(EvalError::Condition(format!("there is no connection {index}")).into());
     };
-    let flavor = match heap.object(external) {
-        Some(RObject::External(any)) => any
-            .downcast_ref::<ConnCell>()
-            .map(|cell| {
-                let state = cell.0.borrow();
-                match state.kind {
-                    ConnKind::Text => "textConnection",
-                    ConnKind::Raw => "rawConnection",
-                    ConnKind::Pipe => "pipe",
-                    ConnKind::File => match state.compression.map(|(codec, _)| codec) {
-                        Some(CompressionCodec::Gzip) => "gzfile",
-                        Some(CompressionCodec::Bzip2) => "bzfile",
-                        Some(CompressionCodec::Xz) => "xzfile",
-                        None => "file",
-                    },
-                }
-            })
-            .unwrap_or("connection"),
-        _ => "connection",
-    };
+    let flavor = connection_cell(heap, external).map_or("connection", |cell| {
+        let state = cell.0.borrow();
+        match state.kind {
+            ConnKind::Text => "textConnection",
+            ConnKind::Raw => "rawConnection",
+            ConnKind::Pipe => "pipe",
+            ConnKind::File => match state.compression.map(|(codec, _)| codec) {
+                Some(CompressionCodec::Gzip) => "gzfile",
+                Some(CompressionCodec::Bzip2) => "bzfile",
+                Some(CompressionCodec::Xz) => "xzfile",
+                None => "file",
+            },
+        }
+    });
     let conn = heap.alloc(RObject::Integer(vec![index]));
     let class = heap.alloc(RObject::String(vec![
         interner.intern_string(flavor),

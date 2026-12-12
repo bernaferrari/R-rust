@@ -3,6 +3,7 @@
 # influence lattice arranges.
 lm.influence <- function(model, do.coef = TRUE) {
     X <- model$x.matrix
+    if (is.null(X)) X <- model.matrix(model)
     res <- model$residuals
     n <- length(model$y)
     keep <- !is.na(model$coefficients)

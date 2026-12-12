@@ -78,7 +78,6 @@ lm.R
 models.part01.R
 nlm.part03.R
 splinefun.part02.R
-runmed.part01.R
 lm.part03.R
 models.part02.R
 lm.influence.part01.R
@@ -117,7 +116,6 @@ lm.part11.R
 aov.part01.R
 lm.influence.part03.R
 anova.part01.R
-glm.R
 family.part01.R
 glm.part02.R
 aov.R
@@ -200,7 +198,6 @@ mahalanobis.R
 contr.poly.part02.R
 qqnorm.part02.R
 cov.wt.R
-runmed.R
 tukeyline.R
 distn.part02.R
 free1way.R
@@ -236,7 +233,6 @@ logLik.part03.R
 nls.R
 lm.influence.part07.R
 expand.model.frame.R
-lm.part17.R
 vcov.R
 contr.poly.part03.R
 ts.part08.R

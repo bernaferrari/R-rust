@@ -7,7 +7,9 @@ fn public_version_and_serialization_use_the_pinned_oracle() {
         .eval_output(
             r#"
 v <- R.Version()
-stopifnot(identical(v, R.version), identical(v, version),
+stopifnot(identical(class(v), "list"), !is.object(v),
+          identical(class(R.version), "simple.list"),
+          identical(version, R.version), identical(unclass(R.version), v),
           identical(v$version.string, R.version.string),
           identical(v$platform, "rust-port"), identical(v$nickname, "Unsuffered Consequences"),
           identical(v[["svn rev"]], "90451"),

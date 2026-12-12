@@ -145,6 +145,10 @@ pub fn cat_internal_primitive(
         })
         .unwrap_or(7);
 
+    let scipen = lookup_option(heap, interner, "scipen")
+        .map(|v| first_as_integer(heap, v))
+        .filter(|&v| v != i32::MIN)
+        .unwrap_or(0);
     let sep_at = |ntot: isize| -> &str {
         if seps.is_empty() {
             ""
@@ -234,8 +238,8 @@ pub fn cat_internal_primitive(
                     return Ok(String::from_utf8_lossy(&translated).into_owned());
                 }
             }
-            Ok(r_core::print::format_cat_element(
-                interner, object, idx, digits,
+            Ok(r_core::print::format_cat_element_with_scipen(
+                interner, object, idx, digits, scipen,
             ))
         };
         let mut p = cat_element(&object, 0).map_err(RSignal::from)?;
@@ -1521,24 +1525,26 @@ fn connection_external(heap: &Heap, value: ValueId) -> Option<ValueId> {
     heap.io.connection_table.get(index).copied().flatten()
 }
 
-pub(super) fn connection_cell(heap: &Heap, value: ValueId) -> Option<std::rc::Rc<ConnCell>> {
+fn connection_payload(heap: &Heap, value: ValueId) -> Option<&std::rc::Rc<dyn std::any::Any>> {
     let external = connection_external(heap, value)?;
-    let RObject::External(cell) = heap.object(external)? else {
+    let RObject::External(payload) = heap.object(external)? else {
         return None;
     };
-    cell.clone().downcast().ok()
+    Some(
+        payload
+            .downcast_ref::<r_core::object::ConnectionIdentity>()
+            .map_or(payload, |id| &id.cell),
+    )
 }
 
-/// Scoped access to the connection state through the shared cell — the
-/// downcast reference is enough because RefCell provides the mutation.
+pub(super) fn connection_cell(heap: &Heap, value: ValueId) -> Option<std::rc::Rc<ConnCell>> {
+    connection_payload(heap, value)?.clone().downcast().ok()
+}
+
+/// Borrow the shared state directly for operations that cannot mutate the heap.
 pub fn with_conn<R>(heap: &Heap, value: ValueId, f: impl FnOnce(&mut ConnState) -> R) -> Option<R> {
-    let external = connection_external(heap, value)?;
-    match heap.object(external) {
-        Some(RObject::External(any)) => any
-            .downcast_ref::<ConnCell>()
-            .map(|cell| f(&mut cell.0.borrow_mut())),
-        _ => None,
-    }
+    let cell = connection_payload(heap, value)?.downcast_ref::<ConnCell>()?;
+    Some(f(&mut cell.0.borrow_mut()))
 }
 
 /// Register a user connection in GNU's lowest-free-slot table discipline —
@@ -1566,7 +1572,15 @@ fn make_connection_object(
     cell: std::rc::Rc<ConnCell>,
     flavor: &str,
 ) -> Result<ValueId, EvalError> {
-    let external = heap.alloc(RObject::External(cell));
+    let serial = heap
+        .io
+        .connection_serial
+        .checked_add(1)
+        .ok_or(EvalError::TypeError("connection identity exhausted"))?;
+    heap.io.connection_serial = serial;
+    let external = heap.alloc(RObject::External(std::rc::Rc::new(
+        r_core::object::ConnectionIdentity { serial, cell },
+    )));
     let index = register_connection(heap, external);
     let conn = heap.alloc(RObject::Integer(vec![index]));
     let class = heap.alloc(RObject::String(vec![
@@ -1593,20 +1607,8 @@ fn standard_connection_object(
 }
 
 pub fn is_connection(heap: &Heap, value: ValueId) -> bool {
-    if matches!(heap.object(value), Some(RObject::External(any)) if any.downcast_ref::<ConnCell>().is_some())
-    {
-        return true;
-    }
-    match connection_index(heap, value) {
-        Some(index) if index < 3 => true,
-        Some(index) => heap
-            .io.connection_table
-            .get(index)
-            .copied()
-            .flatten()
-            .is_some_and(|external| matches!(heap.object(external), Some(RObject::External(any)) if any.downcast_ref::<ConnCell>().is_some())),
-        None => false,
-    }
+    matches!(connection_index(heap, value), Some(0..=2))
+        || connection_payload(heap, value).is_some_and(|payload| payload.is::<ConnCell>())
 }
 
 /// file(path, mode) — create the connection exactly as GNU: write modes

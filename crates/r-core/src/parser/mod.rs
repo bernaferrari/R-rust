@@ -89,6 +89,8 @@ pub struct Parser<'h, 'i> {
     /// File inputs count lines as readLines arranges — no extra line
     /// from a final terminator, unlike parse(text=)'s raw string.
     pub(crate) is_file_input: bool,
+    /// Explicit parse() reports numbered source lines even without srcrefs.
+    diagnostic_filename: Option<String>,
     /// 1-based physical line at each char index, len+1 entries.
     pub(crate) pos_line: Vec<usize>,
     /// 1-based byte-in-line (UTF-8 units) at each char index.

@@ -9,6 +9,8 @@
 
 use crate::intern::EncMark;
 
+pub mod formatting;
+
 /// The native single/multibyte encoding families rport can honor exactly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NativeEncoding {
@@ -207,7 +209,7 @@ fn non_empty_env(name: &str) -> Option<String> {
 
 /// The LC_CTYPE locale selected at process startup, following POSIX
 /// precedence exactly: nonempty LC_ALL, then LC_CTYPE, then LANG, then C.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn initial_ctype_locale() -> String {
     non_empty_env("LC_ALL")
         .or_else(|| non_empty_env("LC_CTYPE"))
@@ -215,9 +217,9 @@ pub fn initial_ctype_locale() -> String {
         .unwrap_or_else(|| "C".to_owned())
 }
 
-/// Browser sessions have no host locale; the portable runtime's native
+/// Browser and Android sessions use the portable runtime's native
 /// encoding contract is UTF-8 there.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub fn initial_ctype_locale() -> String {
     "UTF-8".to_owned()
 }

@@ -439,17 +439,26 @@ pub struct IoState {
     /// GNU's Scollate lattice (sort/order/factor levels/character
     /// relational operators) resolves through it.
     pub locale_collate: String,
+    /// LC_NUMERIC starts at C independently of the process environment.
+    pub locale_numeric: crate::locale::formatting::FormattingLocale,
+    pub locale_monetary: crate::locale::formatting::FormattingLocale,
+    /// Kept separately for LC_ALL queries. Changing monetary state cannot
+    /// implicitly change the timestamp or message locale.
+    pub locale_time: String,
+    pub locale_messages: String,
     /// The session's native codeset family for translateChar/mkChar semantics.
     pub native_encoding: crate::locale::NativeEncoding,
     /// Output sinks stack and may split into their predecessor. The
     /// independently replaceable message channel never splits.
     pub output_diversions: Vec<OutputDiversion>,
     pub message_diversion: Option<OutputDiversion>,
+    pub text_connection_targets:
+        std::collections::HashMap<usize, (crate::id::ValueId, crate::intern::SymId)>,
+    /// Last issued connection identity. Zero denotes a null pointer.
+    pub connection_serial: u64,
     /// GNU's integer-indexed user-connection table. Entries hold the
     /// connection-identity external object; indexes 0 through 2 are the
     /// standard terminal connections and never appear here.
-    pub text_connection_targets:
-        std::collections::HashMap<usize, (crate::id::ValueId, crate::intern::SymId)>,
     pub connection_table: Vec<Option<crate::id::ValueId>>,
     /// The embedder's virtual file store — browser files persist
     /// bytes by path exactly as the wasm/android hosts consume them.

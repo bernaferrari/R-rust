@@ -73,6 +73,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             token_literal_warnings,
             srcfile: ValueId::NIL,
             is_file_input: false,
+            diagnostic_filename: None,
             pos_line: Vec::new(),
             pos_byte: Vec::new(),
             pos_col: Vec::new(),
@@ -493,12 +494,86 @@ impl<'h, 'i> Parser<'h, 'i> {
         }
     }
 
+    /// Select source.c's parseError layout for explicit parse() calls.
+    /// The interactive reader retains its compact, unnumbered diagnostics.
+    pub fn set_diagnostic_filename(&mut self, filename: String) {
+        self.diagnostic_filename = Some(filename);
+    }
+
+    fn numbered_error(&self, filename: &str, index: usize, head: &str) -> ParseError {
+        let (start, end) = self
+            .spans
+            .get(index)
+            .copied()
+            .unwrap_or((self.source.len(), self.source.len()));
+        let eof = matches!(self.tokens.get(index), None | Some(Token::Eof));
+        let (line, _) = self.line_col(start);
+        let col = if eof {
+            0
+        } else {
+            let prefix = &self.source[..start];
+            let begin = prefix.iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+            prefix[begin..].iter().fold(
+                0usize,
+                |n, c| if *c == '\t' { n + 8 - n % 8 } else { n + 1 },
+            ) + 1
+        };
+        let mut message = String::new();
+        if !filename.is_empty() {
+            message.extend(filename.chars().take(125));
+            message.push(':');
+        }
+        // The text connection supplies a newline after each input element.
+        let error_line = line + usize::from(eof);
+        message.push_str(&format!("{error_line}:{col}: {head}"));
+        let window = &self.source[end.saturating_sub(PARSE_CONTEXT_WINDOW)..end];
+        let mut lines = window.rsplit(|c| *c == '\n');
+        let current = lines.next().unwrap_or_default();
+        let previous = lines.next();
+        let expand = |text: &[char]| {
+            let mut out = String::new();
+            for ch in text {
+                if out.len() >= 192 {
+                    break;
+                }
+                if *ch == '\t' {
+                    out.extend(std::iter::repeat_n(' ', 8 - out.len() % 8));
+                } else {
+                    out.push(*ch);
+                }
+            }
+            out
+        };
+        if let Some(prev) = previous {
+            message.push_str(&format!("\n{}: {}", line.saturating_sub(1), expand(prev)));
+        }
+        message.push_str(&format!("\n{line}: {}\n", expand(current)));
+        // GNU uses the width of "n: " for one context line and "n:" for two.
+        let indent = line.to_string().len() + 1 + usize::from(previous.is_none()) + col;
+        message.extend(std::iter::repeat_n(' ', indent.min(1024)));
+        message.push('^');
+        ParseError::plain(message)
+    }
+
+    pub(super) fn check_separator(&self, block: bool) -> Result<(), ParseError> {
+        if self.diagnostic_filename.is_some()
+            && !matches!(self.peek(), Token::Eof | Token::Newline | Token::Semicolon)
+            && !(block && self.peek() == &Token::RBrace)
+        {
+            return Err(self.unexpected_at(self.pos));
+        }
+        Ok(())
+    }
+
     /// Build the upstream-shaped parse error for the token at `index`:
     /// `unexpected ')' in "<source context>"`, with no context when the
     /// input ran out.
     pub fn unexpected_at(&self, index: usize) -> ParseError {
         let tok = self.tokens.get(index).cloned().unwrap_or(Token::Eof);
         let head = format!("unexpected {}", token_display(&tok));
+        if let Some(filename) = &self.diagnostic_filename {
+            return self.numbered_error(filename, index, &head);
+        }
         if matches!(tok, Token::Eof) {
             return ParseError::plain(head);
         }
@@ -707,6 +782,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             let start = self.pos;
             let start_char = self.spans.get(self.pos).map(|&(a, _)| a).unwrap_or(0);
             let expr = self.parse_expr()?;
+            self.check_separator(false)?;
             if self.expr_contains_placeholder(expr) {
                 return Err(self.pipe_error(
                     self.pos,

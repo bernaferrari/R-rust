@@ -2,6 +2,8 @@ use super::*;
 
 mod ar;
 pub(super) use ar::{acf, ar2ma, burg};
+mod runmed;
+pub(super) use runmed::runmed;
 mod series;
 pub(super) use series::{intgrt_vec, pp_sum};
 mod distance;

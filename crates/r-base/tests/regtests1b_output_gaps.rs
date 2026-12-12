@@ -230,3 +230,50 @@ fn symmetry_accepts_zero_square_matrices_before_eigen_rejects_them() {
         )
         .unwrap();
 }
+
+#[test]
+fn connection_pointer_serials_follow_creation_across_close_and_slot_reuse() {
+    let run = || {
+        Session::new()
+            .eval_script(
+                r#"
+        con <- rawConnection(raw(), "wb")
+        slot <- as.integer(con)
+        first <- attr(con,"conn_id")
+        alias <- attr(getConnection(slot),"conn_id")
+        close(con)
+        invisible(gc())
+        nextCon <- file("")
+        second <- attr(nextCon,"conn_id")
+        stopifnot(identical(as.integer(nextCon),slot))
+        close(nextCon)
+        thirdCon <- textConnection("saved","w")
+        third <- attr(thirdCon,"conn_id")
+        close(thirdCon)
+        stopifnot(identical(first,alias), !identical(first,second), !identical(second,third))
+        print(first)
+        print(alias)
+        print(second)
+        print(third)
+        print(new("externalptr"))
+    "#,
+            )
+            .expect("connection identity probe")
+    };
+    let output = run();
+    assert_eq!(output, run(), "fresh sessions have separate counters");
+    let ids: Vec<_> = output
+        .lines()
+        .map(|line| {
+            let digits = line
+                .strip_prefix("<pointer: 0x")
+                .and_then(|s| s.strip_suffix('>'))
+                .unwrap();
+            u64::from_str_radix(digits, 16).unwrap()
+        })
+        .collect();
+    // The first ID depends on how many connections startup already created.
+    let first = ids[0];
+    assert_ne!(first, 0);
+    assert_eq!(ids, [first, first, first + 1, first + 2, 0]);
+}

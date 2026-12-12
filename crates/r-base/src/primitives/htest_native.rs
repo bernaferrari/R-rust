@@ -163,111 +163,140 @@ pub(super) fn p_rho(heap: &mut Heap, values: &[ValueId]) -> EvalResult {
 
 // ---- ansari.c -----------------------------------------------------------
 
-struct AnsariMemo {
-    w: Vec<Vec<Vec<f64>>>,
-}
-
-impl AnsariMemo {
-    fn new(m: usize, n: usize) -> Self {
-        Self {
-            w: vec![vec![Vec::new(); n + 1]; m + 1],
+// Keep a single row of GNU's recurrence. At each n, row i holds counts
+// indexed from l(i), so the old row i already accounts for (i, n-1).
+// Add row i-1 from the current n, shifted by the newly included rank.
+fn ansari_distribution(
+    heap: &Heap,
+    m: usize,
+    n: usize,
+    queries: usize,
+) -> Result<Vec<f64>, RSignal> {
+    let too_large = || EvalError::TypeError("Ansari workspace is too large");
+    let product = m.checked_mul(n).ok_or_else(too_large)?;
+    if product == 0 {
+        heap.check_allocation(
+            queries.checked_add(1).ok_or_else(too_large)?,
+            size_of::<f64>(),
+        )?;
+        return Ok(vec![1.0]);
+    }
+    // Exchanging the two samples complements the rank sum. Store rows
+    // for the smaller sample, then reverse the final histogram if needed.
+    let reverse = m > n;
+    let (m, n) = (m.min(n), m.max(n));
+    // The number of additions is at most mn + m(m-1)n(n+1)/8.
+    // A small workspace alone cannot bound the cost for skewed samples.
+    let updates = product as u128 + product as u128 * (m - 1) as u128 * (n + 1) as u128 / 8;
+    if updates > 1 << 28 {
+        return Err(EvalError::TypeError("exact Ansari calculation is too large").into());
+    }
+    let width = product / 2 + 1;
+    let cells = width.checked_mul(m + 1).ok_or_else(too_large)?;
+    heap.check_allocation(
+        cells.checked_add(queries).ok_or_else(too_large)?,
+        size_of::<f64>(),
+    )?;
+    if cells > (256 << 20) / size_of::<f64>() {
+        return Err(too_large().into());
+    }
+    let mut w = Vec::new();
+    w.try_reserve_exact(cells).map_err(|_| too_large())?;
+    w.resize(cells, 0.0);
+    for row in w.chunks_exact_mut(width) {
+        row[0] = 1.0;
+    }
+    for j in 1..=n {
+        heap.check_numerical_limits()?;
+        for i in 1..=m {
+            let shift = (i + j).div_ceil(2) - i.div_ceil(2);
+            let (before, rest) = w.split_at_mut(i * width);
+            let source = &before[(i - 1) * width..][..=(i - 1) * j / 2];
+            let target = &mut rest[shift..][..source.len()];
+            for (dst, src) in target.chunks_mut(16384).zip(source.chunks(16384)) {
+                heap.check_numerical_limits()?;
+                for (value, count) in dst.iter_mut().zip(src) {
+                    *value += *count;
+                }
+            }
         }
     }
+    w.copy_within(m * width.., 0);
+    w.truncate(width);
+    if reverse {
+        w.reverse();
+    }
+    Ok(w)
+}
 
-    fn cansari(&mut self, k: i64, m: usize, n: usize) -> f64 {
-        let (mi, ni) = (m as i64, n as i64);
-        let l = (mi + 1) * (mi + 1) / 4;
-        let u = l + mi * ni / 2;
-        if k < l || k > u {
-            return 0.0;
+fn ansari(heap: &mut Heap, values: &[ValueId], quantile: bool) -> EvalResult {
+    arity(values, 3, if quantile { "qAnsari" } else { "pAnsari" })?;
+    let size = |id| {
+        usize::try_from(scalar_int(heap, id))
+            .map_err(|_| EvalError::TypeError("invalid sample size"))
+    };
+    let m = size(values[1])?;
+    let n = size(values[2])?;
+    let l = (m as u64 + 1).pow(2) / 4;
+    let u = l + (m as u64 * n as u64) / 2;
+    if u > i32::MAX as u64 {
+        return Err(EvalError::TypeError("Ansari statistic is too large").into());
+    }
+    let count = r_core::prim::vector_length(heap, values[0]).unwrap_or(0);
+    heap.check_allocation(count, size_of::<f64>())?;
+    let mut out = real_vector(heap, values[0])?;
+    if out.is_empty() {
+        return Ok(heap.alloc(RObject::Real(out)));
+    }
+    if quantile && out.iter().any(|p| !(0.0..=1.0).contains(p)) {
+        return Err(
+            EvalError::Condition("probabilities outside [0,1] in qansari()".to_string()).into(),
+        );
+    }
+    let c = r_math::special::choose::choose((m + n) as f64, m as f64);
+    if !c.is_finite() {
+        return Err(EvalError::TypeError("Ansari sample sizes are too large").into());
+    }
+    let mut counts = ansari_distribution(heap, m, n, out.len())?;
+    // GNU divides each term for quantiles but divides the final sum for CDFs.
+    let mut total = 0.0;
+    for chunk in counts.chunks_mut(16384) {
+        heap.check_numerical_limits()?;
+        for x in chunk {
+            total += if quantile { *x / c } else { *x };
+            *x = total;
         }
-        if self.w[m][n].is_empty() {
-            self.w[m][n] = vec![-1.0; u as usize + 1];
-        }
-        if self.w[m][n][k as usize] < 0.0 {
-            let value = if m == 0 {
-                f64::from(u8::from(k == 0))
-            } else if n == 0 {
-                f64::from(u8::from(k == l))
+    }
+    for chunk in out.chunks_mut(16384) {
+        heap.check_numerical_limits()?;
+        for x in chunk {
+            *x = if quantile {
+                if *x == 1.0 {
+                    u as f64
+                } else {
+                    let rank = counts.partition_point(|p| *p < *x).min(counts.len() - 1);
+                    (l + rank as u64) as f64
+                }
             } else {
-                self.cansari(k, m, n - 1) + self.cansari(k - (mi + ni + 1) / 2, m - 1, n)
+                let q = (*x + 1e-7).floor();
+                if q.is_nan() || q < l as f64 {
+                    0.0
+                } else if q > u as f64 {
+                    1.0
+                } else {
+                    counts[q as usize - l as usize] / c
+                }
             };
-            self.w[m][n][k as usize] = value;
         }
-        self.w[m][n][k as usize]
     }
-}
-
-fn ansari_sizes(heap: &Heap, values: &[ValueId]) -> (usize, usize) {
-    let m = scalar_int(heap, values[1]).max(0) as usize;
-    let n = scalar_int(heap, values[2]).max(0) as usize;
-    (m, n)
+    Ok(heap.alloc(RObject::Real(out)))
 }
 
 pub(super) fn p_ansari(heap: &mut Heap, values: &[ValueId]) -> EvalResult {
-    arity(values, 3, "pAnsari")?;
-    let q = real_vector(heap, values[0])?;
-    let (m, n) = ansari_sizes(heap, values);
-    let mut memo = AnsariMemo::new(m, n);
-    let (mi, ni) = (m as i64, n as i64);
-    let l = (mi + 1) * (mi + 1) / 4;
-    let u = l + mi * ni / 2;
-    let c = r_math::special::choose::choose((m + n) as f64, m as f64);
-    let out = q
-        .iter()
-        .map(|&qi| {
-            let q = (qi + 1e-7).floor();
-            if q < l as f64 {
-                0.0
-            } else if q > u as f64 {
-                1.0
-            } else {
-                let mut p = 0.0;
-                for j in l..=(q as i64) {
-                    p += memo.cansari(j, m, n);
-                }
-                p / c
-            }
-        })
-        .collect();
-    Ok(heap.alloc(RObject::Real(out)))
+    ansari(heap, values, false)
 }
-
 pub(super) fn q_ansari(heap: &mut Heap, values: &[ValueId]) -> EvalResult {
-    arity(values, 3, "qAnsari")?;
-    let probs = real_vector(heap, values[0])?;
-    let (m, n) = ansari_sizes(heap, values);
-    let mut memo = AnsariMemo::new(m, n);
-    let (mi, ni) = (m as i64, n as i64);
-    let l = (mi + 1) * (mi + 1) / 4;
-    let u = l + mi * ni / 2;
-    let c = r_math::special::choose::choose((m + n) as f64, m as f64);
-    let mut out = Vec::with_capacity(probs.len());
-    for &xi in &probs {
-        if !(0.0..=1.0).contains(&xi) {
-            return Err(EvalError::Condition(
-                "probabilities outside [0,1] in qansari()".to_string(),
-            )
-            .into());
-        }
-        if xi == 0.0 {
-            out.push(l as f64);
-        } else if xi == 1.0 {
-            out.push(u as f64);
-        } else {
-            let mut p = 0.0;
-            let mut q = 0i64;
-            loop {
-                p += memo.cansari(q, m, n) / c;
-                if p >= xi {
-                    break;
-                }
-                q += 1;
-            }
-            out.push(q as f64);
-        }
-    }
-    Ok(heap.alloc(RObject::Real(out)))
+    ansari(heap, values, true)
 }
 
 // ---- ks.c ---------------------------------------------------------------

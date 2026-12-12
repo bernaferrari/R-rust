@@ -1022,7 +1022,18 @@ pub fn parse_primitive(
     let keep_data = srcfile.is_some()
         && lookup_option(heap, interner, "keep.parse.data")
             .is_some_and(|value| logical_scalar(heap, value));
+    let diagnostic_filename = if let Some(env) = srcfile {
+        let symbol = interner.intern_symbol("filename");
+        r_core::env::lookup_in_frame(heap, env, symbol)
+            .and_then(|b| string_operand(heap, interner, b.value))
+            .unwrap_or_default()
+    } else if let Some(value) = slots[5] {
+        string_operand(heap, interner, value).unwrap_or_default()
+    } else {
+        filename
+    };
     let mut parser = r_core::parser::Parser::new(&source, heap, interner);
+    parser.set_diagnostic_filename(diagnostic_filename);
     if let Some(env) = srcfile {
         parser.set_srcfile(env);
     }
@@ -2059,6 +2070,9 @@ pub(super) fn dots_length_builtin(
                 .into());
             }
             let index = idx as usize;
+            // The index expression does not control visibility. A fresh
+            // promise may change it, while a cached value is visible.
+            heap.eval.visible = true;
             r_core::eval::dots_elt(heap, interner, caller_env, index).ok_or_else(|| {
                 EvalError::Condition(format!(
                     "the ... list contains fewer than {index} element{}",
@@ -2849,7 +2863,12 @@ fn caller_enclosing_closure(heap: &Heap, caller_env: ValueId) -> ValueId {
         .contexts
         .iter()
         .rev()
-        .find(|ctx| ctx.frame == caller_env)
+        // Transparent primitive contexts (notably eval forcing its first
+        // argument) reuse the caller frame but have no enclosing closure.
+        .find(|ctx| {
+            ctx.frame == caller_env
+                && matches!(heap.object(ctx.closure), Some(RObject::Closure { .. }))
+        })
         .map(|ctx| ctx.closure)
         .unwrap_or(ValueId::NIL)
 }
