@@ -23,3 +23,28 @@ Read 3 items
 [1]  1 NA  3
 Read 3 items
 [1] 3
+c(1, 2)
+c(1.5, 2.1)
+c(NA, 1, NA)
+c(1+2i, 0-3i, 4+0i)
+c("a#b", "c")
+c("A", "B", "C", "D")
+c(" a ", " b ", " ", "d", " e ", " f ", " g ", "h")
+c("a", "b", "", "d", "e", "f", "g", "h")
+c("a", "", "b", "")
+c("a", "", "b", "")
+c(1, 4)
+c(3, 4)
+list(id = 1:3, key = c("a", "", "b"))
+error line 2 did not have 2 elements
+error scan() expected 'an integer', got 'b'
+list(id = 1:2, key = c("a", "b"))
+list(1:2, NULL, c("", ""), c("c", "d"))
+c("a", "", "b", "")
+"é"
+c("line one\nline two", "b")
+"UTF-8"
+"café"
+error scan() expected 'a raw', got 'T'
+as.raw(c(0x01, 0xff, 0x0a))
+list(c(1L, 3L), c("a", "b"))
