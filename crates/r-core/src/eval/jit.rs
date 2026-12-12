@@ -427,14 +427,15 @@ pub(super) fn execute(
                     call(heap, names, callee, actuals, env, code.source)
                 }
                 Action::Block(steps) if primitive == Some(ids::BRACE) => {
-                    let Some((last, leading)) = steps.split_last() else {
-                        return Ok(ValueId::NIL);
-                    };
-                    for step in leading {
-                        eval_checked(heap, names, step.source, env, Some(step))?;
-                        super::collect_between_statements(heap);
-                    }
-                    eval_checked(heap, names, last.source, env, Some(last))
+                    let roots = heap.eval.eval_roots.frame();
+                    super::eval_block(
+                        heap,
+                        names,
+                        code.source,
+                        steps,
+                        &roots,
+                        |heap, names, step| eval_checked(heap, names, step.source, env, Some(step)),
+                    )
                 }
                 Action::Folded(op, v) if Some(op.primitive()) == primitive => {
                     heap.eval.visible = true;

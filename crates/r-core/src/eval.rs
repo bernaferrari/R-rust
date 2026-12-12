@@ -830,41 +830,46 @@ fn brace_form_at(
     call_expr: ValueId,
 ) -> EvalResult {
     let (parts, roots) = control_args(heap, args, caller_env);
-    let Some((last, leading)) = parts.split_last() else {
-        return Ok(ValueId::NIL);
-    };
-    let srcrefs: Option<Vec<ValueId>> =
-        crate::attrib::get_attrib_public(heap, interner, call_expr, "srcref").and_then(|id| {
-            match heap.object(id) {
-                Some(RObject::List(items)) => Some(items.clone()),
-                _ => None,
-            }
-        });
-    let prev_srcref = heap.eval.current_srcref;
-    roots.protect_all(&[prev_srcref, call_expr]);
-    for (idx, expr) in leading.iter().enumerate() {
-        if let Some(ref refs) = srcrefs
-            && let Some(&sr) = refs.get(idx + 1)
+    eval_block(
+        heap,
+        interner,
+        call_expr,
+        &parts,
+        &roots,
+        |heap, names, &expr| eval(heap, names, expr, caller_env),
+    )
+}
+
+// A compiled block must expose the same statement locations and collection
+// points as the interpreter, including on exits through condition handlers.
+fn eval_block<T>(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    call_expr: ValueId,
+    steps: &[T],
+    roots: &crate::roots::RootFrame,
+    mut execute: impl FnMut(&mut Heap, &mut SymbolInterner, &T) -> EvalResult,
+) -> EvalResult {
+    let refs = crate::attrib::get_attrib_public(heap, interner, call_expr, "srcref");
+    let previous = heap.eval.current_srcref;
+    roots.protect_all(&[previous, call_expr]);
+    if let Some(refs) = refs {
+        roots.protect(refs);
+    }
+    for (idx, step) in steps.iter().enumerate() {
+        if let Some(RObject::List(items)) = refs.and_then(|id| heap.object(id))
+            && let Some(&sr) = items.get(idx + 1)
         {
             heap.eval.current_srcref = sr;
         }
-        // Non-final answers are dead immediately. Scoping the evaluation
-        // result here keeps even semantically unreachable temporaries out
-        // of the root discipline's conservative in-flight set.
-        if let Err(err) = eval(heap, interner, *expr, caller_env) {
-            heap.eval.current_srcref = prev_srcref;
-            return Err(err);
+        let result = execute(heap, interner, step);
+        if result.is_err() || idx + 1 == steps.len() {
+            heap.eval.current_srcref = previous;
+            return result;
         }
         collect_between_statements(heap);
     }
-    if let Some(ref refs) = srcrefs
-        && let Some(&sr) = refs.get(leading.len() + 1)
-    {
-        heap.eval.current_srcref = sr;
-    }
-    let result = eval(heap, interner, *last, caller_env);
-    heap.eval.current_srcref = prev_srcref;
-    result
+    Ok(ValueId::NIL)
 }
 
 /// Scalar logical test for callers without a string interner.

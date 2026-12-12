@@ -1333,13 +1333,18 @@ pub fn source_primitive(
     // logical newline lattice before position collection.
     let content = normalize_source_newlines(&content);
     let source_lines = source_line_vector(&content);
+    roots.protect(target_env);
     let keep_source = keep_source_arg.unwrap_or_else(|| {
-        lookup_option(heap, interner, "keep.source")
-            .and_then(|v| logical_scalar(heap, v).then_some(()))
-            .is_some()
+        let option = if sys_form {
+            "keep.source.pkgs"
+        } else {
+            "keep.source"
+        };
+        lookup_option(heap, interner, option).is_some_and(|v| logical_scalar(heap, v))
     });
-    let use_source = echo && keep_source;
-    let (expressions, srcrefs, whole_srcref) = if use_source {
+    // echo controls display only. Even quiet files can define functions
+    // whose source locations are needed after source() has returned.
+    let (expressions, srcrefs, whole_srcref) = if keep_source {
         let srcfile = super::evaluation::make_srcfilecopy(
             heap,
             interner,
@@ -1351,11 +1356,11 @@ pub fn source_primitive(
         let mut parser = r_core::parser::Parser::new(&content, heap, interner);
         parser.set_srcfile(srcfile);
         parser.set_file_input(true);
-        let parsed = parser.parse_with_srcrefs(None).map_err(|error| {
-            RSignal::from(EvalError::Condition(
-                Box::leak(error.0.into_boxed_str()).to_string(),
-            ))
-        })?;
+        let parsed = parser
+            .parse_with_srcrefs(None)
+            .map_err(|error| RSignal::from(EvalError::Condition(error.0)))?;
+        // Includes the saved spans used for echo after an explicit gc().
+        roots.protect(parsed);
         let expressions = match heap.object(parsed) {
             Some(RObject::Expression(items)) => items.clone(),
             _ => Vec::new(),
@@ -1369,25 +1374,15 @@ pub fn source_primitive(
         let whole = get_attrib(heap, interner, parsed, "wholeSrcref");
         (expressions, refs, whole)
     } else {
-        (
-            r_core::parser::parse_native_expressions(&content, heap, interner).map_err(
-                |error| {
-                    RSignal::from(EvalError::Condition(
-                        Box::leak(error.0.into_boxed_str()).to_string(),
-                    ))
-                },
-            )?,
-            Vec::new(),
-            None,
-        )
+        let expressions = r_core::parser::parse_native_expressions(&content, heap, interner)
+            .map_err(|error| RSignal::from(EvalError::Condition(error.0)))?;
+        for expression in &expressions {
+            roots.protect(*expression);
+        }
+        (expressions, Vec::new(), None)
     };
     // The directory move surrounds only the evaluation exactly as GNU — the
     // original working directory restoring afterward even through errors.
-    let roots = heap.eval.eval_roots.frame();
-    roots.protect(target_env);
-    for expression in &expressions {
-        roots.protect(*expression);
-    }
     let browser_wd = if chdir && heap.io.browser_files_enabled {
         let absolute = r_core::vfile::browser_absolute(heap, &path)
             .map_err(|_| EvalError::TypeError("cannot change working directory"))?;

@@ -92,3 +92,34 @@ for (text in list(c("1;2+","","3"), c("# header", " 1;2", "", "  3  ", "# tail")
         "> 1;2+\n[1] 1\n+ 3\n+ 3\n[1] 5\nR> 1;2+\n[1] 1\n.. 3\n.. 3\n[1] 5\n> # header\n>  1;2\n[1] 1\n[1] 2\n>   3  \n[1] 3\n> # tail\nR>  1;2\n[1] 1\n[1] 2\nR>   3  \n[1] 3\nR> # tail\n> 1;\n[1] 1\n> 2+\n+ 3\n[1] 5\nR> 1;\n[1] 1\nR> 2+\n.. 3\n[1] 5\n"
     );
 }
+
+#[test]
+fn quiet_files_retain_source_independently_of_echo_and_use_their_own_defaults() {
+    Session::new()
+        .eval_script(
+            r#"
+p <- tempfile()
+writeLines(c("invisible(gc())", "fn <- function(x) {", "    x + 1L", "}"), p)
+e <- new.env()
+options(keep.source=FALSE, keep.source.pkgs=TRUE)
+source(p, local=e, echo=FALSE, keep.source=TRUE)
+invisible(gc())
+ref <- attr(e$fn, "srcref")
+stopifnot(identical(as.integer(ref), c(2L,7L,4L,1L,7L,1L,2L,4L)),
+          identical(as.integer(attr(body(e$fn), "srcref")[[2L]]), c(3L,5L,3L,10L,5L,10L,3L,3L)))
+source(p, local=e, echo=FALSE)
+stopifnot(is.null(attr(e$fn, "srcref")))
+sys.source(p, envir=e)
+stopifnot(identical(as.integer(attr(e$fn, "srcref")), as.integer(ref)))
+options(keep.source=TRUE, keep.source.pkgs=FALSE)
+sys.source(p, envir=e)
+stopifnot(is.null(attr(e$fn, "srcref")))
+source(p, local=e, echo=FALSE)
+stopifnot(identical(as.integer(attr(e$fn, "srcref")), as.integer(ref)))
+source(p, local=e, echo=FALSE, keep.source=FALSE)
+stopifnot(is.null(attr(e$fn, "srcref")))
+unlink(p)
+"#,
+        )
+        .unwrap();
+}

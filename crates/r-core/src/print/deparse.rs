@@ -1112,6 +1112,12 @@ fn deparse_sourceable_walk(
         let has_s3_class = attrs.iter().any(|(name, _)| name == ".S3Class");
         let is_pure_s4 = matches!(heap.object(value), Some(RObject::S4Object));
         if !is_pure_s4 {
+            // GNU deparse.c passes the positional payload through asS3().
+            // Unlike .Data, it retains a class attribute. A language object
+            // with attributes cannot be reconstructed from its call alone.
+            if has_s3_class && matches!(heap.object(value), Some(RObject::Language { .. })) {
+                return false;
+            }
             let mut payload_ctx = child_ctx;
             payload_ctx.skip_s4 = true;
             if !deparse_sourceable_walk(payload_ctx, heap, interner, value) {

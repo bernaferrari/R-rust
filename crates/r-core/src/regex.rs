@@ -1229,6 +1229,26 @@ mod tests {
     }
 
     #[test]
+    fn long_mandatory_runs_keep_the_final_capture_and_minimal_suffix() {
+        for n in [47, 48, 63, 64, 65, 127, 128, 255] {
+            let pat = format!("(a){{{n}}}.*?b");
+            let input = format!("{}xbxb", "a".repeat(n));
+            assert_eq!(validate_posix_ere(&pat), Ok(()));
+            assert_eq!(
+                captures(&pat, &input),
+                vec![Some((0, n + 2)), Some((n - 1, n))]
+            );
+            assert_eq!(regex_search(&pat, &input[1..]), None);
+            let grouped = format!("((aa|a){{{n}}})b");
+            let exact = format!("{}b", "a".repeat(n));
+            assert_eq!(
+                captures(&grouped, &exact),
+                vec![Some((0, n + 1)), Some((0, n)), Some((n - 1, n))]
+            );
+        }
+    }
+
+    #[test]
     fn tagged_search_is_independent_of_prefix_length() {
         for n in [121, 122, 123, 124, 125, 256, 512] {
             let prefix = "z".repeat(n);

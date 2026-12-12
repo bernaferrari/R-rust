@@ -151,7 +151,8 @@ impl Size {
     fn leaf(symbols: usize) -> Self {
         let levels = symbols.max(1).next_power_of_two().ilog2() as usize;
         Self {
-            nodes: symbols.saturating_mul(2).max(1),
+            // A nonempty bracket union has n leaves and n-1 joins.
+            nodes: symbols.saturating_mul(2).saturating_sub(1).max(1),
             depth: levels + 1,
             first: symbols,
             last: symbols,
@@ -218,10 +219,31 @@ impl Size {
         } else {
             copies.saturating_sub(min).saturating_add(1)
         });
-        let extra = copies.saturating_mul(2);
+        // Measure recursion separately from storage. The depth estimate
+        // includes ceil(log2(min)) mandatory levels, two levels per
+        // optional copy, and the join between the two sequences.
+        let required_depth = (usize::BITS - min.saturating_sub(1).leading_zeros()) as usize;
+        let optional_depth = copies.saturating_sub(min).saturating_mul(2);
+        let levels = required_depth.max(optional_depth).saturating_add(2);
+        // A fixed run adds one template and k copies, k-1 joins
+        // and the original iteration node. Optional tails additionally
+        // need empty literals and unions.
+        let (nodes, extra) = if min == max && min > 1 {
+            (
+                self.nodes
+                    .saturating_mul(copies.saturating_add(1))
+                    .saturating_add(copies),
+                copies - 1,
+            )
+        } else {
+            (
+                self.nodes.saturating_add(3).saturating_mul(copies),
+                copies.saturating_mul(2),
+            )
+        };
         Self {
-            nodes: self.nodes.saturating_add(3).saturating_mul(copies),
-            depth: self.depth.saturating_add(extra),
+            nodes,
+            depth: self.depth.saturating_add(levels),
             first,
             last,
             nullable,
@@ -291,6 +313,20 @@ pub(crate) fn fits_workspace(node: &Node) -> bool {
             .saturating_mul(768)
             .saturating_add(lists.saturating_mul(entry))
             <= 4 * 1024 * 1024
+}
+
+fn balance(mut ids: Vec<usize>, mut join: impl FnMut(usize, usize) -> usize) -> usize {
+    while ids.len() > 1 {
+        let n = ids.len();
+        for i in 0..n / 2 {
+            ids[i] = join(ids[2 * i], ids[2 * i + 1]);
+        }
+        if !n.is_multiple_of(2) {
+            ids[n / 2] = ids[n - 1];
+        }
+        ids.truncate(n.div_ceil(2));
+    }
+    ids[0]
 }
 
 struct TreeBuilder {
@@ -410,20 +446,6 @@ impl TreeBuilder {
 
     // Combining neighboring pairs preserves leaf order. Only use this
     // where there are no tag-bearing boundaries within the run.
-    fn balance(&mut self, mut ids: Vec<usize>, join: fn(usize, usize) -> TaggedKind) -> usize {
-        while ids.len() > 1 {
-            let n = ids.len();
-            for i in 0..n / 2 {
-                ids[i] = self.push(join(ids[2 * i], ids[2 * i + 1]));
-            }
-            if !n.is_multiple_of(2) {
-                ids[n / 2] = ids[n - 1];
-            }
-            ids.truncate(n.div_ceil(2));
-        }
-        ids[0]
-    }
-
     fn class_node(&mut self, negate: bool, ranges: &[(char, char)], chars: &[char]) -> usize {
         let position = self.next_position;
         self.next_position += 1;
@@ -445,7 +467,7 @@ impl TreeBuilder {
             .into_iter()
             .map(|symbol| self.symbol_at(symbol, position))
             .collect();
-        self.balance(ids, TaggedKind::Union)
+        balance(ids, |left, right| self.push(TaggedKind::Union(left, right)))
     }
 
     fn build(&mut self, node: &Node) -> usize {
@@ -471,7 +493,9 @@ impl TreeBuilder {
                         self.build(&run[0])
                     } else {
                         let ids = run.iter().map(|part| self.build(part)).collect();
-                        self.balance(ids, TaggedKind::Concat)
+                        balance(ids, |left, right| {
+                            self.push(TaggedKind::Concat(left, right))
+                        })
                     };
                     acc = Some(match acc {
                         None => right,
@@ -984,7 +1008,10 @@ fn expand_visit(
 
             if expandable {
                 let width = count_symbols(nodes, arg);
-                let mut required_sequence = None;
+                // Generate positions and tags in TRE order, then join the
+                // required copies in pairs. Optional copies are ordered
+                // alternatives and must retain their original nesting.
+                let mut required = Vec::with_capacity(min);
                 let mut optional_sequence = None;
                 let mut pos_add_save = context.pos_add;
 
@@ -996,11 +1023,13 @@ fn expand_visit(
                     };
                     pos_add_save = context.pos_add;
                     let copy = copy_counted_node(nodes, arg, width, flags, directions, context);
-                    required_sequence = Some(match required_sequence {
-                        None => copy,
-                        Some(left) => push_node(nodes, TaggedKind::Concat(left, copy)),
-                    });
+                    required.push(copy);
                 }
+                let required_sequence = (!required.is_empty()).then(|| {
+                    balance(required, |left, right| {
+                        push_node(nodes, TaggedKind::Concat(left, right))
+                    })
+                });
 
                 if max == usize::MAX {
                     pos_add_save = context.pos_add;

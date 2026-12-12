@@ -34,3 +34,19 @@ stopifnot(identical(attr(m,"srcref"),attr(program,"srcref")[[2L]]))
         )
         .unwrap();
 }
+
+#[test]
+fn repeated_closure_calls_keep_the_same_statement_after_jit_compilation() {
+    Session::new()
+        .eval_script(
+            r#"
+f <- eval(parse(text="function(x) {\n x+x\n if(TRUE) message('test')\n x\n}",keep.source=TRUE)[[1]])
+for (i in 1:5) {
+    call <- tryCatch(f(i), message=conditionCall)
+    invisible(gc())
+    stopifnot(identical(attr(call, "srcref"), attr(body(f), "srcref")[[3L]]))
+}
+"#,
+        )
+        .unwrap();
+}
