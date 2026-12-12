@@ -1,4 +1,4 @@
-use r_runtime::embed::PureSession;
+use r_runtime::embed::{PureSession, RResourceLimits, RValue};
 
 #[test]
 fn standard_class_definitions_load_and_instances_keep_independent_slots() {
@@ -88,4 +88,72 @@ fn primitive_methods_forward_the_original_call_and_missing_arguments() {
         output,
         include_str!("fixtures/s4-next-method-public-contract.out")
     );
+}
+
+// Preserve the original warm workload and resource budget after the
+// r-embed migration. Each prefix uses the current package fixture.
+#[test]
+fn s4_next_method_fits_browser_limits_after_package_workflows() {
+    macro_rules! contract {
+        ($name:literal) => {
+            include_str!(concat!("fixtures/", $name, ".R"))
+        };
+    }
+    let preceding = [
+        contract!("complex-print-public-contract"),
+        contract!("stats-namespace-public-contract"),
+        contract!("get-lazy-mode-public-contract"),
+        contract!("correlation-public-contract"),
+        contract!("palette-public-contract"),
+        contract!("tempfile-public-contract"),
+        contract!("bincode-public-contract"),
+        contract!("print-gap-public-contract"),
+        contract!("arima0-public-contract"),
+        contract!("utils-console-public-contract"),
+        contract!("mapply-public-contract"),
+        contract!("sample-condition-contract"),
+        contract!("rep-len-admission-contract"),
+        contract!("calling-error-handler-public-contract"),
+        contract!("calling-warning-handler-public-contract"),
+    ];
+    for portable in [false, true] {
+        let mut session = if portable {
+            PureSession::new_with_path_policy(Vec::new(), "tmp")
+        } else {
+            PureSession::new()
+        };
+        if portable {
+            session.enable_browser_files();
+        }
+        let limits = || RResourceLimits {
+            max_eval_depth: 1000,
+            max_execution_time_ms: 60_000,
+            max_alloc_bytes: 64 * 1024 * 1024,
+            max_arena_nodes: 500_000,
+        };
+        session.set_resource_limits(limits());
+        for (phase, code) in preceding.into_iter().enumerate() {
+            let result = session.eval(code);
+            if let RValue::Error(e) = result.typed {
+                panic!("portable={portable}; prefix={phase}; {e}");
+            }
+        }
+        session.set_resource_limits(limits());
+        let before = session.arena_stats();
+        let start = std::time::Instant::now();
+        let result = session.eval(include_str!("fixtures/s4-next-method-public-contract.R"));
+        println!(
+            "warm S4 portable={portable} elapsed={:?} before={before:?} after={:?}",
+            start.elapsed(),
+            session.arena_stats()
+        );
+        if let RValue::Error(e) = result.typed {
+            panic!("{e}");
+        }
+        assert_eq!(
+            result.output,
+            include_str!("fixtures/s4-next-method-public-contract.out")
+        );
+        assert_eq!(session.eval("1+1").output, "[1] 2\n");
+    }
 }
