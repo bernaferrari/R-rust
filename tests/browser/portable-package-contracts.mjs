@@ -159,6 +159,11 @@ for (let generation = 0; generation < 2; generation++) {
       console.log(JSON.stringify({ phase: 'public-contract', generation, source,
         elapsed_ms: performance.now() - started, status: matched && recovered ? 'pass' : 'fail' }));
     }
+    check('extended UTF-32 conversion matches the browser byte contract', () => {
+      const source = resolve(root, 'crates/r-base/tests/fixtures/iconv-utf32.R');
+      assert.equal(session.eval_checked(readFileSync(source, 'utf8')), '');
+      assert.equal(session.eval_checked('1 + 1'), '[1] 2\n');
+    });
     check('recursion unwinds through R handlers and the session remains usable', () => {
       assert.equal(session.eval_checked(`
         recurse <- function() recurse()

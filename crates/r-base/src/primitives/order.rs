@@ -1523,49 +1523,22 @@ pub fn xtfrm_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let x = operands[0];
-    let s4_args = match pairlist_parts(heap, args) {
-        Some((_, cdr, tag)) => heap.alloc(RObject::Pairlist { car: x, cdr, tag }),
-        None => args,
-    };
-    if let Some(result) = s4::dispatch_primitive(heap, interner, XTFRM, x, s4_args, caller_env)? {
+    // Use the regular primitive dispatch frame: xtfrm.AsIs removes
+    // its own class and forwards to the next method with NextMethod().
+    let probe =
+        dispatch::probe_primitive_methods(heap, interner, "xtfrm", args, caller_env, Some(XTFRM))?;
+    if let Some(result) = probe.dispatched {
         return Ok(result);
     }
-    // GNU's xtfrm is an internal S3 generic: class methods win first, and
-    // the unclassed fallthrough invokes xtfrm.default rather than carrying a
-    // second ranking implementation in Rust.
-    let mut method = None;
-    if let Some(class_attr) = get_attrib(heap, interner, x, "class") {
-        for class in string_vec(heap, interner, class_attr) {
-            if class == "\0NA" {
-                continue;
-            }
-            let sym = interner.intern_symbol(&format!("xtfrm.{class}"));
-            if let Some((candidate, _)) =
-                dispatch::resolve_s3_method(heap, interner, caller_env, sym)?
-            {
-                method = Some(candidate);
-                break;
-            }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(probe.promised_args);
+    let x = roots.protect(probe.object);
+    let sym = interner.intern_symbol("xtfrm.default");
+    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+        let method = force_if_promise(heap, interner, binding.value)?;
+        if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+            return s3_apply_args(heap, interner, method, probe.promised_args, caller_env);
         }
-    }
-    if method.is_none() {
-        let sym = interner.intern_symbol("xtfrm.default");
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-            let candidate = force_if_promise(heap, interner, binding.value)?;
-            if matches!(heap.object(candidate), Some(RObject::Closure { .. })) {
-                method = Some(candidate);
-            }
-        }
-    }
-    if let Some(method) = method {
-        let node = heap.alloc(RObject::Pairlist {
-            car: x,
-            cdr: ValueId::NIL,
-            tag: ValueId::NIL,
-        });
-        return s3_apply_args(heap, interner, method, node, caller_env);
     }
     match heap.object(x) {
         Some(RObject::Real(vals)) => {

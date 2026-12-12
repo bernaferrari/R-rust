@@ -1,6 +1,75 @@
 //! Collection pressure, adaptive thresholds, payload accounting, and heap instrumentation.
 
-use super::Heap;
+use super::{Heap, state::Uncaught};
+use crate::eval::EvalError;
+
+/// The owner of a suspended diagnostic may be outside the heap while
+/// handlers run. Keep the charge tied to that arena even across swaps.
+#[derive(Debug)]
+#[must_use]
+pub struct DiagnosticCharge {
+    owner: std::rc::Rc<std::cell::Cell<usize>>,
+    bytes: usize,
+}
+
+impl DiagnosticCharge {
+    /// One aggregate per originating arena suffices for the interner.
+    pub(crate) fn retain_in(mut self, charges: &mut Vec<Self>) {
+        if let Some(current) = charges
+            .iter_mut()
+            .find(|entry| std::rc::Rc::ptr_eq(&entry.owner, &self.owner))
+        {
+            current.bytes += std::mem::take(&mut self.bytes);
+        } else {
+            charges.push(self);
+        }
+    }
+}
+
+impl Drop for DiagnosticCharge {
+    fn drop(&mut self) {
+        self.owner.set(self.owner.get() - self.bytes);
+    }
+}
+
+impl Heap {
+    pub fn reserve_diagnostic(&mut self, bytes: usize) -> Result<DiagnosticCharge, EvalError> {
+        self.check_allocation(bytes, 1)?;
+        let owner = self.arena.diagnostic_bytes.clone();
+        let next = owner
+            .get()
+            .checked_add(bytes)
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        owner.set(next);
+        self.arena.peak_payload_bytes = self.arena.peak_payload_bytes.max(self.payload_bytes());
+        Ok(DiagnosticCharge { owner, bytes })
+    }
+
+    /// No charge is needed between frames while the signal simply moves.
+    /// Reentry can allocate or change the cap. Charge the suspended text
+    /// until control comes back, including when a handler supersedes it.
+    pub fn hold_pending_error(
+        &mut self,
+        outcome: &mut crate::eval::EvalResult,
+    ) -> Option<DiagnosticCharge> {
+        let Err(crate::eval::RSignal::Error(error)) = outcome else {
+            return None;
+        };
+        let bytes = error.dynamic_capacity();
+        if bytes == 0 {
+            return None;
+        }
+        match self.reserve_diagnostic(bytes) {
+            Ok(charge) => Some(charge),
+            Err(denied) => {
+                // Cleanup must still run on budget denial. Drop the owned
+                // text and carry the static diagnostic through cleanup.
+                *outcome = Err(denied.into());
+                None
+            }
+        }
+    }
+}
 
 impl Heap {
     /// GNU's errbuf preserves invalid bytes in the middle of messages.
@@ -8,31 +77,91 @@ impl Heap {
         &self.arena.err_message
     }
 
-    /// Keep the retained bytes and their charge on the same arena. GC sweeps
-    /// slot payloads only, so this charge survives a collection in a handler.
-    pub fn retain_error_message(&mut self, bytes: &[u8]) -> Result<(), crate::eval::EvalError> {
+    /// A valid UTF-8 diagnostic normally lives in the errbuf itself. Caught
+    /// errors may replace the errbuf later, without changing this snapshot.
+    pub fn uncaught_error_text(&self) -> Option<&str> {
+        match &self.arena.uncaught {
+            Uncaught::Empty => None,
+            Uncaught::Shared => std::str::from_utf8(&self.arena.err_message).ok(),
+            Uncaught::Owned(bytes) => std::str::from_utf8(bytes).ok(),
+            Uncaught::Denied => Some("Error: memory limit exceeded\n"),
+        }
+    }
+
+    /// Cache the host projection without retaining any host-owned buffer.
+    /// A parse diagnostic has no replacement errbuf. Escaped bytes or text
+    /// beyond the errbuf limit require a separate, independently charged copy.
+    pub fn retain_uncaught_error(
+        &mut self,
+        raw: Option<&[u8]>,
+        text: &str,
+    ) -> Result<(), EvalError> {
+        let old = std::mem::replace(&mut self.arena.uncaught, Uncaught::Denied);
+        if let Uncaught::Owned(bytes) = old {
+            let capacity = bytes.capacity();
+            drop(bytes);
+            self.dec_payload(capacity);
+        }
+        if let Some(raw) = raw {
+            self.retain_error_message(raw)?;
+        }
+        self.arena.uncaught = if text.as_bytes() == self.error_message_bytes() {
+            Uncaught::Shared
+        } else {
+            Uncaught::Owned(self.copy_diagnostic(text.as_bytes())?)
+        };
+        Ok(())
+    }
+
+    fn copy_diagnostic(&mut self, bytes: &[u8]) -> Result<Vec<u8>, EvalError> {
+        self.check_allocation(bytes.len(), 1)?;
+        let mut next = Vec::new();
+        next.try_reserve_exact(bytes.len())
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        self.check_allocation(next.capacity(), 1)?;
+        self.admit_payload(next.capacity());
+        next.extend_from_slice(bytes);
+        Ok(next)
+    }
+
+    /// Space a producer must leave for the errbuf alongside its signal.
+    /// A shared buffer must survive even when the next message is shorter.
+    pub fn error_message_growth(&self, len: usize) -> usize {
+        if matches!(self.arena.uncaught, Uncaught::Shared) {
+            len
+        } else {
+            len.saturating_sub(self.arena.err_message.capacity())
+        }
+    }
+
+    /// Non-slot diagnostics belong to this arena through collection and
+    /// unwind. A later caught error must not overwrite shared storage.
+    pub fn retain_error_message(&mut self, bytes: &[u8]) -> Result<(), EvalError> {
         let bytes = if bytes.len() > 8191 {
             &bytes[..crate::diagnostic::mbcs_truncate_tail_len(&bytes[..8191])]
         } else {
             bytes
         };
-        let old = self.arena.err_message.capacity();
+        if bytes == self.error_message_bytes() {
+            return Ok(());
+        }
+        if matches!(self.arena.uncaught, Uncaught::Shared) {
+            // Allocate before detaching. On denial both readers retain the
+            // previous value; on success move its existing charge with it.
+            let next = self.copy_diagnostic(bytes)?;
+            let previous = std::mem::replace(&mut self.arena.err_message, next);
+            self.arena.uncaught = Uncaught::Owned(previous);
+            return Ok(());
+        }
         if bytes.len() == self.arena.err_message.len() {
             self.arena.err_message.copy_from_slice(bytes);
             return Ok(());
         }
-        // A denied growth leaves the previous message intact. Free the old
-        // storage before allocating so replacement fits even at the limit.
+        let old = self.arena.err_message.capacity();
         self.check_allocation(bytes.len().saturating_sub(old), 1)?;
         drop(std::mem::take(&mut self.arena.err_message));
         self.dec_payload(old);
-        let mut next = Vec::new();
-        next.try_reserve_exact(bytes.len())
-            .map_err(|_| crate::eval::EvalError::TypeError("allocation is too large"))?;
-        self.check_allocation(next.capacity(), 1)?;
-        self.admit_payload(next.capacity());
-        next.extend_from_slice(bytes);
-        self.arena.err_message = next;
+        self.arena.err_message = self.copy_diagnostic(bytes)?;
         Ok(())
     }
 
@@ -115,6 +244,7 @@ impl Heap {
         // from the owner so replacing or dropping it cannot strand a charge.
         self.arena
             .payload_bytes
+            .saturating_add(self.arena.diagnostic_bytes.get())
             .saturating_add(self.math.rank_cache_bytes())
     }
 
@@ -124,7 +254,6 @@ impl Heap {
         output_len: usize,
         calculate: impl FnOnce(&mut r_math::MathState) -> f64,
     ) -> Result<f64, crate::eval::EvalError> {
-        use crate::eval::EvalError;
         use r_math::state::RankError;
         self.check_numerical_limits()?;
         let output = output_len
@@ -135,6 +264,7 @@ impl Heap {
             .memory_cap_bytes
             .unwrap_or(usize::MAX)
             .saturating_sub(self.arena.payload_bytes)
+            .saturating_sub(self.arena.diagnostic_bytes.get())
             .checked_sub(output)
             .ok_or(EvalError::TypeError("memory limit exceeded"))?;
         let result = self.math.with_rank_limit(available, calculate);
@@ -261,6 +391,164 @@ mod retained_error_tests {
             .unwrap();
         assert_eq!(heap.error_message_bytes(), prefix.as_bytes());
         assert_eq!(heap.payload_bytes(), base + prefix.len());
+    }
+
+    #[test]
+    fn uncaught_storage_moves_with_its_arena_and_detaches_once() {
+        let mut heap = Heap::new();
+        let base = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(base + 8);
+        heap.retain_uncaught_error(Some(b"original"), "original")
+            .unwrap();
+        assert_eq!(heap.payload_bytes(), base + 8);
+        assert_eq!(
+            heap.uncaught_error_text().unwrap().as_ptr(),
+            heap.error_message_bytes().as_ptr()
+        );
+        // A same-size replacement also needs storage when two readers
+        // would otherwise observe each other's writes.
+        assert!(heap.retain_error_message(b"new text").is_err());
+        assert_eq!(heap.uncaught_error_text(), Some("original"));
+        assert_eq!(heap.error_message_bytes(), b"original");
+        heap.limits.memory_cap_bytes = Some(base + 16);
+        heap.retain_error_message(b"new text").unwrap();
+        assert_eq!(heap.payload_bytes(), base + 16);
+        heap.retain_error_message(b"later").unwrap();
+        assert_eq!(heap.payload_bytes(), base + 13);
+        let mut owner = std::mem::take(&mut heap);
+        drop(heap);
+        collect(
+            &mut owner,
+            &RootSet {
+                stack: &RootStack::new(),
+                table: &RootTable::new(),
+                extra: &[],
+            },
+        );
+        assert_eq!(owner.payload_bytes(), base + 13);
+        assert_eq!(owner.error_message_bytes(), b"later");
+        assert_eq!(owner.uncaught_error_text(), Some("original"));
+        // No newly allocated message can be retained after revocation.
+        owner.limits.memory_cap_bytes = Some(base);
+        assert!(owner.retain_uncaught_error(None, "cannot fit").is_err());
+        assert_eq!(owner.payload_bytes(), base + 5);
+        assert_eq!(
+            owner.uncaught_error_text(),
+            Some("Error: memory limit exceeded\n")
+        );
+        owner.retain_error_message(b"").unwrap();
+        assert_eq!(owner.payload_bytes(), base);
+        owner.limits.memory_cap_bytes = Some(base + 2);
+        owner.retain_uncaught_error(Some(b"ok"), "ok").unwrap();
+        assert_eq!(owner.payload_bytes(), base + 2);
+        assert_eq!(owner.uncaught_error_text(), Some("ok"));
+    }
+
+    #[test]
+    fn escaped_error_bytes_and_projection_are_admitted_independently() {
+        let mut heap = Heap::new();
+        let base = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(base + 6);
+        assert!(
+            heap.retain_uncaught_error(Some(b"x\xff"), r"x\xff")
+                .is_err()
+        );
+        assert_eq!(heap.error_message_bytes(), b"x\xff");
+        assert_eq!(heap.payload_bytes(), base + 2);
+        heap.limits.memory_cap_bytes = Some(base + 7);
+        heap.retain_uncaught_error(Some(b"x\xff"), r"x\xff")
+            .unwrap();
+        assert_eq!(heap.payload_bytes(), base + 7);
+        assert_eq!(heap.uncaught_error_text(), Some(r"x\xff"));
+        heap.retain_uncaught_error(Some(b"next"), "next").unwrap();
+        assert_eq!(heap.payload_bytes(), base + 4);
+    }
+
+    #[test]
+    fn suspended_diagnostic_follows_the_owner_through_nested_cleanup() {
+        use crate::eval::RSignal;
+        let mut heap = Heap::new();
+        let base = heap.payload_bytes();
+        let mut text = String::with_capacity(64);
+        text.push_str("bad");
+        let bytes = text.capacity();
+        heap.limits.memory_cap_bytes = Some(base + bytes + 3);
+        let mut outcome = Err(RSignal::Error(EvalError::Condition(text)));
+        let guard = heap.hold_pending_error(&mut outcome).unwrap();
+        let second = heap.reserve_diagnostic(3).unwrap();
+        assert_eq!(heap.payload_bytes(), base + bytes + 3);
+        assert!(heap.check_allocation(1, 1).is_err());
+        let mut owner = std::mem::take(&mut heap);
+        let new_base = heap.payload_bytes();
+        owner.limits.memory_cap_bytes = Some(base);
+        collect(
+            &mut owner,
+            &RootSet {
+                stack: &RootStack::new(),
+                table: &RootTable::new(),
+                extra: &[],
+            },
+        );
+        drop(second);
+        assert_eq!(owner.payload_bytes(), base + bytes);
+        assert_eq!(heap.payload_bytes(), new_base);
+        drop(guard);
+        assert_eq!(owner.payload_bytes(), base);
+        assert!(owner.hold_pending_error(&mut outcome).is_none());
+        assert_eq!(
+            outcome,
+            Err(RSignal::Error(EvalError::TypeError(
+                "memory limit exceeded"
+            )))
+        );
+        owner.limits.memory_cap_bytes = Some(base + bytes);
+        let escaped = owner.reserve_diagnostic(bytes).unwrap();
+        drop(owner);
+        drop(escaped);
+        assert_eq!(heap.payload_bytes(), new_base);
+    }
+
+    #[test]
+    fn on_exit_observes_only_the_current_unwind_payload() {
+        use crate::{
+            eval::{RSignal, finish_closure_activation},
+            id::ValueId,
+            intern::SymbolInterner,
+            object::RObject,
+            primitive_ids::{ABS, LENGTH},
+        };
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let frame = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let handlers = [LENGTH, ABS]
+            .into_iter()
+            .map(|id| {
+                let op = heap.alloc(RObject::Primitive(id));
+                heap.alloc(RObject::Language {
+                    car: op,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                })
+            })
+            .collect();
+        heap.eval.exit_handlers.insert(frame, handlers);
+        heap.eval.primitive_dispatcher = Some(|heap, _, id, _, _| match id {
+            LENGTH => {
+                assert_eq!(heap.arena.diagnostic_bytes.get(), 8);
+                Err(EvalError::Condition("new".to_string()).into())
+            }
+            ABS => {
+                assert_eq!(heap.arena.diagnostic_bytes.get(), 3);
+                Ok(ValueId::NIL)
+            }
+            _ => panic!("unexpected primitive"),
+        });
+        let outcome = Err(RSignal::Error(EvalError::Condition("original".to_string())));
+        assert_eq!(
+            finish_closure_activation(&mut heap, &mut names, frame, outcome),
+            Err(RSignal::Error(EvalError::Condition("new".to_string())))
+        );
+        assert_eq!(heap.arena.diagnostic_bytes.get(), 0);
     }
 }
 

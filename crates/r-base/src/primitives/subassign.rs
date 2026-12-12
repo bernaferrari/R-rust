@@ -1049,96 +1049,73 @@ pub fn subset2_assign_primitive(
         }
         index = heap.alloc(RObject::Integer(vec![(linear + 1) as i32]));
     }
-    // Recursive indexing: `x[[c(i1, i2, ...)]] <- value` on lists/pairlists.
+    // Walk a recursive [[<- path one level at a time. Keep each parent
+    // alive across dispatch, then rebuild in reverse without consuming
+    // native stack or copying the remaining subscript at each step.
     let idx_len = vector_length(heap, index).unwrap_or(0);
     if idx_len > 1
         && matches!(
             heap.object(object),
-            Some(RObject::List(_)) | Some(RObject::Pairlist { .. })
+            Some(RObject::List(_) | RObject::Pairlist { .. } | RObject::Language { .. })
         )
     {
-        let first_idx = extract_elements(heap, interner, index, &[0])?;
-        let rest_positions: Vec<usize> = (1..idx_len).collect();
-        let rest_idx = extract_elements(heap, interner, index, &rest_positions)?;
-        let get_args = {
-            let tail = heap.alloc(RObject::Pairlist {
-                car: first_idx,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            let obj_prom = heap.alloc(RObject::Promise {
-                expr: object,
-                env: caller_env,
-                value: object,
-            });
-            heap.alloc(RObject::Pairlist {
-                car: obj_prom,
-                cdr: tail,
-                tag: ValueId::NIL,
-            })
-        };
-        let child = extract_primitive(heap, interner, get_args, caller_env)?;
-        let set_child_args = {
-            let val_prom = heap.alloc(RObject::Promise {
-                expr: value,
-                env: caller_env,
-                value,
-            });
-            let n3 = heap.alloc(RObject::Pairlist {
-                car: val_prom,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            let n2 = heap.alloc(RObject::Pairlist {
-                car: rest_idx,
-                cdr: n3,
-                tag: ValueId::NIL,
-            });
-            let child_prom = heap.alloc(RObject::Promise {
-                expr: child,
-                env: caller_env,
-                value: child,
-            });
-            heap.alloc(RObject::Pairlist {
-                car: child_prom,
-                cdr: n2,
-                tag: ValueId::NIL,
-            })
-        };
-        let new_child = subset2_assign_primitive(heap, interner, set_child_args, caller_env)?;
-        let set_outer_args = {
-            let new_child_prom = heap.alloc(RObject::Promise {
-                expr: new_child,
-                env: caller_env,
-                value: new_child,
-            });
-            let n3 = heap.alloc(RObject::Pairlist {
-                car: new_child_prom,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            let n2 = heap.alloc(RObject::Pairlist {
-                car: first_idx,
-                cdr: n3,
-                tag: ValueId::NIL,
-            });
-            let obj_prom = heap.alloc(RObject::Promise {
-                expr: object,
-                env: caller_env,
-                value: object,
-            });
-            heap.alloc(RObject::Pairlist {
-                car: obj_prom,
-                cdr: n2,
-                tag: ValueId::NIL,
-            })
-        };
-        return subset2_assign_primitive(heap, interner, set_outer_args, caller_env);
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(index);
+        roots.protect(value);
+        let mut parent = roots.protect(object);
+        heap.check_allocation(idx_len, size_of::<(ValueId, ValueId)>())?;
+        let mut path = Vec::new();
+        let arguments =
+            |heap: &mut Heap, parent: ValueId, key: ValueId, replacement: Option<ValueId>| {
+                let mut args = ValueId::NIL;
+                for actual in replacement.into_iter().chain([key, parent]) {
+                    let car = heap.alloc(RObject::Promise {
+                        expr: actual,
+                        env: caller_env,
+                        value: actual,
+                    });
+                    args = heap.alloc(RObject::Pairlist {
+                        car,
+                        cdr: args,
+                        tag: ValueId::NIL,
+                    });
+                }
+                args
+            };
+        for i in 0..idx_len {
+            heap.check_numerical_limits()?;
+            let key = roots.protect(extract_elements(heap, interner, index, &[i])?);
+            path.push((parent, key));
+            if i + 1 < idx_len {
+                if !matches!(
+                    heap.object(parent),
+                    Some(
+                        RObject::List(_)
+                            | RObject::Pairlist { .. }
+                            | RObject::Language { .. }
+                            | RObject::Expression(_)
+                    )
+                ) {
+                    return Err(EvalError::Condition(format!(
+                        "recursive indexing failed at level {}",
+                        i + 1
+                    ))
+                    .into());
+                }
+                let step = heap.eval.eval_roots.frame();
+                let args = step.protect(arguments(heap, parent, key, None));
+                parent = roots.protect(extract_primitive(heap, interner, args, caller_env)?);
+            }
+        }
+        let mut updated = value;
+        for (parent, key) in path.into_iter().rev() {
+            let step = heap.eval.eval_roots.frame();
+            let args = step.protect(arguments(heap, parent, key, Some(updated)));
+            updated = roots.protect(subset2_assign_primitive(heap, interner, args, caller_env)?);
+        }
+        return Ok(updated);
     }
 
-    // Resolve the index: numeric scalar or single character exactly as GNU's
-    // first-slot selection — recursive indexing (length > 1) is the
-    // deep-bracket form documented as future work.
     enum Slot {
         Num(i64),
         Name(r_core::intern::InternedStr),
@@ -1359,56 +1336,80 @@ pub fn subset2_assign_primitive(
             }
         }
         let is_null_value = value == ValueId::NIL;
-        if let Slot::Num(n) = slot {
-            let pos = if n < 0 {
-                return Err(EvalError::TypeError("negative [[<- index").into());
-            } else {
-                (n - 1) as usize
-            };
-            if pos < elements.len() {
-                if is_null_value {
-                    elements.remove(pos);
-                    if pos > 0 && pos - 1 < tags.len() {
-                        tags.remove(pos - 1);
+        let (pos, new_tag) = match slot {
+            Slot::Num(0) => return Ok(object),
+            Slot::Num(n) if n < 0 => return Err(EvalError::TypeError("negative [[<- index").into()),
+            Slot::Num(n) => (
+                usize::try_from(n - 1)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?,
+                ValueId::NIL,
+            ),
+            Slot::Name(name) => {
+                let text = interner.string_text(name).to_owned();
+                let position = tags.iter().position(|tag| matches!(heap.object(*tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == text));
+                match position {
+                    Some(i) => (i + 1, ValueId::NIL),
+                    None => {
+                        let sym = interner.intern_symbol(&text);
+                        (
+                            elements.len(),
+                            evaluation::name_sym_obj(heap, interner, sym),
+                        )
                     }
-                } else {
-                    elements[pos] = value;
                 }
-            } else if !is_null_value {
-                while elements.len() < pos {
-                    elements.push(ValueId::NIL);
-                    tags.push(ValueId::NIL);
+            }
+        };
+        if pos < elements.len() {
+            if is_null_value {
+                elements.remove(pos);
+                if pos > 0 && pos - 1 < tags.len() {
+                    tags.remove(pos - 1);
                 }
-                elements.push(value);
-                tags.push(ValueId::NIL);
+            } else {
+                elements[pos] = value;
             }
-            let head = elements[0];
-            let mut chain = ValueId::NIL;
-            // The pairlist tags are the call's argument names, not a names
-            // attribute. Rebuilding without them silently turns weights=
-            // into positional data= in model.frame construction, so they
-            // ride element replacement exactly as GNU's LANGSXP cells do.
-            for (index, item) in elements[1..].iter().enumerate().rev() {
-                let tag = tags.get(index).copied().unwrap_or(ValueId::NIL);
-                chain = heap.alloc(RObject::Pairlist {
-                    car: *item,
-                    cdr: chain,
-                    tag,
-                });
+        } else if !is_null_value {
+            let count = pos
+                .checked_add(1)
+                .ok_or(EvalError::TypeError("allocation is too large"))?;
+            let bytes = size_of::<RObject>() + 2 * size_of::<ValueId>();
+            heap.check_allocation(count, bytes)?;
+            if count > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / bytes {
+                return Err(EvalError::TypeError("allocation is too large").into());
             }
-            let result = heap.alloc(RObject::Language {
-                car: head,
-                cdr: chain,
-                tag: ValueId::NIL,
-            });
-            // The attribute chain copies across exactly as GNU's
-            // replacement arranges — the terms lattice riding it.
-            let original_chain = heap.get(object).map(|s| s.attrib).unwrap_or(ValueId::NIL);
-            if let Some(slot_ref) = heap.get_mut(result) {
-                slot_ref.attrib = original_chain;
-            }
-            return Ok(result);
+            elements.resize(pos, ValueId::NIL);
+            tags.resize(pos - 1, ValueId::NIL);
+            elements.push(value);
+            tags.push(new_tag);
         }
+        let Some(&head) = elements.first() else {
+            return Ok(ValueId::NIL);
+        };
+        let mut chain = ValueId::NIL;
+        // The pairlist tags are the call's argument names, not a names
+        // attribute. Rebuilding without them silently turns weights=
+        // into positional data= in model.frame construction, so they
+        // ride element replacement exactly as GNU's LANGSXP cells do.
+        for (index, item) in elements[1..].iter().enumerate().rev() {
+            let tag = tags.get(index).copied().unwrap_or(ValueId::NIL);
+            chain = heap.alloc(RObject::Pairlist {
+                car: *item,
+                cdr: chain,
+                tag,
+            });
+        }
+        let result = heap.alloc(RObject::Language {
+            car: head,
+            cdr: chain,
+            tag: ValueId::NIL,
+        });
+        // The attribute chain copies across exactly as GNU's
+        // replacement arranges — the terms lattice riding it.
+        let original_chain = heap.get(object).map(|s| s.attrib).unwrap_or(ValueId::NIL);
+        if let Some(slot_ref) = heap.get_mut(result) {
+            slot_ref.attrib = original_chain;
+        }
+        return Ok(result);
     }
 
     // Pairlist [[<- replacement: replace/extend/delete cells while preserving

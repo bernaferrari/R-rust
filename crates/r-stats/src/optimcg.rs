@@ -115,22 +115,24 @@ pub fn cgmin<C: CgCallback>(
                 });
             }
             callback.gr_value(bvec, &mut g).map_err(CgError::Callback)?;
+            // cgmin's scalar products and trial points follow the same
+            // contraction policy as the pinned reference BLAS.
             g1 = 0.0;
             let mut g2 = 0.0;
             for i in 0..n {
                 x[i] = bvec[i];
                 match cg_type {
                     1 => {
-                        g1 += g[i] * g[i];
-                        g2 += c[i] * c[i];
+                        g1 = crate::blas_madd(g[i], g[i], g1);
+                        g2 = crate::blas_madd(c[i], c[i], g2);
                     }
                     2 => {
-                        g1 += g[i] * (g[i] - c[i]);
-                        g2 += c[i] * c[i];
+                        g1 = crate::blas_madd(g[i], g[i] - c[i], g1);
+                        g2 = crate::blas_madd(c[i], c[i], g2);
                     }
                     3 => {
-                        g1 += g[i] * (g[i] - c[i]);
-                        g2 += t[i] * (g[i] - c[i]);
+                        g1 = crate::blas_madd(g[i], g[i] - c[i], g1);
+                        g2 = crate::blas_madd(t[i], g[i] - c[i], g2);
                     }
                     _ => unreachable!(),
                 }
@@ -140,15 +142,15 @@ pub fn cgmin<C: CgCallback>(
                 let g3 = if g2 > 0.0 { g1 / g2 } else { 1.0 };
                 let mut gradproj = 0.0;
                 for i in 0..n {
-                    t[i] = t[i] * g3 - g[i];
-                    gradproj += t[i] * g[i];
+                    t[i] = crate::blas_madd(t[i], g3, -g[i]);
+                    gradproj = crate::blas_madd(t[i], g[i], gradproj);
                 }
                 steplength = oldstep;
                 let mut accpoint = false;
                 loop {
                     count = 0;
                     for i in 0..n {
-                        bvec[i] = x[i] + steplength * t[i];
+                        bvec[i] = crate::blas_madd(steplength, t[i], x[i]);
                         if RELTEST + x[i] == RELTEST + bvec[i] {
                             count += 1;
                         }
@@ -172,7 +174,7 @@ pub fn cgmin<C: CgCallback>(
                     if newstep > 0.0 {
                         newstep = -(gradproj * steplength * steplength / newstep);
                         for i in 0..n {
-                            bvec[i] = x[i] + newstep * t[i];
+                            bvec[i] = crate::blas_madd(newstep, t[i], x[i]);
                         }
                         fmin = f;
                         f = callback.fn_value(bvec).map_err(CgError::Callback)?;
@@ -181,7 +183,7 @@ pub fn cgmin<C: CgCallback>(
                             fmin = f;
                         } else {
                             for i in 0..n {
-                                bvec[i] = x[i] + steplength * t[i];
+                                bvec[i] = crate::blas_madd(steplength, t[i], x[i]);
                             }
                         }
                     }

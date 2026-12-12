@@ -2276,7 +2276,7 @@ pub fn pipe_primitive(
         .unwrap_or_else(|| "r".to_string());
     let readable = mode.starts_with('r');
     let (read_buf, pipe_status) = if readable {
-        let output = std::process::Command::new("/bin/sh")
+        let output = system::child_command(heap, "/bin/sh")?
             .arg("-c")
             .arg(&command)
             .output()
@@ -2422,7 +2422,7 @@ fn close_connection(
         Some((pipe_write, mut pipe_status, device)) => {
             if let Some((command, payload)) = pipe_write {
                 system::require_host_process(heap)?;
-                let child = std::process::Command::new("/bin/sh")
+                let child = system::child_command(heap, "/bin/sh")?
                     .arg("-c")
                     .arg(&command)
                     .stdin(std::process::Stdio::piped())

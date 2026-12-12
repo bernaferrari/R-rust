@@ -3,7 +3,7 @@
 use super::*;
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -207,7 +207,7 @@ fn execute(
         input,
     } = request;
     let background = !capture && !wait;
-    let mut shell = Command::new("/bin/sh");
+    let mut shell = child_command(heap, "/bin/sh")?;
     shell.arg("-c").arg(&command);
     if timeout != 0 {
         shell.process_group(0);

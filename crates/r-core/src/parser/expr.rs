@@ -377,7 +377,7 @@ impl<'h, 'i> Parser<'h, 'i> {
         rhs: ValueId,
         op_index: usize,
     ) -> Result<ValueId, ParseError> {
-        if !pipebind_enabled() {
+        if !pipebind_enabled(self.heap) {
             // Reported at the `=>` token (gram.y passes &@2). Upstream's
             // location points one past the token's first character.
             return Err(self.token_position_error(

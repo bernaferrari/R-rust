@@ -11,12 +11,10 @@ invalidates its classifications until reviewed again. This does not track change
 in external type definitions or macro expansions.
 
 This check verifies that declarations are inventoried. A passing inventory does
-not approve `sessionize` or `platform-replace` entries as safe. The remaining
-condition class filters, parser warnings, formatting and dispatch context,
-device recursion flags, elapsed-time origin, translation directories and
-process environment policy are tracked in `rport-eotc`. The inventory names
-their actual declaration files after the module splits and distinguishes
-test-only instrumentation from production state.
+not approve `sessionize` or `platform-replace` entries as safe. The active interpreter owns
+condition handlers, warning queues, source locations, translation directories
+and the parser's pipe binding flag. See [runtime hardening](runtime-hardening.md)
+for the environment and process-access policy.
 
 The checked policy is:
 

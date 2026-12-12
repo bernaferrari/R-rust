@@ -126,6 +126,7 @@ pub use factor::{
 };
 
 mod foreign;
+use crate::packages::native_registration_of;
 pub use foreign::foreign_interface_stub;
 use foreign::{pairlist_tag_text, raw_args_tagged};
 
@@ -217,10 +218,10 @@ use stats_native::{
     cfilter_native_adapter, dpermdist1_native_adapter, dpermdist2_native_adapter, dpq_entry_for,
     dpq_native_adapter, fft_native_adapter, getq0_native_adapter, getq0bis_native_adapter,
     kalman_fore_native_adapter, kalman_like_native_adapter, kalman_smooth_native_adapter,
-    mono_fc_native_adapter, mvfft_native_adapter, named_list_element, native_registration_of,
-    nextn_native_adapter, pacf1_native_adapter, rfilter_native_adapter, scalar_numeric_value,
-    spline_coef_native_adapter, spline_eval_native_adapter, spline_eval_primitive,
-    spline_fit_primitive, strict_integer_vector, strict_real_vector, tsconv_native_adapter,
+    mono_fc_native_adapter, mvfft_native_adapter, named_list_element, nextn_native_adapter,
+    pacf1_native_adapter, rfilter_native_adapter, scalar_numeric_value, spline_coef_native_adapter,
+    spline_eval_native_adapter, spline_eval_primitive, spline_fit_primitive, strict_integer_vector,
+    strict_real_vector, tsconv_native_adapter,
 };
 pub use stats_native::{
     arima_like_primitive, bincode_primitive, fft_c_primitive, fft_primitive, getq0_primitive,
@@ -512,7 +513,7 @@ pub fn call_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let result = call_primitive_inner(heap, interner, id, args, caller_env);
+    let mut result = call_primitive_inner(heap, interner, id, args, caller_env);
     // Mathlib warnings collect in the session-owned MathState during
     // evaluation; drain and re-signal each through GNU's warning machinery
     // while the dynamic extent still holds the caller's condition handlers.
@@ -524,6 +525,7 @@ pub fn call_primitive(
     r_core::eval::protect_eval_result_payload(&drain_roots, &result);
     let drained = heap.math.warnings.drain();
     if !drained.is_empty() {
+        let _pending = heap.hold_pending_error(&mut result);
         // GNU's warning-call attribution exactly as findCall answers it:
         // mathlib warnings observe the primitive's own evaluated call —
         // the user's invocation verbatim, alias head included — never an
@@ -1194,7 +1196,7 @@ fn call_delegated_primitive(
         IS_SYMBOL | IS_EXPRESSION | IS_LANGUAGE | IS_PAIRLIST | IS_SINGLE | IS_ATOMIC
         | IS_RECURSIVE => type_predicate_primitive(heap, interner, args, caller_env, id),
         INTERACTIVE => interactive_primitive(heap, interner, args, caller_env),
-        DOT_C | DOT_FORTRAN | DOT_EXTERNAL | DOT_EXTERNAL2 => {
+        DOT_C | DOT_FORTRAN | DOT_EXTERNAL | DOT_EXTERNAL2 | DOT_CALL | EXTERNAL_GRAPHICS => {
             foreign_interface_stub(heap, interner, args, caller_env, id)
         }
         TRACEMEM | RETRACEMEM | UNTRACEMEM => {
@@ -2076,6 +2078,24 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "getLoadedDLLs" => {
+                                    return crate::packages::lookup::loaded(heap, interner);
+                                }
+                                "getSymbolInfo" => {
+                                    let ops = eval_args(heap, interner, inner_args, caller_env, 3)?;
+                                    let name = string_operand(heap, interner, ops[0])
+                                        .ok_or(EvalError::TypeError("invalid symbol name"))?;
+                                    let registered = logical_scalar(heap, ops[2]);
+                                    return crate::packages::lookup::symbol(
+                                        heap, interner, &name, ops[1], registered,
+                                    );
+                                }
+                                "getRegisteredRoutines" => {
+                                    let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    return crate::packages::lookup::routines(
+                                        heap, interner, ops[0],
+                                    );
+                                }
                                 "Recall" => {
                                     return evaluation::recall_builtin(heap, interner, caller_env);
                                 }

@@ -213,3 +213,52 @@ droplevels.data.frame <- function(x, except = NULL, exclude, ...)
     x[value] <- NA
     structure(x, levels = lx, class = cx)
 }
+
+
+## GNU R src/library/base/R/factor.R. Data frames need unique(), order()
+## and as.character() method dispatch before constructing the level set.
+.factorFrame <- function(x = character(), levels, labels = levels,
+                   exclude = NA, ordered = is.ordered(x), nmax = NA)
+{
+    if(is.null(x)) x <- character()
+    nx <- names(x)
+    matchAsChar <- is.object(x) ||
+        !(is.character(x) || is.integer(x) || is.logical(x))
+    if (missing(levels)) {
+        y <- unique(x, nmax = nmax)
+        ind <- order(y)
+        if (matchAsChar)
+            y <- as.character(y)
+        levels <- unique(y[ind])
+    }
+    force(ordered) # check if original x is an ordered factor
+    if (matchAsChar)
+        x <- as.character(x)
+    ## levels could be a long vector, but match will not handle that.
+    levels <- levels[is.na(match(levels, exclude))]
+    f <- match(x, levels)
+    if(!is.null(nx))
+        names(f) <- nx
+    if(missing(labels)) { ## default: labels := levels
+        levels(f) <- as.character(levels)
+    } else { ## labels specified explicitly
+        nlab <- length(labels)
+        if(nlab == length(levels)) { ## NB: duplicated labels should work
+            ## a version of  f <- `levels<-.factor`(f, as.character(labels))
+            ## ... but not dropping NA :
+            nlevs <- unique(xlevs <- as.character(labels))
+            at <- attributes(f)
+            at$levels <- nlevs
+            f <- match(xlevs, nlevs)[f]
+            attributes(f) <- at
+        }
+        else if(nlab == 1L)
+            levels(f) <- paste0(labels, seq_along(levels))
+        else ## nlab is neither 1 nor length(levels)
+            stop(gettextf("invalid 'labels'; length %d should be 1 or %d",
+                          nlab, length(levels)),
+                 domain = NA)
+    }
+    class(f) <- c(if(ordered) "ordered", "factor")
+    f
+}

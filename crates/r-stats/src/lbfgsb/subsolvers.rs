@@ -475,12 +475,12 @@ pub(crate) fn formk(
                 let (mut t1, mut t2, mut t3) = (0.0_f64, 0.0_f64, 0.0_f64);
                 for k in pbegin as usize..=pend as usize {
                     let k1 = (ind[k] - 1) as usize;
-                    t1 += wy[k1 + ipntr * ni] * wy[k1 + jpntr * ni];
+                    t1 = crate::blas_madd(wy[k1 + ipntr * ni], wy[k1 + jpntr * ni], t1);
                 }
                 for k in dbegin as usize..=dend as usize {
                     let k1 = (ind[k] - 1) as usize;
-                    t2 += ws[k1 + ipntr * ni] * ws[k1 + jpntr * ni];
-                    t3 += ws[k1 + ipntr * ni] * wy[k1 + jpntr * ni];
+                    t2 = crate::blas_madd(ws[k1 + ipntr * ni], ws[k1 + jpntr * ni], t2);
+                    t3 = crate::blas_madd(ws[k1 + ipntr * ni], wy[k1 + jpntr * ni], t3);
                 }
                 wn1[iy + jy * m2i] = t1;
                 wn1[is_ + js * m2i] = t2;
@@ -498,7 +498,7 @@ pub(crate) fn formk(
                 let mut t3 = 0.0_f64;
                 for k in pbegin as usize..=pend as usize {
                     let k1 = (ind[k] - 1) as usize;
-                    t3 += ws[k1 + ipntr * ni] * wy[k1 + jpntr * ni];
+                    t3 = crate::blas_madd(ws[k1 + ipntr * ni], wy[k1 + jpntr * ni], t3);
                 }
                 ipntr = (ipntr + 1) % mi;
                 wn1[is_ + jy * m2i] = t3;
@@ -518,13 +518,13 @@ pub(crate) fn formk(
                 let (mut t1, mut t2, mut t3, mut t4) = (0.0, 0.0, 0.0, 0.0);
                 for k in 0..*nenter as usize {
                     let k1 = (indx2[k] - 1) as usize;
-                    t1 += wy[k1 + ipntr * ni] * wy[k1 + jpntr * ni];
-                    t2 += ws[k1 + ipntr * ni] * ws[k1 + jpntr * ni];
+                    t1 = crate::blas_madd(wy[k1 + ipntr * ni], wy[k1 + jpntr * ni], t1);
+                    t2 = crate::blas_madd(ws[k1 + ipntr * ni], ws[k1 + jpntr * ni], t2);
                 }
                 for k in (*ileave - 1) as usize..ni {
                     let k1 = (indx2[k] - 1) as usize;
-                    t3 += wy[k1 + ipntr * ni] * wy[k1 + jpntr * ni];
-                    t4 += ws[k1 + ipntr * ni] * ws[k1 + jpntr * ni];
+                    t3 = crate::blas_madd(wy[k1 + ipntr * ni], wy[k1 + jpntr * ni], t3);
+                    t4 = crate::blas_madd(ws[k1 + ipntr * ni], ws[k1 + jpntr * ni], t4);
                 }
                 wn1[iy + jy * m2i] = wn1[iy + jy * m2i] + t1 - t3;
                 wn1[is_ + js * m2i] = wn1[is_ + js * m2i] - t2 + t4;
@@ -541,11 +541,11 @@ pub(crate) fn formk(
                 let (mut t1, mut t3) = (0.0_f64, 0.0_f64);
                 for k in 0..*nenter as usize {
                     let k1 = (indx2[k] - 1) as usize;
-                    t1 += ws[k1 + ipntr * ni] * wy[k1 + jpntr * ni];
+                    t1 = crate::blas_madd(ws[k1 + ipntr * ni], wy[k1 + jpntr * ni], t1);
                 }
                 for k in (*ileave - 1) as usize..ni {
                     let k1 = (indx2[k] - 1) as usize;
-                    t3 += ws[k1 + ipntr * ni] * wy[k1 + jpntr * ni];
+                    t3 = crate::blas_madd(ws[k1 + ipntr * ni], wy[k1 + jpntr * ni], t3);
                 }
                 if is_ <= jy + mi {
                     wn1[is_ + jy * m2i] += t1 - t3;
@@ -884,7 +884,7 @@ pub(crate) fn lnsrlb(
                 dcopy(n, z, 1, x, 1);
             } else {
                 for i in 0..n as usize {
-                    x[i] = st.stp * d[i] + t[i];
+                    x[i] = crate::blas_madd(st.stp, d[i], t[i]);
                 }
             }
         } else {
@@ -1044,8 +1044,8 @@ pub(crate) fn subsm(
             let (mut t1, mut t2) = (0.0_f64, 0.0_f64);
             for j in 0..ns as usize {
                 let k = (ind[j] - 1) as usize;
-                t1 += wy[k + pointr * ni] * d[j];
-                t2 += ws[k + pointr * ni] * d[j];
+                t1 = crate::blas_madd(wy[k + pointr * ni], d[j], t1);
+                t2 = crate::blas_madd(ws[k + pointr * ni], d[j], t2);
             }
             wv[i] = t1;
             wv[*col as usize + i] = *theta * t2;
@@ -1069,7 +1069,11 @@ pub(crate) fn subsm(
             let js = *col as usize + jy;
             for i in 0..ns as usize {
                 let k = (ind[i] - 1) as usize;
-                d[i] += wy[k + pointr * ni] * wv[jy] / *theta + ws[k + pointr * ni] * wv[js];
+                d[i] += crate::blas_madd(
+                    ws[k + pointr * ni],
+                    wv[js],
+                    wy[k + pointr * ni] * wv[jy] / *theta,
+                );
             }
             pointr = (pointr + 1) % mi;
         }

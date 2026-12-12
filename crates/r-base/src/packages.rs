@@ -11,10 +11,12 @@
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
-use r_core::object::RObject;
+use r_core::object::{RObject, TaggedResource};
 use std::io::Read;
 
 pub use crate::native_inventory::NativeRoutineRegistration;
+pub(crate) mod lookup;
+pub(crate) use lookup::registration as native_registration_of;
 
 /// One baked package database and its registration metadata.
 pub struct PackageAsset {
@@ -98,14 +100,35 @@ fn small_string(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> V
     heap.alloc(RObject::String(vec![interner.intern_string(text)]))
 }
 
+fn tagged_resource(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tag: &'static str,
+    class: &str,
+    payload: impl std::any::Any,
+) -> ValueId {
+    let object = heap.alloc(RObject::External(std::rc::Rc::new(TaggedResource {
+        tag,
+        payload: Box::new(payload),
+    })));
+    let class = small_string(heap, interner, class);
+    r_core::prim::copy_with_attrib(heap, interner, object, "class", class)
+        .expect("external resources accept a class")
+}
+
 fn native_dll_info(heap: &mut Heap, interner: &mut SymbolInterner, package: &str) -> ValueId {
     let name = small_string(heap, interner, package);
     let path = small_string(heap, interner, &format!("baked:{package}"));
     let dynamic = heap.alloc(RObject::Logical(vec![0]));
     let force = heap.alloc(RObject::Logical(vec![1]));
-    let marker = std::rc::Rc::new(package.to_string());
-    let handle = heap.alloc(RObject::External(marker.clone()));
-    let info = heap.alloc(RObject::External(marker));
+    let handle = tagged_resource(heap, interner, "DLLHandle", "DLLHandle", ());
+    let info = tagged_resource(
+        heap,
+        interner,
+        "DLLInfo",
+        "DLLInfoReference",
+        lookup::DllInfoReference(package.to_owned()),
+    );
     let dll = heap.alloc(RObject::List(vec![
         name, path, dynamic, handle, info, force,
     ]));
@@ -122,14 +145,54 @@ fn native_dll_info(heap: &mut Heap, interner: &mut SymbolInterner, package: &str
     r_core::prim::copy_with_attrib(heap, interner, dll, "class", class).unwrap_or(dll)
 }
 
+// A private payload, not the editable class or list metadata, identifies
+// a built-in routine. An unserialized external pointer has no authority.
+#[derive(Clone, Debug)]
+struct RegisteredAddress {
+    declaration: NativeRoutineRegistration,
+    binding: r_core::intern::SymId,
+    identity: std::rc::Rc<()>,
+}
+
 pub(crate) fn make_native_symbol_object(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     registration: &NativeRoutineRegistration,
 ) -> ValueId {
-    let name = small_string(heap, interner, registration.symbol);
-    let address = heap.alloc(RObject::External(std::rc::Rc::new(registration.clone())));
     let dll = native_dll_info(heap, interner, registration.package);
+    make_symbol_for_dll(heap, interner, registration, dll)
+}
+
+fn make_symbol_for_dll(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    registration: &NativeRoutineRegistration,
+    dll: ValueId,
+) -> ValueId {
+    let name = small_string(heap, interner, registration.symbol);
+    let registered = RegisteredAddress {
+        declaration: registration.clone(),
+        binding: interner.intern_symbol(registration.binding),
+        identity: std::rc::Rc::new(()),
+    };
+    let address = tagged_resource(
+        heap,
+        interner,
+        "registered native symbol",
+        "RegisteredNativeSymbol",
+        registered,
+    );
+    native_symbol_list(heap, interner, registration, name, address, dll)
+}
+
+fn native_symbol_list(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    registration: &NativeRoutineRegistration,
+    name: ValueId,
+    address: ValueId,
+    dll: ValueId,
+) -> ValueId {
     let arity = heap.alloc(RObject::Integer(vec![registration.arity]));
     let object = heap.alloc(RObject::List(vec![name, address, dll, arity]));
     let names = heap.alloc(RObject::String(vec![
@@ -167,6 +230,7 @@ pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolI
         env::define(heap, target, binding, symbol)
             .expect("base must admit registered symbols before namespace sealing");
     }
+    let mut providers = std::collections::BTreeMap::new();
     for registration in crate::native_inventory::baked_native_inventory() {
         let Some(namespace) = heap
             .packages
@@ -176,7 +240,10 @@ pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolI
         else {
             continue;
         };
-        let symbol = make_native_symbol_object(heap, interner, registration);
+        let dll = *providers
+            .entry(registration.package)
+            .or_insert_with(|| native_dll_info(heap, interner, registration.package));
+        let symbol = make_symbol_for_dll(heap, interner, registration, dll);
         let binding = interner.intern_symbol(registration.binding);
         let _ = r_core::env::define(heap, namespace, binding, symbol);
     }

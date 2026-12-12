@@ -69,6 +69,7 @@ struct DeparseCtx<'a> {
     incurly: u32,
     inlist: u32,
     skip_s4: bool,
+    left_operand: bool,
 }
 
 impl<'a> DeparseCtx<'a> {
@@ -82,6 +83,7 @@ impl<'a> DeparseCtx<'a> {
             incurly: 0,
             inlist: 0,
             skip_s4: false,
+            left_operand: false,
         }
     }
 
@@ -691,23 +693,23 @@ fn deparse_operand(
     equal_needs_parens: bool,
     depth: u32,
 ) -> String {
-    let inner = deparse_at_depth(ctx, heap, interner, v, depth + 1);
-    match expression_precedence(heap, interner, v) {
-        Some((child_prec, _)) => {
-            // The exponent's unary minus never parenthesizes exactly as
-            // GNU's grammar arranges — x^-0.5 parses unambiguously.
-            if parent_prec == 12 && child_prec == 11 {
-                return inner;
-            }
-            let needs = if equal_needs_parens {
-                child_prec <= parent_prec
-            } else {
-                child_prec < parent_prec
-            };
-            if needs { format!("({})", inner) } else { inner }
-        }
-        None => inner,
-    }
+    // An if/loop body absorbs any infix operator following it. This
+    // includes the rightmost child of an ungrouped left operand.
+    let control = ctx.left_operand
+        && matches!(heap.object(v), Some(RObject::Language { car, .. })
+            if matches!(heap.object(*car), Some(RObject::Symbol {name,..})
+                if matches!(interner.symbol_name(*name), "if" | "for" | "while" | "repeat")));
+    let needs = control
+        || expression_precedence(heap, interner, v).is_some_and(|(prec, _)| {
+            !(parent_prec == 12 && prec == 11)
+                && (prec < parent_prec || (equal_needs_parens && prec == parent_prec))
+        });
+    let child = DeparseCtx {
+        left_operand: ctx.left_operand && !needs,
+        ..ctx
+    };
+    let inner = deparse_at_depth(child, heap, interner, v, depth + 1);
+    if needs { format!("({inner})") } else { inner }
 }
 
 /// Deparse a name exactly as GNU: syntactic names render bare,
@@ -2293,6 +2295,11 @@ fn deparse_language(
     cdr: ValueId,
     depth: u32,
 ) -> String {
+    let inherited = ctx;
+    let ctx = DeparseCtx {
+        left_operand: false,
+        ..ctx
+    };
     let op_text = match heap.object(car) {
         Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
         _ => None,
@@ -2552,14 +2559,9 @@ fn deparse_language(
         return format!("{pkg}{op_text}{member}");
     }
     const INFIX: &[&str] = &[
-        "+", "-", "*", "/", "^", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-", ":=",
-        "|>", "||", "&&",
+        ":", "+", "-", "*", "/", "^", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-",
+        ":=", "|>", "||", "&&",
     ];
-    if op_text == ":" && items.len() == 2 {
-        let left = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
-        let right = deparse_at_depth(ctx, heap, interner, items[1], depth + 1);
-        return format!("{}:{}", left, right);
-    }
     if op_text == "%*%" && items.len() == 1 {
         return format!(
             "%*%{}",
@@ -2570,10 +2572,29 @@ fn deparse_language(
         && (INFIX.contains(&op_text.as_str())
             || percent_infix(&op_text, item_tags.iter().any(Option::is_some)))
     {
-        let spaced = !matches!(op_text.as_str(), "/" | "^" | "%%" | "%/%");
+        let spaced = !matches!(op_text.as_str(), ":" | "/" | "^" | "%%" | "%/%");
         let prec = infix_precedence(&op_text);
-        let left = deparse_operand(ctx, heap, interner, items[0], prec, op_text == "^", depth);
-        let right = deparse_operand(ctx, heap, interner, items[1], prec, op_text != "^", depth);
+        let left = deparse_operand(
+            DeparseCtx {
+                left_operand: true,
+                ..ctx
+            },
+            heap,
+            interner,
+            items[0],
+            prec,
+            op_text == "^",
+            depth,
+        );
+        let right = deparse_operand(
+            inherited,
+            heap,
+            interner,
+            items[1],
+            prec,
+            op_text != "^",
+            depth,
+        );
         if spaced {
             let width_mark = if spaced_pp_binary_width_breaks(&op_text) {
                 LAYOUT_BIN_OP.to_string()
@@ -2631,7 +2652,9 @@ fn deparse_language(
             "~" => 2,
             _ => unreachable!("operator membership checked above"),
         };
-        let operand = deparse_operand(ctx, heap, interner, items[0], unary_prec, false, depth);
+        let operand = deparse_operand(
+            inherited, heap, interner, items[0], unary_prec, false, depth,
+        );
         return format!("{}{}", op_text, operand);
     }
     if op_text == "(" {

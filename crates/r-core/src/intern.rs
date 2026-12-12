@@ -116,6 +116,7 @@ pub struct SymbolInterner {
     // canonical content handle and the mark, the marks themselves
     // immutable once the handle exists.
     marked_index: HashMap<(InternedStr, EncMark), InternedStr>,
+    retained_charges: Vec<crate::heap::DiagnosticCharge>,
 }
 
 impl SymbolInterner {
@@ -180,15 +181,70 @@ impl SymbolInterner {
                 if let Some(id) = self.byte_index.get(bytes) {
                     return *id;
                 }
-                let rc: Rc<[u8]> = Rc::from(bytes);
-                let lossy: Rc<str> = Rc::from(String::from_utf8_lossy(bytes).as_ref());
-                let id = InternedStr(self.strings.len() as u32);
-                self.strings.push(StoredStr::Invalid(rc.clone(), lossy));
-                self.byte_index.insert(rc, id);
-                self.enc_marks.push(EncMark::Unknown);
-                id
+                self.insert_invalid(bytes, &String::from_utf8_lossy(bytes))
             }
         }
+    }
+
+    fn insert_invalid(&mut self, bytes: &[u8], lossy: &str) -> InternedStr {
+        let rc: Rc<[u8]> = Rc::from(bytes);
+        let id = InternedStr(self.strings.len() as u32);
+        self.strings
+            .push(StoredStr::Invalid(rc.clone(), Rc::from(lossy)));
+        self.byte_index.insert(rc, id);
+        self.enc_marks.push(EncMark::Unknown);
+        id
+    }
+
+    /// The interner can outlive the call and even its original heap.
+    /// Conditions and converted character results share backing storage,
+    /// so only new content needs admission.
+    pub(crate) fn intern_retained_bytes(
+        &mut self,
+        heap: &mut crate::heap::Heap,
+        bytes: &[u8],
+    ) -> Result<InternedStr, crate::eval::EvalError> {
+        use crate::eval::EvalError;
+        let (id, charge) = if let Ok(text) = std::str::from_utf8(bytes) {
+            if let Some(&id) = self.string_index.get(text) {
+                return Ok(id);
+            }
+            let hold = heap.reserve_diagnostic(bytes.len())?;
+            (self.intern_string(text), hold)
+        } else {
+            if let Some(&id) = self.byte_index.get(bytes) {
+                return Ok(id);
+            }
+            // The raw key and its Unicode projection are separate Rc
+            // allocations. Measure exactly one replacement scalar per
+            // invalid UTF-8 chunk, without allocating the projection first.
+            const TOO_LARGE: EvalError = EvalError::TypeError("allocation is too large");
+            let size = bytes
+                .utf8_chunks()
+                .try_fold(0usize, |size, chunk| {
+                    let size = size.checked_add(chunk.valid().len())?;
+                    size.checked_add(if chunk.invalid().is_empty() {
+                        0
+                    } else {
+                        char::REPLACEMENT_CHARACTER.len_utf8()
+                    })
+                })
+                .ok_or(TOO_LARGE)?;
+            let hold = heap.reserve_diagnostic(bytes.len().checked_add(size).ok_or(TOO_LARGE)?)?;
+            heap.check_allocation(size, 1)?;
+            let mut display = String::new();
+            display.try_reserve_exact(size).map_err(|_| TOO_LARGE)?;
+            let _temporary = heap.reserve_diagnostic(display.capacity())?;
+            for chunk in bytes.utf8_chunks() {
+                display.push_str(chunk.valid());
+                if !chunk.invalid().is_empty() {
+                    display.push(char::REPLACEMENT_CHARACTER);
+                }
+            }
+            (self.insert_invalid(bytes, &display), hold)
+        };
+        charge.retain_in(&mut self.retained_charges);
+        Ok(id)
     }
 
     /// The authoritative bytes exactly as GNU's CHAR() arrangement —
@@ -223,12 +279,31 @@ impl SymbolInterner {
     /// never change — the metadata never leaks across unrelated values
     /// sharing text.
     pub fn intern_bytes_marked(&mut self, bytes: &[u8], mark: EncMark) -> InternedStr {
-        let mark = if bytes.iter().all(|b| *b < 0x80) {
+        let canonical = self.intern_bytes(bytes);
+        self.with_mark(canonical, mark)
+    }
+
+    /// Admit any new backing bytes while the caller's result vector and
+    /// conversion buffer are still live outside the heap. The temporary
+    /// charge leaves on either exit. New content stays charged until drop.
+    pub fn intern_bytes_marked_checked(
+        &mut self,
+        heap: &mut crate::heap::Heap,
+        bytes: &[u8],
+        mark: EncMark,
+        workspace_bytes: usize,
+    ) -> Result<InternedStr, crate::eval::EvalError> {
+        let _workspace = heap.reserve_diagnostic(workspace_bytes)?;
+        let canonical = self.intern_retained_bytes(heap, bytes)?;
+        Ok(self.with_mark(canonical, mark))
+    }
+
+    fn with_mark(&mut self, canonical: InternedStr, mark: EncMark) -> InternedStr {
+        let mark = if self.string_bytes(canonical).is_ascii() {
             EncMark::Unknown
         } else {
             mark
         };
-        let canonical = self.intern_bytes(bytes);
         if self.enc_mark(canonical) == mark {
             return canonical;
         }
@@ -289,5 +364,85 @@ mod tests {
         let s = interner.intern_string("hello");
         assert_eq!(interner.intern_string("hello"), s);
         assert_eq!(interner.string_text(s), "hello");
+    }
+
+    #[test]
+    fn diagnostic_text_is_charged_once_until_the_interner_drops() {
+        use crate::heap::Heap;
+        let mut names = SymbolInterner::new();
+        let mut first = Heap::new();
+        let mut second = Heap::new();
+        let base = first.payload_bytes();
+        let other = second.payload_bytes();
+        first.limits.memory_cap_bytes = Some(base + 5);
+        let id = names.intern_retained_bytes(&mut first, b"first").unwrap();
+        assert_eq!(first.payload_bytes(), base + 5);
+        assert_eq!(names.intern_retained_bytes(&mut second, b"first"), Ok(id));
+        assert_eq!(second.payload_bytes(), other);
+        assert!(names.intern_retained_bytes(&mut first, b"second").is_err());
+        let next = names.intern_retained_bytes(&mut second, b"second").unwrap();
+        assert_eq!(names.string_text(next), "second");
+        let old = std::mem::take(&mut first);
+        names.intern_retained_bytes(&mut second, b"third").unwrap();
+        assert_eq!(names.retained_charges.len(), 2);
+        assert_eq!(old.payload_bytes(), base + 5);
+        assert_eq!(second.payload_bytes(), other + 11);
+        drop(names);
+        assert_eq!(old.payload_bytes(), base);
+        assert_eq!(second.payload_bytes(), other);
+    }
+
+    #[test]
+    fn invalid_diagnostic_admits_raw_and_lossy_bytes_with_temporary_space() {
+        let mut names = SymbolInterner::new();
+        let mut heap = crate::heap::Heap::new();
+        let base = heap.payload_bytes();
+        let input = b"a\xffb\xe2\x82";
+        let display = String::from_utf8_lossy(input);
+        let live = input.len() + display.len();
+        heap.limits.memory_cap_bytes = Some(base + live);
+        assert!(names.intern_retained_bytes(&mut heap, input).is_err());
+        assert_eq!(heap.payload_bytes(), base);
+        assert!(names.byte_index.is_empty());
+        heap.limits.memory_cap_bytes = Some(base + live + display.len());
+        let id = names.intern_retained_bytes(&mut heap, input).unwrap();
+        assert_eq!(names.string_bytes(id), input);
+        assert_eq!(names.string_text(id), display.as_ref());
+        assert_eq!(heap.payload_bytes(), base + live);
+        assert_eq!(names.intern_retained_bytes(&mut heap, input), Ok(id));
+        drop(names);
+        assert_eq!(heap.payload_bytes(), base);
+    }
+
+    #[test]
+    fn converted_strings_share_condition_storage_and_release_workspace() {
+        let mut names = SymbolInterner::new();
+        let mut heap = crate::heap::Heap::new();
+        let base = heap.payload_bytes();
+        let bytes = "é".as_bytes();
+        heap.limits.memory_cap_bytes = Some(base + 10);
+        assert!(
+            names
+                .intern_bytes_marked_checked(&mut heap, bytes, EncMark::Bytes, 9)
+                .is_err()
+        );
+        assert_eq!(heap.payload_bytes(), base);
+        let marked = names
+            .intern_bytes_marked_checked(&mut heap, bytes, EncMark::Bytes, 8)
+            .unwrap();
+        assert_eq!(names.enc_mark(marked), EncMark::Bytes);
+        assert_eq!(heap.payload_bytes(), base + 2);
+        let canonical = names.intern_retained_bytes(&mut heap, bytes).unwrap();
+        assert_ne!(marked, canonical);
+        assert_eq!(names.enc_mark(canonical), EncMark::Utf8);
+        assert_eq!(
+            names
+                .intern_bytes_marked_checked(&mut heap, bytes, EncMark::Latin1, 8)
+                .map(|id| names.enc_mark(id)),
+            Ok(EncMark::Latin1)
+        );
+        assert_eq!(heap.payload_bytes(), base + 2);
+        drop(names);
+        assert_eq!(heap.payload_bytes(), base);
     }
 }

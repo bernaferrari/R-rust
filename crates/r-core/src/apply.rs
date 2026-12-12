@@ -1065,7 +1065,7 @@ fn trycatch_extent(
         .extend_from_slice(&handlers);
     let result = eval(heap, interner, expr, caller_env);
     heap.conditions.calling_handlers.truncate(depth);
-    let outcome = match result {
+    let mut outcome = match result {
         Err(RSignal::RestartInvoke { id, args })
             if handlers.iter().any(|entry| entry.exit == Some(id)) =>
         {
@@ -1084,6 +1084,7 @@ fn trycatch_extent(
         .find(|(name, _)| name.as_deref() == Some("finally"))
     {
         crate::eval::protect_eval_result_payload(frame, &outcome);
+        let _pending = heap.hold_pending_error(&mut outcome);
         let visible = heap.eval.visible;
         eval(heap, interner, *cleanup, caller_env)?;
         heap.eval.visible = visible;

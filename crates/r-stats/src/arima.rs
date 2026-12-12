@@ -443,7 +443,8 @@ fn solve_linear_system(matrix: &[f64], rhs: &[f64], n: usize) -> Option<Vec<f64>
             }
             for col in (j + 1)..n {
                 for i in (j + 1)..n {
-                    lu[col * n + i] -= lu[j * n + i] * lu[col * n + j];
+                    lu[col * n + i] =
+                        crate::blas_madd(-lu[j * n + i], lu[col * n + j], lu[col * n + i]);
                 }
             }
         }
@@ -456,7 +457,7 @@ fn solve_linear_system(matrix: &[f64], rhs: &[f64], n: usize) -> Option<Vec<f64>
     for j in 0..n {
         if x[j] != 0.0 {
             for i in (j + 1)..n {
-                x[i] -= lu[j * n + i] * x[j];
+                x[i] = crate::blas_madd(-lu[j * n + i], x[j], x[i]);
             }
         }
     }
@@ -464,7 +465,7 @@ fn solve_linear_system(matrix: &[f64], rhs: &[f64], n: usize) -> Option<Vec<f64>
         x[j] /= lu[j * n + j];
         if j > 0 && x[j] != 0.0 {
             for i in 0..j {
-                x[i] -= lu[j * n + i] * x[j];
+                x[i] = crate::blas_madd(-lu[j * n + i], x[j], x[i]);
             }
         }
     }

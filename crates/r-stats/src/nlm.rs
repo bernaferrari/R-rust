@@ -161,8 +161,9 @@ fn qraux2(nr: usize, n: usize, r: &mut [f64], i: usize, a: f64, b: f64) {
     while n_remaining > 0 {
         let y = r[r1_idx];
         let z = r[r2_idx];
-        r[r1_idx] = c * y - s * z;
-        r[r2_idx] = s * y + c * z;
+        // Preserve the first product as the contracted term in each QR rotation.
+        r[r1_idx] = crate::blas_madd(c, y, -(s * z));
+        r[r2_idx] = crate::blas_madd(s, y, c * z);
         r1_idx += nr;
         r2_idx += nr;
         n_remaining -= 1;
@@ -712,8 +713,8 @@ fn lnsrch<O: Objective>(
                 tlmbda = -lambda * slp / ((*fpls - f - slp) * 2.0);
                 firstback = false;
             } else {
-                let t1 = *fpls - f - lambda * slp;
-                let t2 = pfpls - f - plmbda * slp;
+                let t1 = crate::blas_madd(-lambda, slp, *fpls - f);
+                let t2 = crate::blas_madd(-plmbda, slp, pfpls - f);
                 let t3 = 1.0 / (lambda - plmbda);
                 let a3 = 3.0 * t3 * (t1 / (lambda * lambda) - t2 / (plmbda * plmbda));
                 let b = t3 * (t2 * lambda / (plmbda * plmbda) - t1 * plmbda / (lambda * lambda));
@@ -796,7 +797,7 @@ fn secfac(
         return;
     }
     for i in 0..n {
-        w[i] = y[i] - alp * w[i];
+        w[i] = crate::blas_madd(-alp, w[i], y[i]);
     }
     alp /= den1;
     for i in 0..n {

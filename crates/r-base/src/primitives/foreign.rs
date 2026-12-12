@@ -2,6 +2,7 @@ use super::*;
 
 mod ar;
 mod linpack;
+mod registration;
 pub(super) use ar::{acf, ar2ma, burg};
 mod runmed;
 pub(super) use runmed::runmed;
@@ -2230,6 +2231,28 @@ pub fn foreign_interface_stub(
     caller_env: ValueId,
     primitive: PrimitiveId,
 ) -> EvalResult {
+    registration::invoke(
+        heap,
+        interner,
+        primitive,
+        args,
+        caller_env,
+        |heap, interner, args| {
+            if matches!(primitive, DOT_CALL | EXTERNAL_GRAPHICS) {
+                return super::call_primitive_cold(heap, interner, primitive, args, caller_env);
+            }
+            dispatch_foreign(heap, interner, args, caller_env, primitive)
+        },
+    )
+}
+
+fn dispatch_foreign(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    primitive: PrimitiveId,
+) -> EvalResult {
     if primitive == DOT_EXTERNAL {
         let operands = raw_args(heap, args);
         if !operands.is_empty() {
@@ -2907,7 +2930,7 @@ fn edit_native_adapter(
     {
         let shell_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
         let editcmd = format!("{} {}", shell_quote(&editor), shell_quote(&filename));
-        let output = std::process::Command::new("sh")
+        let output = system::child_command(heap, "sh")?
             .arg("-c")
             .arg(&editcmd)
             .output()

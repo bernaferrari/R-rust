@@ -69,21 +69,17 @@ pub fn string_true(value: &str) -> bool {
     matches!(value, "T" | "True" | "TRUE" | "true")
 }
 
-/// gram.y `xxpipebind`'s feature gate: `_R_USE_PIPEBIND_` must hold a true
-/// value for `=>` to parse.
-pub fn pipebind_enabled() -> bool {
-    use std::sync::atomic::{AtomicI32, Ordering};
-    static USE_PIPEBIND: AtomicI32 = AtomicI32::new(0);
-    if USE_PIPEBIND.load(Ordering::Relaxed) == 1 {
-        return true;
+/// gram.y checks the environment on each attempt until it sees a true
+/// value, then keeps the syntax enabled for that interpreter's lifetime.
+pub fn pipebind_enabled(heap: &mut Heap) -> bool {
+    if !heap.io.pipebind_enabled {
+        heap.io.pipebind_enabled = heap
+            .io
+            .environment_value("_R_USE_PIPEBIND_")
+            .as_deref()
+            .is_some_and(string_true);
     }
-    let enabled = std::env::var("_R_USE_PIPEBIND_")
-        .map(|v| string_true(&v))
-        .unwrap_or(false);
-    if enabled {
-        USE_PIPEBIND.store(1, Ordering::Relaxed);
-    }
-    enabled
+    heap.io.pipebind_enabled
 }
 
 impl<'h, 'i> Parser<'h, 'i> {

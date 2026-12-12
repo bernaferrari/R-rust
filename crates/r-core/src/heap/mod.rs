@@ -18,6 +18,7 @@ pub use state::{
 
 pub use alloc::payload_estimate;
 pub use altrep::AltrepMaterializeError;
+pub use pressure::DiagnosticCharge;
 pub use roots::OpaquePrimitiveGuard;
 
 /// The evaluation context frame exactly as GNU's RCNTXT data — the

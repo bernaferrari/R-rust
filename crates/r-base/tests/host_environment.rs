@@ -96,3 +96,38 @@ fn host_environment_requires_an_active_grant_and_respects_unset() {
         )
         .unwrap();
 }
+
+#[test]
+fn children_inherit_only_the_invoking_sessions_overrides() {
+    let keys = ["HOME", "RPORT_CHILD_ENV"];
+    let before = keys.map(std::env::var_os);
+    let mut left = Session::new();
+    let mut right = Session::new();
+    left.enable_host_process_capabilities();
+    right.enable_host_process_capabilities();
+    left.eval_script(r##"
+invisible(Sys.setenv(RPORT_CHILD_ENV = "left $VALUE; two words"))
+read_child <- function() system('printf "%s" "$RPORT_CHILD_ENV"', intern = TRUE)
+stopifnot(identical(read_child(), Sys.getenv("RPORT_CHILD_ENV")))
+stopifnot(identical(system2("printenv", "RPORT_CHILD_ENV", stdout = TRUE), Sys.getenv("RPORT_CHILD_ENV")),
+          identical(system2("printenv", "RPORT_CHILD_ENV", env = "RPORT_CHILD_ENV=override", stdout = TRUE), "override"),
+          identical(read_child(), "left $VALUE; two words"))
+con <- pipe('echo "$RPORT_CHILD_ENV"', "r")
+line <- readLines(con)
+invisible(close(con))
+stopifnot(identical(line, Sys.getenv("RPORT_CHILD_ENV")))
+invisible(Sys.unsetenv("HOME"))
+stopifnot(identical(system('printf "%s" "${HOME-missing}"', intern = TRUE), "missing"))
+"##).unwrap();
+    right
+        .eval_script(
+            r#"
+        invisible(Sys.setenv(RPORT_CHILD_ENV = "right"))
+        stopifnot(identical(system('printf "%s" "$RPORT_CHILD_ENV"', intern = TRUE), "right"))
+    "#,
+        )
+        .unwrap();
+    left.eval_script(r#"stopifnot(identical(read_child(), "left $VALUE; two words"))"#)
+        .unwrap();
+    assert_eq!(keys.map(std::env::var_os), before);
+}

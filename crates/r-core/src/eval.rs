@@ -58,6 +58,23 @@ pub enum EvalError {
 }
 
 impl EvalError {
+    pub(crate) fn dynamic_capacity(&self) -> usize {
+        match self {
+            Self::Condition(text)
+            | Self::UnboundVariable(text)
+            | Self::UnboundFunction(text)
+            | Self::MissingArgument(text)
+            | Self::GetMissingArgument(text) => text.capacity(),
+            Self::ByteCondition(bytes) => bytes.capacity(),
+            Self::NotCallable
+            | Self::RecursiveForcing
+            | Self::NodeStackOverflow
+            | Self::ExpressionStackOverflow
+            | Self::UnsupportedForm(_)
+            | Self::TypeError(_) => 0,
+        }
+    }
+
     pub fn stack_overflow(&self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::NodeStackOverflow => Some(("nodeStackOverflowError", "node stack overflow")),
@@ -1965,6 +1982,7 @@ pub fn finish_closure_activation(
         // moment any later non-return signal supersedes it.
         let mut handler_return_visible: Option<bool> = None;
         for handler in handlers {
+            let _pending = heap.hold_pending_error(&mut outcome);
             if let Err(signal) = eval(heap, interner, handler, frame) {
                 // Any signal a handler raises supersedes the in-flight
                 // outcome exactly as GNU's retargeting jumps: a later

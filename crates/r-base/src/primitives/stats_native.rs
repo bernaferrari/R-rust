@@ -985,22 +985,6 @@ pub(super) fn cdqrls_native_adapter(
     )
 }
 
-pub(super) fn native_registration_of(
-    heap: &Heap,
-    value: ValueId,
-) -> Option<crate::packages::NativeRoutineRegistration> {
-    let items = match heap.object(value) {
-        Some(RObject::List(items)) if items.len() >= 2 => items.clone(),
-        _ => return None,
-    };
-    match heap.object(items[1]) {
-        Some(RObject::External(any)) => any
-            .downcast_ref::<crate::packages::NativeRoutineRegistration>()
-            .cloned(),
-        _ => None,
-    }
-}
-
 pub(super) fn named_list_element(
     heap: &Heap,
     interner: &SymbolInterner,

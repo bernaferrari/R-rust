@@ -134,11 +134,24 @@ impl StatsFortranCommon {
 /// GNU's value/internal lanes.
 pub(crate) type CanonicalSymbolKey = (crate::intern::SymId, ValueId, ValueId);
 
+/// A session-owned host rendering can alias the current errbuf while
+/// they have identical contents. Only a distinct rendering owns storage.
+#[derive(Debug, Default)]
+pub(super) enum Uncaught {
+    #[default]
+    Empty,
+    Shared,
+    Owned(Vec<u8>),
+    Denied,
+}
+
 /// Generational slots, garbage collection and live allocation counters.
 #[derive(Debug, Default)]
 pub struct Arena {
     /// Non-slot payload retained for geterrmessage(), charged until replaced.
     pub(super) err_message: Vec<u8>,
+    pub(super) uncaught: Uncaught,
+    pub(super) diagnostic_bytes: std::rc::Rc<std::cell::Cell<usize>>,
     pub(crate) slots: Vec<SlotState>,
     /// A nonzero generation identifies a live atomic slot with no edges.
     /// Mutable access clears the entry before attributes or type can change.
@@ -411,6 +424,8 @@ pub struct IoState {
     /// this map, along with the session's initial locale settings. None
     /// marks an explicit unset. See environment_value for fallback policy.
     pub env_vars: std::collections::HashMap<String, Option<String>>,
+    /// gram.y latches pipe binding after its first successful feature check.
+    pub pipebind_enabled: bool,
     /// Output capture — print/cat append GNU-formatted text here. Session
     /// output state lives with the runtime state for the migration slice;
     /// the console/connection subsystem migration owns the final shape.

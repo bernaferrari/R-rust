@@ -31,6 +31,31 @@ pub fn factor_primitive(
     }
     let roots = heap.eval.eval_roots.frame();
     let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 1, &roots)?;
+    if data_frame_shape(heap, interner, operands[0]).is_some() {
+        // A frame's list payload cannot supply level labels. Reuse GNU's
+        // closure with x already forced and the remaining arguments lazy.
+        let helper = interner.intern_symbol(".factorFrame");
+        let function = heap
+            .packages
+            .base_env_id
+            .and_then(|base| r_core::env::lookup_in_frame(heap, base, helper))
+            .ok_or(EvalError::TypeError("missing base factor implementation"))?
+            .value;
+        let (expr, cdr, tag) =
+            pairlist_parts(heap, args).ok_or(EvalError::TypeError("invalid factor arguments"))?;
+        let car = heap.alloc(RObject::Promise {
+            expr,
+            env: caller_env,
+            value: operands[0],
+        });
+        let actuals = roots.protect(heap.alloc(RObject::Pairlist { car, cdr, tag }));
+        let call = roots.protect(heap.alloc(RObject::Language {
+            car: function,
+            cdr: actuals,
+            tag: ValueId::NIL,
+        }));
+        return eval(heap, interner, call, caller_env);
+    }
     if matches!(
         pairlist_parts(heap, args),
         Some((_, ValueId::NIL, ValueId::NIL))

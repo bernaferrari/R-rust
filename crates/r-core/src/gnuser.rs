@@ -20,7 +20,7 @@ mod altrep;
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{EncMark, InternedStr, SymbolInterner};
-use crate::object::{EnvFrame, ExternalPointer, NA_REAL_BITS, RObject};
+use crate::object::{EnvFrame, ExternalPointer, NA_REAL_BITS, RObject, TaggedResource};
 use crate::primitive_ids::PrimitiveId;
 
 // Type numbers exactly as GNU's SEXPTYPE enumeration.
@@ -575,7 +575,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     return;
                 }
                 Some(RObject::External(payload))
-                    if payload.downcast_ref::<ExternalPointer>().is_some() =>
+                    if payload.is::<ExternalPointer>() || payload.is::<TaggedResource>() =>
                 {
                     let key = RefKey::Object(current);
                     if let Some(idx) = self.ref_lookup(key) {
@@ -812,14 +812,22 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::None;
                 }
                 RObject::External(payload) => {
-                    let Some(pointer) = payload.downcast_ref::<ExternalPointer>() else {
+                    if let Some(pointer) = payload.downcast_ref::<ExternalPointer>() {
+                        let (protected, tag) = (pointer.protected, pointer.tag);
+                        self.out_int((EXTPTRSXP | flags) as i32);
+                        self.write_item(protected);
+                        self.write_item(tag);
+                    } else if let Some(resource) = payload.downcast_ref::<TaggedResource>() {
+                        // The wire format carries no address. Decoding creates
+                        // a normal ExternalPointer, never a live resource.
+                        let tag = resource.tag;
+                        self.out_int((EXTPTRSXP | flags) as i32);
+                        self.write_item(ValueId::NIL);
+                        self.write_symbol_name(tag);
+                    } else {
                         self.out_int(NILVALUE_SXP as i32);
                         return;
-                    };
-                    self.out_int((EXTPTRSXP | flags) as i32);
-                    let (protected, tag) = (pointer.protected, pointer.tag);
-                    self.write_item(protected);
-                    self.write_item(tag);
+                    }
                     step = ChainStep::None;
                 }
                 RObject::WeakRef { .. } => {

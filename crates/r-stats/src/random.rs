@@ -757,43 +757,15 @@ pub fn rnorm_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "mean", "sd"])?;
-    let n = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
-    let mean = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_else(|| vec![0.0]);
-    let sd = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_else(|| vec![1.0]);
-    if n == 0 {
-        return Ok(heap.alloc(RObject::Real(Vec::new())));
-    }
-    if mean.is_empty() || sd.is_empty() {
-        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
-        return Ok(heap.alloc(RObject::Real(vec![
-            f64::from_bits(
-                r_core::object::NA_REAL_BITS
-            );
-            n
-        ])));
-    }
-    import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(n.min(10_000_000));
-    for i in 0..n.min(10_000_000) {
-        let mu = mean[i % mean.len()];
-        let sigma = sd[i % sd.len()];
-        let value = r_math::dist::normal::rnorm(&mut || heap.rng.unif(), mu, sigma);
-        out.push(value);
-    }
-    if out.iter().any(|v| v.is_nan()) {
-        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
-    }
-    sync_random_seed(heap, interner, caller_env);
-    Ok(heap.alloc(RObject::Real(out)))
+    r_zoo(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["mean", "sd"],
+        &[0.0, 1.0],
+        |rng, _, p| r_math::dist::normal::rnorm(rng, p[0], p[1]),
+    )
 }
 
 fn random_length(heap: &Heap, n: ValueId) -> Result<usize, EvalError> {
@@ -931,7 +903,10 @@ pub fn r_zoo(
         heap,
         slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
     )?;
-    heap.check_allocation(n, 8)?;
+    heap.check_allocation(n, size_of::<f64>())?;
+    if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<f64>() {
+        return Err(EvalError::TypeError("allocation is too large").into());
+    }
     let mut params: Vec<Vec<f64>> = Vec::with_capacity(param_names.len());
     for (index, _name) in param_names.iter().enumerate() {
         let values = match slots[index + 1] {
@@ -943,18 +918,14 @@ pub fn r_zoo(
     if n == 0 {
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
-    if params.iter().any(Vec::is_empty) {
-        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
-        return Ok(heap.alloc(RObject::Real(vec![
-            f64::from_bits(
-                r_core::object::NA_REAL_BITS
-            );
-            n
-        ])));
-    }
     let mut out = Vec::new();
     out.try_reserve_exact(n)
         .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    if params.iter().any(Vec::is_empty) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
+        out.resize(n, f64::from_bits(r_core::object::NA_REAL_BITS));
+        return Ok(heap.alloc(RObject::Real(out)));
+    }
     import_random_seed(heap, interner, caller_env)?;
     let mut draw_params = vec![0.0; params.len()];
     for i in 0..n {

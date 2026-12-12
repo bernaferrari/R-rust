@@ -130,8 +130,8 @@ impl PureSession {
     pub fn eval(&mut self, code: &str) -> RResult {
         self.begin_evaluation();
         let full = self.session.eval_full(code);
-        let typed = match (&full.error, full.value) {
-            (Some(message), _) => RValue::Error(message.clone()),
+        let typed = match (full.error, full.value) {
+            (Some(message), _) => RValue::Error(message),
             (None, Some(value)) => {
                 let snapshot = snapshot_value(&self.session.heap, &self.session.interner, value);
                 // The export budget admits visible results exactly as the

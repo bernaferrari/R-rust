@@ -34,7 +34,7 @@ fn invalid_class(heap: &mut Heap, interner: &mut SymbolInterner, id: InternedStr
     );
     let len = parts.iter().map(|s| s.len()).sum::<usize>();
     // The signal and the session's errbuf coexist while handlers run.
-    let growth = len.saturating_sub(heap.error_message_bytes().len());
+    let growth = heap.error_message_growth(len);
     if let Err(err) = heap.check_allocation(len + growth, 1) {
         return err;
     }

@@ -113,17 +113,13 @@ impl<'a> Script<'a> {
 
 /// The new-world interpreter session — the unit of runtime embedding the
 /// host facade migrates onto.
+#[non_exhaustive]
 pub struct Session {
     pub heap: r_core::heap::Runtime,
     pub interner: SymbolInterner,
     /// The user workspace — evaluation environment for every top-level
     /// expression, enclosed by the primitive-carrying base environment.
     pub global_env: ValueId,
-    /// The composed text of the most recent uncaught error — GNU's
-    /// geterrmessage arrangement exactly: verrorcall_dflt's errbuf
-    /// survives the jump to top level verbatim, hosts reading it for
-    /// their own rendering exactly as Rscript's stderr does.
-    last_uncaught_error: Option<String>,
 }
 
 impl Default for Session {
@@ -154,7 +150,6 @@ impl Session {
             heap,
             interner,
             global_env,
-            last_uncaught_error: None,
         };
         // Bootstrap evaluates the bundled R sources outside the normal
         // statement boundary. Reclaim their temporary allocations before
@@ -393,7 +388,7 @@ impl Session {
     /// failure — GNU's geterrmessage arrangement exactly, the host
     /// rendering the bytes verbatim exactly as Rscript's stderr does.
     pub fn uncaught_error_text(&self) -> Option<&str> {
-        self.last_uncaught_error.as_deref()
+        self.heap.uncaught_error_text()
     }
 
     /// Whether a non-interactive top-level error returns control to the
@@ -532,7 +527,21 @@ impl Session {
         // bytes, call attribution and traceback included.
         // When the cap prevents publication, report the original failure to
         // the host without overwriting the last admitted message.
-        let _ = self.heap.retain_error_message(&composed);
+        let rendered = match String::from_utf8(composed) {
+            Ok(text) => {
+                let _ = self
+                    .heap
+                    .retain_uncaught_error(Some(text.as_bytes()), &text);
+                text
+            }
+            Err(error) => {
+                let text = r_core::diagnostic::escape_diagnostic_bytes(error.as_bytes());
+                let _ = self
+                    .heap
+                    .retain_uncaught_error(Some(error.as_bytes()), &text);
+                text
+            }
+        };
         if let Some(base) = self.heap.packages.base_env_id {
             let entries = self.heap.conditions.error_traceback_calls.clone();
             if !entries.is_empty()
@@ -546,7 +555,13 @@ impl Session {
                 let _ = env::define_unlocked_internal(&mut self.heap, base, tb_sym, tb);
             }
         }
-        r_core::diagnostic::escape_diagnostic_bytes(&composed)
+        rendered
+    }
+
+    fn render_parse_error(&mut self, error: &ParseError) -> String {
+        let text = format!("Error: {error}\n");
+        let _ = self.heap.retain_uncaught_error(None, &text);
+        text
     }
 
     fn run_task_callbacks(&mut self, expr: ValueId, value: ValueId, ok: bool, visible: bool) {
@@ -753,14 +768,15 @@ impl Session {
                 // Rscript renders the parser's exact diagnostic after the
                 // bare `Error: ` prefix rather than the host's generic
                 // evaluation-failure fallback.
-                self.last_uncaught_error = Some(format!("Error: {error}\n"));
+                self.render_parse_error(&error);
                 return Err(SessionError::Parse(error));
             }
         };
         for expr_index in 0..script.initial.len() {
-            let expr = script
-                .expression(self, expr_index)
-                .map_err(SessionError::Parse)?;
+            let expr = script.expression(self, expr_index).map_err(|error| {
+                self.render_parse_error(&error);
+                SessionError::Parse(error)
+            })?;
             let value = match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
@@ -768,7 +784,7 @@ impl Session {
                     // clear exactly as GNU's errbuf arrangement renders
                     // before the jump — error_call still naming the
                     // raising frame.
-                    self.last_uncaught_error = Some(self.compose_uncaught_error(&signal));
+                    self.compose_uncaught_error(&signal);
                     // The error path still collects — reclaiming the
                     // unwound garbage is what lets the next expression
                     // admit again after a budget failure. Finalizer cleanup
@@ -794,7 +810,7 @@ impl Session {
             if self.heap.eval.visible
                 && let Err(signal) = self.auto_print_value(value)
             {
-                self.last_uncaught_error = Some(self.compose_uncaught_error(&signal));
+                self.compose_uncaught_error(&signal);
                 let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(signal));
@@ -842,16 +858,20 @@ impl Session {
     /// follows the script contract exactly as `eval_script`; the caller
     /// reads the heap state directly for the value snapshot.
     pub fn eval_value(&mut self, source: &str) -> Result<ValueId, SessionError> {
-        let mut script = Script::new(self, source).map_err(SessionError::Parse)?;
+        let mut script = Script::new(self, source).map_err(|error| {
+            self.render_parse_error(&error);
+            SessionError::Parse(error)
+        })?;
         let mut last = ValueId::NIL;
         for index in 0..script.initial.len() {
-            let expr = script
-                .expression(self, index)
-                .map_err(SessionError::Parse)?;
+            let expr = script.expression(self, index).map_err(|error| {
+                self.render_parse_error(&error);
+                SessionError::Parse(error)
+            })?;
             last = match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
-                    self.last_uncaught_error = Some(self.compose_uncaught_error(&signal));
+                    self.compose_uncaught_error(&signal);
                     let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                     self.drain_finalizers_into_output();
                     return Err(SessionError::Eval(signal));
@@ -903,7 +923,6 @@ impl Session {
         pending: &[ValueId],
     ) -> String {
         let composed = self.compose_uncaught_error(signal);
-        self.last_uncaught_error = Some(composed.clone());
         let _ = self.boundary_maintenance(ValueId::NIL, pending);
         append_capture_to_full(full, self.take_output_capture());
         self.drain_finalizers_into_full(full);
@@ -935,9 +954,8 @@ impl Session {
         let mut script = match Script::new(self, source) {
             Ok(expressions) => expressions,
             Err(error) => {
-                let text = format!("{error}");
-                full.append_diagnostic(&format!("Error: {text}\n"));
-                full.error = Some(text);
+                full.append_diagnostic(&self.render_parse_error(&error));
+                full.error = Some(error.0);
                 return full;
             }
         };
@@ -945,8 +963,8 @@ impl Session {
             let expr = match script.expression(self, expr_index) {
                 Ok(id) => id,
                 Err(error) => {
-                    full.append_diagnostic(&format!("Error: {error}\n"));
-                    full.error = Some(error.to_string());
+                    full.append_diagnostic(&self.render_parse_error(&error));
+                    full.error = Some(error.0);
                     return full;
                 }
             };
@@ -1021,7 +1039,16 @@ impl Session {
                     if self.catch_script_errors_enabled() {
                         continue;
                     }
-                    full.error = Some(render_eval_error(&signal));
+                    // Transfer owned text to the caller. The session only
+                    // retains the independently admitted diagnostic above.
+                    full.error = Some(match signal {
+                        RSignal::Error(EvalError::Condition(text)) => text,
+                        RSignal::Error(EvalError::ByteCondition(bytes)) => String::from_utf8(bytes)
+                            .unwrap_or_else(|error| {
+                                r_core::diagnostic::escape_diagnostic_bytes(error.as_bytes())
+                            }),
+                        other => render_eval_error(&other),
+                    });
                     return full;
                 }
             }
@@ -1111,7 +1138,8 @@ pub struct FullEval {
     /// applies to visible results only, since an invisible value crosses
     /// the boundary as nothing the host was meant to inspect.
     pub visible: bool,
-    /// GNU-rendered error text when evaluation aborted.
+    /// GNU-rendered error text when evaluation aborted. Like the output
+    /// streams, this buffer belongs to the caller and can outlive Session.
     pub error: Option<String>,
 }
 

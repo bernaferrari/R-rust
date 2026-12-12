@@ -133,6 +133,7 @@ serialize.R
 vector.R
 append.R
 namespace.R
+dynload.R
 get.R
 formals.R
 diff.R

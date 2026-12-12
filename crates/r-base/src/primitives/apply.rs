@@ -869,11 +869,10 @@ pub fn mapply_primitive(
         zero |= length == 0;
         longest = longest.max(length);
         if zero && longest != 0 {
-            return Ok(heap.alloc(RObject::List(Vec::new())));
+            // No FUN calls, but the R wrapper still assigns names.
+            longest = 0;
+            break;
         }
-    }
-    if longest == 0 || zero {
-        return Ok(heap.alloc(RObject::List(Vec::new())));
     }
 
     let real_indices = longest > i32::MAX as usize;
@@ -934,10 +933,11 @@ pub fn mapply_primitive(
         roots.protect(value);
         results.push(value);
     }
-    if lengths
-        .iter()
-        .zip(&counters)
-        .any(|(length, counter)| counter != length)
+    if longest != 0
+        && lengths
+            .iter()
+            .zip(&counters)
+            .any(|(length, counter)| counter != length)
     {
         signal_warning_with_call(
             heap,
@@ -956,21 +956,31 @@ pub fn mapply_primitive(
     if !use_names {
         return Ok(result);
     }
-    // Naming applies after simplification and therefore preserves the
-    // atomic vector or matrix produced by uniform results.
-    let source = positional[0];
-    let names = get_attrib(heap, interner, source, "names").or_else(|| {
-        if matches!(heap.object(source), Some(RObject::String(values)) if values.len() == result_count) {
-            Some(source)
-        } else {
-            None
-        }
-    });
-    let Some(names) = names.filter(|&names| vector_length(heap, names) == Some(result_count))
-    else {
-        return Ok(result);
-    };
+    // GNU mapply reads names(dots[[1L]]) after the last call to FUN.
+    // Only an unnamed character argument provides implicit labels. In
+    // particular a zero-length answer receives character(0), not NULL.
     roots.protect(result);
+    let source = positional[0];
+    let index = heap.alloc(RObject::Integer(vec![1]));
+    let first = bracket2_call(heap, interner, dots_expr, index);
+    let names_args = roots.protect(heap.alloc(RObject::Pairlist {
+        car: first,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    }));
+    let mut names = attributes::names_primitive(heap, interner, names_args, mapply_env)?;
+    if names == ValueId::NIL {
+        if !matches!(heap.object(source), Some(RObject::String(_))) {
+            return Ok(result);
+        }
+        names = if result_count == 0 {
+            heap.alloc(RObject::String(Vec::new()))
+        } else {
+            source
+        };
+    }
+    roots.protect(names);
+    let names = attributes::pad_or_check_names(heap, interner, names, result_count)?;
     if get_attrib(heap, interner, result, "dim").is_some() {
         let dimnames = heap.alloc(RObject::List(vec![ValueId::NIL, names]));
         return copy_with_attrib(heap, interner, result, "dimnames", dimnames)

@@ -102,3 +102,34 @@ fn mapply_recycling_warning_is_attributed_to_the_mapply_call() {
         )
     );
 }
+
+#[test]
+fn mapply_keeps_empty_names_and_pads_shorter_first_inputs() {
+    Session::new()
+        .eval_script(
+            r##"
+## mapply() & Map() follow usual "max-or-0-if" recycling rule and keeps
+## returning a named list in the "empty" case.
+nL0 <- setNames(list(), character()) # named empty list
+stopifnot(exprs = {
+    identical(list(), mapply(`+`, 1:3, NULL))
+    identical(nL0, mapply(paste, character(), NULL))
+    identical(nL0, mapply(paste, character(), letters))
+    identical(nL0, mapply(paste, "A", character()) )
+    identical(nL0, mapply(paste, character(), letters) )
+})
+## zero-length argument with non-zero one errored in R <= 4.1.x
+stopifnot(identical(nL0, Map(paste, "A", NULL)),
+          identical(nL0, mapply(paste, setNames(integer(), character()), 1:2)),
+          identical(list(), mapply(paste, character(), 1:3, USE.NAMES = FALSE)),
+          identical(list(), mapply(paste, c(a = 1), NULL, USE.NAMES = FALSE)),
+          identical(names(mapply(paste, letters[1:2], 1:4)), c("a", "b", NA, NA)),
+          identical(names(Map(paste, c(s = 1:2), 1:4)), c("s1", "s2", NA, NA)),
+          identical(tryCatch(Map(paste, c(a = 1L), NULL), error = conditionMessage),
+                    "'names' attribute [1] must be the same length as the vector [0]"))
+names.named0 <- function(x) { invisible(gc()); character() }
+stopifnot(identical(Map(paste, structure(integer(), class = "named0"), 1L), nL0))
+"##,
+        )
+        .unwrap();
+}

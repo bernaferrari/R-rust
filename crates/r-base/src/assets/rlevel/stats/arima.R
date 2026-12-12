@@ -87,170 +87,6 @@
     new
 }
 
-# GNU's LINPACK lattice exactly — dqrdc2/dqrsl ported with explicit scalar
-# loops so the accumulation ordering reproduces the Fortran bit-exactly.
-.blas_dnrm2 <- function(x) {
-    n <- length(x)
-    if (n < 1) return(0)
-    if (n == 1) return(abs(x[1]))
-    scale <- 0
-    ssq <- 1
-    for (i in 1:n) {
-        xi <- x[i]
-        if (xi != 0) {
-            ax <- abs(xi)
-            if (scale < ax) {
-                ssq <- 1 + ssq * (scale / ax)^2
-                scale <- ax
-            } else {
-                ssq <- ssq + (ax / scale)^2
-            }
-        }
-    }
-    scale * sqrt(ssq)
-}
-.blas_ddot <- function(x, y) {
-    acc <- 0
-    for (i in seq_along(x)) acc <- acc + x[i] * y[i]
-    acc
-}
-# GNU's dqrdc2 exactly — Householder QR with deficiency column rotation.
-.dqrdc2 <- function(x, n, p, tol) {
-    qraux <- numeric(p)
-    work1 <- numeric(p)
-    work2 <- numeric(p)
-    jpvt <- 1:p
-    if (n > 0) {
-        for (j in 1:p) {
-            qraux[j] <- .blas_dnrm2(x[, j])
-            work1[j] <- qraux[j]
-            work2[j] <- qraux[j]
-            if (work2[j] == 0) work2[j] <- 1
-        }
-    }
-    lup <- min(n, p)
-    k <- p + 1
-    for (l in 1:lup) {
-        repeat {
-            if (l >= k || qraux[l] >= work2[l] * tol) break
-            for (i in 1:n) {
-                t <- x[i, l]
-                if (l + 1 <= p) for (j in (l + 1):p) x[i, j - 1] <- x[i, j]
-                x[i, p] <- t
-            }
-            i <- jpvt[l]
-            t <- qraux[l]
-            tt <- work1[l]
-            ttt <- work2[l]
-            if (l + 1 <= p) for (j in (l + 1):p) {
-                jpvt[j - 1] <- jpvt[j]
-                qraux[j - 1] <- qraux[j]
-                work1[j - 1] <- work1[j]
-                work2[j - 1] <- work2[j]
-            }
-            jpvt[p] <- i
-            qraux[p] <- t
-            work1[p] <- tt
-            work2[p] <- ttt
-            k <- k - 1
-        }
-        if (l != n) {
-            nrmxl <- .blas_dnrm2(x[l:n, l])
-            if (nrmxl != 0) {
-                if (x[l, l] != 0) nrmxl <- abs(nrmxl) * sign(x[l, l])
-                x[l:n, l] <- x[l:n, l] / nrmxl
-                x[l, l] <- 1 + x[l, l]
-                if (p >= l + 1) {
-                    for (j in (l + 1):p) {
-                        t <- -.blas_ddot(x[l:n, l], x[l:n, j]) / x[l, l]
-                        x[l:n, j] <- x[l:n, j] + t * x[l:n, l]
-                        if (qraux[j] != 0) {
-                            tt <- 1 - (abs(x[l, j]) / qraux[j])^2
-                            tt <- max(tt, 0)
-                            t <- tt
-                            if (abs(t) >= 1e-6) {
-                                qraux[j] <- qraux[j] * sqrt(t)
-                            } else {
-                                qraux[j] <- .blas_dnrm2(x[(l + 1):n, j])
-                                work1[j] <- qraux[j]
-                            }
-                        }
-                    }
-                }
-                qraux[l] <- x[l, l]
-                x[l, l] <- -nrmxl
-            }
-        }
-    }
-    k <- min(k - 1, n)
-    list(x = x, k = k, qraux = qraux, jpvt = jpvt)
-}
-# GNU's dqrsl job=1110 exactly — qty, b, rsd, xb arrangement.
-.dqrls_solve <- function(x, n, k, qraux, y) {
-    ju <- min(k, n - 1)
-    qty <- y
-    rsd <- numeric(n)
-    b <- numeric(k)
-    xb <- numeric(n)
-    if (ju != 0) {
-        for (j in 1:ju) {
-            if (qraux[j] != 0) {
-                temp <- x[j, j]
-                x[j, j] <- qraux[j]
-                t <- -.blas_ddot(x[j:n, j], qty[j:n]) / x[j, j]
-                qty[j:n] <- qty[j:n] + t * x[j:n, j]
-                x[j, j] <- temp
-            }
-        }
-        b[1:k] <- qty[1:k]
-        xb[1:k] <- qty[1:k]
-        kp1 <- k + 1
-        if (k < n) rsd[kp1:n] <- qty[kp1:n]
-        if (kp1 <= n) for (i in kp1:n) xb[i] <- 0
-        for (i in 1:k) rsd[i] <- 0
-        for (jj in 1:k) {
-            j <- k - jj + 1
-            if (x[j, j] != 0) {
-                b[j] <- b[j] / x[j, j]
-                if (j != 1) {
-                    t <- -b[j]
-                    b[1:(j - 1)] <- b[1:(j - 1)] + t * x[1:(j - 1), j]
-                }
-            }
-        }
-        for (jj in 1:ju) {
-            j <- ju - jj + 1
-            if (qraux[j] != 0) {
-                temp <- x[j, j]
-                x[j, j] <- qraux[j]
-                t <- -.blas_ddot(x[j:n, j], rsd[j:n]) / x[j, j]
-                rsd[j:n] <- rsd[j:n] + t * x[j:n, j]
-                t <- -.blas_ddot(x[j:n, j], xb[j:n]) / x[j, j]
-                xb[j:n] <- xb[j:n] + t * x[j:n, j]
-                x[j, j] <- temp
-            }
-        }
-    }
-    list(b = b, rsd = rsd, qty = qty, xb = xb)
-}
-# GNU's dqrls driver exactly — the QR least-squares arrangement.
-.linpack_lsq <- function(x, y, tol = 1e-7) {
-    n <- nrow(x)
-    p <- ncol(x)
-    decomp <- .dqrdc2(x, n, p, tol)
-    k <- decomp$k
-    if (k > 0) {
-        sol <- .dqrls_solve(decomp$x, n, k, decomp$qraux, y)
-        b <- numeric(p)
-        b[1:k] <- sol$b[1:k]
-        list(coefficients = b, residuals = sol$rsd, rank = k, pivot = decomp$jpvt,
-             qr = decomp$x, qraux = decomp$qraux)
-    } else {
-        list(coefficients = rep(0, p), residuals = y, rank = k, pivot = decomp$jpvt,
-             qr = decomp$x, qraux = decomp$qraux)
-    }
-}
-
 # GNU's ARIMA_CSS exactly — the conditional sum of squares recursion.
 .arima_css <- function(y, arma, phi, theta, ncond) {
     n <- length(y)
@@ -364,29 +200,13 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             dx <- diff(dx, seasonal$period, seasonal$order[2])
             dxreg <- diff(dxreg, seasonal$period, seasonal$order[2])
         }
-        # GNU's lm arrangement exactly — the LINPACK QR decomposition
-        # path's rounding exactly as lm(dx ~ dxreg - 1, na.action = na.omit)
-        # arranges the initial coefficients and their standard errors.
-        ok <- !is.na(dx)
-        if (anyNA(dxreg)) ok <- ok & apply(dxreg, 1L, function(r) !anyNA(r))
-        dx_ok <- dx[ok]
-        dxreg_ok <- dxreg[ok, , drop = FALSE]
-        if (length(dx_ok) > ncol(dxreg_ok)) {
-            fit <- .linpack_lsq(dxreg_ok, dx_ok)
-            cf <- fit$coefficients
-            rss <- sum(fit$residuals^2)
-            rdf <- length(dx_ok) - fit$rank
-            resvar <- rss / rdf
-            ses <- numeric(ncol(dxreg_ok))
-            for (j in seq_len(ncol(dxreg_ok))) {
-                Rjj <- fit$qr[j, j]
-                ses[j] <- sqrt(resvar * (1 / Rjj^2))
-            }
-        } else {
-            cf <- numeric(ncol(dxreg))
-            ses <- rep(1, ncol(dxreg))
-        }
-        init0 <- c(init0, as.numeric(cf))
+        fit <- if (length(dx) > ncol(dxreg))
+            lm(dx ~ dxreg - 1, na.action = na.omit)
+        else list(rank = 0L)
+        if (fit$rank == 0L)
+            fit <- lm(x ~ xreg - 1, na.action = na.omit)
+        init0 <- c(init0, coef(fit))
+        ses <- summary(fit)$coefficients[, 2L]
         parscale <- c(parscale, 10 * ses)
     }
     if (is.null(init)) init <- init0

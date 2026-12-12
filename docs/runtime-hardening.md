@@ -48,10 +48,28 @@ session's error state. The collector marks and updates these roots, including
 nested warning-call stacks. Scoped warning cleanup restores its creating
 session, even when another session is ambient. Two targeted tests force GC and
 switch sessions on the same thread. Calling-handler markers, tryCatch
-handler-class stacks and source-reference state are now session-owned as well. Process environment reads and timezone
-behavior still need an explicit isolation contract. Both public and legacy
-internal environment mutators enforce the default deny policy; a host that
-opts into process environment mutation still needs appropriate process isolation.
+handler-class stacks and source-reference state are now session-owned as well.
+
+## Environment and process access
+
+Each interpreter owns its environment overrides. `Sys.setenv` writes to this
+map and `Sys.unsetenv` records an explicit absence. Neither operation changes
+the host environment. This also applies to trusted native sessions. Timezone
+selection reads `TZ` through the same map. Once the parser sees a true
+`_R_USE_PIPEBIND_` value on a pipe binding attempt, that interpreter keeps the
+syntax enabled until it is dropped.
+
+A missing key can fall back to the live host environment only after a native
+host grants process access. Browser files and a path policy each disable this
+fallback, even after a grant. Android and Wasm always deny process access.
+An explicit unset masks any host value. Native startup separately reads the
+locale categories, package source retention and JIT configuration. These are
+initial settings, not a snapshot of every host variable.
+
+Native `setwd` and `source(chdir = TRUE)` require process access and can
+affect other interpreters sharing the host working directory. Use a separate
+process when that sharing is unacceptable. Browser sessions maintain a
+virtual working directory.
 
 ## Faithfulness
 
@@ -145,11 +163,6 @@ rasters; exceeding it returns a recoverable error. This budget does not include
 all renderer/transient allocations. Partial console/plot output on errors and
 complete device lifecycle semantics remain unfinished.
 
-Source-reference locations and warning/tryCatch bookkeeping now belong to the
-session. Handler cleanup restores its creating session. Embedded sessions deny
-process environment mutation by default; trusted desktop hosts can opt in.
-Process-global reads and timezone handling are still separate isolation concerns.
-
 The memory deserializer rejects vector lengths whose minimum encoded payload
 cannot fit in the input before allocating R vectors. ASCII string decoding
 checks the available bytes before reserving its buffer. Recursive object decoding
@@ -236,11 +249,6 @@ S4 table dispatch now supports unambiguous exact/ANY combinations, omitted
 trailing signature arguments, and distinct NULL/missing dispatch. Oversized
 signatures fail before registration. Ambiguous wildcard combinations still fail
 explicitly; complete class-distance selection and its diagnostics remain open.
-
-Default host capabilities now also deny process working-directory and locale
-mutations. An empty string passed to `Sys.setlocale` is a mutation request, not a
-query, and is denied too; `Sys.getlocale` remains available. This is containment,
-not a complete virtual filesystem, locale or environment snapshot per session.
 
 Interactive errors now carry partial console output and an optional plot through
 r-embed, Wasm and the browser console. Retained-scene budget errors take priority
@@ -329,14 +337,9 @@ including caller-local methods and nested paths. GNU comparisons cover field
 updates before dispatch, unknown-slot warnings, original preservation and
 custom return/error propagation. Display-list editing remains incomplete.
 
-The sequence recycling warning is now once per session, rather than once per
-process. The GraphApp directory chooser now checks the host-mutation capability.
-Timezone parsing now uses a session-owned override with unwind-safe restoration,
-instead of changing the process TZ environment or libc state. Signed TZif offsets
-and normalized calendar-field writeback were corrected, with New York winter and
-summer results checked against GNU R. Named zones still require an available
-timezone database; this does not bundle one for the browser. Process environment
-reads and opt-in process mutations remain outside complete host-state isolation.
+The sequence recycling warning fires once per session. Named timezone
+conversions use the bundled tables generated from GNU R zoneinfo, including
+New York winter and summer offsets. They leave the host timezone unchanged.
 
 `compiler::enableJIT` now controls the invocation compiler and maintains a
 session-local level. Level zero leaves new functions uncompiled; supported bodies

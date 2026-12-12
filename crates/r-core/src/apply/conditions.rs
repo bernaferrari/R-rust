@@ -90,7 +90,7 @@ pub fn make_condition(
     classes: &[&str],
     lookup: Option<(&str, &str)>,
 ) -> EvalResult {
-    let message_id = names.intern_string(text);
+    let message_id = names.intern_retained_bytes(heap, text.as_bytes())?;
     make_condition_with_message_id(heap, names, message_id, call, classes, lookup)
 }
 
@@ -106,7 +106,7 @@ pub fn make_condition_bytes(
     classes: &[&str],
     lookup: Option<(&str, &str)>,
 ) -> EvalResult {
-    let message_id = names.intern_bytes(bytes);
+    let message_id = names.intern_retained_bytes(heap, bytes)?;
     make_condition_with_message_id(heap, names, message_id, call, classes, lookup)
 }
 
@@ -275,14 +275,14 @@ fn byte_error_prefix_len(bytes: &[u8], limit: usize) -> usize {
     0
 }
 
-fn truncate_byte_error(heap: &Heap, bytes: &[u8]) -> Vec<u8> {
+fn truncate_byte_error<'a>(heap: &Heap, bytes: &'a [u8]) -> &'a [u8] {
     let budget = error_warning_length(heap).saturating_sub(1);
     let end = if bytes.len() > budget {
         byte_error_prefix_len(bytes, budget)
     } else {
         bytes.len()
     };
-    bytes[..end].to_vec()
+    &bytes[..end]
 }
 
 /// The backing errbuf stores bytes, including invalid bytes in the middle
@@ -298,6 +298,7 @@ pub(crate) fn signal_eval_error(
     error: EvalError,
     env: ValueId,
 ) -> EvalResult {
+    let _pending = heap.reserve_diagnostic(error.dynamic_capacity())?;
     let carried_call = if heap.conditions.error_call != ValueId::NIL {
         heap.conditions.error_call
     } else {
@@ -311,7 +312,7 @@ pub(crate) fn signal_eval_error(
     } else {
         carried_call
     };
-    let owned_bytes = match &error {
+    let message_bytes = match &error {
         EvalError::ByteCondition(bytes) => Some(truncate_byte_error(heap, bytes)),
         _ => None,
     };
@@ -362,7 +363,8 @@ pub(crate) fn signal_eval_error(
             None,
         )?,
         EvalError::ByteCondition(_) => {
-            let bytes = owned_bytes.as_deref().unwrap_or_default();
+            let bytes = message_bytes.unwrap_or_default();
+            names.intern_retained_bytes(heap, bytes)?;
             let message_id = names.intern_bytes_marked(bytes, crate::intern::EncMark::Unknown);
             make_condition_with_message_id(
                 heap,
@@ -395,15 +397,15 @@ pub(crate) fn signal_eval_error(
             )?
         }
     };
-    if let Some(bytes) = &owned_bytes {
+    if let Some(bytes) = message_bytes {
         heap.retain_error_message(bytes)?;
     }
     let outcome = signal_condition(heap, names, condition, env);
-    if let Some(bytes) = owned_bytes
+    if let Some(bytes) = message_bytes
         && (outcome.is_ok()
             || matches!(&outcome, Err(RSignal::RestartInvoke { args, .. }) if args.as_slice() == [condition]))
     {
-        heap.retain_error_message(&bytes)?;
+        heap.retain_error_message(bytes)?;
     }
     outcome?;
     heap.conditions.error_signaled = true;

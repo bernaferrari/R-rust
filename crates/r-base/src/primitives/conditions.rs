@@ -1343,9 +1343,7 @@ pub(super) fn stop_builtin(
             &text_bytes[..8190],
         ));
     }
-    let growth = text_bytes
-        .len()
-        .saturating_sub(heap.error_message_bytes().len());
+    let growth = heap.error_message_growth(text_bytes.len());
     heap.check_allocation(text_bytes.capacity() + growth, 1)?;
     heap.retain_error_message(&text_bytes)?;
     // GNU's do_stop attribution exactly: the condition carries the
@@ -1376,6 +1374,7 @@ pub(super) fn stop_builtin(
         }
     }
     if r_core::apply::has_condition_handlers(heap) {
+        let _pending = heap.reserve_diagnostic(text_bytes.capacity())?;
         let call = if show_call {
             r_core::apply::condition_call(heap, names)
         } else {

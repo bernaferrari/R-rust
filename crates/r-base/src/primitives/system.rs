@@ -16,6 +16,28 @@ pub(super) fn require_host_process(heap: &Heap) -> Result<(), EvalError> {
     }
 }
 
+/// Build an R-requested child process with the session's environment.
+/// Apply values directly to the child, so shell metacharacters in a value
+/// stay literal. A call-specific system2(env=...) assignment still wins.
+pub(super) fn child_command(
+    heap: &Heap,
+    program: &str,
+) -> Result<std::process::Command, EvalError> {
+    require_host_process(heap)?;
+    let mut command = std::process::Command::new(program);
+    for (name, value) in &heap.io.env_vars {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            continue;
+        }
+        if let Some(value) = value {
+            command.env(name, value);
+        } else {
+            command.env_remove(name);
+        }
+    }
+    Ok(command)
+}
+
 /// `tempfile()`: a unique non-existent path inside the system tempdir —
 /// process id plus a counter makes collision impossible within the session
 /// exactly as GNU's pattern randomization does across sessions.
@@ -247,9 +269,7 @@ pub fn system2_primitive(
             }
         })
         .unwrap_or(false);
-    let output = std::process::Command::new(&command)
-        .args(&cmd_args)
-        .output();
+    let output = child_command(heap, &command)?.args(&cmd_args).output();
     match output {
         Ok(result) => {
             if capture {
@@ -306,8 +326,8 @@ pub fn path_expand_primitive(
     Ok(heap.alloc(RObject::String(expanded)))
 }
 
-/// Run a command capturing stdout trimmed — the system identity shells
-/// share exactly.
+/// Host identity and locale probes query the host itself. In particular,
+/// a session PATH must never redirect the runtime's own tools.
 fn run_command_output(heap: &Heap, cmd: &str, args: &[&str]) -> Result<String, std::io::Error> {
     if !heap.io.host_process_allowed() {
         return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -641,7 +661,7 @@ pub(super) fn system_builtin(
         .first()
         .and_then(|v| string_operand(heap, interner, *v))
         .unwrap_or_default();
-    let (stdout, status) = std::process::Command::new("sh")
+    let (stdout, status) = child_command(heap, "sh")?
         .arg("-c")
         .arg(&command)
         .output()

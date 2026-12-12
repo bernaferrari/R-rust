@@ -143,18 +143,19 @@ pub(crate) fn dtrsl(a: &[f64], lda: i32, n: i32, x: &mut [f64], job: i32) -> i32
                 for j in 0..n_u {
                     let mut tmp = x[j];
                     for c in 0..j {
-                        tmp -= a[j + c * lda_u] * x[c];
+                        tmp = crate::blas_madd(-a[j + c * lda_u], x[c], tmp);
                     }
                     let ajj = a[j + j * lda_u];
                     x[j] = tmp / ajj;
                 }
             }
             2 => {
-                // solve T*x = b, T upper triangular: backward
+                // dtrsl.f updates each row by descending column via daxpy.
+                // Changing that order changes the L-BFGS-B search direction.
                 for j in (0..n_u).rev() {
                     let mut tmp = x[j];
-                    for c in (j + 1)..n_u {
-                        tmp -= a[j + c * lda_u] * x[c];
+                    for c in ((j + 1)..n_u).rev() {
+                        tmp = crate::blas_madd(-a[j + c * lda_u], x[c], tmp);
                     }
                     let ajj = a[j + j * lda_u];
                     x[j] = tmp / ajj;

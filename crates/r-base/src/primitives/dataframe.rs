@@ -504,8 +504,10 @@ pub fn data_frame_primitive(
         let mut is_frame = classes
             .as_ref()
             .is_some_and(|classes| classes.iter().any(|name| name == "data.frame"));
+        // I(data.frame(...)) must first reach as.data.frame.AsIs,
+        // which wraps the frame as a single column before splicing.
         if let Some(classes) = classes
-            && !is_frame
+            && (!is_frame || classes.first().is_some_and(|name| name == "AsIs"))
         {
             for cls in &classes {
                 let method_sym = interner.intern_symbol(&format!("as.data.frame.{cls}"));
@@ -953,6 +955,9 @@ pub(super) fn data_frame_column_rows(
     interner: &SymbolInterner,
     value: ValueId,
 ) -> usize {
+    if let Some((rows, _)) = data_frame_shape(heap, interner, value) {
+        return rows;
+    }
     if let Some(dim) = get_attrib(heap, interner, value, "dim")
         && let Some(RObject::Integer(dims)) = heap.object(dim)
         && let Some(&rows) = dims.first()

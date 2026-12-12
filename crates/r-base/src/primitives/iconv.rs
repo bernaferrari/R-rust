@@ -64,6 +64,8 @@ fn input_unit_size(codec: Codec) -> usize {
     }
 }
 
+const EXTENDED_UTF32: bool = cfg!(any(target_os = "macos", target_arch = "wasm32"));
+
 /// Decode one input unit at `pos`, answering the scalar value and the
 /// byte count consumed. Invalid or incomplete sequences answer None —
 /// the caller's substitution lattice decides how many bytes to skip.
@@ -108,11 +110,9 @@ fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
             } else {
                 (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
             };
-            // GNU's conversion accepts the mechanical range glibc encodes —
-            // values past the Unicode ceiling convert exactly as U+110000
-            // does in the pinned invalid32 case — while surrogates and
-            // values the UTF-8 layout cannot represent are invalid.
-            if (0xD800..0xE000).contains(&value) || value > 0x1FFFFF {
+            // Browser byte contracts use the pinned macOS oracle's historical
+            // UTF-32 ranges. Keep the wire values as integers, never as char.
+            if (0xD800..0xE000).contains(&value) || (!EXTENDED_UTF32 && value > 0x1FFFFF) {
                 None
             } else {
                 Some((value, 4))
@@ -278,7 +278,7 @@ fn decode_utf8_unit(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
 fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
     match codec {
         Codec::Utf8 => {
-            encode_utf8_scalar(scalar, out);
+            encode_utf8_wire(scalar, out);
             true
         }
         Codec::Latin1 => {
@@ -332,14 +332,21 @@ fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
                 push16(0xD800 + ((v >> 10) as u16), out);
                 push16(0xDC00 + ((v & 0x3FF) as u16), out);
                 true
+            } else if EXTENDED_UTF32 {
+                // The pinned Apple converter replaces positive out-of-range
+                // values and writes the low word for signed-negative input.
+                let unit = if scalar > i32::MAX as u32 {
+                    scalar as u16
+                } else {
+                    u16::from(b'?')
+                };
+                push16(unit, out);
+                true
             } else {
                 false
             }
         }
         Codec::Utf32LE | Codec::Utf32BE => {
-            if scalar > 0x1FFFFF {
-                return false;
-            }
             if codec == Codec::Utf32LE {
                 out.extend_from_slice(&scalar.to_le_bytes());
             } else {
@@ -352,7 +359,7 @@ fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
 
 /// Mechanical UTF-8 encoding — covering the extended range GNU's
 /// conversion lattice accepts for UTF-32 input past the Unicode ceiling.
-fn encode_utf8_scalar(scalar: u32, out: &mut Vec<u8>) {
+fn encode_utf8_wire(scalar: u32, out: &mut Vec<u8>) {
     if scalar < 0x80 {
         out.push(scalar as u8);
     } else if scalar < 0x800 {
@@ -362,11 +369,24 @@ fn encode_utf8_scalar(scalar: u32, out: &mut Vec<u8>) {
         out.push(0xE0 | (scalar >> 12) as u8);
         out.push(0x80 | ((scalar >> 6) & 0x3F) as u8);
         out.push(0x80 | (scalar & 0x3F) as u8);
-    } else {
+    } else if scalar <= 0x1FFFFF {
         out.push(0xF0 | (scalar >> 18) as u8);
         out.push(0x80 | ((scalar >> 12) & 0x3F) as u8);
         out.push(0x80 | ((scalar >> 6) & 0x3F) as u8);
         out.push(0x80 | (scalar & 0x3F) as u8);
+    } else if scalar <= i32::MAX as u32 {
+        // Historical five- and six-byte forms from UTF-32 input only.
+        let (lead, count) = if scalar < 0x4000000 {
+            (0xF8, 4)
+        } else {
+            (0xFC, 5)
+        };
+        out.push(lead | (scalar >> (6 * count)) as u8);
+        for shift in (0..count).rev() {
+            out.push(0x80 | ((scalar >> (6 * shift)) & 0x3F) as u8);
+        }
+    } else {
+        out.push(b'?');
     }
 }
 
@@ -384,86 +404,123 @@ enum SubMode {
     C99,
 }
 
-/// One element's conversion exactly as GNU's per-string loop arranges —
-/// answering the converted bytes, or None when an unsubstituted failure
-/// voids the whole element.
-fn convert_element(
-    input: &[u8],
+fn reserve_shape<T>(heap: &Heap, values: &mut Vec<T>, len: usize) -> Result<usize, EvalError> {
+    heap.check_allocation(len, size_of::<T>())?;
+    values
+        .try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(values.capacity(), size_of::<T>())?;
+    Ok(values.capacity() * size_of::<T>())
+}
+
+struct Conversion<'a> {
     from: Codec,
     to: Codec,
     sub: SubMode,
-    sub_text: &[u8],
-) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    let unit = input_unit_size(from);
-    let from_is_utf8 = from == Codec::Utf8;
-    while pos < input.len() {
-        let decoded = decode_unit(from, input, pos);
-        let convertible = match decoded {
-            Some((scalar, _)) => {
-                let mut scratch = Vec::new();
-                if encode_unit(to, scalar, &mut scratch) {
-                    Some(scratch)
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
-        if let Some(bytes) = convertible {
-            out.extend_from_slice(&bytes);
-            pos += decoded.map(|(_, n)| n).unwrap_or(1);
-            continue;
+    sub_text: &'a [u8],
+}
+
+impl Conversion<'_> {
+    /// Count and write using the same substitution rules. A late unconverted
+    /// unit with sub=NA discards the whole prefix, so admit only a successful
+    /// conversion. The final list or character vector is still live off-heap.
+    fn element(
+        &self,
+        heap: &Heap,
+        shape_bytes: usize,
+        input: &[u8],
+        scratch: &mut Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, EvalError> {
+        let mut len = 0usize;
+        if !self.emit(input, scratch, |bytes| {
+            len = len.saturating_add(bytes.len())
+        }) {
+            return Ok(None);
         }
-        // Conversion failure — GNU's substitution lattice exactly.
-        match sub {
-            SubMode::None => return None,
-            SubMode::Unicode | SubMode::C99 if from_is_utf8 => {
-                // Per-character substitution: decode the valid input
-                // character the output codec refused.
-                if let Some((scalar, clen)) = decode_utf8_unit(input, pos) {
-                    if sub == SubMode::Unicode {
-                        if scalar < 65536 {
-                            out.extend_from_slice(format!("<U+{:04X}>", scalar as u16).as_bytes());
-                        } else {
-                            out.extend_from_slice(format!("<U+{:04X}>", scalar).as_bytes());
-                        }
-                    } else if scalar < 65536 {
-                        out.extend_from_slice(format!("\\u{:04x}", scalar as u16).as_bytes());
-                    } else {
-                        out.extend_from_slice(format!("\\U{:08x}", scalar).as_bytes());
-                    }
-                    pos += clen;
-                } else {
-                    // Invalid input where a character was expected — the
-                    // byte loop's granularity exactly, emitting nothing.
-                    pos += 1;
-                }
-            }
-            SubMode::Byte => {
-                for _ in 0..unit {
-                    if pos >= input.len() {
-                        break;
-                    }
-                    out.extend_from_slice(format!("<{:02x}>", input[pos]).as_bytes());
-                    pos += 1;
-                }
-            }
-            _ => {
-                // Literal substitution written per input byte exactly as
-                // GNU's loop arranges — "" dropping the bytes entirely.
-                for _ in 0..unit {
-                    if pos >= input.len() {
-                        break;
-                    }
-                    out.extend_from_slice(sub_text);
-                    pos += 1;
-                }
-            }
-        }
+        heap.check_allocation(shape_bytes.saturating_add(len), 1)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        heap.check_allocation(shape_bytes.saturating_add(out.capacity()), 1)?;
+        self.emit(input, scratch, |bytes| out.extend_from_slice(bytes));
+        debug_assert_eq!(out.len(), len);
+        Ok(Some(out))
     }
-    Some(out)
+
+    fn emit(&self, input: &[u8], scratch: &mut Vec<u8>, mut emit: impl FnMut(&[u8])) -> bool {
+        use std::io::Write as _;
+        let Self {
+            from,
+            to,
+            sub,
+            sub_text,
+        } = *self;
+        let mut pos = 0usize;
+        let unit = input_unit_size(from);
+        let from_is_utf8 = from == Codec::Utf8;
+        while pos < input.len() {
+            scratch.clear();
+            if let Some((scalar, width)) = decode_unit(from, input, pos)
+                && encode_unit(to, scalar, scratch)
+            {
+                emit(scratch);
+                pos += width;
+                continue;
+            }
+            // Conversion failure — GNU's substitution lattice exactly.
+            match sub {
+                SubMode::None => return false,
+                SubMode::Unicode | SubMode::C99 if from_is_utf8 => {
+                    // Per-character substitution: decode the valid input
+                    // character the output codec refused.
+                    if let Some((scalar, clen)) = decode_utf8_unit(input, pos) {
+                        if sub == SubMode::Unicode {
+                            write!(scratch, "<U+{scalar:04X}>")
+                        } else if scalar < 65536 {
+                            write!(scratch, "\\u{scalar:04x}")
+                        } else {
+                            write!(scratch, "\\U{scalar:08x}")
+                        }
+                        .expect("writing to a Vec is infallible");
+                        emit(scratch);
+                        pos += clen;
+                    } else {
+                        // Invalid input where a character was expected — the
+                        // byte loop's granularity exactly, emitting nothing.
+                        pos += 1;
+                    }
+                }
+                SubMode::Byte => {
+                    for _ in 0..unit {
+                        if pos >= input.len() {
+                            break;
+                        }
+                        let byte = input[pos];
+                        let hex = b"0123456789abcdef";
+                        emit(&[
+                            b'<',
+                            hex[usize::from(byte >> 4)],
+                            hex[usize::from(byte & 15)],
+                            b'>',
+                        ]);
+                        pos += 1;
+                    }
+                }
+                _ => {
+                    // Literal substitution written per input byte exactly as
+                    // GNU's loop arranges — "" dropping the bytes entirely.
+                    for _ in 0..unit {
+                        if pos >= input.len() {
+                            break;
+                        }
+                        emit(sub_text);
+                        pos += 1;
+                    }
+                }
+            }
+        }
+        true
+    }
 }
 
 /// GNU's EncodeString escaping exactly as the embedded-NUL diagnostic
@@ -583,18 +640,12 @@ pub(super) fn iconv_builtin(
 
     let from_text = interner.utf8_text(from_id).to_string();
     let to_text = interner.utf8_text(to_id).to_string();
-    let sub_bytes = interner.string_bytes(sub_id);
-    let (sub_mode, sub_text): (SubMode, Vec<u8>) = if sub_bytes == b"\0NA" {
-        (SubMode::None, Vec::new())
-    } else {
-        let text: Vec<u8> = sub_bytes.to_vec();
-        let mode = match text.as_slice() {
-            b"byte" => SubMode::Byte,
-            b"Unicode" => SubMode::Unicode,
-            b"c99" => SubMode::C99,
-            _ => SubMode::Literal,
-        };
-        (mode, text)
+    let sub_mode = match interner.string_bytes(sub_id) {
+        b"\0NA" => SubMode::None,
+        b"byte" => SubMode::Byte,
+        b"Unicode" => SubMode::Unicode,
+        b"c99" => SubMode::C99,
+        _ => SubMode::Literal,
     };
 
     let x_len = match heap.object(x) {
@@ -606,8 +657,16 @@ pub(super) fn iconv_builtin(
     // The output shape exactly as GNU allocates it — character output
     // duplicating the input's length, raw output a list, the attribute
     // chain shallow-copied onto either.
-    let mut out_strings: Vec<r_core::intern::InternedStr> = Vec::with_capacity(x_len);
-    let mut out_list: Vec<ValueId> = Vec::with_capacity(x_len);
+    let mut out_strings: Vec<r_core::intern::InternedStr> = Vec::new();
+    let mut out_list: Vec<ValueId> = Vec::new();
+    let shape_bytes = if to_raw {
+        reserve_shape(heap, &mut out_list, x_len)?
+    } else {
+        reserve_shape(heap, &mut out_strings, x_len)?
+    };
+    // A single buffer for all elements and both passes. The longest
+    // individual escape is the ten-byte C99 form.
+    let mut scratch = Vec::with_capacity(10);
     let na_string = interner.intern_string("\0NA");
 
     // Parse the caller's names once but defer errors until a nonmissing
@@ -662,7 +721,13 @@ pub(super) fn iconv_builtin(
             ))
             .into());
         };
-        match convert_element(input, source, target, sub_mode, &sub_text) {
+        let conversion = Conversion {
+            from: source,
+            to: target,
+            sub: sub_mode,
+            sub_text: interner.string_bytes(sub_id),
+        };
+        match conversion.element(heap, shape_bytes, input, &mut scratch)? {
             None => {
                 if to_raw {
                     // GNU duplicates a raw list before conversion, leaving
@@ -697,7 +762,12 @@ pub(super) fn iconv_builtin(
                     } else {
                         EncMark::Unknown
                     };
-                    let id = interner.intern_bytes_marked(&bytes, enc);
+                    let id = interner.intern_bytes_marked_checked(
+                        heap,
+                        &bytes,
+                        enc,
+                        shape_bytes.saturating_add(bytes.capacity()),
+                    )?;
                     out_strings.push(id);
                 }
             }

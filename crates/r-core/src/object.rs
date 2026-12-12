@@ -128,6 +128,14 @@ pub struct ConnectionIdentity {
     pub cell: Rc<dyn Any>,
 }
 
+/// A process-local resource with a portable symbol tag. Only the tag and
+/// R attributes may cross a serialization boundary. Resource payloads must
+/// not contain untraced heap references.
+pub struct TaggedResource {
+    pub tag: &'static str,
+    pub payload: Box<dyn Any>,
+}
+
 /// Portable fields of an external pointer. Deserialization preserves the R
 /// objects it references and, like GNU, never restores a process address.
 #[derive(Clone, Copy, Debug)]

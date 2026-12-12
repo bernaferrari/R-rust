@@ -116,7 +116,7 @@ fn names_length_error(given: usize, target: usize) -> EvalError {
     ))
 }
 
-fn pad_or_check_names(
+pub(super) fn pad_or_check_names(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
