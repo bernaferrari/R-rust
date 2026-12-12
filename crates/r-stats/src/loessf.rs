@@ -1006,7 +1006,7 @@ pub fn lowesc(l: &mut [f64], n: usize) -> (f64, f64, f64) {
 /// lowesw — the bisquare robustness weights exactly as the Fortran arranges:
 /// the median absolute residual scaled by 6 (the even-count pair averaged
 /// and scaled by 3), weights (1-(r/cmad)²)² inside the threshold and zero
-/// beyond, the machine-epsilon floor preserving zero-residual weight one.
+/// beyond, the minimum normal scale and the two endpoint cutoffs from lowesw.
 pub fn lowesw(resid: &[f64]) -> Vec<f64> {
     let n = resid.len();
     if n == 0 {
@@ -1027,21 +1027,22 @@ pub fn lowesw(resid: &[f64]) -> Vec<f64> {
         } else {
             6.0 * rwp[pi[nh]]
         };
-        if cmad <= 0.0 {
-            // zero residuals — weights one exactly as the floor arranges
+        if cmad < f64::MIN_POSITIVE {
             return vec![1.0; n];
         }
-        let mut out = vec![0.0f64; n];
-        for i in 0..n {
-            let r = resid[i].abs() / cmad;
-            out[i] = if r < 1.0 {
-                let t = 1.0 - r * r;
-                t * t
-            } else {
-                0.0
-            };
-        }
-        out
+        rw.into_iter()
+            .map(|abs_resid| {
+                if abs_resid > cmad * 0.999 {
+                    0.0
+                } else if abs_resid > cmad * 0.001 {
+                    let r = abs_resid / cmad;
+                    let t = 1.0 - r * r;
+                    t * t
+                } else {
+                    1.0
+                }
+            })
+            .collect()
     }
 }
 
@@ -1636,5 +1637,22 @@ mod tests {
                 "actual={actual:?} oracle={oracle:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod lowesw_tests {
+    use super::lowesw;
+
+    #[test]
+    fn bisquare_cutoffs_are_strict_and_preserve_tiny_scales() {
+        // Median 1 and cmad 6 put both exact cutoffs in the sample.
+        let r = [0.0, -0.006, 0.0061, 1.0, 1.0, 1.0, -5.994, 5.995, 10.0];
+        let w = lowesw(&r);
+        assert_eq!(&w[..2], &[1.0, 1.0]);
+        assert!(w[2] < 1.0);
+        assert!(w[6] > 0.0);
+        assert_eq!(&w[7..], &[0.0, 0.0]);
+        assert_eq!(lowesw(&[f64::from_bits(1); 3]), [1.0; 3]);
     }
 }

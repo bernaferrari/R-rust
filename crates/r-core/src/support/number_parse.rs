@@ -71,19 +71,73 @@ fn loss(mantissa: f64, exact: i32) -> Result<bool, ParsedNumber> {
         Ok(false)
     }
 }
-fn power_factor(mut exponent: u64, base: f64, reciprocal: bool) -> f64 {
-    let mut factor = 1.0;
-    let mut power = base;
+// Keep one grammar for both LDOUBLE formats. Only the intermediate
+// arithmetic differs, including the compiler's contraction on arm64.
+use super::extended::{Extended, USE_EXTENDED};
+
+trait Mantissa: Copy {
+    fn new(value: f64) -> Self;
+    fn digit(self, base: f64, digit: u8) -> Self;
+    fn times(self, value: Self) -> Self;
+    fn over(self, value: Self) -> Self;
+    fn finish(self, check_range: bool) -> f64;
+}
+
+impl Mantissa for f64 {
+    fn new(value: f64) -> Self {
+        value
+    }
+    fn digit(self, base: f64, digit: u8) -> Self {
+        libm::fma(self, base, f64::from(digit))
+    }
+    fn times(self, value: Self) -> Self {
+        self * value
+    }
+    fn over(self, value: Self) -> Self {
+        self / value
+    }
+    fn finish(self, _: bool) -> f64 {
+        self
+    }
+}
+
+impl Mantissa for Extended {
+    fn new(value: f64) -> Self {
+        Self::from_unsigned(value)
+    }
+    fn digit(self, base: f64, digit: u8) -> Self {
+        let mut value = self.product(Self::new(base));
+        value.add_finite(f64::from(digit));
+        value
+    }
+    fn times(self, value: Self) -> Self {
+        self.product(value)
+    }
+    fn over(self, value: Self) -> Self {
+        self.quotient(value)
+    }
+    fn finish(self, check_range: bool) -> f64 {
+        self.to_f64(check_range)
+    }
+}
+
+fn power_factor<T: Mantissa>(mut exponent: u64, base: f64, reciprocal: bool) -> T {
+    // In R_strtod5, p2 is double even when fac and p10 are LDOUBLE.
+    if base == 2.0 && exponent >= 1024 {
+        return T::new(f64::INFINITY);
+    }
+    let mut factor = T::new(1.0);
+    let mut power = T::new(base);
     while exponent != 0 {
         if exponent & 1 != 0 {
-            if reciprocal {
-                factor /= power;
+            factor = if reciprocal {
+                factor.over(power)
             } else {
-                factor *= power;
-            }
+                factor.times(power)
+            };
         }
         exponent >>= 1;
-        power *= power;
+        power = power.times(power);
     }
     factor
 }
@@ -93,6 +147,14 @@ fn power_factor(mut exponent: u64, base: f64, reciprocal: bool) -> f64 {
 /// `exact=0` permits loss; `NA_INTEGER` warns; other nonzero values reject it.
 /// No warning, allocation of R objects, native FFI or callback occurs here.
 pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> ParsedNumber {
+    if USE_EXTENDED {
+        parse_with::<Extended>(input, decimal, allow_na, exact)
+    } else {
+        parse_with::<f64>(input, decimal, allow_na, exact)
+    }
+}
+
+fn parse_with<T: Mantissa>(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> ParsedNumber {
     let input = input.split(|byte| *byte == 0).next().unwrap_or_default();
     let mut cursor = 0;
     while input.get(cursor).is_some_and(|byte| whitespace(*byte)) {
@@ -123,7 +185,7 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
             };
         }
     }
-    let mut mantissa = 0.0;
+    let mut mantissa = T::new(0.0);
     if input.len() - cursor > 2
         && input.get(cursor) == Some(&b'0')
         && matches!(input.get(cursor + 1), Some(b'x' | b'X'))
@@ -132,7 +194,7 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
         let mut fractional_bits = None::<i64>;
         while let Some(byte) = input.get(cursor) {
             if let Some(digit) = hex_digit(*byte) {
-                mantissa = 16.0 * mantissa + f64::from(digit);
+                mantissa = mantissa.digit(16.0, digit);
                 if let Some(bits) = &mut fractional_bits {
                     *bits = bits.saturating_add(4);
                 }
@@ -145,7 +207,7 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
             }
             cursor += 1;
         }
-        let accuracy_loss = match loss(mantissa, exact) {
+        let accuracy_loss = match loss(mantissa.finish(false), exact) {
             Ok(loss) => loss,
             Err(rejected) => return rejected,
         };
@@ -157,22 +219,22 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
             };
             power = parsed;
         }
-        if mantissa != 0.0 {
+        if mantissa.finish(false) != 0.0 {
             if let Some(bits) = fractional_bits.filter(|bits| *bits > 0) {
                 if power.saturating_sub(bits) < -122 {
-                    mantissa /= power_factor(bits as u64, 2.0, false);
+                    mantissa = mantissa.over(power_factor(bits as u64, 2.0, false));
                 } else {
                     power -= bits;
                 }
             }
             if power < 0 {
-                mantissa /= power_factor(power.unsigned_abs(), 2.0, false);
+                mantissa = mantissa.over(power_factor(power.unsigned_abs(), 2.0, false));
             } else {
-                mantissa *= power_factor(power as u64, 2.0, false);
+                mantissa = mantissa.times(power_factor(power as u64, 2.0, false));
             }
         }
         return ParsedNumber {
-            value: sign * mantissa,
+            value: sign * mantissa.finish(false),
             consumed: cursor,
             accuracy_loss,
         };
@@ -180,17 +242,14 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
     let mut digits = 0_i64;
     let mut power = 0_i64;
     while let Some(byte @ b'0'..=b'9') = input.get(cursor) {
-        // Pinned GNU's compiled decimal accumulator contracts 10*ans+digit
-        // to one rounded operation. Spell it explicitly so Wasm and native
-        // retain the same long-mantissa behavior without compiler FP flags.
-        mantissa = libm::fma(mantissa, 10.0, f64::from(*byte - b'0'));
+        mantissa = mantissa.digit(10.0, *byte - b'0');
         digits = digits.saturating_add(1);
         cursor += 1;
     }
     if input.get(cursor) == Some(&decimal) {
         cursor += 1;
         while let Some(byte @ b'0'..=b'9') = input.get(cursor) {
-            mantissa = libm::fma(mantissa, 10.0, f64::from(*byte - b'0'));
+            mantissa = mantissa.digit(10.0, *byte - b'0');
             digits = digits.saturating_add(1);
             power = power.saturating_sub(1);
             cursor += 1;
@@ -199,7 +258,7 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
     if digits == 0 {
         return ParsedNumber::rejected(false);
     }
-    let accuracy_loss = match loss(mantissa, exact) {
+    let accuracy_loss = match loss(mantissa.finish(false), exact) {
         Ok(loss) => loss,
         Err(rejected) => return rejected,
     };
@@ -214,19 +273,19 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
     // sequence of divisions, rather than replacing it with powi/libm.
     if power.saturating_add(digits) < -300 {
         for _ in 0..digits {
-            mantissa /= 10.0;
+            mantissa = mantissa.over(T::new(10.0));
         }
         power = power.saturating_add(digits);
     }
     if power < -307 {
-        mantissa *= power_factor(power.unsigned_abs(), 10.0, true);
+        mantissa = mantissa.times(power_factor(power.unsigned_abs(), 10.0, true));
     } else if power < 0 {
-        mantissa /= power_factor(power.unsigned_abs(), 10.0, false);
-    } else if mantissa != 0.0 {
-        mantissa *= power_factor(power as u64, 10.0, false);
+        mantissa = mantissa.over(power_factor(power.unsigned_abs(), 10.0, false));
+    } else if mantissa.finish(false) != 0.0 {
+        mantissa = mantissa.times(power_factor(power as u64, 10.0, false));
     }
     ParsedNumber {
-        value: sign * mantissa,
+        value: sign * mantissa.finish(true),
         consumed: cursor,
         accuracy_loss,
     }
@@ -270,43 +329,86 @@ mod tests {
                 continue;
             }
             let input = bytes(columns[0]);
-            let parsed = parse_number(&input, b'.', false, 0);
-            assert!(parsed.consumed <= input.len());
-            let actual = if input[parsed.consumed..]
-                .iter()
-                .all(|byte| whitespace(*byte))
-            {
-                parsed.value
-            } else {
-                NA_REAL
+            check_coercion::<f64>(&input, &bytes(columns[2]));
+            // The table records the binary64 build. These are the only
+            // different rows when R_strtod5 runs with 64-bit significands.
+            let extended = match input.as_slice() {
+                b"0.99999999999999978" | b"0.99999999999999977" | b"0.99999999999999979" => {
+                    0x3fef_ffff_ffff_fffe_u64.to_le_bytes()
+                }
+                b"1e-308" => 0x0007_30d6_7819_e8d2_u64.to_le_bytes(),
+                _ => bytes(columns[2]).try_into().unwrap(),
             };
-            let expected =
-                f64::from_bits(u64::from_le_bytes(bytes(columns[2]).try_into().unwrap()));
-            if expected.is_nan() {
-                assert!(actual.is_nan(), "{:?}", String::from_utf8_lossy(&input));
-                assert_eq!(is_na_bits(actual), is_na_bits(expected));
-            } else {
-                assert_eq!(
-                    actual.to_bits(),
-                    expected.to_bits(),
-                    "{:?}",
-                    String::from_utf8_lossy(&input)
-                );
-            }
+            check_coercion::<Extended>(&input, &extended);
+        }
+    }
+    fn check_coercion<T: Mantissa>(input: &[u8], bits: &[u8]) {
+        let parsed = parse_with::<T>(input, b'.', false, 0);
+        assert!(parsed.consumed <= input.len());
+        let actual = if input[parsed.consumed..]
+            .iter()
+            .all(|byte| whitespace(*byte))
+        {
+            parsed.value
+        } else {
+            NA_REAL
+        };
+        let expected = f64::from_le_bytes(bits.try_into().unwrap());
+        if expected.is_nan() {
+            assert!(actual.is_nan(), "{:?}", String::from_utf8_lossy(input));
+            assert_eq!(is_na_bits(actual), is_na_bits(expected));
+        } else {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
         }
     }
     #[test]
     fn bounded_gnu_parser_preserves_original_near_two_underflow_and_exact_modes() {
-        for (input, bits, consumed) in [
-            (b"1.9999999999999998".as_slice(), 2.0_f64.to_bits(), 18),
-            (b"1e-308", 0x0007_30d6_7819_e8d1, 6),
-            (b"0x1p-1074", 0, 9),
-            (b"0x1.2.3", 18.1875_f64.to_bits(), 7),
-            (b"0x.", 0, 3),
+        // Pinned util.c/R_strtod5, compiled with binary64 and independently
+        // evaluated with MPFR at x87 precision, rounding after each operation.
+        for (input, ordinary, wide) in [
+            (
+                "1.9999999999999998",
+                2.0_f64.to_bits(),
+                0x3fff_ffff_ffff_ffff,
+            ),
+            ("1e-308", 0x0007_30d6_7819_e8d1, 0x0007_30d6_7819_e8d2),
+            ("0x1p-1074", 0, 0),
+            ("0x1.2.3", 18.1875_f64.to_bits(), 18.1875_f64.to_bits()),
+            ("0x.", 0, 0),
+            (
+                "0.045350212095058476",
+                0x3fa7_3824_9ba1_3fcb,
+                0x3fa7_3824_9ba1_3fca,
+            ),
+            (
+                "4.64906012307645596e-240",
+                0x0e3e_ffff_ffff_fffc,
+                0x0e3f_0000_0000_0000,
+            ),
+            (
+                "2.850864888117265e-306",
+                0x0080_03fb_f3e4_1615,
+                0x0080_03fb_f3e4_1618,
+            ),
+            ("1.20e308", 0x7fe5_5c57_6d81_572a, 0x7fe5_5c57_6d81_5726),
         ] {
-            let result = parse_number(input, b'.', false, 0);
-            assert_eq!(result.value.to_bits(), bits);
-            assert_eq!(result.consumed, consumed);
+            let input = input.as_bytes();
+            for (result, bits) in [
+                (parse_with::<f64>(input, b'.', false, 0), ordinary),
+                (parse_with::<Extended>(input, b'.', false, 0), wide),
+                (
+                    parse_number(input, b'.', false, 0),
+                    if USE_EXTENDED { wide } else { ordinary },
+                ),
+            ] {
+                assert_eq!(result.value.to_bits(), bits);
+                assert_eq!(result.consumed, input.len());
+            }
         }
         for input in [
             b"9007199254740993".as_slice(),

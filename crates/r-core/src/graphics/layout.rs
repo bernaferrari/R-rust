@@ -12,6 +12,8 @@
 //! din/csi/cin/cra/cxy queries. Everything else stays in the plain
 //! override map.
 
+mod convert;
+
 use std::sync::Arc;
 
 /// The parameter-value shape exactly as the old world's ParValue — GNU
@@ -114,6 +116,8 @@ pub struct LayoutState {
     last_figure: i32,
     // Figure transform in dev units: [ax, bx, ay, by].
     fig2dev: [f64; 4],
+    // User window to figure transform. Zero until a window is mapped.
+    win2fig: [f64; 4],
     // Figure margins.
     mar: [f64; 4],
     mai: [f64; 4],
@@ -161,6 +165,7 @@ impl Default for LayoutState {
             current_figure: 1,
             last_figure: 1,
             fig2dev: [0.0; 4],
+            win2fig: [0.0; 4],
             mar: [5.1, 4.1, 4.1, 2.1],
             mai: [0.0; 4],
             m_units: MarginUnits::Lines,

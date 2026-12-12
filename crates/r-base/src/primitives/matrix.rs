@@ -1726,7 +1726,7 @@ pub fn matrix_ops_primitive(
             for j in 0..bc {
                 let mut sum = 0.0;
                 for k in 0..ac {
-                    sum += a[k * ar + i] * b[j * br + k];
+                    sum = r_stats::blas_madd(a[k * ar + i], b[j * br + k], sum);
                 }
                 out[j * ar + i] = sum;
             }
@@ -1859,7 +1859,7 @@ pub fn matrix_ops_primitive(
                         } else {
                             xb[k * br + j]
                         };
-                        sum += av * bv;
+                        sum = r_stats::blas_madd(av, bv, sum);
                     }
                     out[j * out_r + i] = sum;
                 }
@@ -1924,7 +1924,7 @@ pub fn matrix_ops_primitive(
             for j in 0..nc {
                 let mut sum = 0.0;
                 for k in 0..nr {
-                    sum += vals[i * nr + k] * vals[j * nr + k];
+                    sum = r_stats::blas_madd(vals[i * nr + k], vals[j * nr + k], sum);
                 }
                 out[j * nc + i] = sum;
             }
@@ -1936,7 +1936,7 @@ pub fn matrix_ops_primitive(
             for j in 0..nr {
                 let mut sum = 0.0;
                 for k in 0..nc {
-                    sum += vals[k * nr + i] * vals[k * nr + j];
+                    sum = r_stats::blas_madd(vals[k * nr + i], vals[k * nr + j], sum);
                 }
                 out[j * nr + i] = sum;
             }

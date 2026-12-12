@@ -332,31 +332,30 @@ use primitive_ids::{
     FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL, FORMALS,
     FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO, GCTORTURE,
     GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETTEXT, GETWD, GL,
-    GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREPRAW, GREY_FN, GRID_FN,
-    GSUB, GT, GZCON, GZFILE, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL,
-    IDENTITY_FN, IDIV, IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE,
-    INTERNAL, INTERRUPTS_SUSPENDED, INTERSECT, INTTOUTF8, INVISIBLE, INVOKE_RESTART, IQR_FN,
-    IS_ARRAY, IS_ATOMIC, IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN,
-    IS_ENVIRONMENT, IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE,
-    IS_INTEGER_FN, IS_LANGUAGE, IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX,
-    IS_METHODS_DISPATCH_ON, IS_NA, IS_NAN, IS_NULL, IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED,
-    IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE, IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE,
-    IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN, KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH,
-    L10N_INFO, LAPPLY, LAYOUT, LAZYLOADDBFETCH, LBETA, LBFGSB_FIT, LCHOOSE, LE, LENGTH,
-    LENGTH_ASSIGN, LENGTHS, LEVELS, LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS, LIBRARY,
-    LINES_FN, LIST, LIST_DIRS, LIST_FILES, LIST2ENV, LOAD, LOCAL_FN, LOCK_BINDING,
-    LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P, LOG2, LOG10, LOGICAL_CTOR, LOGLIN_FIT, LOWESS, LS, LT,
-    MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES, MAKE_UNIQUE, MAP_FN, MAPPLY, MATCH, MATCHARG, MATCHCALL,
-    MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN, MEDIAN, MEM_COMPRESS, MEM_DECOMPRESS,
-    MEMORY_PROFILE, MERGE_DF, MESSAGE_FN, METHODS, MIN, MISSING_FN, MOD, MOD_C, MODE_FN, MTEXT,
-    MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS, NCHAR, NCOL, NCOL_FN, NE, NEGATE,
-    NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT, NROW, NROW_FN,
-    NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT, OPTIONS_FN,
-    OR, ORDER_FN, ORDERED_FN, OUTER, PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN, PARENT_ENV,
-    PARENT_ENV_SET, PARENT_FRAME, PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY,
-    PCHISQ, PCRE_CONFIG, PDF_FN, PEXP, PF, PGAMMA, PGEOM, PHYPER, PIE_FN, PIPE_FN, PLOT_FN,
-    PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX, PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN, POLYGON_FN,
-    POLYROOT, POS_TO_ENV, POSTSCRIPT_FN, POW, PPOIS, PREDICT_FN, PRETTY_FN, PRETTYNUM,
+    GLOBALENV, GRAY_FN, GREGEXPR, GREP, GREPL, GREPRAW, GREY_FN, GRID_FN, GSUB, GT, GZCON, GZFILE,
+    HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN, IDIV, IF, IFELSE,
+    IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL, INTERRUPTS_SUSPENDED,
+    INTERSECT, INTTOUTF8, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC, IS_CALL,
+    IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT, IS_EXPRESSION,
+    IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN, IS_LANGUAGE,
+    IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX, IS_METHODS_DISPATCH_ON, IS_NA, IS_NAN, IS_NULL,
+    IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED, IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE,
+    IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE, IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN,
+    KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH, L10N_INFO, LAPPLY, LAYOUT, LAZYLOADDBFETCH, LBETA,
+    LBFGSB_FIT, LCHOOSE, LE, LENGTH, LENGTH_ASSIGN, LENGTHS, LEVELS, LEVELS_ASSIGN, LFACTORIAL,
+    LGAMMAFN, LIB_PATHS, LIBRARY, LINES_FN, LIST, LIST_DIRS, LIST_FILES, LIST2ENV, LOAD, LOCAL_FN,
+    LOCK_BINDING, LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P, LOG2, LOG10, LOGICAL_CTOR, LOGLIN_FIT,
+    LOWESS, LS, LT, MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES, MAKE_UNIQUE, MAP_FN, MAPPLY, MATCH,
+    MATCHARG, MATCHCALL, MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN, MEDIAN, MEM_COMPRESS,
+    MEM_DECOMPRESS, MEMORY_PROFILE, MERGE_DF, MESSAGE_FN, METHODS, MIN, MISSING_FN, MOD, MOD_C,
+    MODE_FN, MTEXT, MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS, NCHAR, NCOL, NCOL_FN, NE,
+    NEGATE, NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT, NROW,
+    NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT,
+    OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, OUTER, PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN,
+    PARENT_ENV, PARENT_ENV_SET, PARENT_FRAME, PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM,
+    PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN, PEXP, PF, PGAMMA, PGEOM, PHYPER, PIE_FN, PIPE_FN,
+    PLOT_FN, PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX, PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN,
+    POLYGON_FN, POLYROOT, POS_TO_ENV, POSTSCRIPT_FN, POW, PPOIS, PREDICT_FN, PRETTY_FN, PRETTYNUM,
     PRIMITIVE_FN, PRIMTRACE, PRIMUNTRACE, PRINT, PRINT_DEFERRED_WARNINGS, PROC_TIME, PROD,
     PROP_TABLE, PSIGAMMA, PSORT, PT, PTUKEY, PUNIF, PUSH_BACK_LENGTH, PWEIBULL, QBETA, QBINOM,
     QCAUCHY, QCHISQ, QEXP, QF, QGAMMA, QGEOM, QHYPER, QNBINOM, QNORM, QPOIS, QR_APPLY, QR_FACTOR,
@@ -368,26 +367,26 @@ use primitive_ids::{
     RHYPER, RLNORM, RLOGIS, RM, RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET,
     ROWMEANS, ROWNAMES, ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE,
     RPORT_ISNAMESPACELOADED, RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION,
-    RSMIRNOV, RT, RUG_FN, RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAPPLY, SAVE, SAVE_RDS, SCAN, SD,
-    SEARCH_FN, SEARCHPATHS, SEGMENTS_FN, SEQ, SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE,
-    SET_SEED, SETCLASS, SETDIFF, SETEQUAL, SETERRMESSAGE, SETNAMES, SETWD, SHORT_AND, SHORT_OR,
-    SIGN, SIGNIF, SIN, SINGLE, SINH, SINK, SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT,
-    SORT_LIST, SORTED_FPASS, SOURCE, SPLINE_EVAL, SPLINE_FIT, SPLIT, SPRINTF, SQRT,
-    STANDARDGENERIC, STARTSWITH, STDERR_CONN, STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP,
-    STOPIFNOT, STORAGE_MODE, STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRUCTURE,
-    STRWRAP, SUB, SUB_FN, SUBSET, SUBSET_ASSIGN, SUBSET_DF, SUBSET2_ASSIGN, SUBSTITUTE_FN, SUBSTR,
-    SUM, SUMMARY_FN, SUPERASSIGN, SUPPRESS_MESSAGES, SUPPRESS_WARNINGS, SVD_FACTOR, SVG_FN, SWITCH,
-    SYS_CALL, SYS_CHMOD, SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE, SYS_GETPID,
-    SYS_INFO, SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK, SYS_SETENV, SYS_SETLOCALE,
-    SYS_SOURCE, SYS_TIME, SYS_UMASK, SYS_UNSETENV, SYS_WHICH, SYSTEM, SYSTEM_FILE, SYSTEM_TIME,
-    SYSTEM2, TABLE, TABULATE, TAIL_FN, TAILCALL, TAN, TANH_F, TANPI, TAPPLY, TCROSSPROD, TEMPDIR,
-    TEMPFILE, TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS, TOSTRING, TOUPPER,
-    TRACEMEM, TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART, TRYCATCH, TSP,
-    TSP_ASSIGN, TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST, UNLOCK_BINDING,
-    UNNAME, UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC, VALIDOBJECT,
-    VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEIGHTED_MEAN, WHICH, WHICH_MAX,
-    WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE, WRAP_META,
-    WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM, XZFILE,
+    RSMIRNOV, RT, RUG_FN, RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN,
+    SEARCHPATHS, SEGMENTS_FN, SEQ, SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE, SET_SEED,
+    SETCLASS, SETDIFF, SETEQUAL, SETERRMESSAGE, SETNAMES, SETWD, SHORT_AND, SHORT_OR, SIGN, SIGNIF,
+    SIN, SINGLE, SINH, SINK, SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST,
+    SORTED_FPASS, SOURCE, SPLINE_EVAL, SPLINE_FIT, SPLIT, SPRINTF, SQRT, STANDARDGENERIC,
+    STARTSWITH, STDERR_CONN, STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP, STOPIFNOT, STORAGE_MODE,
+    STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRUCTURE, STRWRAP, SUB, SUB_FN, SUBSET,
+    SUBSET_ASSIGN, SUBSET_DF, SUBSET2_ASSIGN, SUBSTITUTE_FN, SUBSTR, SUM, SUMMARY_FN, SUPERASSIGN,
+    SUPPRESS_MESSAGES, SUPPRESS_WARNINGS, SVD_FACTOR, SVG_FN, SWITCH, SYS_CALL, SYS_CHMOD,
+    SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE, SYS_GETPID, SYS_INFO,
+    SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK, SYS_SETENV, SYS_SETLOCALE, SYS_SOURCE,
+    SYS_TIME, SYS_UMASK, SYS_UNSETENV, SYS_WHICH, SYSTEM, SYSTEM_FILE, SYSTEM_TIME, SYSTEM2, TABLE,
+    TABULATE, TAIL_FN, TAILCALL, TAN, TANH_F, TANPI, TAPPLY, TCROSSPROD, TEMPDIR, TEMPFILE,
+    TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS, TOSTRING, TOUPPER, TRACEMEM,
+    TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART, TRYCATCH, TSP, TSP_ASSIGN,
+    TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST, UNLOCK_BINDING, UNNAME,
+    UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC, VALIDOBJECT, VALIDUTF8,
+    VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEIGHTED_MEAN, WHICH, WHICH_MAX, WHICH_MIN, WHILE,
+    WITH, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE, WRAP_META, WRITEBIN,
+    WRITECHAR, WRITELINES, XTABS, XTFRM, XZFILE,
 };
 use primitive_ids::{
     BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX,
@@ -976,7 +975,7 @@ fn call_delegated_primitive(
         NAMES => names_primitive(heap, interner, args, caller_env),
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         DOLLAR => dollar_primitive(heap, interner, args, caller_env),
-        LAPPLY | SAPPLY => apply_family(heap, interner, id, args, caller_env),
+        LAPPLY => apply_family(heap, interner, args, caller_env),
         SEQ => seq_primitive_attributed(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
         MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id, args, caller_env),
@@ -1147,8 +1146,6 @@ fn call_delegated_primitive(
         SEGMENTS_FN => segments_primitive(heap, interner, args, caller_env),
         ABLINE_FN => abline_primitive(heap, interner, args, caller_env),
         POLYGON_FN => polygon_primitive(heap, interner, args, caller_env),
-        GRCONVERTX => grconvert_primitive(heap, interner, args, caller_env, true),
-        GRCONVERTY => grconvert_primitive(heap, interner, args, caller_env, false),
         TSP => attrib_getter(heap, interner, args, caller_env, "tsp"),
         ARRAY => array_primitive(heap, interner, args, caller_env),
         STRSPLIT => strsplit_primitive(heap, interner, args, caller_env),
@@ -1687,7 +1684,7 @@ fn call_primitive_cold(
         NAMES => names_primitive(heap, interner, args, caller_env),
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         DOLLAR => dollar_primitive(heap, interner, args, caller_env),
-        LAPPLY | SAPPLY => apply_family(heap, interner, id, args, caller_env),
+        LAPPLY => apply_family(heap, interner, args, caller_env),
         UNLIST => unlist_internal_primitive(heap, interner, args, caller_env),
         ISLISTFACTOR => islistfactor_primitive(heap, interner, args, caller_env),
         FILE_CHOOSE => {
@@ -3086,6 +3083,9 @@ fn call_primitive_cold(
             let (mbcs, utf8, latin1, codeset) = match heap.io.native_encoding {
                 r_core::locale::NativeEncoding::Utf8 => (1, 1, 0, "UTF-8"),
                 r_core::locale::NativeEncoding::Latin1 => (0, 0, 1, "ISO8859-1"),
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                r_core::locale::NativeEncoding::Ascii => (0, 0, 0, "ANSI_X3.4-1968"),
+                #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
                 r_core::locale::NativeEncoding::Ascii => (0, 0, 0, "US-ASCII"),
             };
             let entries: Vec<(&str, ValueId)> = vec![
@@ -3300,8 +3300,6 @@ fn call_primitive_cold(
         SEGMENTS_FN => segments_primitive(heap, interner, args, caller_env),
         ABLINE_FN => abline_primitive(heap, interner, args, caller_env),
         POLYGON_FN => polygon_primitive(heap, interner, args, caller_env),
-        GRCONVERTX => grconvert_primitive(heap, interner, args, caller_env, true),
-        GRCONVERTY => grconvert_primitive(heap, interner, args, caller_env, false),
         RM => environment::rm_builtin(heap, interner, args, caller_env),
         AS_VECTOR => coercion::as_vector_builtin(heap, interner, args, caller_env),
         AS_CHARACTER => {
@@ -3322,7 +3320,17 @@ fn call_primitive_cold(
             {
                 return Ok(dispatched);
             }
-            coerce_character(heap, interner, operands[0])
+            match heap.object(operands[0]) {
+                Some(RObject::Closure { .. }) => Err(EvalError::TypeError(
+                    "cannot coerce type 'closure' to vector of type 'character'",
+                )
+                .into()),
+                Some(RObject::Environment { .. }) => Err(EvalError::TypeError(
+                    "cannot coerce type 'environment' to vector of type 'character'",
+                )
+                .into()),
+                _ => coerce_character(heap, interner, operands[0]),
+            }
         }
         TSP => attrib_getter(heap, interner, args, caller_env, "tsp"),
         TSP_ASSIGN => attributes::tsp_assign_builtin(heap, interner, args, caller_env),
@@ -4200,6 +4208,19 @@ fn call_primitive_cold(
         }
         EXTERNAL_GRAPHICS => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            if let Some(registration) = native_registration_of(heap, operands[0])
+                && registration.package == "graphics"
+                && matches!(registration.symbol, "C_convertX" | "C_convertY")
+            {
+                let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
+                return r_graphics::grconvert_external(
+                    heap,
+                    interner,
+                    rest,
+                    caller_env,
+                    registration.symbol == "C_convertX",
+                );
+            }
             if let Some(registration) = native_registration_of(heap, operands[0])
                 && registration.package == "graphics"
                 && matches!(registration.symbol, "C_strWidth" | "C_strHeight")

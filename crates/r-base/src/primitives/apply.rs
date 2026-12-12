@@ -1,15 +1,6 @@
 use super::*;
 
-/// `lapply(x, f)` / `sapply(x, f)` — apply a closure to each element.
-/// Atomic vectors box elements as length-one vectors (GNU exactly); list
-/// elements pass through unboxed. Application reuses the closure machinery
-/// through a synthetic argument pairlist — the element is already a value,
-/// and vector values self-evaluate when the argument promise forces.
-/// sapply simplifies homogeneous length-one results into a vector, GNU's
-/// canonical simplification shape.
-/// GNU's as.list coercion for the apply family exactly — functions
-/// iterate as c(formals(x), list(body(x))) exactly as as.list dispatches;
-/// primitives carry NULL bodies so they iterate the single body element.
+/// Collect the values passed to an apply callback.
 pub fn apply_sequence_elements(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -60,7 +51,6 @@ pub fn apply_sequence_elements(
 pub fn apply_family(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -77,8 +67,6 @@ pub fn apply_family(
     // GNU's variadic forwarding exactly — the trailing operands ride
     // every application behind the element exactly as lapply's ...
     // arranges, their tags carrying the named matching lattice.
-    let mut simplify = None;
-    let mut use_names = None;
     let mut extra_nodes: Vec<(ValueId, ValueId)> = Vec::new();
     {
         let mut cursor = args;
@@ -93,23 +81,6 @@ pub fn apply_family(
             };
             position += 1;
             if position > 2 {
-                if op == SAPPLY
-                    && let Some(RObject::Symbol { name, .. }) = heap.object(tag)
-                {
-                    match interner.symbol_name(*name) {
-                        "simplify" => {
-                            simplify = Some(car);
-                            cursor = next;
-                            continue;
-                        }
-                        "USE.NAMES" => {
-                            use_names = Some(car);
-                            cursor = next;
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
                 let promise = if matches!(heap.object(car), Some(RObject::Promise { .. })) {
                     car
                 } else {
@@ -172,78 +143,17 @@ pub fn apply_family(
     }
     // Iteration names ride the output exactly as GNU's apply family —
     // pairlist inputs contribute their tags.
-    let use_char_names = if let Some(expr) = use_names {
-        let v = eval(heap, interner, expr, caller_env)?;
-        let v = force_if_promise(heap, interner, v)?;
-        logical_scalar(heap, v)
-    } else {
-        op == SAPPLY
-    };
-    let iter_names = iteration_names_impl(heap, interner, x, use_char_names);
-    let stamp_names =
-        |heap: &mut Heap, interner: &mut SymbolInterner, result: ValueId| -> EvalResult {
-            if !iter_names.is_empty() {
-                let interned: Vec<_> = iter_names
-                    .iter()
-                    .map(|n| interner.intern_string(n))
-                    .collect();
-                let names_obj = heap.alloc(RObject::String(interned));
-                return copy_with_attrib(heap, interner, result, "names", names_obj)
-                    .map_err(Into::into);
-            }
-            Ok(result)
-        };
-    if op == LAPPLY {
-        let list = heap.alloc(RObject::List(results));
-        return stamp_names(heap, interner, list);
+    let iter_names = iteration_names_impl(heap, interner, x, false);
+    let list = heap.alloc(RObject::List(results));
+    if iter_names.is_empty() {
+        return Ok(list);
     }
-    // GNU's simplify arrangement exactly — simplify=FALSE keeps the list
-    // lattice with the names stamped exactly as lapply arranges.
-    let simplify_flag = if let Some(expr) = simplify {
-        let v = eval(heap, interner, expr, caller_env)?;
-        let v = force_if_promise(heap, interner, v)?;
-        !matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.as_slice() == [0])
-    } else {
-        true
-    };
-    if !simplify_flag {
-        let list = heap.alloc(RObject::List(results));
-        return stamp_names(heap, interner, list);
-    }
-    // sapply simplification: homogeneous length-one atomic results unbox
-    // into a single vector of the common type; anything else stays a list.
-    let result_count = results.len();
-    let first_result_names = results
-        .first()
-        .and_then(|first| get_attrib(heap, interner, *first, "names"))
-        .unwrap_or(ValueId::NIL);
-    let simplified = simplify_sapply(heap, interner, results)?;
-    if get_attrib(heap, interner, simplified, "dim").is_some() {
-        // GNU simplify2array uses names(x[[1]]) for the first dimension
-        // and names(answer) for the final dimension. For the matrix case
-        // here the final dimension is the column dimension.
-        let column_names = if !iter_names.is_empty() && iter_names.len() == result_count {
-            let interned: Vec<_> = iter_names
-                .iter()
-                .map(|name| interner.intern_string(name))
-                .collect();
-            heap.alloc(RObject::String(interned))
-        } else {
-            ValueId::NIL
-        };
-        if first_result_names != ValueId::NIL || column_names != ValueId::NIL {
-            let dimnames = heap.alloc(RObject::List(vec![first_result_names, column_names]));
-            return copy_with_attrib(heap, interner, simplified, "dimnames", dimnames)
-                .map_err(RSignal::from);
-        }
-        return Ok(simplified);
-    }
-    let out_len = vector_length(heap, simplified).unwrap_or(0);
-    if !iter_names.is_empty() && iter_names.len() == out_len {
-        stamp_names(heap, interner, simplified)
-    } else {
-        Ok(simplified)
-    }
+    let names = iter_names
+        .iter()
+        .map(|n| interner.intern_string(n))
+        .collect();
+    let names = heap.alloc(RObject::String(names));
+    copy_with_attrib(heap, interner, list, "names", names).map_err(Into::into)
 }
 
 /// GNU's factor-decode lattice exactly — factor-classed results simplify

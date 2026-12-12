@@ -4,6 +4,7 @@
 //! The old world re-exports these until its deletion.
 
 pub mod colors;
+pub mod extended;
 pub mod identifier;
 pub mod number_parse;
 pub mod sort;

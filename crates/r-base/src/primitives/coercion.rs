@@ -410,6 +410,14 @@ pub fn coerce_character(
             .collect();
         return Ok(heap.alloc(RObject::String(out)));
     }
+    coerce_character_storage(heap, interner, value)
+}
+
+pub(super) fn coerce_character_storage(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> EvalResult {
     // Character coercion uses DBL_DIG precision. Preserve NA as a
     // missing string until an output operation explicitly renders it.
     if let Some(RObject::Complex(values)) = heap.object(value) {

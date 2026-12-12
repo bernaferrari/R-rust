@@ -1,5 +1,6 @@
 use super::*;
 use r_core::intern::EncMark;
+use r_core::locale::NativeEncoding;
 
 /// GNU's iconv exactly as sysutils.c arranges it — the portable codec
 /// lattice covering the Unicode and single-byte encodings the pinned
@@ -15,6 +16,7 @@ enum Codec {
     /// through the transliteration table before failing exactly as
     /// libiconv arranges.
     AsciiTranslit,
+    AsciiTranslitC,
     Utf16LE,
     Utf16BE,
     Utf32LE,
@@ -23,15 +25,26 @@ enum Codec {
 
 /// Normalize an encoding name exactly as GNU's aliases arrange — "UTF8"
 /// folding to "UTF-8", the latin1 spellings sharing one codec, the empty
-/// string answering the native UTF-8 representation rport always uses.
-fn normalize_codec(name: &str) -> Option<Codec> {
+/// string selecting the current session encoding.
+fn normalize_codec(name: &str, native: NativeEncoding) -> Option<Codec> {
     let lower: String = name.chars().map(|c| c.to_ascii_lowercase()).collect();
     match lower.as_str() {
-        "" | "utf-8" | "utf8" => Some(Codec::Utf8),
+        "" => Some(match native {
+            NativeEncoding::Ascii => Codec::Ascii,
+            NativeEncoding::Latin1 => Codec::Latin1,
+            NativeEncoding::Utf8 => Codec::Utf8,
+        }),
+        "utf-8" | "utf8" => Some(Codec::Utf8),
         "latin1" | "latin-1" | "iso_8859-1" | "iso8859-1" | "iso-8859-1" | "cp1252" => {
             Some(Codec::Latin1)
         }
-        "ascii" | "us-ascii" => Some(Codec::Ascii),
+        "ascii" | "us-ascii" | "ansi_x3.4-1968" => Some(Codec::Ascii),
+        "ascii//translit" | "us-ascii//translit"
+            if cfg!(all(target_os = "linux", target_env = "gnu"))
+                && native == NativeEncoding::Ascii =>
+        {
+            Some(Codec::AsciiTranslitC)
+        }
         "ascii//translit" | "us-ascii//translit" => Some(Codec::AsciiTranslit),
         "utf-16le" | "utf16le" | "ucs-2le" => Some(Codec::Utf16LE),
         "utf-16be" | "utf16be" | "ucs-2be" => Some(Codec::Utf16BE),
@@ -58,7 +71,7 @@ fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
     match codec {
         Codec::Utf8 => decode_utf8_unit(bytes, pos),
         Codec::Latin1 => bytes.get(pos).map(|b| (*b as u32, 1)),
-        Codec::Ascii | Codec::AsciiTranslit => match bytes.get(pos) {
+        Codec::Ascii | Codec::AsciiTranslit | Codec::AsciiTranslitC => match bytes.get(pos) {
             Some(b) if *b < 0x80 => Some((*b as u32, 1)),
             _ => None,
         },
@@ -105,6 +118,29 @@ fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
                 Some((value, 4))
             }
         }
+    }
+}
+
+/// The Latin-1 subset of glibc's locale/C-translit.h.in. The C locale
+/// uses a question mark when the scalar has no transliteration.
+fn c_locale_translit(scalar: u32) -> &'static str {
+    match scalar {
+        0xA0 => " ",
+        0xA9 => "(C)",
+        0xAB => "<<",
+        0xAD => "-",
+        0xAE => "(R)",
+        0xB5 => "u",
+        0xB8 => ",",
+        0xBB => ">>",
+        0xBC => " 1/4 ",
+        0xBD => " 1/2 ",
+        0xBE => " 3/4 ",
+        0xC6 => "AE",
+        0xD7 => "x",
+        0xDF => "ss",
+        0xE6 => "ae",
+        _ => "?",
     }
 }
 
@@ -261,9 +297,12 @@ fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
                 false
             }
         }
-        Codec::AsciiTranslit => {
+        Codec::AsciiTranslit | Codec::AsciiTranslitC => {
             if scalar <= 0x7F {
                 out.push(scalar as u8);
+                true
+            } else if codec == Codec::AsciiTranslitC {
+                out.extend_from_slice(c_locale_translit(scalar).as_bytes());
                 true
             } else if let Some(mapped) = translit_latin1(scalar) {
                 out.extend_from_slice(mapped.as_bytes());
@@ -496,7 +535,22 @@ pub(super) fn iconv_builtin(
 
     // GNU's iconvlist path — NULL x lists the portable codec catalog.
     if x == ValueId::NIL {
-        return Ok(heap.alloc(RObject::List(Vec::new())));
+        let catalog = [
+            "ASCII",
+            "US-ASCII",
+            "UTF-8",
+            "UTF-16LE",
+            "UTF-16BE",
+            "UTF-32LE",
+            "UTF-32BE",
+            "ISO-8859-1",
+            "latin1",
+        ];
+        let names = catalog
+            .iter()
+            .map(|name| interner.intern_string(name))
+            .collect();
+        return Ok(heap.alloc(RObject::String(names)));
     }
 
     let scalar_string =
@@ -543,15 +597,11 @@ pub(super) fn iconv_builtin(
         (mode, text)
     };
 
-    let is_raw_list = matches!(heap.object(x), Some(RObject::List(_)));
     let x_len = match heap.object(x) {
         Some(RObject::String(vals)) => vals.len(),
         Some(RObject::List(items)) => items.len(),
         _ => return Err(EvalError::Condition("'x' must be a character vector".to_string()).into()),
     };
-    if !is_raw_list && !matches!(heap.object(x), Some(RObject::String(_))) {
-        return Err(EvalError::Condition("'x' must be a character vector".to_string()).into());
-    }
 
     // The output shape exactly as GNU allocates it — character output
     // duplicating the input's length, raw output a list, the attribute
@@ -560,97 +610,64 @@ pub(super) fn iconv_builtin(
     let mut out_list: Vec<ValueId> = Vec::with_capacity(x_len);
     let na_string = interner.intern_string("\0NA");
 
-    // Codec validation is lazy exactly as GNU arranges — the conversion
-    // descriptor opens on the first convertible element, so empty input
-    // and NA-only input pass through even with unknown encoding names.
-    let mut codecs_checked: Option<(Codec, Codec)> = None;
-
+    // Parse the caller's names once but defer errors until a nonmissing
+    // element needs conversion. Only explicit 'from' overrides every mark.
+    let from = normalize_codec(&from_text, heap.io.native_encoding);
+    let to = normalize_codec(&to_text, heap.io.native_encoding);
     for i in 0..x_len {
-        // Element extraction — raw lists carry raw vectors or NULL;
-        // anything else is GNU's exact error.
-        let (input_bytes, input_mark): (Vec<u8>, EncMark) = if is_raw_list {
-            let items = match heap.object(x) {
-                Some(RObject::List(items)) => items.clone(),
-                _ => Vec::new(),
-            };
-            let el = items[i];
-            match heap.object(el) {
-                Some(RObject::Nil) | None => {
-                    if to_raw {
-                        out_list.push(ValueId::NIL);
-                    } else {
-                        out_strings.push(na_string);
+        let (input, mark_in, raw_input) = match heap.object(x) {
+            Some(RObject::List(items)) => {
+                let element = items[i];
+                match heap.object(element) {
+                    Some(RObject::Nil) | None => (None, EncMark::Unknown, ValueId::NIL),
+                    Some(RObject::Raw(bytes)) => {
+                        (Some(bytes.as_slice()), EncMark::Unknown, element)
                     }
-                    continue;
-                }
-                Some(RObject::Raw(bytes)) => (bytes.clone(), EncMark::Unknown),
-                _ => {
-                    return Err(EvalError::Condition(
-                        "'x' must be a character vector or a list of NULL or raw vectors"
-                            .to_string(),
-                    )
-                    .into());
+                    _ => {
+                        return Err(EvalError::Condition(
+                            "'x' must be a character vector or a list of NULL or raw vectors"
+                                .to_string(),
+                        )
+                        .into());
+                    }
                 }
             }
-        } else {
-            let vals = match heap.object(x) {
-                Some(RObject::String(vals)) => vals.clone(),
-                _ => Vec::new(),
-            };
-            let id = vals[i];
-            let bytes = interner.string_bytes(id);
-            if bytes == b"\0NA" {
-                if to_raw {
-                    out_list.push(ValueId::NIL);
-                } else {
-                    out_strings.push(na_string);
-                }
-                continue;
+            Some(RObject::String(values)) => {
+                let id = values[i];
+                let bytes = interner.string_bytes(id);
+                (
+                    (bytes != b"\0NA").then_some(bytes),
+                    interner.enc_mark(id),
+                    ValueId::NIL,
+                )
             }
-            (bytes.to_vec(), interner.enc_mark(id))
+            _ => unreachable!(),
         };
-
-        // Resolve the conversion exactly as GNU's per-element lattice —
-        // encoding marks override the native default when from = "".
-        let effective_from_name: String = if !is_raw_list && from_text.is_empty() {
-            match input_mark {
-                EncMark::Utf8 => "UTF-8".to_string(),
-                EncMark::Latin1 => "latin1".to_string(),
-                _ => from_text.clone(),
+        let Some(input) = input else {
+            if to_raw {
+                out_list.push(ValueId::NIL);
+            } else {
+                out_strings.push(na_string);
             }
-        } else {
-            from_text.clone()
+            continue;
         };
-        let codecs = if let Some(pair) = codecs_checked {
-            pair
-        } else {
-            let from_codec = normalize_codec(&effective_from_name);
-            let to_codec = normalize_codec(&to_text);
-            match (from_codec, to_codec) {
-                (Some(f), Some(t)) => {
-                    codecs_checked = Some((f, t));
-                    (f, t)
-                }
-                _ => {
-                    return Err(EvalError::Condition(format!(
-                        "unsupported conversion from '{}' to '{}'",
-                        if effective_from_name.is_empty() && !from_text.is_empty() {
-                            from_text.clone()
-                        } else {
-                            effective_from_name.clone()
-                        },
-                        to_text
-                    ))
-                    .into());
-                }
-            }
+        let (source, source_name) = match (from_text.is_empty(), mark_in) {
+            (true, EncMark::Utf8) => (Some(Codec::Utf8), "UTF-8"),
+            (true, EncMark::Latin1) => (Some(Codec::Latin1), "latin1"),
+            _ => (from, from_text.as_str()),
         };
-
-        let converted = convert_element(&input_bytes, codecs.0, codecs.1, sub_mode, &sub_text);
-        match converted {
+        let (Some(source), Some(target)) = (source, to) else {
+            return Err(EvalError::Condition(format!(
+                "unsupported conversion from '{source_name}' to '{to_text}'"
+            ))
+            .into());
+        };
+        match convert_element(input, source, target, sub_mode, &sub_text) {
             None => {
                 if to_raw {
-                    out_list.push(ValueId::NIL);
+                    // GNU duplicates a raw list before conversion, leaving
+                    // failed entries unchanged. Character input starts NULL.
+                    out_list.push(raw_input);
                 } else {
                     out_strings.push(na_string);
                 }
@@ -664,7 +681,7 @@ pub(super) fn iconv_builtin(
                     // can never carry NUL bytes, the diagnostic escaping
                     // the content as EncodeString arranges.
                     if bytes.contains(&0) {
-                        let latin1_marked = mark && matches!(codecs.1, Codec::Latin1);
+                        let latin1_marked = mark && matches!(target, Codec::Latin1);
                         let escaped = encode_string_for_nul_diagnostic(&bytes, latin1_marked);
                         return Err(EvalError::ByteCondition(
                             format!("embedded nul in string: '{}'", escaped).into_bytes(),
@@ -672,7 +689,7 @@ pub(super) fn iconv_builtin(
                         .into());
                     }
                     let enc = if mark {
-                        match codecs.1 {
+                        match target {
                             Codec::Utf8 => EncMark::Utf8,
                             Codec::Latin1 => EncMark::Latin1,
                             _ => EncMark::Unknown,

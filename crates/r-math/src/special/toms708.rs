@@ -43,10 +43,11 @@ const M_LN_SQRT_2PI: f64 = 0.918938533204672741780329736406;
 const M_SQRT_PI: f64 = 1.772453850905516027298167483341;
 const M_LN2: f64 = 0.693147180559945309417232121458;
 
-// R_Log1_Exp(x)
+// TOMS 708 uses its own rexpm1 approximation for log complements.
+// The generic mathlib macro rounds differently in the upper beta tail.
 fn r_log1_exp(x: f64) -> f64 {
     if x > -M_LN2 {
-        log(-expm1(x))
+        log(-rexpm1(x))
     } else {
         log1p(-exp(x))
     }
@@ -716,7 +717,7 @@ fn bpser(
 
     if a0 >= 1.0 {
         // 1 <= a0 <= b0
-        let z = a * log(x) - betaln(a, b);
+        let z = fma(a, log(x), -betaln(a, b));
         ans = if log_p { z - log(a) } else { exp(z) / a };
     } else {
         let t: f64;
@@ -761,7 +762,7 @@ fn bpser(
                     u += log(cc);
                 }
 
-                let z = a * log(x) - u;
+                let z = fma(a, log(x), -u);
                 b0 += -1.0; // => b0 in (0, 7)
                 let apb = a0 + b0;
                 if apb > 1.0 {
@@ -780,7 +781,7 @@ fn bpser(
         } else {
             // a0 < 1 < 8 <= b0
             u = gamln1(a0) + algdiv(a0, b0);
-            let z = a * log(x) - u;
+            let z = fma(a, log(x), -u);
             if log_p {
                 ans = z + log(a0 / a);
             } else {
@@ -828,7 +829,7 @@ fn bpser(
             ans = ML_NEGINF;
         }
     } else if a * sum > -1.0 {
-        ans *= a * sum + 1.0;
+        ans *= fma(a, sum, 1.0);
     } else {
         ans = 0.0;
     }
@@ -1297,8 +1298,9 @@ fn bgrat(
     }
 
     // COMPUTATION OF THE EXPANSION
-    let log_r = log(b) + log1p(gam1(b)) + b * log(z) + nu * lnx;
-    let log_u = log_r - (algdiv(b, a) + b * log(nu));
+    // Keep the two products fused through the log-scale cancellation.
+    let log_r = fma(nu, lnx, fma(b, log(z), log(b) + log1p(gam1(b))));
+    let log_u = log_r - fma(b, log(nu), algdiv(b, a));
     let u = exp(log_u);
 
     if log_u == ML_NEGINF {
@@ -1402,7 +1404,7 @@ fn grat_r(a: f64, x: f64, log_r: f64, eps: f64) -> f64 {
             }
         }
 
-        let j = a * x * ((sum / 6.0 - 0.5 / (a + 2.0)) * x + 1.0 / (a + 1.0));
+        let j = a * x * fma(sum / 6.0 - 0.5 / (a + 2.0), x, 1.0 / (a + 1.0));
         let z = a * log(x);
         let h = gam1(a);
         let g = h + 1.0;
@@ -1410,7 +1412,7 @@ fn grat_r(a: f64, x: f64, log_r: f64, eps: f64) -> f64 {
         if (x >= 0.25 && (a < x / 2.59)) || (z > -0.13394) {
             // L40:
             let l = rexpm1(z);
-            let q = ((l + 0.5 + 0.5) * j - l) * g - h;
+            let q = fma(fma(l + 0.5 + 0.5, j, -l), g, -h);
             if q <= 0.0 { 0.0 } else { q * exp(-log_r) }
         } else {
             let p = exp(z) * g * (0.5 - j + 0.5);
@@ -1427,13 +1429,13 @@ fn grat_r(a: f64, x: f64, log_r: f64, eps: f64) -> f64 {
         let mut an0: f64;
 
         loop {
-            a2n_1 = x * a2n + cc * a2n_1;
-            b2n_1 = x * b2n + cc * b2n_1;
+            a2n_1 = fma(x, a2n, cc * a2n_1);
+            b2n_1 = fma(x, b2n, cc * b2n_1);
             am0 = a2n_1 / b2n_1;
             cc += 1.0;
             let c_a = cc - a;
-            a2n = a2n_1 + c_a * a2n;
-            b2n = b2n_1 + c_a * b2n;
+            a2n = fma(c_a, a2n, a2n_1);
+            b2n = fma(c_a, b2n, b2n_1);
             an0 = a2n / b2n;
             if !(fabs(an0 - am0) >= eps * an0) {
                 break;
@@ -1608,7 +1610,9 @@ fn rexpm1(x: f64) -> f64 {
     let q4 = 5.95130811860248e-4_f64;
 
     if fabs(x) <= 0.15 {
-        x * (((p2 * x + p1) * x + 1.0) / ((((q4 * x + q3) * x + q2) * x + q1) * x + 1.0))
+        let numerator = fma(fma(p2, x, p1), x, 1.0);
+        let denominator = fma(fma(fma(fma(q4, x, q3), x, q2), x, q1), x, 1.0);
+        x * (numerator / denominator)
     } else {
         let w = exp(x);
         if x > 0.0 {
@@ -2419,6 +2423,16 @@ mod tests {
         assert!(
             (actual - expected).abs() <= tolerance,
             "actual={actual:.17e}, expected={expected:.17e}"
+        );
+    }
+
+    #[test]
+    fn log_beta_complement_uses_toms708_exponential() {
+        // d-p-q-r-tst-2.R, x = -exp(1/512), a = 43779, b = 0.06728.
+        let upper = -0.45753911821330717;
+        assert_eq!(
+            super::r_log1_exp(upper),
+            super::log(1.0 - super::exp(upper))
         );
     }
 

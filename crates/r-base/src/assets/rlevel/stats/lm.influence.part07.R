@@ -13,22 +13,16 @@ qr.influence <- function(qr, res, tol = 10 * .Machine$double.eps)
     sigma <- matrix(0, n, q)
     denom <- n - k - 1
     for (j in seq_len(q)) {
-        sum <- 0
-        for (i in seq_len(n)) sum <- sum + res[i, j] * res[i, j]
+        ## Use the same multiply-add rounding as lminfl's residual sum.
+        sum <- as.numeric(crossprod(res[, j]))
         for (i in seq_len(n)) {
-            sigma[i, j] <- if (hat[i] < 1) {
-                radicand <- (sum - res[i, j] * res[i, j]/(1 - hat[i]))/denom
-                ## lminfl's exact-zero deletion variance can arrive one ulp
-                ## below zero in the pure-R recurrence; the registered kernel's
-                ## floating-point arrangement exposes it as zero rather than
-                ## warning through sqrt.
-                if (radicand < 0 && radicand > -100 * .Machine$double.eps)
-                    radicand <- 0
-                sqrt(radicand)
-            } else sqrt(sum/denom)
+            rss <- if (hat[i] < 1)
+                sum - res[i, j] * res[i, j]/(1 - hat[i]) else sum
+            sigma[i, j] <- rss/denom
         }
     }
-    list(hat = hat, sigma = sigma)
+    ## Fortran sqrt returns NaN silently for negative deletion variance.
+    list(hat = hat, sigma = suppressWarnings(sqrt(sigma)))
 }
 
 

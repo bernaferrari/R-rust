@@ -113,8 +113,6 @@ pub const GRAPHICS: &[&str] = &[
     "boxplot",
     "curve",
     "dotchart",
-    "grconvertX",
-    "grconvertY",
     "grid",
     "hist",
     "layout",

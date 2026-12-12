@@ -114,75 +114,61 @@ pub fn pretty_primitive(
     }
 }
 
-/// grconvertX/grconvertY(value, from, to) — GNU's coordinate query
-/// exactly as far as user and device reach: user maps through the
-/// plot-region conversion, device is raster units with the y-down
-/// flip already inside. Other units remain unwired pending the full
-/// GMapUnits ladder.
-pub fn grconvert_primitive(
+/// Registered C_convertX/Y: the lazy graphics wrappers match unit names and
+/// coerce coordinates. Direct callers must supply a real vector, whose
+/// attributes survive the native duplicate-and-convert operation.
+pub fn grconvert_external(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
-    x_axis: bool,
+    horizontal: bool,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "from", "to"])?;
-    let values = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let unit_name = |slot: usize| -> String {
-        match slots[slot].and_then(|v| match heap.object(v) {
-            Some(RObject::String(values)) => {
-                values.first().map(|s| interner.string_text(*s).to_string())
-            }
-            _ => None,
-        }) {
-            Some(text) => text,
-            None => "user".to_string(),
-        }
+    use r_core::graphics::state::DeviceKind;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let count = r_core::prim::raw_args(heap, args).len();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, count, &roots)?;
+    if count != 3 {
+        let axis = if horizontal { "X" } else { "Y" };
+        return Err(EvalError::Condition(format!(
+            "Incorrect number of arguments ({count}), expecting 3 for 'C_convert{axis}'"
+        ))
+        .into());
+    }
+    // Opening the default device can itself invoke R and collect.
+    crate::devices::ensure_page_device(heap, interner, caller_env)?;
+    let invalid = |name: &str| EvalError::Condition(format!("invalid '{name}' argument"));
+    let Some(RObject::Real(input)) = heap.object(operands[0]) else {
+        return Err(invalid("x").into());
     };
-    let from = unit_name(1);
-    let to = unit_name(2);
-    let converted: Vec<f64> = values
-        .iter()
-        .map(|v| {
-            if !v.is_finite() {
-                return *v;
-            }
-            // user → device exactly as the primitive conversion; the
-            // inverse divides back through the same linear map.
-            let usr = match heap.graphics.query("usr") {
-                Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => u,
-                _ => vec![0.0, 1.0, 0.0, 1.0],
-            };
-            let plot = heap.graphics.layout.regions().plot;
-            let (lo_u, hi_u, lo_d, hi_d) = if x_axis {
-                (usr[0], usr[1], plot[0], plot[2])
-            } else {
-                // y grows upward in user space, downward in raster —
-                // device bottom pairs with user low exactly as the
-                // conversion flips.
-                (usr[2], usr[3], plot[3], plot[1])
-            };
-            let height = heap.graphics.layout.device_size().1;
-            let user_to_dev = |u: f64| lo_d + (u - lo_u) / (hi_u - lo_u) * (hi_d - lo_d);
-            match (from.as_str(), to.as_str()) {
-                ("user", "device") => {
-                    if x_axis {
-                        user_to_dev(*v)
-                    } else {
-                        height - user_to_dev(*v)
-                    }
-                }
-                ("device", "user") => {
-                    let dev = if x_axis { *v } else { height - *v };
-                    lo_u + (dev - lo_d) / (hi_d - lo_d) * (hi_u - lo_u)
-                }
-                _ => *v,
-            }
-        })
-        .collect();
-    Ok(heap.alloc(RObject::Real(converted)))
+    let unit = |name: &str, value| {
+        let n = crate::par_specify::as_integer(heap, interner, value);
+        (1..=17)
+            .contains(&n)
+            .then_some(n)
+            .ok_or_else(|| invalid(name))
+    };
+    let from = unit("from", operands[1])?;
+    let to = unit("to", operands[2])?;
+    let mut converted = input.clone();
+    let graphics = &heap.graphics;
+    let log = graphics.logical_override(if horizontal { "xlog" } else { "ylog" });
+    let y_down = matches!(graphics.device_kind, DeviceKind::Png)
+        || (matches!(graphics.device_kind, DeviceKind::Svg) && graphics.has_active_device());
+    graphics
+        .layout
+        .convert_locations(&mut converted, from, to, horizontal, log, y_down)
+        .map_err(EvalError::Condition)?;
+    let attrib = heap
+        .get(operands[0])
+        .map_or(ValueId::NIL, |cell| cell.attrib);
+    let answer = heap.alloc(RObject::Real(converted));
+    if let Some(cell) = heap.get_mut(answer) {
+        cell.attrib = attrib;
+    }
+    Ok(answer)
 }
 
 /// prettyNum(x, big.mark, big.interval, decimal.mark) — GNU's mark

@@ -1598,7 +1598,7 @@ pub fn encode_character_field(
         // In a UTF-8 locale no translation occurs for UTF-8-marked input,
         // and GNU measures the original bytes with its historical UTF-8
         // decoder rather than the strict renderer's byte-wise lattice.
-        marked_utf8_width(original, quote)
+        marked_utf8_width(original, quote, native)
     } else {
         display_width(&body)
     };
@@ -1620,22 +1620,32 @@ pub fn character_format_width(
         return display_width(&escape_character_text(interner.string_text(id), quote));
     }
     if interner.enc_mark(id) == EncMark::Utf8 {
-        marked_utf8_width(interner.string_bytes(id), quote)
+        marked_utf8_width(interner.string_bytes(id), quote, native)
     } else {
         encode_character_field(interner, id, quote, native).1
     }
 }
 
-fn marked_utf8_width(bytes: &[u8], quote: Option<char>) -> usize {
+fn marked_utf8_width(bytes: &[u8], quote: Option<char>, native: NativeEncoding) -> usize {
     let mut pos = 0;
     let mut width = usize::from(quote.is_some()) * 2;
     let mut unit = String::new();
     while let Some(&byte) = bytes.get(pos) {
         if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
             let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
-            unit.clear();
-            push_escaped_character(&mut unit, ch, quote);
-            width += display_width(&unit);
+            // glibc's C locale treats non-ASCII wide characters as
+            // unprintable. Rstrlen measures their Unicode escape before
+            // translateChar emits its longer native substitution.
+            if cfg!(all(target_os = "linux", target_env = "gnu"))
+                && native == NativeEncoding::Ascii
+                && !ch.is_ascii()
+            {
+                width += if scalar <= 0xffff { 6 } else { 10 };
+            } else {
+                unit.clear();
+                push_escaped_character(&mut unit, ch, quote);
+                width += display_width(&unit);
+            }
             pos += len;
             continue;
         }
@@ -3288,6 +3298,20 @@ mod tests {
         assert_eq!(
             encode_character_field(&interner, utf8, quote, NativeEncoding::Ascii).0,
             "\"a<U+00E7><U+00FA>car\""
+        );
+        let pair = marked_string(&mut interner, "{açb}".as_bytes(), EncMark::Utf8);
+        let expected = if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            12
+        } else {
+            7
+        };
+        assert_eq!(
+            character_format_width(&interner, pair, quote, NativeEncoding::Ascii),
+            expected
+        );
+        assert_eq!(
+            character_format_width(&interner, pair, quote, NativeEncoding::Utf8),
+            7
         );
         let invalid_utf8 = marked_string(&mut interner, b"a\xE7\xFAb", EncMark::Utf8);
         assert_eq!(

@@ -1,6 +1,8 @@
 use super::*;
 use std::borrow::Cow;
 
+mod subtotal;
+
 /// Evaluate every actual operand of an Ops call before entering the
 /// primitive body. GNU builtins evaluate the whole actual-argument spine;
 /// do_arith/do_relop then attempt group dispatch before checking binary
@@ -2706,30 +2708,6 @@ fn sum_integer(values: &[i32], na_rm: bool) -> Option<f64> {
     } as f64)
 }
 
-fn sum_real(values: &[f64], na_rm: bool) -> f64 {
-    use r_core::object::NA_REAL_BITS;
-
-    let iter = values.iter().copied();
-    let sum = if na_rm {
-        iter.filter(|value| !value.is_nan())
-            .fold(0.0, |acc, value| acc + value)
-    } else {
-        iter.fold(0.0, |acc, value| acc + value)
-    };
-    // Ordinary vectors need only the ordered fold. When it produces NaN,
-    // an input carrying R's missing-value payload takes precedence.
-    if !na_rm
-        && sum.is_nan()
-        && values
-            .iter()
-            .any(|value| value.is_nan() && value.to_bits() as u32 == NA_REAL_BITS as u32)
-    {
-        f64::from_bits(NA_REAL_BITS)
-    } else {
-        sum
-    }
-}
-
 /// As in GNU summary.c, choose a result type before visiting elements, then
 /// add one subtotal per argument. Flattening changes rounding and needlessly
 /// materializes compact sequences.
@@ -2767,16 +2745,9 @@ fn sum_arguments(heap: &Heap, inputs: &[ValueId], na_rm: bool) -> Result<RObject
             }
             Some(RObject::Real(values)) => heap
                 .sequence_sum(input)
-                .unwrap_or_else(|| sum_real(values, na_rm)),
+                .unwrap_or_else(|| subtotal::sum_real(values, na_rm)),
             Some(RObject::Complex(values)) => {
-                let mut subtotal = RComplex { r: 0.0, i: 0.0 };
-                for z in values {
-                    if na_rm && (z.r.is_nan() || z.i.is_nan()) {
-                        continue;
-                    }
-                    subtotal.r += z.r;
-                    subtotal.i += z.i;
-                }
+                let subtotal = subtotal::sum_complex(values, na_rm);
                 if !total.i.is_nan() {
                     total.i += subtotal.i;
                 }

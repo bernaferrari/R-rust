@@ -2058,6 +2058,19 @@ pub fn foreign_interface_stub(
             let routine_value = eval(heap, interner, operands[0], caller_env)?;
             let routine = force_if_promise(heap, interner, routine_value)?;
             if let Some(registration) = native_registration_of(heap, routine) {
+                if registration.package == "graphics"
+                    && matches!(registration.symbol, "C_convertX" | "C_convertY")
+                {
+                    let (_, rest, _) =
+                        pairlist_parts(heap, args).expect("routine argument evaluated");
+                    return r_graphics::grconvert_external(
+                        heap,
+                        interner,
+                        rest,
+                        caller_env,
+                        registration.symbol == "C_convertX",
+                    );
+                }
                 if registration.package == "grDevices" && registration.symbol == "devcap" {
                     if operands.len() != 2 {
                         return Err(incorrect_foreign_count("devcap", operands.len() - 1, 1));

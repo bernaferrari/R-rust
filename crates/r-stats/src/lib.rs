@@ -53,6 +53,24 @@ mod loess;
 mod random;
 mod summaries;
 
+// GNU's reference Fortran BLAS contracts multiply-add on arm64. Its
+// baseline Linux x86-64 build rounds the product before addition.
+const FUSED_BLAS: bool = !cfg!(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+));
+
+/// Accumulate a real product using the pinned reference BLAS rounding policy.
+#[inline]
+pub fn blas_madd(x: f64, y: f64, sum: f64) -> f64 {
+    if FUSED_BLAS {
+        x.mul_add(y, sum)
+    } else {
+        x * y + sum
+    }
+}
+
 pub use contingency::{r2dtable_primitive, rcont2, rsmirnov_primitive};
 pub use dpq::{
     bessel_i_primitive, bessel_j_primitive, bessel_k_primitive, bessel_y_primitive,

@@ -34,15 +34,7 @@ trait SplineArithmetic {
 impl SplineArithmetic for f64 {
     #[inline]
     fn spline_madd(self, factor: f64, addend: f64) -> f64 {
-        if cfg!(all(
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        )) {
-            self * factor + addend
-        } else {
-            self.mul_add(factor, addend)
-        }
+        crate::blas_madd(self, factor, addend)
     }
 }
 

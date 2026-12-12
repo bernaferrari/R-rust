@@ -225,6 +225,9 @@ const LAYOUT_BIN_OP: char = '\u{7}';
 // break at their own argument commas in GNU's deparse.c, unlike language calls
 // to `alist(...)` or `pairlist(...)`.
 const LAYOUT_NO_BREAK: char = '\u{8}';
+// vec2buff checks the width before the first list or expression element.
+// A language call with the same spelling is an args2buff frame instead.
+const LAYOUT_FIRST_ELEMENT: char = '\u{e}';
 
 /// The control-aware real formatter: finite values render through %a
 /// for hexNumeric and %.17g for digits17 exactly as vector2buff arranges,
@@ -738,6 +741,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
         LAYOUT_ATOMIC_C,
         LAYOUT_BIN_OP,
         LAYOUT_NO_BREAK,
+        LAYOUT_FIRST_ELEMENT,
     ]);
     if flat.len() <= cutoff && !has_markers {
         return flat.to_string();
@@ -784,6 +788,23 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
     let mut no_break_next = false;
     while i < chars.len() {
         let c = chars[i];
+        if !in_string && c == LAYOUT_FIRST_ELEMENT {
+            // If indentation alone fills the line, another newline cannot
+            // fit any content. Avoid quadratic output on deep list spines.
+            if width > cutoff
+                && indent_width(indent_level + binary_extra) < cutoff
+                && chars.get(i + 1) != Some(&')')
+                && let Some((Frame::Inc, broken)) = paren_stack.last_mut()
+            {
+                *broken = true;
+                indent_level += 1;
+                out.push('\n');
+                width = 0;
+                pending_indent = true;
+            }
+            i += 1;
+            continue;
+        }
         if !in_string && c == LAYOUT_ATOMIC_C {
             atomic_c_next = true;
             i += 1;
@@ -881,7 +902,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             // paren, the construction's remainder landing on the new
             // line at the frame's indent exactly as GNU's unincremented
             // writeline arranges.
-            if width >= cutoff
+            if width > cutoff
                 && paren_stack
                     .last()
                     .is_some_and(|(frame, _)| *frame == Frame::CVec)
@@ -898,7 +919,8 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             }
         }
         out.push(c);
-        width += 1;
+        // GNU compares the encoded byte count against width.cutoff.
+        width += c.len_utf8();
         if !in_string && c == ',' && width >= cutoff {
             let innermost = paren_stack.last().copied();
             if innermost.is_some_and(|(frame, _)| frame == Frame::Structure) {
@@ -1286,7 +1308,7 @@ fn deparse_base_ignoring_names(
             .iter()
             .map(|item| deparse_at_depth(item_ctx, heap, interner, *item, depth + 1))
             .collect();
-        return format!("list({})", parts.join(", "));
+        return format!("list({LAYOUT_FIRST_ELEMENT}{})", parts.join(", "));
     }
     if let Some(RObject::Expression(items)) = heap.object(value) {
         let items = items.clone();
@@ -1299,7 +1321,7 @@ fn deparse_base_ignoring_names(
             .iter()
             .map(|item| deparse_at_depth(expr_ctx, heap, interner, *item, depth + 1))
             .collect();
-        return format!("expression({})", parts.join(", "));
+        return format!("expression({LAYOUT_FIRST_ELEMENT}{})", parts.join(", "));
     }
     deparse_base(ctx, heap, interner, value, depth)
 }
@@ -1323,7 +1345,7 @@ fn deparse_attributed(
         return deparse_inner(ctx, heap, interner, value, depth);
     }
     let inner = deparse_inner(ctx, heap, interner, value, depth + 1);
-    let mut out = "list(".repeat(wrappers);
+    let mut out = format!("list({LAYOUT_FIRST_ELEMENT}").repeat(wrappers);
     out.push_str(&inner);
     out.extend(std::iter::repeat_n(')', wrappers));
     out
@@ -1448,45 +1470,38 @@ fn deparse_inner(
             })
             .collect();
         if matches!(heap.object(value), Some(RObject::List(_))) {
-            Some(format!("list({})", parts.join(", ")))
+            Some(format!("list({LAYOUT_FIRST_ELEMENT}{})", parts.join(", ")))
         } else if matches!(heap.object(value), Some(RObject::Expression(_))) {
-            Some(format!("expression({})", parts.join(", ")))
+            Some(format!(
+                "expression({LAYOUT_FIRST_ELEMENT}{})",
+                parts.join(", ")
+            ))
         } else if matches!(heap.object(value), Some(RObject::Raw(_))) {
             Some(format!("as.raw(c({}))", parts.join(", ")))
         } else {
             Some(format!("c{LAYOUT_ATOMIC_C}({})", parts.join(", ")))
         }
     };
-    // niceNames without showAttributes — names inline even when malformed
-    // exactly as attr1's OK_NAMES-without-show_attr arm arranges, every
-    // remaining attribute dropping out of the construction entirely.
-    if !show_attr {
-        if let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names") {
-            let names = names_of(*names_id);
-            if let Some(inline) = inline_named(names) {
-                return inline;
-            }
+    // names() maps a one-dimensional array's first dimnames element
+    // to labels. Keep the actual dimnames in the attribute rendering.
+    let inline_names_id = || {
+        let attr = |key: &str| entries.iter().find(|(n, _)| n == key).map(|(_, id)| *id);
+        if let Some(dim) = attr("dim")
+            && matches!(heap.object(dim),Some(RObject::Integer(dims)) if dims.len()==1)
+            && let Some(dn) = attr("dimnames")
+            && let Some(RObject::List(axes)) = heap.object(dn)
+        {
+            return axes.first().copied();
         }
-        return deparse_base(ctx, heap, interner, value, depth);
-    }
+        attr("names")
+    };
     // GNU's STR_names lattice exactly as vector2buff arranges: integer
     // sequences and empty vectors can never carry names inside their
     // construction, so the names print through structure() even when
     // niceNames is on. The sequence compaction exactly mirrors
     // deparse_base's colon lattice.
     let forced_structure_names = match heap.object(value) {
-        Some(RObject::Integer(vals)) if vals.len() >= 2 => {
-            vals.iter().all(|&v| v != crate::object::NA_INTEGER)
-                && vals
-                    .windows(2)
-                    .all(|w| w[1] - w[0] == 1 || w[1] - w[0] == -1)
-                && vals
-                    .windows(2)
-                    .map(|w| w[1] - w[0])
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    == 1
-        }
+        Some(RObject::Integer(vals)) if vals.len() >= 2 => is_integer_sequence(vals),
         Some(RObject::Real(vals)) if vals.is_empty() => true,
         Some(RObject::Integer(vals)) if vals.is_empty() => true,
         Some(RObject::Logical(vals)) if vals.is_empty() => true,
@@ -1497,6 +1512,18 @@ fn deparse_inner(
         Some(RObject::Expression(items)) if items.is_empty() => true,
         _ => false,
     };
+    // niceNames without showAttributes — names inline even when malformed
+    // exactly as attr1's OK_NAMES-without-show_attr arm arranges, every
+    // remaining attribute dropping out of the construction entirely.
+    if !show_attr {
+        if !forced_structure_names && let Some(names_id) = inline_names_id() {
+            let names = names_of(names_id);
+            if let Some(inline) = inline_named(names) {
+                return inline;
+            }
+        }
+        return deparse_base(ctx, heap, interner, value, depth);
+    }
     // GNU's usable_nice_names exactly — no missing names, never the
     // c() keywords recursive/use.names on atomic vectors, and never an
     // entirely empty name vector.
@@ -1534,9 +1561,9 @@ fn deparse_inner(
     let mut names_absorbed = false;
     let base = if nice_names
         && !forced_structure_names
-        && let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names")
+        && let Some(names_id) = inline_names_id()
     {
-        let names = names_of(*names_id);
+        let names = names_of(names_id);
         if usable_names(&names)
             && let Some(inline) = inline_named(names)
         {
@@ -1724,7 +1751,7 @@ fn deparse_base(
                 .iter()
                 .map(|item| deparse_at_depth(expr_ctx, heap, interner, *item, depth + 1))
                 .collect();
-            format!("expression({})", parts.join(", "))
+            format!("expression({LAYOUT_FIRST_ELEMENT}{})", parts.join(", "))
         }
         Some(RObject::Language { car, cdr, .. }) => {
             let is_tilde = matches!(
@@ -1806,18 +1833,7 @@ fn deparse_base(
             // GNU's consecutive-sequence compaction exactly: integer
             // vectors stepping by one deparse through the colon
             // construction — dim = 2:3 rather than c(2L, 3L).
-            let consecutive = vals.len() >= 2
-                && vals.iter().all(|&v| v != crate::object::NA_INTEGER)
-                && vals
-                    .windows(2)
-                    .all(|w| w[1] - w[0] == 1 || w[1] - w[0] == -1)
-                && vals
-                    .windows(2)
-                    .map(|w| w[1] - w[0])
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    == 1;
-            if consecutive {
+            if is_integer_sequence(vals) {
                 format!("{}:{}", vals[0], vals[vals.len() - 1])
             } else {
                 let opts = ctx.control;
@@ -1876,7 +1892,7 @@ fn deparse_base(
                     }
                 })
                 .collect();
-            format!("list({})", parts.join(", "))
+            format!("list({LAYOUT_FIRST_ELEMENT}{})", parts.join(", "))
         }
         Some(RObject::Pairlist { .. }) => {
             let mut nodes: Vec<(ValueId, Option<String>)> = Vec::new();
@@ -2626,11 +2642,36 @@ fn s4_class_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option
     None
 }
 
+fn is_integer_sequence(values: &[i32]) -> bool {
+    let [first, second, ..] = values else {
+        return false;
+    };
+    let step = i64::from(*second) - i64::from(*first);
+    step.abs() == 1
+        && !values.contains(&crate::object::NA_INTEGER)
+        && values
+            .windows(2)
+            .all(|pair| i64::from(pair[1]) - i64::from(pair[0]) == step)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::heap::Heap;
     use crate::intern::SymbolInterner;
+
+    #[test]
+    fn data_constructor_width_uses_bytes_and_respects_the_exact_cutoff() {
+        let list = format!("list(é = list({LAYOUT_FIRST_ELEMENT}1))");
+        assert_eq!(deparse_wrap_cutoff(&list, 15), "list(é = list(1))");
+        assert_eq!(deparse_wrap_cutoff(&list, 14), "list(é = list(\n    1))");
+        assert_eq!(
+            deparse_wrap_cutoff("list(é = list(1))", 14),
+            "list(é = list(1))"
+        );
+        let vector = format!("c{LAYOUT_ATOMIC_C}(1, 2)");
+        assert_eq!(deparse_wrap_cutoff(&vector, 6), "c(1, 2)");
+    }
 
     #[test]
     fn deparse_deep_lists_and_back_edges() {
@@ -2646,7 +2687,10 @@ mod tests {
             try_deparse_with_width_control(heap, &interner, root, true, 500, DEFAULT_DEPARSE_OPTS)
         };
         assert_eq!(
-            render(&heap).unwrap(),
+            render(&heap)
+                .unwrap()
+                .split_whitespace()
+                .collect::<String>(),
             format!("{}1L{}", "list(".repeat(2048), ")".repeat(2048))
         );
         assert!(deparse_is_sourceable(

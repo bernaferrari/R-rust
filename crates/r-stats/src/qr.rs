@@ -3,6 +3,7 @@
 //! pivoting, reflector application and triangular coefficient solve, plus
 //! the faer-backed singular value decomposition.
 
+use crate::blas_madd;
 use faer::c64;
 use r_core::attrib::get_attrib;
 use r_core::eval::{EvalError, EvalResult, RSignal, force_if_promise};
@@ -27,17 +28,15 @@ fn daxpy(da: f64, dx: &[f64], dy: &mut [f64]) {
     if da == 0.0 {
         return;
     }
-    // FMA-contracted exactly as the reference BLAS's fast fusing — the
-    // cancellation lattice LINPACK's least squares relies on.
     for (y, &x) in dy.iter_mut().zip(dx.iter()) {
-        *y = da.mul_add(x, *y);
+        *y = blas_madd(da, x, *y);
     }
 }
 
 fn ddot(dx: &[f64], dy: &[f64]) -> f64 {
     let mut sum = 0.0f64;
     for (&x, &y) in dx.iter().zip(dy.iter()) {
-        sum = x.mul_add(y, sum);
+        sum = blas_madd(x, y, sum);
     }
     sum
 }
@@ -67,14 +66,14 @@ fn dnrm2(x: &[f64]) -> f64 {
     for &xi in x {
         let ax = xi.abs();
         if ax > tbig {
-            abig = (ax * sbig).mul_add(ax * sbig, abig);
+            abig = blas_madd(ax * sbig, ax * sbig, abig);
             notbig = false;
         } else if ax < tsml {
             if notbig {
-                asml = (ax * ssml).mul_add(ax * ssml, asml);
+                asml = blas_madd(ax * ssml, ax * ssml, asml);
             }
         } else {
-            amed = ax.mul_add(ax, amed);
+            amed = blas_madd(ax, ax, amed);
         }
     }
     let (scale, sumsq) = if abig > 0.0 {
@@ -520,12 +519,12 @@ pub(crate) fn linpack_apply(
         let v0 = aux[j];
         let mut acc = v0 * b[j];
         for i in (j + 1)..n {
-            acc = packed[i + j * ldx].mul_add(b[i], acc);
+            acc = blas_madd(packed[i + j * ldx], b[i], acc);
         }
         let t = -acc / v0;
-        b[j] = t.mul_add(v0, b[j]);
+        b[j] = blas_madd(t, v0, b[j]);
         for i in (j + 1)..n {
-            b[i] = t.mul_add(packed[i + j * ldx], b[i]);
+            b[i] = blas_madd(t, packed[i + j * ldx], b[i]);
         }
     };
     if trans {
@@ -589,7 +588,7 @@ pub(crate) fn linpack_backsolve(
         if j != 0 {
             let t = -b[j];
             for i in 0..j {
-                b[i] = t.mul_add(packed[i + j * ldx], b[i]);
+                b[i] = blas_madd(t, packed[i + j * ldx], b[i]);
             }
         }
     }

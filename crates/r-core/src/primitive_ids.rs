@@ -67,7 +67,6 @@ pub enum PrimitiveId {
     SUBSET_ASSIGN = 65,
     /// Apply family — lapply/sapply iteration over closures.
     LAPPLY = 72,
-    SAPPLY = 73,
     /// List flattening.
     UNLIST = 74,
     /// Sequence and repetition constructors.

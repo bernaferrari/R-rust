@@ -6,4 +6,4 @@ iconv <- function(x, from = "", to = "", sub = NA, mark = TRUE, toRaw = FALSE)
         x <- as.character(x)
     .Internal(iconv(x, from, to, as.character(sub), mark, toRaw))
 }
-iconvlist <- function() c("ASCII", "UTF-8", "latin1")
+iconvlist <- function() sort.int(.Internal(iconv(NULL, "", "", "", TRUE, FALSE)))

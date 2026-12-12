@@ -885,6 +885,7 @@ impl GraphicsParState {
             _ => vec![0.0, 1.0, 0.0, 1.0],
         };
         let pair = if log { scale.logusr } else { scale.usr };
+        self.layout.map_window(is_x, pair, log);
         let offset = if is_x { 0 } else { 2 };
         usr[offset] = pair[0];
         usr[offset + 1] = pair[1];
@@ -1001,6 +1002,23 @@ impl GraphicsParState {
         let mex = self.mex();
         let mut warnings = Vec::new();
         match name {
+            "usr" => {
+                if let ParValue::Real(limits) = value
+                    && limits.len() == 4
+                {
+                    self.layout.map_window(
+                        true,
+                        [limits[0], limits[1]],
+                        self.logical_override("xlog"),
+                    );
+                    self.layout.map_window(
+                        false,
+                        [limits[2], limits[3]],
+                        self.logical_override("ylog"),
+                    );
+                }
+                self.overrides.insert(name.to_owned(), value.clone());
+            }
             "mai" => self.layout.set_mai(value, cexbase, mex, 1.0)?,
             "mar" => self.layout.set_mar(value, cexbase, mex, 1.0)?,
             "oma" => self.layout.set_oma(value, cexbase, mex, 1.0)?,
@@ -1057,7 +1075,8 @@ impl GraphicsParState {
                 };
                 self.overrides
                     .insert("cex".into(), ParValue::Real(vec![values]));
-                self.layout.refresh(values, mex, 1.0);
+                // Specify sets cexbase but leaves the current character and
+                // line yardsticks in place until GReset (e.g. mex or a new frame).
             }
             "new" => {
                 let truthy = match value {

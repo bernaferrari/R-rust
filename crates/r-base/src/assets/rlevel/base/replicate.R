@@ -6,6 +6,17 @@
 replicate <- function(n, expr, simplify = "array")
     sapply(integer(n), eval.parent(substitute(function(...) expr)), simplify = simplify)
 
+sapply <- function(X, FUN, ..., simplify = TRUE, USE.NAMES = TRUE)
+{
+    FUN <- match.fun(FUN)
+    answer <- lapply(X = X, FUN = FUN, ...)
+    if(USE.NAMES && is.character(X) && is.null(names(answer)))
+	names(answer) <- X
+    if(!isFALSE(simplify))
+	simplify2array(answer, higher = (simplify == "array"))
+    else answer
+}
+
 simplify2array <- function(x, higher = TRUE, except = c(0L, 1L))
 {
     if (!length(x)) return(x)

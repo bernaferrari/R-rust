@@ -50,7 +50,7 @@ fn raw_names(heap: &mut Heap, interner: &mut SymbolInterner, obj: ValueId) -> Ev
         let mut cursor = obj;
         let mut labels = Vec::new();
         let empty = interner.intern_string("");
-        for _ in 0..names_target_length(heap, obj) {
+        for _ in 0..names_target_length(heap, obj)? {
             let Some(RObject::Language { tag, cdr, .. } | RObject::Pairlist { tag, cdr, .. }) =
                 heap.object(cursor)
             else {
@@ -82,34 +82,28 @@ fn raw_names(heap: &mut Heap, interner: &mut SymbolInterner, obj: ValueId) -> Ev
     Ok(get_attrib(heap, interner, obj, "names").unwrap_or(ValueId::NIL))
 }
 
-fn names_target_length(heap: &Heap, obj: ValueId) -> usize {
-    if let Some(length) = vector_length(heap, obj) {
-        return length;
+fn names_target_length(heap: &Heap, obj: ValueId) -> Result<usize, EvalError> {
+    if let Some(length) = heap.object(obj).and_then(r_core::altrep::vector_len) {
+        return Ok(length);
     }
-    let mut count = 0usize;
+    if obj == ValueId::NIL {
+        return Err(EvalError::TypeError("attempt to set an attribute on NULL"));
+    }
+    if !matches!(
+        heap.object(obj),
+        Some(RObject::Pairlist { .. } | RObject::Language { .. })
+    ) {
+        return Err(EvalError::TypeError("names() applied to a non-vector"));
+    }
+    // No acyclic spine can visit more live objects than the arena owns.
     let mut cursor = obj;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    for count in 0..=heap.live_object_count() {
         match heap.object(cursor) {
-            Some(RObject::Pairlist { cdr, .. }) => {
-                count += 1;
-                cursor = *cdr;
-            }
-            Some(RObject::Language { cdr, .. }) => {
-                count += 1;
-                cursor = *cdr;
-                while let Some(RObject::Pairlist { cdr: next, .. }) = heap.object(cursor) {
-                    count += 1;
-                    cursor = *next;
-                }
-                break;
-            }
-            _ => break,
+            Some(RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. }) => cursor = *cdr,
+            _ => return Ok(count),
         }
     }
-    count
+    Err(EvalError::TypeError("cyclic names target"))
 }
 
 fn names_length_error(given: usize, target: usize) -> EvalError {
@@ -134,13 +128,78 @@ fn pad_or_check_names(
     if given == target_len {
         return Ok(value);
     }
+    heap.check_allocation(target_len, 8)?;
     let mut entries: Vec<r_core::intern::InternedStr> = match heap.object(value) {
         Some(RObject::String(values)) => values.clone(),
         _ => Vec::new(),
     };
     let na = interner.intern_string("\0NA");
     entries.resize(target_len, na);
-    Ok(heap.alloc(RObject::String(entries)))
+    let labels = raw_names(heap, interner, value).map_err(names_error)?;
+    let padded = heap.alloc(RObject::String(entries));
+    // length<- preserves only the labels of a named vector. New values
+    // are NA while the labels for those values are empty strings.
+    if let Some(RObject::String(labels)) = heap.object(labels) {
+        // Both the labels and the copy carrying them are allocated below.
+        heap.check_allocation(target_len, 16)?;
+        let mut labels = labels.clone();
+        labels.resize(target_len, interner.intern_string(""));
+        let labels = heap.alloc(RObject::String(labels));
+        return copy_with_attrib(heap, interner, padded, "names", labels);
+    }
+    Ok(padded)
+}
+
+fn names_error(signal: RSignal) -> EvalError {
+    match signal {
+        RSignal::Error(error) => error,
+        _ => EvalError::TypeError("invalid names"),
+    }
+}
+
+fn materialize_names_operand(heap: &mut Heap, value: ValueId) -> Result<(), EvalError> {
+    if let Some(RObject::Altrep(provider)) = heap.object(value) {
+        let width = match provider.logical_type() {
+            r_core::object::AltrepLogicalType::Real => 8,
+            _ => 4,
+        };
+        heap.check_allocation(provider.len(), width)?;
+        r_core::prim::materialize_operand(heap, value).map_err(names_error)?;
+    }
+    Ok(())
+}
+
+fn attribute_names_character(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<ValueId, EvalError> {
+    materialize_names_operand(heap, value)?;
+    if !matches!(heap.object(value), Some(RObject::String(_))) {
+        heap.check_allocation(vector_length(heap, value).unwrap_or(1), 8)?;
+    }
+    // namesgets coerces the underlying storage, bypassing class methods.
+    // Atomic conversion carries the attribute chain onto a fresh vector.
+    let attrs = heap.get(value).map_or(ValueId::NIL, |slot| slot.attrib);
+    match heap.object(value) {
+        Some(RObject::String(_)) => Ok(value),
+        Some(RObject::List(_) | RObject::Expression(_)) => {
+            let converted = coerce_character(heap, interner, value).map_err(names_error)?;
+            if let Some(labels) = get_attrib(heap, interner, value, "names") {
+                return copy_with_attrib(heap, interner, converted, "names", labels);
+            }
+            Ok(converted)
+        }
+        Some(object) if r_core::altrep::vector_len(object).is_some() => {
+            let converted = super::coercion::coerce_character_storage(heap, interner, value)
+                .map_err(names_error)?;
+            if let Some(slot) = heap.get_mut(converted) {
+                slot.attrib = attrs;
+            }
+            Ok(converted)
+        }
+        _ => coerce_character(heap, interner, value).map_err(names_error),
+    }
 }
 
 /// GNU's attr(x, "names") <- pairlist path: pairlist cells are coerced
@@ -152,33 +211,36 @@ fn attr_pairlist_names_value(
     value: ValueId,
     target_len: usize,
 ) -> Result<ValueId, EvalError> {
-    let mut cells = Vec::new();
+    // GNU validates the entire pairlist before truncating. A zero-length
+    // vector is valid here but fails if its string is actually requested.
     let mut cursor = value;
-    for _ in 0..target_len.min(100_000) {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, .. }) => {
-                cells.push(*car);
-                cursor = *cdr;
-            }
-            _ => break,
-        }
-    }
-    let mut out = Vec::new();
-    for cell in cells {
-        let len = vector_length(heap, cell);
-        if len.is_none() || len.is_some_and(|n| n > 1) {
-            return Err(EvalError::Condition(
-                "incompatible 'names' argument".to_string(),
-            ));
-        }
-        let coerced = match coerce_character(heap, interner, cell) {
-            Ok(coerced) => coerced,
-            Err(RSignal::Error(error)) => return Err(error),
-            Err(_) => return Err(EvalError::TypeError("invalid names")),
+    let mut remaining = heap.live_object_count();
+    while cursor != ValueId::NIL {
+        let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) else {
+            return Err(EvalError::TypeError("incompatible 'names' argument"));
         };
+        if remaining == 0
+            || !matches!(
+                heap.object(*car).and_then(r_core::altrep::vector_len),
+                Some(0 | 1)
+            )
+        {
+            return Err(EvalError::TypeError("incompatible 'names' argument"));
+        }
+        remaining -= 1;
+        cursor = *cdr;
+    }
+    heap.check_allocation(target_len, 8)?;
+    cursor = value;
+    let mut out = Vec::new();
+    out.try_reserve_exact(target_len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    while out.len() < target_len && cursor != ValueId::NIL {
+        let Some((cell, next, _)) = pairlist_parts(heap, cursor) else {
+            return Err(EvalError::TypeError("incompatible 'names' argument"));
+        };
+        cursor = next;
+        let coerced = attribute_names_character(heap, interner, cell)?;
         let first = match heap.object(coerced) {
             Some(RObject::String(values)) => values.first().copied(),
             _ => None,
@@ -195,6 +257,7 @@ fn attr_pairlist_names_value(
     // blank strings rather than the NA padding xlengthgets applies to an
     // ordinary short character vector.
     let blank = interner.intern_string("");
+    heap.check_allocation(target_len, 8)?;
     out.resize(target_len, blank);
     Ok(heap.alloc(RObject::String(out)))
 }
@@ -209,7 +272,11 @@ fn normalize_names_value(
     if value == ValueId::NIL {
         return Ok(value);
     }
-    let target_len = names_target_length(heap, obj);
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(obj);
+    roots.protect(value);
+    materialize_names_operand(heap, value)?;
+    let target_len = names_target_length(heap, obj)?;
     let value = match heap.object(value) {
         Some(RObject::Pairlist { .. }) if via_attribute => {
             attr_pairlist_names_value(heap, interner, value, target_len)?
@@ -222,15 +289,26 @@ fn normalize_names_value(
                     .get(value)
                     .is_some_and(|slot| slot.attrib != ValueId::NIL) =>
         {
+            heap.check_allocation(labels.len(), 8)?;
             heap.alloc(RObject::String(labels.clone()))
         }
         Some(RObject::String(_)) => value,
-        _ => match coerce_character(heap, interner, value) {
-            Ok(value) => value,
-            Err(RSignal::Error(error)) => return Err(error),
-            Err(_) => return Err(EvalError::TypeError("invalid names")),
-        },
+        Some(RObject::Closure { .. }) => {
+            return Err(EvalError::TypeError(
+                "cannot coerce type 'closure' to vector of type 'character'",
+            ));
+        }
+        Some(RObject::Environment { .. }) => {
+            return Err(EvalError::TypeError(if via_attribute {
+                "environments cannot be coerced to other types"
+            } else {
+                "cannot coerce type 'environment' to vector of type 'character'"
+            }));
+        }
+        _ if via_attribute => attribute_names_character(heap, interner, value)?,
+        _ => coerce_character(heap, interner, value).map_err(names_error)?,
     };
+    roots.protect(value);
     pad_or_check_names(heap, interner, value, target_len)
 }
 
@@ -252,11 +330,21 @@ fn install_names(
     obj: ValueId,
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
+    let target_bytes = heap.object(obj).map_or(0, r_core::heap::payload_estimate);
+    heap.check_allocation(target_bytes, 1)?;
     if one_dimensional(heap, interner, obj) {
         let labels = if value == ValueId::NIL {
             value
         } else {
-            heap.alloc(RObject::List(vec![value]))
+            let axis = if vector_length(heap, value) == Some(0) {
+                ValueId::NIL
+            } else if is_factor(heap, interner, value) {
+                return Err(EvalError::TypeError("malformed factor"));
+            } else {
+                value
+            };
+            heap.check_allocation(target_bytes.saturating_add(8), 1)?;
+            heap.alloc(RObject::List(vec![axis]))
         };
         return copy_with_attrib(heap, interner, obj, "dimnames", labels);
     }
@@ -269,8 +357,10 @@ fn install_names(
     // Tags belong to the cons cells. Rebuild the spine so aliases retain
     // their original tags, including the operator tag on a call.
     let mut cursor = obj;
-    let mut cells = Vec::new();
-    for _ in 0..names_target_length(heap, obj) {
+    let count = names_target_length(heap, obj)?;
+    heap.check_allocation(count, size_of::<ValueId>())?;
+    let mut cells = Vec::with_capacity(count);
+    for _ in 0..count {
         let Some(RObject::Language { cdr, .. } | RObject::Pairlist { cdr, .. }) =
             heap.object(cursor)
         else {
@@ -333,6 +423,14 @@ pub fn names_attr_assign_core(
     obj: ValueId,
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
+    if value == ValueId::NIL && one_dimensional(heap, interner, obj) {
+        // Removing the physical attribute leaves existing dimnames intact.
+        heap.check_allocation(
+            heap.object(obj).map_or(0, r_core::heap::payload_estimate),
+            1,
+        )?;
+        return copy_with_attrib(heap, interner, obj, "names", value);
+    }
     let value = normalize_names_value(heap, interner, obj, value, true)?;
     install_names(heap, interner, obj, value)
 }
@@ -348,8 +446,41 @@ pub fn names_assign_primitive(
     if let Some(dispatched) = probe.dispatched {
         return Ok(dispatched);
     }
-    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 2)?;
-    names_assign_core(heap, interner, operands[0], operands[1]).map_err(RSignal::from)
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(probe.promised_args);
+    let operands =
+        r_core::prim::eval_args_rooted(heap, interner, probe.promised_args, caller_env, 2, &roots)?;
+    let mut value = operands[1];
+    // do_namesgets bypasses as.character only for NULL and plain strings.
+    // Evaluate the actual call in the caller so masks, methods and language
+    // values all behave like R, including errors raised during coercion.
+    if value != ValueId::NIL
+        && !(matches!(heap.object(value), Some(RObject::String(_)))
+            && heap
+                .get(value)
+                .is_some_and(|slot| slot.attrib == ValueId::NIL))
+    {
+        let head = heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol("as.character"),
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        });
+        let arg = heap.alloc(RObject::Pairlist {
+            car: value,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let call = heap.alloc(RObject::Language {
+            car: head,
+            cdr: arg,
+            tag: ValueId::NIL,
+        });
+        value = roots.protect(eval(heap, interner, call, caller_env)?);
+    }
+    // Preserve metadata a method returned and validate the result only
+    // after dispatch. NULL removes dimnames for one-dimensional targets.
+    let names = normalize_names_value(heap, interner, operands[0], value, true)?;
+    install_names(heap, interner, operands[0], names).map_err(RSignal::from)
 }
 
 /// GNU base `sQuote` for the deprecation-message lattice: the default TRUE
@@ -415,12 +546,14 @@ pub fn structure_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
     let mut positional: Vec<ValueId> = Vec::new();
     let mut tagged: Vec<(String, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let evaluated = eval(heap, interner, car, caller_env)?;
-        let value = force_if_promise(heap, interner, evaluated)?;
+        let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
                 tagged.push((interner.symbol_name(*name).to_string(), value));
@@ -436,6 +569,9 @@ pub fn structure_primitive(
         Some(v) => *v,
         None => return Err(EvalError::TypeError("structure requires input").into()),
     };
+    if object == ValueId::NIL {
+        return Err(EvalError::TypeError("attempt to set an attribute on NULL").into());
+    }
     // GNU's special-name discipline exactly as structure.R: the dotted
     // spellings map onto their attribute replacements with a deprecation
     // warning classed deprecatedWarning.
@@ -479,10 +615,19 @@ pub fn structure_primitive(
             slot.attrib = attributes;
         }
     }
-    // copy_with_attrib appends, so forward application leaves the chain
-    // in argument order exactly as GNU prints it.
-    for (name, value) in renamed.into_iter() {
-        object = copy_with_attrib(heap, interner, object, &name, value).map_err(RSignal::from)?;
+    // attributes<- installs dimensions first so a names setter sees
+    // the final shape even if dim followed names in the argument list.
+    let has_names = renamed.iter().any(|(name, _)| name == "names");
+    if has_names {
+        renamed.sort_by_key(|(name, _)| name != "dim");
+    }
+    for (name, value) in renamed {
+        object = match name.as_str() {
+            "names" => names_attr_assign_core(heap, interner, object, value)?,
+            "dim" if has_names => dim_assign_core(heap, interner, object, value, caller_env)?,
+            _ => copy_with_attrib(heap, interner, object, &name, value)?,
+        };
+        roots.protect(object);
     }
     Ok(object)
 }
@@ -1016,7 +1161,15 @@ pub fn attr_assign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let matched = eval_matched_args(heap, interner, args, caller_env, &["x", "which", "value"])?;
+    let roots = heap.eval.eval_roots.frame();
+    let matched = r_core::prim::eval_matched_args_rooted(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "which", "value"],
+        &roots,
+    )?;
     let x = matched[0].ok_or(EvalError::TypeError(
         "argument \"x\" is missing, with no default",
     ))?;
@@ -1846,6 +1999,63 @@ mod cycle_tests {
             names_attr_assign_core(&mut heap, &mut interner, target, names),
             Err(EvalError::TypeError("cannot deparse a cyclic object"))
         ));
+        assert!(get_attrib(&heap, &interner, target, "names").is_none());
+    }
+}
+
+#[cfg(test)]
+mod names_spine_tests {
+    use super::*;
+
+    #[test]
+    fn names_budget_denial_precedes_altrep_materialization_and_publication() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let target = heap.alloc(RObject::Integer(vec![0, 1]));
+        let scalar = heap.alloc(RObject::Altrep(std::rc::Rc::new(
+            r_core::altrep::CompactSeq::int_range(7, 7).unwrap(),
+        )));
+        let pair = heap.alloc(RObject::Pairlist {
+            car: scalar,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let short = heap.alloc(RObject::String(vec![interner.intern_string("a")]));
+        let full = heap.alloc(RObject::String(vec![interner.intern_string("a"); 2]));
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before);
+        for rhs in [scalar, pair, short, full] {
+            assert!(matches!(
+                names_attr_assign_core(&mut heap, &mut interner, target, rhs),
+                Err(EvalError::TypeError("memory limit exceeded"))
+            ));
+            assert!(get_attrib(&heap, &interner, target, "names").is_none());
+            assert_eq!(heap.payload_bytes(), before);
+            assert!(matches!(heap.object(scalar), Some(RObject::Altrep(_))));
+        }
+        heap.limits.memory_cap_bytes = None;
+        let named = names_attr_assign_core(&mut heap, &mut interner, target, pair).unwrap();
+        let names = get_attrib(&heap, &interner, named, "names").unwrap();
+        assert_eq!(string_vec(&heap, &interner, names), ["7", ""]);
+        assert!(get_attrib(&heap, &interner, target, "names").is_none());
+    }
+
+    #[test]
+    fn cannot_truncate_away_a_cycle_or_mutate_the_target() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let target = heap.alloc(RObject::Integer(vec![1]));
+        let cycle = heap.alloc(RObject::Pairlist {
+            car: target,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(cycle) else {
+            panic!()
+        };
+        *cdr = cycle;
+        assert!(names_attr_assign_core(&mut heap, &mut interner, target, cycle).is_err());
+        assert!(names_assign_core(&mut heap, &mut interner, cycle, target).is_err());
         assert!(get_attrib(&heap, &interner, target, "names").is_none());
     }
 }

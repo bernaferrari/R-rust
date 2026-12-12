@@ -2,6 +2,8 @@
 //! Lloyd-Forgy (`kmeans_Lloyd`), and MacQueen (`kmeans_MacQueen`),
 //! ported faithfully from GNU R's `src/library/stats/src/{kmns.f,kmeans.c}`.
 
+use crate::blas_madd;
+
 const BIG: f64 = 1.0e30;
 
 /// Trace line emitted by `kmns` when `trace > 0`, formatted identically to
@@ -291,8 +293,8 @@ fn optra(s: &mut KmnsState<'_>, indx: &mut i32) {
                 let al2 = f64::from(s.nc[l2]);
                 let alt = al2 + 1.0;
                 for j in 0..n {
-                    s.c[l1 + j * k] = s.c[l1 + j * k].mul_add(al1, -s.a[i + j * m]) / alw;
-                    s.c[l2 + j * k] = s.c[l2 + j * k].mul_add(al2, s.a[i + j * m]) / alt;
+                    s.c[l1 + j * k] = blas_madd(s.c[l1 + j * k], al1, -s.a[i + j * m]) / alw;
+                    s.c[l2 + j * k] = blas_madd(s.c[l2 + j * k], al2, s.a[i + j * m]) / alt;
                 }
                 s.nc[l1] -= 1;
                 s.nc[l2] += 1;
@@ -384,8 +386,9 @@ fn qtran(
                         let al2 = f64::from(s.nc[l2]);
                         let alt = al2 + 1.0;
                         for j in 0..n {
-                            s.c[l1 + j * k] = s.c[l1 + j * k].mul_add(al1, -s.a[i + j * m]) / alw;
-                            s.c[l2 + j * k] = s.c[l2 + j * k].mul_add(al2, s.a[i + j * m]) / alt;
+                            s.c[l1 + j * k] =
+                                blas_madd(s.c[l1 + j * k], al1, -s.a[i + j * m]) / alw;
+                            s.c[l2 + j * k] = blas_madd(s.c[l2 + j * k], al2, s.a[i + j * m]) / alt;
                         }
                         s.nc[l1] -= 1;
                         s.nc[l2] += 1;
@@ -568,6 +571,56 @@ pub fn kmeans_macqueen(s: &mut KmeansSimpleState<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_coincident_centers_follow_gnu_transfer_limit() {
+        // PR 15364, reg-tests-1c.R. Fix the center order so NCP columns
+        // do not depend on the order sampled by the R wrapper.
+        let mut a = [-0.4 - 1.11e-16; 20];
+        a[..5].fill(-0.4);
+        a[19] = -0.5;
+        let mut centers = [a[0], a[5], a[19]];
+        let mut counts = [0; 3];
+        let mut iter = 10;
+        let mut fault = 2;
+        let events = kmns(&mut KmnsState {
+            a: &a,
+            m: 20,
+            n: 1,
+            c: &mut centers,
+            k: 3,
+            ic1: &mut [0; 20],
+            ic2: &mut [0; 20],
+            nc: &mut counts,
+            an1: &mut [0.0; 3],
+            an2: &mut [0.0; 3],
+            ncp: &mut [0; 3],
+            d: &mut [0.0; 20],
+            itran: &mut [1000, 0, 0, 0],
+            live: &mut [0; 3],
+            iter: &mut iter,
+            wss: &mut [0.0; 3],
+            ifault: &mut fault,
+        });
+        if crate::FUSED_BLAS {
+            assert_eq!((iter, fault, counts), (2, 0, [18, 1, 1]));
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].format_gnu(), "KMNS(*, k=3): iter=  1, indx=2\n");
+            assert_eq!(events[1].format_gnu(), "KMNS(*, k=3): iter=  2, indx=20\n");
+        } else {
+            assert_eq!((iter, fault, counts), (1, 4, [12, 7, 1]));
+            assert_eq!(events.len(), 50);
+            assert_eq!(events[0].format_gnu(), "KMNS(*, k=3): iter=  1, indx=7\n");
+            assert_eq!(
+                events[1].format_gnu(),
+                " QTRAN(): istep=20, icoun=6, NCP[1:3]= 34 34 -1\n"
+            );
+            assert_eq!(
+                events[49].format_gnu(),
+                " QTRAN(): istep=980, icoun=7, NCP[1:3]= 993 993 -1\n"
+            );
+        }
+    }
 
     #[test]
     fn kmns_hartigan_wong_trace_and_clusters_match_gnu() {
