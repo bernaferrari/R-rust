@@ -1166,15 +1166,22 @@ pub(crate) fn make_srcfilecopy(
     bind(heap, interner, env, "Enc", RObject::String(vec![enc_id]));
     // the virtual cwd exactly as GETWD arranges under a path policy —
     // the host cwd never leaking through the sandbox.
-    let wd = match heap.io.path_policy.as_ref() {
-        Some(policy) => policy.virtual_root.clone(),
-        None => std::env::current_dir()
+    let wd = if heap.io.browser_files_enabled {
+        r_core::vfile::browser_getwd(heap)
+    } else if let Some(policy) = &heap.io.path_policy {
+        policy.virtual_root.clone()
+    } else {
+        std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default(),
+            .unwrap_or_default()
     };
     let wd_id = interner.intern_string(&wd);
     bind(heap, interner, env, "wd", RObject::String(vec![wd_id]));
-    let stamp = if is_file {
+    let stamp = if is_file
+        && (heap.io.browser_files_enabled || heap.io.browser_files.contains_key(filename))
+    {
+        0.0
+    } else if is_file {
         r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), filename)
             .and_then(|host| std::fs::metadata(&host).ok())
             .and_then(|md| md.modified().ok())
@@ -3174,8 +3181,14 @@ pub(super) fn traceback_internal_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let skip_val = first_real(heap, operands[0])?;
-    if !skip_val.is_finite() || skip_val < 0.0 {
+    let skip_val = match heap.object(operands[0]) {
+        Some(RObject::String(_)) => {
+            let value = coerce_integer(heap, interner, operands[0], caller_env)?;
+            first_as_integer(heap, value) as f64
+        }
+        _ => first_real(heap, operands[0]).unwrap_or(f64::NAN).trunc(),
+    };
+    if !(0.0..=f64::from(i32::MAX)).contains(&skip_val) {
         return Err(EvalError::Condition("invalid 'skip' value".to_string()).into());
     }
     let skip = skip_val as usize;

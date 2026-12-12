@@ -95,7 +95,7 @@ fn push_utf8_scalar(scalar: u32, out: &mut Vec<u8>) {
 /// Strict UTF-8 decode of one scalar: overlongs, surrogates, out-of-range
 /// values and truncated sequences are all invalid, matching the conversion
 /// lattice rather than Rust's lossy decoder.
-pub(crate) fn decode_utf8_unit_strict(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
+pub fn decode_utf8_unit_strict(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
     let b0 = *bytes.get(pos)?;
     if b0 < 0x80 {
         return Some((b0 as u32, 1));

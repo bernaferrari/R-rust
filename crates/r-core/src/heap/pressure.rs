@@ -83,7 +83,7 @@ impl Heap {
         if self
             .limits
             .memory_cap_bytes
-            .is_some_and(|cap| bytes > cap.saturating_sub(self.arena.payload_bytes))
+            .is_some_and(|cap| bytes > cap.saturating_sub(self.payload_bytes()))
         {
             return Err(crate::eval::EvalError::TypeError("memory limit exceeded"));
         }
@@ -96,9 +96,9 @@ impl Heap {
     /// collection reclaims the object.
     pub(crate) fn admit_payload(&mut self, bytes: usize) {
         self.arena.payload_bytes += bytes;
-        self.arena.peak_payload_bytes = self.arena.peak_payload_bytes.max(self.arena.payload_bytes);
+        self.arena.peak_payload_bytes = self.arena.peak_payload_bytes.max(self.payload_bytes());
         if let Some(cap) = self.limits.memory_cap_bytes
-            && self.arena.payload_bytes > cap
+            && self.payload_bytes() > cap
         {
             self.limits.memory_cap_tripped = true;
         }
@@ -111,7 +111,39 @@ impl Heap {
     }
 
     pub fn payload_bytes(&self) -> usize {
-        self.arena.payload_bytes
+        // A math state owns its buffers even across GC. Derive this term
+        // from the owner so replacing or dropping it cannot strand a charge.
+        self.arena
+            .payload_bytes
+            .saturating_add(self.math.rank_cache_bytes())
+    }
+
+    /// Evaluate one exact-rank request with room reserved for its output.
+    pub fn rank_distribution(
+        &mut self,
+        output_len: usize,
+        calculate: impl FnOnce(&mut r_math::MathState) -> f64,
+    ) -> Result<f64, crate::eval::EvalError> {
+        use crate::eval::EvalError;
+        use r_math::state::RankError;
+        self.check_numerical_limits()?;
+        let output = output_len
+            .checked_mul(size_of::<f64>())
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        let available = self
+            .limits
+            .memory_cap_bytes
+            .unwrap_or(usize::MAX)
+            .saturating_sub(self.arena.payload_bytes)
+            .checked_sub(output)
+            .ok_or(EvalError::TypeError("memory limit exceeded"))?;
+        let result = self.math.with_rank_limit(available, calculate);
+        self.arena.peak_payload_bytes = self.arena.peak_payload_bytes.max(self.payload_bytes());
+        result.map_err(|err| match err {
+            RankError::WorkLimit => EvalError::TypeError("exact rank computation is too large"),
+            RankError::TooLarge => EvalError::TypeError("allocation is too large"),
+            RankError::MemoryLimit => EvalError::TypeError("memory limit exceeded"),
+        })
     }
 
     /// High-water mark of live payload bytes since the last reset.
@@ -122,7 +154,7 @@ impl Heap {
     /// Restart the payload high-water measurement at the current live
     /// payload — the byte analogue of [`Heap::reset_peak_live_count`].
     pub fn reset_peak_payload_bytes(&mut self) {
-        self.arena.peak_payload_bytes = self.arena.payload_bytes;
+        self.arena.peak_payload_bytes = self.payload_bytes();
     }
 
     /// Whether allocation pressure suggests a collection. The collector
@@ -133,7 +165,7 @@ impl Heap {
     /// the wide-vector loop garbage mid-evaluation collection exists for).
     pub fn gc_pressure(&self) -> bool {
         self.arena.allocations_since_gc >= self.gc_allocation_threshold()
-            || self.arena.payload_bytes >= self.arena.next_gc_byte_threshold
+            || self.payload_bytes() >= self.arena.next_gc_byte_threshold
     }
 
     /// Allocation count since the previous sweep that triggers collection.
@@ -162,8 +194,7 @@ impl Heap {
         // heap-size-proportional trigger, with the floor keeping tiny heaps
         // from collecting every few allocations.
         self.arena.next_gc_threshold = (surviving.max(256) * 2).max(1024);
-        self.arena.next_gc_byte_threshold =
-            self.arena.payload_bytes.saturating_mul(2).max(256 * 1024);
+        self.arena.next_gc_byte_threshold = self.payload_bytes().saturating_mul(2).max(256 * 1024);
     }
 
     pub fn collection_count(&self) -> usize {
@@ -230,5 +261,42 @@ mod retained_error_tests {
             .unwrap();
         assert_eq!(heap.error_message_bytes(), prefix.as_bytes());
         assert_eq!(heap.payload_bytes(), base + prefix.len());
+    }
+}
+
+#[cfg(test)]
+mod rank_cache_tests {
+    use super::*;
+    use r_math::dist::signrank::dsignrank_inner;
+
+    #[test]
+    fn rank_cache_tracks_its_math_owner_through_gc_and_replacement() {
+        let mut heap = Heap::new();
+        let base = heap.payload_bytes();
+        let density = |state: &mut r_math::MathState| dsignrank_inner(state, 3., 8., false);
+        heap.limits.memory_cap_bytes = Some(base + 39);
+        assert!(matches!(
+            heap.rank_distribution(1, density),
+            Err(crate::eval::EvalError::TypeError("memory limit exceeded"))
+        ));
+        assert_eq!(heap.payload_bytes(), base);
+        heap.limits.memory_cap_bytes = Some(base + 40);
+        let first = heap.rank_distribution(1, density).unwrap();
+        assert_eq!(heap.payload_bytes(), base + 32);
+        assert_eq!(heap.peak_payload_bytes(), base + 32);
+        assert!(heap.check_allocation(9, 1).is_err());
+        crate::gc::collect(
+            &mut heap,
+            &crate::gc::RootSet {
+                stack: &crate::roots::RootStack::new(),
+                table: &crate::roots::RootTable::new(),
+                extra: &[],
+            },
+        );
+        assert_eq!(heap.payload_bytes(), base + 32);
+        assert_eq!(heap.rank_distribution(1, density), Ok(first));
+        heap.math = r_math::MathState::default();
+        assert_eq!(heap.payload_bytes(), base);
+        assert_eq!(heap.rank_distribution(1, density), Ok(first));
     }
 }

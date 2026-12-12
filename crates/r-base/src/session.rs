@@ -1284,12 +1284,6 @@ fn provision_baked_package_files(heap: &mut Heap) {
         heap.io.browser_files.insert(key.clone(), bytes.to_vec());
         heap.io.runtime_resource_keys.insert(key);
     }
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
-    if std::env::var_os("TAR").is_none() && std::path::Path::new("/usr/bin/tar").exists() {
-        heap.io
-            .env_vars
-            .insert("TAR".to_string(), Some("/usr/bin/tar".to_string()));
-    }
 }
 
 /// GNU's startup environment flags exactly: only the literal value "yes"

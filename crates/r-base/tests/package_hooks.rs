@@ -5,7 +5,7 @@ use r_base::session::Session;
 #[test]
 fn hooks_observe_namespace_and_search_path_with_retry_after_failure() {
     let mut session = Session::new();
-    session.heap.io.browser_files_enabled = true;
+    r_core::vfile::enable_browser_files(&mut session.heap);
     for (path, contents) in [
         (
             "DESCRIPTION",
@@ -109,7 +109,7 @@ print(getOption("foreign.method"))
         ),
     ] {
         let mut session = Session::new();
-        session.heap.io.browser_files_enabled = true;
+        r_core::vfile::enable_browser_files(&mut session.heap);
         for (path, contents) in [
             (
                 "hookgen/DESCRIPTION",

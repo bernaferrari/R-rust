@@ -367,7 +367,6 @@ pub(crate) fn name_package_attachment(
     namespace: ValueId,
     name: &str,
 ) {
-    name_environment(heap, interner, attached, &format!("package:{name}"));
     let info = interner.intern_symbol(".__NAMESPACE__.");
     let path = interner.intern_symbol("path");
     if let Some(binding) = env::lookup_in_frame(heap, namespace, info)
@@ -375,6 +374,8 @@ pub(crate) fn name_package_attachment(
     {
         add_environment_attribute(heap, interner, attached, "path", location.value);
     }
+    // Attributes are prepended. GNU exposes name before path.
+    name_environment(heap, interner, attached, &format!("package:{name}"));
 }
 
 pub(crate) fn builtin_package_path(
@@ -1204,9 +1205,12 @@ pub fn link_primitive_namespace_bindings(
             continue;
         };
         for name in *names {
-            // Retain GNU's lazy closures for method dispatch and for
-            // matplot's per-column style, type and coordinate recycling.
-            if matches!(*name, "loess" | "predict" | "stripchart" | "matplot") {
+            // Retain GNU's lazy closures for method dispatch, layout and
+            // per-column style, type and coordinate recycling.
+            if matches!(
+                *name,
+                "loess" | "predict" | "stripchart" | "matplot" | "barplot" | "methods"
+            ) {
                 continue;
             }
             let sym = interner.intern_symbol(name);

@@ -313,6 +313,27 @@ writeBin <-
     .Internal(writeBin(object, con, size, swap, useBytes))
 }
 
+readChar <- function(con, nchars, useBytes = FALSE)
+{
+    if(is.character(con)) {
+        con <- file(con, "rb")
+        on.exit(close(con))
+    }
+    .Internal(readChar(con, as.integer(nchars), useBytes))
+}
+
+writeChar <- function(object, con, nchars = nchar(object, type="chars"),
+                      eos = "", useBytes = FALSE)
+{
+    if(!is.character(object))
+        stop("can only write character objects")
+    if(is.character(con)) {
+        con <- file(con, "wb")
+        on.exit(close(con))
+    }
+    .Internal(writeChar(object, con, as.integer(nchars), eos, useBytes))
+}
+
 gzcon <- function(con, level = 6, allowNonCompressed = TRUE, text = FALSE)
     .Internal(gzcon(con, level, allowNonCompressed, text))
 

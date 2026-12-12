@@ -7,76 +7,63 @@ use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
 use crate::special::choose::{choose_with_warnings, lchoose_with_warnings};
+use crate::state::RankError;
 use crate::sysmath::*;
 use crate::utils::*;
 use std::os::raw::{c_double, c_int};
 
 const DBL_EPSILON: f64 = 2.220446049250313e-16;
 
-// Per-session cached workspace for cwilcox.
-// w[i][j] is a Vec<f64> of size (c+1) where c = m*n/2 (when i,j are swapped to i<=j).
-// A value of -1.0 means "not yet computed".
-// We store a HashMap keyed by (i, j) pairs.
-/// cwilcox: count the number of choices with statistic = k
-/// This counts the number of subsets of size n from {1, ..., m+n}
-/// whose Wilcoxon rank sum statistic equals k.
-fn cwilcox(ms: &mut crate::state::MathState, k: i32, m: i32, n: i32) -> f64 {
-    let u = m * n;
-    if k < 0 || k > u {
-        return 0.0;
-    }
-    let mut k = k;
-    let c = u / 2;
-    if k > c {
-        k = u - k; // hence k <= floor(u / 2)
-    }
-
-    let (i, j) = if m < n { (m, n) } else { (n, m) };
-    // hence i <= j
-
-    if j == 0 {
-        // and hence i == 0
-        return if k == 0 { 1.0 } else { 0.0 };
-    }
-
-    // Simplify: if k < j, same count as cwilcox(ms, k, i, k)
-    if j > 0 && k < j {
-        return cwilcox(ms, k, i, k);
-    }
-
-    // Check cache first
-    let cached = {
-        let cache = &mut ms.wilcox_cache;
-        match cache.get(&(i, j)) {
-            Some(entry) if entry.len() > k as usize && entry[k as usize] >= 0.0 => {
-                Some(entry[k as usize])
-            }
-            _ => None,
+// One sample of size one gives a uniform statistic. GNU sums 1/(n+1)
+// repeatedly, so direct multiplication can change a quantile at a tie.
+// Within one binary exponent, a rounded addition advances by a fixed
+// number of ulps. Check two steps for the initial ties-to-even transition,
+// then jump to the last sum before the spacing changes.
+fn uniform_sum(mut terms: u32, denom: f64) -> f64 {
+    let step = 1.0 / denom;
+    let mut sum = 0.0_f64;
+    while terms != 0 {
+        sum += step;
+        terms -= 1;
+        let bits = sum.to_bits();
+        let last = bits | ((1_u64 << 52) - 1);
+        let next = (sum + step).to_bits();
+        if next > last {
+            continue;
         }
-    };
-    if let Some(val) = cached {
-        return val;
+        let stride = next - bits;
+        if stride == 0 {
+            break;
+        }
+        if (f64::from_bits(next) + step).to_bits() - next != stride {
+            continue;
+        }
+        let jumps = ((last - bits) / stride).min(u64::from(terms));
+        sum = f64::from_bits(bits + jumps * stride);
+        terms -= jumps as u32;
     }
+    sum
+}
 
-    // Compute value (recursive calls happen outside the borrow)
-    let val = if j == 0 {
-        if k == 0 { 1.0 } else { 0.0 }
+fn uniform_quantile(p: f64, support: u32) -> f64 {
+    let upper = p > 0.5;
+    let threshold = if upper {
+        1.0 - p + 10.0 * DBL_EPSILON
     } else {
-        cwilcox(ms, k - j, i - 1, j) + cwilcox(ms, k, i, j - 1)
+        p - 10.0 * DBL_EPSILON
     };
-
-    // Store in cache
-    {
-        let cache = &mut ms.wilcox_cache;
-        let entry = cache
-            .entry((i, j))
-            .or_insert_with(|| vec![-1.0_f64; (c + 1) as usize]);
-        if (k as usize) < entry.len() {
-            entry[k as usize] = val;
+    let mut lo = 0;
+    let mut hi = support;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let cdf = uniform_sum(mid + 1, f64::from(support) + 1.);
+        if cdf > threshold || (!upper && cdf == threshold) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
-    };
-
-    val
+    }
+    f64::from(if upper { support - lo } else { lo })
 }
 
 // =====================================================================
@@ -103,15 +90,18 @@ pub fn dwilcox_inner(ms: &mut crate::state::MathState, x: f64, m: f64, n: f64, l
         return r_d__0(log_p);
     }
 
+    if m * n > i32::MAX as f64 {
+        return ms.rank_failure(RankError::TooLarge);
+    }
     let mm = m as i32;
     let nn = n as i32;
     let xx = x as i32;
 
     if log_p {
-        let count = cwilcox(ms, xx, mm, nn);
+        let count = ms.rank_count(mm, nn, xx);
         log(count) - lchoose_with_warnings(m + n, n, &mut ms.warnings)
     } else {
-        let count = cwilcox(ms, xx, mm, nn);
+        let count = ms.rank_count(mm, nn, xx);
         count / choose_with_warnings(m + n, n, &mut ms.warnings)
     }
 }
@@ -151,8 +141,21 @@ pub fn pwilcox_inner(
         return r_dt_1(lower_tail, log_p);
     }
 
+    if m * n > i32::MAX as f64 {
+        return ms.rank_failure(RankError::TooLarge);
+    }
     let mm = m as i32;
     let nn = n as i32;
+
+    if mm == 1 || nn == 1 {
+        let reflected = q > m * n / 2.0;
+        let terms = if reflected { m * n - q } else { q + 1. };
+        return r_dt_val(
+            uniform_sum(terms as u32, m * n + 1.),
+            lower_tail != reflected,
+            log_p,
+        );
+    }
 
     let denom = choose_with_warnings(m + n, n, &mut ms.warnings);
     let mut p = 0.0;
@@ -162,12 +165,18 @@ pub fn pwilcox_inner(
     if q <= (m * n / 2.0) {
         let q_int = q as i32;
         for i in 0..=q_int {
-            p += cwilcox(ms, i, mm, nn) / denom;
+            p += ms.rank_count(mm, nn, i) / denom;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
         }
     } else {
         let q_int = (m * n - q) as i32;
         for i in 0..q_int {
-            p += cwilcox(ms, i, mm, nn) / denom;
+            p += ms.rank_count(mm, nn, i) / denom;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
         }
         lower_tail = !lower_tail; // p = 1 - p;
     }
@@ -233,29 +242,51 @@ pub fn qwilcox_inner(
         x = r_dt_qiv(x, lower_tail, log_p); // lower_tail, non-log "p"
     }
 
+    if m * n > i32::MAX as f64 {
+        return ms.rank_failure(RankError::TooLarge);
+    }
     let mm = m as i32;
     let nn = n as i32;
 
+    if mm == 1 || nn == 1 {
+        return uniform_quantile(x, (mm * nn) as u32);
+    }
+
     let denom = choose_with_warnings(m + n, n, &mut ms.warnings);
+    if !denom.is_finite() {
+        return f64::NAN;
+    }
     let mut p = 0.0;
     let mut q: i32 = 0;
 
     if x <= 0.5 {
         x -= 10.0 * DBL_EPSILON;
         loop {
-            p += cwilcox(ms, q, mm, nn) / denom;
+            p += ms.rank_count(mm, nn, q) / denom;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
             if p >= x {
                 break;
+            }
+            if q == i32::MAX || f64::from(q) >= m * n {
+                return f64::NAN;
             }
             q += 1;
         }
     } else {
         x = 1.0 - x + 10.0 * DBL_EPSILON;
         loop {
-            p += cwilcox(ms, q, mm, nn) / denom;
+            p += ms.rank_count(mm, nn, q) / denom;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
             if p > x {
                 q = (m * n - q as f64) as i32;
                 break;
+            }
+            if q == i32::MAX || f64::from(q) >= m * n {
+                return f64::NAN;
             }
             q += 1;
         }
@@ -377,6 +408,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uniform_shortcut_preserves_sequential_rounding() {
+        for support in [1, 2, 3, 7, 30, 48, 73, 255, 512, 1000, 4096, 65534] {
+            let denom = f64::from(support) + 1.;
+            let mut sum = 0.;
+            for terms in 1..=support + 1 {
+                sum += 1. / denom;
+                if terms < 100 || terms % 53 == 0 || terms == support + 1 {
+                    assert_eq!(uniform_sum(terms, denom), sum);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_uniform_ranks_do_not_iterate_over_the_support() {
+        let mut ms = crate::state::MathState::default();
+        let support = f64::from(i32::MAX);
+        for (m, n) in [(1., support), (support, 1.)] {
+            assert_eq!(pwilcox_inner(&mut ms, 1073741823., m, n, true, false), 0.5);
+            assert_eq!(qwilcox_inner(&mut ms, 0.5, m, n, true, false), 1073741823.);
+            assert_eq!(
+                qwilcox_inner(&mut ms, 0.25, m, n, false, false),
+                1610612735.
+            );
+            assert_eq!(
+                pwilcox_inner(&mut ms, 1610612735., m, n, false, false),
+                0.25
+            );
+        }
+        assert_eq!(ms.rank_cache_bytes(), 0);
+    }
+
+    #[test]
     fn dwilcox_is_bit_identical_when_m_and_n_swap() {
         let mut ms_state = crate::state::MathState::default();
         {
@@ -421,7 +485,7 @@ mod tests {
                 );
             }
             // Boundary and invalid-size paths must not allocate count caches.
-            assert!(ms_state.wilcox_cache.is_empty());
+            assert_eq!(ms_state.rank_cache_bytes(), 0);
         }
     }
     #[test]

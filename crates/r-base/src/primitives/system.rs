@@ -284,7 +284,11 @@ pub fn path_expand_primitive(
         .copied()
         .ok_or(EvalError::TypeError("path.expand requires input"))?;
     let vals = strings_of_value(heap, interner, x).map_err(RSignal::from)?;
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = heap
+        .io
+        .environment_value("HOME")
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "~".to_owned());
     let expanded: Vec<_> = vals
         .iter()
         .map(|s| {
@@ -377,14 +381,16 @@ pub(super) fn sys_getenv_builtin(
     let out: Vec<r_core::intern::InternedStr> = names
         .iter()
         .map(|n| {
-            // Session overrides first, the genuine process
-            // environment as the fallback. Variables absent
-            // everywhere resolve to unset exactly as GNU.
-            let resolved: Option<String> = match heap.io.env_vars.get(n) {
-                Some(Some(v)) => Some(v.clone()),
-                Some(None) => None,
-                None => std::env::var(n).ok(),
-            };
+            let resolved = heap.io.environment_value(n).or_else(|| {
+                // GNU's installation default is a trusted host tool. Never
+                // publish a path at bootstrap before capabilities are known.
+                (cfg!(unix)
+                    && n == "TAR"
+                    && heap.io.host_process_allowed()
+                    && !heap.io.env_vars.contains_key(n)
+                    && std::path::Path::new("/usr/bin/tar").is_file())
+                .then(|| "/usr/bin/tar".to_owned())
+            });
             let text = match resolved {
                 Some(v) => v,
                 None => unset_text.clone(),
@@ -1121,7 +1127,10 @@ pub(super) fn sys_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -
         run_command_output(heap, "uname", &["-n"]).unwrap_or_else(|_| "unknown".to_string());
     let machine =
         run_command_output(heap, "uname", &["-m"]).unwrap_or_else(|_| "unknown".to_string());
-    let user = std::env::var("USER").unwrap_or_else(|_| "unknown".to_string());
+    let user = heap
+        .io
+        .environment_value("USER")
+        .unwrap_or_else(|| "unknown".to_string());
     // GNU R reads `login` from getlogin() (exposed portably via `logname`),
     // falling back to "unknown" when no login session is attached.
     let login = run_command_output(heap, "logname", &[])
@@ -1158,30 +1167,37 @@ pub(super) fn sys_which_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // PATH resolution per name exactly as GNU — found commands
-    // yield their absolute path, missing ones the empty string,
-    // the input names riding as the names attribute.
+    // Do not consult PATH or even probe an explicit host path unless
+    // the session can run host commands. Sys.which never starts a process.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let names_in = string_vec(heap, interner, operands[0]);
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    let dirs: Vec<&str> = path_var.split(':').collect();
-    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+    let permitted = heap.io.host_process_allowed();
+    let search_path = heap.io.environment_value("PATH");
+    let executable = |path: &std::path::Path| {
+        path.is_file() && path.to_str().is_some_and(|p| accessible(heap, p, 1))
+    };
+    heap.check_allocation(names_in.len(), size_of::<r_core::intern::InternedStr>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(names_in.len())
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     for name in &names_in {
-        let mut found = String::new();
-        if name.contains('/') {
-            if std::path::Path::new(name).exists() {
-                found = name.clone();
-            }
+        heap.check_numerical_limits()?;
+        let path = std::path::Path::new(name);
+        let found = if name == "\0NA" {
+            Some(name.clone())
+        } else if !permitted || name.is_empty() {
+            None
+        } else if name.contains(std::path::is_separator) {
+            executable(path).then(|| name.clone())
         } else {
-            for dir in &dirs {
-                let candidate = format!("{dir}/{name}");
-                if std::path::Path::new(&candidate).exists() {
-                    found = candidate;
-                    break;
-                }
-            }
-        }
-        out.push(interner.intern_string(&found));
+            search_path.as_ref().and_then(|dirs| {
+                std::env::split_paths(dirs)
+                    .map(|dir| dir.join(path))
+                    .find(|candidate| executable(candidate))
+                    .map(|candidate| candidate.to_string_lossy().into_owned())
+            })
+        };
+        out.push(interner.intern_string(found.as_deref().unwrap_or_default()));
     }
     let result = heap.alloc(RObject::String(out));
     let interned_names: Vec<_> = names_in.iter().map(|n| interner.intern_string(n)).collect();
@@ -1588,82 +1604,77 @@ pub(super) fn sys_readlink_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Non-links read back as the empty string exactly as GNU;
-    // missing paths are NA.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let paths = string_vec(heap, interner, operands[0]);
-    let interned: Vec<_> = paths
-        .iter()
-        .map(|p| {
-            let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p);
-            match host {
-                None => interner.intern_string("\0NA"),
-                Some(host) if !std::path::Path::new(&host).exists() => {
-                    interner.intern_string("\0NA")
-                }
-                Some(host) => match std::fs::read_link(&host) {
-                    Ok(target) => interner.intern_string(&target.to_string_lossy()),
-                    Err(_) => interner.intern_string(""),
-                },
+    let Some(RObject::String(paths)) = heap.object(operands[0]) else {
+        return Err(EvalError::TypeError("invalid 'paths' argument").into());
+    };
+    let missing = interner.intern_string("\0NA");
+    let ordinary = interner.intern_string("");
+    heap.check_allocation(paths.len(), size_of::<r_core::intern::InternedStr>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(paths.len())
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    for &id in paths {
+        heap.check_numerical_limits()?;
+        let path = interner.string_text(id);
+        let result = if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
+            if r_core::vfile::file_exists(heap, path) {
+                ordinary
+            } else {
+                missing
             }
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(interned)))
+        } else if let Some(host) =
+            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+        {
+            // read_link itself works for dangling symlinks. Path::exists would
+            // follow the target and misreport those links as missing.
+            match std::fs::read_link(&host) {
+                Ok(target) => interner.intern_string(&target.to_string_lossy()),
+                Err(_) if std::fs::symlink_metadata(host).is_ok() => ordinary,
+                Err(_) => missing,
+            }
+        } else {
+            missing
+        };
+        out.push(result);
+    }
+    Ok(heap.alloc(RObject::String(out)))
 }
 
-pub(super) fn file_size_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let paths = string_vec(heap, interner, operands[0]);
-    let out: Vec<f64> = paths
-        .iter()
-        .map(|p| {
-            match r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
-                .and_then(|host| std::fs::metadata(&host).ok())
-            {
-                Some(md) => md.len() as f64,
-                None => f64::from_bits(r_core::object::NA_REAL_BITS),
-            }
-        })
-        .collect();
-    Ok(heap.alloc(RObject::Real(out)))
-}
-
-pub(super) fn file_mtime_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // POSIXct class pair exactly as GNU's file.mtime — seconds
-    // since epoch, missing paths NA.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let paths = string_vec(heap, interner, operands[0]);
-    let out: Vec<f64> = paths
-        .iter()
-        .map(|p| {
-            match r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
-                .and_then(|host| std::fs::metadata(&host).and_then(|md| md.modified()).ok())
-            {
-                Some(mtime) => mtime
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0),
-                None => f64::from_bits(r_core::object::NA_REAL_BITS),
-            }
-        })
-        .collect();
-    let result = heap.alloc(RObject::Real(out));
-    let posix: Vec<_> = ["POSIXct", "POSIXt"]
-        .iter()
-        .map(|s| interner.intern_string(s))
-        .collect();
-    let class_obj = heap.alloc(RObject::String(posix));
-    copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
+fn accessible(heap: &Heap, path: &str, mode: i32) -> bool {
+    if path.is_empty() || path == "\0NA" {
+        return false;
+    }
+    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
+        // Browser files have mode 0644, directories 0755 (see file.info).
+        return r_core::vfile::file_exists(heap, path)
+            && (mode & 1 == 0 || r_core::vfile::browser_dir_exists(heap, path));
+    }
+    let resolve = if mode & 2 != 0 {
+        r_core::path_policy::resolve_host_write_path
+    } else {
+        r_core::path_policy::resolve_host_path
+    };
+    let Some(host) = resolve(heap.io.path_policy.as_ref(), path) else {
+        return false;
+    };
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        use rustix::fs::{Access, access};
+        let mut flags = Access::EXISTS;
+        if mode & 1 != 0 {
+            flags |= Access::EXEC_OK;
+        }
+        if mode & 2 != 0 {
+            flags |= Access::WRITE_OK;
+        }
+        if mode & 4 != 0 {
+            flags |= Access::READ_OK;
+        }
+        access(host.as_str(), flags).is_ok()
+    }
+    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    std::fs::metadata(host).is_ok_and(|md| mode & 2 == 0 || !md.permissions().readonly())
 }
 
 pub(super) fn file_access_builtin(
@@ -1672,25 +1683,48 @@ pub(super) fn file_access_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's access matrix: mode 0 existence — 0 success, -1
-    // failure exactly as the POSIX return convention.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let paths = string_vec(heap, interner, operands[0]);
-    let out: Vec<i32> = paths
-        .iter()
-        .map(
-            |p| match r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p) {
-                Some(host) if std::path::Path::new(&host).exists() => 0,
-                _ => -1,
-            },
-        )
-        .collect();
+    let roots = heap.eval.eval_roots.frame();
+    let args = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
+    let names = roots.protect(r_core::prim::materialize_operand(heap, args[0])?);
+    if !matches!(heap.object(names), Some(RObject::String(_))) {
+        return Err(EvalError::TypeError("invalid 'names' argument").into());
+    }
+    let mut value = roots.protect(r_core::prim::materialize_operand(heap, args[1])?);
+    if vector_length(heap, value).is_some_and(|n| n > 1) {
+        value = roots.protect(subset::extract_element_at(heap, value, 0)?);
+    }
+    let mode = coerce_integer(heap, interner, value, caller_env)?;
+    let mode = first_as_integer(heap, mode);
+    if !(0..=7).contains(&mode) {
+        return Err(EvalError::TypeError("invalid 'mode' argument").into());
+    }
+    let Some(RObject::String(paths)) = heap.object(names) else {
+        return Err(EvalError::TypeError("invalid 'names' argument").into());
+    };
+    heap.check_allocation(paths.len(), size_of::<i32>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(paths.len())
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    for &id in paths {
+        heap.check_numerical_limits()?;
+        out.push(if accessible(heap, interner.string_text(id), mode) {
+            0
+        } else {
+            -1
+        });
+    }
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
 pub(super) fn virtual_dir_exists(heap: &Heap, path: &str) -> bool {
-    if r_core::vfile::browser_dir_exists(heap, path) {
-        return true;
+    if path.is_empty() {
+        return false;
+    }
+    if heap.io.browser_files_enabled {
+        return r_core::vfile::browser_dir_exists(heap, path);
+    }
+    if heap.io.browser_files.is_empty() {
+        return false;
     }
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() {
@@ -1913,7 +1947,7 @@ pub(super) fn dirname_builtin(
 /// Resolve a host zone by the identifier of its zoneinfo file. Embedded
 /// browser sessions use the runtime's UTC default in the absence of TZ.
 pub(super) fn system_timezone_name(heap: &Heap) -> Option<String> {
-    if heap.io.browser_files_enabled {
+    if !heap.io.host_process_allowed() {
         return Some("UTC".to_owned());
     }
     for path in [

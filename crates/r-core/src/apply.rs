@@ -539,7 +539,7 @@ pub fn resolve_apply_function(
 pub fn apply_input(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -> EvalResult {
     if !matches!(
         heap.object(x),
-        Some(RObject::Language { .. } | RObject::Pairlist { .. })
+        Some(RObject::Language { .. } | RObject::Pairlist { .. } | RObject::Environment { .. })
     ) && crate::attrib::get_attrib(heap, interner, x, "class").is_none()
     {
         return Ok(x);
@@ -1437,6 +1437,22 @@ fn substitute_extent(
         None => caller_env,
     };
     frame.protect(env_value);
+    // GNU substitutes the expression as a one-cell list and returns
+    // its CAR. Bare dots contribute the first unevaluated expression.
+    if let Some(RObject::Symbol { name, .. }) = heap.object(expr)
+        && interner.symbol_name(*name) == "..."
+        && matches!(heap.object(env_value), Some(RObject::Environment { .. }))
+        && let Some(binding) = crate::env::lookup_in_frame(heap, env_value, *name)
+    {
+        let mut value = match heap.object(binding.value) {
+            Some(RObject::Pairlist { car, .. }) => *car,
+            _ => return Ok(ValueId::NIL),
+        };
+        while let Some(RObject::Promise { expr, .. }) = heap.object(value) {
+            value = *expr;
+        }
+        return Ok(value);
+    }
     Ok(substitute_in_tree(heap, interner, expr, env_value))
 }
 

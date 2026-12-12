@@ -1747,7 +1747,6 @@ pub(super) fn format_real_vector_params(
     nsmall: usize,
     scipen: i32,
 ) -> (usize, usize, i32, usize, usize) {
-    let na_bits = r_core::object::NA_REAL_BITS;
     let mut neg = false;
     let mut mnl = i32::MAX;
     let mut mxl = i32::MIN;
@@ -1755,7 +1754,7 @@ pub(super) fn format_real_vector_params(
     let mut mxsl = i32::MIN;
     let mut mxns = i32::MIN;
     for &x in xs {
-        if x.is_nan() || x.to_bits() == na_bits || x.is_infinite() {
+        if !x.is_finite() {
             continue;
         }
         let (neg_i, kpower, nsig, rw) = format_scientific_params(x, digits);
@@ -2072,7 +2071,6 @@ pub(super) fn format_info_builtin(
     ) -> (i32, i32, i32) {
         // GNU's formatReal exactly — the fixed-versus-scientific
         // trade with the exact mxsl/rgt/mxns accumulation.
-        let na_bits = r_core::object::NA_REAL_BITS;
         let mut naflag = false;
         let mut nanflag = false;
         let mut posinf = false;
@@ -2086,7 +2084,7 @@ pub(super) fn format_info_builtin(
         for &v in vals {
             let finite = v.is_finite();
             if !finite {
-                if v.to_bits() == na_bits {
+                if r_core::object::is_na_real(v) {
                     naflag = true;
                 } else if v.is_nan() {
                     nanflag = true;
@@ -2238,13 +2236,12 @@ pub(super) fn format_info_builtin(
             // GNU's formatComplex arrangement — the real parts
             // formatting exactly as formatReal, the imaginary
             // parts magnitude-wise with the sign position extra.
-            let na_bits = r_core::object::NA_REAL_BITS;
             let re: Vec<f64> = vals.iter().map(|c| c.r).collect();
             let im_abs: Vec<f64> = vals
                 .iter()
                 .map(|c| {
-                    if c.i.to_bits() == na_bits {
-                        f64::from_bits(na_bits)
+                    if r_core::object::is_na_real(c.i) {
+                        c.i
                     } else if c.i.is_nan() {
                         f64::NAN
                     } else {
@@ -2766,7 +2763,6 @@ pub(super) fn format_builtin(
         // imaginaries, the negative sign riding the digits.
         if let Some(RObject::Complex(zvals)) = heap.object(operands[0]) {
             let zvals = zvals.clone();
-            let na_bits = r_core::object::NA_REAL_BITS;
             // GNU's formatComplex arrangement (R >= 4.4): the real parts
             // and the imaginary magnitudes format as two independent
             // formatReal vectors sharing the call's digits, nsmall and
@@ -2883,12 +2879,7 @@ pub(super) fn format_builtin(
             let finite: Vec<usize> = zvals
                 .iter()
                 .enumerate()
-                .filter(|(_, z)| {
-                    z.r.to_bits() != na_bits
-                        && z.i.to_bits() != na_bits
-                        && !z.r.is_nan()
-                        && !z.i.is_nan()
-                })
+                .filter(|(_, z)| !z.r.is_nan() && !z.i.is_nan())
                 .map(|(i, _)| i)
                 .collect();
             let re_vals: Vec<f64> = finite.iter().map(|&i| zvals[i].r).collect();
@@ -2896,7 +2887,7 @@ pub(super) fn format_builtin(
             let (wr, dr, er, _, _) = format_real_vector_params(&re_vals, digits, nsmall, scipen);
             let (wi, di, ei, _, _) = format_real_vector_params(&im_vals, digits, nsmall, scipen);
             let render_part = |v: f64, decimals: usize, exp_mode: i32| -> String {
-                if v.to_bits() == na_bits {
+                if r_core::object::is_na_real(v) {
                     "NA".to_string()
                 } else if v.is_nan() {
                     "NaN".to_string()
@@ -2921,7 +2912,7 @@ pub(super) fn format_builtin(
             // 3 for its own NaN/Inf, the imaginary part 3 for its
             // own NaN/Inf either sign, the sign itself rendered
             // separately — never one part padding the other.
-            let live = |v: f64| v.to_bits() != na_bits;
+            let live = |v: f64| !r_core::object::is_na_real(v);
             let re_floor = if zvals.iter().any(|z| live(z.r) && z.r == f64::NEG_INFINITY) {
                 4
             } else if zvals
@@ -2963,7 +2954,7 @@ pub(super) fn format_builtin(
                     // NA-bits renders the whole element as the
                     // bare NA string right-justified to the full
                     // complex width — never part-wise NA text.
-                    if z.r.to_bits() == na_bits || z.i.to_bits() == na_bits {
+                    if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
                         let pad = total.saturating_sub(2);
                         return interner.intern_string(&format!("{}NA", " ".repeat(pad)));
                     }
@@ -3403,11 +3394,10 @@ pub(super) fn format_builtin(
             let (mut width, decimals, exp_mode, _, _) =
                 format_real_vector_params(&reals, digits, nsmall, scipen);
             let sci = exp_mode != 0;
-            let na_bits = r_core::object::NA_REAL_BITS;
             let texts: Vec<String> = reals
                 .iter()
                 .map(|&v| {
-                    if v.to_bits() == na_bits {
+                    if r_core::object::is_na_real(v) {
                         "NA".to_string()
                     } else if v.is_nan() {
                         "NaN".to_string()

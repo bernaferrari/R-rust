@@ -14,63 +14,13 @@ use std::os::raw::{c_double, c_int};
 const M_LN2: f64 = 0.693147180559945309417232121458;
 const DBL_EPSILON: f64 = 2.220446049250313e-16;
 
-// Per-session cached workspace for csignrank.
-// w[n] is a Vec<f64> of size (c+1) where c = n*(n+1)/4 (truncated).
-// A value of -1.0 means "not yet computed".
-/// csignrank: counts for the signed rank distribution.
-/// Returns the number of ways to get statistic = k for n signed ranks.
-fn csignrank(ms: &mut crate::state::MathState, k: i32, n: i32) -> f64 {
-    let u = n * (n + 1) / 2;
-    let c = u / 2;
-
-    if k < 0 || k > u {
-        return 0.0;
-    }
-    let mut k = k;
-    if k > c {
-        k = u - k;
-    }
-
-    if n == 1 {
-        return 1.0;
-    }
-
-    {
-        let cache = &mut ms.signrank_cache;
-        let entry = cache
-            .entry(n)
-            .or_insert_with(|| vec![0.0_f64; (c + 1) as usize]);
-
-        // Check if already computed (w[0] == 1 means initialized)
-        if entry[0] == 1.0 {
-            return entry[k as usize];
-        }
-
-        // Initialize: w[0] = w[1] = 1
-        entry[0] = 1.0;
-        if entry.len() > 1 {
-            entry[1] = 1.0;
-        }
-
-        for j in 2..=(n as usize) {
-            let end = imin2((j * (j + 1) / 2) as i32, c) as usize;
-            let jj = j;
-            for i in (jj..=end).rev() {
-                entry[i] += entry[i - jj];
-            }
-        }
-
-        entry[k as usize]
-    }
-}
-
 // =====================================================================
 // dsignrank
 // =====================================================================
 
 #[must_use]
 pub fn dsignrank_inner(ms: &mut crate::state::MathState, x: f64, n: f64, log_p: bool) -> f64 {
-    dsignrank_with_count(x, n, log_p, |k, nn| csignrank(ms, k, nn))
+    dsignrank_with_count(x, n, log_p, |k, nn| ms.rank_count(0, nn, k))
 }
 
 /// Evaluate with copied counts supplied by the host; no buffer loan crosses a count request.
@@ -114,7 +64,7 @@ pub fn psignrank_inner(
     lower_tail: bool,
     log_p: bool,
 ) -> f64 {
-    psignrank_with_count(x, n, lower_tail, log_p, |k, nn| csignrank(ms, k, nn))
+    psignrank_with_count(x, n, lower_tail, log_p, |k, nn| ms.rank_count(0, nn, k))
 }
 
 /// Evaluate with copied counts supplied by the host; no buffer loan crosses a count request.
@@ -153,11 +103,17 @@ pub fn psignrank_with_count(
     if x <= n * (n + 1.0) / 4.0 {
         for i in 0..=(x as i32) {
             p += count(i, nn) * f;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
         }
     } else {
         let x_new = (n * (n + 1.0) / 2.0 - x) as i32;
         for i in 0..x_new {
             p += count(i, nn) * f;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
         }
         lower_tail = !lower_tail; // p = 1 - p;
     }
@@ -177,7 +133,7 @@ pub fn qsignrank_inner(
     lower_tail: bool,
     log_p: bool,
 ) -> f64 {
-    qsignrank_with_count(x, n, lower_tail, log_p, |k, nn| csignrank(ms, k, nn))
+    qsignrank_with_count(x, n, lower_tail, log_p, |k, nn| ms.rank_count(0, nn, k))
 }
 
 /// Evaluate with copied counts supplied by the host; no buffer loan crosses a count request.
@@ -234,6 +190,9 @@ pub fn qsignrank_with_count(
 
     let nn = n as i32;
     let f = exp(-n * M_LN2);
+    if f == 0.0 {
+        return f64::NAN;
+    }
     let mut p = 0.0;
     let mut q: i32 = 0;
 
@@ -241,8 +200,14 @@ pub fn qsignrank_with_count(
         x -= 10.0 * DBL_EPSILON;
         loop {
             p += count(q, nn) * f;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
             if p >= x {
                 break;
+            }
+            if q == i32::MAX || f64::from(q) >= n * (n + 1.0) / 2.0 {
+                return f64::NAN;
             }
             q += 1;
         }
@@ -250,9 +215,15 @@ pub fn qsignrank_with_count(
         x = 1.0 - x + 10.0 * DBL_EPSILON;
         loop {
             p += count(q, nn) * f;
+            if !p.is_finite() {
+                return f64::NAN;
+            }
             if p > x {
                 q = (n * (n + 1.0) / 2.0 - q as f64) as i32;
                 break;
+            }
+            if q == i32::MAX || f64::from(q) >= n * (n + 1.0) / 2.0 {
+                return f64::NAN;
             }
             q += 1;
         }

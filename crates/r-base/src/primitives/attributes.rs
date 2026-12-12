@@ -42,7 +42,11 @@ fn one_dimensional(heap: &Heap, interner: &mut SymbolInterner, obj: ValueId) -> 
     )
 }
 
-fn raw_names(heap: &mut Heap, interner: &mut SymbolInterner, obj: ValueId) -> EvalResult {
+pub(super) fn raw_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+) -> EvalResult {
     if matches!(
         heap.object(obj),
         Some(RObject::Language { .. } | RObject::Pairlist { .. })

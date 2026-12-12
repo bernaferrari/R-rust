@@ -409,9 +409,8 @@ pub struct IoState {
     pub text_domains: std::collections::HashMap<String, String>,
     /// Session environment overrides — the pure-safe answer to Sys.setenv
     /// being process-global unsafe mutation in modern Rust. Writes land in
-    /// this map; reads check it first and fall back to the genuine process
-    /// environment, which is exactly GNU's session-visible behavior for
-    /// single-process use. None marks an explicit unset.
+    /// this map, along with the session's initial locale settings. None
+    /// marks an explicit unset. See environment_value for fallback policy.
     pub env_vars: std::collections::HashMap<String, Option<String>>,
     /// Output capture — print/cat append GNU-formatted text here. Session
     /// output state lives with the runtime state for the migration slice;
@@ -623,6 +622,19 @@ impl IoState {
             && self.host_process_enabled
             && !self.browser_files_enabled
             && self.path_policy.is_none()
+    }
+
+    /// Explicit session values and explicit unsets always win. Check the
+    /// capability on every fallback since a host may enable confinement
+    /// after granting native process access.
+    pub fn environment_value(&self, name: &str) -> Option<String> {
+        if let Some(value) = self.env_vars.get(name) {
+            return value.clone();
+        }
+        if !self.host_process_allowed() || name.is_empty() || name.contains(['=', '\0']) {
+            return None;
+        }
+        std::env::var(name).ok()
     }
 
     pub fn enable_host_process_capabilities(&mut self) {

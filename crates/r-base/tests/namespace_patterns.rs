@@ -3,7 +3,7 @@
 use r_base::session::Session;
 
 fn import(session: &mut Session, package: &str, directives: &str, source: &str) {
-    session.heap.io.browser_files_enabled = true;
+    r_core::vfile::enable_browser_files(&mut session.heap);
     let description = format!("Package: {package}\nVersion: 0.1.1\n");
     for (name, text) in [
         ("DESCRIPTION", description.as_str()),

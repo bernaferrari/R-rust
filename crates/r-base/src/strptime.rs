@@ -839,11 +839,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
 /// arranges. Unknown zones read zero — the UTC fallback GNU documents
 /// for unresolvable names.
 pub fn session_zone(heap: &Heap) -> String {
-    match heap.io.env_vars.get("TZ") {
-        Some(Some(zone)) => zone.clone(),
-        Some(None) => String::new(),
-        None => std::env::var("TZ").unwrap_or_default(),
-    }
+    heap.io.environment_value("TZ").unwrap_or_default()
 }
 
 /// The nth weekday of a month exactly as the civil lattice arranges —

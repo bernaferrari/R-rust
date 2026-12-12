@@ -1567,6 +1567,12 @@ fn translate_posix_classes(pattern: &str) -> String {
                 class_start = false;
                 continue;
             }
+            // A literal '[' inside a POSIX bracket expression does not
+            // begin a nested class. Keep the Rust parser from interpreting
+            // it as one and losing submatch captures during substitution.
+            if ch == '[' && !matches!(chars.peek(), Some(':' | '.' | '=')) {
+                out.push('\\');
+            }
             if ch == ']' && !class_start {
                 in_class = false;
                 out.push(ch);

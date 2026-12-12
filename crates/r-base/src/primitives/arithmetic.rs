@@ -1,4 +1,5 @@
 use super::*;
+use r_core::support::extended::{Extended, USE_EXTENDED};
 use r_math::special::mlutils::R_pow_di as pow_di;
 use std::borrow::Cow;
 
@@ -439,8 +440,26 @@ pub fn arithmetic(
         (a, b) => {
             let left_reals = a.into_reals();
             let right_reals = b.into_reals();
-            let folded = fold_real_arithmetic(op, &left_reals, &right_reals);
+            let mut warnings = 0;
+            let folded = fold_real_arithmetic(op, &left_reals, &right_reals, &mut warnings);
             let result = heap.alloc(RObject::Real(folded));
+            if warnings != 0 {
+                // One warning per affected quotient. Handlers can run gc(),
+                // mutate bindings or abort while the result awaits attributes.
+                let frame = heap.eval.eval_roots.frame();
+                frame.protect(operands[0]);
+                frame.protect(operands[1]);
+                frame.protect(result);
+                for _ in 0..warnings {
+                    heap.check_numerical_limits()?;
+                    super::conditions::signal_warning(
+                        heap,
+                        interner,
+                        "probable complete loss of accuracy in modulus",
+                        caller_env,
+                    )?;
+                }
+            }
             // GNU's datetime arithmetic discipline: the classed operand's
             // attribute chain wins regardless of position, and each class
             // pair follows its exact method matrix.
@@ -1234,39 +1253,136 @@ fn r_pow_gnu(x: f64, y: f64) -> f64 {
     f64::NAN
 }
 
-fn fold_real_arithmetic(op: PrimitiveId, a: &[f64], b: &[f64]) -> Vec<f64> {
-    match op {
-        ADD => fold_real(a, b, |x, y| x + y),
-        SUB => fold_real(a, b, |x, y| x - y),
-        MUL => fold_real(a, b, |x, y| x * y),
-        POW => fold_real(a, b, r_pow_gnu),
-        IDIV => fold_real(a, b, |x, y| (x / y).floor()),
-        MOD => fold_real(a, b, |x, y| {
-            if y == 0.0 {
-                f64::NAN
-            } else {
-                // GNU defines real %% through the floor lattice exactly as
-                // the documentation arranges — unlike C fmod, the remainder
-                // carries the divisor's sign for opposing signs.
-                x - y * (x / y).floor()
+// The pinned GNU oracle prioritizes signaling NaNs, then quiet NaNs in
+// operand order. Select payloads as integers so Wasm engines cannot replace
+// an R missing value with an unrelated canonical NaN. This rule applies to
+// arithmetic operations only, never to a copied NA or an integer result.
+fn arithmetic_nan(inputs: &[f64]) -> f64 {
+    const QUIET: u64 = 1 << 51;
+    if USE_EXTENDED {
+        // SSE2 arithmetic quiets the first NaN in operand order. Invalid
+        // divisions on this target return the negative indefinite NaN.
+        return inputs
+            .iter()
+            .find(|v| v.is_nan())
+            .map_or(-f64::NAN, |v| f64::from_bits(v.to_bits() | QUIET));
+    }
+    let mut first = None;
+    for &v in inputs {
+        if v.is_nan() {
+            let bits = v.to_bits();
+            if bits & QUIET == 0 {
+                return f64::from_bits(bits | QUIET);
             }
-        }),
-        _ => fold_real(a, b, |x, y| x / y),
+            first.get_or_insert(v);
+        }
+    }
+    first.unwrap_or(f64::NAN)
+}
+
+fn real_operation(x: f64, y: f64, result: f64) -> f64 {
+    if result.is_nan() && (!USE_EXTENDED || x.is_nan() || y.is_nan()) {
+        arithmetic_nan(&[x, y])
+    } else {
+        result
     }
 }
 
-fn fold_real(a: &[f64], b: &[f64], operation: impl Fn(f64, f64) -> f64) -> Vec<f64> {
-    use r_core::object::NA_REAL_BITS;
-    fold_recycled(a, b, |x, y| {
-        let result = operation(x, y);
-        // A hardware NaN can lose the incoming NA payload. Restore it
-        // only when an NA operand contributed to a NaN result.
-        if result.is_nan() & ((x.to_bits() == NA_REAL_BITS) | (y.to_bits() == NA_REAL_BITS)) {
-            f64::from_bits(NA_REAL_BITS)
+// GNU arithmetic.c myfmod and myfloor, using the runtime's double-width
+// long double. The pinned compiler fuses x - floor(q) * y. In particular,
+// reusing x % y would miss both the rounded-quotient correction and the
+// sign of a NaN from the negated quotient.
+fn subtract_product(x: f64, q: f64, y: f64) -> f64 {
+    let factor = -q.floor();
+    let result = factor.mul_add(y, x);
+    if result.is_nan() {
+        arithmetic_nan(&[x, factor, y])
+    } else {
+        result
+    }
+}
+
+fn opposite_signs(x: f64, y: f64) -> bool {
+    (x < 0. && y > 0.) || (x > 0. && y < 0.)
+}
+
+const DIVISION_EPSILON: f64 = if USE_EXTENDED {
+    1. / ((1u64 << 63) as f64)
+} else {
+    f64::EPSILON
+};
+
+fn real_modulus(x: f64, y: f64, warnings: &mut usize) -> f64 {
+    if y == 0. {
+        return f64::NAN;
+    }
+    if y.abs() * DIVISION_EPSILON > 1. && x.is_finite() && x.abs() <= y.abs() {
+        return if x.abs() == y.abs() {
+            0.
+        } else if opposite_signs(x, y) {
+            x + y
         } else {
-            result
+            x
+        };
+    }
+    let quotient = real_operation(x, y, x / y);
+    if quotient.is_finite() && quotient.abs() * DIVISION_EPSILON > 1. {
+        *warnings += 1;
+    }
+    if USE_EXTENDED {
+        if quotient.is_finite() {
+            return Extended::corrected_division(x, y, quotient, true);
         }
-    })
+        // Conversion to x87 quiets signaling inputs. Its binary operations
+        // prefer the larger NaN significand; invalid infinity subtraction
+        // without an input NaN produces the x87 indefinite value.
+        return [x, y]
+            .into_iter()
+            .filter(|v| v.is_nan())
+            .map(|v| f64::from_bits(v.to_bits() | (1 << 51)))
+            .max_by_key(|v| v.abs().to_bits())
+            .unwrap_or(-f64::NAN);
+    }
+    let remainder = subtract_product(x, quotient, y);
+    subtract_product(remainder, real_operation(remainder, y, remainder / y), y)
+}
+
+fn real_floor_division(x: f64, y: f64) -> f64 {
+    let q = real_operation(x, y, x / y);
+    if y == 0. || q.abs() * DIVISION_EPSILON > 1. || !q.is_finite() {
+        return q;
+    }
+    if q.abs() < 1. {
+        return if q < 0. || opposite_signs(x, y) {
+            -1.
+        } else {
+            0.
+        };
+    }
+    if USE_EXTENDED {
+        return Extended::corrected_division(x, y, q, false);
+    }
+    let remainder = subtract_product(x, q, y);
+    q.floor() + (remainder / y).floor()
+}
+
+fn fold_real_arithmetic(op: PrimitiveId, a: &[f64], b: &[f64], warnings: &mut usize) -> Vec<f64> {
+    match op {
+        ADD => fold_recycled(a, b, |x, y| real_operation(x, y, x + y)),
+        SUB => fold_recycled(a, b, |x, y| real_operation(x, y, x - y)),
+        MUL => fold_recycled(a, b, |x, y| real_operation(x, y, x * y)),
+        POW => fold_recycled(a, b, |x, y| {
+            // R_pow returns y itself when x is zero and y is NaN.
+            if x == 0. && y.is_nan() {
+                y
+            } else {
+                real_operation(x, y, r_pow_gnu(x, y))
+            }
+        }),
+        IDIV => fold_recycled(a, b, real_floor_division),
+        MOD => fold_recycled(a, b, |x, y| real_modulus(x, y, warnings)),
+        _ => fold_recycled(a, b, |x, y| real_operation(x, y, x / y)),
+    }
 }
 
 /// Recycle an operand only where its length demands it. Equal-length and

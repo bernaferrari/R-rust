@@ -34,7 +34,7 @@ fn null_subscripts_retain_vector_type_and_empty_names() {
 fn qualified_s3_method_registers_with_the_generics_package() {
     for provider_first in [true, false] {
         let mut s = Session::new();
-        s.heap.io.browser_files_enabled = true;
+        r_core::vfile::enable_browser_files(&mut s.heap);
         for (name, text) in [
             ("provider/DESCRIPTION", "Package: provider\nVersion: 1.0\n"),
             ("provider/NAMESPACE", "export(showcase)\n"),

@@ -314,7 +314,7 @@ use primitive_ids::{
     BODY_FN, BOX_FN, BOXPLOT, BOXPLOT_STATS, BQUOTE, BRACE, BREAK, BROWSER_FN, BUILTINS, BY_FN,
     BZFILE, C_PKG_DEP_SCAN, CACHE_CLASS, CALL_FN, CAPABILITIES, CAPTURE_OUTPUT, CAT, CBIND,
     CEILING, CHAR_TO_RAW, CHARACTER_CTOR, CHAREXPAND, CHARMATCH, CHARTR, CHOOSE, CLASS,
-    CLASS_ASSIGN, CLOSE_FN, CM_COLORS, COL_FN, COL2RGB, COLMEANS, COLNAMES, COLNAMES_ASSIGN, COLON,
+    CLASS_ASSIGN, CLOSE_FN, CM_COLORS, COL_FN, COLMEANS, COLNAMES, COLNAMES_ASSIGN, COLON,
     COLORS_FN, COLOURS_FN, COLSUMS, COMMENT_ASSIGN, COMMENT_FN, COMPLETE_CASES, COMPLEX_CTOR,
     COMPUTE_RESTARTS, CONCAT, CONDITION_CALL, CONDITION_MESSAGE, CONJ_C, COR_FN, COS, COSH, COSPI,
     CROSSPROD, CSTACK_INFO, CUMMAX, CUMMIN, CUMPROD, CUMSUM, CUMVAR, CURVE_FN, CUT, D_DERIV,
@@ -329,9 +329,9 @@ use primitive_ids::{
     ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, EQ, EVAL_FN, EXEC, EXISTS, EXP, EXPAND_GRID, EXPM1,
     EXPRESSION_FN, EXTERNAL_GRAPHICS, EXTRACT, EXTSOFTVERSION, FACTOR, FACTORIAL, FFT, FFT_C,
     FILE_ACCESS, FILE_APPEND, FILE_COPY, FILE_CREATE, FILE_EXISTS, FILE_FN, FILE_INFO, FILE_LINK,
-    FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK, FILTER_FN, FIND_FN,
-    FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL, FORMALS,
-    FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO, GCTORTURE,
+    FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SYMLINK, FILTER_FN, FIND_FN, FIND_PACKAGE,
+    FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL, FORMALS, FORMAT,
+    FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO, GCTORTURE,
     GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETTEXT, GETWD, GL,
     GLOBALENV, GRAY_FN, GREGEXPR, GREP, GREPL, GREPRAW, GREY_FN, GRID_FN, GSUB, GT, GZCON, GZFILE,
     HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN, IDIV, IF, IFELSE,
@@ -574,6 +574,7 @@ pub fn call_primitive(
         heap.eval.visible = match id {
             INTERNAL
             | WRITEBIN
+            | WRITECHAR
             | RNGKIND
             | EVAL_FN
             | DO_CALL
@@ -646,7 +647,6 @@ pub fn call_primitive(
             | MESSAGE_FN
             | CLOSE_FN
             | FLUSH_FN
-            | WRITECHAR
             | SETCLASS
             | STOPIFNOT
             | ATTACH
@@ -752,6 +752,77 @@ fn transpose_with_dimnames(
         return copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from);
     }
     Ok(result)
+}
+
+/// Validate the positional inputs in graphics/src/plot3d.c:C_contour
+/// before the device consumes them. Evaluation of all arguments precedes
+/// coercion, including arguments that occur after an invalid level.
+fn contour_external_graphics(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    rest: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(rest);
+    roots.protect(caller_env);
+    let args =
+        r_core::prim::eval_args_up_to_rooted(heap, interner, rest, caller_env, usize::MAX, &roots)?;
+    if args.len() < 12 {
+        return Err(EvalError::Condition("too few arguments".into()).into());
+    }
+    let mut numbers = |value| -> Result<Vec<f64>, RSignal> {
+        if value == ValueId::NIL {
+            return Ok(Vec::new());
+        }
+        let real = coercion::coerce_double(heap, interner, value, Some(caller_env))?;
+        Ok(reals_of_value(heap, real)?)
+    };
+    let x = numbers(args[0])?;
+    let y = numbers(args[1])?;
+    let levels = numbers(args[3])?;
+    if !(1..=3).contains(&first_as_integer(heap, args[7])) {
+        return Err(EvalError::Condition("invalid 'method' value".into()).into());
+    }
+    if x.len() < 2 || y.len() < 2 {
+        return Err(EvalError::Condition("insufficient 'x' or 'y' values".into()).into());
+    }
+    let dim = get_attrib(heap, interner, args[2], "dim");
+    if !matches!(dim.and_then(|v| heap.object(v)), Some(RObject::Integer(d))
+        if d.len() == 2 && d[0] as usize == x.len() && d[1] as usize == y.len())
+    {
+        return Err(EvalError::Condition("dimension mismatch".into()).into());
+    }
+    if levels.is_empty() {
+        return Err(EvalError::Condition("no 'levels'".into()).into());
+    }
+    for (axis, values) in [("x", x), ("y", y)] {
+        let mut previous = f64::NEG_INFINITY;
+        for value in values {
+            if !value.is_finite() {
+                return Err(EvalError::Condition(format!("missing '{axis}' values")).into());
+            }
+            if value < previous {
+                return Err(
+                    EvalError::Condition(format!("increasing '{axis}' values expected")).into(),
+                );
+            }
+            previous = value;
+        }
+    }
+    for (index, level) in levels.iter().enumerate() {
+        if !level.is_finite() {
+            let sign = if level.is_sign_negative() { "-" } else { "" };
+            let kind = if level.is_nan() { "nan" } else { "inf" };
+            return Err(EvalError::Condition(format!(
+                "non-finite level values: levels[{}] = {sign}{kind}",
+                index + 1
+            ))
+            .into());
+        }
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
 }
 
 fn persp_external_graphics(
@@ -1244,7 +1315,6 @@ fn call_delegated_primitive(
         CM_COLORS => color_ramp_primitive(heap, interner, CM_COLORS, args, caller_env),
         GRAY_FN | GREY_FN => gray_primitive(heap, interner, args, caller_env),
         COLORS_FN | COLOURS_FN => colors_primitive(heap, interner, args, caller_env),
-        COL2RGB => col2rgb_primitive(heap, interner, args, caller_env),
         PALETTE_FN => palette_primitive(heap, interner, args, caller_env),
         HCL_FN => hcl_primitive(heap, interner, args, caller_env),
         ADJUSTCOLOR => adjustcolor_primitive(heap, interner, args, caller_env),
@@ -2100,32 +2170,6 @@ fn call_primitive_cold(
                                         });
                                     }
                                     return Ok(calls);
-                                }
-                                "traceback" => {
-                                    let skip = eval_args(heap, interner, inner_args, caller_env, 1)
-                                        .ok()
-                                        .and_then(|v| first_real(heap, v[0]).ok())
-                                        .map(|x| (x as usize).saturating_add(1))
-                                        .unwrap_or(1);
-                                    let calls: Vec<ValueId> = heap
-                                        .eval
-                                        .contexts
-                                        .iter()
-                                        .rev()
-                                        .skip(skip)
-                                        .map(|ctx| ctx.call)
-                                        .filter(|call| *call != ValueId::NIL)
-                                        .collect();
-                                    let mut items = Vec::with_capacity(calls.len());
-                                    for call in calls {
-                                        let dep = r_core::print::deparse(heap, interner, call);
-                                        let lines: Vec<_> = dep
-                                            .lines()
-                                            .map(|l| interner.intern_string(l))
-                                            .collect();
-                                        items.push(heap.alloc(RObject::String(lines)));
-                                    }
-                                    return Ok(heap.alloc(RObject::List(items)));
                                 }
                                 "open" => {
                                     return connections::open_connection_internal(
@@ -3135,8 +3179,6 @@ fn call_primitive_cold(
         FILE_APPEND => system::file_append_builtin(heap, interner, args, caller_env),
         FILE_LINK | FILE_SYMLINK => system::file_link_builtin(heap, interner, id, args, caller_env),
         SYS_READLINK => system::sys_readlink_builtin(heap, interner, args, caller_env),
-        FILE_SIZE => system::file_size_builtin(heap, interner, args, caller_env),
-        FILE_MTIME => system::file_mtime_builtin(heap, interner, args, caller_env),
         FILE_ACCESS => system::file_access_builtin(heap, interner, args, caller_env),
         ENVIRONMENT_ASSIGN => {
             environment::environment_assign_builtin(heap, interner, args, caller_env)
@@ -3499,6 +3541,9 @@ fn call_primitive_cold(
                         } else {
                             foreign::burg(heap, &values)
                         }
+                    }
+                    ("grDevices", "col2rgb") => {
+                        foreign::col2rgb(heap, interner, &values, caller_env)
                     }
                     ("grDevices", "palette" | "palette2") if values.len() == 1 => {
                         r_graphics::palette_native(
@@ -3892,7 +3937,6 @@ fn call_primitive_cold(
         CM_COLORS => color_ramp_primitive(heap, interner, CM_COLORS, args, caller_env),
         GRAY_FN | GREY_FN => gray_primitive(heap, interner, args, caller_env),
         COLORS_FN | COLOURS_FN => colors_primitive(heap, interner, args, caller_env),
-        COL2RGB => col2rgb_primitive(heap, interner, args, caller_env),
         PALETTE_FN => palette_primitive(heap, interner, args, caller_env),
         HCL_FN => hcl_primitive(heap, interner, args, caller_env),
         ADJUSTCOLOR => adjustcolor_primitive(heap, interner, args, caller_env),
@@ -4289,9 +4333,16 @@ fn call_primitive_cold(
             }
             if let Some(registration) = native_registration_of(heap, operands[0])
                 && registration.package == "graphics"
+                && registration.symbol == "C_contour"
+            {
+                let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
+                return contour_external_graphics(heap, interner, rest, caller_env);
+            }
+            if let Some(registration) = native_registration_of(heap, operands[0])
+                && registration.package == "graphics"
                 && matches!(
                     registration.symbol,
-                    "C_contour" | "C_filledcontour" | "C_image" | "C_plotXY"
+                    "C_filledcontour" | "C_image" | "C_plotXY"
                 )
             {
                 let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");

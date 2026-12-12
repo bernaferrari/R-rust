@@ -810,7 +810,15 @@ pub(super) fn dpq_native_adapter(
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
     let n = cols.iter().map(Vec::len).max().unwrap_or(0);
-    let mut out = Vec::with_capacity(n);
+    if matches!(
+        entry,
+        DpqEntry::Ds1(_) | DpqEntry::Ds2(_) | DpqEntry::Pqs1(_) | DpqEntry::Pqs2(_)
+    ) {
+        heap.check_allocation(n, size_of::<f64>())?;
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     let mut produced_nan = false;
     for i in 0..n {
         let x = cols[0][i % cols[0].len()];
@@ -868,10 +876,16 @@ pub(super) fn dpq_native_adapter(
                 flag_b != 0,
                 &mut heap.math.warnings,
             ),
-            DpqEntry::Ds1(f) => f(&mut heap.math, x, pick(1), flag_a),
-            DpqEntry::Ds2(f) => f(&mut heap.math, x, pick(1), pick(2), flag_a),
-            DpqEntry::Pqs1(f) => f(&mut heap.math, x, pick(1), flag_a, flag_b),
-            DpqEntry::Pqs2(f) => f(&mut heap.math, x, pick(1), pick(2), flag_a, flag_b),
+            DpqEntry::Ds1(f) => heap.rank_distribution(n, |math| f(math, x, pick(1), flag_a))?,
+            DpqEntry::Ds2(f) => {
+                heap.rank_distribution(n, |math| f(math, x, pick(1), pick(2), flag_a))?
+            }
+            DpqEntry::Pqs1(f) => {
+                heap.rank_distribution(n, |math| f(math, x, pick(1), flag_a, flag_b))?
+            }
+            DpqEntry::Pqs2(f) => {
+                heap.rank_distribution(n, |math| f(math, x, pick(1), pick(2), flag_a, flag_b))?
+            }
         };
         if value.is_nan() && !input_nan {
             produced_nan = true;

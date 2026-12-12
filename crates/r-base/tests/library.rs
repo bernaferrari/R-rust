@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 fn session() -> Session {
     let mut s = Session::new();
-    s.heap.io.browser_files_enabled = true;
+    r_core::vfile::enable_browser_files(&mut s.heap);
     for (file, text) in [
         (
             "demoLib/DESCRIPTION",

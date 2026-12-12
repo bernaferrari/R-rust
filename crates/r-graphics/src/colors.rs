@@ -187,7 +187,8 @@ pub fn gray_primitive(
     if levels.is_empty() {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
-    let alpha = real_slot(heap, slots[1])?;
+    // gray.colors forwards an omitted alpha as an explicit NULL.
+    let alpha = real_slot(heap, slots[1].filter(|&v| v != ValueId::NIL))?;
     let n = match &alpha {
         None => levels.len(),
         Some(a) => levels.len().max(a.len()),
@@ -355,8 +356,8 @@ pub fn color_ramp_primitive(
 }
 
 /// Resolve one color spec — name case-insensitively against GNU's
-/// 657-entry database, #RRGGBB/#RRGGBBAA hex literally, exactly as
-/// colors.c's col2name.
+/// 657-entry database and short or full RGB(A) hex, as in
+/// colors.c's name2col and rgb2col.
 pub fn resolve_named_color(name: &str) -> Option<(u32, u32, u32, u32)> {
     use r_core::support::colors::COLOR_DATA;
     if matches!(name, "transparent" | "NA") {
@@ -364,6 +365,19 @@ pub fn resolve_named_color(name: &str) -> Option<(u32, u32, u32, u32)> {
     }
     if let Some(hex) = name.strip_prefix('#') {
         let digits = hex.len();
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        if digits == 3 || digits == 4 {
+            let value = u32::from_str_radix(hex, 16).ok()?;
+            let channel = |i: usize| ((value >> ((digits - i - 1) * 4)) & 15) * 17;
+            return Some((
+                channel(0),
+                channel(1),
+                channel(2),
+                if digits == 4 { channel(3) } else { 255 },
+            ));
+        }
         if digits == 6 || digits == 8 {
             let value = u32::from_str_radix(hex, 16).ok()?;
             let r = (value >> (digits * 4 - 8)) & 0xff;
@@ -374,7 +388,8 @@ pub fn resolve_named_color(name: &str) -> Option<(u32, u32, u32, u32)> {
         }
         return None;
     }
-    let lowered = name.to_ascii_lowercase();
+    let mut lowered = name.to_ascii_lowercase();
+    lowered.retain(|ch| ch != ' ');
     for entry in COLOR_DATA.iter() {
         let entry_name = std::str::from_utf8(entry.name)
             .unwrap_or("")
@@ -412,75 +427,55 @@ pub fn colors_primitive(
     Ok(heap.alloc(RObject::String(out)))
 }
 
-/// col2rgb(col, alpha) — the 3xN integer matrix exactly as GNU, rows
-/// named red/green/blue, alpha appending a fourth row.
-pub fn col2rgb_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["col", "alpha"])?;
-    let input = slots[0].unwrap_or(ValueId::NIL);
-    let names = match heap.object(input) {
-        Some(RObject::Integer(_) | RObject::Real(_)) => reals_of_value(heap, input)?
-            .iter()
-            .map(|n| {
-                if n.is_nan() || *n == 0.0 {
-                    Ok("transparent".to_string())
-                } else if *n < 0.0 {
-                    Err(EvalError::TypeError(
-                        "numerical color values must be positive",
-                    ))
-                } else {
-                    let idx = (*n as usize).saturating_sub(1) % heap.graphics.palette.len();
-                    Ok(heap.graphics.palette[idx].clone())
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        _ => string_vec(heap, interner, input),
+/// grDevices/src/colors.c: str2col and inRGBpar3 for a transparent background.
+pub fn color_channels(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    input: ValueId,
+    i: usize,
+) -> Result<[i32; 4], EvalError> {
+    let index = match heap.object(input) {
+        Some(RObject::Integer(v)) => *v
+            .get(i)
+            .ok_or(EvalError::TypeError("invalid color index"))?,
+        Some(RObject::String(v)) => {
+            let name = interner.string_text(
+                *v.get(i)
+                    .ok_or(EvalError::TypeError("invalid color index"))?,
+            );
+            if name == "\0NA" {
+                return Ok([255, 255, 255, 0]);
+            }
+            if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                return palette_code(name).map(|rgba| rgba.to_le_bytes().map(i32::from));
+            }
+            let number =
+                r_core::support::number_parse::parse_number(name.as_bytes(), b'.', false, 0);
+            if number.consumed != name.len()
+                || !number.value.is_finite()
+                || number.value >= 2147483648.0
+            {
+                return Err(EvalError::Condition(format!(
+                    "invalid color specification \"{name}\""
+                )));
+            }
+            number.value as i32
+        }
+        _ => return Err(EvalError::TypeError("invalid color vector")),
     };
-    let alpha_flag = slots[1]
-        .map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0))
-        .unwrap_or(false);
-    let rows = if alpha_flag { 4 } else { 3 };
-    let mut cells: Vec<i32> = Vec::new();
-    // Column-major exactly as R matrices — each color's channels
-    // contiguous per column.
-    let mut columns: Vec<(u32, u32, u32, u32)> = Vec::new();
-    for name in &names {
-        match resolve_named_color(name) {
-            Some(rgba) => columns.push(rgba),
-            None => return Err(EvalError::TypeError("invalid color name").into()),
+    match index {
+        0 | i32::MIN => Ok([255, 255, 255, 0]),
+        ..0 => Err(EvalError::Condition(format!(
+            "numerical color values must be >= 0, found {index}"
+        ))),
+        _ => {
+            let palette = &heap.graphics.palette;
+            let offset = (index as usize - 1)
+                .checked_rem(palette.len())
+                .ok_or(EvalError::TypeError("empty palette"))?;
+            Ok(palette_code(&palette[offset])?.to_le_bytes().map(i32::from))
         }
     }
-    for rgba in &columns {
-        cells.push(rgba.0 as i32);
-        cells.push(rgba.1 as i32);
-        cells.push(rgba.2 as i32);
-        if alpha_flag {
-            cells.push(rgba.3 as i32);
-        }
-    }
-    let matrix = heap.alloc(RObject::Integer(cells));
-    let dim = heap.alloc(RObject::Integer(vec![rows as i32, names.len() as i32]));
-    let mut result = copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from)?;
-    // dimnames — row names red/green/blue exactly as GNU, no column
-    // names.
-    let row_label_names: Vec<&str> = if alpha_flag {
-        vec!["red", "green", "blue", "alpha"]
-    } else {
-        vec!["red", "green", "blue"]
-    };
-    let row_ids: Vec<r_core::intern::InternedStr> = row_label_names
-        .iter()
-        .map(|n| interner.intern_string(n))
-        .collect();
-    let row_names_obj = heap.alloc(RObject::String(row_ids));
-    let dimnames_list = heap.alloc(RObject::List(vec![row_names_obj, ValueId::NIL]));
-    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_list)
-        .map_err(RSignal::from)?;
-    Ok(result)
 }
 
 /// palette(value) — reads or replaces the session palette exactly as
@@ -518,9 +513,25 @@ pub(crate) fn palette_name(color: u32) -> String {
     format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
 }
 
+// A fully transparent entry displays as "transparent" via incol2name,
+// but its original RGB bytes remain observable through palette indices.
+fn palette_entry(color: u32) -> String {
+    let [r, g, b, a] = color.to_le_bytes();
+    if a == 0 {
+        format!("#{r:02X}{g:02X}{b:02X}00")
+    } else {
+        palette_name(color)
+    }
+}
+
 fn palette_code(name: &str) -> Result<u32, EvalError> {
-    let (r, g, b, a) = resolve_named_color(name)
-        .ok_or_else(|| EvalError::Condition(format!("invalid color name '{name}'")))?;
+    let (r, g, b, a) = resolve_named_color(name).ok_or_else(|| match name.strip_prefix('#') {
+        Some(hex) if matches!(hex.len(), 3 | 4 | 6 | 8) => {
+            EvalError::TypeError("invalid hex digit in 'color' or 'lty'")
+        }
+        Some(_) => EvalError::TypeError("invalid RGB specification"),
+        None => EvalError::Condition(format!("invalid color name '{name}'")),
+    })?;
     Ok(u32::from_le_bytes([r as u8, g as u8, b as u8, a as u8]))
 }
 
@@ -545,7 +556,7 @@ pub fn palette_native(
             let Some(RObject::Integer(colors)) = heap.object(value) else {
                 return Err(EvalError::TypeError("requires INTSXP argument").into());
             };
-            heap.graphics.palette = colors.iter().map(|v| palette_name(*v as u32)).collect();
+            heap.graphics.palette = colors.iter().map(|v| palette_entry(*v as u32)).collect();
         }
         return Ok(heap.alloc(RObject::Integer(old)));
     }
@@ -564,7 +575,7 @@ pub fn palette_native(
         colors => Some(
             colors
                 .iter()
-                .map(|v| palette_code(interner.string_text(*v)).map(palette_name))
+                .map(|v| palette_code(interner.string_text(*v)).map(palette_entry))
                 .collect::<Result<Vec<_>, _>>()?,
         ),
     };
@@ -572,8 +583,8 @@ pub fn palette_native(
         .graphics
         .palette
         .iter()
-        .map(|s| interner.intern_string(s))
-        .collect();
+        .map(|s| palette_code(s).map(|code| interner.intern_string(&palette_name(code))))
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some(colors) = next {
         heap.graphics.palette = colors
     }

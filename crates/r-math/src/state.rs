@@ -6,15 +6,16 @@
 //! through the sampler call chain, so concurrent sessions never share
 //! sampler caches.
 
-use std::collections::HashMap;
+mod rank;
+pub use rank::RankError;
 
 /// Per-session continuation state used by the nmath distribution samplers.
 #[derive(Debug, Default)]
 pub struct MathState {
-    /// Signed-rank distribution memo table.
-    pub signrank_cache: HashMap<i32, Vec<f64>>,
-    /// Wilcoxon rank-sum distribution memo table.
-    pub wilcox_cache: HashMap<(i32, i32), Vec<f64>>,
+    signrank_cache: rank::RankTable,
+    wilcox_cache: rank::RankTable,
+    rank_limit: Option<usize>,
+    rank_error: Option<RankError>,
     /// Binomial sampler cache.
     pub binom_state: crate::dist::binomial::RbinomState,
     /// Poisson sampler cache.

@@ -56,5 +56,18 @@ mtfrm.POSIXlt <- function(x) as.vector(x, "any")
 nullfile <- function()
     if (.Platform$OS.type == "windows") "nul:" else "/dev/null"
 
-# GNU's file.mode exactly as base/R/files.R defines it.
+# GNU base/R/files.R
 file.mode  <- function(...) file.info(..., extra_cols = FALSE)$mode
+file.mtime <- function(...) file.info(..., extra_cols = FALSE)$mtime
+file.size  <- function(...) file.info(..., extra_cols = FALSE)$size
+
+
+file.access <- function(names, mode = 0)
+{
+    res <- .Internal(file.access(names, mode))
+    names(res) <- names
+    res
+}
+
+Sys.readlink <- function(paths)
+    .Internal(Sys.readlink(paths))

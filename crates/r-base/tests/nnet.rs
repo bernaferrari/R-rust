@@ -6,7 +6,7 @@ use r_base::session::Session;
 // The everyday analysis workflow separately runs the original CRAN archive.
 fn session(version: &str, library: &str) -> Session {
     let mut s = Session::new();
-    s.heap.io.browser_files_enabled = true;
+    r_core::vfile::enable_browser_files(&mut s.heap);
     for (name, text) in [
         (
             "DESCRIPTION",

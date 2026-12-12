@@ -53,6 +53,10 @@ pub(crate) fn namespace_sources()
     RLEVEL_SOURCES
         .iter()
         .map(|&(package, source)| (package, source.into()))
+        .chain(r_core::support::extended::USE_EXTENDED.then_some((
+            "base",
+            std::borrow::Cow::Borrowed(include_str!("assets/machine_x87.R")),
+        )))
 }
 
 /// The pinned baked-package export manifests, gzipped rds exactly as

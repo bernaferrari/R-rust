@@ -139,7 +139,6 @@ pub const GRDEVICES: &[&str] = &[
     "adjustcolor",
     "boxplot.stats",
     "cm.colors",
-    "col2rgb",
     "colors",
     "colours",
     "dev.cur",

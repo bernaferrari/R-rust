@@ -582,6 +582,11 @@ fn is_syntactic_name(text: &str) -> bool {
 /// tighter: assignments lowest, then ~, |, &, the comparisons, additive,
 /// multiplicative, the %x% specials, the colon, the unary level, and the
 /// power operator. Non-operator expressions never need parentheses.
+fn percent_infix(op: &str, named: bool) -> bool {
+    matches!(op, "%%" | "%/%" | "%*%")
+        || (!named && op.len() >= 2 && op.starts_with('%') && op.ends_with('%'))
+}
+
 fn infix_precedence(op: &str) -> u8 {
     // GNU's gram.y ordering exactly — higher binds tighter: assignments
     // lowest, then the formula operator, the logical lattice, comparisons,
@@ -641,8 +646,10 @@ fn expression_precedence(
         let op = interner.symbol_name(*name).to_string();
         // count operands
         let mut n = 0usize;
+        let mut named = false;
         let mut cursor = *cdr;
-        while let Some(RObject::Pairlist { cdr: next, .. }) = heap.object(cursor) {
+        while let Some(RObject::Pairlist { cdr: next, tag, .. }) = heap.object(cursor) {
+            named |= *tag != ValueId::NIL;
             n += 1;
             if *next == crate::id::ValueId::NIL {
                 break;
@@ -656,7 +663,7 @@ fn expression_precedence(
             "^" if n == 2 => Some((12, true)),
             "-" | "+" if n == 1 => Some((11, false)),
             ":" if n == 2 => Some((10, false)),
-            _ if n == 2 && op.starts_with('%') => Some((9, false)),
+            _ if n == 2 && percent_infix(&op, named) => Some((9, false)),
             "*" | "/" if n == 2 => Some((8, false)),
             "+" | "-" if n == 2 => Some((7, false)),
             "<" | ">" | "<=" | ">=" | "==" | "!=" if n == 2 => Some((6, false)),
@@ -2543,16 +2550,25 @@ fn deparse_language(
         return format!("{pkg}{op_text}{member}");
     }
     const INFIX: &[&str] = &[
-        "+", "-", "*", "/", "^", "%%", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-",
-        ":=", "%in%", "|>", "||", "&&",
+        "+", "-", "*", "/", "^", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-", ":=",
+        "|>", "||", "&&",
     ];
     if op_text == ":" && items.len() == 2 {
         let left = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
         let right = deparse_at_depth(ctx, heap, interner, items[1], depth + 1);
         return format!("{}:{}", left, right);
     }
-    if INFIX.contains(&op_text.as_str()) && items.len() == 2 {
-        let spaced = !matches!(op_text.as_str(), "/" | "^");
+    if op_text == "%*%" && items.len() == 1 {
+        return format!(
+            "%*%{}",
+            deparse_operand(ctx, heap, interner, items[0], 9, false, depth)
+        );
+    }
+    if items.len() == 2
+        && (INFIX.contains(&op_text.as_str())
+            || percent_infix(&op_text, item_tags.iter().any(Option::is_some)))
+    {
+        let spaced = !matches!(op_text.as_str(), "/" | "^" | "%%" | "%/%");
         let prec = infix_precedence(&op_text);
         let left = deparse_operand(ctx, heap, interner, items[0], prec, op_text == "^", depth);
         let right = deparse_operand(ctx, heap, interner, items[1], prec, op_text != "^", depth);
@@ -2871,6 +2887,26 @@ mod tests {
             assert_eq!(
                 deparse(&heap, &interner, null_call),
                 format!("({keyword})(NULL)")
+            );
+        }
+    }
+
+    #[test]
+    fn percent_operators_respect_arity_tags_and_precedence() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        for (input, expected) in [
+            ("x %% y %/% z", "x%%y%/%z"),
+            ("a %% (b * c)", "a%%(b * c)"),
+            ("x %*% y", "x %*% y"),
+            ("x %custom% y", "x %custom% y"),
+            ("`%in%`(x = a, b)", "`%in%`(x = a, b)"),
+            ("`%/%`(x)", "`%/%`(x)"),
+        ] {
+            let expr = parse_one(input, &mut heap, &mut interner);
+            assert_eq!(
+                deparse_with_width(&heap, &interner, expr, false, 60),
+                expected
             );
         }
     }

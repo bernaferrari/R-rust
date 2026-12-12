@@ -1313,7 +1313,9 @@ fn call(
     };
     let quoted = matches!(
         heap.object(callee),
-        Some(RObject::Primitive(crate::primitive_ids::PrimitiveId::QUOTE))
+        Some(RObject::Primitive(
+            crate::primitive_ids::PrimitiveId::QUOTE | crate::primitive_ids::SUBSTITUTE_FN
+        ))
     );
     let args = if !literal_name_callee
         && !quoted
@@ -1473,6 +1475,7 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
                 ".Internal"
                     | ".External"
                     | ".External2"
+                    | ".External.graphics"
                     | ".C"
                     | ".Call"
                     | ".Fortran"

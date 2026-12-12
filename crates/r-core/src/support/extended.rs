@@ -50,9 +50,22 @@ impl Extended {
         if value.is_sign_negative() {
             term = -term;
         }
+        self.add_extended(Self {
+            significand: term,
+            exponent,
+        });
+    }
+
+    fn add_extended(&mut self, other: Self) {
+        let Self {
+            significand: mut term,
+            mut exponent,
+        } = other;
+        if term == 0 {
+            return;
+        }
         if self.significand == 0 {
-            self.significand = term;
-            self.exponent = exponent;
+            *self = other;
             return;
         }
         if self.exponent < exponent {
@@ -169,6 +182,64 @@ impl Extended {
         )
     }
 
+    /// GNU arithmetic.c myfmod/myfloor first round a binary64 quotient
+    /// down, then correct using two LDOUBLE differences. Products and
+    /// intermediate sums must round separately at x87 precision.
+    pub fn corrected_division(x: f64, y: f64, q: f64, modulus: bool) -> f64 {
+        debug_assert!(x.is_finite() && y.is_finite() && y != 0.0 && q.is_finite());
+        let divisor = Self::from_unsigned(y.abs());
+        let multiply = |factor: Self| {
+            let mut result = factor.abs().product(divisor);
+            if (factor.significand < 0) != y.is_sign_negative() {
+                result.significand = -result.significand;
+            }
+            result
+        };
+        let mut quotient = Self::default();
+        quotient.add_finite(q.floor());
+        let mut remainder = multiply(quotient);
+        remainder.significand = -remainder.significand;
+        remainder.add_finite(x);
+        let mut correction = remainder.abs().quotient(divisor);
+        if (remainder.significand < 0) != y.is_sign_negative() {
+            correction.significand = -correction.significand;
+        }
+        correction = correction.floor();
+        if modulus {
+            let mut product = multiply(correction);
+            product.significand = -product.significand;
+            remainder.add_extended(product);
+            remainder.to_f64(false)
+        } else {
+            quotient.add_extended(correction);
+            quotient.to_f64(false)
+        }
+    }
+
+    fn abs(mut self) -> Self {
+        self.significand = self.significand.abs();
+        self
+    }
+
+    fn floor(self) -> Self {
+        let shift = 1023 + 63 - self.exponent;
+        if shift <= 0 || self.significand == 0 {
+            return self;
+        }
+        if shift >= 64 {
+            let mut rounded = Self::default();
+            if self.significand < 0 {
+                rounded.add_finite(-1.0);
+            }
+            return rounded;
+        }
+        // Arithmetic right shift rounds negative values toward -infinity.
+        let integer = (self.significand >> shift) << shift;
+        let mut rounded = Self::normalize(integer.unsigned_abs(), self.exponent);
+        rounded.significand *= integer.signum();
+        rounded
+    }
+
     /// Convert to double. GNU rsum and decimal R_strtod5 explicitly check
     /// against DBL_MAX before casting. Hexadecimal input and csum do not.
     pub fn to_f64(self, check_range: bool) -> f64 {
@@ -198,4 +269,24 @@ fn round_shift(magnitude: u128, shift: u32) -> u128 {
     let low = magnitude << (128 - shift);
     let half = 1 << 127;
     high + u128::from(low > half || (low == half && high & 1 != 0))
+}
+
+#[cfg(test)]
+mod corrected_division_tests {
+    use super::Extended;
+
+    #[test]
+    fn rounded_products_and_negative_corrections_use_x87_precision() {
+        for (x, y, expected_mod, expected_floor) in [
+            (1.0, 0.1, 0.09999999999999995, 9.0),
+            (-1., 0.1, 5.551115123125783e-17, -10.0),
+            (5., -3., -1., -2.),
+            (2_f64.powi(63), 3., 2., (2_f64.powi(63) / 3.).floor()),
+            (2_f64.powi(66), 3., 1., (2_f64.powi(66) / 3.).floor()),
+        ] {
+            let q = x / y;
+            assert_eq!(Extended::corrected_division(x, y, q, true), expected_mod);
+            assert_eq!(Extended::corrected_division(x, y, q, false), expected_floor);
+        }
+    }
 }
