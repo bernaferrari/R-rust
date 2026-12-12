@@ -427,6 +427,9 @@ pub fn grep_primitive(
         regex_workspace_guard(&pattern)?;
         validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
     }
+    let posix = (!fixed && !perl)
+        .then(|| r_core::regex::SessionPattern::search(heap, &pattern))
+        .transpose()?;
     let compiled = if perl && !fixed {
         Some(compile_perl_with_report(
             heap,
@@ -470,7 +473,9 @@ pub fn grep_primitive(
         } else if let Some(re) = &compiled {
             re.is_match(&haystack).unwrap_or(false)
         } else {
-            let primary = r_core::regex::regex_search(&pattern, &haystack).is_some();
+            let primary = posix
+                .as_ref()
+                .is_some_and(|re| re.find(&haystack.chars().collect::<Vec<_>>(), 0).is_some());
             if primary {
                 true
             } else {
@@ -850,7 +855,7 @@ pub fn grep_raw_primitive(
     let pattern_text = String::from_utf8_lossy(&pattern).to_string();
     validate_tre_pattern(heap, interner, &pattern_text, caller_env)?;
     let text_chars: Vec<char> = text.iter().map(|&b| b as char).collect();
-    let posix = r_core::regex::PosixPattern::new(&pattern_text);
+    let posix = r_core::regex::SessionPattern::search(heap, &pattern_text)?;
     let mut positions: Vec<(usize, usize)> = Vec::new();
     let mut cursor = start;
     while cursor <= text_chars.len() {
@@ -968,7 +973,9 @@ fn match_positions(
     if !fixed && !perl {
         validate_tre_pattern(heap, interner, &original_pattern, caller_env)?;
     }
-    let posix = (!fixed && !perl).then(|| r_core::regex::PosixPattern::new(&pattern));
+    let posix = (!fixed && !perl)
+        .then(|| r_core::regex::SessionPattern::search(heap, &pattern))
+        .transpose()?;
     let groups: Vec<_> = compiled
         .iter()
         .flat_map(|r| {
@@ -1155,7 +1162,8 @@ pub fn regexec_primitive(
     let posix = (!fixed
         && r_core::regex::capture_engine_supports(&pattern)
         && !(use_bytes_flag0 && !all_ascii))
-        .then(|| r_core::regex::PosixPattern::new(&pattern));
+        .then(|| r_core::regex::SessionPattern::captures(heap, &pattern))
+        .transpose()?;
     let mut entries: Vec<ValueId> = Vec::new();
     for text in &texts {
         if text == "\0NA" {
@@ -1434,6 +1442,7 @@ fn expand_tre_replacement_bytes(
 /// never pass through UTF-8 lossy decoding. This is GNU's useBytes lattice
 /// for the ERE subset the tagged-NFA capture engine implements.
 fn posix_bytes_substitute(
+    heap: &mut Heap,
     interner: &mut SymbolInterner,
     pattern_bytes: &[u8],
     replacement_id: r_core::intern::InternedStr,
@@ -1441,7 +1450,7 @@ fn posix_bytes_substitute(
     op: PrimitiveId,
 ) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
     let pattern_text = bytes_as_regex_text(pattern_bytes);
-    let regex = r_core::regex::PosixPattern::new(&pattern_text);
+    let regex = r_core::regex::SessionPattern::captures(heap, &pattern_text)?;
     let replacement = interner.string_bytes(replacement_id).to_vec();
     let replacement_missing = replacement == b"\0NA";
     let mut out = Vec::with_capacity(originals.len());
@@ -1750,6 +1759,7 @@ pub fn gsub_primitive(
             validate_tre_pattern(heap, interner, &regex_text, caller_env)?;
             if r_core::regex::capture_engine_supports(&regex_text) {
                 let out = posix_bytes_substitute(
+                    heap,
                     interner,
                     &pattern_bytes,
                     replacement_id,
@@ -1900,7 +1910,9 @@ pub fn gsub_primitive(
         builder.case_insensitive(ignore_case && !use_bytes);
         builder.build().ok()
     };
-    let fallback = (!fixed && fancy.is_none()).then(|| r_core::regex::PosixPattern::new(&pattern));
+    let fallback = (!fixed && fancy.is_none())
+        .then(|| r_core::regex::SessionPattern::search(heap, &pattern))
+        .transpose()?;
     let mut out = Vec::with_capacity(originals.len());
     for (text, original) in texts.iter().zip(originals) {
         if text == "\0NA" {

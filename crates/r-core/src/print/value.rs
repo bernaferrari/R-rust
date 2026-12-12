@@ -9,7 +9,9 @@ use crate::object::{NA_INTEGER, RObject};
 use crate::prim::pairlist_parts;
 use crate::unicode_width::display_width;
 
-use super::deparse::{deparse, deparse_name};
+use super::deparse::{
+    KEEPINTEGER, KEEPNA, NICE_NAMES, deparse, deparse_name, deparse_with_control,
+};
 use super::number::{
     decimals_used, encode_real, fixed_exact, format_complex, format_complex_scalar_with_scipen,
     format_real, format_real_params_d, format_real_scalar_with_scipen,
@@ -308,8 +310,12 @@ fn format_list_items(
     }
 }
 
+// PrintLanguage uses DEFAULTDEPARSE. Only explicit deparse() includes
+// showAttributes, which would wrap evaluated arguments in structure().
+const PRINT_LANGUAGE: u32 = KEEPINTEGER | KEEPNA | NICE_NAMES;
+
 fn printed_language(heap: &Heap, names: &SymbolInterner, value: ValueId) -> String {
-    let flat = deparse(heap, names, value);
+    let flat = deparse_with_control(heap, names, value, PRINT_LANGUAGE);
     if !flat.contains("{  ") {
         return flat;
     }
@@ -440,7 +446,7 @@ fn format_value_in_context(
         }
         let parts: Vec<String> = items
             .iter()
-            .map(|item| deparse(heap, interner, *item))
+            .map(|item| deparse_with_control(heap, interner, *item, PRINT_LANGUAGE))
             .collect();
         return format!("expression({})", parts.join(", "));
     }
@@ -1448,24 +1454,23 @@ fn escape_character_text(text: &str, quote: Option<char>) -> String {
     escaped
 }
 
-fn push_escaped_character(body: &mut String, ch: char, quote: Option<char>) {
-    use std::fmt::Write;
+fn push_escaped_character(body: &mut impl std::fmt::Write, ch: char, quote: Option<char>) {
     match ch {
-        '\\' => body.push_str("\\\\"),
-        '\n' => body.push_str("\\n"),
-        '\t' => body.push_str("\\t"),
-        '\r' => body.push_str("\\r"),
-        '\0' => body.push_str("\\0"),
-        '\x07' => body.push_str("\\a"),
-        '\x08' => body.push_str("\\b"),
-        '\x0b' => body.push_str("\\v"),
-        '\x0c' => body.push_str("\\f"),
+        '\\' => body.write_str("\\\\").unwrap(),
+        '\n' => body.write_str("\\n").unwrap(),
+        '\t' => body.write_str("\\t").unwrap(),
+        '\r' => body.write_str("\\r").unwrap(),
+        '\0' => body.write_str("\\0").unwrap(),
+        '\x07' => body.write_str("\\a").unwrap(),
+        '\x08' => body.write_str("\\b").unwrap(),
+        '\x0b' => body.write_str("\\v").unwrap(),
+        '\x0c' => body.write_str("\\f").unwrap(),
         c if c.is_ascii_control() => write!(body, "\\{:03o}", c as u32).unwrap(),
         c => {
             if Some(c) == quote {
-                body.push('\\');
+                body.write_char('\\').unwrap();
             }
-            body.push(c);
+            body.write_char(c).unwrap();
         }
     }
 }
@@ -1507,8 +1512,7 @@ fn unicode_scalar_prints(scalar: u32) -> bool {
         || (scalar & 0xfffe) == 0xfffe)
 }
 
-fn push_unicode_escape(body: &mut String, scalar: u32) {
-    use std::fmt::Write;
+fn push_unicode_escape(body: &mut impl std::fmt::Write, scalar: u32) {
     if scalar > 0xffff {
         write!(body, "\\U{{{:06x}}}", scalar).unwrap();
     } else {
@@ -1517,12 +1521,11 @@ fn push_unicode_escape(body: &mut String, scalar: u32) {
 }
 
 fn push_native_singlebyte_character(
-    body: &mut String,
+    body: &mut impl std::fmt::Write,
     byte: u8,
     quote: Option<char>,
     native: NativeEncoding,
 ) {
-    use std::fmt::Write;
     if byte < 0x80 {
         push_escaped_character(body, char::from(byte), quote);
     } else if native == NativeEncoding::Latin1 && byte >= 0xa0 {
@@ -1530,7 +1533,7 @@ fn push_native_singlebyte_character(
         // text internally; keeping the scalar here preserves the character
         // for embedders even though a byte-faithful latin1 terminal lane is
         // outside the current print substrate.
-        body.push(char::from(byte));
+        body.write_char(char::from(byte)).unwrap();
     } else {
         write!(body, "\\{byte:03o}").unwrap();
     }
@@ -1547,23 +1550,36 @@ fn render_native_print_bytes(
     quote: Option<char>,
     escape_wide: bool,
 ) -> String {
-    use std::fmt::Write;
     let mut body = String::new();
     if let Some(quote) = quote {
         body.push(quote);
     }
+    write_native_print_bytes(&mut body, bytes, native, quote, escape_wide);
+    if let Some(quote) = quote {
+        body.push(quote);
+    }
+    body
+}
+
+fn write_native_print_bytes(
+    body: &mut impl std::fmt::Write,
+    bytes: &[u8],
+    native: NativeEncoding,
+    quote: Option<char>,
+    escape_wide: bool,
+) {
     match native {
         NativeEncoding::Utf8 => {
             let mut pos = 0usize;
             while pos < bytes.len() {
                 if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
                     if scalar < 0x80 {
-                        push_escaped_character(&mut body, char::from(scalar as u8), quote);
+                        push_escaped_character(body, char::from(scalar as u8), quote);
                     } else if !escape_wide && unicode_scalar_prints(scalar) {
                         let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
-                        body.push(ch);
+                        body.write_char(ch).unwrap();
                     } else {
-                        push_unicode_escape(&mut body, scalar);
+                        push_unicode_escape(body, scalar);
                     }
                     pos += len;
                 } else {
@@ -1574,14 +1590,48 @@ fn render_native_print_bytes(
         }
         NativeEncoding::Ascii | NativeEncoding::Latin1 => {
             for &byte in bytes {
-                push_native_singlebyte_character(&mut body, byte, quote, native);
+                push_native_singlebyte_character(body, byte, quote, native);
             }
         }
     }
-    if let Some(quote) = quote {
-        body.push(quote);
+}
+
+// Like EncodeElement for a quoted CHARSXP. The sink can count the literal
+// before the deparser commits space for it. Each translated piece contains
+// whole characters, including for a multibyte native locale.
+pub(super) fn write_character_literal(
+    body: &mut impl std::fmt::Write,
+    interner: &SymbolInterner,
+    id: InternedStr,
+    native: NativeEncoding,
+) {
+    let bytes = interner.string_bytes(id);
+    let mark = interner.enc_mark(id);
+    body.write_char('"').unwrap();
+    if mark == EncMark::Bytes {
+        // EncodeString projects high bytes and controls through \xhh first,
+        // then escapes the introduced backslashes. Its quoted byte count
+        // also includes one trailing NUL for each embedded double quote.
+        let mut extra = 0;
+        for &byte in bytes {
+            if (0x20..0x80).contains(&byte) {
+                push_escaped_character(body, char::from(byte), Some('"'));
+                extra += usize::from(byte == b'"');
+            } else {
+                write!(body, "\\\\x{byte:02x}").unwrap();
+            }
+        }
+        for _ in 0..extra {
+            body.write_str("\\0").unwrap();
+        }
+    } else {
+        crate::locale::visit_native_bytes(bytes, mark, native, |piece| {
+            write_native_print_bytes(body, piece, native, Some('"'), false);
+            true
+        })
+        .expect("byte-marked input was handled separately");
     }
-    body
+    body.write_char('"').unwrap();
 }
 
 /// Encode a character field and measure it in display columns. This is the

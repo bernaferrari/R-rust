@@ -63,6 +63,17 @@ class DocumentTabsAccessibilityTest {
         dirty.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Saved"))
     }
 
+    @Test fun addingAndSelectingATabInOneFrameUsesTheNewPositions() {
+        val docs = mutableStateOf(listOf(alpha))
+        compose.setContent { MaterialTheme { DocumentTabs(docs.value, docs.value.last().id, {}, {}) } }
+        compose.onNodeWithText("alpha.R").assertIsSelected()
+        compose.runOnIdle { docs.value = listOf(alpha, beta) }
+        compose.onNodeWithText("beta.R").assertIsSelected()
+        compose.runOnIdle { docs.value = listOf(alpha) }
+        compose.onNodeWithText("alpha.R").assertIsSelected()
+        compose.onNodeWithText("beta.R").assertDoesNotExist()
+    }
+
     @Test fun nativeCloseNamesTheDocumentAndKeepsSelectionIndependent() {
         val closed = mutableListOf<String>()
         val selected = mutableListOf<String>()

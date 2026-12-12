@@ -1287,7 +1287,9 @@ struct Reader<'a> {
     // Includes buffers for enclosing lists until their heap slots exist.
     pending_bytes: usize,
     string_expansion_remaining: usize,
-    bytes: &'a [u8],
+    input: &'a mut dyn std::io::BufRead,
+    len: usize,
+    word: [u8; 128],
     pos: usize,
     format: WireFormat,
     refs: Vec<ValueId>,
@@ -1295,39 +1297,55 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn in_char(&mut self) -> Option<u8> {
-        let b = *self.bytes.get(self.pos)?;
-        self.pos += 1;
-        Some(b)
-    }
-
-    fn in_bytes(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(n)?;
-        let slice = self.bytes.get(self.pos..end)?;
-        self.pos = end;
-        Some(slice)
-    }
-
-    /// One whitespace-delimited word exactly as GNU's InWord: leading
-    /// whitespace skips, the terminating whitespace byte is consumed.
-    fn in_word(&mut self) -> Option<&'a str> {
-        if !matches!(self.format, WireFormat::Ascii | WireFormat::AsciiHex) {
+    fn peek(&mut self) -> Option<u8> {
+        if self.pos == self.len {
             return None;
         }
-        while self.bytes.get(self.pos)?.is_ascii_whitespace() {
-            self.pos += 1;
+        self.input.fill_buf().ok()?.first().copied()
+    }
+
+    fn in_char(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.input.consume(1);
+        self.pos += 1;
+        Some(byte)
+    }
+
+    fn read_into(&mut self, dst: &mut [u8]) -> Option<()> {
+        let end = self.pos.checked_add(dst.len())?;
+        if end > self.len {
+            return None;
         }
-        let start = self.pos;
-        while self
-            .bytes
-            .get(self.pos)
-            .is_some_and(|b| !b.is_ascii_whitespace())
-        {
-            self.pos += 1;
+        self.input.read_exact(dst).ok()?;
+        self.pos = end;
+        Some(())
+    }
+
+    fn fixed<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let mut dst = [0; N];
+        self.read_into(&mut dst)?;
+        Some(dst)
+    }
+
+    /// GNU InWord uses a 128-byte buffer for integers, reals and raw bytes.
+    /// Keep the token across refills and consume one terminating separator.
+    fn in_word(&mut self) -> Option<&str> {
+        while self.peek()?.is_ascii_whitespace() {
+            self.in_char()?;
         }
-        let word = self.bytes.get(start..self.pos)?;
-        self.pos += usize::from(self.pos < self.bytes.len());
-        std::str::from_utf8(word).ok()
+        let mut n = 0;
+        while self.pos < self.len {
+            let b = self.in_char()?;
+            if b.is_ascii_whitespace() {
+                break;
+            }
+            if n == self.word.len() - 1 {
+                return None;
+            }
+            self.word[n] = b;
+            n += 1;
+        }
+        std::str::from_utf8(&self.word[..n]).ok()
     }
 
     /// A vector cannot contain more elements than the remaining wire data
@@ -1344,7 +1362,7 @@ impl<'a> Reader<'a> {
             WireFormat::Binary | WireFormat::Xdr => binary_width,
             WireFormat::Ascii | WireFormat::AsciiHex => 1,
         };
-        if len > self.bytes.len().checked_sub(self.pos)? / min_width {
+        if len > self.len.checked_sub(self.pos)? / min_width {
             return None;
         }
         let requested = self
@@ -1380,12 +1398,12 @@ impl<'a> Reader<'a> {
                 word[..end].parse().ok()
             }
             WireFormat::Binary => {
-                let slice = self.in_bytes(4)?;
-                Some(i32::from_le_bytes(slice.try_into().ok()?))
+                let slice = self.fixed::<4>()?;
+                Some(i32::from_le_bytes(slice))
             }
             WireFormat::Xdr => {
-                let slice = self.in_bytes(4)?;
-                Some(i32::from_be_bytes(slice.try_into().ok()?))
+                let slice = self.fixed::<4>()?;
+                Some(i32::from_be_bytes(slice))
             }
         }
     }
@@ -1397,12 +1415,12 @@ impl<'a> Reader<'a> {
                 parse_real_token(word)
             }
             WireFormat::Binary => {
-                let slice = self.in_bytes(8)?;
-                Some(f64::from_bits(u64::from_le_bytes(slice.try_into().ok()?)))
+                let slice = self.fixed::<8>()?;
+                Some(f64::from_bits(u64::from_le_bytes(slice)))
             }
             WireFormat::Xdr => {
-                let slice = self.in_bytes(8)?;
-                Some(f64::from_bits(u64::from_be_bytes(slice.try_into().ok()?)))
+                let slice = self.fixed::<8>()?;
+                Some(f64::from_bits(u64::from_be_bytes(slice)))
             }
         }
     }
@@ -1418,11 +1436,11 @@ impl<'a> Reader<'a> {
                 }
                 // Leading whitespace skips with one byte of lookahead
                 // exactly as GNU's ungetc arrangement.
-                while matches!(self.bytes.get(self.pos), Some(b) if b.is_ascii_whitespace()) {
-                    self.pos += 1;
+                while self.peek()?.is_ascii_whitespace() {
+                    self.in_char()?;
                 }
                 // Escapes can only shrink the encoded string.
-                if length > self.bytes.len().checked_sub(self.pos)? {
+                if length > self.len.checked_sub(self.pos)? {
                     return None;
                 }
                 let mut out = Vec::new();
@@ -1452,10 +1470,10 @@ impl<'a> Reader<'a> {
                             let mut d = (e - b'0') as u32;
                             let mut count = 1;
                             while count < 3 {
-                                match self.bytes.get(self.pos) {
+                                match self.peek() {
                                     Some(digit @ b'0'..=b'7') => {
-                                        d = d * 8 + (*digit - b'0') as u32;
-                                        self.pos += 1;
+                                        d = d * 8 + (digit - b'0') as u32;
+                                        self.in_char()?;
                                         count += 1;
                                     }
                                     _ => break,
@@ -1468,7 +1486,16 @@ impl<'a> Reader<'a> {
                 }
                 Some(out)
             }
-            WireFormat::Binary | WireFormat::Xdr => self.in_bytes(length).map(|s| s.to_vec()),
+            WireFormat::Binary | WireFormat::Xdr => {
+                if length > self.len.checked_sub(self.pos)? {
+                    return None;
+                }
+                let mut data = Vec::new();
+                data.try_reserve_exact(length).ok()?;
+                data.resize(length, 0);
+                self.read_into(&mut data)?;
+                Some(data)
+            }
         }
     }
 }
@@ -1815,8 +1842,8 @@ fn read_item_with_flags(
                     }
                 }
                 WireFormat::Binary | WireFormat::Xdr => {
-                    let slice = reader.in_bytes(len)?;
-                    items.extend_from_slice(slice);
+                    items.resize(len, 0);
+                    reader.read_into(&mut items)?;
                 }
             }
             heap.alloc_decoded(RObject::Raw(items))?
@@ -2217,7 +2244,6 @@ pub fn decode_rds(
 }
 
 /// Decode one GNU stream with the persistent-restore hook lazyload uses.
-#[allow(clippy::too_many_arguments)]
 pub fn decode_rds_with_persistent_resolver(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2226,33 +2252,104 @@ pub fn decode_rds_with_persistent_resolver(
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
     persistent_resolver: Option<&PersistentResolver<'_>>,
 ) -> Option<(ValueId, usize)> {
-    if bytes.len() < 2 {
-        return None;
+    let mut input = bytes;
+    decode_input(
+        heap,
+        interner,
+        &mut input,
+        (bytes.len(), 0),
+        default_env,
+        prim_lookup,
+        persistent_resolver,
+    )
+}
+
+/// Decode a replayable GNU stream. The decoder factory must read the same
+/// immutable record on each call. Validate the entire codec stream before
+/// invoking any restore hook: a corrupt footer must not publish identities.
+/// Only the verified byte count may authorize vector reservations.
+///
+/// I/O errors describe bad compression or a length mismatch. An invalid
+/// serialization or a denied allocation returns Ok(None) as in decode_rds.
+pub fn decode_rds_stream<R: std::io::Read>(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    open: impl Fn() -> R,
+    expected: Option<usize>,
+    default_env: ValueId,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
+    persistent_resolver: Option<&PersistentResolver<'_>>,
+) -> std::io::Result<Option<(ValueId, usize)>> {
+    use std::io::{BufRead, BufReader, ErrorKind};
+    let capacity = expected.unwrap_or(8192).clamp(1, 8192);
+    if heap.check_allocation(capacity, 1).is_err() {
+        return Ok(None);
     }
-    let mut pos = 2usize;
-    let format = match bytes[0] {
-        b'A' => WireFormat::Ascii,
-        b'B' => WireFormat::Binary,
-        b'X' => WireFormat::Xdr,
-        b'\n' if bytes[1] == b'A' => {
-            // GNU's gross hack exactly — ASCII unserialize may leave a
-            // trailing newline ahead of the next frame in the stream.
-            pos = 3;
+    let mut input = BufReader::with_capacity(capacity, open());
+    let mut length = 0usize;
+    loop {
+        let n = input.fill_buf()?.len();
+        if n == 0 {
+            break;
+        }
+        length = length.checked_add(n).ok_or(ErrorKind::InvalidData)?;
+        if expected.is_some_and(|size| length > size) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        input.consume(n);
+    }
+    if expected.is_some_and(|size| length != size) {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    // Release the first codec's dictionary before opening the second.
+    drop(input);
+    let mut input = BufReader::with_capacity(capacity, open());
+    Ok(decode_input(
+        heap,
+        interner,
+        &mut input,
+        (length, capacity),
+        default_env,
+        prim_lookup,
+        persistent_resolver,
+    ))
+}
+
+fn decode_input(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    input: &mut dyn std::io::BufRead,
+    (len, pending_bytes): (usize, usize),
+    default_env: ValueId,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
+    persistent_resolver: Option<&PersistentResolver<'_>>,
+) -> Option<(ValueId, usize)> {
+    let mut reader = Reader {
+        input,
+        len,
+        pending_bytes,
+        pos: 0,
+        word: [0; 128],
+        format: WireFormat::Xdr,
+        refs: Vec::new(),
+        persistent_resolver,
+        string_expansion_remaining: heap.limits.memory_cap_bytes.map_or(1 << 20, |cap| {
+            (cap.saturating_sub(heap.payload_bytes())
+                .saturating_sub(pending_bytes)
+                / 64)
+                .min(1 << 20)
+        }),
+    };
+    reader.format = match reader.fixed::<2>()? {
+        [b'A', _] => WireFormat::Ascii,
+        [b'B', _] => WireFormat::Binary,
+        [b'X', _] => WireFormat::Xdr,
+        [b'\n', b'A'] => {
+            // A trailing newline from a previous ASCII object.
+            reader.in_char()?;
             WireFormat::Ascii
         }
         _ => return None,
-    };
-    let mut reader = Reader {
-        pending_bytes: 0,
-        // Native callers also need a finite limit for deferred string vectors.
-        string_expansion_remaining: heap.limits.memory_cap_bytes.map_or(1 << 20, |cap| {
-            (cap.saturating_sub(heap.payload_bytes()) / 64).min(1 << 20)
-        }),
-        bytes,
-        pos,
-        format,
-        refs: Vec::new(),
-        persistent_resolver,
     };
     let version = reader.in_int()?;
     let _writer_version = reader.in_int()?;
@@ -2281,6 +2378,87 @@ pub fn decode_rds_with_persistent_resolver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_rds_crosses_refills_and_reports_logical_consumption() {
+        struct ShortReads<'a>(&'a [u8]);
+        impl std::io::Read for ShortReads<'_> {
+            fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+                let n = dst.len().min(3);
+                std::io::Read::read(&mut self.0, &mut dst[..n])
+            }
+        }
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let text = names.intern_string(&"ab\t\\\u{0001}\n".repeat(2400));
+        let chars = heap.alloc(RObject::String(vec![text]));
+        let raw = heap.alloc(RObject::Raw(vec![0xa5; 18_123]));
+        let reals = heap.alloc(RObject::Real(vec![1.25, -8.625, f64::INFINITY]));
+        let values = heap.alloc(RObject::List(vec![chars, raw, reals]));
+        for format in [
+            WireFormat::Xdr,
+            WireFormat::Binary,
+            WireFormat::Ascii,
+            WireFormat::AsciiHex,
+        ] {
+            let mut bytes = encode_rds(&heap, &names, values, format, 3, &|_| None);
+            let expected = bytes.clone();
+            bytes.extend_from_slice(b"next");
+            let (_, consumed) =
+                decode_rds(&mut heap, &mut names, &bytes, ValueId::NIL, &|_| None).unwrap();
+            let (out, n) = decode_rds_stream(
+                &mut heap,
+                &mut names,
+                || ShortReads(&bytes),
+                Some(bytes.len()),
+                ValueId::NIL,
+                &|_| None,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(n, consumed);
+            assert_eq!(
+                encode_rds(&heap, &names, out, format, 3, &|_| None),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn stream_checks_the_real_extent_and_pending_containers_before_reserving() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let payload = heap.alloc(RObject::Raw(vec![42; 20_000]));
+        let root = heap.alloc(RObject::List(vec![payload]));
+        let bytes = encode_rds(&heap, &names, root, WireFormat::Xdr, 3, &|_| None);
+        let before = heap.payload_bytes();
+        let decode = |heap: &mut Heap, names: &mut SymbolInterner, data: &[u8], size| {
+            decode_rds_stream(heap, names, || data, size, ValueId::NIL, &|_| None, None)
+        };
+        assert!(decode(&mut heap, &mut names, &bytes, Some(usize::MAX)).is_err());
+        assert!(decode(&mut heap, &mut names, &bytes, Some(bytes.len() - 1)).is_err());
+        assert!(
+            decode(&mut heap, &mut names, &bytes[..bytes.len() - 1], None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(heap.payload_bytes(), before);
+        heap.limits.memory_cap_bytes = Some(before + 8192 + 20_000 + 7);
+        assert!(
+            decode(&mut heap, &mut names, &bytes, None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(heap.payload_bytes(), before);
+        assert!(!heap.limits.memory_cap_tripped);
+        heap.limits.memory_cap_bytes = Some(before + 8192 + 20_000 + 8);
+        let (_, consumed) = decode(&mut heap, &mut names, &bytes, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(heap.payload_bytes(), before + 20_000 + 8);
+    }
 
     #[test]
     fn persistent_environment_hook_round_trips_identity() {
@@ -2574,7 +2752,9 @@ mod tests {
             let mut reader = Reader {
                 pending_bytes: 0,
                 string_expansion_remaining: 0,
-                bytes: &bytes,
+                input: &mut bytes.as_slice(),
+                len: bytes.len(),
+                word: [0; 128],
                 pos: 0,
                 format: WireFormat::Xdr,
                 refs: Vec::new(),

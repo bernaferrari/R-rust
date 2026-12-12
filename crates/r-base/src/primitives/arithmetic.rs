@@ -6094,115 +6094,140 @@ pub(super) fn any_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's contract is variadic exactly as the usage line
-    // arranges — any(..., na.rm = FALSE) concatenates every
-    // logical input, and na.rm strips missing values before the
-    // quantification rather than propagating them.
-    let mut inputs: Vec<ValueId> = Vec::new();
-    let mut evaluated_args: Vec<ValueId> = Vec::new();
-    let mut na_rm = false;
+    // Summary methods see all forced operands. The default coerces one
+    // vector at a time and stops after the first decisive vector.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let mut operands = Vec::new();
+    let mut flag = None;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
+        if car == ValueId::MISSING {
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
+            );
+        }
         let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        evaluated_args.push(v);
-        if tag_name.as_deref() == Some("na.rm") {
-            na_rm = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == 1);
-        } else {
-            inputs.push(v);
+        let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
+        if matches!(heap.object(tag), Some(RObject::Symbol{name,..}) if interner.symbol_name(*name)=="na.rm")
+        {
+            flag = Some(operands.len());
         }
-        if cdr == ValueId::NIL {
-            break;
-        }
+        operands.push(value);
         cursor = cdr;
     }
-    // GNU's all/any are Summary-group internal generics: after na.rm
-    // fixup a classed leading argument dispatches before the logical
-    // reduction interprets the concatenated inputs.
-    if let Some(value) = dispatch::group_method(
-        heap,
-        interner,
-        "Summary",
-        id,
-        args,
-        caller_env,
-        &evaluated_args,
-    )? {
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Summary", id, args, caller_env, &operands)?
+    {
         return Ok(value);
     }
-    // The inputs concatenate exactly as c() arranges — logicals
-    // and numerics alike reduce to their logical reading.
-    // GNU coerces exactly as the logical reading arranges —
-    // atomic vectors element-wise and list elements scalar by
-    // scalar, since do.call input lists are the variadic form's
-    // natural carrier.
-    let mut values: Vec<i32> = Vec::new();
-    let mut stack: Vec<ValueId> = inputs.clone();
-    while let Some(input) = stack.pop() {
+    let na_rm = if let Some(i) = flag {
+        let value = operands.remove(i);
+        if let Some(n) = heap.object(value).and_then(r_core::altrep::vector_len)
+            && n > 1
+            && !matches!(
+                heap.object(value),
+                Some(RObject::List(_) | RObject::Expression(_))
+            )
+        {
+            return Err(EvalError::Condition(format!(
+                "'length = {n}' in coercion to 'logical(1)'"
+            ))
+            .into());
+        }
+        coercion::scalar_as_logical(heap, interner, value) != 0
+    } else {
+        false
+    };
+    let decisive = id == ANY;
+    let mut missing = false;
+    for input in operands {
+        if super::vectors::storage_length(heap, input)? == 0 {
+            continue;
+        }
         if let Some(RObject::Altrep(provider)) = heap.object(input)
             && let Some(sequence) = provider.compact_integer_sequence()
+            && let Some((lo, hi)) = sequence.bounds()
         {
-            if let Some((lo, hi)) = sequence.bounds() {
-                let truth = if id == ANY {
-                    lo != 0 || hi != 0
-                } else {
-                    lo > 0 || hi < 0
-                };
-                values.push(i32::from(truth));
+            let value = if decisive {
+                lo != 0 || hi != 0
+            } else {
+                lo > 0 || hi < 0
+            };
+            if value == decisive {
+                return Ok(heap.alloc(RObject::Logical(vec![i32::from(value)])));
             }
             continue;
         }
+        let kind = match heap.object(input) {
+            Some(RObject::Primitive(id)) if id.is_special() => "special",
+            _ => super::types::type_name(heap, input),
+        };
+        let direct = matches!(kind, "integer" | "logical");
+        if !direct {
+            super::conditions::signal_warning_with_call(
+                heap,
+                interner,
+                &format!("coercing argument of type '{kind}' to logical"),
+                caller_env,
+                heap.eval.primitive_call,
+            )?;
+        }
         materialize_operand(heap, input)?;
-        match heap.object(input) {
-            Some(RObject::Logical(vals)) => values.extend(vals.iter().copied()),
-            Some(RObject::Integer(vals)) => values.extend(vals.iter().map(|&v| {
-                if v == r_core::object::NA_INTEGER {
-                    r_core::object::NA_INTEGER
-                } else {
-                    i32::from(v != 0)
-                }
-            })),
-            Some(RObject::Real(vals)) => values.extend(vals.iter().map(|x| {
-                if x.is_nan() {
-                    r_core::object::NA_INTEGER
-                } else {
-                    (*x != 0.0) as i32
-                }
-            })),
-            Some(RObject::List(items)) => {
-                for item in items.iter().rev() {
-                    stack.push(*item);
-                }
+        let converted = match kind {
+            "logical" | "integer" => input,
+            "environment" => {
+                return Err(
+                    EvalError::TypeError("environments cannot be coerced to other types").into(),
+                );
             }
-            _ => {}
+            "S4" => {
+                return Err(EvalError::TypeError(
+                    "no method for coercing this S4 class to a vector",
+                )
+                .into());
+            }
+            "symbol" => {
+                return Err(EvalError::TypeError(
+                    "'symbol' object cannot be coerced to type 'logical'",
+                )
+                .into());
+            }
+            "special" | "builtin" | "externalptr" | "closure" | "weakref" => {
+                return Err(EvalError::Condition(format!(
+                    "cannot coerce type '{kind}' to vector of type 'logical'"
+                ))
+                .into());
+            }
+            _ => {
+                if let Some(n) = vector_length(heap, input) {
+                    heap.check_allocation(n, size_of::<i32>())?;
+                }
+                coercion::coerce_logical(heap, interner, input)?
+            }
+        };
+        let Some(RObject::Logical(values) | RObject::Integer(values)) = heap.object(converted)
+        else {
+            return Err(EvalError::TypeError("invalid logical vector").into());
+        };
+        for (index, &x) in values.iter().enumerate() {
+            if index.is_multiple_of(4096) {
+                heap.check_numerical_limits()?;
+            }
+            if x == r_core::object::NA_INTEGER {
+                missing = true;
+            } else if (x != 0) == decisive {
+                return Ok(heap.alloc(RObject::Logical(vec![i32::from(decisive)])));
+            }
         }
     }
-    if na_rm {
-        values.retain(|v| *v != r_core::object::NA_INTEGER);
-    }
-    let na = r_core::object::NA_INTEGER;
-    let result = if id == ANY {
-        if values.contains(&1) {
-            1
-        } else if values.contains(&na) {
-            na
-        } else {
-            0
-        }
+    let answer = if missing && !na_rm {
+        r_core::object::NA_INTEGER
     } else {
-        if values.contains(&0) {
-            0
-        } else if values.contains(&na) {
-            na
-        } else {
-            1
-        }
+        i32::from(!decisive)
     };
-    Ok(heap.alloc(RObject::Logical(vec![result])))
+    Ok(heap.alloc(RObject::Logical(vec![answer])))
 }
 
 pub(super) fn which_min_builtin(
@@ -7558,4 +7583,72 @@ pub(super) fn log_builtin(
         ));
     }
     math_unary(heap, interner, id, args, caller_env)
+}
+
+#[cfg(test)]
+mod boolean_altrep {
+    use super::*;
+    use r_core::object::{AltrepLogicalType, AltrepProvider};
+    use std::{cell::Cell, rc::Rc};
+
+    #[derive(Debug)]
+    struct Logical {
+        reads: Rc<Cell<usize>>,
+        n: usize,
+    }
+
+    impl AltrepProvider for Logical {
+        fn len(&self) -> usize {
+            self.n
+        }
+        fn logical_type(&self) -> AltrepLogicalType {
+            AltrepLogicalType::Logical
+        }
+        fn elt_int(&self, index: usize) -> Option<i32> {
+            self.reads.set(self.reads.get() + 1);
+            (index < self.n).then_some(1)
+        }
+    }
+
+    #[test]
+    fn boolean_altrep_materializes_only_visited_arguments_after_admission() {
+        for (len, short_circuit, deny, expected) in [
+            (4, false, false, 4),
+            (0, false, false, 0),
+            (4, true, false, 0),
+            (100_000, false, true, 0),
+        ] {
+            let mut heap = Heap::new();
+            let mut interner = SymbolInterner::new();
+            let reads = Rc::new(Cell::new(0));
+            let value = heap.alloc(RObject::Altrep(Rc::new(Logical {
+                reads: reads.clone(),
+                n: len,
+            })));
+            let mut args = heap.alloc(RObject::Pairlist {
+                car: value,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            if short_circuit {
+                let yes = heap.alloc(RObject::Logical(vec![1]));
+                args = heap.alloc(RObject::Pairlist {
+                    car: yes,
+                    cdr: args,
+                    tag: ValueId::NIL,
+                });
+            }
+            if deny {
+                heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 4096);
+            }
+            let result = any_builtin(&mut heap, &mut interner, ANY, args, ValueId::EMPTY_ENV);
+            assert_eq!(result.is_err(), deny);
+            assert_eq!(reads.get(), expected);
+            if let Ok(id) = result {
+                assert!(
+                    matches!(heap.object(id),Some(RObject::Logical(v)) if v==&[i32::from(short_circuit || len>0)])
+                );
+            }
+        }
+    }
 }

@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rstudio.mobile.components.ConsoleView
 import com.rstudio.mobile.components.DataTableView
 import com.rstudio.mobile.components.DocumentTabs
@@ -41,14 +40,12 @@ import com.rstudio.mobile.components.PackageBrowser
 import com.rstudio.mobile.components.PlotView
 import com.rstudio.mobile.components.ScriptEditor
 import com.rstudio.mobile.runtime.RStudioRuntime
-import com.rstudio.mobile.runtime.RStudioRuntimeFactory
 import com.rstudio.mobile.runtime.RStudioUiState
 
 @OptIn(ExperimentalMaterial3WindowSizeClassApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun RStudioApp() {
+fun RStudioApp(runtime: RStudioRuntime) {
     val activity = LocalContext.current as Activity
-    val runtime: RStudioRuntime = viewModel(factory = RStudioRuntimeFactory(activity.application))
     val state by runtime.state.collectAsState()
     val csvPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) runtime.importCsv(uri)

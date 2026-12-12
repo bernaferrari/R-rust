@@ -6,7 +6,6 @@
 //! narrowed; this inventory only controls baseenv binding placement.
 
 pub const STATS: &[&str] = &[
-    "D",
     "IQR",
     "addmargins",
     "aggregate",
@@ -19,8 +18,6 @@ pub const STATS: &[&str] = &[
     "dcauchy",
     "dchisq",
     "density",
-    "deriv",
-    "deriv3",
     "dexp",
     "df",
     "dgamma",

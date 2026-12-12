@@ -1844,19 +1844,68 @@ pub(super) fn group_method_keyed(
     operands: &[ValueId],
     continuation_key: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
-    if operands.iter().all(|&v| {
-        get_attrib(heap, interner, v, "class").is_none()
-            && !heap.get(v).is_some_and(|slot| slot.flags.s4)
-    }) {
+    let classed = operands.iter().any(|&v| {
+        get_attrib(heap, interner, v, "class").is_some()
+            || heap.get(v).is_some_and(|slot| slot.flags.s4)
+    });
+    let roots = heap.eval.eval_roots.frame();
+    let mut summary_values = Vec::new();
+    let (args, operands) = if group == "Summary" {
+        // GNU fixup_NaRm runs after evaluation, even without methods. The
+        // method call and promise expressions both use the evaluated list,
+        // with exactly one trailing na.rm. Keep the original continuation key.
+        let mut cells = Vec::new();
+        let mut flag = None;
+        let mut tail = args;
+        for &value in operands {
+            let Some((_, cdr, tag)) = pairlist_parts(heap, tail) else {
+                return Ok(None);
+            };
+            tail = cdr;
+            if matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "na.rm")
+            {
+                if flag.replace((value, tag)).is_some() {
+                    return Err(EvalError::Condition(
+                        "formal argument \"na.rm\" matched by multiple actual arguments".into(),
+                    )
+                    .into());
+                }
+            } else if classed {
+                cells.push((value, tag));
+            }
+        }
+        if !classed {
+            return Ok(None);
+        }
+        cells.push(flag.unwrap_or_else(|| {
+            let tag = heap.alloc(RObject::Symbol {
+                name: interner.intern_symbol("na.rm"),
+                value: ValueId::NIL,
+                internal: ValueId::NIL,
+            });
+            (heap.alloc(RObject::Logical(vec![0])), tag)
+        }));
+        summary_values.extend(cells.iter().map(|&(value, _)| value));
+        let mut list = ValueId::NIL;
+        for (car, tag) in cells.into_iter().rev() {
+            list = heap.alloc(RObject::Pairlist {
+                car,
+                cdr: list,
+                tag,
+            });
+        }
+        (roots.protect(list), summary_values.as_slice())
+    } else if classed {
+        (args, operands)
+    } else {
         return Ok(None);
-    }
+    };
     let Some(&generic) = primitive_names()
         .iter()
         .find(|n| primitive_id_for_name(n) == Some(id))
     else {
         return Ok(None);
     };
-    let roots = heap.eval.eval_roots.frame();
     for &v in operands {
         roots.protect(v);
     }

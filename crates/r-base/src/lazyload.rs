@@ -771,14 +771,6 @@ fn decode_reference_inventory(
     Some(out)
 }
 
-fn gunzip(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    flate2::read::GzDecoder::new(bytes)
-        .read_to_end(&mut out)
-        .ok()?;
-    Some(out)
-}
-
 /// Decode one gzip-wrapped `.rdx` inventory through the GNU serialization
 /// reader — deliberately not the baked RBG1 conversion codec.
 fn decode_database_index(
@@ -791,14 +783,16 @@ fn decode_database_index(
     std::collections::HashMap<String, LazyReferenceKey>,
     i32,
 )> {
-    let plain = gunzip(bytes)?;
-    let (root, _) = gnuser::decode_rds(
+    let (root, _) = gnuser::decode_rds_stream(
         heap,
         interner,
-        &plain,
+        || flate2::bufread::GzDecoder::new(bytes),
+        None,
         default_env,
         &crate::primitives::primitive_id_for_name,
-    )?;
+        None,
+    )
+    .ok()??;
     let fields = vector_elements(heap, root);
     if fields.len() != 3 {
         return None;
@@ -813,22 +807,44 @@ fn decode_database_index(
     Some((variables, references, compressed))
 }
 
-/// Check the declared length without reserving space from an untrusted header.
-/// Reading one extra byte distinguishes a long record from an exact match.
-fn read_record(reader: impl Read, expected: u32) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    reader
-        .take(u64::from(expected) + 1)
-        .read_to_end(&mut out)
-        .ok()?;
-    (out.len() == expected as usize).then_some(out)
+/// GNU mode 1 implies zlib, modes 2 and 3 have an explicit codec tag.
+/// Stored records are borrowed directly, including mode 0 without a header.
+enum Record<'a> {
+    Stored(&'a [u8]),
+    Compressed(Compressed<'a>),
 }
 
-/// GNU compression mode 1 implies zlib. Modes 2 and 3 add a codec tag
-/// after the big-endian length, including for stored records.
-pub(crate) fn decompress_record(record: &[u8], compressed: i32) -> Option<Vec<u8>> {
+struct Compressed<'a> {
+    codec: Codec,
+    bytes: &'a [u8],
+    expected: u32,
+}
+
+enum Codec {
+    Zlib,
+    Bzip2,
+    Lzma2,
+}
+
+impl Compressed<'_> {
+    fn open(&self) -> Box<dyn Read + '_> {
+        match self.codec {
+            Codec::Zlib => Box::new(flate2::bufread::ZlibDecoder::new(self.bytes)),
+            Codec::Bzip2 => Box::new(bzip2::bufread::BzDecoder::new(self.bytes)),
+            Codec::Lzma2 => {
+                let window = self
+                    .expected
+                    .clamp(4096, lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT)
+                    .next_power_of_two();
+                Box::new(lzma_rust2::Lzma2Reader::new(self.bytes, window, None))
+            }
+        }
+    }
+}
+
+fn record_envelope(record: &[u8], compressed: i32) -> Option<Record<'_>> {
     if compressed == 0 {
-        return Some(record.to_vec());
+        return Some(Record::Stored(record));
     }
     let (header, body) = record.split_first_chunk::<4>()?;
     let expected = u32::from_be_bytes(*header);
@@ -840,18 +856,65 @@ pub(crate) fn decompress_record(record: &[u8], compressed: i32) -> Option<Vec<u8
         }
         _ => return None,
     };
-    match tag {
-        b'0' => (bytes.len() == expected as usize).then(|| bytes.to_vec()),
-        b'1' => read_record(flate2::read::ZlibDecoder::new(bytes), expected),
-        b'2' => read_record(bzip2::read::BzDecoder::new(bytes), expected),
-        b'Z' if compressed == 3 => {
-            // Independent records cannot refer back farther than their own output.
-            let window = expected
-                .clamp(4096, lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT)
-                .next_power_of_two();
-            read_record(lzma_rust2::Lzma2Reader::new(bytes, window, None), expected)
+    let codec = match tag {
+        b'0' => return (bytes.len() == expected as usize).then_some(Record::Stored(bytes)),
+        b'1' => Codec::Zlib,
+        b'2' => Codec::Bzip2,
+        b'Z' if compressed == 3 => Codec::Lzma2,
+        _ => return None,
+    };
+    Some(Record::Compressed(Compressed {
+        codec,
+        bytes,
+        expected,
+    }))
+}
+
+impl Record<'_> {
+    fn decode(
+        &self,
+        heap: &mut r_core::heap::Heap,
+        interner: &mut SymbolInterner,
+        default_env: ValueId,
+        resolver: Option<&gnuser::PersistentResolver<'_>>,
+    ) -> std::io::Result<Option<(ValueId, usize)>> {
+        let lookup = &crate::primitives::primitive_id_for_name;
+        match self {
+            Self::Stored(bytes) => Ok(gnuser::decode_rds_with_persistent_resolver(
+                heap,
+                interner,
+                bytes,
+                default_env,
+                lookup,
+                resolver,
+            )),
+            Self::Compressed(record) => gnuser::decode_rds_stream(
+                heap,
+                interner,
+                || record.open(),
+                Some(record.expected as usize),
+                default_env,
+                lookup,
+                resolver,
+            ),
         }
-        _ => None,
+    }
+}
+
+/// Only baked RBG1 datasets use a slice-only decoder. GNU databases use
+/// Record::decode and never materialize an intermediate plaintext frame.
+pub(crate) fn decompress_record(record: &[u8], compressed: i32) -> Option<Vec<u8>> {
+    match record_envelope(record, compressed)? {
+        Record::Stored(bytes) => Some(bytes.to_vec()),
+        Record::Compressed(record) => {
+            let mut out = Vec::new();
+            record
+                .open()
+                .take(u64::from(record.expected) + 1)
+                .read_to_end(&mut out)
+                .ok()?;
+            (out.len() == record.expected as usize).then_some(out)
+        }
     }
 }
 
@@ -902,8 +965,7 @@ fn bytecode_version_error(
             .get(value)
             .map(|slot| slot.attrib)
             .unwrap_or(ValueId::NIL);
-        let body = heap.object(value).cloned();
-        match body {
+        match heap.object(value) {
             Some(RObject::Bytecode(chunk)) => {
                 let version = chunk
                     .code
@@ -925,8 +987,8 @@ fn bytecode_version_error(
                 }
             }
             Some(RObject::Closure { formals, body, .. }) => {
-                visit(heap, formals, seen, bad);
-                visit(heap, body, seen, bad);
+                visit(heap, *formals, seen, bad);
+                visit(heap, *body, seen, bad);
                 // Deserialized compiled closures execute constant zero while the
                 // BCODESXP object itself rides this side-table edge exactly as
                 // GNU's BODY slot does; validate that original object too.
@@ -936,18 +998,18 @@ fn bytecode_version_error(
             }
             Some(RObject::Pairlist { car, cdr, tag })
             | Some(RObject::Language { car, cdr, tag }) => {
-                visit(heap, car, seen, bad);
-                visit(heap, cdr, seen, bad);
-                visit(heap, tag, seen, bad);
+                visit(heap, *car, seen, bad);
+                visit(heap, *cdr, seen, bad);
+                visit(heap, *tag, seen, bad);
             }
             Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
                 for item in items {
-                    visit(heap, item, seen, bad);
+                    visit(heap, *item, seen, bad);
                 }
             }
             Some(RObject::Promise { expr, env, value }) => {
-                visit(heap, expr, seen, bad);
-                visit(heap, value, seen, bad);
+                visit(heap, *expr, seen, bad);
+                visit(heap, *value, seen, bad);
                 // The promise environment is object identity, not serialized
                 // record content; persistent environment records validate their
                 // own payloads when materialized.
@@ -965,9 +1027,9 @@ fn bytecode_version_error(
                 finalizer,
                 ..
             }) => {
-                visit(heap, key, seen, bad);
-                visit(heap, weak_value, seen, bad);
-                visit(heap, finalizer, seen, bad);
+                visit(heap, *key, seen, bad);
+                visit(heap, *weak_value, seen, bad);
+                visit(heap, *finalizer, seen, bad);
             }
             _ => {}
         }
@@ -1015,8 +1077,13 @@ fn decode_database_record(
             pair.0, pair.1
         )
     })?;
-    let plain = decompress_record(&raw, compressed)
-        .ok_or_else(|| format!("lazy-load database '{path}' record at offset {} length {} has invalid compression envelope", pair.0, pair.1))?;
+    let invalid_envelope = || {
+        format!(
+            "lazy-load database '{path}' record at offset {} length {} has invalid compression envelope",
+            pair.0, pair.1
+        )
+    };
+    let record = record_envelope(&raw, compressed).ok_or_else(invalid_envelope)?;
     let encountered = std::cell::RefCell::new(Vec::new());
     let resolver = |names: &[String]| {
         let [key] = names else {
@@ -1025,19 +1092,18 @@ fn decode_database_record(
         encountered.borrow_mut().push(key.clone());
         placeholders.get(key).copied()
     };
-    let Some((value, _)) = gnuser::decode_rds_with_persistent_resolver(
-        heap,
-        interner,
-        &plain,
-        default_env,
-        &crate::primitives::primitive_id_for_name,
-        Some(&resolver),
-    ) else {
+    let Some((value, _)) = record
+        .decode(heap, interner, default_env, Some(&resolver))
+        .map_err(|_| invalid_envelope())?
+    else {
         return Err(format!(
             "lazy-load database '{path}' record at offset {} length {} is not a valid GNU serialization stream",
             pair.0, pair.1
         ));
     };
+    drop(raw);
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
     // GNU admits/rejects bytecode while unserializing, before lazyLoadDBfetch
     // forces a promise-shaped root. Keep that ordering so an incompatible
     // record cannot produce evaluation side effects before its diagnostic.
@@ -1192,6 +1258,8 @@ pub(crate) fn load_database_variable_result(
         namespace,
         &placeholders,
     )?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
     for key in encountered {
         let _ =
             ensure_database_reference_materialized(heap, interner, package, database_index, &key)?;
@@ -1485,6 +1553,92 @@ mod tests {
     }
 
     #[test]
+    fn gnu_codec_footers_and_extents_are_verified_before_persistent_restore() {
+        // Pinned GNU .Internal(lazyLoadDBinsertValue(x,file,0L,mode,hook)),
+        // x=list(new.env(parent=emptyenv()),raw(16385)), hook=function(e) "marker".
+        let mut heap = r_core::heap::Heap::new();
+        let mut names = SymbolInterner::new();
+        let marker = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let calls = std::cell::Cell::new(0);
+        let resolver = |keys: &[String]| {
+            assert_eq!(keys, ["marker"]);
+            calls.set(calls.get() + 1);
+            Some(marker)
+        };
+        for (mode, hex) in [
+            (
+                1,
+                concat!(
+                    "00004045789cedc63b0e82001045d187e08fd6c64db8078d153521b1a5a022366cded649",
+                    "5c84cd39c99bb9af3e499bee58775f99d334de1ee37318aa2fb55ded939f265dcef50fef",
+                    "795b97adea9adc9b00000000000000000000000000000000fff705698e06ba"
+                ),
+            ),
+            (
+                2,
+                concat!(
+                    "0000404532425a68393141592653596ee853cf0000a07f80fff008400002000268200a40",
+                    "220a10000088200054254d101a00d1b287a824926803d2000657fc260011778bb713860c",
+                    "9004991a321017bc0932101494482249064150ea39ab32b3bd3d77d60007e2ee48a70a12",
+                    "0ddd0a79e0"
+                ),
+            ),
+            (
+                3,
+                concat!(
+                    "000040455ae0404400695d002c027c19f9aff41d536a456d2f8642f74c1419546b8b0d99",
+                    "b20220db5a620c62ffbb07883571b5ede2336fb862cde6378e623eda12c6ade18b449516",
+                    "e2c269d8016cc7ad805bf7879b48b43b59835f6b34ea3739b946c340b536f2d36ac79911",
+                    "21acf7bc0c8a07fb0000"
+                ),
+            ),
+        ] {
+            let mut bytes: Vec<_> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let decode =
+                |heap: &mut r_core::heap::Heap, names: &mut SymbolInterner, bytes: &[u8]| {
+                    record_envelope(bytes, mode).unwrap().decode(
+                        heap,
+                        names,
+                        ValueId::EMPTY_ENV,
+                        Some(&resolver),
+                    )
+                };
+            calls.set(0);
+            let before = heap.live_count();
+            for cut in [1, bytes.len() / 2] {
+                assert!(
+                    decode(&mut heap, &mut names, &bytes[..bytes.len() - cut]).is_err(),
+                    "mode {mode}, cut {cut}"
+                );
+            }
+            let size = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+            for bad in [0, size - 1, size + 1, u32::MAX] {
+                bytes[..4].copy_from_slice(&bad.to_be_bytes());
+                assert!(decode(&mut heap, &mut names, &bytes).is_err());
+            }
+            assert_eq!(calls.get(), 0);
+            assert_eq!(heap.live_count(), before);
+            bytes[..4].copy_from_slice(&size.to_be_bytes());
+            let (root, n) = decode(&mut heap, &mut names, &bytes).unwrap().unwrap();
+            assert_eq!(n, size as usize);
+            assert_eq!(calls.get(), 1);
+            let Some(RObject::List(items)) = heap.object(root) else {
+                panic!("expected a list")
+            };
+            assert_eq!(items[0], marker);
+            assert!(
+                matches!(heap.object(items[1]),Some(RObject::Raw(bytes)) if bytes.len()==16_385 && bytes.iter().all(|&b|b==0))
+            );
+        }
+        assert!(record_envelope(&[0, 0, 0, 1, b'Z', 0], 2).is_none());
+        assert!(record_envelope(&[0, 0, 0, 1, b'?', 0], 3).is_none());
+        assert!(record_envelope(&[0, 0, 0, 1, b'0'], 3).is_none());
+    }
+
+    #[test]
     fn written_records_use_the_reader_compression_envelopes() {
         let payload = b"X\nwriter-payload-with-repetition repetition repetition";
         for compressed in 0..=3 {
@@ -1684,7 +1838,7 @@ parsed <- parse(text="a <- 1\na", keep.source=TRUE)
         )
         .expect("install loaded closure");
         session
-            .eval_script("stopifnot(loaded_make_pair(2) == 42)")
+            .eval_script("invisible(gc()); stopifnot(loaded_make_pair(2) == 42)")
             .expect("loaded closure evaluates");
         let _ = std::fs::remove_dir_all(&root);
     }

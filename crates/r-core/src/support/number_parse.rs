@@ -338,6 +338,13 @@ mod tests {
         let parsed = parse_with::<f64>(b"9007199254740993", b'.', false, 0);
         assert_eq!(parsed.consumed, 16);
         assert_eq!(parsed.value, 9007199254740992.0);
+
+        // The final product is exactly halfway between two binary64
+        // values. Rounding before adding the last digit gives …008,
+        // while GNU R's fused digit step gives …012.
+        let fused = parse_with::<f64>(b"20000000000000011", b'.', false, 0);
+        assert_eq!(fused.consumed, 17);
+        assert_eq!(fused.value.to_bits(), 0x4351_c379_37e0_8003);
     }
 
     #[test]

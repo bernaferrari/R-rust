@@ -588,7 +588,7 @@ pub fn length_primitive(
     }
 }
 
-fn storage_length(heap: &Heap, source: ValueId) -> Result<usize, RSignal> {
+pub(super) fn storage_length(heap: &Heap, source: ValueId) -> Result<usize, RSignal> {
     if source == ValueId::NIL {
         return Ok(0);
     }

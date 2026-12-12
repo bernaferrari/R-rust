@@ -39,8 +39,9 @@ class ProjectRepository(private val context: Context) {
 
     fun openProject(treeUri: Uri): WorkspaceProject {
         retainAccess(treeUri, write = true)
+        val project = loadProject(treeUri)
         preferences.edit().putString(KEY_PROJECT_URI, treeUri.toString()).apply()
-        return loadProject(treeUri)
+        return project
     }
 
     fun restoreProject(): WorkspaceProject? {
@@ -161,9 +162,10 @@ class ProjectRepository(private val context: Context) {
         val rootDocument = requireNotNull(DocumentFile.fromTreeUri(context, treeUri)) {
             "The selected folder is no longer available"
         }
+        check(rootDocument.isDirectory) { "The selected folder is no longer available" }
         val projectName = rootDocument.name?.takeIf(String::isNotBlank) ?: "Android project"
         val localRoot = File(context.filesDir, "projects/${stableId(treeUri.toString())}")
-        val files = ProjectMirrorReconciler().rebuild(localRoot, mirrorEntries(rootDocument))
+        val files = ProjectMirrorReconciler().rebuild(localRoot, mirrorEntries(rootDocument.uri))
         return WorkspaceProject(
             name = projectName,
             treeUri = treeUri.toString(),
@@ -173,17 +175,20 @@ class ProjectRepository(private val context: Context) {
     }
 
     private fun mirrorEntries(
-        document: DocumentFile,
+        document: Uri,
         relativePath: String = "",
     ): Sequence<ProjectMirrorEntry> = sequence {
-        document.listFiles().forEach { child ->
-            val name = child.name?.safeFileName()?.takeIf(String::isNotBlank) ?: return@forEach
+        val children = readSafChildren(document) { uri, columns ->
+            context.contentResolver.query(uri, columns, null, null, null)
+        }
+        children.forEach { child ->
+            val name = child.name.safeFileName()
             val childRelative = if (relativePath.isBlank()) name else "$relativePath/$name"
             yield(ProjectMirrorEntry(
                 uri = child.uri.toString(),
-                displayName = child.name ?: name,
+                displayName = child.name,
                 relativePath = childRelative,
-                mimeType = child.type,
+                mimeType = child.mimeType,
                 isDirectory = child.isDirectory,
                 openInput = if (child.isDirectory) null else ({
                     requireNotNull(context.contentResolver.openInputStream(child.uri)) {
@@ -191,7 +196,7 @@ class ProjectRepository(private val context: Context) {
                     }
                 }),
             ))
-            if (child.isDirectory) yieldAll(mirrorEntries(child, childRelative))
+            if (child.isDirectory) yieldAll(mirrorEntries(child.uri, childRelative))
         }
     }
 
@@ -233,15 +238,29 @@ class ProjectRepository(private val context: Context) {
         return ImportedFile(File(imported.localPath), refreshed)
     }
 
+    /** Returns whether the exported document may become a durable editor source. */
+    fun exportScript(uri: Uri, code: String): Boolean {
+        writeText(uri, null, code, persistAccess = false)
+        return tryRetainAccess(uri, write = true)
+    }
+
     private fun retainAccess(uri: Uri, write: Boolean) {
+        check(tryRetainAccess(uri, write)) { "Persistent access to the selected document was not granted" }
+    }
+
+    private fun tryRetainAccess(uri: Uri, write: Boolean): Boolean {
+        val resolver = context.contentResolver
+        fun hasGrant() = resolver.persistedUriPermissions.any {
+            coversDocument(it.uri, uri) && it.isReadPermission && (!write || it.isWritePermission)
+        }
+        if (hasGrant()) return true
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
             (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-        val retained = runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
-        if (retained.isFailure) {
-            val alreadyRetained = context.contentResolver.persistedUriPermissions.any { permission ->
-                permission.uri == uri && permission.isReadPermission && (!write || permission.isWritePermission)
-            }
-            check(alreadyRetained) { "Persistent access to the selected document was not granted" }
+        return try {
+            resolver.takePersistableUriPermission(uri, flags)
+            hasGrant()
+        } catch (_: SecurityException) {
+            false
         }
     }
 

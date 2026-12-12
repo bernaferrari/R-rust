@@ -222,7 +222,7 @@ impl<'a> DeparseCtx<'a> {
         if self.backtick || is_syntactic_name(text) {
             deparse_name(text)
         } else {
-            format!("\"{}\"", deparse_escape_string(text))
+            deparse_quoted_string(text)
         }
     }
 
@@ -465,29 +465,26 @@ fn deparse_real_elements(vals: &[f64], opts: u32) -> (bool, Vec<String>) {
 /// S_compatible lattice wrapping in as.character. The interned missing
 /// sentinel carries NUL-prefixed bytes exactly as the string literal
 /// helper reads them.
-fn deparse_string_elements(texts: &[&str], opts: u32) -> (bool, Vec<String>) {
-    let mut all_na = opts & KEEPNA != 0;
-    if opts & KEEPNA != 0 {
-        for text in texts {
-            if *text != "\0NA" {
-                all_na = false;
-                break;
-            }
-        }
-    }
+fn deparse_string_elements(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    vals: &[InternedStr],
+    opts: u32,
+) -> (bool, Vec<String>) {
+    let all_na = opts & KEEPNA != 0 && vals.iter().all(|&id| interner.string_bytes(id) == b"\0NA");
     let surround = all_na && opts & S_COMPAT != 0;
     let all_na = all_na && opts & S_COMPAT == 0;
-    let elements = texts
+    let elements = vals
         .iter()
-        .map(|text| {
-            if *text == "\0NA" {
+        .map(|&id| {
+            if interner.string_bytes(id) == b"\0NA" {
                 if all_na {
                     "NA_character_".to_string()
                 } else {
                     "NA".to_string()
                 }
             } else {
-                format!("\"{}\"", deparse_escape_string(text))
+                character_literal(heap, interner, id)
             }
         })
         .collect();
@@ -823,17 +820,74 @@ fn deparse_operand(
     if needs { format!("({inner})") } else { inner }
 }
 
-/// Deparse a name exactly as GNU: syntactic names render bare,
-/// non-syntactic names backtick-quote.
-/// GNU's deparse string escaping exactly — embedded quotes, backslashes
-/// and control characters render as their escape sequences exactly as
-/// deparse.c arranges.
+// Count and emit through the same writer. Native conversion visits either
+// the borrowed input or a single translated unit, so admission never needs
+// a second string proportional to the input (or to its escaped form).
+#[derive(Default)]
+struct LiteralSize(usize);
+
+impl std::fmt::Write for LiteralSize {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(text.len());
+        Ok(())
+    }
+}
+
+fn literal_length(heap: &Heap, interner: &SymbolInterner, id: InternedStr) -> usize {
+    let mut size = LiteralSize::default();
+    super::value::write_character_literal(&mut size, interner, id, heap.io.native_encoding);
+    size.0
+}
+
+fn character_literal(heap: &Heap, interner: &SymbolInterner, id: InternedStr) -> String {
+    let mut result = String::with_capacity(literal_length(heap, interner, id));
+    super::value::write_character_literal(&mut result, interner, id, heap.io.native_encoding);
+    result
+}
+
+// Count the escaped byte length before allocating, then write directly
+// into the final buffer. Chaining replacements holds two large strings
+// at once, even when every character can pass straight through.
+fn escaped_length(text: &str) -> usize {
+    text.len()
+        .saturating_add(text.matches(['\\', '"', '\n', '\t', '\r']).count())
+}
+
+fn push_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+}
+
+fn deparse_quoted_string(text: &str) -> String {
+    let mut out = String::with_capacity(escaped_length(text).saturating_add(2));
+    out.push('"');
+    push_escaped(&mut out, text);
+    out.push('"');
+    out
+}
+
 fn deparse_escape_string(text: &str) -> String {
-    text.replace('\u{5c}', "\u{5c}\u{5c}")
-        .replace('\u{22}', "\u{5c}\u{22}")
-        .replace('\u{a}', "\u{5c}n")
-        .replace('\u{9}', "\u{5c}t")
-        .replace('\u{d}', "\u{5c}r")
+    let mut out = String::with_capacity(escaped_length(text));
+    push_escaped(&mut out, text);
+    out
+}
+
+fn scalar_missing_string(control: u32) -> &'static str {
+    if control & KEEPNA == 0 {
+        "NA"
+    } else if control & S_COMPAT != 0 {
+        "as.character(NA)"
+    } else {
+        "NA_character_"
+    }
 }
 
 pub fn deparse_name(text: &str) -> String {
@@ -845,6 +899,21 @@ pub fn deparse_name(text: &str) -> String {
         // an embedded backtick escapes so the printed name reparses.
         format!("`{}`", deparse_escape_string(text).replace('`', "\\`"))
     }
+}
+
+fn layout_value(
+    heap: &Heap,
+    value: ValueId,
+    flat: String,
+    cutoff: usize,
+) -> Result<String, EvalError> {
+    // One quoted scalar cannot contain a layout boundary, even when
+    // the literal alone exceeds width.cutoff. Reuse its admitted buffer.
+    if flat.starts_with('"') && matches!(heap.object(value),Some(RObject::String(v)) if v.len()==1)
+    {
+        return Ok(flat);
+    }
+    deparse_wrap_cutoff(heap, flat, cutoff)
 }
 
 /// GNU's width.cutoff line breaking exactly as deparse.c arranges:
@@ -1017,6 +1086,19 @@ fn deparse_wrap_cutoff(heap: &Heap, flat: String, cutoff: usize) -> Result<Strin
             width = padding;
             pending_indent = false;
         }
+        // A quoted escape is one literal unit. In particular, an
+        // escaped quote cannot turn a later comma into a line break.
+        if in_string
+            && c == '\\'
+            && let Some(escaped) = chars.next()
+        {
+            let bytes = 1 + escaped.len_utf8();
+            reserve(&mut out, bytes)?;
+            out.push(c);
+            out.push(escaped);
+            width += bytes;
+            continue;
+        }
         if c == '"' {
             in_string = !in_string;
         }
@@ -1147,7 +1229,7 @@ pub fn try_deparse_with_control(
             flat = format!("quote({flat})");
         }
     }
-    deparse_wrap_cutoff(heap, flat, 60)
+    layout_value(heap, value, flat, 60)
 }
 
 /// GNU's `d->sourceable` flag from deparse.c — false whenever deparsing
@@ -1402,7 +1484,7 @@ pub fn try_deparse_with_width_control(
     if let Some(reason) = failure.get() {
         return Err(EvalError::TypeError(reason));
     }
-    deparse_wrap_cutoff(heap, flat, cutoff)
+    layout_value(heap, value, flat, cutoff)
 }
 
 /// Reserve space for one segment between walk entries, including
@@ -1468,24 +1550,36 @@ fn deparse_at_depth(
         Some(RObject::Raw(v)) if v.len() > 1 => v.len(),
         Some(RObject::Real(v)) if v.len() > 1 => v.len(),
         Some(RObject::Complex(v)) if v.len() > 1 => v.len(),
-        Some(RObject::String(v)) => {
-            // Strings also retain a table of borrowed slices. Repeated
-            // interned values still produce independent escaped strings.
-            let slices = if v.len() > 1 {
-                v.len().saturating_mul(size_of::<&str>())
+        Some(RObject::String(v))
+            if v.len() == 1
+                && heap
+                    .get(value)
+                    .is_some_and(|slot| slot.attrib == ValueId::NIL) =>
+        {
+            // A plain scalar has no element table. Admit just its final
+            // literal, including escapes, before writing the first byte.
+            let text = interner.string_text(v[0]);
+            let bytes = if text == "\0NA" {
+                scalar_missing_string(ctx.control).len()
             } else {
-                0
+                literal_length(heap, interner, v[0])
             };
-            let bytes = v.iter().fold(slices, |total, id| {
-                let text = interner.string_text(*id);
-                let escapes = text.matches(['\\', '"', '\n', '\t', '\r']).count();
-                total
-                    .saturating_add(text.len())
-                    .saturating_add(escapes)
-                    .saturating_add(2)
-            });
-            if !ctx.hold(heap, bytes) {
+            if !ctx.fits(heap, bytes) {
                 return String::new();
+            }
+            0
+        }
+        Some(RObject::String(v)) => {
+            // Repeated IDs still produce independent escaped strings.
+            for &id in v {
+                let bytes = if interner.string_bytes(id) == b"\0NA" {
+                    scalar_missing_string(ctx.control).len()
+                } else {
+                    literal_length(heap, interner, id)
+                };
+                if !ctx.hold(heap, bytes) {
+                    return String::new();
+                }
             }
             v.len()
         }
@@ -1806,10 +1900,7 @@ fn deparse_elements(
                 }
             })
             .collect(),
-        Some(RObject::String(vals)) => {
-            let texts: Vec<&str> = vals.iter().map(|v| interner.string_text(*v)).collect();
-            deparse_string_elements(&texts, opts).1
-        }
+        Some(RObject::String(vals)) => deparse_string_elements(heap, interner, vals, opts).1,
         Some(RObject::Complex(vals)) => deparse_complex_elements(vals, opts).1,
         Some(RObject::Raw(vals)) => vals.iter().map(|v| format!("0x{v:02x}")).collect(),
         _ => Vec::new(),
@@ -2003,10 +2094,12 @@ fn deparse_base(
             }
         }
         Some(RObject::String(vals)) if vals.len() == 1 => {
-            let opts = ctx.control;
             let text = interner.string_text(vals[0]);
-            let (surround, parts) = deparse_string_elements(&[text], opts);
-            assemble_atomic(&parts, surround.then_some("as.character"), false)
+            if text == "\0NA" {
+                scalar_missing_string(ctx.control).to_owned()
+            } else {
+                character_literal(heap, interner, vals[0])
+            }
         }
         Some(RObject::Complex(vals)) if vals.len() == 1 => {
             let opts = ctx.control;
@@ -2067,8 +2160,7 @@ fn deparse_base(
         }
         Some(RObject::String(vals)) if !vals.is_empty() => {
             let opts = ctx.control;
-            let texts: Vec<&str> = vals.iter().map(|v| interner.string_text(*v)).collect();
-            let (surround, parts) = deparse_string_elements(&texts, opts);
+            let (surround, parts) = deparse_string_elements(heap, interner, vals, opts);
             assemble_atomic(&parts, surround.then_some("as.character"), true)
         }
         Some(RObject::Complex(vals)) if !vals.is_empty() => {
@@ -3033,6 +3125,119 @@ mod tests {
         ));
         assert_eq!(deparse(&heap, &interner, root), "...");
         assert_eq!(deparse(&heap, &interner, shallow), "list(1L, 1L)");
+    }
+
+    #[test]
+    fn escaped_quotes_keep_wide_literals_intact_inside_lists() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let text = format!("a\"{}, y", "x".repeat(513));
+        let id = interner.intern_string(&text);
+        let scalar = heap.alloc(RObject::String(vec![id]));
+        let list = heap.alloc(RObject::List(vec![scalar]));
+        let expected = format!(r#""a\"{}, y""#, "x".repeat(513));
+        let rendered =
+            try_deparse_with_width_control(&heap, &interner, list, true, 500, 0).unwrap();
+        assert_eq!(rendered, format!("list({expected})"));
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + expected.len());
+        assert_eq!(
+            try_deparse_with_control(&heap, &interner, scalar, 0).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn scalar_string_admits_only_the_escaped_literal() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        heap.io.native_encoding = crate::locale::NativeEncoding::Utf8;
+        let id = interner.intern_string("é\n\t\r\"\\");
+        let value = heap.alloc(RObject::String(vec![id]));
+        let expected = r#""é\n\t\r\"\\""#;
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before + expected.len() - 1);
+        assert_eq!(
+            try_deparse_with_control(&heap, &interner, value, 0),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        heap.limits.memory_cap_bytes = Some(before + expected.len());
+        assert_eq!(
+            try_deparse_with_control(&heap, &interner, value, 0).unwrap(),
+            expected
+        );
+        assert_eq!(heap.payload_bytes(), before);
+    }
+
+    #[test]
+    fn marked_literals_admit_the_exact_native_representation() {
+        use crate::intern::EncMark;
+        use crate::locale::NativeEncoding::{Ascii, Utf8};
+
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        for (native, bytes, mark, expected) in [
+            (Ascii, "é".as_bytes(), EncMark::Unknown, r#""\303\251""#),
+            (Ascii, "é".as_bytes(), EncMark::Utf8, r#""<U+00E9>""#),
+            (Ascii, "é".as_bytes(), EncMark::Latin1, r#""<c3><a9>""#),
+            (Ascii, "é".as_bytes(), EncMark::Bytes, r#""\\xc3\\xa9""#),
+            (Utf8, "é".as_bytes(), EncMark::Latin1, r#""Ã©""#),
+            (Utf8, b"\xff\xe9", EncMark::Unknown, r#""\xff\xe9""#),
+            (Utf8, b"\"\xe9", EncMark::Bytes, r#""\"\\xe9\0""#),
+            (Utf8, "אבג".as_bytes(), EncMark::Utf8, r#""אבג""#),
+        ] {
+            heap.io.native_encoding = native;
+            let id = interner.intern_bytes_marked(bytes, mark);
+            let value = heap.alloc(RObject::String(vec![id]));
+            let before = heap.payload_bytes();
+            let render =
+                |heap: &Heap| try_deparse_with_width_control(heap, &interner, value, true, 1, 0);
+            heap.limits.memory_cap_bytes = Some(before + expected.len() - 1);
+            assert_eq!(
+                render(&heap),
+                Err(EvalError::TypeError("memory limit exceeded"))
+            );
+            heap.limits.memory_cap_bytes = Some(before + expected.len());
+            assert_eq!(render(&heap).unwrap(), expected);
+            assert_eq!(heap.payload_bytes(), before);
+            heap.limits.memory_cap_bytes = None;
+        }
+    }
+
+    #[test]
+    fn array_elements_keep_distinct_marks_on_identical_bytes() {
+        use crate::intern::EncMark;
+        let mut heap = Heap::new();
+        heap.io.native_encoding = crate::locale::NativeEncoding::Ascii;
+        let mut interner = SymbolInterner::new();
+        let ids = [
+            EncMark::Unknown,
+            EncMark::Utf8,
+            EncMark::Latin1,
+            EncMark::Bytes,
+        ]
+        .map(|mark| interner.intern_string_marked("é", mark));
+        let object = heap.alloc(RObject::String(ids.to_vec()));
+        let dim = heap.alloc(RObject::Integer(vec![2, 2]));
+        let tag = install_symbol(&mut heap, &mut interner, "dim");
+        let node = heap.alloc(RObject::Pairlist {
+            car: dim,
+            cdr: ValueId::NIL,
+            tag,
+        });
+        heap.get_mut(object).unwrap().attrib = node;
+        assert_eq!(
+            deparse_with_width(&heap, &interner, object, false, 500),
+            r#"structure(c("\303\251", "<U+00E9>", "<c3><a9>", "\\xc3\\xa9"), dim = c(2L, 2L))"#
+        );
+
+        let repeated = heap.alloc(RObject::String(vec![ids[3]; 256]));
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before + 256 * 11);
+        assert_eq!(
+            try_deparse_with_control(&heap, &interner, repeated, 0),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        assert_eq!(heap.payload_bytes(), before);
     }
 
     #[test]

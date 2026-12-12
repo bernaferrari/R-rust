@@ -1575,6 +1575,16 @@ pub(super) fn dispatch_group_primitive(
     caller: ValueId,
     operands: &[ValueId],
 ) -> Result<Option<ValueId>, RSignal> {
+    // DispatchGroup's fast pretest uses only the first two normalized
+    // operands. A later named x cannot by itself start method selection.
+    if group == "Summary"
+        && operands.iter().take(2).all(|&v| {
+            get_attrib(heap, interner, v, "class").is_none()
+                && !heap.get(v).is_some_and(|slot| slot.flags.s4)
+        })
+    {
+        return Ok(None);
+    }
     if !operands
         .iter()
         .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4))
@@ -1593,7 +1603,26 @@ pub(super) fn dispatch_group_primitive(
     let Some(generic) = entry.generic else {
         return Ok(None);
     };
-    let table = entry.table;
+    // A reset may leave the primitive table unset. Direct Summary methods
+    // still quick-match by position, before the generic matches named x.
+    // Ignore inherited group entries cached after full dispatch here.
+    let table = entry.table.or_else(|| {
+        if group != "Summary" {
+            return None;
+        }
+        let RObject::Closure { env, .. } = heap.object(generic)? else {
+            return None;
+        };
+        let length =
+            r_core::env::lookup_in_frame(heap, *env, interner.intern_symbol(".SigLength"))?;
+        // GNU R_quick_dispatch has a 200-byte signature buffer. Invalid
+        // or oversized signatures must leave selection to the generic.
+        if !(1.0..200.0).contains(&first_real(heap, length.value).ok()?) {
+            return None;
+        }
+        r_core::env::lookup_in_frame(heap, *env, interner.intern_symbol(".MTable"))
+            .map(|binding| binding.value)
+    });
     let strip_tags = group == "Ops" || group == "matrixOps";
     let mut cells = Vec::with_capacity(operands.len());
     let mut tail = args;
@@ -1619,6 +1648,19 @@ pub(super) fn dispatch_group_primitive(
     }
     let roots = heap.eval.eval_roots.frame();
     roots.protect(promised_args);
+
+    // Summary replaces the primitive call's argument list before
+    // DispatchGroup. Retain its head for both direct and generic S4 methods.
+    let visible = match heap.object(heap.eval.primitive_call) {
+        Some(RObject::Language { car, tag, .. }) if group == "Summary" => {
+            roots.protect(heap.alloc(RObject::Language {
+                car: *car,
+                cdr: args,
+                tag: *tag,
+            }))
+        }
+        _ => heap.eval.primitive_call,
+    };
 
     if let Some(table) = table {
         let method_table =
@@ -1680,7 +1722,7 @@ pub(super) fn dispatch_group_primitive(
                         env,
                         promised_args,
                         caller,
-                        heap.eval.primitive_call,
+                        visible,
                         method,
                         None,
                         &bindings,
@@ -1704,7 +1746,7 @@ pub(super) fn dispatch_group_primitive(
         promised_args,
         caller,
         generic,
-        heap.eval.primitive_call,
+        visible,
     )
     .map(Some)
 }

@@ -151,7 +151,7 @@ pub struct Arena {
     /// Non-slot payload retained for geterrmessage(), charged until replaced.
     pub(super) err_message: Vec<u8>,
     pub(super) uncaught: Uncaught,
-    pub(super) diagnostic_bytes: std::rc::Rc<std::cell::Cell<usize>>,
+    pub(super) workspace_bytes: std::rc::Rc<std::cell::Cell<usize>>,
     pub(crate) slots: Vec<SlotState>,
     /// A nonzero generation identifies a live atomic slot with no edges.
     /// Mutable access clears the entry before attributes or type can change.

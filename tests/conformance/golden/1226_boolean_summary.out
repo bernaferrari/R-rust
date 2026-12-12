@@ -1,0 +1,179 @@
+double
+warning coercing argument of type 'double' to logical
+[1] TRUE
+integer
+[1] TRUE
+integer
+[1] FALSE
+character
+warning coercing argument of type 'character' to logical
+[1] TRUE
+character
+warning coercing argument of type 'character' to logical
+[1] FALSE
+character
+warning coercing argument of type 'character' to logical
+[1] TRUE
+character
+warning coercing argument of type 'character' to logical
+[1] FALSE
+character
+warning coercing argument of type 'character' to logical
+[1] NA
+raw
+warning coercing argument of type 'raw' to logical
+[1] TRUE
+complex
+warning coercing argument of type 'complex' to logical
+[1] TRUE
+list
+warning coercing argument of type 'list' to logical
+[1] TRUE
+list
+warning coercing argument of type 'list' to logical
+error 'list' object cannot be coerced to type 'logical'
+list
+warning coercing argument of type 'list' to logical
+error 'list' object cannot be coerced to type 'logical'
+pairlist
+warning coercing argument of type 'pairlist' to logical
+[1] TRUE
+expression
+warning coercing argument of type 'expression' to logical
+error 'list' object cannot be coerced to type 'logical'
+closure
+warning coercing argument of type 'closure' to logical
+error cannot coerce type 'closure' to vector of type 'logical'
+builtin
+warning coercing argument of type 'builtin' to logical
+error cannot coerce type 'builtin' to vector of type 'logical'
+symbol
+warning coercing argument of type 'symbol' to logical
+error 'symbol' object cannot be coerced to type 'logical'
+language
+warning coercing argument of type 'language' to logical
+error 'language' object cannot be coerced to type 'logical'
+environment
+[1] FALSE
+externalptr
+warning coercing argument of type 'externalptr' to logical
+error cannot coerce type 'externalptr' to vector of type 'logical'
+[1] TRUE
+[1] FALSE
+[1] FALSE
+error 'length = 2' in coercion to 'logical(1)'
+error formal argument "na.rm" matched by multiple actual arguments
+[1] TRUE
+[1] FALSE
+[1] TRUE
+[1] TRUE
+[1] FALSE
+error formal argument "na.rm" matched by multiple actual arguments
+error argument 2 is empty
+warning coercing argument of type 'list' to logical
+[1] NA
+warning coercing argument of type 'list' to logical
+[1] NA
+warning coercing argument of type 'list' to logical
+[1] NA
+warning coercing argument of type 'list' to logical
+[1] NA
+warning coercing argument of type 'list' to logical
+[1] TRUE
+warning coercing argument of type 'pairlist' to logical
+error 'pairlist' object cannot be coerced to type 'logical'
+warning coercing argument of type 'expression' to logical
+error 'list' object cannot be coerced to type 'logical'
+warning coercing argument of type 'expression' to logical
+error 'list' object cannot be coerced to type 'logical'
+warning coercing argument of type 'symbol' to logical
+error 'symbol' object cannot be coerced to type 'logical'
+warning coercing argument of type 'special' to logical
+error cannot coerce type 'special' to vector of type 'logical'
+warning coercing argument of type 'pairlist' to logical
+error 'pairlist' object cannot be coerced to type 'logical'
+warning coercing argument of type 'list' to logical
+error 'list' object cannot be coerced to type 'logical'
+warning coercing argument of type 'environment' to logical
+error environments cannot be coerced to other types
+warning coercing argument of type 'S4' to logical
+error no method for coercing this S4 class to a vector
+[1] TRUE
+[1] NA
+[1] FALSE
+error 'length = 2' in coercion to 'logical(1)'
+[1] NA
+[1] FALSE
+[1] NA
+[1] FALSE
+[1] FALSE
+[1] FALSE
+[1] FALSE
+error 'length = 2' in coercion to 'logical(1)'
+[1] NA
+[1] FALSE
+[1] TRUE
+[1] TRUE
+[1] NA
+[1] FALSE
+error formal argument "na.rm" matched by multiple actual arguments
+error forced
+[1] TRUE
+[1] TRUE
+warning coercing argument of type 'pairlist' to logical
+[1] TRUE
+warning coercing argument of type 'character' to logical
+[1] NA
+warning coercing argument of type 'character' to logical
+[1] NA
+warning coercing argument of type 'character' to logical
+[1] TRUE
+Summary.labels(1:3, na.rm = FALSE)
+$missing
+[1] FALSE
+
+$remove
+[1] FALSE
+
+$values
+$values[[1]]
+[1] 1 2 3
+attr(,"class")
+[1] "labels"
+
+
+Summary.labels(1:3, extra = 1L, na.rm = FALSE)
+$missing
+[1] FALSE
+
+$remove
+[1] FALSE
+
+$values
+$values[[1]]
+[1] 1 2 3
+attr(,"class")
+[1] "labels"
+
+$values$extra
+[1] 1
+
+
+Summary.labels(1:3, left = 1, right = 2, na.rm = TRUE)
+$missing
+[1] FALSE
+
+$remove
+[1] TRUE
+
+$values
+$values[[1]]
+[1] 1 2 3
+attr(,"class")
+[1] "labels"
+
+$values$left
+[1] 1
+
+$values$right
+[1] 2

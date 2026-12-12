@@ -45,9 +45,22 @@ class WorkbenchDialogsAccessibilityTest {
         return node
     }
 
+    private fun awaitButton(label: String): AccessibilityNodeInfo {
+        var button: AccessibilityNodeInfo? = null
+        compose.waitUntil(5000) {
+            button = nativeButton(label)
+            button != null
+        }
+        return checkNotNull(button)
+    }
+
     private fun activate(label: String) {
-        compose.waitUntil(5000) { nativeButton(label)?.let { it.recycle(); true } ?: false }
-        nativeButton(label)!!.let { assertTrue(it.performAction(AccessibilityNodeInfo.ACTION_CLICK)); it.recycle() }
+        val button = awaitButton(label)
+        try {
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        } finally {
+            button.recycle()
+        }
     }
 
     @Test fun longRuntimePathsScrollWhileResetRemainsReachable() {
@@ -79,6 +92,9 @@ class WorkbenchDialogsAccessibilityTest {
         compose.onNodeWithText("Unavailable").assertExists()
         compose.onNodeWithText("Temporary directory: unknown").assertExists()
         activate("Close")
+        // ACTION_CLICK returns before the dialog gives the activity its
+        // input window back. Send Tab only once the trigger is active.
+        awaitButton("Show runtime").recycle()
         val trigger = compose.onNodeWithText("Show runtime")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         var reached = false
@@ -109,6 +125,7 @@ class WorkbenchDialogsAccessibilityTest {
         compose.onNodeWithContentDescription("Discard changes to analysis.R").assertHeightIsAtLeast(48.dp)
         activate("Discard changes to analysis.R")
         compose.runOnIdle { assertEquals(listOf("document-42"), discarded); open.value = true }
+        awaitButton("Cancel").recycle()
         val cancel = compose.onNodeWithText("Cancel")
         cancel.assertHeightIsAtLeast(48.dp)
         val instrumentation = InstrumentationRegistry.getInstrumentation()

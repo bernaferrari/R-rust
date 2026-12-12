@@ -54,6 +54,21 @@ class EditorStateTransitionsTest {
     }
 
     @Test
+    fun ambiguousLegacyRecoveryCannotOverwriteAnUntitledDraft() {
+        val tabs = listOf(
+            EditorDocument("a", "untitled.R", "one", isDirty = true),
+            EditorDocument("b", "untitled.R", "two", isDirty = true),
+        )
+        val existing = restoredEditorState(tabs, "a", emptyList(), RecoveryDraft("untitled.R", null, "two"))
+        assertEquals(tabs, existing.documents)
+        assertEquals("a", existing.activeDocumentId)
+        val distinct = restoredEditorState(tabs, "a", emptyList(), RecoveryDraft("untitled.R", null, "three"))
+        assertEquals(listOf("one", "two", "three"), distinct.documents.map { it.code })
+        assertEquals("three", distinct.code)
+        assertTrue(distinct.isDirty)
+    }
+
+    @Test
     fun openingProjectDocumentMakesSubsequentEditTargetIt() {
         val opened = state(active = "a").openEditorDocument(second, "Opened b.R")
         val edited = opened.editActiveDocument("b <- 2")
@@ -127,6 +142,19 @@ class EditorStateTransitionsTest {
         assertTrue(dirty.isCurrent(snapshot))
         assertFalse(dirty.editActiveDocument("a <- 3").isCurrent(snapshot))
         assertFalse(dirty.openEditorDocument(second, "Opened b.R").canClearRecovery(snapshot))
+    }
+
+    @Test
+    fun deniedProjectRestoreDoesNotCompleteAnUnrelatedEvaluation() {
+        val idle = state(active = "a")
+        val running = idle.copy(
+            isRunning = true,
+            activeOperationId = 41uL,
+            operationPhase = OperationPhase.RUNNING,
+            status = "Running…",
+        )
+        assertEquals(running, running.projectRestoreFailed("revoked"))
+        assertEquals("revoked", idle.projectRestoreFailed("revoked").errorMessage)
     }
 
     @Test

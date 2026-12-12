@@ -3027,138 +3027,81 @@ pub fn fft_c_primitive(
     Ok(heap.alloc(RObject::Complex(cx)))
 }
 
-pub(super) fn deriv_builtin(
+/// The stats .External entries receive evaluated values. Keep every
+/// operand rooted through later promise forcing, warnings, and construction.
+/// In particular a compact Hessian flag must not be expanded into a vector.
+pub(super) fn derivative_external(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    args: ValueId,
+    args: &[ValueId],
     caller_env: ValueId,
-    default_hessian: bool,
 ) -> EvalResult {
-    // GNU's deriv.default/deriv3.default adapter surface. The native
-    // constructor takes the five evaluated .External arguments; here the
-    // public R method defaults and formula unwrapping are reproduced before
-    // entering that object-level machine.
-    const EXPR: usize = 0;
-    const NAMEVEC: usize = 1;
-    const FUNCTION_ARG: usize = 2;
-    const TAG: usize = 3;
-    const HESSIAN: usize = 4;
-    let mut slots: [Option<ValueId>; 5] = [None, None, None, None, None];
-    let tagged = raw_args_tagged(heap, args);
-    let mut positional: Vec<ValueId> = Vec::new();
-    for (car, tag) in tagged {
-        let name = pairlist_tag_text(heap, interner, tag);
-        let index = match name.as_str() {
-            "expr" => Some(EXPR),
-            "namevec" => Some(NAMEVEC),
-            "function.arg" => Some(FUNCTION_ARG),
-            "tag" => Some(TAG),
-            "hessian" => Some(HESSIAN),
-            _ => None,
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(caller_env);
+    let mut values = [ValueId::NIL; 5];
+    for (&expr, slot) in args.iter().zip(&mut values) {
+        let value = eval(heap, interner, expr, caller_env)?;
+        *slot = roots.protect(force_if_promise(heap, interner, value)?);
+    }
+    let [mut expr, names, function_arg, tag, hessian] = values;
+    if args.len() == 5 {
+        let request = r_stats::deriv::DerivativeRequest {
+            expr,
+            names,
+            function_arg,
+            tag,
+            hessian,
+            global_env: heap.packages.global_env_id.unwrap_or(caller_env),
         };
-        if let Some(index) = index
-            && slots[index].is_none()
-        {
-            slots[index] = Some(car);
-            continue;
-        }
-        positional.push(car);
+        return r_stats::deriv::deriv_primitive(heap, interner, request).map_err(RSignal::from);
     }
-    for car in positional {
-        if let Some(index) = slots.iter().position(Option::is_none) {
-            slots[index] = Some(car);
-        }
+    if let Some(RObject::Expression(items)) = heap.object(expr) {
+        expr = *items.first().ok_or(EvalError::TypeError(
+            "attempt access index 0/0 in VECTOR_ELT",
+        ))?;
     }
-    if slots[EXPR].is_none() || slots[NAMEVEC].is_none() {
-        return Err(EvalError::TypeError("deriv requires an expression and namevec").into());
-    }
-
-    let eval_slot = |heap: &mut Heap,
-                     interner: &mut SymbolInterner,
-                     value: Option<ValueId>,
-                     caller_env: ValueId|
-     -> Result<Option<ValueId>, RSignal> {
-        match value {
-            Some(expr) => {
-                let evaluated = eval(heap, interner, expr, caller_env)?;
-                Ok(Some(force_if_promise(heap, interner, evaluated)?))
-            }
-            None => Ok(None),
-        }
-    };
-    let mut expr_v = eval_slot(heap, interner, slots[EXPR], caller_env)?.expect("expr checked");
-    let names_v = eval_slot(heap, interner, slots[NAMEVEC], caller_env)?.expect("namevec checked");
-    let function_arg =
-        eval_slot(heap, interner, slots[FUNCTION_ARG], caller_env)?.unwrap_or(ValueId::NIL);
-    let tag_v = eval_slot(heap, interner, slots[TAG], caller_env)?.unwrap_or_else(|| {
-        let text = interner.intern_string(".expr");
-        heap.alloc(RObject::String(vec![text]))
-    });
-    let hessian_v = eval_slot(heap, interner, slots[HESSIAN], caller_env)?
-        .unwrap_or_else(|| heap.alloc(RObject::Logical(vec![i32::from(default_hessian)])));
-
-    // deriv.formula/deriv3.formula hand the right-most formula argument to
-    // .External exactly as expr[[length(expr)]] arranges.
-    if let Some(RObject::Language { car, .. }) = heap.object(expr_v).cloned()
-        && matches!(
-            heap.object(car),
-            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "~"
+    // NULL is an immediate handle with no arena slot. GNU accepts it
+    // as language and the derivative table returns NA_real_.
+    if expr != ValueId::NIL
+        && !matches!(
+            heap.object(expr),
+            Some(
+                RObject::Language { .. }
+                    | RObject::Symbol { .. }
+                    | RObject::Nil
+                    | RObject::Logical(_)
+                    | RObject::Real(_)
+                    | RObject::Integer(_)
+                    | RObject::Complex(_)
+                    | RObject::Altrep(_)
+            )
         )
     {
-        let mut last = ValueId::NIL;
-        let mut count = 0usize;
-        let mut cursor = match heap.object(expr_v) {
-            Some(RObject::Language { cdr, .. }) => *cdr,
-            _ => ValueId::NIL,
-        };
-        for _ in 0..1000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr, .. }) => {
-                    last = *car;
-                    count += 1;
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
-        if count == 0 {
-            return Err(EvalError::Condition("invalid formula in deriv".to_string()).into());
-        }
-        expr_v = last;
+        return Err(EvalError::Condition(format!(
+            "expression must not be type '{}'",
+            types::type_name(heap, expr)
+        ))
+        .into());
     }
-
-    let request = r_stats::deriv::DerivativeRequest {
-        expr: expr_v,
-        names: names_v,
-        function_arg,
-        tag: tag_v,
-        hessian: hessian_v,
-        global_env: heap.packages.global_env_id.unwrap_or(caller_env),
+    let Some(RObject::String(text)) = heap.object(names) else {
+        return Err(EvalError::TypeError("variable must be a character string").into());
     };
-    r_stats::deriv::deriv_primitive(heap, interner, request).map_err(RSignal::from)
-}
-
-pub(super) fn d_deriv_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // D(expr, name) exactly as GNU's doD arranges — the expression
-    // differentiates unevaluated against the named variable.
-    let raw = raw_args(heap, args);
-    if raw.len() < 2 {
-        return Err(EvalError::TypeError("D requires an expression and a variable name").into());
+    let Some(&name) = text.first() else {
+        return Err(EvalError::TypeError("variable must be a character string").into());
+    };
+    if text.len() > 1 {
+        conditions::signal_warning(
+            heap,
+            interner,
+            "only the first element is used as variable name",
+            caller_env,
+        )?;
     }
-    let expr_v = eval(heap, interner, raw[0], caller_env)?;
-    let expr_v = force_if_promise(heap, interner, expr_v)?;
-    let name_v = eval(heap, interner, raw[1], caller_env)?;
-    let name_v = force_if_promise(heap, interner, name_v)?;
-    let var_text = string_operand(heap, interner, name_v).unwrap_or_default();
-    r_stats::deriv::d_primitive(heap, interner, expr_v, &var_text).map_err(RSignal::from)
+    let var = interner.string_text(name).to_owned();
+    if var.is_empty() {
+        return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
+    }
+    r_stats::deriv::d_primitive(heap, interner, expr, &var).map_err(RSignal::from)
 }
 
 pub(super) fn dmultinom_builtin(
@@ -3210,4 +3153,40 @@ pub(super) fn dmultinom_builtin(
     }
     let out = if log_flag { lp } else { lp.exp() };
     Ok(heap.alloc(RObject::Real(vec![out])))
+}
+
+#[cfg(test)]
+mod derivative_tests {
+    use crate::session::Session;
+
+    #[test]
+    fn derivative_methods_build_reusable_graphs_and_recover_from_errors() {
+        let mut session = Session::new();
+        session.eval_script(r#"
+f <- deriv3(~ x * y + x ^ 2, c("x","y"), c("y","x"))
+z <- f(3,2)
+stopifnot(identical(names(formals(f)), c("y","x")), identical(as.vector(attr(z, "gradient")),c(7,2)),
+          identical(as.vector(attr(z,"hessian")), c(2,1,1,0)))
+g <- deriv3(quote(x*y+x^2), c("x","y"), function(x=2,y=3) NULL)
+stopifnot(identical(g(),z))
+h <- deriv(quote(x^2), "x", hessian=0:1000000000)
+stopifnot(identical(D(NULL, "x"), NA_real_), identical(D(expression(NULL), "x"), NA_real_))
+stopifnot(identical(D(quote(0^x), "x"), 0))
+stopifnot(identical(D(as.call(list(as.name("^"), quote(x), c(2, 3))), "x"),
+                    as.call(list(as.name("*"), c(2, 3), quote(x)))))
+msg <- function(x) tryCatch(x, error=function(e) conditionMessage(e))
+stopifnot(identical(msg(D(quote(x),character())), "variable must be a character string"))
+stopifnot(identical(msg(deriv(quote(x), "")), "attempt to use zero-length variable name"))
+stopifnot(identical(msg(deriv(quote(x[1]), "x")), "Function '`[`' is not in the derivatives table"))
+stopifnot(identical(D(quote(x^2), "x"), quote(2*x)))
+deriv.marker <- function(expr, ...) "custom"
+stopifnot(identical(deriv(structure(1,class="marker"), "x"), "custom"))
+x <- 2
+a <- deriv(substitute(a^2, list(a=quote(x))), { invisible(gc()); "x" },
+           tag={ invisible(gc()); ".t" }, hessian={ invisible(gc()); TRUE })
+invisible(gc())
+stopifnot(identical(as.vector(attr(eval(a),"hessian")), 2))
+
+"#).expect("GNU derivative method and graph construction contract");
+    }
 }

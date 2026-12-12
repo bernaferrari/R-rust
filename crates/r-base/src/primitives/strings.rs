@@ -2273,7 +2273,7 @@ pub fn strsplit_primitive(
         } else {
             // Each remaining suffix is a fresh input for ^. Reuse the
             // compiled automaton and the original character buffer.
-            let pattern = r_core::regex::PosixPattern::new(split);
+            let pattern = r_core::regex::SessionPattern::search(heap, split)?;
             let chars: Vec<char> = text.chars().collect();
             let mut rest = chars.as_slice();
             let mut out = Vec::new();

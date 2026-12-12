@@ -6,7 +6,9 @@
 //! semantics exactly as POSIX requires for grep/regexpr.
 
 mod approx;
+mod owned;
 pub use approx::ApproxPattern;
+pub use owned::SessionPattern;
 
 /// One compiled pattern — the AST the matcher walks.
 #[derive(Debug, Clone)]

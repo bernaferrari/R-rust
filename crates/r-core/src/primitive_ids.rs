@@ -730,9 +730,6 @@ pub enum PrimitiveId {
     VALIDOBJECT = 708,
     STRPTIME = 709,
     AS_POSIXLT = 711,
-    D_DERIV = 712,
-    DERIV3 = 713,
-    DERIV = 714,
     PANSARI = 715,
     ARIMA_LIKE = 716,
     GETQ0 = 717,
@@ -913,6 +910,57 @@ pub enum PrimitiveId {
 }
 
 impl PrimitiveId {
+    // GNU eval.c MAKEPROM skips evaluation for SPECIALSXP. CALL then passes
+    // CDR(call) to the special form. Use the resolved primitive identity, not
+    // the source name: a package or user may have rebound it between calls.
+    // The list is the primitive SPECIALSXP set of the pinned GNU base namespace.
+    pub fn is_special(self) -> bool {
+        matches!(
+            self,
+            NS_GET
+                | NS_GET3
+                | INTERNAL
+                | SUBSET
+                | EXTRACT
+                | SUBSET2_ASSIGN
+                | SUBSET_ASSIGN
+                | BRACE
+                | AT_OP
+                | AT_ASSIGN
+                | SHORT_AND
+                | ASSIGN
+                | SUPERASSIGN
+                | SHORT_OR
+                | TILDE
+                | DOLLAR
+                | DOLLAR_ASSIGN
+                | BREAK
+                | CALL_FN
+                | DECLARE
+                | EXEC
+                | EXPRESSION_FN
+                | FOR
+                | FORCEANDCALL
+                | FUNCTION
+                | IF
+                | LOG
+                | MISSING_FN
+                | NEXT
+                | ON_EXIT
+                | QUOTE
+                | REP
+                | REPEAT
+                | RETURN
+                | ROUND
+                | SIGNIF
+                | SUBSTITUTE_FN
+                | SWITCH
+                | TAILCALL
+                | USEMETHOD
+                | WHILE
+        )
+    }
+
     /// GNU builtin/special identity. R-level wrappers implemented natively
     /// here still contribute closure frames to GNU's concise traceback.
     pub fn is_gnu_primitive(self) -> bool {

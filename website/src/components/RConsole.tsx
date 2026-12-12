@@ -73,13 +73,16 @@ export function RConsole() {
     getItemKey: (index) => entries[index].id,
   })
 
-  useEffect(() => {
-    if (!entries.length || !followOutput.current) return
-    const frame = requestAnimationFrame(() =>
-      virtualizer.scrollToIndex(entries.length - 1, { align: "end" })
-    )
-    return () => cancelAnimationFrame(frame)
-  }, [entries, virtualizer])
+  // Pin the committed list, including late row measurements. scrollToIndex
+  // keeps reconciling on later frames and can undo a user's scroll up.
+  const totalSize = virtualizer.getTotalSize()
+  useLayoutEffect(() => {
+    const node = viewport.current
+    if (node && entries.length && followOutput.current) {
+      node.scrollTop = node.scrollHeight
+    }
+  }, [entries, totalSize])
+
   useEffect(() => {
     runtime.current = new RRuntime()
     const ownedUrls = urls.current
@@ -323,7 +326,7 @@ export function RConsole() {
                       className="r-chat-virtual-list"
                       style={
                         {
-                          "--r-chat-total-size": `${virtualizer.getTotalSize()}px`,
+                          "--r-chat-total-size": `${totalSize}px`,
                         } as React.CSSProperties
                       }
                     >

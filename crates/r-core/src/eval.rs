@@ -227,6 +227,31 @@ pub(crate) fn effective_stack_budget(heap: &Heap) -> usize {
     }
 }
 
+/// Native stack left for a bounded traversal below the current call.
+/// Outside evaluation a previous statement's watermark and thread bounds
+/// are stale. Miri interprets frames and has no native stack to probe.
+pub fn traversal_stack_remaining(heap: &Heap) -> usize {
+    let budget = if heap.limits.eval_depth > 0 && heap.limits.eval_stack_base != 0 {
+        effective_stack_budget(heap)
+            .saturating_sub(heap.limits.eval_stack_base.abs_diff(stack_watermark()))
+    } else {
+        let configured = heap
+            .limits
+            .eval_stack_budget
+            .unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
+        let available = if cfg!(miri) {
+            None
+        } else {
+            stacker::remaining_stack()
+        };
+        match available {
+            Some(bytes) => configured.min(bytes.saturating_sub(EVAL_STACK_THREAD_MARGIN)),
+            None => configured.min(DEFAULT_EVAL_STACK_BUDGET),
+        }
+    };
+    budget.saturating_sub(EVAL_STACK_RESERVE)
+}
+
 /// Measure the host thread's remaining stack into the heap — the outermost
 /// checkpoint of a parse or evaluation, where the watermark baseline is
 /// also set, so the measured remainder prices exactly the bytes below the

@@ -1,5 +1,30 @@
 use super::*;
 
+// A single sparse subscript may request many gigabytes of padding.
+// Admit the full output (including names or pairlist cells) before growing
+// any temporary Rust vector. Match the ceiling for language replacement
+// when the host has not configured a tighter allocation budget.
+fn grow_replacement<T: Clone>(
+    heap: &Heap,
+    out: &mut Vec<T>,
+    len: usize,
+    fill: T,
+    companion_bytes: usize,
+) -> Result<(), EvalError> {
+    if len <= out.len() {
+        return Ok(());
+    }
+    let bytes = size_of::<T>() + companion_bytes;
+    heap.check_allocation(len, bytes)?;
+    if len > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / bytes {
+        return Err(EvalError::TypeError("allocation is too large"));
+    }
+    out.try_reserve_exact(len - out.len())
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    out.resize(len, fill);
+    Ok(())
+}
+
 /// One link in a complex assignment target. The frame keeps the original
 /// call head and the pairlist tail following the object argument; getter and
 /// replacement calls are rebuilt with GNU's `*tmp*` marker in the object
@@ -564,22 +589,38 @@ pub fn replace_s3_dispatch(
                 let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
                 let remaining = classes[index + 1..].to_vec();
                 roots.protect(method);
-                let mut operands: Vec<ValueId> = vec![source];
-                for expr in &raw[1..] {
-                    // GNU's missing arrangement exactly — an empty subscript
-                    // rides the replacement dispatch as the missing marker
-                    // itself, never evaluated, so missing() inside the
-                    // method reads the empty slot exactly as do_subassign's
-                    // argument forwarding arranges.
-                    if missing_subscript_arg(heap, interner, *expr) {
-                        operands.push(ValueId::MISSING);
-                        continue;
+                // STARTSUBASSIGN2_N supplies the object and RHS as cached
+                // promises. A selected method sees the index expression
+                // from its dispatch call, before the default index load.
+                let operands = if prefix == "[[<-."
+                    && raw.len() == 3
+                    && matches!(heap.object(raw[0]), Some(RObject::Promise { .. }))
+                    && matches!(heap.object(raw[2]), Some(RObject::Promise { .. }))
+                    && let Some(RObject::Language { cdr, .. }) =
+                        heap.object(heap.eval.primitive_call)
+                    && let Some((_, rest, _)) = pairlist_parts(heap, *cdr)
+                    && let Some((index, _, _)) = pairlist_parts(heap, rest)
+                {
+                    vec![raw[0], index, raw[2]]
+                } else {
+                    let mut operands: Vec<ValueId> = vec![source];
+                    for expr in &raw[1..] {
+                        // GNU's missing arrangement exactly — an empty subscript
+                        // rides the replacement dispatch as the missing marker
+                        // itself, never evaluated, so missing() inside the
+                        // method reads the empty slot exactly as do_subassign's
+                        // argument forwarding arranges.
+                        if missing_subscript_arg(heap, interner, *expr) {
+                            operands.push(ValueId::MISSING);
+                            continue;
+                        }
+                        let v = eval(heap, interner, *expr, caller_env)?;
+                        let value = force_if_promise(heap, interner, v)?;
+                        roots.protect(value);
+                        operands.push(value);
                     }
-                    let v = eval(heap, interner, *expr, caller_env)?;
-                    let value = force_if_promise(heap, interner, v)?;
-                    roots.protect(value);
-                    operands.push(value);
-                }
+                    operands
+                };
                 let value_tag = heap.alloc(RObject::Symbol {
                     name: interner.intern_symbol("value"),
                     value: ValueId::UNBOUND,
@@ -982,6 +1023,9 @@ pub fn subset2_assign_primitive(
     {
         return Ok(dispatched);
     }
+    if raw.len() == 3 && raw[1] == ValueId::MISSING {
+        return Err(EvalError::TypeError("missing subscript").into());
+    }
     let operands = eval_args_up_to(heap, interner, args, caller_env, raw.len().max(3))?;
     if operands.len() < 3 {
         return Err(EvalError::TypeError("[[<- requires at least 3 arguments").into());
@@ -1182,7 +1226,8 @@ pub fn subset2_assign_primitive(
                 if n < 1 {
                     return Err(EvalError::TypeError("negative [[<- index").into());
                 }
-                let pos = (n - 1) as usize;
+                let pos = usize::try_from(n - 1)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
                 if pos < new_items.len() {
                     if is_null_value {
                         new_items.remove(pos);
@@ -1190,23 +1235,19 @@ pub fn subset2_assign_primitive(
                     } else {
                         new_items[pos] = value;
                     }
-                } else if pos == new_items.len() {
-                    if !is_null_value {
-                        new_items.push(value);
-                        names.push(empty_id);
-                    }
-                } else {
-                    // GNU's growth lattice exactly — positions beyond
-                    // one-past-the-end padding with NULL exactly as the
-                    // arrangement arranges.
-                    if !is_null_value {
-                        while new_items.len() < pos {
-                            new_items.push(ValueId::NIL);
-                            names.push(empty_id);
-                        }
-                        new_items.push(value);
-                        names.push(empty_id);
-                    }
+                } else if !is_null_value {
+                    let len = pos
+                        .checked_add(1)
+                        .ok_or(EvalError::TypeError("allocation is too large"))?;
+                    grow_replacement(
+                        heap,
+                        &mut new_items,
+                        len,
+                        ValueId::NIL,
+                        size_of::<r_core::intern::InternedStr>(),
+                    )?;
+                    grow_replacement(heap, &mut names, len, empty_id, 0)?;
+                    new_items[pos] = value;
                 }
             }
             Slot::Name(name_id) => {
@@ -1302,8 +1343,10 @@ pub fn subset2_assign_primitive(
                 if n < 1 {
                     return Err(EvalError::TypeError("negative [[<- index").into());
                 }
-                let len = n as usize;
-                let mut items = vec![ValueId::NIL; len];
+                let len = usize::try_from(n)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+                let mut items = Vec::new();
+                grow_replacement(heap, &mut items, len, ValueId::NIL, 0)?;
                 items[len - 1] = value;
                 return Ok(heap.alloc(RObject::List(items)));
             }
@@ -1430,7 +1473,8 @@ pub fn subset2_assign_primitive(
                 if n < 1 {
                     return Err(EvalError::TypeError("negative [[<- index").into());
                 }
-                let pos = (n - 1) as usize;
+                let pos = usize::try_from(n - 1)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
                 if pos < cells.len() {
                     if is_null_value && !has_dim {
                         cells.remove(pos);
@@ -1438,10 +1482,17 @@ pub fn subset2_assign_primitive(
                         cells[pos].0 = value;
                     }
                 } else if !is_null_value {
-                    while cells.len() < pos {
-                        cells.push((ValueId::NIL, ValueId::NIL));
-                    }
-                    cells.push((value, ValueId::NIL));
+                    let len = pos
+                        .checked_add(1)
+                        .ok_or(EvalError::TypeError("allocation is too large"))?;
+                    grow_replacement(
+                        heap,
+                        &mut cells,
+                        len,
+                        (ValueId::NIL, ValueId::NIL),
+                        size_of::<RObject>(),
+                    )?;
+                    cells[pos].0 = value;
                 }
             }
             Slot::Name(name) => {
@@ -2134,6 +2185,11 @@ fn subset_replace_core(
     // dim and dimnames riding alongside names.
     let source_dim = get_attrib(heap, interner, object, "dim");
     let source_dimnames = get_attrib(heap, interner, object, "dimnames");
+    let name_bytes = if source_name_entries.is_some() {
+        size_of::<r_core::intern::InternedStr>()
+    } else {
+        0
+    };
     macro_rules! replace_typed {
         ($variant:ident, $na:expr) => {
             match (heap.object(object), heap.object(value)) {
@@ -2152,9 +2208,7 @@ fn subset_replace_core(
                         .map(|m| m + 1)
                         .unwrap_or(0)
                         .max(minimum_length);
-                    while out.len() < required {
-                        out.push($na);
-                    }
+                    grow_replacement(heap, &mut out, required, $na, name_bytes)?;
                     for (n, pos) in positions.iter().enumerate() {
                         out[*pos] = replacements[n % replacements.len()];
                     }
@@ -2171,9 +2225,13 @@ fn subset_replace_core(
                         // The names extend alongside the vector exactly
                         // as GNU — growth padding empty entries.
                         let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-                        while name_texts.len() < required {
-                            name_texts.push(interner.intern_string(""));
-                        }
+                        grow_replacement(
+                            heap,
+                            &mut name_texts,
+                            required,
+                            interner.intern_string(""),
+                            0,
+                        )?;
                         let names_vec = heap.alloc(RObject::String(name_texts));
                         return copy_with_attrib(heap, interner, result, "names", names_vec)
                             .map_err(|_e| EvalError::TypeError("names attach"));
@@ -2214,18 +2272,26 @@ fn subset_replace_core(
             .map(|m| m + 1)
             .unwrap_or(0)
             .max(minimum_length);
-        while out.len() < required {
-            out.push(interner.intern_string("\0NA"));
-        }
+        grow_replacement(
+            heap,
+            &mut out,
+            required,
+            interner.intern_string("\0NA"),
+            name_bytes,
+        )?;
         for (n, pos) in positions.iter().enumerate() {
             out[*pos] = replacements[n % replacements.len()];
         }
         let result = heap.alloc(RObject::String(out));
         if let Some(entries) = &source_name_entries {
             let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            while name_texts.len() < required {
-                name_texts.push(interner.intern_string(""));
-            }
+            grow_replacement(
+                heap,
+                &mut name_texts,
+                required,
+                interner.intern_string(""),
+                0,
+            )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
                 .map_err(|_e| EvalError::TypeError("names attach"));
@@ -2292,18 +2358,20 @@ fn subset_replace_core(
             .map(|m| m + 1)
             .unwrap_or(0)
             .max(minimum_length);
-        while out.len() < required {
-            out.push(ValueId::NIL);
-        }
+        grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
         for (n, pos) in positions.iter().enumerate() {
             out[*pos] = elements[n % elements.len()];
         }
         let result = heap.alloc(RObject::Expression(out));
         if let Some(entries) = &source_name_entries {
             let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            while name_texts.len() < required {
-                name_texts.push(interner.intern_string(""));
-            }
+            grow_replacement(
+                heap,
+                &mut name_texts,
+                required,
+                interner.intern_string(""),
+                0,
+            )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
                 .map_err(|_e| EvalError::TypeError("names attach"));
@@ -2419,18 +2487,20 @@ fn subset_replace_core(
                 .map(|m| m + 1)
                 .unwrap_or(0)
                 .max(minimum_length);
-            while out.len() < required {
-                out.push(ValueId::NIL);
-            }
+            grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
             for (n, pos) in positions.iter().enumerate() {
                 out[*pos] = elements[n % elements.len()];
             }
             let result = heap.alloc(RObject::List(out));
             if let Some(entries) = &source_name_entries {
                 let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-                while name_texts.len() < required {
-                    name_texts.push(interner.intern_string(""));
-                }
+                grow_replacement(
+                    heap,
+                    &mut name_texts,
+                    required,
+                    interner.intern_string(""),
+                    0,
+                )?;
                 let names_vec = heap.alloc(RObject::String(name_texts));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
                     .map_err(|_e| EvalError::TypeError("names attach"));
@@ -2490,18 +2560,20 @@ fn subset_replace_core(
                 .map(|m| m + 1)
                 .unwrap_or(0)
                 .max(minimum_length);
-            while out.len() < required {
-                out.push(ValueId::NIL);
-            }
+            grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
             for (n, pos) in positions.iter().enumerate() {
                 out[*pos] = elements[n % elements.len()];
             }
             let result = heap.alloc(RObject::Expression(out));
             if let Some(entries) = &source_name_entries {
                 let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-                while name_texts.len() < required {
-                    name_texts.push(interner.intern_string(""));
-                }
+                grow_replacement(
+                    heap,
+                    &mut name_texts,
+                    required,
+                    interner.intern_string(""),
+                    0,
+                )?;
                 let names_vec = heap.alloc(RObject::String(name_texts));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
                     .map_err(|_e| EvalError::TypeError("names attach"));
@@ -2532,9 +2604,7 @@ fn subset_replace_core(
             .map(|m| m + 1)
             .unwrap_or(0)
             .max(minimum_length);
-        while out.len() < required {
-            out.push(ValueId::NIL);
-        }
+        grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
         if !items.is_empty() {
             for (n, pos) in positions.iter().enumerate() {
                 out[*pos] = items[n % items.len()];
@@ -2543,9 +2613,13 @@ fn subset_replace_core(
         let result = heap.alloc(RObject::List(out));
         if let Some(entries) = &source_name_entries {
             let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            while name_texts.len() < required {
-                name_texts.push(interner.intern_string(""));
-            }
+            grow_replacement(
+                heap,
+                &mut name_texts,
+                required,
+                interner.intern_string(""),
+                0,
+            )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
                 .map_err(|_e| EvalError::TypeError("names attach"));
@@ -2575,9 +2649,7 @@ fn subset_replace_core(
             .map(|m| m + 1)
             .unwrap_or(0)
             .max(minimum_length);
-        while out.len() < required {
-            out.push(ValueId::NIL);
-        }
+        grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
         if !items.is_empty() {
             for (n, pos) in positions.iter().enumerate() {
                 out[*pos] = items[n % items.len()];
@@ -2586,9 +2658,13 @@ fn subset_replace_core(
         let result = heap.alloc(RObject::Expression(out));
         if let Some(entries) = &source_name_entries {
             let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            while name_texts.len() < required {
-                name_texts.push(interner.intern_string(""));
-            }
+            grow_replacement(
+                heap,
+                &mut name_texts,
+                required,
+                interner.intern_string(""),
+                0,
+            )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
                 .map_err(|_e| EvalError::TypeError("names attach"));

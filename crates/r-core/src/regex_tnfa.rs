@@ -26,6 +26,15 @@ enum TaggedSymbol {
 }
 
 impl TaggedSymbol {
+    fn child_bytes(&self) -> usize {
+        match self {
+            Self::Class { ranges, chars, .. } => {
+                ranges.len() * size_of::<(char, char)>() + chars.len() * size_of::<char>()
+            }
+            _ => 0,
+        }
+    }
+
     fn matches(&self, c: char) -> bool {
         match self {
             Self::Char(expected) => *expected == c,
@@ -303,16 +312,20 @@ impl Size {
 }
 
 pub(crate) fn fits_workspace(node: &Node) -> bool {
+    workspace_bytes(node).is_some()
+}
+
+pub(crate) fn workspace_bytes(node: &Node) -> Option<usize> {
     // The grep-family compile budget is 4 MiB. Include the two tree
     // generations, transient copies, tag vectors and transition storage.
     let s = Size::measure(node);
     let entry = 192usize.saturating_add(s.tags.saturating_mul(2 * size_of::<usize>()));
     let lists = s.lists.saturating_add(s.edges).saturating_add(s.last);
-    s.depth <= 96
-        && s.nodes
-            .saturating_mul(768)
-            .saturating_add(lists.saturating_mul(entry))
-            <= 4 * 1024 * 1024
+    let bytes = s
+        .nodes
+        .saturating_mul(768)
+        .saturating_add(lists.saturating_mul(entry));
+    (s.depth <= 96 && bytes <= 4 * 1024 * 1024).then_some(bytes)
 }
 
 fn balance(mut ids: Vec<usize>, mut join: impl FnMut(usize, usize) -> usize) -> usize {
@@ -1238,47 +1251,38 @@ fn compute_nfl(nodes: &mut [TaggedNode], node: usize) {
     }
 }
 
-fn add_transitions(from: &[PosAndTags], to: &[PosAndTags], transitions: &mut [Vec<NfaTransition>]) {
-    for source in from {
-        let mut previous_dest = None;
-        for dest in to {
-            if previous_dest == Some(dest.position) {
-                continue;
-            }
-            previous_dest = Some(dest.position);
-            let mut tags = source.tags.clone();
-            for tag in &dest.tags {
-                if !tags.contains(tag) {
-                    tags.push(*tag);
+fn visit_transitions(
+    nodes: &[TaggedNode],
+    node: usize,
+    visit: &mut impl FnMut(&PosAndTags, &PosAndTags),
+) {
+    let mut connect = |from: &[PosAndTags], to: &[PosAndTags]| {
+        for source in from {
+            let mut previous = None;
+            for dest in to {
+                if previous != Some(dest.position) {
+                    previous = Some(dest.position);
+                    visit(source, dest);
                 }
             }
-            transitions[source.position].push(NfaTransition {
-                dest: dest.position,
-                symbol: source.symbol.clone(),
-                tags,
-                assertions: source.assertions | dest.assertions,
-            });
         }
-    }
-}
-
-fn build_transitions(nodes: &[TaggedNode], node: usize, transitions: &mut [Vec<NfaTransition>]) {
-    match nodes[node].kind.clone() {
+    };
+    match nodes[node].kind {
         TaggedKind::Literal(_) => {}
         TaggedKind::Concat(left, right) => {
-            add_transitions(&nodes[left].lastpos, &nodes[right].firstpos, transitions);
-            build_transitions(nodes, left, transitions);
-            build_transitions(nodes, right, transitions);
+            connect(&nodes[left].lastpos, &nodes[right].firstpos);
+            visit_transitions(nodes, left, visit);
+            visit_transitions(nodes, right, visit);
         }
         TaggedKind::Union(left, right) => {
-            build_transitions(nodes, left, transitions);
-            build_transitions(nodes, right, transitions);
+            visit_transitions(nodes, left, visit);
+            visit_transitions(nodes, right, visit);
         }
         TaggedKind::Iteration { arg, max, .. } => {
             if max == usize::MAX {
-                add_transitions(&nodes[arg].lastpos, &nodes[arg].firstpos, transitions);
+                connect(&nodes[arg].lastpos, &nodes[arg].firstpos);
             }
-            build_transitions(nodes, arg, transitions);
+            visit_transitions(nodes, arg, visit);
         }
     }
 }
@@ -1311,6 +1315,16 @@ fn tag_order(directions: &[TagDirection], candidate: &[isize], incumbent: &[isiz
 
 impl TaggedNfa {
     pub(crate) fn compile(pattern: &Node, group_count: usize) -> Self {
+        Self::compile_reserved(pattern, group_count, |_| Ok(()))
+            .expect("unmetered compile")
+            .0
+    }
+
+    pub(crate) fn compile_reserved(
+        pattern: &Node,
+        group_count: usize,
+        admit: impl FnOnce(usize) -> Result<(), crate::eval::EvalError>,
+    ) -> Result<(Self, usize), crate::eval::EvalError> {
         let mut builder = TreeBuilder {
             nodes: Vec::new(),
             next_position: 0,
@@ -1348,11 +1362,53 @@ impl TaggedNfa {
 
         compute_nfl(&mut nodes, root);
         let state_count = final_position + 1;
-        let mut transitions = vec![Vec::new(); state_count];
-        build_transitions(&nodes, root, &mut transitions);
+        // Count destinations first. A transition owns its source symbol
+        // (including class ranges) and a union of the two tag lists.
+        // Reserve the upper bound for tags, then keep that exact capacity.
+        let mut counts = vec![0usize; state_count];
+        let mut retained = state_count * size_of::<Vec<NfaTransition>>()
+            + pass.directions.capacity() * size_of::<TagDirection>()
+            + pass.minimal_tags.capacity() * size_of::<(usize, usize)>()
+            + (group_count + 1) * size_of::<SubmatchTags>();
+        visit_transitions(&nodes, root, &mut |from, to| {
+            counts[from.position] += 1;
+            retained = retained.saturating_add(
+                size_of::<NfaTransition>()
+                    + from.symbol.child_bytes()
+                    + (from.tags.len() + to.tags.len()) * size_of::<usize>(),
+            );
+        });
+        let initial = &nodes[root].firstpos;
+        for p in initial {
+            retained = retained.saturating_add(
+                size_of::<PosAndTags>()
+                    + p.symbol.child_bytes()
+                    + p.tags.len() * size_of::<usize>(),
+            );
+        }
         let mut parents = vec![Vec::new(); group_count + 1];
-        let mut ancestors = vec![0];
-        collect_group_parents(pattern, &mut ancestors, &mut parents);
+        collect_group_parents(pattern, &mut vec![0], &mut parents);
+        for chain in &parents {
+            retained = retained.saturating_add(chain.len() * size_of::<usize>());
+        }
+        admit(retained)?;
+        let mut transitions: Vec<Vec<NfaTransition>> =
+            counts.into_iter().map(Vec::with_capacity).collect();
+        visit_transitions(&nodes, root, &mut |source, dest| {
+            let mut tags = Vec::with_capacity(source.tags.len() + dest.tags.len());
+            tags.extend_from_slice(&source.tags);
+            for &tag in &dest.tags {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            transitions[source.position].push(NfaTransition {
+                dest: dest.position,
+                symbol: source.symbol.clone(),
+                tags,
+                assertions: source.assertions | dest.assertions,
+            });
+        });
         let submatches = (0..=group_count)
             .map(|index| SubmatchTags {
                 start: pass.start_tags.get(index).copied().unwrap_or(end_tag),
@@ -1361,16 +1417,19 @@ impl TaggedNfa {
             })
             .collect();
 
-        Self {
-            transitions,
-            initial: nodes[root].firstpos.clone(),
-            final_state: final_position,
-            num_tags,
-            end_tag,
-            minimal_tags: pass.minimal_tags,
-            tag_directions: pass.directions,
-            submatches,
-        }
+        Ok((
+            Self {
+                transitions,
+                initial: nodes[root].firstpos.clone(),
+                final_state: final_position,
+                num_tags,
+                end_tag,
+                minimal_tags: pass.minimal_tags,
+                tag_directions: pass.directions,
+                submatches,
+            },
+            retained,
+        ))
     }
 
     fn assertions_pass(assertions: u8, position: usize, len: usize) -> bool {
@@ -1539,6 +1598,53 @@ impl TaggedNfa {
 mod tests {
     use super::*;
     use crate::regex::parse_pattern_for_tnfa;
+
+    #[test]
+    fn retained_reservation_matches_every_nested_table_capacity() {
+        fn storage<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        fn symbol(s: &TaggedSymbol) -> usize {
+            match s {
+                TaggedSymbol::Class { ranges, chars, .. } => storage(ranges) + storage(chars),
+                _ => 0,
+            }
+        }
+        for pattern in [
+            "",
+            "([a-z]|[0-9])*?",
+            "((a|aa)){2,}",
+            "(a(b(c)?))*",
+            "[^a-z]+(x|y)?",
+        ] {
+            let (node, groups) = parse_pattern_for_tnfa(pattern);
+            let mut admitted = None;
+            let (nfa, retained) = TaggedNfa::compile_reserved(&node, groups, |bytes| {
+                admitted = Some(bytes);
+                Ok(())
+            })
+            .unwrap();
+            let mut bytes = storage(&nfa.transitions)
+                + storage(&nfa.initial)
+                + storage(&nfa.tag_directions)
+                + storage(&nfa.minimal_tags)
+                + storage(&nfa.submatches);
+            for row in &nfa.transitions {
+                bytes += storage(row);
+                for edge in row {
+                    bytes += symbol(&edge.symbol) + storage(&edge.tags);
+                }
+            }
+            for p in &nfa.initial {
+                bytes += symbol(&p.symbol) + storage(&p.tags);
+            }
+            for s in &nfa.submatches {
+                bytes += storage(&s.parents);
+            }
+            assert_eq!(admitted, Some(bytes), "{pattern}");
+            assert_eq!(retained, bytes);
+        }
+    }
 
     fn compiled(pattern: &str) -> TaggedNfa {
         let (node, groups) = parse_pattern_for_tnfa(pattern);

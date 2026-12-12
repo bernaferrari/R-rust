@@ -4,6 +4,9 @@
 use super::{Action, Heap, Instruction, Op, RObject, ValueId};
 use crate::object::BytecodeChunk;
 
+pub(super) mod subassign2;
+pub(super) mod switch;
+
 // gnuser stores each decoded opcode or operand as a little-endian i32.
 type Word = [u8; 4];
 const VERSION: Word = 12_i32.to_le_bytes();
@@ -57,6 +60,12 @@ fn load(heap: &Heap, chunk: &BytecodeChunk) -> Result<Argument, Decode> {
 
 fn decode(heap: &Heap, chunk: &BytecodeChunk) -> Result<Instruction, Decode> {
     let words = instructions(chunk)?;
+    if let Some(instruction) = subassign2::decode(heap, chunk, words)? {
+        return Ok(instruction);
+    }
+    if let Some(instruction) = switch::decode(heap, chunk, words)? {
+        return Ok(instruction);
+    }
     let [VERSION, GETFUN, fun, params @ .., CALL, call, RETURN] = words else {
         return match load(heap, chunk)? {
             Argument::Literal { value, .. } => Ok(Instruction {
@@ -120,58 +129,6 @@ pub(super) fn lower(heap: &Heap, bytecode: ValueId, body: ValueId) -> Option<Ins
             op: Op::InvalidBytecode,
         }),
     }
-}
-
-// GNU eval.c MAKEPROM skips evaluation for SPECIALSXP. CALL then passes
-// CDR(call) to the special form. Use the resolved primitive identity, not
-// the source name: a package or user may have rebound it between calls.
-// The list is the primitive SPECIALSXP set of the pinned GNU base namespace.
-pub(super) fn is_special(id: crate::primitive_ids::PrimitiveId) -> bool {
-    use crate::primitive_ids as ids;
-    matches!(
-        id,
-        ids::NS_GET
-            | ids::NS_GET3
-            | ids::INTERNAL
-            | ids::SUBSET
-            | ids::EXTRACT
-            | ids::SUBSET2_ASSIGN
-            | ids::SUBSET_ASSIGN
-            | ids::BRACE
-            | ids::AT_OP
-            | ids::AT_ASSIGN
-            | ids::SHORT_AND
-            | ids::ASSIGN
-            | ids::SUPERASSIGN
-            | ids::SHORT_OR
-            | ids::TILDE
-            | ids::DOLLAR
-            | ids::DOLLAR_ASSIGN
-            | ids::BREAK
-            | ids::CALL_FN
-            | ids::DECLARE
-            | ids::EXEC
-            | ids::EXPRESSION_FN
-            | ids::FOR
-            | ids::FORCEANDCALL
-            | ids::FUNCTION
-            | ids::IF
-            | ids::LOG
-            | ids::MISSING_FN
-            | ids::NEXT
-            | ids::ON_EXIT
-            | ids::QUOTE
-            | ids::REP
-            | ids::REPEAT
-            | ids::RETURN
-            | ids::ROUND
-            | ids::SIGNIF
-            | ids::SUBSTITUTE_FN
-            | ids::SWITCH
-            | ids::TAILCALL
-            | ids::USEMETHOD
-            | ids::WHILE
-    )
 }
 
 pub(super) fn arguments(

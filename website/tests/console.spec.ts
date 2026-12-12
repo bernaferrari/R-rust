@@ -150,7 +150,7 @@ test("virtual history caps at 500 and submitting returns to the bottom", async (
   })
   await expect(
     page.getByRole("button", { name: "Reuse command 2", exact: true })
-  ).toBeVisible()
+  ).toBeInViewport()
   await expect(
     page.getByRole("button", { name: "Reuse command 1", exact: true })
   ).toHaveCount(0)

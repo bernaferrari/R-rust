@@ -211,6 +211,7 @@ distn.part05.R
 distn.R
 models.part24.R
 logLik.part03.R
+deriv.R
 nls.R
 lm.influence.part07.R
 expand.model.frame.R

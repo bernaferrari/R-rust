@@ -1457,7 +1457,7 @@ pub(super) fn list_files_builtin(
             // list.files reports its own error without a TRE warning.
             r_core::regex::validate_posix_ere(pattern)
                 .map_err(|_| EvalError::Condition("invalid 'pattern' regular expression".into()))?;
-            Some(r_core::regex::PosixPattern::new(pattern))
+            Some(r_core::regex::SessionPattern::search(heap, pattern)?)
         }
         _ => return Err(EvalError::Condition("invalid 'pattern' argument".into()).into()),
     };

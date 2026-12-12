@@ -39,3 +39,36 @@ fn torture_schedules_share_state_and_leave_other_sessions_alone() {
     )
     .unwrap();
 }
+
+#[test]
+fn full_startup_keeps_a_protected_integer_at_the_node_limit() {
+    use r_core::gc::{RootSet, collect};
+    use r_core::object::RObject;
+    use r_core::roots::{RootStack, RootTable};
+
+    // Exercise ordinary startup, then keep the installed namespaces live.
+    // Only one additional node is available to the protected scalar.
+    let mut session = Session::new();
+    let stack = RootStack::new();
+    let table = RootTable::new();
+    let roots = RootSet {
+        stack: &stack,
+        table: &table,
+        extra: &[session.global_env],
+    };
+    let heap = &mut session.heap;
+    let baseline = heap.live_count();
+    heap.limits.node_cap = Some(baseline + 1);
+    heap.arena.gctorture_gap = 1;
+    heap.arena.gctorture_wait = 1;
+    let frame = stack.frame();
+    let integer = frame.protect(heap.alloc(RObject::Integer(vec![99])));
+    assert!(heap.arena.gc_requested);
+    assert_eq!(collect(heap, &roots).collected, 0);
+    assert_eq!(heap.live_count(), baseline + 1);
+    assert!(!heap.limits.node_cap_tripped);
+    assert!(matches!(heap.object(integer), Some(RObject::Integer(values)) if values == &[99]));
+    drop(frame);
+    assert_eq!(collect(heap, &roots).collected, 1);
+    assert!(!heap.is_live(integer));
+}

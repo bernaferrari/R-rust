@@ -68,13 +68,23 @@ fn integer_constant(heap: &mut Heap, v: i32) -> ValueId {
     heap.alloc(RObject::Integer(vec![v]))
 }
 
+// GNU asReal reads the first element, mapping empty and missing
+// numeric exponents to NA without materializing compact sequences.
 fn scalar_real(heap: &Heap, v: ValueId) -> Option<f64> {
-    match heap.object(v) {
-        Some(RObject::Real(vals)) if vals.len() == 1 => Some(vals[0]),
-        Some(RObject::Integer(vals)) if vals.len() == 1 => Some(vals[0] as f64),
-        Some(RObject::Logical(vals)) if vals.len() == 1 => Some(vals[0] as f64),
-        _ => None,
-    }
+    use r_core::object::{AltrepLogicalType, NA_INTEGER, NA_REAL_BITS};
+    let na = f64::from_bits(NA_REAL_BITS);
+    let integer = |x: Option<i32>| x.filter(|&n| n != NA_INTEGER).map_or(na, f64::from);
+    Some(match heap.object(v)? {
+        RObject::Real(vals) => vals.first().copied().unwrap_or(na),
+        RObject::Integer(vals) | RObject::Logical(vals) => integer(vals.first().copied()),
+        RObject::Altrep(provider) if provider.is_empty() => na,
+        RObject::Altrep(provider) => match provider.logical_type() {
+            AltrepLogicalType::Integer | AltrepLogicalType::Logical => integer(provider.elt_int(0)),
+            AltrepLogicalType::Real => provider.elt_real(0).unwrap_or(na),
+            AltrepLogicalType::Unknown => return None,
+        },
+        _ => return None,
+    })
 }
 
 fn is_zero(heap: &Heap, v: ValueId) -> bool {
@@ -155,18 +165,6 @@ fn call_len(heap: &Heap, v: ValueId) -> usize {
     }
 }
 
-// The head-symbol reader mirrors GNU's expr-arrangement inspection — the
-// simplifier currently reads heads through call_len's lattice instead.
-#[allow(dead_code)]
-fn head_name(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> Option<String> {
-    if let Some(RObject::Language { car, .. }) = heap.object(v)
-        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
-    {
-        return Some(interner.symbol_name(*name).to_string());
-    }
-    None
-}
-
 const MISSING: ValueId = ValueId::MISSING;
 
 /// simplify exactly as the C implementation arranges — constant folding,
@@ -245,7 +243,11 @@ pub fn simplify(
             }
         }
         "^" => {
-            if is_zero(heap, arg1) || is_one(heap, arg1) || is_zero(heap, arg2) {
+            if is_zero(heap, arg2) {
+                constant(heap, 1.0)
+            } else if is_zero(heap, arg1) {
+                constant(heap, 0.0)
+            } else if is_one(heap, arg1) {
                 constant(heap, 1.0)
             } else if is_one(heap, arg2) {
                 arg1
@@ -282,21 +284,112 @@ pub fn simplify(
     }
 }
 
-/// D exactly as the recursive table arranges — the chain rule threading
-/// through every elementary function entry.
+// An edge in a language object can be either the call head or the
+// argument spine. Charge both: replace_symbol and equal_expr recurse
+// along cdr as well as car. Leave room for nested simplification and
+// comparison while the expression frames are still on the stack.
+#[cfg(debug_assertions)]
+const DERIV_EDGE_BYTES: usize = 16 * 1024;
+#[cfg(not(debug_assertions))]
+const DERIV_EDGE_BYTES: usize = 2 * 1024;
+
+fn check_derivative_graph(heap: &Heap, root: ValueId) -> Result<(), EvalError> {
+    // Keep only the current path, so a shared subtree can be revisited
+    // independently in a sibling. A pending right child is consumed once.
+    type Frame = (ValueId, Option<ValueId>);
+    let mut path = Vec::<Frame>::new();
+    let limit = r_core::eval::traversal_stack_remaining(heap) / DERIV_EDGE_BYTES;
+    let mut cursor = root;
+    // Each occurrence is visited separately by the derivative machinery.
+    // A small shared input graph can expand exponentially.
+    let mut remaining = heap.limits.node_cap.unwrap_or(u32::MAX as usize);
+    loop {
+        let edges = match heap.object(cursor) {
+            Some(RObject::Language { car, cdr, .. } | RObject::Pairlist { car, cdr, .. }) => {
+                Some((*car, Some(*cdr)))
+            }
+            Some(RObject::Expression(items)) => items.first().map(|&item| (item, None)),
+            _ => None,
+        };
+        if let Some((child, next)) = edges {
+            heap.check_numerical_limits()?;
+            if path.iter().any(|(id, _)| *id == cursor) {
+                return Err(EvalError::TypeError("cyclic expression in derivative"));
+            }
+            if path.len() >= limit {
+                return Err(EvalError::NodeStackOverflow);
+            }
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or(EvalError::TypeError("arena node limit exceeded"))?;
+            if path.len() == path.capacity() {
+                let old = path.capacity();
+                let target = old.saturating_mul(2).max(4).min(limit);
+                heap.check_allocation(old.saturating_add(target), size_of::<Frame>())?;
+                path.try_reserve_exact(target - old)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            }
+            path.push((cursor, next));
+            cursor = child;
+            continue;
+        }
+        loop {
+            let Some((_, next)) = path.last_mut() else {
+                return Ok(());
+            };
+            if let Some(right) = next.take() {
+                cursor = right;
+                break;
+            }
+            path.pop();
+        }
+    }
+}
+
+/// The first derivative can be deeper than its input, especially for
+/// products and powers. Validate it before AddParens, CSE or a Hessian
+/// pass visits the generated graph.
+fn differentiate_checked(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    var_name: &str,
+) -> Result<ValueId, EvalError> {
+    let result = differentiate(heap, interner, expr, var_name).map_err(EvalError::Condition)?;
+    check_derivative_graph(heap, result)?;
+    Ok(result)
+}
+
+/// Raw symbolic result before AddParens, preserving the public Rust interface.
 pub fn d_expr(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     expr: ValueId,
     var_name: &str,
 ) -> Result<ValueId, String> {
-    match heap.object(expr).cloned() {
+    check_derivative_graph(heap, expr).map_err(|error| match error {
+        EvalError::TypeError(reason) => reason.to_owned(),
+        _ => "node stack overflow".to_owned(),
+    })?;
+    differentiate(heap, interner, expr, var_name)
+}
+
+/// D exactly as the recursive table arranges — the chain rule threading
+/// through every elementary function entry.
+fn differentiate(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    var_name: &str,
+) -> Result<ValueId, String> {
+    match heap.object(expr) {
         Some(RObject::Logical(_))
         | Some(RObject::Integer(_))
         | Some(RObject::Real(_))
-        | Some(RObject::Complex(_)) => Ok(constant(heap, 0.0)),
+        | Some(RObject::Complex(_))
+        | Some(RObject::Altrep(_)) => Ok(constant(heap, 0.0)),
         Some(RObject::Symbol { name, .. }) => {
-            let text = interner.symbol_name(name).to_string();
+            let text = interner.symbol_name(*name).to_string();
             if text == var_name {
                 Ok(constant(heap, 1.0))
             } else {
@@ -304,44 +397,48 @@ pub fn d_expr(
             }
         }
         Some(RObject::Language { car, .. }) => {
+            let car = *car;
             let head = match heap.object(car) {
                 Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-                _ => return Ok(constant(heap, f64::from_bits(r_core::object::NA_REAL_BITS))),
+                _ => {
+                    let text = r_core::print::deparse_with_backtick(heap, interner, car, true);
+                    return Err(format!("Function '{text}' is not in the derivatives table"));
+                }
             };
             let len = call_len(heap, expr);
             let a1 = cadr(heap, expr);
             let a2 = caddr(heap, expr);
             match head.as_str() {
-                "(" => d_expr(heap, interner, a1, var_name),
+                "(" => differentiate(heap, interner, a1, var_name),
                 "+" => {
                     if len == 2 {
-                        d_expr(heap, interner, a1, var_name)
+                        differentiate(heap, interner, a1, var_name)
                     } else {
-                        let d1 = d_expr(heap, interner, a1, var_name)?;
-                        let d2 = d_expr(heap, interner, a2, var_name)?;
+                        let d1 = differentiate(heap, interner, a1, var_name)?;
+                        let d2 = differentiate(heap, interner, a2, var_name)?;
                         Ok(simplify(heap, interner, "+", d1, d2))
                     }
                 }
                 "-" => {
                     if len == 2 {
-                        let d1 = d_expr(heap, interner, a1, var_name)?;
+                        let d1 = differentiate(heap, interner, a1, var_name)?;
                         Ok(simplify(heap, interner, "-", d1, MISSING))
                     } else {
-                        let d1 = d_expr(heap, interner, a1, var_name)?;
-                        let d2 = d_expr(heap, interner, a2, var_name)?;
+                        let d1 = differentiate(heap, interner, a1, var_name)?;
+                        let d2 = differentiate(heap, interner, a2, var_name)?;
                         Ok(simplify(heap, interner, "-", d1, d2))
                     }
                 }
                 "*" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
-                    let d2 = d_expr(heap, interner, a2, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
+                    let d2 = differentiate(heap, interner, a2, var_name)?;
                     let t1 = simplify(heap, interner, "*", d1, a2);
                     let t2 = simplify(heap, interner, "*", a1, d2);
                     Ok(simplify(heap, interner, "+", t1, t2))
                 }
                 "/" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
-                    let d2 = d_expr(heap, interner, a2, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
+                    let d2 = differentiate(heap, interner, a2, var_name)?;
                     let num = simplify(heap, interner, "/", d1, a2);
                     let two = constant(heap, 2.0);
                     let denom_sq = simplify(heap, interner, "^", a2, two);
@@ -351,7 +448,7 @@ pub fn d_expr(
                 }
                 "^" => {
                     if let Some(p) = scalar_real(heap, a2) {
-                        let d1 = d_expr(heap, interner, a1, var_name)?;
+                        let d1 = differentiate(heap, interner, a1, var_name)?;
                         let pm1 = constant(heap, p - 1.0);
                         let pow = simplify(heap, interner, "^", a1, pm1);
                         let inner = simplify(heap, interner, "*", d1, pow);
@@ -361,23 +458,23 @@ pub fn d_expr(
                         let one = constant(heap, 1.0);
                         let bm1 = simplify(heap, interner, "-", a2, one);
                         let pow1 = simplify(heap, interner, "^", a1, bm1);
-                        let d1 = d_expr(heap, interner, a1, var_name)?;
+                        let d1 = differentiate(heap, interner, a1, var_name)?;
                         let bd1 = simplify(heap, interner, "*", a2, d1);
                         let e1 = simplify(heap, interner, "*", pow1, bd1);
                         let pow2 = simplify(heap, interner, "^", a1, a2);
                         let loga = simplify(heap, interner, "log", a1, MISSING);
-                        let d2 = d_expr(heap, interner, a2, var_name)?;
+                        let d2 = differentiate(heap, interner, a2, var_name)?;
                         let ld2 = simplify(heap, interner, "*", loga, d2);
                         let e2 = simplify(heap, interner, "*", pow2, ld2);
                         Ok(simplify(heap, interner, "+", e1, e2))
                     }
                 }
                 "exp" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     Ok(simplify(heap, interner, "*", expr, d1))
                 }
                 "expm1" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let e = simplify(heap, interner, "exp", a1, MISSING);
                     Ok(simplify(heap, interner, "*", e, d1))
                 }
@@ -385,59 +482,59 @@ pub fn d_expr(
                     if len != 2 {
                         return Err("only single-argument calls to log() are supported;\n  maybe use log(x,a) = log(x)/log(a)".to_string());
                     }
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     Ok(simplify(heap, interner, "/", d1, a1))
                 }
                 "log1p" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let one = constant(heap, 1.0);
                     let denom = simplify(heap, interner, "+", one, a1);
                     Ok(simplify(heap, interner, "/", d1, denom))
                 }
                 "log2" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let two = constant(heap, 2.0);
                     let log2c = simplify(heap, interner, "log", two, MISSING);
                     let denom = simplify(heap, interner, "*", a1, log2c);
                     Ok(simplify(heap, interner, "/", d1, denom))
                 }
                 "log10" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let ten = constant(heap, 10.0);
                     let log10c = simplify(heap, interner, "log", ten, MISSING);
                     let denom = simplify(heap, interner, "*", a1, log10c);
                     Ok(simplify(heap, interner, "/", d1, denom))
                 }
                 "cos" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let s = simplify(heap, interner, "sin", a1, MISSING);
                     let neg = simplify(heap, interner, "-", d1, MISSING);
                     Ok(simplify(heap, interner, "*", s, neg))
                 }
                 "sin" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let c = simplify(heap, interner, "cos", a1, MISSING);
                     Ok(simplify(heap, interner, "*", c, d1))
                 }
                 "tan" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let c = simplify(heap, interner, "cos", a1, MISSING);
                     let two = constant(heap, 2.0);
                     let sq = simplify(heap, interner, "^", c, two);
                     Ok(simplify(heap, interner, "/", d1, sq))
                 }
                 "cosh" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let sh = simplify(heap, interner, "sinh", a1, MISSING);
                     Ok(simplify(heap, interner, "*", sh, d1))
                 }
                 "sinh" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let ch = simplify(heap, interner, "cosh", a1, MISSING);
                     Ok(simplify(heap, interner, "*", ch, d1))
                 }
                 "tanh" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let ch = simplify(heap, interner, "cosh", a1, MISSING);
                     let two = constant(heap, 2.0);
                     let sq = simplify(heap, interner, "^", ch, two);
@@ -448,10 +545,10 @@ pub fn d_expr(
                     // exactly as GNU arranges.
                     let half = constant(heap, 0.5);
                     let rewritten = lang3(heap, interner, "^", a1, half);
-                    d_expr(heap, interner, rewritten, var_name)
+                    differentiate(heap, interner, rewritten, var_name)
                 }
                 "asin" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let one = constant(heap, 1.0);
                     let two = constant(heap, 2.0);
                     let sq = simplify(heap, interner, "^", a1, two);
@@ -460,7 +557,7 @@ pub fn d_expr(
                     Ok(simplify(heap, interner, "/", d1, root))
                 }
                 "acos" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let one = constant(heap, 1.0);
                     let two = constant(heap, 2.0);
                     let sq = simplify(heap, interner, "^", a1, two);
@@ -470,7 +567,7 @@ pub fn d_expr(
                     Ok(simplify(heap, interner, "-", frac, MISSING))
                 }
                 "atan" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let one = constant(heap, 1.0);
                     let two = constant(heap, 2.0);
                     let sq = simplify(heap, interner, "^", a1, two);
@@ -478,29 +575,29 @@ pub fn d_expr(
                     Ok(simplify(heap, interner, "/", d1, sum))
                 }
                 "lgamma" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let dg = simplify(heap, interner, "digamma", a1, MISSING);
                     Ok(simplify(heap, interner, "*", d1, dg))
                 }
                 "gamma" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let dg = simplify(heap, interner, "digamma", a1, MISSING);
                     let inner = simplify(heap, interner, "*", expr, dg);
                     Ok(simplify(heap, interner, "*", d1, inner))
                 }
                 "digamma" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let tg = simplify(heap, interner, "trigamma", a1, MISSING);
                     Ok(simplify(heap, interner, "*", d1, tg))
                 }
                 "trigamma" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let two = integer_constant(heap, 2);
                     let ps = simplify(heap, interner, "psigamma", a1, two);
                     Ok(simplify(heap, interner, "*", d1, ps))
                 }
                 "psigamma" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let one = integer_constant(heap, 1);
                     let order = if len == 2 {
                         one
@@ -539,7 +636,7 @@ pub fn d_expr(
                     Ok(simplify(heap, interner, "*", d1, ps))
                 }
                 "cospi" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let sinp = simplify(heap, interner, "sinpi", a1, MISSING);
                     let pi = sym(heap, interner, "pi");
                     let negpi = simplify(heap, interner, "-", pi, MISSING);
@@ -547,14 +644,14 @@ pub fn d_expr(
                     Ok(simplify(heap, interner, "*", sinp, inner))
                 }
                 "sinpi" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let cosp = simplify(heap, interner, "cospi", a1, MISSING);
                     let pi = sym(heap, interner, "pi");
                     let inner = simplify(heap, interner, "*", pi, d1);
                     Ok(simplify(heap, interner, "*", cosp, inner))
                 }
                 "tanpi" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let pi = sym(heap, interner, "pi");
                     let num = simplify(heap, interner, "*", pi, d1);
                     let cosp = simplify(heap, interner, "cospi", a1, MISSING);
@@ -563,7 +660,7 @@ pub fn d_expr(
                     Ok(simplify(heap, interner, "/", num, denom))
                 }
                 "factorial" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let one = integer_constant(heap, 1);
                     let plus = simplify(heap, interner, "+", a1, one);
                     let dg = simplify(heap, interner, "digamma", plus, MISSING);
@@ -571,32 +668,35 @@ pub fn d_expr(
                     Ok(simplify(heap, interner, "*", d1, inner))
                 }
                 "lfactorial" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let one = integer_constant(heap, 1);
                     let plus = simplify(heap, interner, "+", a1, one);
                     let dg = simplify(heap, interner, "digamma", plus, MISSING);
                     Ok(simplify(heap, interner, "*", d1, dg))
                 }
                 "pnorm" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let dn = simplify(heap, interner, "dnorm", a1, MISSING);
                     Ok(simplify(heap, interner, "*", dn, d1))
                 }
                 "dnorm" => {
-                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let d1 = differentiate(heap, interner, a1, var_name)?;
                     let neg = simplify(heap, interner, "-", a1, MISSING);
                     let dn = simplify(heap, interner, "dnorm", a1, MISSING);
                     let inner = simplify(heap, interner, "*", dn, d1);
                     Ok(simplify(heap, interner, "*", neg, inner))
                 }
-                _ => Err(format!("Function '{head}' is not in the derivatives table")),
+                _ => Err(format!(
+                    "Function '{}' is not in the derivatives table",
+                    r_core::print::deparse_name(&head)
+                )),
             }
         }
         Some(RObject::Expression(items)) => {
             // expression objects differentiate their first entry exactly as
             // GNU's expression-class dispatch arranges.
-            if let Some(first) = items.first() {
-                d_expr(heap, interner, *first, var_name)
+            if let Some(&first) = items.first() {
+                differentiate(heap, interner, first, var_name)
             } else {
                 Ok(constant(heap, f64::from_bits(r_core::object::NA_REAL_BITS)))
             }
@@ -613,7 +713,9 @@ pub fn d_primitive(
     expr_value: ValueId,
     var_text: &str,
 ) -> Result<ValueId, EvalError> {
-    d_expr(heap, interner, expr_value, var_text).map_err(EvalError::Condition)
+    check_derivative_graph(heap, expr_value)?;
+    let value = differentiate_checked(heap, interner, expr_value, var_text)?;
+    Ok(add_parens(heap, interner, value))
 }
 
 /// Every evaluated input GNU's C_deriv entry needs. The public R-level
@@ -643,10 +745,7 @@ fn call_items(heap: &Heap, expr: ValueId) -> Vec<(ValueId, ValueId)> {
         return out;
     };
     let mut cursor = *cdr;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    while cursor != ValueId::NIL {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 out.push((*car, *tag));
@@ -733,7 +832,7 @@ fn form_len_is(
 /// and pairlist spines compare recursively while argument tags stay outside
 /// the lattice. Symbols compare by interned name because rport allocates
 /// per-node symbol objects rather than GNU's singletons.
-fn equal_expr(heap: &Heap, interner: &SymbolInterner, a: ValueId, b: ValueId) -> bool {
+fn equal_expr(heap: &Heap, a: ValueId, b: ValueId) -> bool {
     if a == b {
         return true;
     }
@@ -774,49 +873,14 @@ fn equal_expr(heap: &Heap, interner: &SymbolInterner, a: ValueId, b: ValueId) ->
                 cdr: bcdr,
                 ..
             }),
-        ) => equal_expr(heap, interner, *acar, *bcar) && equal_expr(heap, interner, *acdr, *bcdr),
-        // GNU compares language and pairlist nodes through the same recursive
-        // case in this table, so accept the cross-type shape as well. The
-        // derivative expressions constructed here never rely on the distinction.
-        (
-            Some(RObject::Language {
-                car: acar,
-                cdr: acdr,
-                ..
-            }),
-            Some(RObject::Pairlist {
-                car: bcar,
-                cdr: bcdr,
-                ..
-            }),
-        )
-        | (
-            Some(RObject::Pairlist {
-                car: acar,
-                cdr: acdr,
-                ..
-            }),
-            Some(RObject::Language {
-                car: bcar,
-                cdr: bcdr,
-                ..
-            }),
-        ) => equal_expr(heap, interner, *acar, *bcar) && equal_expr(heap, interner, *acdr, *bcdr),
-        _ => {
-            let _ = interner;
-            false
-        }
+        ) => equal_expr(heap, *acar, *bcar) && equal_expr(heap, *acdr, *bcdr),
+        _ => false,
     }
 }
 
-fn accumulate_subexpr(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    entries: &mut Vec<ValueId>,
-    expr: ValueId,
-) -> usize {
+fn accumulate_subexpr(heap: &Heap, entries: &mut Vec<ValueId>, expr: ValueId) -> usize {
     for (index, existing) in entries.iter().enumerate() {
-        if equal_expr(heap, interner, *existing, expr) {
+        if equal_expr(heap, *existing, expr) {
             return index + 1;
         }
     }
@@ -839,13 +903,15 @@ fn find_subexprs(
     if expr == ValueId::MISSING {
         return Ok((expr, 0));
     }
-    match heap.object(expr).cloned() {
+    match heap.object(expr) {
         Some(RObject::Symbol { .. })
         | Some(RObject::Logical(_))
         | Some(RObject::Integer(_))
         | Some(RObject::Real(_))
-        | Some(RObject::Complex(_)) => Ok((expr, 0)),
+        | Some(RObject::Complex(_))
+        | Some(RObject::Altrep(_)) => Ok((expr, 0)),
         Some(RObject::Language { car, .. }) => {
+            let car = *car;
             if matches!(
                 heap.object(car),
                 Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "("
@@ -865,7 +931,11 @@ fn find_subexprs(
                 rebuilt_items.push((child, item_tag));
             }
             let rebuilt = rebuild_language(heap, car, &rebuilt_items);
-            let index = accumulate_subexpr(heap, interner, entries, rebuilt);
+            let index = accumulate_subexpr(heap, entries, rebuilt);
+            // GNU MakeVariable formats into 64 bytes including the terminator.
+            if tag.len() + index.ilog10() as usize >= 63 {
+                return Err("too many variables".into());
+            }
             Ok((rebuilt, index))
         }
         _ => Err("invalid expression in 'FindSubexprs'".to_string()),
@@ -883,8 +953,11 @@ fn count_occurrences(
     }
     match heap.object(expr) {
         Some(RObject::Language { car, cdr, .. }) | Some(RObject::Pairlist { car, cdr, .. }) => {
-            count_occurrences(heap, interner, variable, *car)
-                + count_occurrences(heap, interner, variable, *cdr)
+            let left = count_occurrences(heap, interner, variable, *car);
+            if left >= 2 {
+                return 2;
+            }
+            (left + count_occurrences(heap, interner, variable, *cdr)).min(2)
         }
         _ => 0,
     }
@@ -1171,6 +1244,24 @@ fn deriv_as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i
     }
 }
 
+// The upper triangle and the first derivatives coexist with the slot
+// vector until all references have been installed. Check their combined
+// footprint before allocating either index, particularly on wasm32.
+fn checked_derivative_workspace(heap: &Heap, n: usize, hessian: bool) -> Result<usize, EvalError> {
+    let overflow = || EvalError::TypeError("allocation is too large");
+    let triangular = if hessian {
+        n.checked_add(1)
+            .and_then(|next| n.checked_mul(next))
+            .ok_or_else(overflow)?
+            / 2
+    } else {
+        0
+    };
+    let count = n.checked_add(triangular).ok_or_else(overflow)?;
+    heap.check_allocation(count, size_of::<usize>() + size_of::<ValueId>())?;
+    Ok(triangular)
+}
+
 fn condition(text: &str) -> EvalError {
     EvalError::Condition(text.to_string())
 }
@@ -1201,33 +1292,33 @@ pub fn deriv_primitive(
     // .External(C_deriv) receives the first element when the public input is
     // an expression vector exactly as isExpression/VECTOR_ELT arranges.
     let mut expr = request.expr;
-    if let Some(RObject::Expression(items)) = heap.object(expr)
-        && let Some(first) = items.first()
-    {
-        expr = *first;
+    if let Some(RObject::Expression(items)) = heap.object(expr) {
+        expr = *items
+            .first()
+            .ok_or_else(|| condition("attempt access index 0/0 in VECTOR_ELT"))?;
     }
 
+    check_derivative_graph(heap, expr)?;
+    let nderiv = names.len();
+    let triangular = checked_derivative_workspace(heap, nderiv, hessian)?;
     let mut entries: Vec<ValueId> = Vec::new();
     let (_, f_index) =
         find_subexprs(heap, interner, expr, &mut entries, &tag).map_err(EvalError::Condition)?;
 
-    let nderiv = names.len();
+    if names.iter().any(String::is_empty) {
+        return Err(condition("attempt to use zero-length variable name"));
+    }
     let mut d_index = vec![0usize; nderiv];
-    let triangular = if hessian {
-        nderiv * (nderiv + 1) / 2
-    } else {
-        0
-    };
     let mut d2_index = vec![0usize; triangular];
     let mut k = 0usize;
     for (i, name) in names.iter().enumerate() {
-        let d1 = d_expr(heap, interner, expr, name).map_err(EvalError::Condition)?;
+        let d1 = differentiate_checked(heap, interner, expr, name)?;
         let (_, index) =
             find_subexprs(heap, interner, d1, &mut entries, &tag).map_err(EvalError::Condition)?;
         d_index[i] = index;
         if hessian {
             for name2 in names.iter().skip(i) {
-                let d2 = d_expr(heap, interner, d1, name2).map_err(EvalError::Condition)?;
+                let d2 = differentiate_checked(heap, interner, d1, name2)?;
                 let (_, index2) = find_subexprs(heap, interner, d2, &mut entries, &tag)
                     .map_err(EvalError::Condition)?;
                 d2_index[k] = index2;
@@ -1260,20 +1351,20 @@ pub fn deriv_primitive(
             let v = make_variable(heap, interner, d_index[i], &tag);
             slots.push(v);
             if hessian {
-                let d1 = d_expr(heap, interner, expr, name).map_err(EvalError::Condition)?;
+                let d1 = differentiate_checked(heap, interner, expr, name)?;
                 for name2 in names.iter().skip(i) {
                     if d2_index[k] != 0 {
                         let v2 = make_variable(heap, interner, d2_index[k], &tag);
                         slots.push(v2);
                     } else {
-                        let d2 = d_expr(heap, interner, d1, name2).map_err(EvalError::Condition)?;
+                        let d2 = differentiate_checked(heap, interner, d1, name2)?;
                         slots.push(d2);
                     }
                     k += 1;
                 }
             }
         } else {
-            let d1 = d_expr(heap, interner, expr, name).map_err(EvalError::Condition)?;
+            let d1 = differentiate_checked(heap, interner, expr, name)?;
             slots.push(d1);
             if hessian {
                 for name2 in names.iter().skip(i) {
@@ -1281,7 +1372,7 @@ pub fn deriv_primitive(
                         let v2 = make_variable(heap, interner, d2_index[k], &tag);
                         slots.push(v2);
                     } else {
-                        let d2 = d_expr(heap, interner, d1, name2).map_err(EvalError::Condition)?;
+                        let d2 = differentiate_checked(heap, interner, d1, name2)?;
                         if is_zero(heap, d2) {
                             slots.push(ValueId::MISSING);
                         } else {
@@ -1304,15 +1395,26 @@ pub fn deriv_primitive(
     // their slot into the temporary assignment exactly as GNU's pruning pass.
     for i in 0..nexpr {
         let variable = make_variable_text(i + 1, &tag);
-        let occurrences: usize = slots
-            .iter()
-            .skip(i + 1)
-            .map(|item| count_occurrences(heap, interner, &variable, *item))
-            .sum();
-        if occurrences < 2 {
-            let replacement = slots[i];
-            for slot in slots.iter_mut().skip(i + 1) {
-                *slot = replace_symbol(heap, interner, &variable, replacement, *slot);
+        // The only relevant counts are zero, one, and more than one.
+        // Keep the unique destination to avoid rebuilding unrelated slots.
+        let mut destination = None;
+        let mut repeated = false;
+        for (position, &item) in slots.iter().enumerate().skip(i + 1) {
+            match count_occurrences(heap, interner, &variable, item) {
+                0 => {}
+                1 if destination.is_none() => destination = Some(position),
+                _ => {
+                    repeated = true;
+                    break;
+                }
+            }
+        }
+        if !repeated {
+            if let Some(position) = destination {
+                let updated = replace_symbol(heap, interner, &variable, slots[i], slots[position]);
+                // Inlining joins two valid paths into a potentially deeper one.
+                check_derivative_graph(heap, updated)?;
+                slots[position] = updated;
             }
             slots[i] = ValueId::MISSING;
         } else {
@@ -1362,16 +1464,20 @@ pub fn deriv_primitive(
     }
     slots[pos] = sym(heap, interner, ".value");
 
-    let statements: Vec<ValueId> = slots
-        .into_iter()
-        .filter(|item| *item != ValueId::MISSING)
-        .collect();
-    let brace_head = sym(heap, interner, "{");
-    let items: Vec<(ValueId, ValueId)> = statements
-        .iter()
-        .map(|statement| (*statement, ValueId::NIL))
-        .collect();
-    let body = rebuild_language(heap, brace_head, &items);
+    let mut tail = ValueId::NIL;
+    for car in slots.into_iter().rev().filter(|&v| v != ValueId::MISSING) {
+        tail = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: tail,
+            tag: ValueId::NIL,
+        });
+    }
+    let car = sym(heap, interner, "{");
+    let body = heap.alloc(RObject::Language {
+        car,
+        cdr: tail,
+        tag: ValueId::NIL,
+    });
 
     // function.arg lattice exactly as C_deriv: logical TRUE substitutes the
     // name vector, a closure donates formals and environment, a character
@@ -1395,6 +1501,9 @@ pub fn deriv_primitive(
                 .iter()
                 .map(|v| interner.string_text(*v).to_string())
                 .collect();
+            if formal_names.iter().any(String::is_empty) {
+                return Err(condition("attempt to use zero-length variable name"));
+            }
             let mut formals = ValueId::NIL;
             for name in formal_names.iter().rev() {
                 let tag_sym = interner.intern_symbol(name);
@@ -1416,5 +1525,131 @@ pub fn deriv_primitive(
             }))
         }
         _ => Ok(heap.alloc(RObject::Expression(vec![body]))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derivative_graph_denies_deep_calls_and_spines_before_building() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let x = sym(&mut heap, &mut names, "x");
+        let mut nested = x;
+        let mut spine = ValueId::NIL;
+        for _ in 0..1024 {
+            nested = lang2(&mut heap, &mut names, "sin", nested);
+            spine = heap.alloc(RObject::Pairlist {
+                car: x,
+                cdr: spine,
+                tag: ValueId::NIL,
+            });
+        }
+        let wide = heap.alloc(RObject::Language {
+            car: x,
+            cdr: spine,
+            tag: ValueId::NIL,
+        });
+        let variables = string_constant(&mut heap, &mut names, "x");
+        let tag = string_constant(&mut heap, &mut names, ".expr");
+        let hessian = heap.alloc(RObject::Logical(vec![1]));
+        let before = heap.live_object_count();
+        for expr in [nested, wide] {
+            let request = DerivativeRequest {
+                expr,
+                names: variables,
+                function_arg: ValueId::NIL,
+                tag,
+                hessian,
+                global_env: ValueId::NIL,
+            };
+            assert_eq!(
+                deriv_primitive(&mut heap, &mut names, request),
+                Err(EvalError::NodeStackOverflow)
+            );
+            assert_eq!(
+                d_primitive(&mut heap, &mut names, expr, "x"),
+                Err(EvalError::NodeStackOverflow)
+            );
+            assert_eq!(heap.live_object_count(), before);
+        }
+        let result = d_primitive(&mut heap, &mut names, x, "x").unwrap();
+        assert!(is_one(&heap, result));
+    }
+
+    #[test]
+    fn derivative_graph_checks_the_generated_result_before_parenthesizing() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let x = sym(&mut heap, &mut names, "x");
+        let y = sym(&mut heap, &mut names, "y");
+        let xy = lang3(&mut heap, &mut names, "*", x, y);
+        let call = lang2(&mut heap, &mut names, "sin", xy);
+        // sin(x*y) uses five call/pairlist edges. cos(x*y)*y uses seven.
+        heap.limits.eval_stack_budget =
+            Some(r_core::eval::EVAL_STACK_RESERVE + 5 * DERIV_EDGE_BYTES);
+        check_derivative_graph(&heap, call).unwrap();
+        assert_eq!(
+            d_primitive(&mut heap, &mut names, call, "x"),
+            Err(EvalError::NodeStackOverflow)
+        );
+        heap.limits.eval_stack_budget = None;
+        let result = d_primitive(&mut heap, &mut names, call, "x").unwrap();
+        assert!(head_is(&heap, &names, result, "*"));
+    }
+
+    #[test]
+    fn derivative_graph_rejects_back_edges_but_allows_shared_operands() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let x = sym(&mut heap, &mut names, "x");
+        let call = lang2(&mut heap, &mut names, "sin", x);
+        let Some(&RObject::Language { cdr: cell, .. }) = heap.object(call) else {
+            unreachable!()
+        };
+        for (car, cdr) in [(call, ValueId::NIL), (x, cell)] {
+            *heap.object_mut(cell).unwrap() = RObject::Pairlist {
+                car,
+                cdr,
+                tag: ValueId::NIL,
+            };
+            assert_eq!(
+                d_primitive(&mut heap, &mut names, call, "x"),
+                Err(EvalError::TypeError("cyclic expression in derivative"))
+            );
+        }
+        *heap.object_mut(cell).unwrap() = RObject::Pairlist {
+            car: x,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        };
+        let shared = lang3(&mut heap, &mut names, "+", call, call);
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before);
+        assert_eq!(
+            d_primitive(&mut heap, &mut names, shared, "x"),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        assert_eq!(heap.payload_bytes(), before);
+        heap.limits.memory_cap_bytes = None;
+        let result = d_primitive(&mut heap, &mut names, shared, "x").unwrap();
+        assert!(head_is(&heap, &names, result, "+"));
+        assert!(head_is(&heap, &names, cadr(&heap, result), "cos"));
+        assert!(head_is(&heap, &names, caddr(&heap, result), "cos"));
+    }
+
+    #[test]
+    fn hessian_workspace_checks_overflow_and_joint_limit() {
+        let mut heap = Heap::new();
+        assert!(checked_derivative_workspace(&heap, usize::MAX, true).is_err());
+        assert!(checked_derivative_workspace(&heap, usize::MAX, false).is_err());
+        let bytes = 5 * (size_of::<usize>() + size_of::<ValueId>());
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + bytes - 1);
+        assert!(checked_derivative_workspace(&heap, 2, true).is_err());
+        assert_eq!(checked_derivative_workspace(&heap, 2, false).unwrap(), 0);
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + bytes);
+        assert_eq!(checked_derivative_workspace(&heap, 2, true).unwrap(), 3);
     }
 }

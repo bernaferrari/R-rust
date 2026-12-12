@@ -11,6 +11,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -30,35 +31,40 @@ fun DocumentTabs(
 ) {
     if (documents.isEmpty()) return
     val selected = documents.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
-    ScrollableTabRow(selectedTabIndex = selected, edgePadding = 4.dp) {
-        documents.forEach { document ->
-            val saveState = stringResource(
-                if (document.isDirty) R.string.document_unsaved_changes else R.string.document_saved
-            )
-            Tab(
-                selected = document.id == activeId,
-                onClick = { onSelect(document.id) },
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(document.name, maxLines = 1)
-                        if (document.isDirty) {
-                            Text(" •", modifier = Modifier.clearAndSetSemantics {})
-                        }
-                        if (documents.size > 1) {
-                            IconButton(
-                                onClick = { onClose(document) },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.document_close, document.name),
-                                )
+    // The Material indicator can recompose against the previous measurement.
+    // Recreate the row when its positions change in number, so a newly
+    // selected tab never indexes the shorter list of old positions.
+    key(documents.size) {
+        ScrollableTabRow(selectedTabIndex = selected, edgePadding = 4.dp) {
+            documents.forEach { document ->
+                val saveState = stringResource(
+                    if (document.isDirty) R.string.document_unsaved_changes else R.string.document_saved
+                )
+                Tab(
+                    selected = document.id == activeId,
+                    onClick = { onSelect(document.id) },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(document.name, maxLines = 1)
+                            if (document.isDirty) {
+                                Text(" •", modifier = Modifier.clearAndSetSemantics {})
+                            }
+                            if (documents.size > 1) {
+                                IconButton(
+                                    onClick = { onClose(document) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.document_close, document.name),
+                                    )
+                                }
                             }
                         }
-                    }
-                },
-                modifier = Modifier.padding(horizontal = 2.dp).semantics { stateDescription = saveState },
-            )
+                    },
+                    modifier = Modifier.padding(horizontal = 2.dp).semantics { stateDescription = saveState },
+                )
+            }
         }
     }
 }

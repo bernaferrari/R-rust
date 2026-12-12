@@ -31,6 +31,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -127,6 +128,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         val documents: List<EditorDocument>,
         val activeId: String,
         val consoleHistory: List<String>,
+        val completeSnapshot: Boolean = false,
     )
 
     private val context = application.applicationContext
@@ -144,7 +146,10 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
 
     private fun initialUiState(): RStudioUiState {
         val persisted = restoreEditorState()
-        val recovery = projects.restoreRecovery()?.let {
+        // Older versions kept a single draft keyed by display name, which
+        // is ambiguous for multiple untitled scripts. Once migrated, never
+        // overlay that draft on a newer tab snapshot.
+        val recovery = if (persisted.completeSnapshot) null else projects.restoreRecovery()?.let {
             RecoveryDraft(name = it.name, sourceUri = it.sourceUri, code = it.code)
         }
         return restoredEditorState(
@@ -172,20 +177,35 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                     isDirty = item.optBoolean("dirty"),
                 )
             }.ifEmpty { listOf(EditorDocument("untitled.R", "untitled.R", DEFAULT_CODE)) }
-            val historyJson = sessionPreferences.getString("consoleHistoryJson", null)
-            val history = if (historyJson != null) {
-                val historyArray = JSONArray(historyJson)
-                (0 until historyArray.length()).map { historyArray.getString(it) }
-            } else {
-                sessionPreferences.getStringSet("consoleHistory", emptySet()).orEmpty().toList()
-            }
-            PersistedEditorState(documents, sessionPreferences.getString("activeId", documents.first().id) ?: documents.first().id, history)
+            val history = runCatching {
+                val historyJson = sessionPreferences.getString("consoleHistoryJson", null)
+                if (historyJson != null) {
+                    val historyArray = JSONArray(historyJson)
+                    (0 until historyArray.length()).map { historyArray.getString(it) }
+                } else {
+                    sessionPreferences.getStringSet("consoleHistory", emptySet()).orEmpty().toList()
+                }
+            }.getOrDefault(emptyList())
+            PersistedEditorState(
+                documents,
+                sessionPreferences.getString("activeId", null) ?: documents.first().id,
+                history,
+                sessionPreferences.getBoolean("completeSnapshot", false),
+            )
         }.getOrElse {
             PersistedEditorState(listOf(EditorDocument("untitled.R", "untitled.R", DEFAULT_CODE)), "untitled.R", emptyList())
         }
     }
 
-    private fun persistEditorState(state: RStudioUiState) {
+    internal fun checkpoint() {
+        recoveryJob?.cancel()
+        recoveryJob = null
+        pendingSnapshot(_state.value).apply()
+    }
+
+    // Build the editor off-thread during normal typing, but only publish on
+    // Main. A cancelled debounce must never overwrite a newer checkpoint.
+    private fun pendingSnapshot(state: RStudioUiState): android.content.SharedPreferences.Editor {
         val array = JSONArray()
         state.documents.forEach { document ->
             array.put(JSONObject().apply {
@@ -199,11 +219,11 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         }
         val history = JSONArray()
         state.consoleHistory.forEach(history::put)
-        sessionPreferences.edit()
+        return sessionPreferences.edit()
+            .putBoolean("completeSnapshot", true)
             .putString("documents", array.toString())
             .putString("activeId", state.activeDocumentId)
             .putString("consoleHistoryJson", history.toString())
-            .apply()
     }
 
     init {
@@ -257,10 +277,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         recoveryJob = scope.launch {
             delay(500)
             val state = _state.value
-            withContext(Dispatchers.IO) {
-                projects.saveRecovery(state.currentFileName, state.currentDocumentUri, state.code)
-                persistEditorState(state)
-            }
+            withContext(Dispatchers.Default) { pendingSnapshot(state) }.apply()
         }
     }
 
@@ -321,10 +338,11 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     fun evaluateConsole(code: String) {
-        if (code.isBlank()) return
+        if (code.isBlank() || _state.value.isRunning) return
         _state.update { state ->
             state.copy(consoleHistory = (state.consoleHistory + code).takeLast(MAX_CONSOLE_HISTORY))
         }
+        checkpoint()
         runCode(code)
     }
 
@@ -343,7 +361,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 activeDocumentId = id,
             )
         }
-        persistEditorState(_state.value)
+        checkpoint()
         projects.clearRecovery()
     }
 
@@ -360,7 +378,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 errorMessage = null,
             )
         }
-        persistEditorState(_state.value)
+        checkpoint()
     }
 
     fun closeDocument(id: String) {
@@ -369,8 +387,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         val remaining = state.documents.filterNot { it.id == id }
         val next = remaining.firstOrNull { it.id == state.activeDocumentId } ?: remaining.last()
         _state.update { it.copy(documents = remaining, activeDocumentId = next.id) }
-        if (state.activeDocumentId == id) activateDocument(next.id)
-        persistEditorState(_state.value)
+        if (state.activeDocumentId == id) activateDocument(next.id) else checkpoint()
     }
 
     fun openScript(uri: Uri) {
@@ -391,7 +408,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                     activeDocumentId = id,
                 )
             }
-            persistEditorState(_state.value)
+            checkpoint()
             appendConsole("Opened script $name")
         }
     }
@@ -406,6 +423,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 }
                 val clearRecovery = _state.value.canClearRecovery(snapshot)
                 _state.update { it.completeDocumentSave(snapshot) }
+                checkpoint()
                 if (clearRecovery) withContext(Dispatchers.IO) { projects.clearRecovery() }
                 appendConsole("Saved script ${snapshot.name}")
                 return@runTask
@@ -427,6 +445,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                         projectFiles = created.project.files,
                     )
                 }
+                checkpoint()
                 if (clearRecovery) withContext(Dispatchers.IO) { projects.clearRecovery() }
                 appendConsole("Created project script ${created.file.name}")
                 return@runTask
@@ -444,6 +463,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                     savedLocalPath = saved.absolutePath,
                 )
             }
+            checkpoint()
             if (clearRecovery) withContext(Dispatchers.IO) { projects.clearRecovery() }
             appendConsole("Saved script ${saved.name}")
         }
@@ -452,13 +472,15 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     fun saveScriptTo(uri: Uri) {
         val snapshot = _state.value.activeSaveSnapshot()
         runTask("Exporting script...") {
-            withContext(Dispatchers.IO) {
-                context.contentResolver.openOutputStream(uri, "wt").use { output ->
-                    requireNotNull(output) { "Could not open destination file" }
-                    output.write(snapshot.code.toByteArray(Charsets.UTF_8))
-                }
-            }
+            val retained = withContext(Dispatchers.IO) { projects.exportScript(uri, snapshot.code) }
             val name = displayName(uri, snapshot.name).sanitizeFileName()
+            if (!retained) {
+                // A temporary export is a copy, not a new editable source.
+                // Keep the original tab and any unsaved changes recoverable.
+                checkpoint()
+                appendConsole("Exported a copy of $name. The original tab is unchanged.")
+                return@runTask
+            }
             val clearRecovery = _state.value.canClearRecovery(snapshot)
             _state.update {
                 it.completeDocumentSave(
@@ -469,6 +491,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                     status = "Exported $name",
                 )
             }
+            checkpoint()
             if (clearRecovery) withContext(Dispatchers.IO) { projects.clearRecovery() }
             appendConsole("Exported script $name")
         }
@@ -513,6 +536,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                     activeDocumentId = file.absolutePath,
                 )
             }
+            checkpoint()
             appendConsole("Opened script ${file.name}")
         }
     }
@@ -619,6 +643,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                     status = "Opened ${file.name}",
                 )
             }
+            checkpoint()
             appendConsole("Opened ${file.relativePath}")
         }
     }
@@ -1009,8 +1034,10 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     fun close() {
-        session.close()
+        checkpoint()
+        asyncOperation.reset()
         scope.cancel()
+        session.close()
     }
 
     private fun evaluate(code: String) {
@@ -1041,11 +1068,18 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
 
     private fun restoreProject() {
         scope.launch {
-            runCatching {
-                val project = withContext(Dispatchers.IO) { projects.restoreProject() } ?: return@runCatching
+            try {
+                val project = withContext(Dispatchers.IO) { projects.restoreProject() } ?: return@launch
                 activateProject(project)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Startup reconciliation is independent of the active operation.
+                // A revoked grant must not terminate a concurrently running job.
+                val message = "Could not restore project: ${error.message}"
+                _state.update { it.projectRestoreFailed(message) }
+                appendConsole("Error: $message")
             }
-                .onFailure { error -> markError("Could not restore project: ${error.message}") }
         }
     }
 

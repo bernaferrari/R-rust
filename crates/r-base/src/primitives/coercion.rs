@@ -342,8 +342,8 @@ pub fn coerce_logical(
         Some(RObject::String(values)) => values
             .iter()
             .map(|v| match interner.string_text(*v) {
-                "TRUE" | "T" | "true" => 1,
-                "FALSE" | "F" | "false" => 0,
+                "TRUE" | "T" | "True" | "true" => 1,
+                "FALSE" | "F" | "False" | "false" => 0,
                 _ => r_core::object::NA_INTEGER,
             })
             .collect(),
@@ -367,8 +367,13 @@ pub fn coerce_logical(
             "logical",
             i32::MIN,
             |heap, interner, id| {
-                let coerced = coerce_logical(heap, interner, id)?;
-                Ok(first_as_integer(heap, coerced))
+                // List elements are coerced as scalars. A nested
+                // list is not itself a logical vector, even at length one.
+                Ok(match scalar_as_logical(heap, interner, id) {
+                    0 => 0,
+                    r_core::object::NA_INTEGER => r_core::object::NA_INTEGER,
+                    _ => 1,
+                })
             },
         )?,
         _ => return Err(EvalError::TypeError("cannot coerce to logical").into()),
@@ -376,23 +381,22 @@ pub fn coerce_logical(
     Ok(heap.alloc(RObject::Logical(out)))
 }
 
-/// GNU retains scalar strings verbatim, including NA_character_.
-/// Every other value contributes a one-line deparse.
-fn list_character_element_text(
+/// coerceVectorList preserves each scalar CHARSXP, including its
+/// encoding and bytes. Only non-strings need a fresh deparse buffer.
+fn list_character_element(
     control: u32,
-    heap: &Heap,
-    interner: &SymbolInterner,
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
     value: ValueId,
-) -> Result<String, RSignal> {
+) -> Result<r_core::intern::InternedStr, EvalError> {
     if let Some(RObject::String(values)) = heap.object(value)
         && let [text] = values.as_slice()
     {
-        return Ok(interner.string_text(*text).to_string());
+        return Ok(*text);
     }
-    // GNU deparse1line_ex retains every line at MAX_Cutoff.
-    Ok(r_core::print::try_deparse_with_width_control(
-        heap, interner, value, true, 500, control,
-    )?)
+    let text =
+        r_core::print::try_deparse_with_width_control(heap, interner, value, true, 500, control)?;
+    interner.intern_owned_text(heap, text)
 }
 
 // STRSXP payloads use the heap's eight-byte accounting per label. Admit
@@ -447,17 +451,21 @@ pub fn coerce_character(
         while let Some(RObject::Pairlist { car, cdr, .. } | RObject::Language { car, cdr, .. }) =
             heap.object(cursor)
         {
+            let (car, next) = (*car, *cdr);
             // A call head is printed without argument-position backticks.
             let label = if cursor == value
                 && matches!(heap.object(value), Some(RObject::Language { .. }))
-                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+                && let Some(RObject::Symbol { name, .. }) = heap.object(car)
             {
-                interner.symbol_name(*name).to_string()
+                let name = interner.symbol_name(*name);
+                heap.check_allocation(name.len(), 1)?;
+                let text = name.to_owned();
+                interner.intern_owned_text(heap, text)?
             } else {
-                list_character_element_text(0, heap, interner, *car)?
+                list_character_element(0, heap, interner, car)?
             };
-            cursor = *cdr;
-            out.push(interner.intern_owned_text(heap, label)?);
+            cursor = next;
+            out.push(label);
         }
         drop(reservation);
         return Ok(heap.alloc(RObject::String(out)));
@@ -632,13 +640,13 @@ pub(super) fn coerce_character_storage(
                 else {
                     return Err(EvalError::TypeError("invalid list").into());
                 };
-                let text = list_character_element_text(
+                let item = items[index];
+                gathered.push(list_character_element(
                     r_core::print::NICE_NAMES,
                     heap,
                     interner,
-                    items[index],
-                )?;
-                gathered.push(interner.intern_owned_text(heap, text)?);
+                    item,
+                )?);
             }
             drop(reservation);
             return Ok(heap.alloc(RObject::String(gathered)));
@@ -1702,4 +1710,50 @@ pub(super) fn coerce_symbol(
     }
     let symbol = interner.intern_symbol(if name == "\0NA" { "NA" } else { &name });
     Ok(heap.install_symbol_object(symbol, ValueId::NIL, ValueId::NIL))
+}
+
+#[cfg(test)]
+mod list_character_tests {
+    use super::*;
+    use r_core::intern::EncMark;
+
+    #[test]
+    fn scalar_strings_reuse_their_exact_handles_with_only_output_space() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let bytes = interner.intern_bytes_marked(&[0xe9, 0xff], EncMark::Bytes);
+        let latin = interner.intern_bytes_marked(&[0xe9, 0xff], EncMark::Latin1);
+        let long = interner.intern_string(&"x".repeat(4096));
+        let na = interner.intern_string("\0NA");
+        for id in [bytes, latin, long, na] {
+            let scalar = heap.alloc(RObject::String(vec![id]));
+            for body in [
+                RObject::List(vec![scalar]),
+                RObject::Expression(vec![scalar]),
+                RObject::Pairlist {
+                    car: scalar,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                },
+            ] {
+                let value = heap.alloc(body);
+                let before = heap.payload_bytes();
+                heap.limits.memory_cap_bytes = Some(before + 7);
+                assert!(matches!(
+                    coerce_character(&mut heap, &mut interner, value),
+                    Err(RSignal::Error(EvalError::TypeError(
+                        "memory limit exceeded"
+                    )))
+                ));
+                assert_eq!(heap.payload_bytes(), before);
+                heap.limits.memory_cap_bytes = Some(before + 8);
+                let output = coerce_character(&mut heap, &mut interner, value).unwrap();
+                assert!(
+                    matches!(heap.object(output),Some(RObject::String(v)) if v.as_slice()==[id])
+                );
+                assert_eq!(heap.payload_bytes(), before + 8);
+                heap.limits.memory_cap_bytes = None;
+            }
+        }
+    }
 }

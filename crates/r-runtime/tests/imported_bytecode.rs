@@ -150,3 +150,166 @@ stopifnot(identical(f(7L), 7L), is.null(g(1L)[[2L]]))
         )
         .unwrap();
 }
+
+const VECTOR_SETTER: &[u8] =
+    include_bytes!("fixtures/gnu-bytecode-vecsubassign2/vecsubassign2.rds");
+
+// Edit a code word in the XDR stream. The retained source and constant pool
+// are untouched, so interpreting the source cannot satisfy the mutation tests.
+fn replace_word(index: usize, value: i32) -> Vec<u8> {
+    let mut payload = VECTOR_SETTER.to_vec();
+    let header = [12_i32, 20, 1, 61].map(i32::to_be_bytes).concat();
+    let start = payload
+        .windows(header.len())
+        .position(|b| b == header)
+        .unwrap()
+        + index * 4;
+    payload[start..start + 4].copy_from_slice(&value.to_be_bytes());
+    payload
+}
+
+#[test]
+fn compiled_double_bracket_replacement_preserves_dispatch_visibility_and_order() {
+    let mut session = Session::new();
+    install(&mut session, "f", VECTOR_SETTER);
+    install(
+        &mut session,
+        "single",
+        include_bytes!("fixtures/gnu-bytecode-subassignment/double.rds"),
+    );
+    session
+        .eval_script(
+            r#"
+original <- list(a=1L,b=2L)
+stopifnot(identical(f(original,2L,9L),list(a=1L,b=9L)),
+          identical(original,list(a=1L,b=2L)),
+          identical(f(c(1L,2L),1L,8L),c(8L,2L)),
+          identical(f(original,"b",NULL),list(a=1L)),
+          identical(f(original,2L,quote(a+b)),list(a=1L,b=quote(a+b))),
+          identical(withVisible(single(original,quote(y))),list(value=quote(y),visible=FALSE)))
+order <- character()
+record <- function(label, x) { order <<- c(order,label); invisible(gc()); x }
+z <- f(record("lhs", original),record("index",2L),record("rhs",8L))
+stopifnot(identical(order,c("rhs","lhs","index")),identical(z,list(a=1L,b=8L)))
+'[[<-.probe' <- function(x,i,value) {
+    invisible(gc())
+    list(substitute(x),substitute(i),substitute(value),value)
+}
+obj <- structure(list(1),class="probe")
+stopifnot(identical(f(obj,stop("lazy"),2L),list(quote(`*tmp*`),quote(i),quote(v),2L)))
+stopifnot(identical(tryCatch(f(original,,1L),error=conditionMessage),"missing subscript"))
+"#,
+        )
+        .unwrap();
+    for (name, index, value) in [
+        ("rhs", 2, 6),
+        ("idx", 9, 1),
+        ("result", 16, 1),
+        ("lit", 1, 16),
+        ("key", 8, 16),
+    ] {
+        install(&mut session, name, &replace_word(index, value));
+    }
+    session
+        .eval_script(
+            r#"
+invisible(compiler::enableJIT(0L))
+stopifnot(identical(body(f),body(rhs)),identical(body(f),body(idx)),
+          identical(rhs(original,2L,stop("unused")),list(a=1L,b=2L)),
+          identical(idx(original,stop("unused"),1L),list(a=1L,b=2L)),
+          identical(result(original,1L,9L),9L),
+          identical(lit(original,2L,stop("unused")),list(a=1L,b=quote(v))),
+          identical(key(original,stop("unused"),9L),list(a=1L,b=2L,i=9L)))
+invisible(gc())
+invisible(compiler::enableJIT(3L))
+g <- unserialize(serialize(rhs,NULL))
+stopifnot(identical(g(c(5L,6L),2L,stop("unused")),c(5L,2L)))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn compiled_double_bracket_rejects_empty_stack_bad_joins_and_constants_before_forcing() {
+    let mut session = Session::new();
+    for (index, value) in [
+        (1, 111),
+        (1, 108),
+        (7, 11),
+        (7, 13),
+        (7, -1),
+        (7, i32::MAX),
+        (6, -1),
+        (9, i32::MAX),
+        (11, 1),
+        (13, 0),
+    ] {
+        install(&mut session, "bad", &replace_word(index, value));
+        session
+            .eval_script(
+                r#"
+touched <- FALSE
+msg <- tryCatch(bad(list(1L), 1L, { touched <<- TRUE; 7L }), error=conditionMessage)
+stopifnot(identical(msg,"invalid byte code constant"), !touched)
+"#,
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn imported_numeric_switch_merges_shadowed_call_and_direct_no_match() {
+    let mut session = Session::new();
+    let bytes = include_bytes!("fixtures/gnu-bytecode-calls/switch-merge.rds");
+    install(&mut session, "f", bytes);
+    session
+        .eval_script(
+            r#"
+hits <- 0L
+shadow <- function(msg) {
+    stopifnot(identical(msg, "empty alternative in numeric switch"))
+    invisible(gc())
+    hits <<- hits + 1L
+    27L
+}
+stopifnot(identical(withVisible(f(1L, shadow)), list(value=NULL, visible=TRUE)),
+          identical(f(2, stop("lazy")), 2L), is.null(f(3L, shadow)),
+          identical(f(as.raw(2), shadow), 2L), hits == 1L,
+          identical(tryCatch(f(1L, base::stop), error=conditionMessage),
+                    "empty alternative in numeric switch"),
+          identical(tryCatch(f("a", shadow), error=conditionMessage),
+                    "numeric EXPR required for 'switch' without named alternatives"))
+g <- unserialize(serialize(f, NULL))
+stopifnot(identical(.Internal(disassemble(.Internal(bodyCode(f))))[[2L]],
+                    .Internal(disassemble(.Internal(bodyCode(g))))[[2L]]),
+          is.null(g(1L, shadow)), hits == 2L, identical(g(2L, shadow), 2L))
+"#,
+        )
+        .unwrap();
+    let needle = [12_i32, 20, 1, 102].map(i32::to_be_bytes).concat();
+    let offset = bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .unwrap();
+    // At pc 14, POP would work after the synthetic call, but underflow
+    // on the direct no-match branch. Also reject jumps into operands and
+    // bad constants before evaluating the selector.
+    for (index, value) in [(14, 4_i32), (16, 22), (20, i32::MAX), (11, -1)] {
+        let mut corrupt = bytes.to_vec();
+        let start = offset + 4 * index;
+        corrupt[start..start + 4].copy_from_slice(&value.to_be_bytes());
+        install(&mut session, "bad", &corrupt);
+        session
+            .eval_script(
+                r#"
+touched <- FALSE
+msg <- tryCatch(bad({ touched <<- TRUE; 1L }, base::stop), error=conditionMessage)
+stopifnot(identical(msg, "invalid byte code constant"), !touched)
+"#,
+            )
+            .unwrap();
+    }
+    session
+        .eval_script("stopifnot(identical(f(2L, shadow), 2L), hits == 2L)")
+        .unwrap();
+}

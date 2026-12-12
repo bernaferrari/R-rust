@@ -29,10 +29,14 @@ internal fun restoredEditorState(
         .activateEditorDocument(restored.first { it.id == validActiveId }, restored)
     if (recovery == null) return state
 
-    val matching = state.documents.firstOrNull { document ->
+    val candidates = state.documents.filter { document ->
         recovery.sourceUri?.let { it == document.sourceUri }
             ?: (document.sourceUri == null && document.name == recovery.name)
     }
+    // A legacy name-only draft may refer to any untitled tab. Keep each
+    // distinct revision rather than guessing which one to overwrite.
+    if (candidates.any { it.code == recovery.code && it.isDirty }) return state
+    val matching = candidates.singleOrNull()
     val recovered = EditorDocument(
         id = matching?.id ?: uniqueRecoveryId(recovery, state.documents),
         name = recovery.name,
@@ -118,6 +122,9 @@ internal fun RStudioUiState.isCurrent(snapshot: EditorSaveSnapshot): Boolean =
 
 internal fun RStudioUiState.canClearRecovery(snapshot: EditorSaveSnapshot): Boolean =
     activeDocumentId == snapshot.documentId && isCurrent(snapshot)
+
+internal fun RStudioUiState.projectRestoreFailed(message: String): RStudioUiState =
+    if (isRunning) this else copy(status = "Error", errorMessage = message)
 
 internal fun RStudioUiState.reconcileProjectDocuments(files: List<ProjectFile>): RStudioUiState {
     val byUri = files.associateBy(ProjectFile::uri)

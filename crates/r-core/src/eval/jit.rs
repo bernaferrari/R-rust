@@ -63,6 +63,8 @@ pub(super) struct Instruction {
 
 #[derive(Debug)]
 enum Op {
+    Switch(Box<imported::switch::Switch>),
+    Subassign2(Box<imported::subassign2::Assignment>),
     InvalidBytecode,
     Constant,
     Variable(SymId),
@@ -402,6 +404,8 @@ pub(super) fn execute(
     env: ValueId,
 ) -> EvalResult {
     match &code.op {
+        Op::Switch(plan) => plan.execute(heap, names, env),
+        Op::Subassign2(codelet) => codelet.execute(heap, names, env, code.source),
         Op::InvalidBytecode => {
             Err(EvalError::Condition("invalid byte code constant".into()).into())
         }
@@ -418,7 +422,9 @@ pub(super) fn execute(
                 _ => None,
             };
             match action {
-                Action::Promises(promises) if !primitive.is_some_and(imported::is_special) => {
+                Action::Promises(promises)
+                    if !primitive.is_some_and(crate::primitive_ids::PrimitiveId::is_special) =>
+                {
                     let roots = heap.eval.eval_roots.frame();
                     roots.protect(callee);
                     let actuals =

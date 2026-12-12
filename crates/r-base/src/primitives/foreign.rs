@@ -2259,6 +2259,51 @@ fn dispatch_foreign(
             let routine_value = eval(heap, interner, operands[0], caller_env)?;
             let routine = force_if_promise(heap, interner, routine_value)?;
             if let Some(registration) = native_registration_of(heap, routine) {
+                if registration.package == "utils"
+                    && matches!(registration.symbol, "Rprof" | "Rprofmem")
+                {
+                    // GNU's disabled do_Rprof and do_Rprofmem are registered
+                    // routines. .External still evaluates the actuals first,
+                    // without inspecting, materializing or opening a filename.
+                    let roots = heap.eval.eval_roots.frame();
+                    for (index, &expr) in operands.iter().enumerate().skip(1) {
+                        if expr == ValueId::MISSING {
+                            return Err(EvalError::Condition(format!(
+                                "argument {} is empty",
+                                index + 1
+                            ))
+                            .into());
+                        }
+                        let value = eval(heap, interner, expr, caller_env)?;
+                        roots.protect(force_if_promise(heap, interner, value)?);
+                    }
+                    return Err(EvalError::TypeError(if registration.symbol == "Rprof" {
+                        "R profiling is not available on this system"
+                    } else {
+                        "memory profiling is not available on this system"
+                    })
+                    .into());
+                }
+                if registration.package == "stats"
+                    && registration.interface == "External"
+                    && matches!(registration.symbol, "doD" | "deriv")
+                {
+                    if operands.len() - 1 != registration.arity as usize {
+                        return Err(incorrect_foreign_count(
+                            registration.symbol,
+                            operands.len() - 1,
+                            registration.arity as usize,
+                        ));
+                    }
+                    let roots = heap.eval.eval_roots.frame();
+                    roots.protect(args);
+                    return stats_native::derivative_external(
+                        heap,
+                        interner,
+                        &operands[1..],
+                        caller_env,
+                    );
+                }
                 if registration.package == "graphics"
                     && matches!(registration.symbol, "C_convertX" | "C_convertY")
                 {

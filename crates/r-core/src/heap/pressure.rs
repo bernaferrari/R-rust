@@ -3,16 +3,35 @@
 use super::{Heap, state::Uncaught};
 use crate::eval::EvalError;
 
-/// The owner of a suspended diagnostic may be outside the heap while
-/// handlers run. Keep the charge tied to that arena even across swaps.
+pub type DiagnosticCharge = WorkspaceCharge;
+
+/// A buffer can outlive the call or the heap which admitted it. Retain
+/// only its arena's counter, so even after swaps Drop debits that owner.
 #[derive(Debug)]
 #[must_use]
-pub struct DiagnosticCharge {
+pub struct WorkspaceCharge {
     owner: std::rc::Rc<std::cell::Cell<usize>>,
     bytes: usize,
 }
 
-impl DiagnosticCharge {
+impl WorkspaceCharge {
+    pub(crate) fn resize(&mut self, heap: &mut Heap, bytes: usize) -> Result<(), EvalError> {
+        assert!(std::rc::Rc::ptr_eq(
+            &self.owner,
+            &heap.arena.workspace_bytes
+        ));
+        if bytes > self.bytes {
+            heap.check_allocation(bytes - self.bytes, 1)?;
+        }
+        let next = (self.owner.get() - self.bytes)
+            .checked_add(bytes)
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        self.owner.set(next);
+        self.bytes = bytes;
+        heap.arena.peak_payload_bytes = heap.arena.peak_payload_bytes.max(heap.payload_bytes());
+        Ok(())
+    }
+
     /// One aggregate per originating arena suffices for the interner.
     pub(crate) fn retain_in(mut self, charges: &mut Vec<Self>) {
         if let Some(current) = charges
@@ -26,7 +45,7 @@ impl DiagnosticCharge {
     }
 }
 
-impl Drop for DiagnosticCharge {
+impl Drop for WorkspaceCharge {
     fn drop(&mut self) {
         self.owner.set(self.owner.get() - self.bytes);
     }
@@ -34,15 +53,16 @@ impl Drop for DiagnosticCharge {
 
 impl Heap {
     pub fn reserve_diagnostic(&mut self, bytes: usize) -> Result<DiagnosticCharge, EvalError> {
-        self.check_allocation(bytes, 1)?;
-        let owner = self.arena.diagnostic_bytes.clone();
-        let next = owner
-            .get()
-            .checked_add(bytes)
-            .ok_or(EvalError::TypeError("allocation is too large"))?;
-        owner.set(next);
-        self.arena.peak_payload_bytes = self.arena.peak_payload_bytes.max(self.payload_bytes());
-        Ok(DiagnosticCharge { owner, bytes })
+        self.reserve_workspace(bytes)
+    }
+
+    pub(crate) fn reserve_workspace(&mut self, bytes: usize) -> Result<WorkspaceCharge, EvalError> {
+        let mut charge = WorkspaceCharge {
+            owner: self.arena.workspace_bytes.clone(),
+            bytes: 0,
+        };
+        charge.resize(self, bytes)?;
+        Ok(charge)
     }
 
     /// No charge is needed between frames while the signal simply moves.
@@ -250,7 +270,7 @@ impl Heap {
         // from the owner so replacing or dropping it cannot strand a charge.
         self.arena
             .payload_bytes
-            .saturating_add(self.arena.diagnostic_bytes.get())
+            .saturating_add(self.arena.workspace_bytes.get())
             .saturating_add(self.math.rank_cache_bytes())
     }
 
@@ -270,7 +290,7 @@ impl Heap {
             .memory_cap_bytes
             .unwrap_or(usize::MAX)
             .saturating_sub(self.arena.payload_bytes)
-            .saturating_sub(self.arena.diagnostic_bytes.get())
+            .saturating_sub(self.arena.workspace_bytes.get())
             .checked_sub(output)
             .ok_or(EvalError::TypeError("memory limit exceeded"))?;
         let result = self.math.with_rank_limit(available, calculate);
@@ -540,11 +560,11 @@ mod retained_error_tests {
         heap.eval.exit_handlers.insert(frame, handlers);
         heap.eval.primitive_dispatcher = Some(|heap, _, id, _, _| match id {
             LENGTH => {
-                assert_eq!(heap.arena.diagnostic_bytes.get(), 8);
+                assert_eq!(heap.arena.workspace_bytes.get(), 8);
                 Err(EvalError::Condition("new".to_string()).into())
             }
             ABS => {
-                assert_eq!(heap.arena.diagnostic_bytes.get(), 3);
+                assert_eq!(heap.arena.workspace_bytes.get(), 3);
                 Ok(ValueId::NIL)
             }
             _ => panic!("unexpected primitive"),
@@ -554,7 +574,7 @@ mod retained_error_tests {
             finish_closure_activation(&mut heap, &mut names, frame, outcome),
             Err(RSignal::Error(EvalError::Condition("new".to_string())))
         );
-        assert_eq!(heap.arena.diagnostic_bytes.get(), 0);
+        assert_eq!(heap.arena.workspace_bytes.get(), 0);
     }
 }
 
