@@ -99,6 +99,9 @@ format.data.frame <- function(x, ..., justify = "none", cut.names = TRUE)
 
 format <- function(x, ...) UseMethod("format")
 format.default <- function(x, ...) {
+    if (is.function(x) || is.call(x) || is.expression(x))
+        return(deparse(x, backtick = TRUE))
+    if (is.name(x)) return(deparse(x, backtick = FALSE))
     if (!is.complex(x)) return(.Internal(format(x, ...)))
     .format_complex(x, ...)
 }

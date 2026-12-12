@@ -414,29 +414,41 @@ pub(super) fn gctorture_builtin(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    extended: bool,
 ) -> EvalResult {
-    // Missing argument defaults TRUE exactly as GNU's formals;
-    // the return is always the prior state.
-    let raw = raw_args(heap, args);
-    let prior = heap.arena.gctorture_state;
-    let setting = if raw.is_empty() {
-        Some(true)
+    let (gap, wait) = if extended {
+        // inhibit_release is evaluated even without a PROTECTCHECK build.
+        let slots = bind_formals(
+            heap,
+            interner,
+            args,
+            caller_env,
+            &["step", "wait", "inhibit_release"],
+        )?;
+        let step = slots[0].ok_or(EvalError::TypeError(
+            "argument \"step\" is missing, with no default",
+        ))?;
+        (
+            first_integer_like_gnu(heap, step),
+            slots[1].map_or(0, |value| first_integer_like_gnu(heap, value)),
+        )
     } else {
-        let v = eval(heap, interner, raw[0], caller_env)?;
-        match heap.object(v) {
-            Some(RObject::Logical(vals)) => {
-                match vals.first().copied().unwrap_or(r_core::object::NA_INTEGER) {
-                    r_core::object::NA_INTEGER => None,
-                    x => Some(x != 0),
-                }
-            }
-            _ => None,
-        }
+        let slots = bind_formals(heap, interner, args, caller_env, &["on"])?;
+        (
+            slots[0].map_or(1, |value| first_integer_like_gnu(heap, value)),
+            0,
+        )
     };
-    if let Some(s) = setting {
-        heap.arena.gctorture_state = s;
+    let prior = heap.arena.gctorture_gap;
+    if gap >= 0 {
+        heap.arena.gctorture_gap = gap;
+        heap.arena.gctorture_wait = if gap > 0 && wait > 0 { wait } else { gap };
     }
-    Ok(heap.alloc(RObject::Logical(vec![prior as i32])))
+    Ok(heap.alloc(if extended {
+        RObject::Integer(vec![prior])
+    } else {
+        RObject::Logical(vec![i32::from(prior > 0)])
+    }))
 }
 
 pub(super) fn get_option_builtin(

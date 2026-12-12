@@ -3101,18 +3101,8 @@ fn call_primitive_cold(
         }
         CSTACK_INFO => evaluation::cstack_info_builtin(heap, interner),
         EXTSOFTVERSION => system::extsoftversion_builtin(heap, interner),
-        GCTORTURE => options::gctorture_builtin(heap, interner, args, caller_env),
-        GCTORTURE2 => {
-            if args == ValueId::NIL || matches!(heap.object(args), Some(RObject::Nil) | None) {
-                return Err(
-                    EvalError::TypeError("argument \"step\" is missing, with no default").into(),
-                );
-            }
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let prior = heap.arena.gctorture2_step;
-            heap.arena.gctorture2_step =
-                first_real(heap, operands[0]).map_err(RSignal::from)? as i32;
-            Ok(heap.alloc(RObject::Integer(vec![prior])))
+        GCTORTURE | GCTORTURE2 => {
+            options::gctorture_builtin(heap, interner, args, caller_env, id == GCTORTURE2)
         }
         IS_DATA_FRAME => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;

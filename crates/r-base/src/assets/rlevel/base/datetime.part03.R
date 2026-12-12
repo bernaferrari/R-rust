@@ -38,17 +38,22 @@ difftime <- function(time1, time2, tz,
            "weeks" = .difftime(z / (7 * 86400), units = "weeks"))
 }
 
-# GNU's as.difftime exactly — the numeric path requiring explicit units.
-as.difftime <- function(tim, format = "%X", units = "auto", tz = "UTC") {
+as.difftime <- function(tim, format = "%X", units = "auto", tz = "UTC")
+{
     if (inherits(tim, "difftime")) return(tim)
-    if (!is.numeric(tim)) stop("'tim' is not character or numeric")
-    nms <- names(tim)
-    tim <- as.double(tim)
-    names(tim) <- nms
-    if (units == "auto") stop("need explicit units for numeric conversion")
-    if (!(units %in% c("secs", "mins", "hours", "days", "weeks")))
-        stop("invalid units specified")
-    .difftime(tim, units = units)
+    if (is.character(tim)) {
+        difftime(strptime(tim, format = format),
+                 strptime("0:0:0", format = "%X"), units = units, tz = tz)
+    } else {
+        if (!is.numeric(tim)) stop("'tim' is not character or numeric")
+        nms <- names(tim)
+        tim <- as.double(tim)
+        names(tim) <- nms
+        if (units == "auto") stop("need explicit units for numeric conversion")
+        if (!(units %in% c("secs", "mins", "hours", "days", "weeks")))
+            stop("invalid units specified")
+        .difftime(tim, units = units)
+    }
 }
 
 format.difftime <- function(x, ..., with.units = TRUE)

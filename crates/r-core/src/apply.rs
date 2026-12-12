@@ -533,6 +533,47 @@ pub fn resolve_apply_function(
     }
 }
 
+/// GNU's lapply and vapply wrappers convert objects through as.list before
+/// extracting elements. A method can change the length, names and values.
+/// Keep the lazy extraction plan for ordinary vectors.
+pub fn apply_input(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -> EvalResult {
+    if crate::attrib::get_attrib(heap, interner, x, "class").is_none() {
+        return Ok(x);
+    }
+
+    // Evaluate as.list(X) in a base closure frame. The temporary binding
+    // avoids evaluating X twice, preserves substitute(x) and keeps a masked
+    // workspace generic from replacing base's generic.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(x);
+    let base = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)
+        .ok_or_else(|| EvalError::UnboundFunction("as.list".into()))?;
+    let env = roots.protect(crate::env::new_environment(heap, base));
+    let name = interner.intern_symbol("X");
+    crate::env::define(heap, env, name, x).map_err(|_| EvalError::UnboundVariable("X".into()))?;
+    let input = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+    let head = heap.install_symbol_object(
+        interner.intern_symbol("as.list"),
+        ValueId::NIL,
+        ValueId::NIL,
+    );
+    let args = heap.alloc(RObject::Pairlist {
+        car: input,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let call = roots.protect(heap.alloc(RObject::Language {
+        car: head,
+        cdr: args,
+        tag: ValueId::NIL,
+    }));
+    let result = eval(heap, interner, call, env)?;
+    force_if_promise(heap, interner, result)
+}
+
 /// The lapply extent proper — outlined from the attribution wrapper so the
 /// restore discipline reads exactly as the dispatch lattice's own.
 fn lapply_extent(
@@ -548,10 +589,9 @@ fn lapply_extent(
     // sits in the accumulator, so each operand enters the frame the moment
     // it is produced rather than after the pair completes.
     let operands = crate::prim::eval_args_rooted(heap, interner, args, caller_env, 2, frame)?;
-    let x = operands[0];
     let fun = resolve_apply_function(heap, interner, operands[1], caller_env)?;
-    frame.protect(x);
     frame.protect(fun);
+    let x = frame.protect(apply_input(heap, interner, operands[0])?);
     // GNU's variadic forwarding exactly — the trailing operands ride every
     // application behind the element exactly as lapply's ... arranges,
     // their tags carrying the named matching lattice. lapply consumes no

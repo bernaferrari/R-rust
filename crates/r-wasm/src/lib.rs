@@ -191,6 +191,12 @@ impl WasmRSession {
             max_alloc_bytes: 64 * 1024 * 1024,
             max_arena_nodes: 500_000,
         });
+        // Wasm's linear-memory stack excludes engine call frames. In V8
+        // recursive calls can exhaust the engine stack before the native
+        // default budget triggers. Bound measured descent independently
+        // of the host depth limit, reserving room to unwind into tryCatch.
+        #[cfg(target_arch = "wasm32")]
+        inner.set_eval_stack_budget(Some(r_runtime::value::eval::EVAL_STACK_RESERVE + 96 * 1024));
         Ok(WasmRSession { inner: Some(inner) })
     }
 

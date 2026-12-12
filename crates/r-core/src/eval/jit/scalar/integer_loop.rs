@@ -34,8 +34,7 @@ pub(in crate::eval::jit) fn run(
         || [counter, target].contains(&assign_symbol)
         || heap.limits.eval_depth + 1 + usize::from(brace.is_some()) + assignment.rhs_depth
             > eval_depth_ceiling(heap)
-        || heap.arena.gctorture_state
-        || heap.arena.gctorture2_step > 0
+        || heap.arena.gctorture_gap > 0
         || heap.arena.gc_requested
         || heap.gc_pressure()
         // Leave headroom for both published values and the counter of

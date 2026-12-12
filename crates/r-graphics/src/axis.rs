@@ -531,6 +531,7 @@ pub fn axis_primitive(
     if n == 0 || axt == "n" {
         return Ok(ValueId::NIL);
     }
+    heap.graphics.begin_drawing();
     let result = heap.alloc(RObject::Real(at.clone()));
     // coerceVector/duplicate keep the supplied at's attributes; the
     // in-place sort leaves them unpermuted.

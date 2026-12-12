@@ -159,6 +159,27 @@ for (let generation = 0; generation < 2; generation++) {
       console.log(JSON.stringify({ phase: 'public-contract', generation, source,
         elapsed_ms: performance.now() - started, status: matched && recovered ? 'pass' : 'fail' }));
     }
+    check('recursion unwinds through R handlers and the session remains usable', () => {
+      assert.equal(session.eval_checked(`
+        recurse <- function() recurse()
+        tryCatch(recurse(), error = function(e) cat(conditionMessage(e)))
+      `), 'node stack overflow');
+      assert.equal(session.eval_checked('1 + 1'), '[1] 2\n');
+      session.eval_checked(`
+        setClass("RecursiveShow", slots = c(value = "numeric"))
+        setMethod("show", "RecursiveShow", function(object) print(object))
+        obj <- new("RecursiveShow", value = 1)
+      `);
+      const recursiveShow = 'tryCatch(show(obj), error = function(e) cat(conditionMessage(e)))';
+      assert.match(session.eval_checked(recursiveShow), /node stack overflow/);
+      session.eval_checked('oldLimits <- options(expressions = 40)');
+      try {
+        assert.match(session.eval_checked(recursiveShow), /evaluation nested too deeply/);
+      } finally {
+        session.eval_checked('options(oldLimits)');
+      }
+      assert.equal(session.eval_checked('1 + 1'), '[1] 2\n');
+    });
     check('GNU XZ workspace, denial and retry', () => {
       const input = readFileSync(resolve(root, 'crates/r-base/tests/fixtures/gnu-large-window.rda'));
       const damaged = Buffer.from(input);

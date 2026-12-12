@@ -7,6 +7,15 @@ use crate::object::{RObject, Slot};
 impl Heap {
     pub fn alloc(&mut self, body: RObject) -> ValueId {
         self.arena.allocations_since_gc += 1;
+        // An allocation may still hold unrooted Rust temporaries. Request a
+        // round now and let the evaluator service it at a rooted boundary.
+        if self.arena.gctorture_wait > 0 {
+            self.arena.gctorture_wait -= 1;
+            if self.arena.gctorture_wait == 0 {
+                self.arena.gc_requested = true;
+                self.arena.gctorture_wait = self.arena.gctorture_gap;
+            }
+        }
         self.admit_payload(payload_estimate(&body));
         // Weakref allocation is registration exactly as GNU's NewWeakRef:
         // a live key enters the heap-owned ordering table before the object

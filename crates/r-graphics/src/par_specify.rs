@@ -188,7 +188,7 @@ fn reals(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<f64> {
     }
 }
 
-fn integers(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<i32> {
+pub(crate) fn integers(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<i32> {
     match heap.object(value) {
         Some(RObject::Integer(v) | RObject::Logical(v)) => v.clone(),
         _ => reals(heap, interner, value)
@@ -310,13 +310,23 @@ pub(crate) fn lty_name(
     interner: &SymbolInterner,
     value: ValueId,
 ) -> Result<String, RSignal> {
+    lty_at(heap, interner, value, 0)
+}
+
+pub(crate) fn lty_at(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    index: usize,
+) -> Result<String, RSignal> {
     let invalid = || RSignal::Error(EvalError::Condition("invalid line type".to_string()));
     let code: u32 = match heap.object(value) {
         Some(RObject::String(values)) => {
             let text = values
-                .first()
+                .get(index)
                 .map(|s| interner.string_text(*s))
                 .ok_or_else(invalid)?;
+            let text = if text == "\0NA" { "NA" } else { text };
             if let Some((_, code)) = LTY_NAMES.iter().find(|(name, _)| *name == text) {
                 *code
             } else {
@@ -345,8 +355,10 @@ pub(crate) fn lty_name(
                 code
             }
         }
-        Some(RObject::Integer(_) | RObject::Logical(_) | RObject::Real(_)) => {
-            let x = as_real(heap, interner, value);
+        Some(object) => {
+            let x = r_core::altrep::real_elt(object, index)
+                .or_else(|| r_core::altrep::int_elt(object, index).map(f64::from))
+                .ok_or_else(invalid)?;
             if !x.is_finite() || x < 0.0 {
                 return Err(invalid());
             }

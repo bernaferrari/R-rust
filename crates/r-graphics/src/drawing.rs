@@ -98,7 +98,7 @@ pub fn lines_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
+    use r_graphics_engine::{DrawOperation, Path, PathCommand};
     if !heap.graphics.frame_started() {
         return Err(RSignal::Error(EvalError::Condition(
             "plot.new has not been called yet".to_string(),
@@ -116,13 +116,12 @@ pub fn lines_primitive(
         roots.protect(value);
     }
     let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None, None)?;
+    let styles = LineStyles::new(heap, interner, slots[3], slots[4])?;
+    heap.graphics.begin_drawing();
     if coords.x.is_empty() {
         return Ok(ValueId::NIL);
     }
-    let color = match slots[2] {
-        Some(v) => resolve_rcolor(heap, interner, v, 0).unwrap_or(Color::BLACK),
-        None => Color::BLACK,
-    };
+    let color = line_color(heap, interner, slots[2], 0);
     let mut commands = Vec::new();
     let mut pen_up = true;
     for (x, y) in coords.x.into_iter().zip(coords.y) {
@@ -139,11 +138,14 @@ pub fn lines_primitive(
         }
     }
     if !commands.is_empty() {
-        let lwd = slots[4].and_then(|v| first_numeric(heap, v));
-        let lty = slots[3].and_then(|v| lty_of_value(heap, interner, v));
         let path = Path {
             commands,
-            stroke: stroke_with_line_style(heap, color, lwd, lty),
+            stroke: stroke_with_line_style(
+                heap,
+                color,
+                styles.width(0).filter(|w| w.is_finite()),
+                styles.line_type(0),
+            ),
             anti_alias: true,
             ..Default::default()
         };
@@ -152,11 +154,109 @@ pub fn lines_primitive(
     Ok(ValueId::NIL)
 }
 
-/// Resolve one R color exactly as GNU's portable reach: palette
-/// indices (1-based), the common names, hex literals, transparent.
-/// NA and unknown colors yield None exactly as col2rgb's NA.
-fn first_numeric(heap: &Heap, value: ValueId) -> Option<f64> {
-    reals_of_value(heap, value).ok()?.first().copied()
+// GNU plot.c FixupLty validates the entire vector before GMode, while
+// FixupLwd maps negative widths to NA. Recycle by input position, including
+// positions skipped because a coordinate or color was missing.
+struct LineStyles {
+    types: Vec<String>,
+    widths: Vec<f64>,
+}
+
+impl LineStyles {
+    fn new(
+        heap: &mut Heap,
+        interner: &SymbolInterner,
+        lty: Option<ValueId>,
+        lwd: Option<ValueId>,
+    ) -> Result<Self, RSignal> {
+        let mut types = Vec::new();
+        if let Some(value) = lty {
+            let n = r_core::prim::vector_length(heap, value).unwrap_or(0);
+            if n > 0 && matches!(heap.object(value), Some(RObject::Logical(_))) {
+                return Err(EvalError::Condition("invalid line type".into()).into());
+            }
+            for index in 0..n {
+                types.push(crate::par_specify::lty_at(heap, interner, value, index)?);
+            }
+        }
+        let mut widths = match lwd {
+            None | Some(ValueId::NIL) => Vec::new(),
+            Some(value) => match heap.object(value) {
+                Some(RObject::String(values)) => {
+                    let mut warn = false;
+                    let widths = values
+                        .iter()
+                        .map(|s| {
+                            let text = interner.string_text(*s).trim();
+                            text.parse::<f64>().unwrap_or_else(|_| {
+                                warn |= !matches!(text, "" | "\0NA");
+                                f64::NAN
+                            })
+                        })
+                        .collect();
+                    if warn {
+                        r_math::error::warn_message_to(
+                            "NAs introduced by coercion",
+                            &mut heap.math.warnings,
+                        );
+                    }
+                    widths
+                }
+                _ => reals_of_value(heap, value)?,
+            },
+        };
+        for width in &mut widths {
+            if *width < 0.0 {
+                *width = f64::NAN;
+            }
+        }
+        Ok(Self { types, widths })
+    }
+
+    fn width(&self, index: usize) -> Option<f64> {
+        self.widths.get(index % self.widths.len().max(1)).copied()
+    }
+
+    fn line_type(&self, index: usize) -> Option<String> {
+        self.types.get(index % self.types.len().max(1)).cloned()
+    }
+
+    fn stroke(
+        &self,
+        heap: &Heap,
+        color: r_graphics_engine::Color,
+        index: usize,
+    ) -> Result<r_graphics_engine::Stroke, RSignal> {
+        let width = self.width(index);
+        if width == Some(f64::INFINITY) {
+            return Err(
+                EvalError::Condition("'lwd' must be non-negative and finite".into()).into(),
+            );
+        }
+        let color = if width.is_some_and(f64::is_nan) {
+            Default::default()
+        } else {
+            color
+        };
+        Ok(stroke_with_line_style(
+            heap,
+            color,
+            width,
+            self.line_type(index),
+        ))
+    }
+}
+
+fn line_color(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    col: Option<ValueId>,
+    index: usize,
+) -> r_graphics_engine::Color {
+    match col {
+        None | Some(ValueId::NIL) => r_graphics_engine::Color::BLACK,
+        Some(value) => resolve_rcolor(heap, interner, value, index).unwrap_or_default(),
+    }
 }
 
 fn canonical_lty(index: i32) -> &'static str {
@@ -169,28 +269,6 @@ fn canonical_lty(index: i32) -> &'static str {
         6 => "twodash",
         _ => "solid",
     }
-}
-
-/// Read a call-specific lty exactly as GNU's numeric/string surface:
-/// numbers select the six standard types, strings carry the type names
-/// (with numeric strings accepted for the same small lattice).
-fn lty_of_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<String> {
-    if let Some(RObject::String(values)) = heap.object(value)
-        && let Some(first) = values.first()
-    {
-        let text = interner.string_text(*first).to_string();
-        return Some(match text.as_str() {
-            "0" => "blank".to_string(),
-            "1" => "solid".to_string(),
-            "2" => "dashed".to_string(),
-            "3" => "dotted".to_string(),
-            "4" => "dotdash".to_string(),
-            "5" => "longdash".to_string(),
-            "6" => "twodash".to_string(),
-            _ => text,
-        });
-    }
-    first_numeric(heap, value).map(|v| canonical_lty(v as i32).to_string())
 }
 
 /// Build a stroke with optional call-specific lwd/lty overriding the par
@@ -215,7 +293,8 @@ fn stroke_with_line_style(
         Some(r_core::graphics::layout::ParValue::Integer(v)) if v.len() == 1 => v[0] as f64,
         _ => 1.0,
     });
-    let width = (lwd.max(0.0)) as f32;
+    let lwd = if lwd.is_nan() { 1.0 } else { lwd };
+    let width = lwd.clamp(0.5, f64::from(f32::MAX) / 16.0) as f32;
     let lty_name = lty_override.unwrap_or_else(|| match heap.graphics.query("lty") {
         Some(r_core::graphics::layout::ParValue::String(text)) => text,
         Some(r_core::graphics::layout::ParValue::Integer(v)) if !v.is_empty() => {
@@ -232,15 +311,18 @@ fn stroke_with_line_style(
         "dotdash" => Some(vec![width, 3.0 * width, 4.0 * width, 4.0 * width]),
         "longdash" => Some(vec![7.0 * width, 3.0 * width]),
         "twodash" => Some(vec![2.0 * width, 2.0 * width, 6.0 * width, 2.0 * width]),
-        "blank" => None,
-        _ => None,
+        "blank" | "solid" => None,
+        pattern => pattern
+            .chars()
+            .map(|ch| ch.to_digit(16).map(|v| v as f32 * width))
+            .collect(),
     };
     let color = if lty_name == "blank" {
         TRANSPARENT
     } else {
         color
     };
-    let mut stroke = Stroke::new(width.max(0.5), color);
+    let mut stroke = Stroke::new(width, color);
     // GNU's initial line style is round/round with mitre limit ten.
     // The portable engine's generic constructor uses the PDF/SVG-conventional
     // butt/miter/four values, so the R primitive layer installs the graphics
@@ -422,6 +504,18 @@ pub fn resolve_rcolor(
     }
 }
 
+// GNU plot.c treats four empty vectors as a no-op. Mixed lengths
+// cannot be recycled and must fail before entering drawing mode.
+fn coordinate_count(lengths: [usize; 4]) -> Result<usize, EvalError> {
+    let n = lengths.into_iter().max().unwrap_or(0);
+    if n > 0 && lengths.contains(&0) {
+        return Err(EvalError::Condition(
+            "cannot mix zero-length and non-zero-length coordinates".into(),
+        ));
+    }
+    Ok(n)
+}
+
 /// rect(xleft, ybottom, xright, ytop) — GNU's recycled quads exactly:
 /// fill with col (transparent when NA), stroke with border. The four
 /// coordinates recycle against each other in lockstep.
@@ -487,12 +581,12 @@ pub fn rect_primitive(
     let yb = coord(1);
     let xr = coord(2);
     let yt = coord(3);
-    if xl.is_empty() || yb.is_empty() || xr.is_empty() || yt.is_empty() {
+    let count = coordinate_count([xl.len(), yb.len(), xr.len(), yt.len()])?;
+    if count == 0 {
         return Ok(ValueId::NIL);
     }
-    let count = xl.len().max(yb.len()).max(xr.len()).max(yt.len());
-    let lwd = slots[7].and_then(|v| first_numeric(heap, v));
-    let lty = slots[6].and_then(|v| lty_of_value(heap, interner, v));
+    let styles = LineStyles::new(heap, interner, slots[6], slots[7])?;
+    heap.graphics.begin_drawing();
     for i in 0..count {
         let x0 = xl[i % xl.len()];
         let y0 = yb[i % yb.len()];
@@ -529,7 +623,7 @@ pub fn rect_primitive(
         };
         let path = Path {
             fill,
-            stroke: stroke_with_line_style(heap, border, lwd, lty.clone()),
+            stroke: styles.stroke(heap, border, i)?,
             anti_alias: true,
             ..Path::rect(x, y, w, h)
         };
@@ -561,6 +655,7 @@ pub fn points_primitive(
         roots.protect(value);
     }
     let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None, None)?;
+    heap.graphics.begin_drawing();
     if coords.x.is_empty() {
         return Ok(ValueId::NIL);
     }
@@ -798,6 +893,7 @@ pub fn text_primitive(
     // is cex * 1.2 * pointsize device units in both dimensions.
     let offset = offset_chars * cexbase * 1.2 * pointsize;
 
+    heap.graphics.begin_drawing();
     for i in 0..count {
         let x = xs[i % xs.len()];
         let y = ys[i % ys.len()];
@@ -1110,6 +1206,7 @@ pub fn box_primitive(
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path};
     let (_slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["which"])?;
+    heap.graphics.begin_drawing();
     let plot = heap.graphics.layout.regions().plot;
     let x = plot[0] as f32;
     let y = plot[1] as f32;
@@ -1202,6 +1299,7 @@ pub fn title_primitive(
     {
         emit(sub, center_x, plot[3] as f32 + 3.5 * line, 0.0);
     }
+    heap.graphics.begin_drawing();
     crate::draw_in_margins(heap, operations);
     Ok(ValueId::NIL)
 }
@@ -1223,9 +1321,24 @@ pub fn mtext_primitive(
         args,
         caller_env,
         &[
-            "text", "side", "line", "at", "adj", "padj", "cex", "col", "font",
+            "text", "side", "line", "outer", "at", "adj", "padj", "cex", "col", "font",
         ],
     )?;
+    // C_mtext restores new only when every label targets an outer margin.
+    let outer_only = if let Some(value) = slots[3] {
+        let outer = crate::par_specify::integers(heap, interner, value);
+        if outer.is_empty() {
+            return Err(EvalError::Condition("zero-length 'outer' specified".into()).into());
+        }
+        outer
+            .iter()
+            .all(|&x| x != 0 && x != r_core::object::NA_INTEGER)
+    } else {
+        false
+    };
+    if !outer_only {
+        heap.graphics.begin_drawing();
+    }
     let text = slots[0].and_then(|v| match heap.object(v) {
         Some(RObject::String(values)) => {
             values.first().map(|s| interner.string_text(*s).to_string())
@@ -1247,7 +1360,7 @@ pub fn mtext_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|r| r.first().copied())
         .unwrap_or(0.0) as f32;
-    let cex = slots[6]
+    let cex = slots[7]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|r| r.first().copied())
         .unwrap_or(1.0);
@@ -1256,7 +1369,7 @@ pub fn mtext_primitive(
         _ => 1.0,
     };
     let font = (12.0 * base_cex * cex) as f32;
-    let col = slots[7].and_then(|v| resolve_rcolor(heap, interner, v, 0));
+    let col = slots[8].and_then(|v| resolve_rcolor(heap, interner, v, 0));
     let line_height = 14.4f32;
     let plot = heap.graphics.layout.regions().plot;
     let center_x = (plot[0] + plot[2]) as f32 / 2.0;
@@ -1299,7 +1412,7 @@ pub fn arrows_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let (slots, _dots) = eval_matched_args_dots(
+    let (mut slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
@@ -1308,6 +1421,11 @@ pub fn arrows_primitive(
             "x0", "y0", "x1", "y1", "length", "angle", "code", "col", "lty", "lwd",
         ],
     )?;
+    if slots[2].is_none() && slots[3].is_none() {
+        return Err(EvalError::Condition("one of 'x1' and 'y1' must be given".into()).into());
+    }
+    slots[2] = slots[2].or(slots[0]);
+    slots[3] = slots[3].or(slots[1]);
     let reals_at = |index: usize| -> Vec<f64> {
         slots[index]
             .and_then(|v| reals_of_value(heap, v).ok())
@@ -1317,48 +1435,55 @@ pub fn arrows_primitive(
     let y0s = reals_at(1);
     let x1s = reals_at(2);
     let y1s = reals_at(3);
-    let n = x0s.len().max(y0s.len()).max(x1s.len()).max(y1s.len());
+    let n = coordinate_count([x0s.len(), y0s.len(), x1s.len(), y1s.len()])?;
     if n == 0 {
         return Ok(ValueId::NIL);
     }
     let length_in = reals_at(4).first().copied().unwrap_or(0.25);
     let angle_deg = reals_at(5).first().copied().unwrap_or(30.0);
     let code = reals_at(6).first().copied().unwrap_or(2.0) as i32;
+    let styles = LineStyles::new(heap, interner, slots[8], slots[9])?;
+    heap.graphics.begin_drawing();
     // Precompute geometry before emission exactly as the other
     // primitives — no borrows across scene mutation.
-    let mut segments: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let mut segments: Vec<(usize, f64, f64, f64, f64)> = Vec::new();
     let head_len = length_in * 72.0;
     let half_angle = angle_deg.to_radians();
     for i in 0..n {
-        let x0 = x0s[i % x0s.len().max(1)];
-        let y0 = y0s[i % y0s.len().max(1)];
-        let x1 = x1s[i % x1s.len().max(1)];
-        let y1 = y1s[i % y1s.len().max(1)];
-        segments.push((x0, y0, x1, y1));
+        let x0 = x0s[i % x0s.len()];
+        let y0 = y0s[i % y0s.len()];
+        let x1 = x1s[i % x1s.len()];
+        let y1 = y1s[i % y1s.len()];
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+            continue;
+        }
+        segments.push((i, x0, y0, x1, y1));
         // Head geometry in user space approximates GNU's device-space
         // rotation — the shaft angle plus/minus the head angle.
         let shaft = (y1 - y0).atan2(x1 - x0);
         if code == 2 || code == 3 {
             for sign in [1.0f64, -1.0] {
                 let a = shaft + std::f64::consts::PI + sign * half_angle;
-                segments.push((x1, y1, x1 + head_len * a.cos(), y1 + head_len * a.sin()));
+                segments.push((i, x1, y1, x1 + head_len * a.cos(), y1 + head_len * a.sin()));
             }
         }
         if code == 1 || code == 3 {
             for sign in [1.0f64, -1.0] {
                 let a = shaft + sign * half_angle;
-                segments.push((x0, y0, x0 + head_len * a.cos(), y0 + head_len * a.sin()));
+                segments.push((i, x0, y0, x0 + head_len * a.cos(), y0 + head_len * a.sin()));
             }
         }
     }
-    use r_graphics_engine::{Color, Path};
-    let lwd = slots[9].and_then(|v| first_numeric(heap, v));
-    let lty = slots[8].and_then(|v| lty_of_value(heap, interner, v));
-    for (x0, y0, x1, y1) in segments {
-        let col = slots[7]
-            .and_then(|v| resolve_rcolor(heap, interner, v, 0))
-            .unwrap_or(Color::BLACK);
-        let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
+    use r_graphics_engine::Path;
+    for (i, x0, y0, x1, y1) in segments {
+        let col = line_color(heap, interner, slots[7], i);
+        if col.a == 0 {
+            continue;
+        }
+        let stroke = styles.stroke(heap, col, i)?;
+        if stroke.color.a == 0 {
+            continue;
+        }
         let (dx0, dy0) = heap.graphics.user_to_device(x0, y0);
         let (dx1, dy1) = heap.graphics.user_to_device(x1, y1);
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
@@ -1379,14 +1504,19 @@ pub fn segments_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
-    let (slots, _dots) = eval_matched_args_dots(
+    use r_graphics_engine::{DrawOperation, Path, PathCommand};
+    let (mut slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
         caller_env,
         &["x0", "y0", "x1", "y1", "col", "lty", "lwd"],
     )?;
+    if slots[2].is_none() && slots[3].is_none() {
+        return Err(EvalError::Condition("one of 'x1' and 'y1' must be given".into()).into());
+    }
+    slots[2] = slots[2].or(slots[0]);
+    slots[3] = slots[3].or(slots[1]);
     let x0 = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default();
@@ -1399,12 +1529,12 @@ pub fn segments_primitive(
     let y1 = slots[3]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default();
-    let n = x0.len().max(y0.len()).max(x1.len()).max(y1.len());
+    let n = coordinate_count([x0.len(), y0.len(), x1.len(), y1.len()])?;
     if n == 0 {
         return Ok(ValueId::NIL);
     }
-    let lwd = slots[6].and_then(|v| first_numeric(heap, v));
-    let lty = slots[5].and_then(|v| lty_of_value(heap, interner, v));
+    let styles = LineStyles::new(heap, interner, slots[5], slots[6])?;
+    heap.graphics.begin_drawing();
     for i in 0..n {
         let (xa, ya, xb, yb) = (
             x0[i % x0.len()],
@@ -1417,10 +1547,14 @@ pub fn segments_primitive(
         }
         let (dx0, dy0) = heap.graphics.user_to_device(xa, ya);
         let (dx1, dy1) = heap.graphics.user_to_device(xb, yb);
-        let col = slots[4]
-            .and_then(|v| resolve_rcolor(heap, interner, v, i))
-            .unwrap_or(Color::BLACK);
-        let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
+        let col = line_color(heap, interner, slots[4], i);
+        if col.a == 0 {
+            continue;
+        }
+        let stroke = styles.stroke(heap, col, i)?;
+        if stroke.color.a == 0 {
+            continue;
+        }
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
             commands: vec![PathCommand::MoveTo(dx0, dy0), PathCommand::LineTo(dx1, dy1)],
             stroke,
@@ -1440,7 +1574,7 @@ pub fn abline_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
+    use r_graphics_engine::{DrawOperation, Path, PathCommand};
     let (slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
@@ -1453,46 +1587,58 @@ pub fn abline_primitive(
         _ => vec![0.0, 1.0, 0.0, 1.0],
     };
     let mut spans: Vec<(f64, f64, f64, f64)> = Vec::new();
-    // Horizontal levels span the x window exactly as h.
-    if let Some(hs) = slots[2].and_then(|v| reals_of_value(heap, v).ok()) {
-        for h in hs {
-            if h.is_finite() {
-                spans.push((usr[0], h, usr[1], h));
-            }
+    let styles = LineStyles::new(heap, interner, slots[5], slots[6])?;
+    if let Some(a) = slots[0].filter(|&v| v != ValueId::NIL) {
+        let aa = reals_of_value(heap, a)?;
+        let (intercept, slope) = if let Some(b) = slots[1].filter(|&v| v != ValueId::NIL) {
+            let bb = reals_of_value(heap, b)?;
+            (
+                aa.first().copied().unwrap_or(f64::NAN),
+                bb.first().copied().unwrap_or(f64::NAN),
+            )
+        } else if let [a, b] = aa.as_slice() {
+            (*a, *b)
+        } else {
+            return Err(EvalError::Condition("invalid a=, b= specification".into()).into());
+        };
+        if !intercept.is_finite() || !slope.is_finite() {
+            return Err(EvalError::Condition("'a' and 'b' must be finite".into()).into());
         }
+        spans.push((
+            usr[0],
+            intercept + slope * usr[0],
+            usr[1],
+            intercept + slope * usr[1],
+        ));
+    }
+    // Preserve the style index even for non-finite reference lines.
+    if let Some(hs) = slots[2].and_then(|v| reals_of_value(heap, v).ok()) {
+        spans.extend(hs.into_iter().map(|h| (usr[0], h, usr[1], h)));
     }
     if let Some(vs) = slots[3].and_then(|v| reals_of_value(heap, v).ok()) {
-        for v in vs {
-            if v.is_finite() {
-                spans.push((v, usr[2], v, usr[3]));
-            }
-        }
+        spans.extend(vs.into_iter().map(|v| (v, usr[2], v, usr[3])));
     }
-    if let Some(aa) = slots[0].and_then(|v| reals_of_value(heap, v).ok()) {
-        let bb = slots[1]
-            .and_then(|v| reals_of_value(heap, v).ok())
-            .unwrap_or_else(|| vec![1.0]);
-        for i in 0..aa.len() {
-            let a = aa[i];
-            let b = bb[i % bb.len()];
-            if !(a.is_finite() && b.is_finite()) {
-                continue;
-            }
-            // Evaluate at the window edges exactly as the line clips.
-            let y0 = a + b * usr[0];
-            let y1 = a + b * usr[1];
-            spans.push((usr[0], y0, usr[1], y1));
-        }
+    // C_abline enters GMode even for empty, non-NULL h or v.
+    if [slots[0], slots[2], slots[3]]
+        .into_iter()
+        .flatten()
+        .any(|v| v != ValueId::NIL)
+    {
+        heap.graphics.begin_drawing();
     }
-    let lwd = slots[6].and_then(|v| first_numeric(heap, v));
-    let lty = slots[5].and_then(|v| lty_of_value(heap, interner, v));
     for (i, (xa, ya, xb, yb)) in spans.iter().enumerate() {
         let (dx0, dy0) = heap.graphics.user_to_device(*xa, *ya);
         let (dx1, dy1) = heap.graphics.user_to_device(*xb, *yb);
-        let col = slots[4]
-            .and_then(|v| resolve_rcolor(heap, interner, v, i))
-            .unwrap_or(Color::BLACK);
-        let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
+        if !(xa.is_finite() && ya.is_finite() && xb.is_finite() && yb.is_finite())
+            || styles.width(i).is_some_and(|w| !w.is_finite())
+        {
+            continue;
+        }
+        let col = line_color(heap, interner, slots[4], i);
+        let stroke = styles.stroke(heap, col, i)?;
+        if stroke.color.a == 0 {
+            continue;
+        }
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
             commands: vec![PathCommand::MoveTo(dx0, dy0), PathCommand::LineTo(dx1, dy1)],
             stroke,
@@ -1527,6 +1673,16 @@ pub fn polygon_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default();
     let n = xs.len().min(ys.len());
+    let styles = LineStyles::new(heap, interner, slots[4], slots[5])?;
+    // C_polygon takes lwd through ProcessInlinePars, once for the call.
+    let width = styles.width(0);
+    if width.is_some_and(|w| !w.is_finite() || w <= 0.0) {
+        return Err(EvalError::Condition(
+            "invalid value specified for graphical parameter \"lwd\"".into(),
+        )
+        .into());
+    }
+    heap.graphics.begin_drawing();
     if n == 0 {
         return Ok(ValueId::NIL);
     }
@@ -1536,25 +1692,22 @@ pub fn polygon_primitive(
         b: 0,
         a: 0,
     };
-    let fill = slots[2]
-        .and_then(|v| resolve_rcolor(heap, interner, v, 0))
-        .unwrap_or(TRANSPARENT);
-    let border = match slots[3] {
-        Some(v) => resolve_rcolor(heap, interner, v, 0).unwrap_or(TRANSPARENT),
-        None => Color::BLACK,
-    };
-    let lwd = slots[5].and_then(|v| first_numeric(heap, v));
-    let lty = slots[4].and_then(|v| lty_of_value(heap, interner, v));
+    let mut polygon = 0;
     // Split at NA exactly as lines does, closing each run.
     let mut run: Vec<(f32, f32)> = Vec::new();
-    let emit_run = |heap: &mut Heap, run: &mut Vec<(f32, f32)>| {
+    let mut emit_run = |heap: &mut Heap, run: &mut Vec<(f32, f32)>| {
         if run.len() >= 2 {
             let mut commands = vec![PathCommand::MoveTo(run[0].0, run[0].1)];
             for &(x, y) in &run[1..] {
                 commands.push(PathCommand::LineTo(x, y));
             }
             commands.push(PathCommand::Close);
-            let stroke = stroke_with_line_style(heap, border, lwd, lty.clone());
+            let fill = slots[2]
+                .and_then(|v| resolve_rcolor(heap, interner, v, polygon))
+                .unwrap_or(TRANSPARENT);
+            let border = line_color(heap, interner, slots[3], polygon);
+            let stroke = stroke_with_line_style(heap, border, width, styles.line_type(polygon));
+            polygon += 1;
             heap.graphics.scene_mut().push(DrawOperation::Path(Path {
                 commands,
                 fill,

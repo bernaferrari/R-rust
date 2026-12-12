@@ -87,6 +87,7 @@ pub fn raster_image_primitive(
             f64::from(y) - cos * sy * height,
         ]);
     }
+    heap.graphics.begin_drawing();
     for (index, transform) in transforms.into_iter().enumerate() {
         heap.graphics.scene_mut().push(DrawOperation::DrawImage {
             image: image.clone(),

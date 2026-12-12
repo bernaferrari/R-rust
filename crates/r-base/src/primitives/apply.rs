@@ -64,9 +64,16 @@ pub fn apply_family(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let elements = apply_sequence_elements(heap, interner, operands[0])?;
-    let fun = r_core::apply::resolve_apply_function(heap, interner, operands[1], caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
+    let fun = roots.protect(r_core::apply::resolve_apply_function(
+        heap,
+        interner,
+        operands[1],
+        caller_env,
+    )?);
+    let x = roots.protect(r_core::apply::apply_input(heap, interner, operands[0])?);
+    let elements = apply_sequence_elements(heap, interner, x)?;
     // GNU's variadic forwarding exactly — the trailing operands ride
     // every application behind the element exactly as lapply's ...
     // arranges, their tags carrying the named matching lattice.
@@ -172,7 +179,7 @@ pub fn apply_family(
     } else {
         op == SAPPLY
     };
-    let iter_names = iteration_names_impl(heap, interner, operands[0], use_char_names);
+    let iter_names = iteration_names_impl(heap, interner, x, use_char_names);
     let stamp_names =
         |heap: &mut Heap, interner: &mut SymbolInterner, result: ValueId| -> EvalResult {
             if !iter_names.is_empty() {
@@ -2482,9 +2489,15 @@ pub(super) fn vapply_builtin(
     // Like sapply with a type template: each application must yield
     // the template's type, and the results always combine into a
     // template-typed vector — GNU's type-safe apply exactly.
-    let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let x = operands[0];
-    let fun = r_core::apply::resolve_apply_function(heap, interner, operands[1], caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 3, &roots)?;
+    let fun = roots.protect(r_core::apply::resolve_apply_function(
+        heap,
+        interner,
+        operands[1],
+        caller_env,
+    )?);
+    let x = roots.protect(r_core::apply::apply_input(heap, interner, operands[0])?);
     let template = operands[2];
     // GNU's variadic forwarding exactly — every argument past the
     // template rides into each application with its tag preserved.

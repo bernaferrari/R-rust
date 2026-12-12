@@ -820,6 +820,14 @@ impl GraphicsParState {
         self.grid = GridState::default();
     }
 
+    /// GNU graphics.c GMode clears new on entry to base drawing mode,
+    /// even when no marks are emitted. Only plot.new advances the figure.
+    pub fn begin_drawing(&mut self) {
+        if self.frame_started {
+            self.overrides.remove("new");
+        }
+    }
+
     pub fn frame_started(&self) -> bool {
         self.frame_started
     }

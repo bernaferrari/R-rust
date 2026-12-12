@@ -62,7 +62,8 @@ impl Ancestor<'_> {
 #[derive(Clone, Copy)]
 struct DeparseCtx<'a> {
     ancestors: Option<&'a Ancestor<'a>>,
-    cyclic: &'a Cell<bool>,
+    failure: &'a Cell<Option<&'static str>>,
+    stack_base: usize,
     backtick: bool,
     control: u32,
     incurly: u32,
@@ -71,16 +72,87 @@ struct DeparseCtx<'a> {
 }
 
 impl<'a> DeparseCtx<'a> {
-    fn new(control: u32, cyclic: &'a Cell<bool>) -> Self {
+    fn new(control: u32, failure: &'a Cell<Option<&'static str>>) -> Self {
         DeparseCtx {
             ancestors: None,
-            cyclic,
+            failure,
+            stack_base: crate::eval::stack_watermark(),
             backtick: true,
             control,
             incurly: 0,
             inlist: 0,
             skip_s4: false,
         }
+    }
+
+    fn enter(self, heap: &Heap, mut value: ValueId) -> Option<(Ancestor<'a>, usize)> {
+        if self.failure.get().is_some() {
+            return None;
+        }
+        // Use the active evaluator's budget when available. Standalone walks
+        // measure from their own entry, even without host stack bounds.
+        let evaluating = heap.limits.eval_depth > 0 && heap.limits.eval_stack_base != 0;
+        let (base, budget) = if evaluating {
+            (
+                heap.limits.eval_stack_base,
+                crate::eval::effective_stack_budget(heap),
+            )
+        } else {
+            // An earlier evaluation may have measured a different thread.
+            (
+                self.stack_base,
+                heap.limits
+                    .eval_stack_budget
+                    .unwrap_or(crate::eval::DEFAULT_EVAL_STACK_BUDGET),
+            )
+        };
+        let here = crate::eval::stack_watermark();
+        let needed = base.abs_diff(here).saturating_add(DEPARSE_STACK_RESERVE);
+        let remaining = stacker::remaining_stack();
+        // stacker 0.1.25 has no bounds on Android or wasm32. Keep its
+        // unmeasured default within the portable release budget even with
+        // larger debug frames. Android embedders can supply a known budget.
+        let unmeasured = remaining.is_none()
+            && (cfg!(target_arch = "wasm32")
+                || (cfg!(target_os = "android") && heap.limits.eval_stack_budget.is_none()));
+        if needed > budget
+            || (unmeasured && needed > 384 * 1024)
+            || remaining
+                .is_some_and(|n| n < DEPARSE_STACK_RESERVE + crate::eval::EVAL_STACK_THREAD_MARGIN)
+        {
+            self.failure.set(Some("deparse nesting too deep"));
+            return None;
+        }
+
+        // Plain singleton lists add only a list(...) wrapper. Follow this
+        // deterministic path iteratively. A longer run than the live heap
+        // must repeat, and any cycle leaving the run must revisit its end.
+        let mut wrappers = 0;
+        while let Some(slot) = heap.get(value) {
+            if slot.attrib != ValueId::NIL || slot.flags.s4 {
+                break;
+            }
+            let RObject::List(items) = &slot.body else {
+                break;
+            };
+            let [child] = items.as_slice() else { break };
+            wrappers += 1;
+            if *child == value || wrappers > heap.live_object_count() {
+                self.failure.set(Some("cannot deparse a cyclic object"));
+                return None;
+            }
+            value = *child;
+        }
+        let entry = Ancestor {
+            value,
+            skip_s4: self.skip_s4,
+            parent: self.ancestors,
+        };
+        if entry.repeats() {
+            self.failure.set(Some("cannot deparse a cyclic object"));
+            return None;
+        }
+        Some((entry, wrappers))
     }
 
     fn symbol(self, text: &str) -> String {
@@ -884,10 +956,10 @@ pub fn try_deparse_with_control(
     value: ValueId,
     control: u32,
 ) -> Result<String, EvalError> {
-    let cyclic = Cell::new(false);
-    let mut flat = deparse_attributed(DeparseCtx::new(control, &cyclic), heap, interner, value, 0);
-    if cyclic.get() {
-        return Err(EvalError::TypeError("cannot deparse a cyclic object"));
+    let failure = Cell::new(None);
+    let mut flat = deparse_attributed(DeparseCtx::new(control, &failure), heap, interner, value, 0);
+    if let Some(reason) = failure.get() {
+        return Err(EvalError::TypeError(reason));
     }
     if control & QUOTEEXPRESSIONS != 0 {
         let should_quote = match heap.object(value) {
@@ -916,11 +988,10 @@ pub fn deparse_is_sourceable(
     control: u32,
 ) -> bool {
     deparse_sourceable_walk(
-        DeparseCtx::new(control, &Cell::new(false)),
+        DeparseCtx::new(control, &Cell::new(None)),
         heap,
         interner,
         value,
-        0,
     )
 }
 
@@ -929,26 +1000,20 @@ fn deparse_sourceable_walk(
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
-    depth: u32,
 ) -> bool {
-    let entry = Ancestor {
-        value,
-        skip_s4: ctx.skip_s4,
-        parent: ctx.ancestors,
-    };
-    if ctx.cyclic.get() || entry.repeats() {
-        ctx.cyclic.set(true);
+    let Some((entry, _)) = ctx.enter(heap, value) else {
         return false;
-    }
+    };
+    let value = entry.value;
     let ctx = DeparseCtx {
         ancestors: Some(&entry),
         ..ctx
     };
-    if depth > 256 || value == ValueId::NIL || value == ValueId::MISSING {
+    if value == ValueId::NIL || value == ValueId::MISSING {
         return true;
     }
     if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
-        return deparse_sourceable_walk(ctx, heap, interner, *expr, depth + 1);
+        return deparse_sourceable_walk(ctx, heap, interner, *expr);
     }
     if !ctx.skip_s4 && s4_class_of(heap, interner, value).is_some() {
         let child_ctx = ctx.without_skip_s4();
@@ -982,7 +1047,7 @@ fn deparse_sourceable_walk(
         if !is_pure_s4 {
             let mut payload_ctx = child_ctx;
             payload_ctx.skip_s4 = true;
-            if !deparse_sourceable_walk(payload_ctx, heap, interner, value, depth + 1) {
+            if !deparse_sourceable_walk(payload_ctx, heap, interner, value) {
                 return false;
             }
         }
@@ -990,7 +1055,7 @@ fn deparse_sourceable_walk(
             if has_s3_class && slot_name == ".Environment" {
                 continue;
             }
-            if !deparse_sourceable_walk(child_ctx, heap, interner, slot_val, depth + 1) {
+            if !deparse_sourceable_walk(child_ctx, heap, interner, slot_val) {
                 return false;
             }
         }
@@ -1023,7 +1088,7 @@ fn deparse_sourceable_walk(
                     lang_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES);
                 }
             }
-            if !deparse_sourceable_walk(lang_ctx, heap, interner, *car, depth + 1) {
+            if !deparse_sourceable_walk(lang_ctx, heap, interner, *car) {
                 return false;
             }
             let mut cursor = *cdr;
@@ -1037,7 +1102,7 @@ fn deparse_sourceable_walk(
                         cdr: next,
                         ..
                     }) => {
-                        if !deparse_sourceable_walk(lang_ctx, heap, interner, *item, depth + 1) {
+                        if !deparse_sourceable_walk(lang_ctx, heap, interner, *item) {
                             return false;
                         }
                         cursor = *next;
@@ -1055,16 +1120,16 @@ fn deparse_sourceable_walk(
             }
             let mut clos_ctx = ctx;
             clos_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES | USESOURCE);
-            if !deparse_sourceable_walk(clos_ctx, heap, interner, *formals, depth + 1) {
+            if !deparse_sourceable_walk(clos_ctx, heap, interner, *formals) {
                 return false;
             }
-            if !deparse_sourceable_walk(clos_ctx, heap, interner, *body, depth + 1) {
+            if !deparse_sourceable_walk(clos_ctx, heap, interner, *body) {
                 return false;
             }
         }
         Some(RObject::List(items)) => {
             for &item in items {
-                if !deparse_sourceable_walk(ctx, heap, interner, item, depth + 1) {
+                if !deparse_sourceable_walk(ctx, heap, interner, item) {
                     return false;
                 }
             }
@@ -1073,7 +1138,7 @@ fn deparse_sourceable_walk(
             let mut expr_ctx = ctx;
             expr_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES);
             for &item in items {
-                if !deparse_sourceable_walk(expr_ctx, heap, interner, item, depth + 1) {
+                if !deparse_sourceable_walk(expr_ctx, heap, interner, item) {
                     return false;
                 }
             }
@@ -1086,7 +1151,7 @@ fn deparse_sourceable_walk(
                 }
                 match heap.object(cursor) {
                     Some(RObject::Pairlist { car, cdr, .. }) => {
-                        if !deparse_sourceable_walk(ctx, heap, interner, *car, depth + 1) {
+                        if !deparse_sourceable_walk(ctx, heap, interner, *car) {
                             return false;
                         }
                         cursor = *cdr;
@@ -1112,9 +1177,7 @@ fn deparse_sourceable_walk(
                         heap.object(value),
                         Some(RObject::Closure { .. })
                     );
-                    if !skip_srcref
-                        && !deparse_sourceable_walk(ctx, heap, interner, *car, depth + 1)
-                    {
+                    if !skip_srcref && !deparse_sourceable_walk(ctx, heap, interner, *car) {
                         return false;
                     }
                     cursor = *cdr;
@@ -1175,34 +1238,20 @@ pub fn try_deparse_with_width_control(
     cutoff: usize,
     control: u32,
 ) -> Result<String, EvalError> {
-    let cyclic = Cell::new(false);
+    let failure = Cell::new(None);
     let ctx = DeparseCtx {
         backtick,
-        ..DeparseCtx::new(control, &cyclic)
+        ..DeparseCtx::new(control, &failure)
     };
     let flat = deparse_attributed(ctx, heap, interner, value, 0);
-    if cyclic.get() {
-        return Err(EvalError::TypeError("cannot deparse a cyclic object"));
+    if let Some(reason) = failure.get() {
+        return Err(EvalError::TypeError(reason));
     }
     Ok(deparse_wrap_cutoff(&flat, cutoff))
 }
 
-/// The consumption one deparse level can add below the deepest guard
-/// check — the chain from deparse_at_depth through the attributed and
-/// operand walkers down to the next entry. Deparse recurses natively per
-/// nesting level exactly as the evaluator does per evaluation level, so
-/// machine-generated deep input — a thousand-level arithmetic chain
-/// surfacing in an error's call context — must degrade rather than
-/// overflow the host thread: the error composition the depth-2000
-/// flatarith crash took deparsed the offending call outside every eval
-/// budget. GNU never faces the shape because its own error rendering
-/// reads the same measured C stack; here the funnel measures the
-/// thread's real remainder and truncates exactly as the parser's
-/// measured guard treats machine-generated deep input. Depths this
-/// shallow never fire for realistic input — the reserve prices dozens of
-/// levels below the last passing checkpoint — so the corpus lattice is
-/// untouched. Debug frames in the walker chain measure several KiB per
-/// nesting level; release frames slim to a fraction.
+/// Reserve space for one segment between walk entries, including
+/// attributed values, call operands and error unwinding.
 #[cfg(debug_assertions)]
 const DEPARSE_STACK_RESERVE: usize = 192 * 1024;
 #[cfg(not(debug_assertions))]
@@ -1215,16 +1264,6 @@ fn deparse_at_depth(
     value: ValueId,
     depth: u32,
 ) -> String {
-    // The measured-stack guard exactly as eval's CStackThreshold
-    // arrangement: when the thread's remainder can no longer price one
-    // more level's worst segment, the deep tail degrades to an ellipsis
-    // rather than crashing the host. Width-cut renderings — the error
-    // composition's cutoff-sixty call — discard the truncated tail either
-    // way, and deep-enough input to fire here is machine-generated
-    // exactly as the parser's guard arranges.
-    if depth > 0 && stacker::remaining_stack().is_some_and(|r| r < DEPARSE_STACK_RESERVE) {
-        return "...".to_string();
-    }
     let flat = deparse_attributed(ctx, heap, interner, value, depth);
     if depth == 0 {
         deparse_wrap_cutoff(&flat, 60)
@@ -1272,19 +1311,31 @@ fn deparse_attributed(
     value: ValueId,
     depth: u32,
 ) -> String {
-    let entry = Ancestor {
-        value,
-        skip_s4: ctx.skip_s4,
-        parent: ctx.ancestors,
-    };
-    if ctx.cyclic.get() || entry.repeats() {
-        ctx.cyclic.set(true);
+    let Some((entry, wrappers)) = ctx.enter(heap, value) else {
         return String::new();
-    }
+    };
+    let value = entry.value;
     let ctx = DeparseCtx {
         ancestors: Some(&entry),
         ..ctx
     };
+    if wrappers == 0 {
+        return deparse_inner(ctx, heap, interner, value, depth);
+    }
+    let inner = deparse_inner(ctx, heap, interner, value, depth + 1);
+    let mut out = "list(".repeat(wrappers);
+    out.push_str(&inner);
+    out.extend(std::iter::repeat_n(')', wrappers));
+    out
+}
+
+fn deparse_inner(
+    ctx: DeparseCtx<'_>,
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    depth: u32,
+) -> String {
     let attrib = heap
         .get(value)
         .map(|slot| slot.attrib)
@@ -2580,6 +2631,86 @@ mod tests {
     use super::*;
     use crate::heap::Heap;
     use crate::intern::SymbolInterner;
+
+    #[test]
+    fn deparse_deep_lists_and_back_edges() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let one = heap.alloc(RObject::Integer(vec![1]));
+        let first = heap.alloc(RObject::List(vec![one]));
+        let mut root = first;
+        for _ in 1..2048 {
+            root = heap.alloc(RObject::List(vec![root]));
+        }
+        let render = |heap: &Heap| {
+            try_deparse_with_width_control(heap, &interner, root, true, 500, DEFAULT_DEPARSE_OPTS)
+        };
+        assert_eq!(
+            render(&heap).unwrap(),
+            format!("{}1L{}", "list(".repeat(2048), ")".repeat(2048))
+        );
+        assert!(deparse_is_sourceable(
+            &heap,
+            &interner,
+            root,
+            DEFAULT_DEPARSE_OPTS
+        ));
+        let Some(RObject::List(items)) = heap.object_mut(first) else {
+            panic!()
+        };
+        items[0] = root;
+        assert!(matches!(
+            render(&heap),
+            Err(EvalError::TypeError("cannot deparse a cyclic object"))
+        ));
+        assert!(!deparse_is_sourceable(
+            &heap,
+            &interner,
+            root,
+            DEFAULT_DEPARSE_OPTS
+        ));
+    }
+
+    #[test]
+    fn standalone_walk_ignores_stale_evaluator_stack_bounds() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let one = heap.alloc(RObject::Integer(vec![1]));
+        heap.limits.eval_stack_thread_remaining = 1;
+        assert_eq!(deparse(&heap, &interner, one), "1L");
+
+        heap.limits.eval_depth = 1;
+        heap.limits.eval_stack_base = crate::eval::stack_watermark();
+        assert!(matches!(
+            try_deparse_with_control(&heap, &interner, one, DEFAULT_DEPARSE_OPTS),
+            Err(EvalError::TypeError("deparse nesting too deep"))
+        ));
+    }
+
+    #[test]
+    fn deparse_stack_budget_rejects_partial_results() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let one = heap.alloc(RObject::Integer(vec![1]));
+        let shallow = heap.alloc(RObject::List(vec![one, one]));
+        let mut root = shallow;
+        for _ in 0..4096 {
+            root = heap.alloc(RObject::List(vec![root, one]));
+        }
+        heap.limits.eval_stack_budget = Some(DEPARSE_STACK_RESERVE + 64 * 1024);
+        assert!(matches!(
+            try_deparse_with_control(&heap, &interner, root, DEFAULT_DEPARSE_OPTS),
+            Err(EvalError::TypeError("deparse nesting too deep"))
+        ));
+        assert!(!deparse_is_sourceable(
+            &heap,
+            &interner,
+            root,
+            DEFAULT_DEPARSE_OPTS
+        ));
+        assert_eq!(deparse(&heap, &interner, root), "...");
+        assert_eq!(deparse(&heap, &interner, shallow), "list(1L, 1L)");
+    }
 
     #[test]
     fn deparse_cycle_is_local_to_the_live_path() {

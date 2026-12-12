@@ -66,7 +66,7 @@ fn subset_drop_truth(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     }
 }
 
-fn is_missing_arg(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> bool {
+pub(super) fn is_missing_arg(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> bool {
     id == ValueId::MISSING
         || matches!(
             heap.object(id),

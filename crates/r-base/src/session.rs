@@ -497,6 +497,7 @@ impl Session {
             let error_head = match self.heap.object(call) {
                 Some(RObject::Language { car, .. }) => match self.heap.object(*car) {
                     Some(RObject::Symbol { name, .. }) => Some(self.interner.symbol_name(*name)),
+                    Some(RObject::Closure { .. }) => Some("<Anonymous>"),
                     _ => None,
                 },
                 _ => None,
@@ -782,6 +783,8 @@ impl Session {
             if self.heap.eval.visible
                 && let Err(signal) = self.auto_print_value(value)
             {
+                self.last_uncaught_error = Some(self.compose_uncaught_error(&signal));
+                let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(signal));
             }
@@ -879,6 +882,30 @@ impl Session {
         Ok(full.error.is_none())
     }
 
+    // A failing auto-print is still part of this statement. Compose the
+    // error while its call is available, then clear the in-flight state
+    // before catch.script.errors can resume the next expression.
+    fn report_statement_error(
+        &mut self,
+        full: &mut FullEval,
+        signal: &RSignal,
+        pending: &[ValueId],
+    ) -> String {
+        let composed = self.compose_uncaught_error(signal);
+        self.last_uncaught_error = Some(composed.clone());
+        let _ = self.boundary_maintenance(ValueId::NIL, pending);
+        append_capture_to_full(full, self.take_output_capture());
+        self.drain_finalizers_into_full(full);
+        full.append_diagnostic(&composed);
+        if !self.heap.conditions.pending_warnings.is_empty() {
+            let warnings = std::mem::take(&mut self.heap.conditions.pending_warnings);
+            save_last_warning(&mut self.heap, &mut self.interner, &warnings);
+            let block = format!("In addition: {}", format_warning_block(&warnings));
+            full.append_diagnostic(&block);
+        }
+        composed
+    }
+
     /// Evaluate R source into the comprehensive result the host facade
     /// consumes: per-expression output chunks join stdout exactly as GNU's
     /// Rscript, deferred warnings and the final error render onto stderr,
@@ -945,11 +972,8 @@ impl Session {
                         None
                     };
                     if let Some(signal) = print_signal {
-                        append_capture_to_full(&mut full, self.take_output_capture());
-                        self.drain_finalizers_into_full(&mut full);
-                        let composed = self.compose_uncaught_error(&signal);
-                        self.last_uncaught_error = Some(composed.clone());
-                        full.append_diagnostic(&composed);
+                        let composed =
+                            self.report_statement_error(&mut full, &signal, &script.initial);
                         if self.catch_script_errors_enabled() {
                             continue;
                         }
@@ -975,30 +999,7 @@ impl Session {
                     full.visible = visible;
                 }
                 Err(signal) => {
-                    // The uncaught composition precedes the maintenance
-                    // clear exactly as GNU's errbuf arrangement renders
-                    // before the jump — error_call still naming the
-                    // raising frame.
-                    let composed = self.compose_uncaught_error(&signal);
-                    self.last_uncaught_error = Some(composed.clone());
-                    // Collection still runs — the unwound garbage must
-                    // leave the admission measure before the next eval.
-                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
-                    append_capture_to_full(&mut full, self.take_output_capture());
-                    self.drain_finalizers_into_full(&mut full);
-                    let text = render_eval_error(&signal);
-                    full.append_diagnostic(&composed);
-                    // GNU prints an uncaught error first and then drains the
-                    // deferred warning queue under the `In addition:` header.
-                    // compile-time regex diagnostics depend on this ordering:
-                    // reg_report signals the TRE/PCRE warning immediately before
-                    // raising the invalid-regexp error.
-                    if !self.heap.conditions.pending_warnings.is_empty() {
-                        let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
-                        save_last_warning(&mut self.heap, &mut self.interner, &pending);
-                        let block = format!("In addition: {}", format_warning_block(&pending));
-                        full.append_diagnostic(&block);
-                    }
+                    self.report_statement_error(&mut full, &signal, &script.initial);
                     // GNU's non-interactive REPL jumps back to top level after
                     // rendering the error. catch.script.errors=TRUE keeps the
                     // session alive for the next input instead of halting the
@@ -1006,7 +1007,7 @@ impl Session {
                     if self.catch_script_errors_enabled() {
                         continue;
                     }
-                    full.error = Some(text);
+                    full.error = Some(render_eval_error(&signal));
                     return full;
                 }
             }

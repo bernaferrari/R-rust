@@ -19,3 +19,19 @@ cat(g(1), '\n')
         .expect("missing empty-symbol probe");
     assert_eq!(output, "TRUE \nTRUE \nTRUE \n");
 }
+
+#[test]
+fn do_call_restores_missing_slots_before_matching_formals() {
+    Session::new()
+        .eval_script(
+            r#"
+        f <- function(x, y = 5L) list(missing(x), missing(y), y)
+        stopifnot(identical(do.call(f, alist(,)), list(TRUE,TRUE,5L)))
+        x <- data.frame(a = 1:10, b = letters[1:10])
+        stopifnot(identical(head(x), x[1:6,]),
+                  identical(tail(x), x[5:10,]),
+                  identical(head(x, c(3L,1L)), x[1:3, 1L, drop=FALSE]))
+    "#,
+        )
+        .unwrap();
+}

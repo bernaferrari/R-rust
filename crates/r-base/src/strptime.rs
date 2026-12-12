@@ -166,6 +166,24 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
                     raw.mday = Some(v);
                     ip += n;
                 }
+                // The C locale clock and the ISO time directive both
+                // consume H:M:S, permitting single-digit components.
+                b'X' | b'T' => {
+                    let (hour, n) = read_int(inp, ip, 2)?;
+                    ip += n;
+                    if inp.get(ip) != Some(&b':') {
+                        return None;
+                    }
+                    let (minute, n) = read_int(inp, ip + 1, 2)?;
+                    ip += n + 1;
+                    if inp.get(ip) != Some(&b':') {
+                        return None;
+                    }
+                    ip += 1;
+                    raw.hour = Some(hour);
+                    raw.min = Some(minute);
+                    scan_sec(inp, &mut ip, &mut raw, None)?;
+                }
                 b'H' => {
                     let (v, n) = read_int(inp, ip, 2)?;
                     raw.hour = Some(v);

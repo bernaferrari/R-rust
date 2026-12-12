@@ -2613,6 +2613,7 @@ pub fn plot_primitive(
         force_if_promise(heap, interner, value)?;
     }
     let plot_type = validate_type(heap, interner, slots[2], caller_env)?;
+    heap.graphics.begin_drawing();
     // plot.xy(xy, type, ...): pch/col/cex ride into points, lty/lwd/col
     // into lines exactly as C_plotXY consumes them.
     let xv = heap.alloc(RObject::Real(coords.x));

@@ -197,9 +197,9 @@ pub struct Arena {
     pub(super) mid_eval_collection_count: usize,
     /// gcinfo reporting state — the primitive returns the PRIOR value exactly as GNU.
     pub gcinfo_state: bool,
-    /// gctorture state pair — prior-value returns exactly as GNU.
-    pub gctorture_state: bool,
-    pub gctorture2_step: i32,
+    /// Both torture entry points share one per-session allocation schedule.
+    pub gctorture_gap: i32,
+    pub gctorture_wait: i32,
     /// Long-lived host roots — retained FFI values stay live across
     /// collections exactly as the facade's retained surface needs.
     pub retained_roots: crate::roots::RootTable,

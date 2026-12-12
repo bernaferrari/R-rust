@@ -48,3 +48,27 @@ cat('matrixcol', typeof(ans[['y']]), paste(dim(ans[['y']]),collapse=','), paste(
         )
     );
 }
+
+#[test]
+fn merge_resolves_each_side_before_suffixing_non_key_columns() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- data.frame(key=c("a","b"),right=11:12,value=1:2,row.names=c("A","B"))
+y <- data.frame(right=c("b","c"),key=21:22,value=3:4,row.names=c("B","C"))
+out <- merge(x,y,by.x="key",by.y="right",all=TRUE)
+stopifnot(identical(names(out),c("key","right","value.x","key.y","value.y")),
+          identical(out$key,c("a","b","c")),
+          identical(out$key.y,c(NA_integer_,21L,22L)),
+          identical(out,merge(x,y,by.x=1L,by.y=1,all=TRUE)),
+          identical(out,merge(x,y,by=c(TRUE,FALSE,FALSE),all=TRUE)),
+          identical(merge(x,y,by="row.names",all=TRUE)$Row.names,c("A","B","C")),
+          identical(nrow(merge(x,y,by=NULL)),4L))
+dups <- suppressWarnings(merge(x,y,by.x="key",by.y="right",no.dups=FALSE))
+stopifnot(identical(names(dups),c("key","right","value.x","key","value.y")))
+err <- tryCatch(merge(x,y,by.x="key",by.y=c("right","key")),error=conditionMessage)
+stopifnot(identical(err,"'by.x' and 'by.y' specify different numbers of columns"))
+"#,
+        )
+        .unwrap();
+}

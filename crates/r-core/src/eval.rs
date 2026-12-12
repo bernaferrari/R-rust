@@ -294,10 +294,10 @@ fn expressions_option_ceiling(heap: &Heap) -> usize {
 }
 
 fn eval_depth_ceiling(heap: &Heap) -> usize {
-    if heap.limits.max_eval_depth == 0 {
-        expressions_option_ceiling(heap)
-    } else {
-        heap.limits.max_eval_depth
+    let requested = expressions_option_ceiling(heap);
+    match heap.limits.max_eval_depth {
+        0 => requested,
+        host => host.min(requested),
     }
 }
 
@@ -326,10 +326,8 @@ fn eval_entry_guard(heap: &mut Heap) -> Result<(), RSignal> {
             "operation cancelled".to_string(),
         )));
     }
-    // GNU's nested-too-deeply ceiling — options(expressions=) in shape,
-    // the host's resource limit in authority when one is configured. Zero
-    // follows the session option exactly as GNU, whose contemporary default
-    // is 5000 rather than historical R's 500.
+    // An embedder can tighten the R expression limit. Setting a host
+    // maximum must not disable a smaller options(expressions=) limit.
     if heap.limits.eval_depth >= eval_depth_ceiling(heap) {
         return Err(EvalError::ExpressionStackOverflow.into());
     }
@@ -768,7 +766,7 @@ pub(crate) fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &Eva
 // A bounded session can exhaust its byte budget in a straight-line block
 // before reaching a loop. Discarded values are dead at this boundary.
 fn collect_between_statements(heap: &mut Heap) {
-    if heap.limits.memory_cap_bytes.is_some() {
+    if heap.limits.memory_cap_bytes.is_some() || heap.arena.gctorture_gap > 0 {
         maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
     }
 }
@@ -1518,6 +1516,13 @@ pub fn set_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueId)
         .contexts
         .iter()
         .filter_map(|ctx| {
+            // A call can carry its closure directly, including the S4
+            // generic and method frames created by automatic printing.
+            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
+                && matches!(heap.object(*car), Some(RObject::Closure { .. }))
+            {
+                return Some("<Anonymous>".to_owned());
+            }
             if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
                 && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
             {
@@ -2225,6 +2230,17 @@ mod tests {
     use crate::altrep::CompactSeq;
     use crate::object::AltrepProvider;
     use std::rc::Rc;
+
+    #[test]
+    fn expression_limit_respects_both_session_and_embedder() {
+        let mut heap = Heap::new();
+        let limit = heap.alloc(RObject::Integer(vec![40]));
+        heap.eval.options.push(("expressions".into(), limit));
+        for (host, expected) in [(0, 40), (1000, 40), (25, 25)] {
+            heap.limits.max_eval_depth = host;
+            assert_eq!(eval_depth_ceiling(&heap), expected);
+        }
+    }
 
     #[test]
     fn altrep_vectors_self_evaluate_like_dense_vectors() {

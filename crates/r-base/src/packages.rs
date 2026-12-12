@@ -1204,12 +1204,9 @@ pub fn link_primitive_namespace_bindings(
             continue;
         };
         for name in *names {
-            // loess, predict, and stripchart have crossed from primitive
-            // backing to GNU's R-level lattice. Their package ownership still
-            // rehomes the stale base primitive away, but the backing object
-            // must not overwrite the baked closures that implement the exact
-            // simpleLoess/predLoess/formula-dispatch UseMethod semantics.
-            if matches!(*name, "loess" | "predict" | "stripchart") {
+            // Retain GNU's lazy closures for method dispatch and for
+            // matplot's per-column style, type and coordinate recycling.
+            if matches!(*name, "loess" | "predict" | "stripchart" | "matplot") {
                 continue;
             }
             let sym = interner.intern_symbol(name);

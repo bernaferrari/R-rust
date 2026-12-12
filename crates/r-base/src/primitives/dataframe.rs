@@ -1752,12 +1752,18 @@ pub fn as_data_frame_primitive(
 ) -> EvalResult {
     // Capture the raw expression first — GNU names the single-column
     // frame after deparse(substitute(x)) exactly as as.data.frame.default.
-    let raw = match heap.object(args) {
-        Some(RObject::Pairlist { car, .. }) => *car,
-        _ => ValueId::NIL,
+    let Some((raw, _, _)) = pairlist_parts(heap, args) else {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
     };
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let x = operands[0];
+    if raw == ValueId::MISSING {
+        return Err(EvalError::Condition("argument 1 is empty".into()).into());
+    }
+    // Dispatch must reuse the value inspected here, even if evaluating
+    // the original expression allocated a matrix or ran user code.
+    let (x, args) = prepare_first_operand(heap, interner, args, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    let x = materialize_operand(heap, x)?;
     if class_contains(heap, interner, x, "table") {
         let mut row_names: Option<ValueId> = None;
         let mut response_name = "Freq".to_string();
@@ -1842,6 +1848,17 @@ pub fn as_data_frame_primitive(
         && let Some(RObject::Integer(dims)) = heap.object(dim).cloned()
         && dims.len() == 2
     {
+        // A matrix normally has implicit class. Its R method owns the
+        // row-name repair policy, optional labels and string conversion.
+        let method_sym = interner.intern_symbol("as.data.frame.matrix");
+        if let Some((method, _)) =
+            dispatch::resolve_s3_method(heap, interner, caller_env, method_sym)?
+        {
+            return dispatch::apply_primitive_method(
+                heap, interner, method, args, caller_env, method_sym,
+            );
+        }
+        // Native fallback for sessions without the R method installed.
         let (nr, nc) = (dims[0] as usize, dims[1] as usize);
         // GNU's dimnames propagation exactly: column names carry
         // into the frame names, row names into row.names — the
@@ -2102,6 +2119,147 @@ pub fn merge_key_encode(
     }
 }
 
+/// Resolve each side separately. The paired positions, rather than equal
+/// column names, define a join. Keep the source frames unchanged when
+/// row.names is requested as a synthetic key.
+struct MergeFrame {
+    names: Vec<String>,
+    columns: Vec<ValueId>,
+    rows: usize,
+}
+
+impl MergeFrame {
+    fn new(heap: &Heap, interner: &SymbolInterner, frame: ValueId) -> Self {
+        let names = get_attrib(heap, interner, frame, "names")
+            .map(|id| string_vec(heap, interner, id))
+            .unwrap_or_default();
+        let columns = match heap.object(frame) {
+            Some(RObject::List(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        let rows = data_frame_shape(heap, interner, frame).map_or(0, |s| s.0);
+        Self {
+            names,
+            columns,
+            rows,
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        frame: ValueId,
+        by: Option<ValueId>,
+        natural: &[String],
+        call: &str,
+    ) -> Result<Vec<usize>, RSignal> {
+        let nc = self.columns.len();
+        if self.names.len() != nc {
+            return Err(EvalError::TypeError("invalid data frame").into());
+        }
+        let mut indices = Vec::new();
+        let invalid = |heap: &mut Heap, interner: &mut SymbolInterner, count: usize| {
+            if let Ok(mut parsed) = r_core::parser::parse_native_expressions(call, heap, interner)
+                && let Some(call) = parsed.pop()
+            {
+                r_core::eval::set_error_call(heap, interner, call);
+            }
+            EvalError::Condition(if count > 1 {
+                "'by' must specify uniquely valid columns".into()
+            } else {
+                "'by' must specify a uniquely valid column".into()
+            })
+        };
+        let mut numeric = |index: f64| -> Result<(), RSignal> {
+            if !index.is_finite() || index < 0.0 || index > nc as f64 {
+                return Err(EvalError::TypeError("'by' must match numbers of columns").into());
+            }
+            indices.push(index as usize);
+            Ok(())
+        };
+        match by.and_then(|v| heap.object(v)) {
+            Some(RObject::Integer(values)) => {
+                for &value in values {
+                    numeric(f64::from(value))?;
+                }
+            }
+            Some(RObject::Real(values)) => {
+                for &value in values {
+                    numeric(value)?;
+                }
+            }
+            Some(RObject::Logical(values)) => {
+                if values.len() != nc {
+                    return Err(EvalError::TypeError("'by' must match number of columns").into());
+                }
+                let missing = values
+                    .iter()
+                    .filter(|&&v| v == r_core::object::NA_INTEGER)
+                    .count();
+                if missing != 0 {
+                    return Err(invalid(heap, interner, missing).into());
+                }
+                indices.extend(
+                    values
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &v)| (v != 0).then_some(i + 1)),
+                );
+            }
+            Some(RObject::Nil) => {}
+            None if by == Some(ValueId::NIL) => {}
+            Some(RObject::String(_)) | None => {
+                let names = by.map(|v| string_vec(heap, interner, v));
+                let mut bad = 0;
+                for name in names.as_deref().unwrap_or(natural) {
+                    let mut matches = std::iter::once("row.names")
+                        .chain(self.names.iter().map(String::as_str))
+                        .enumerate()
+                        .filter(|(_, candidate)| *candidate == name.as_str());
+                    if let Some((index, _)) = matches.next()
+                        && matches.next().is_none()
+                    {
+                        indices.push(index);
+                    } else {
+                        bad += 1;
+                    }
+                }
+                if bad != 0 {
+                    return Err(invalid(heap, interner, bad).into());
+                }
+            }
+            _ => {
+                return Err(EvalError::TypeError(
+                    "'by' must specify one or more columns as numbers, names or logical",
+                )
+                .into());
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        indices.retain(|index| seen.insert(*index));
+        if indices.contains(&0) {
+            let labels = get_attrib(heap, interner, frame, "row.names")
+                .and_then(|value| row_names_as_strings(heap, interner, value))
+                .unwrap_or_default();
+            let values = labels
+                .iter()
+                .map(|label| interner.intern_string(label))
+                .collect();
+            self.columns.push(heap.alloc(RObject::String(values)));
+            self.names.push("Row.names".into());
+        }
+        for index in &mut indices {
+            *index = index.checked_sub(1).unwrap_or(nc);
+            self.columns[*index] = materialize_operand(heap, self.columns[*index])?;
+            if vector_length(heap, self.columns[*index]).unwrap_or(0) < self.rows {
+                return Err(EvalError::TypeError("invalid data frame").into());
+            }
+        }
+        Ok(indices)
+    }
+}
+
 /// merge(x, y, by, all.x, all.y, sort) — GNU's equi-join exactly:
 /// common columns form the natural join, by overrides, matches expand
 /// cartesian on duplicate keys, outer joins pad with NA, sort=TRUE
@@ -2151,40 +2309,53 @@ pub fn merge_primitive(
     if y == ValueId::NIL {
         y = build_data_frame(heap, interner, Vec::new(), Vec::new())?;
     }
-    let x_names: Vec<String> = get_attrib(heap, interner, x, "names")
-        .map(|id| string_vec(heap, interner, id))
-        .unwrap_or_default();
-    let y_names: Vec<String> = get_attrib(heap, interner, y, "names")
-        .map(|id| string_vec(heap, interner, id))
-        .unwrap_or_default();
-    let x_columns = match heap.object(x) {
-        Some(RObject::List(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    let y_columns = match heap.object(y) {
-        Some(RObject::List(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    // Resolve the join column names: explicit `by` scalar/vector or the
-    // natural intersection exactly as GNU.
-    let by_arg = positional.get(2).copied().flatten();
-    let by_names: Vec<String> = match by_arg {
-        Some(obj) if obj != ValueId::NIL => string_vec(heap, interner, obj),
-        _ => x_names
-            .iter()
-            .filter(|n| y_names.contains(n))
-            .cloned()
-            .collect(),
-    };
-    // GNU's empty-key merge is the cartesian product rather than an error;
-    // zero-row operands take the same assembly with zero pairs, preserving
-    // both frames' column shape exactly as cbind(x[FALSE,], y[FALSE,]).
+    let mut left = MergeFrame::new(heap, interner, x);
+    let mut right = MergeFrame::new(heap, interner, y);
+    let mut natural = Vec::new();
+    if positional[2].is_none() && (positional[3].is_none() || positional[4].is_none()) {
+        for name in &left.names {
+            if right.names.contains(name) && !natural.contains(name) {
+                natural.push(name.clone());
+            }
+        }
+    }
+    let by_x = left.resolve(
+        heap,
+        interner,
+        x,
+        positional[3].or(positional[2]),
+        &natural,
+        "fix.by(by.x, x)",
+    )?;
+    let by_y = right.resolve(
+        heap,
+        interner,
+        y,
+        positional[4].or(positional[2]),
+        &natural,
+        "fix.by(by.y, y)",
+    )?;
+    if by_x.len() != by_y.len() {
+        return Err(
+            EvalError::TypeError("'by.x' and 'by.y' specify different numbers of columns").into(),
+        );
+    }
+    let MergeFrame {
+        names: x_names,
+        columns: x_columns,
+        rows: x_nrow,
+    } = left;
+    let MergeFrame {
+        names: y_names,
+        columns: y_columns,
+        rows: y_nrow,
+    } = right;
     let mut incomparables = std::collections::HashSet::new();
     if let Some(values) = positional[11]
         && !matches!(heap.object(values), Some(RObject::Logical(values)) if values.as_slice() == [0])
         && values != ValueId::NIL
     {
-        if by_names.len() != 1 {
+        if by_x.len() != 1 {
             return Err(EvalError::TypeError(
                 "'incomparables' is supported only for merging on a single column",
             )
@@ -2215,68 +2386,24 @@ pub fn merge_primitive(
         .map(|value| string_vec(heap, interner, value))
         .filter(|values| !values.is_empty())
         .unwrap_or_else(|| vec![".x".to_string(), ".y".to_string()]);
-    // GNU resolves each join column through exactly one column in each
-    // frame. A duplicated natural key (the SDMTools lattice) is invalid
-    // before any row pairing begins.
-    for key in &by_names {
-        let x_count = x_names.iter().filter(|name| *name == key).count();
-        let y_count = y_names.iter().filter(|name| *name == key).count();
-        if x_count != 1 || y_count != 1 {
-            let helper_src = if x_count != 1 {
-                "fix.by(by.x, x)"
-            } else {
-                "fix.by(by.y, y)"
-            };
-            if let Ok(mut parsed) =
-                r_core::parser::parse_native_expressions(helper_src, heap, interner)
-                && let Some(call) = parsed.pop()
-            {
-                r_core::eval::set_error_call(heap, interner, call);
-            }
-            return Err(EvalError::Condition(
-                "'by' must specify a uniquely valid column".to_string(),
-            )
-            .into());
-        }
-    }
-    let x_nrow = data_frame_shape(heap, interner, x)
-        .map(|s| s.0)
-        .unwrap_or(0);
-    let y_nrow = data_frame_shape(heap, interner, y)
-        .map(|s| s.0)
-        .unwrap_or(0);
-    // Key strings per row.
-    let key_of = |columns: &[ValueId], names: &[String], row: usize| -> String {
-        let parts: Vec<String> = by_names
+    let no_dups = truth_of(heap, positional[10]).unwrap_or(true);
+    let key_of = |columns: &[ValueId], indices: &[usize], row: usize| -> String {
+        indices
             .iter()
-            .map(|key| {
-                let index = names.iter().position(|n| n == key).unwrap_or(0);
-                merge_key_encode(heap, interner, columns[index], row)
-            })
-            .collect();
-        parts.join("\u{1}")
+            .map(|&index| merge_key_encode(heap, interner, columns[index], row))
+            .collect::<Vec<_>>()
+            .join("\u{1}")
     };
-    let x_keys: Vec<String> = (0..x_nrow)
-        .map(|r| key_of(&x_columns, &x_names, r))
-        .collect();
-    let y_keys: Vec<String> = (0..y_nrow)
-        .map(|r| key_of(&y_columns, &y_names, r))
-        .collect();
+    let x_keys: Vec<String> = (0..x_nrow).map(|r| key_of(&x_columns, &by_x, r)).collect();
+    let y_keys: Vec<String> = (0..y_nrow).map(|r| key_of(&y_columns, &by_y, r)).collect();
     // Pairing: cartesian expansion on duplicate keys exactly as GNU,
     // x-row-major within each x row's matches.
     let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-    if by_names.is_empty() {
+    if by_x.is_empty() {
         // expand.grid(seq_len(nx), seq_len(ny)) varies the x index fastest.
         for yi in 0..y_nrow {
             for xi in 0..x_nrow {
                 pairs.push((Some(xi), Some(yi)));
-            }
-        }
-        if all_x {
-            for xi in 0..x_nrow {
-                if y_nrow == 0 {
-                    pairs.push((Some(xi), None));
-                }
             }
         }
     } else {
@@ -2295,7 +2422,7 @@ pub fn merge_primitive(
             }
         }
     }
-    if all_y {
+    if all_y && !by_x.is_empty() {
         for (yi, yk) in y_keys.iter().enumerate() {
             if incomparables.contains(yk) || !x_keys.iter().any(|k| k == yk) {
                 pairs.push((None, Some(yi)));
@@ -2347,7 +2474,6 @@ pub fn merge_primitive(
             None => na_column_like(heap, interner, column, 1),
         }
     };
-    let total = pairs.len();
     let mut out_columns: Vec<ValueId> = Vec::new();
     let mut out_names: Vec<String> = Vec::new();
     let emit_column = |heap: &mut Heap,
@@ -2478,9 +2604,7 @@ pub fn merge_primitive(
     };
     // Join columns coalesce: x supplies matched rows, y supplies the
     // outer rows exactly as GNU's key carrying.
-    for key in &by_names {
-        let xi = x_names.iter().position(|n| n == key).unwrap_or(0);
-        let yi = y_names.iter().position(|n| n == key).unwrap_or(0);
+    for (&xi, &yi) in by_x.iter().zip(&by_y) {
         let template = x_columns[xi];
         let mut pieces: Vec<ValueId> = Vec::new();
         for pair in &pairs {
@@ -2499,10 +2623,10 @@ pub fn merge_primitive(
         }
         let column = concat_columns(heap, interner, template, &pieces);
         out_columns.push(column);
-        out_names.push(key.clone());
+        out_names.push(x_names[xi].clone());
     }
     for (index, name) in x_names.iter().enumerate() {
-        if by_names.contains(name) {
+        if by_x.contains(&index) {
             continue;
         }
         let column = emit_column(
@@ -2515,7 +2639,11 @@ pub fn merge_primitive(
             &pairs,
         );
         out_columns.push(column);
-        let suffix = if y_names.contains(name) {
+        let suffix = if y_names
+            .iter()
+            .enumerate()
+            .any(|(i, n)| n == name && !by_y.contains(&i))
+        {
             format!("{}{}", name, suffixes[0])
         } else {
             name.clone()
@@ -2523,7 +2651,7 @@ pub fn merge_primitive(
         out_names.push(suffix);
     }
     for (index, name) in y_names.iter().enumerate() {
-        if by_names.contains(name) {
+        if by_y.contains(&index) {
             continue;
         }
         let column = emit_column(
@@ -2536,14 +2664,20 @@ pub fn merge_primitive(
             &pairs,
         );
         out_columns.push(column);
-        let suffix = if x_names.contains(name) {
-            format!("{}{}", name, suffixes.get(1).unwrap_or(&suffixes[0]))
-        } else {
-            name.clone()
-        };
-        out_names.push(suffix);
+        let suffix = suffixes.get(1).unwrap_or(&suffixes[0]);
+        let mut output = name.clone();
+        if x_names
+            .iter()
+            .enumerate()
+            .any(|(i, n)| n == name && !by_x.contains(&i))
+        {
+            output.push_str(suffix);
+        }
+        if no_dups && by_x.iter().any(|&i| x_names[i] == output) {
+            output.push_str(suffix);
+        }
+        out_names.push(output);
     }
-    let _ = total;
     let mut seen = std::collections::HashSet::new();
     let mut duplicated = Vec::new();
     for name in &out_names {
@@ -2566,6 +2700,10 @@ pub fn merge_primitive(
     // names joining into one plural warning, the single case keeping
     // the singular form.
     if !duplicated.is_empty() {
+        let roots = heap.eval.eval_roots.frame();
+        for &column in &out_columns {
+            roots.protect(column);
+        }
         let msg = if duplicated.len() > 1 {
             let names = duplicated
                 .iter()

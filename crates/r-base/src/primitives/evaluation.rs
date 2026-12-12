@@ -2478,8 +2478,15 @@ pub(super) fn do_call_builtin(
             }
             _ => ValueId::NIL,
         };
+        // A missing argument stored in a list is represented by the empty
+        // symbol. Convert it back before matching formals and building promises.
+        let car = if super::subset::is_missing_arg(heap, interner, *item) {
+            ValueId::MISSING
+        } else {
+            *item
+        };
         arg_node = heap.alloc(RObject::Pairlist {
-            car: *item,
+            car,
             cdr: arg_node,
             tag,
         });
