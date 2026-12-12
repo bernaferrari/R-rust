@@ -348,10 +348,21 @@ bit-for-bit on the default kind.
 
 Known divergences from stock R 4.6.1:
 
-- `gc()` reports no cell limits, so the `limit (Mb)` column is always NA and
-  the visible table is 2x6 (stock drops that column only when it is all-NA;
-  a stock build with a vector-cell limit shows a 2x7 table). Counter values
-  are the port's arena statistics, not stock's cell counts.
+- `gc()` reports live arena slots as Ncells and tracked vector payload in
+  eight-byte units as Vcells. MiB columns round up to tenths. Triggers measure
+  allocations since the last sweep and live payload bytes. The optional limit
+  column reflects host caps. These counters exclude allocator overhead and
+  external resources. Collection happens at the next safe point, so the
+  snapshot can include unreachable objects. `reset=TRUE` resets both peaks.
+- `gc.time()` enables per-session timing. The initial totals are zero.
+  After a timed collection the third field gives cumulative elapsed seconds.
+  CPU times are unavailable and reported as `NA`. Passing `FALSE` pauses
+  measurement and preserves the accumulated duration.
+- `.Internal(inspect(x))` provides a shallow type and length summary and
+  returns the object invisibly. GNU allocator internals and recursive dumps
+  are outside the portable contract. `tracemem`, `retracemem`, and
+  `untracemem` raise an unsupported-operation error because the arena does
+  not record copy provenance.
 - RNG warnings render as `Warning message:` blocks without stock's
   `In <call> :` attribution line, matching the port's `warning()` builtin.
 - Error attribution for `set.seed`/`RNGkind` validation renders as

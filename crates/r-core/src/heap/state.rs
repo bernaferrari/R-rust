@@ -168,6 +168,10 @@ pub struct Arena {
     /// latch, so a gc() inside deep primitive nesting still collects at the
     /// first transparent point afterward.
     pub gc_requested: bool,
+    /// Accumulate wall time only while this session has gc.time() enabled.
+    pub gc_timing: bool,
+    pub gc_elapsed: std::time::Duration,
+    pub gc_timed_collections: usize,
     /// Allocation count at which the next collection triggers; grows
     // geometrically after each collection.
     pub next_gc_threshold: usize,

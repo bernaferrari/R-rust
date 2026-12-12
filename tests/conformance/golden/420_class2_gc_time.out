@@ -1,3 +1,12 @@
 [1] "integer" "numeric"
 [1] "x"
 [1] 0 0 0 0 0
+[1] "Ncells" "Vcells"
+c("used", "(Mb)", "gc trigger", "(Mb)")
+[1] TRUE
+[1] TRUE
+[1] TRUE
+[1] TRUE
+[1] 5
+[1] TRUE
+[1] "NA in coercion to boolean"

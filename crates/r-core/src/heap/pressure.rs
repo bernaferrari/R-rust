@@ -77,10 +77,15 @@ impl Heap {
     /// and live payload bytes (the memory measure, which catches exactly
     /// the wide-vector loop garbage mid-evaluation collection exists for).
     pub fn gc_pressure(&self) -> bool {
+        self.arena.allocations_since_gc >= self.gc_allocation_threshold()
+            || self.arena.payload_bytes >= self.arena.next_gc_byte_threshold
+    }
+
+    /// Allocation count since the previous sweep that triggers collection.
+    pub fn gc_allocation_threshold(&self) -> usize {
         // With a bounded arena the geometric threshold can exceed all
         // remaining space. Collect halfway through the available slots.
-        let threshold = self
-            .limits
+        self.limits
             .node_cap
             .map_or(self.arena.next_gc_threshold, |cap| {
                 let survivors = self
@@ -89,9 +94,7 @@ impl Heap {
                 self.arena
                     .next_gc_threshold
                     .min((cap.saturating_sub(survivors) / 2).max(1024))
-            });
-        self.arena.allocations_since_gc >= threshold
-            || self.arena.payload_bytes >= self.arena.next_gc_byte_threshold
+            })
     }
 
     pub fn note_collection(&mut self, surviving: usize) {

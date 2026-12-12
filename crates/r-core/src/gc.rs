@@ -131,6 +131,7 @@ impl PackageReachability {
 
 /// Run a full mark-and-sweep collection.
 pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
+    let started = heap.arena.gc_timing.then(web_time::Instant::now);
     // ---------- strong mark ----------
     let mut worklist: Vec<ValueId> = Vec::new();
     heap.extend_intrinsic_roots(&mut worklist);
@@ -281,6 +282,10 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     crate::eval::jit::after_sweep(heap);
     let surviving = heap.live_count();
     heap.note_collection(surviving);
+    if let Some(started) = started {
+        heap.arena.gc_elapsed += started.elapsed();
+        heap.arena.gc_timed_collections += 1;
+    }
 
     GcOutcome {
         collected,

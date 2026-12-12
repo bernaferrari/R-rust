@@ -713,42 +713,42 @@ pub fn gc_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's internal contract exactly — gc(verbose, reset, full) reads
-    // the three logical flags positionally and answers the flat fourteen
-    // value vector the closure reshapes into the printed matrix. The
-    // flags carry no behavioral weight in the pure world beyond the
-    // collection request itself: mid-evaluation collection is unsound —
-    // the evaluator's Rust-local temporaries are invisible to the tracer —
-    // so the request flags here and the boundary maintenance collects
-    // exactly as pressure rounds do.
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let _ = (operands[0], operands[1], operands[2]);
+    // A primitive can hold unrooted evaluator temporaries. Report occupancy
+    // now and let the next safe point service the collection request.
     heap.arena.gc_requested = true;
-    let used = heap.live_object_count() as f64;
-    // GNU's flat arrangement exactly — do_gc's REALSXP-14 interleaving
-    // Ncells/Vcells rows pairwise per column: used, used Mb, trigger,
-    // trigger Mb, limit Mb, max used, max Mb. The pure world tracks one
-    // synthetic cell pool, so both rows carry the same figures and the
-    // unlimited ceiling reads NA exactly as GNU's unlimited build.
-    let used_mb = used / (1024.0 * 1024.0);
-    let threshold = heap.arena.next_gc_threshold as f64;
-    let threshold_mb = threshold / (1024.0 * 1024.0);
+    if logical_scalar(heap, operands[1]) {
+        heap.reset_peak_live_count();
+        heap.reset_peak_payload_bytes();
+    }
+    // GNU's wrapper reshapes seven pairs, dropping the limit column when
+    // both limits are NA. Use actual slot sizes and eight-byte vector cells.
+    let node_bytes = std::mem::size_of::<r_core::heap::SlotState>();
+    let mb = |bytes: usize| (10.0 * bytes as f64 / 1_048_576.0).ceil() / 10.0;
+    let node_mb = |n: usize| mb(n.saturating_mul(node_bytes));
+    let cells = |bytes: usize| bytes.div_ceil(8) as f64;
+    let nodes = heap.live_count();
+    let bytes = heap.payload_bytes();
+    let trigger = heap.gc_allocation_threshold();
+    let byte_trigger = heap.arena.next_gc_byte_threshold;
+    let peak = heap.peak_live_count();
+    let peak_bytes = heap.peak_payload_bytes();
     let na = f64::from_bits(r_core::object::NA_REAL_BITS);
     let stats = vec![
-        used,
-        used,
-        used_mb,
-        used_mb,
-        threshold,
-        threshold,
-        threshold_mb,
-        threshold_mb,
-        na,
-        32768.0,
-        used,
-        used,
-        used_mb,
-        used_mb,
+        nodes as f64,
+        cells(bytes),
+        node_mb(nodes),
+        mb(bytes),
+        trigger as f64,
+        cells(byte_trigger),
+        node_mb(trigger),
+        mb(byte_trigger),
+        heap.limits.node_cap.map_or(na, node_mb),
+        heap.limits.memory_cap_bytes.map_or(na, mb),
+        peak as f64,
+        cells(peak_bytes),
+        node_mb(peak),
+        mb(peak_bytes),
     ];
     Ok(heap.alloc(RObject::Real(stats)))
 }
@@ -2996,8 +2996,9 @@ pub(super) fn inspect_builtin(
         return Err(EvalError::TypeError("inspect requires an object").into());
     };
     let len = vector_length(heap, obj).unwrap_or(0);
-    let line = format!("@{:?} (len={})\n", obj, len);
-    heap.io.output.push_str(&line);
+    let kind = types::type_name(heap, obj);
+    let line = format!("rport <{kind}> (len={len})\n");
+    heap.io.emit(&line);
     Ok(obj)
 }
 

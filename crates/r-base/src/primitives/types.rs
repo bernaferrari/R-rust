@@ -76,8 +76,7 @@ pub fn interactive_primitive(
     Ok(heap.alloc(RObject::Logical(vec![0])))
 }
 
-/// Memory-tracing no-ops without GNU's memory profiler: tracemem answers
-/// the trace-address string shape, retracemem/untracemem NULL.
+/// Arena handles are not addresses and do not establish copy provenance.
 pub fn tracemem_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -85,14 +84,9 @@ pub fn tracemem_primitive(
     caller_env: ValueId,
     primitive: PrimitiveId,
 ) -> EvalResult {
-    let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
-    if primitive == TRACEMEM {
-        let address = operands.first().and_then(|v| v.slot_index()).unwrap_or(0);
-        let text = interner.intern_string(&format!("<0x{address:012x}>"));
-        return Ok(heap.alloc(RObject::String(vec![text])));
-    }
-    heap.eval.visible = false;
-    Ok(ValueId::NIL)
+    let count = if primitive == RETRACEMEM { 2 } else { 1 };
+    eval_args_up_to(heap, interner, args, caller_env, count)?;
+    Err(EvalError::TypeError("memory tracing is not supported by this runtime").into())
 }
 
 /// GNU's identical() — deep structural equality: same type, same values

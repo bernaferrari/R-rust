@@ -620,6 +620,7 @@ pub fn call_primitive(
                 | PRINT
                 | CAT
                 | INVISIBLE
+                | PrimitiveId::INSPECT
                 | WHILE
                 | REPEAT
                 | FOR
@@ -2827,9 +2828,26 @@ fn call_primitive_cold(
         POS_TO_ENV => environment::pos_to_env_builtin(heap, interner, args, caller_env),
         DOT_CLASS2 => attributes::dot_class2_builtin(heap, interner, args, caller_env),
         GC_TIME => {
-            // No incremental collector timing in this runtime — the shape
-            // reports zeros exactly as a quiescent GNU session would.
-            Ok(heap.alloc(RObject::Real(vec![0.0; 5])))
+            let values = eval_args_up_to(heap, interner, args, caller_env, 2)?;
+            heap.arena.gc_timing = match values.as_slice() {
+                [] => true,
+                [on] => {
+                    let logical = coercion::coerce_logical(heap, interner, *on)?;
+                    logical_or_na(heap, logical)
+                        .ok_or(EvalError::TypeError("NA in coercion to boolean"))?
+                }
+                _ => {
+                    return Err(EvalError::TypeError("gc.time accepts at most one argument").into());
+                }
+            };
+            // The portable clock measures elapsed time only. Until the first
+            // timed collection the cumulative totals are all exactly zero.
+            let mut times = vec![0.0; 5];
+            if heap.arena.gc_timed_collections != 0 {
+                times.fill(f64::from_bits(r_core::object::NA_REAL_BITS));
+                times[2] = heap.arena.gc_elapsed.as_secs_f64();
+            }
+            Ok(heap.alloc(RObject::Real(times)))
         }
         AVE => apply::ave_builtin(heap, interner, args, caller_env),
         BACKSOLVE => linalg::backsolve_builtin(heap, interner, args, caller_env),
