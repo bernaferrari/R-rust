@@ -4863,6 +4863,20 @@ pub fn pminmax_primitive(
     if inputs.is_empty() {
         return Err(EvalError::TypeError("pmin/pmax require input").into());
     }
+    // GNU do_pmin validates each atomic input until encountering
+    // mixed empty/nonempty lengths. Later columns are then ignored.
+    let empty = vector_length(heap, inputs[0]).unwrap_or(0) == 0;
+    for &input in &inputs {
+        if matches!(
+            heap.object(input),
+            Some(RObject::Complex(_) | RObject::Raw(_))
+        ) {
+            return Err(EvalError::TypeError("invalid input type").into());
+        }
+        if (vector_length(heap, input).unwrap_or(0) == 0) != empty {
+            break;
+        }
+    }
     let want_min = op == PMIN;
     // GNU's character lattice exactly: any character input lifts every
     // operand to character — numbers rendering through as.character —
@@ -4995,30 +5009,20 @@ pub fn pminmax_primitive(
         let res = heap.alloc(RObject::Integer(out));
         return copy_pminmax_attributes(heap, interner, res, inputs[0], len);
     }
+    // Preserve the first value on ties (including signed zero).
+    // With na.rm the next input replaces a missing accumulator, even
+    // when also missing. Otherwise the last NA or NaN wins.
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
-        let mut acc: Option<f64> = None;
-        let mut saw_na = false;
-        for col in &columns {
-            let v = col[i % col.len().max(1)];
-            if v.is_nan() {
-                if !na_rm {
-                    saw_na = true;
-                    break;
-                }
-                continue;
+        let mut acc = columns[0][i % columns[0].len()];
+        for col in &columns[1..] {
+            let v = col[i % col.len()];
+            let better = if want_min { v < acc } else { v > acc };
+            if better || (na_rm && acc.is_nan()) || (!na_rm && v.is_nan()) {
+                acc = v;
             }
-            acc = Some(match acc {
-                None => v,
-                Some(a) if want_min => a.min(v),
-                Some(a) => a.max(v),
-            });
         }
-        out.push(if saw_na {
-            f64::from_bits(r_core::object::NA_REAL_BITS)
-        } else {
-            acc.unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS))
-        });
+        out.push(acc);
     }
     let res = heap.alloc(RObject::Real(out));
     copy_pminmax_attributes(heap, interner, res, inputs[0], len)

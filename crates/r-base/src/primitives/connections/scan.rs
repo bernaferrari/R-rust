@@ -348,7 +348,8 @@ fn with_source(
                    interner: &mut SymbolInterner,
                    bytes: &[u8],
                    cursor: &mut usize,
-                   prefix: Option<char>| {
+                   prefix: Option<char>,
+                   at_start: bool| {
         let start = (*cursor).min(bytes.len());
         let rest = &bytes[start..];
         let skipped: usize = text_line_records(rest).take(skip).map(|(_, n)| n).sum();
@@ -369,7 +370,7 @@ fn with_source(
                 .into_iter(),
             lookahead: false,
         };
-        if start + skipped == 0 && !latin1 {
+        if at_start && start + skipped == 0 && !latin1 {
             input.bytes = input
                 .bytes
                 .strip_prefix(b"\xef\xbb\xbf")
@@ -382,33 +383,57 @@ fn with_source(
     if let Some(text) = text {
         let mut joined = string_vec(heap, interner, text).join("\n");
         joined.push('\n');
-        return consume(heap, interner, joined.as_bytes(), &mut 0, None).0;
+        return consume(heap, interner, joined.as_bytes(), &mut 0, None, true).0;
     }
     let file = bound[0].ok_or(EvalError::TypeError("scan requires a file"))?;
     if is_connection(heap, file) {
         ensure_file_read_open(heap, file)?;
-        with_conn(heap, file, |state| {
-            if !state.open || !state.readable {
-                return Err(EvalError::TypeError("invalid connection").into());
-            }
-            state.begin_read();
-            let prefix = state.take_scan_prefix();
-            let start = state.cursor;
-            let (result, lookahead) =
-                consume(heap, interner, &state.read_buf, &mut state.cursor, prefix);
-            if lookahead {
-                state.positions.scan_lookahead = Some(state.cursor);
-                state.cursor += 1;
-            }
-            state.finish_text_read(start);
-            result
-        })
-        .ok_or(EvalError::TypeError("invalid connection"))?
+        let cell = connection_cell(heap, file).ok_or(EvalError::TypeError("invalid connection"))?;
+        let mut state = cell
+            .0
+            .try_borrow_mut()
+            .map_err(|_| EvalError::TypeError("invalid connection"))?;
+        if !state.open || !state.readable {
+            return Err(EvalError::TypeError("invalid connection").into());
+        }
+        state.begin_read();
+        let prefix = state.take_scan_prefix();
+        let start = state.cursor;
+        let request = if nlines == 0 {
+            Request::All
+        } else {
+            Request::Lines(skip.saturating_add(nlines))
+        };
+        let window = state.window(heap, request)?;
+        let bytes = state.remaining(&window);
+        let mut used = 0;
+        let (result, lookahead) = consume(heap, interner, bytes, &mut used, prefix, start == 0);
+        let next = if lookahead {
+            bytes.get(used).copied()
+        } else {
+            None
+        };
+        state.cursor += used;
+        if let Some(byte) = next {
+            state.positions.scan_lookahead = Some((state.cursor, byte));
+            state.cursor += 1;
+        }
+        let end = state.input_len(heap)?;
+        state.finish_text_read(start, end);
+        result
     } else {
         let path = string_operand(heap, interner, file).unwrap_or_default();
-        let bytes = r_core::vfile::read_file(heap, &path)
-            .map_err(|e| EvalError::Condition(format!("cannot open file: {e}")))?;
-        consume(heap, interner, &bytes, &mut 0, None).0
+        let request = if nlines == 0 {
+            Request::All
+        } else {
+            Request::Lines(skip.saturating_add(nlines))
+        };
+        let (source, plain) = FileInput::open(heap, &path, "r", false)?;
+        let window = source.window(heap, 0, request)?;
+        let bytes = window
+            .as_ref()
+            .map_or(plain.as_slice(), |w| w.bytes.as_slice());
+        consume(heap, interner, bytes, &mut 0, None, true).0
     }
 }
 

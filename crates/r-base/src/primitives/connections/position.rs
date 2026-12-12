@@ -58,6 +58,7 @@ pub(in crate::primitives) fn seek(
             }
             let base = match origin {
                 2 => s.cursor,
+                3 if s.input.live() => s.input_len(heap)?,
                 3 if s.kind == ConnKind::File && s.path.is_some() && s.writable() => {
                     r_core::vfile::file_len(heap, &s.description)
                         .map_err(|e| EvalError::Condition(e.to_string()))?

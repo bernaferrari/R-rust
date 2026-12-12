@@ -77,9 +77,17 @@ try {
     try { right.export_file('binary/output.bin'); } catch { isolated = true; }
     assert(isolated, 'sibling session cannot see the written virtual file');
 
-    // A missing file raises an R error the session recovers from.
-    evalTruth(left, "{failed<-tryCatch({con<-file('binary/missing.bin','rb');readBin(con,'raw',1L)},error=function(e)TRUE);identical(failed,TRUE)&&identical(1L+1L,2L)}",
-        'missing binary input errors without corrupting the session');
+    // GNU R warns before the catchable open error. Check the complete
+    // transcript, including the successful computation after the error.
+    const missing = left.eval("{failed<-tryCatch({con<-file('binary/missing.bin','rb');readBin(con,'raw',1L)},error=function(e)TRUE);identical(failed,TRUE)&&identical(1L+1L,2L)}");
+    const expected = [
+        '[1] TRUE',
+        'Warning message:',
+        'In file("binary/missing.bin", "rb") :',
+        "  cannot open file 'binary/missing.bin': No such file or directory",
+        '',
+    ].join('\n');
+    assert(missing === expected, 'missing binary input warns and errors without corrupting the session');
 } finally {
     left.close();
     right.close();

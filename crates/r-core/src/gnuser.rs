@@ -337,6 +337,8 @@ pub type PersistentResolver<'a> = dyn Fn(&[String]) -> Option<ValueId> + 'a;
 pub const GNU_BC_MIN_VERSION: i32 = 9;
 pub const GNU_BC_VERSION: i32 = 12;
 
+pub type NamespaceRestore<'a> =
+    dyn Fn(&mut Heap, &mut SymbolInterner, &str) -> Option<ValueId> + 'a;
 pub type RestoreHook<'a> = dyn Fn(&mut Heap, &mut SymbolInterner, ValueId) -> Option<ValueId> + 'a;
 
 /// Package databases resolve placeholder identities without evaluation.
@@ -346,6 +348,10 @@ pub type RestoreHook<'a> = dyn Fn(&mut Heap, &mut SymbolInterner, ValueId) -> Op
 pub enum PersistentRestore<'a> {
     Lookup(&'a PersistentResolver<'a>),
     Hook(&'a RestoreHook<'a>),
+    LazyFetch {
+        restore: &'a RestoreHook<'a>,
+        namespace: &'a NamespaceRestore<'a>,
+    },
 }
 
 /// Reference keys exactly as GNU's object-identity table arranges — but
@@ -1909,7 +1915,11 @@ fn read_item_with_flags(
 ) -> Option<Item> {
     // A public fetch may target arbitrary bytes. Check before descending
     // again, including nested types reached through an iterative chain.
-    if (reader.public || matches!(reader.persistent_resolver, Some(PersistentRestore::Hook(_))))
+    if (reader.public
+        || matches!(
+            reader.persistent_resolver,
+            Some(PersistentRestore::Hook(_) | PersistentRestore::LazyFetch { .. })
+        ))
         && crate::eval::traversal_stack_remaining(heap) == 0
     {
         return None;
@@ -1982,7 +1992,7 @@ fn read_item_with_flags(
                         .collect::<Vec<_>>();
                     resolve(&strings)?
                 }
-                PersistentRestore::Hook(restore) => {
+                PersistentRestore::Hook(restore) | PersistentRestore::LazyFetch { restore, .. } => {
                     // The codec buffer and unfinished parent vectors remain
                     // live while the hook can allocate and fetch recursively.
                     let _parents = heap.reserve_diagnostic(reader.pending_bytes).ok()?;
@@ -1997,8 +2007,15 @@ fn read_item_with_flags(
             let name = read_string_vec(heap, interner, reader, default_env, prim_lookup)?;
             let id = if type_num == PACKAGESXP {
                 attached_package(heap, interner, &name)?
+            } else if let Some(id) = heap.packages.package_registry.get(&name).copied() {
+                id
+            } else if let Some(PersistentRestore::LazyFetch { namespace, .. }) =
+                reader.persistent_resolver
+            {
+                let _parents = heap.reserve_diagnostic(reader.pending_bytes).ok()?;
+                namespace(heap, interner, &name)?
             } else {
-                heap.packages.package_registry.get(&name).copied()?
+                return None;
             };
             reader.refs.push(id);
             return Some(Item::Object(id));
@@ -2387,7 +2404,10 @@ fn read_bytecode(
                 // graphs. Validate only actual wire bytecode while reading,
                 // before its promise or closure can execute.
                 if !reader.public
-                    && matches!(reader.persistent_resolver, Some(PersistentRestore::Hook(_)))
+                    && matches!(
+                        reader.persistent_resolver,
+                        Some(PersistentRestore::Hook(_) | PersistentRestore::LazyFetch { .. })
+                    )
                     && !matches!(
                         words.first().copied(),
                         Some(GNU_BC_MIN_VERSION..=GNU_BC_VERSION)

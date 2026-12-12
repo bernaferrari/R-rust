@@ -178,6 +178,16 @@ pub fn readchar_primitive(
     if unopened {
         ensure_file_read_open(heap, con)?;
     }
+    let limit = widths(heap, args[1])?
+        .iter()
+        .take_while(|&&n| n >= 0)
+        .fold(0usize, |sum, &n| sum.saturating_add(n as usize));
+    let request = Request::Bytes(if utf8 { limit.saturating_mul(4) } else { limit });
+    let window = if raw {
+        None
+    } else {
+        read_window(heap, con, request)?
+    };
     let counts = widths(heap, args[1])?;
     let mut nul = false;
     let mut decode = |input: &[u8], cursor: &mut usize| -> Result<_, EvalError> {
@@ -226,9 +236,11 @@ pub fn readchar_primitive(
                 return Err(EvalError::TypeError("cannot read from this connection"));
             }
             s.begin_read();
-            let result = decode(&s.read_buf, &mut s.cursor);
+            let mut used = 0;
+            let result = decode(s.remaining(&window), &mut used);
+            s.cursor += used;
             if unopened {
-                s.open = false;
+                s.close_input();
             }
             result
         })

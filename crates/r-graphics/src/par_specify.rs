@@ -443,7 +443,7 @@ fn pch_value(code: i32) -> ParValue {
     }
 }
 
-fn axis_char(
+pub(crate) fn axis_char(
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,

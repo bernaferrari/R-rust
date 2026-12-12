@@ -56,7 +56,7 @@ impl Heap {
         self.reserve_workspace(bytes)
     }
 
-    pub(crate) fn reserve_workspace(&mut self, bytes: usize) -> Result<WorkspaceCharge, EvalError> {
+    pub fn reserve_workspace(&mut self, bytes: usize) -> Result<WorkspaceCharge, EvalError> {
         let mut charge = WorkspaceCharge {
             owner: self.arena.workspace_bytes.clone(),
             bytes: 0,

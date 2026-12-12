@@ -1,5 +1,9 @@
 use super::*;
 
+mod input;
+use input::FileInput;
+pub(super) use input::{Request, read_window};
+
 fn cat_object_type_name(object: Option<&RObject>) -> &'static str {
     match object {
         Some(RObject::List(_)) => "list",
@@ -515,19 +519,21 @@ pub fn read_dcf_primitive(
 
     let wasopen = with_conn(heap, con, |state| state.open).unwrap_or(true);
     ensure_file_read_open(heap, con).map_err(RSignal::from)?;
+    let window = read_window(heap, con, Request::All)?;
     let payload = with_conn(heap, con, |state| {
         if !state.open || !state.readable {
             return None;
         }
-        state.begin_read();
-        let start = state.cursor.min(state.read_buf.len());
-        let bytes = state.read_buf[start..].to_vec();
-        state.cursor = state.read_buf.len();
-        Some(bytes)
+        let bytes = state.remaining(&window);
+        let len = bytes.len();
+        let result = heap.check_allocation(len, 1).map(|_| bytes.to_vec());
+        state.cursor += len;
+        Some(result)
     })
-    .flatten();
+    .flatten()
+    .transpose()?;
     if !wasopen {
-        let _ = with_conn(heap, con, |state| state.open = false);
+        let _ = with_conn(heap, con, ConnState::close_input);
     }
     let Some(payload) = payload else {
         return Err(EvalError::Condition("cannot read from this connection".to_string()).into());
@@ -760,82 +766,113 @@ pub fn readlines_primitive(
         // connection — no bytes, hence character(0) after line splitting.
         String::new()
     } else if is_connection(heap, con_arg) {
-        ensure_file_read_open(heap, con_arg).map_err(RSignal::from)?;
+        if with_conn(heap, con_arg, |s| !s.open && s.kind == ConnKind::File) == Some(true) {
+            open_connection(heap, interner, con_arg, "r".to_string(), caller_env)?;
+            heap.eval.visible = true;
+        }
         // Connection reads stream from the cursor exactly as GNU — the
         // position advances past everything read so repeated calls
         // continue where the last stopped.
-        let taken = with_conn(heap, con_arg, |state| {
-            if !state.open {
-                return None;
-            }
-            if !state.readable {
-                return None;
-            }
-            state.begin_read();
-            let mut text = String::new();
-            let mut pb_taken = 0usize;
-            while !state.pushback.is_empty() {
-                if let Some(lim) = n_limit
-                    && pb_taken >= lim
-                {
-                    break;
-                }
-                if let Some(line) = state.pushback.pop() {
-                    text.push_str(&line);
-                    text.push('\n');
-                    pb_taken += 1;
-                }
-            }
-            let remaining = n_limit.map(|n| n.saturating_sub(pb_taken));
-            if remaining != Some(0) {
-                if let Some(prefix) = state.take_scan_prefix() {
-                    text.push(prefix);
-                }
-                let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
-                let count = match remaining {
-                    Some(n) => text_line_records(rest)
-                        .take(n)
-                        .map(|(_, consumed)| consumed)
-                        .sum(),
-                    None => rest.len(),
-                };
-                text.push_str(&String::from_utf8_lossy(&rest[..count]));
-                let start = state.cursor;
-                state.cursor += count;
-                state.finish_text_read(start);
-            }
-            Some(text)
-        });
-        match taken {
-            Some(Some(text)) => text,
-            _ => return Err(EvalError::TypeError("invalid connection").into()),
+        let cell =
+            connection_cell(heap, con_arg).ok_or(EvalError::TypeError("invalid connection"))?;
+        let mut state = cell
+            .0
+            .try_borrow_mut()
+            .map_err(|_| EvalError::TypeError("invalid connection"))?;
+        if !state.open || !state.readable {
+            return Err(EvalError::TypeError("invalid connection").into());
         }
+        state.begin_read();
+        let mut text = String::new();
+        let mut pb_taken = 0usize;
+        while !state.pushback.is_empty() {
+            if let Some(lim) = n_limit
+                && pb_taken >= lim
+            {
+                break;
+            }
+            if let Some(line) = state.pushback.pop() {
+                let extra = line.len().saturating_add(1);
+                heap.check_allocation(text.len().saturating_add(extra), 1)?;
+                text.try_reserve_exact(extra)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+                text.push_str(&line);
+                text.push('\n');
+                pb_taken += 1;
+            }
+        }
+        let remaining = n_limit.map(|n| n.saturating_sub(pb_taken));
+        if remaining != Some(0) {
+            if let Some(prefix) = state.take_scan_prefix() {
+                text.push(prefix);
+            }
+            let window = state.window(heap, remaining.map_or(Request::All, Request::Lines))?;
+            let rest = state.remaining(&window);
+            let count = match remaining {
+                Some(n) => text_line_records(rest)
+                    .take(n)
+                    .map(|(_, consumed)| consumed)
+                    .sum(),
+                None => rest.len(),
+            };
+            let bytes = &rest[..count];
+            let bound = bytes
+                .utf8_chunks()
+                .try_fold(0usize, |n, part| {
+                    n.checked_add(part.valid().len())
+                        .and_then(|n| n.checked_add(3 * usize::from(!part.invalid().is_empty())))
+                })
+                .ok_or(EvalError::TypeError("allocation is too large"))?;
+            heap.check_allocation(text.len().saturating_add(bound), 1)?;
+            text.try_reserve_exact(bound)
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            for part in bytes.utf8_chunks() {
+                text.push_str(part.valid());
+                if !part.invalid().is_empty() {
+                    text.push(char::REPLACEMENT_CHARACTER);
+                }
+            }
+            let start = state.cursor;
+            state.cursor += count;
+            let end = state.input_len(heap)?;
+            state.finish_text_read(start, end);
+        }
+        text
     } else {
         let path = string_operand(heap, interner, con_arg).ok_or(EvalError::TypeError(
             "readLines connection must be a filename",
         ))?;
-        r_core::vfile::read_file(heap, &path)
-            .map_err(|_| EvalError::TypeError("readLines: cannot open file"))
-            .and_then(|bytes| {
-                String::from_utf8(super::serialization::decode_container(heap, bytes)?)
-                    .map_err(|_| EvalError::TypeError("readLines: invalid utf8"))
-            })
-            .map_err(|_| RSignal::Error(EvalError::TypeError("readLines: cannot open file")))?
+        check_file_target(heap, interner, caller_env, &path, &path, "r", "file")?;
+        let (source, plain) =
+            FileInput::open_reporting(heap, interner, caller_env, &path, &path, "r", "file")?;
+        let window = source.window(heap, 0, n_limit.map_or(Request::All, Request::Lines))?;
+        let bytes = window.map_or(plain, |w| w.bytes);
+        String::from_utf8(bytes).map_err(|_| EvalError::TypeError("readLines: cannot open file"))?
     };
-    let mut incomplete = false;
-    let lines: Vec<_> = text_line_records(content.as_bytes())
+    let _content = heap.reserve_workspace(content.capacity())?;
+    let count = text_line_records(content.as_bytes())
         .take(n_limit.unwrap_or(usize::MAX))
-        .map(|(bytes, consumed)| {
-            incomplete = bytes.len() == consumed;
-            let line = std::str::from_utf8(bytes).expect("line boundaries are ASCII");
-            let text = if skip_nul {
-                line.replace('\0', "")
-            } else {
-                line.split('\0').next().unwrap_or("").to_string()
-            };
-            interner.intern_string(&text)
-        })
-        .collect();
+        .count();
+    heap.check_allocation(count, size_of::<r_core::intern::InternedStr>())?;
+    let mut incomplete = false;
+    let mut lines = Vec::new();
+    lines
+        .try_reserve_exact(count)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    lines.extend(
+        text_line_records(content.as_bytes())
+            .take(n_limit.unwrap_or(usize::MAX))
+            .map(|(bytes, consumed)| {
+                incomplete = bytes.len() == consumed;
+                let line = std::str::from_utf8(bytes).expect("line boundaries are ASCII");
+                let text = if skip_nul {
+                    line.replace('\0', "")
+                } else {
+                    line.split('\0').next().unwrap_or("").to_string()
+                };
+                interner.intern_string(&text)
+            }),
+    );
     if warn_incomplete && incomplete {
         let where_ = description.unwrap_or_default();
         signal_warning(
@@ -876,19 +913,27 @@ pub fn file_remove_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's ... form: every argument contributes paths exactly as one
-    // concatenated vector.
-    let raw = raw_args(heap, args);
-    let mut paths: Vec<String> = Vec::new();
-    for expr in &raw {
-        let v = eval(heap, interner, *expr, caller_env)?;
-        paths.extend(string_vec(heap, interner, v));
-    }
-    let mut out: Vec<i32> = Vec::new();
-    for p in &paths {
-        // The central contract owns removal exactly as unlink arranges.
-        let removed = r_core::vfile::remove_file(heap, p).is_ok();
-        out.push(if removed { 1 } else { 0 });
+    let value = concat_primitive(heap, interner, args, caller_env)?;
+    let paths = system::expanded_paths(heap, interner, value, "invalid first filename")?;
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path == "\0NA" {
+            out.push(0);
+            continue;
+        }
+        match r_core::vfile::remove_file(heap, &path) {
+            Ok(()) => out.push(1),
+            Err(error) => {
+                let reason = system::file_reason(&error);
+                signal_warning(
+                    heap,
+                    interner,
+                    &format!("cannot remove file '{path}', reason '{reason}'"),
+                    caller_env,
+                )?;
+                out.push(0);
+            }
+        }
     }
     Ok(heap.alloc(RObject::Logical(out)))
 }
@@ -1011,7 +1056,7 @@ pub use scan::scan_primitive;
 
 /// Connection state — the write-through design: write modes append bytes
 /// to the real file on every write call so flush is observationally exact,
-/// read modes snapshot the file at open and track the cursor position.
+/// regular files fetch bounded windows at their logical cursor.
 /// Mutation flows through RefCell interior mutability inside the shared
 /// External Rc — every alias of the connection observes the same state.
 pub struct ConnCell(pub std::cell::RefCell<ConnState>);
@@ -1025,6 +1070,7 @@ pub struct ConnState {
     pub open: bool,
     pub readable: bool,
     pub read_buf: Vec<u8>,
+    input: FileInput,
     pub cursor: usize,
     positions: FilePositions,
     device: Option<std::io::BufWriter<std::fs::File>>,
@@ -1059,7 +1105,7 @@ struct FilePositions {
     text_buffer_end: usize,
     // scan() reads one byte of the following field and pushes it back
     // without a line break. Binary reads bypass this byte.
-    scan_lookahead: Option<usize>,
+    scan_lookahead: Option<(usize, u8)>,
     read: usize,
     write: usize,
     writing: bool,
@@ -1079,14 +1125,14 @@ impl ConnState {
     }
 
     fn take_scan_prefix(&mut self) -> Option<char> {
-        let index = self.positions.scan_lookahead.take()?;
+        let (index, byte) = self.positions.scan_lookahead.take()?;
         if self.cursor == index + 1 {
             // Rejoin the byte with its source before decoding UTF-8.
             self.cursor = index;
             None
         } else {
             // An intervening binary read moved the underlying cursor.
-            self.read_buf.get(index).copied().map(char::from)
+            Some(char::from(byte))
         }
     }
 
@@ -1095,10 +1141,9 @@ impl ConnState {
         self.positions.scan_lookahead = None;
     }
 
-    fn finish_text_read(&mut self, start: usize) {
+    fn finish_text_read(&mut self, start: usize, end: usize) {
         // File connections fill 4096 bytes at a time, starting at the
-        // current file offset after an explicit seek. No extra copy is
-        // necessary because read_buf already contains the whole file.
+        // current file offset after an explicit seek.
         const BUFFER_SIZE: usize = 4096;
         if self.kind == ConnKind::File && !self.binary() && self.compression.is_none() {
             let base = start.max(self.positions.text_buffer_end);
@@ -1106,7 +1151,7 @@ impl ConnState {
                 let fills = (self.cursor - base).div_ceil(BUFFER_SIZE);
                 self.positions.text_buffer_end = base
                     .saturating_add(fills.saturating_mul(BUFFER_SIZE))
-                    .min(self.read_buf.len());
+                    .min(end);
             }
         }
     }
@@ -1133,24 +1178,6 @@ pub enum CompressionCodec {
     Gzip,
     Bzip2,
     Xz,
-}
-
-/// Plain file connections transparently inflate compressed text input,
-/// while binary mode exposes the exact source bytes to readBin and to
-/// compression wrappers. Update modes cannot transparently decode because
-/// writes must address the original byte stream.
-fn file_open_bytes(
-    heap: &Heap,
-    bytes: Vec<u8>,
-    mode: &str,
-    compressed_flavor: bool,
-) -> Result<Vec<u8>, EvalError> {
-    let read_mode = mode.is_empty() || mode.starts_with('r');
-    if read_mode && !mode.contains('+') && (compressed_flavor || !mode.ends_with('b')) {
-        super::serialization::decode_container(heap, bytes)
-    } else {
-        Ok(bytes)
-    }
 }
 
 /// Extract GNU's connection-table index from the integer vector object.
@@ -1263,7 +1290,7 @@ pub fn is_connection(heap: &Heap, value: ValueId) -> bool {
 }
 
 /// file(path, mode) — create the connection exactly as GNU: write modes
-/// truncate the target immediately, read modes snapshot at open.
+/// truncate the target immediately. Ordinary input reads live file windows.
 pub fn file_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1280,8 +1307,8 @@ pub fn file_primitive(
             "open",
             "blocking",
             "encoding",
-            "raw",
             "method",
+            "raw",
         ],
     )?;
     let path = match bound[0] {
@@ -1312,24 +1339,16 @@ pub fn file_primitive(
         "" | "native.enc" | "utf-8" | "utf8" => false,
         _ => return Err(EvalError::Condition("invalid connection".to_string()).into()),
     };
-    // GNU hands the mode to fopen(), which rejects anything but r/w/a
-    // with optional '+' and 'b'/'t': the open fails with a warning and
-    // "cannot open the connection", leaving the target file untouched.
-    let valid_mode = mode.is_empty() || {
-        let mut chars = mode.chars();
-        matches!(chars.next(), Some('r' | 'w' | 'a')) && chars.all(|c| matches!(c, '+' | 'b' | 't'))
-    };
-    if !valid_mode && !path.is_empty() {
+    if !bound[5].is_some_and(|v| logical_scalar(heap, v)) && system::directory_exists(heap, &path) {
         signal_warning(
             heap,
             interner,
-            &format!("cannot open file '{path}': Invalid argument"),
+            &format!("'raw = FALSE' but '{path}' is not a regular file"),
             caller_env,
         )?;
-        return Err(EvalError::Condition("cannot open the connection".to_string()).into());
     }
     heap.eval.visible = true;
-    let connection = open_file_connection(heap, interner, path, mode, "file")?;
+    let connection = open_file_connection(heap, interner, path, mode, "file", caller_env)?;
     with_conn(heap, connection, |state| state.latin1_text = latin1);
     Ok(connection)
 }
@@ -1396,18 +1415,101 @@ pub fn flush_primitive(
     Ok(ValueId::NIL)
 }
 
+fn check_file_target(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    path: &str,
+    description: &str,
+    mode: &str,
+    flavor: &str,
+) -> Result<(), RSignal> {
+    if !system::directory_exists(heap, path) {
+        return Ok(());
+    }
+    if flavor != "gzfile" && mode.starts_with(['w', 'a']) {
+        return Err(open_error(
+            heap,
+            interner,
+            caller,
+            description,
+            flavor,
+            std::io::ErrorKind::IsADirectory.into(),
+        ));
+    }
+    signal_warning(
+        heap,
+        interner,
+        &format!("cannot open file '{description}': it is a directory"),
+        caller,
+    )?;
+    Err(EvalError::Condition("cannot open the connection".to_owned()).into())
+}
+
+fn open_error(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    path: &str,
+    flavor: &str,
+    error: std::io::Error,
+) -> RSignal {
+    let reason = system::file_reason(&error);
+    let message = match flavor {
+        "bzfile" => format!("cannot open bzip2-ed file '{path}', probable reason '{reason}'"),
+        "gzfile" | "xzfile" => {
+            format!("cannot open compressed file '{path}', probable reason '{reason}'")
+        }
+        _ => format!("cannot open file '{path}': {reason}"),
+    };
+    match signal_warning(heap, interner, &message, caller) {
+        Err(signal) => signal,
+        Ok(()) => EvalError::Condition("cannot open the connection".to_string()).into(),
+    }
+}
+
+/// Validate before any create/truncate, for both constructors and open().
+/// GNU gzip defaults unknown modes to reading. Do not emulate the unsafe
+/// interpretation of an embedded 'w' as permission to truncate.
+fn file_readable(mode: &str, flavor: &str) -> Option<bool> {
+    let mut chars = mode.chars();
+    let first = chars.next()?;
+    if !matches!(first, 'r' | 'w' | 'a')
+        || !matches!(
+            chars.as_str(),
+            "" | "b" | "t" | "+" | "+b" | "b+" | "+t" | "t+"
+        )
+    {
+        return (flavor == "gzfile" && !mode.contains(['w', '+']) && !mode.starts_with('a'))
+            .then_some(true);
+    }
+    Some(first == 'r' || mode.contains('+'))
+}
+
+fn compressed_flavor(compression: Option<(CompressionCodec, i32)>) -> &'static str {
+    match compression {
+        Some((CompressionCodec::Gzip, _)) => "gzfile",
+        Some((CompressionCodec::Bzip2, _)) => "bzfile",
+        Some((CompressionCodec::Xz, _)) => "xzfile",
+        None => "file",
+    }
+}
+
 pub fn open_file_connection(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     path: String,
     mode: String,
     flavor: &str,
+    caller_env: ValueId,
 ) -> EvalResult {
     if path == "\0NA" {
         return Err(EvalError::Condition("invalid 'description' argument".to_string()).into());
     }
     let anonymous = flavor == "file" && path.is_empty();
-    let mode = if anonymous && mode != "w+b" {
+    let mode = if flavor == "url" && mode.is_empty() {
+        "r".to_string()
+    } else if anonymous && mode != "w+b" {
         "w+".to_owned()
     } else {
         mode
@@ -1420,22 +1522,48 @@ pub fn open_file_connection(
         path
     };
     let lazy = matches!(flavor, "file" | "gzfile" | "bzfile" | "xzfile") && mode.is_empty();
-    let readable = mode.starts_with('r') || mode.contains('+');
+    let readable = if lazy {
+        false
+    } else {
+        file_readable(&mode, flavor).ok_or_else(|| {
+            open_error(
+                heap,
+                interner,
+                caller_env,
+                &description,
+                flavor,
+                std::io::ErrorKind::InvalidInput.into(),
+            )
+        })?
+    };
+    let mut input = FileInput::default();
     let mut read_buf = Vec::new();
     if !anonymous && !lazy {
+        check_file_target(
+            heap,
+            interner,
+            caller_env,
+            &path,
+            &description,
+            &mode,
+            flavor,
+        )?;
         let existing_append = mode.starts_with('a') && r_core::vfile::file_exists(heap, &path);
-        if mode.starts_with('r') || existing_append && readable {
-            let bytes = r_core::vfile::read_file(heap, &path)
-                .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
-            read_buf = file_open_bytes(
+        if (mode.starts_with('w') || mode.starts_with('a')) && !existing_append {
+            r_core::vfile::write_file(heap, &path, &[]).map_err(|error| {
+                open_error(heap, interner, caller_env, &description, flavor, error)
+            })?;
+        }
+        if readable {
+            (input, read_buf) = FileInput::open_reporting(
                 heap,
-                bytes,
+                interner,
+                caller_env,
+                &path,
+                &description,
                 &mode,
-                matches!(flavor, "gzfile" | "bzfile" | "xzfile"),
+                flavor,
             )?;
-        } else if !existing_append {
-            r_core::vfile::write_file(heap, &path, &[])
-                .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
         }
     }
     let write = if mode.starts_with('a') {
@@ -1452,13 +1580,15 @@ pub fn open_file_connection(
     };
     #[cfg(not(unix))]
     let device = None;
+    let cursor = input.initial_read_position(write);
     let state = ConnState {
+        input,
         description,
         path: (!anonymous).then_some(path),
         open: !lazy,
         readable,
         read_buf,
-        cursor: 0,
+        cursor,
         positions: FilePositions {
             write,
             ..Default::default()
@@ -1755,7 +1885,7 @@ pub fn compressed_file_primitive(
         CompressionCodec::Bzip2 => "bzfile",
         CompressionCodec::Xz => "xzfile",
     };
-    let con = open_file_connection(heap, interner, path, mode, flavor)?;
+    let con = open_file_connection(heap, interner, path, mode, flavor, caller_env)?;
     let registered = with_conn(heap, con, |state| {
         state.compression = Some((codec, level));
     });
@@ -1774,6 +1904,7 @@ pub fn compressed_file_primitive(
 fn inflate_gzcon_bytes(heap: &Heap, compressed: &[u8]) -> Result<(Vec<u8>, bool), EvalError> {
     use std::io::Read;
     if compressed.len() < 2 || compressed[0] != 0x1f || compressed[1] != 0x8b {
+        heap.check_allocation(compressed.len(), 1)?;
         return Ok((compressed.to_vec(), false));
     }
     let mut decoder = flate2::read::MultiGzDecoder::new(compressed);
@@ -1820,6 +1951,7 @@ pub fn gzcon_primitive(
     if !is_connection(heap, con) {
         return Err(EvalError::TypeError("invalid connection").into());
     }
+    let window = read_window(heap, con, Request::All)?;
     let compressed = with_conn(heap, con, |state| {
         if !state.open {
             return Err(EvalError::Condition("connection is not open".to_owned()));
@@ -1844,11 +1976,13 @@ pub fn gzcon_primitive(
             ));
         }
         state.begin_read();
-        let cursor = state.cursor.min(state.read_buf.len());
-        Ok(state.read_buf[cursor..].to_vec())
+        let bytes=state.remaining(&window);heap.check_allocation(bytes.len(),1)?;Ok(bytes.to_vec())
     })
     .ok_or(EvalError::TypeError("invalid connection"))??;
+    drop(window);
+    let _compressed = heap.reserve_workspace(compressed.capacity())?;
     let (inflated, compressed_input) = inflate_gzcon_bytes(heap, &compressed)?;
+    let input = FileInput::retained(heap, inflated.capacity())?;
     if !compressed_input && !allow_noncompressed {
         signal_warning(
             heap,
@@ -1858,6 +1992,7 @@ pub fn gzcon_primitive(
         )?;
     }
     let published = with_conn(heap, con, |state| {
+        state.input = input;
         state.read_buf = inflated;
         state.cursor = 0;
         state.positions = FilePositions::default();
@@ -1937,6 +2072,7 @@ pub fn pipe_primitive(
         (Vec::new(), Some(0))
     };
     let state = ConnState {
+        input: FileInput::default(),
         description: command.clone(),
         path: Some(command),
         open: true,
@@ -2058,7 +2194,7 @@ fn close_connection(
     }
     finish_compressed_write(heap, con)?;
     let outcome = with_conn(heap, con, |state| {
-        state.open = false;
+        state.close_input();
         let pipe_write = if state.kind == ConnKind::Pipe && !state.readable {
             Some((
                 state.path.clone().unwrap_or_default(),
@@ -2176,8 +2312,7 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
 }
 
 /// Materialize a closed lazy file connection for reading exactly as the
-/// first readLines/scan use arranges — the bytes enter the shared buffer
-/// and the cursor starts at the head.
+/// first scan use arranges. The logical read cursor starts at zero.
 pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
@@ -2193,12 +2328,12 @@ pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(),
     let Some((path, mode, compressed_flavor)) = needed else {
         return Ok(());
     };
-    let bytes = r_core::vfile::read_file(heap, &path)
-        .map_err(|_| EvalError::Condition("cannot open the connection".to_owned()))?;
-    let plain = file_open_bytes(heap, bytes, &mode, compressed_flavor)?;
+    let (input, plain) = FileInput::open(heap, &path, &mode, compressed_flavor)?;
     let opened = with_conn(heap, con, |state| {
         state.open = true;
         state.readable = true;
+        state.input = input;
+        state.positions = FilePositions::default();
         state.read_buf = plain;
         state.cursor = 0;
     });
@@ -2227,16 +2362,23 @@ pub fn open_connection_internal(
         .get(1)
         .and_then(|v| string_operand(heap, interner, *v))
         .unwrap_or_else(|| "r".to_string());
-    open_connection(heap, con, mode_arg)
+    open_connection(heap, interner, con, mode_arg, caller_env)
 }
 
-fn open_connection(heap: &mut Heap, con: ValueId, mode_arg: String) -> EvalResult {
-    let Some((already_open, kind, path, compressed_flavor)) = with_conn(heap, con, |state| {
+fn open_connection(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    con: ValueId,
+    mode_arg: String,
+    caller_env: ValueId,
+) -> EvalResult {
+    let Some((already_open, kind, path, description, flavor)) = with_conn(heap, con, |state| {
         (
             state.open,
             state.kind,
             state.path.clone(),
-            state.compression.is_some(),
+            state.description.clone(),
+            compressed_flavor(state.compression),
         )
     }) else {
         return Err(EvalError::Condition("invalid connection".to_string()).into());
@@ -2249,40 +2391,69 @@ fn open_connection(heap: &mut Heap, con: ValueId, mode_arg: String) -> EvalResul
     } else {
         mode_arg
     };
-    let readable = mode.starts_with('r');
+    let readable = if kind == ConnKind::File {
+        file_readable(&mode, flavor).ok_or_else(|| {
+            open_error(
+                heap,
+                interner,
+                caller_env,
+                &description,
+                flavor,
+                std::io::ErrorKind::InvalidInput.into(),
+            )
+        })?
+    } else {
+        mode.starts_with('r') || mode.contains('+')
+    };
     if kind == ConnKind::File {
         let Some(path) = path else {
             return Err(EvalError::Condition("cannot open the connection".to_string()).into());
         };
-        if readable {
-            let bytes = r_core::vfile::read_file(heap, &path)
-                .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
-            let plain = file_open_bytes(heap, bytes, &mode, compressed_flavor)?;
-            let _ = with_conn(heap, con, |state| {
-                state.open = true;
-                state.readable = true;
-                state.mode = mode;
-                state.read_buf = plain;
-                state.cursor = 0;
-            });
-        } else {
-            if mode.starts_with('w') {
-                r_core::vfile::write_file(heap, &path, &[])
-                    .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
-            }
-            let write = if mode.starts_with('a') {
-                r_core::vfile::file_len(heap, &path).unwrap_or(0)
-            } else {
-                0
-            };
-            let _ = with_conn(heap, con, |state| {
-                state.open = true;
-                state.readable = false;
-                state.mode = mode;
-                state.cursor = 0;
-                state.positions.write = write;
-            });
+        check_file_target(
+            heap,
+            interner,
+            caller_env,
+            &path,
+            &description,
+            &mode,
+            flavor,
+        )?;
+        let append = mode.starts_with('a');
+        if mode.starts_with('w') || append && !r_core::vfile::file_exists(heap, &path) {
+            r_core::vfile::write_file(heap, &path, &[]).map_err(|error| {
+                open_error(heap, interner, caller_env, &description, flavor, error)
+            })?;
         }
+        let (input, plain) = if readable {
+            FileInput::open_reporting(
+                heap,
+                interner,
+                caller_env,
+                &path,
+                &description,
+                &mode,
+                flavor,
+            )?
+        } else {
+            Default::default()
+        };
+        let write = if append {
+            r_core::vfile::file_len(heap, &path).unwrap_or(0)
+        } else {
+            0
+        };
+        let _ = with_conn(heap, con, |state| {
+            state.open = true;
+            state.readable = readable;
+            state.mode = mode;
+            state.input = input;
+            state.read_buf = plain;
+            state.cursor = state.input.initial_read_position(write);
+            state.positions = FilePositions {
+                write,
+                ..Default::default()
+            };
+        });
     } else {
         let _ = with_conn(heap, con, |state| {
             state.open = true;
@@ -2488,7 +2659,7 @@ fn write_payload(
         } else {
             state.cursor
         };
-        let buffered = state.path.is_none() || state.readable;
+        let buffered = state.path.is_none() || state.readable && !state.input.live();
         let start = if append && buffered {
             r_core::vfile::file_len(heap, &state.description)
                 .map_err(|e| EvalError::Condition(e.to_string()))?
@@ -2687,6 +2858,7 @@ pub fn rawconnection_primitive(
     let readable = direction == 'r';
     let cursor = if direction == 'a' { bytes.len() } else { 0 };
     let state = ConnState {
+        input: FileInput::default(),
         description,
         path: None,
         open: true,
@@ -2766,6 +2938,7 @@ fn make_text_connection(
     }
     let cursor = if readable { 0 } else { bytes.len() };
     let state = ConnState {
+        input: FileInput::default(),
         description,
         mode,
         open: true,

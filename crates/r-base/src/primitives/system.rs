@@ -484,76 +484,125 @@ pub(super) fn unlink_builtin(
     Ok(heap.alloc(RObject::Integer(vec![i32::from(failed)])))
 }
 
+/// The browser file store supplies ErrorKind without an OS errno. Match
+/// the file diagnostics produced by strerror on the native Unix path.
+pub(super) fn file_reason(error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => "No such file or directory".into(),
+        ErrorKind::AlreadyExists => "File exists".into(),
+        ErrorKind::InvalidInput => "Invalid argument".into(),
+        ErrorKind::IsADirectory => "Is a directory".into(),
+        ErrorKind::NotADirectory => "Not a directory".into(),
+        _ => {
+            let text = error.to_string();
+            text.split(" (os error ").next().unwrap_or(&text).to_owned()
+        }
+    }
+}
+
 pub(super) fn dir_create_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let mut recursive = false;
-    let mut path_arg = ValueId::NIL;
-    let mut cursor = args;
-    let mut positional = 0usize;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        if tag_name.as_deref() == Some("recursive") {
-            if let Some(RObject::Logical(vals)) = heap.object(v) {
-                recursive =
-                    !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-            }
-        } else if positional == 1 {
-            path_arg = v;
+    let roots = heap.eval.eval_roots.frame();
+    let args = r_core::prim::eval_matched_args_rooted(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["path", "showWarnings", "recursive", "mode"],
+        &roots,
+    )?;
+    // base::dir.create converts the mode before entering the filesystem.
+    // Use the installed helper with a pre-forced value, including calls.
+    let requested = if let Some(mode) = args[3] {
+        let base = heap.packages.base_env_id.unwrap_or(ValueId::GLOBAL_ENV);
+        let octal = roots.protect(evaluation::eval_call_with_values(
+            heap,
+            interner,
+            base,
+            "as.octmode",
+            &[mode],
+        )?);
+        match heap.object(octal) {
+            Some(RObject::Integer(v)) => v
+                .first()
+                .copied()
+                .filter(|&n| n != r_core::object::NA_INTEGER)
+                .unwrap_or(0o777),
+            _ => return Err(EvalError::TypeError("invalid 'mode' argument").into()),
         }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+    } else {
+        0o777
+    };
+    let mode = (requested as u32) & !(heap.io.umask_state as u32) & 0o7777;
+    let paths = expanded_paths(
+        heap,
+        interner,
+        args[0].unwrap_or(ValueId::NIL),
+        "invalid 'path' argument",
+    )?;
+    let [path] = paths.as_slice() else {
+        return Err(EvalError::TypeError("invalid 'path' argument").into());
+    };
+    if path.is_empty() {
+        return Err(EvalError::TypeError("zero-length 'path' argument").into());
     }
-    let mut created = true;
-    for path in string_vec(heap, interner, path_arg) {
-        if heap.io.browser_files_enabled {
-            created &= r_core::vfile::browser_create_dir(heap, &path, recursive).is_ok();
-            continue;
+    let flag = |arg: Option<ValueId>, default: bool| -> Result<bool, EvalError> {
+        match arg {
+            Some(v) => Ok(coerce_logical_scalar(heap, v)?.unwrap_or(false)),
+            None => Ok(default),
         }
-        let host_path =
-            r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), &path);
-        let result = match &host_path {
-            Some(host) => {
-                if recursive {
-                    std::fs::create_dir_all(host)
-                } else {
-                    std::fs::create_dir(host)
+    };
+    let warn = flag(args[1], true)?;
+    let recursive = flag(args[2], false)?;
+    let result = if path == "\0NA" {
+        return Ok(heap.alloc(RObject::Logical(vec![0])));
+    } else if heap.io.browser_files_enabled {
+        let result = r_core::vfile::browser_create_dir(heap, path, recursive);
+        if result.is_ok()
+            && mode != 0o755
+            && let Some(meta) = r_core::vfile::browser_metadata_mut(heap, path)
+        {
+            meta.mode = Some(mode);
+        }
+        result
+    } else {
+        r_core::path_policy::gate_host_write_path(heap.io.path_policy.as_ref(), path).and_then(
+            |host| {
+                // Create only parents recursively. The leaf must still fail
+                // with EEXIST and must never chmod an existing directory.
+                if recursive && let Some(parent) = std::path::Path::new(&host).parent() {
+                    std::fs::create_dir_all(parent)?;
                 }
-            }
-            None => Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "path refused",
-            )),
-        };
-        if result.is_err() {
-            created = false;
+                let builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                let builder = {
+                    use std::os::unix::fs::DirBuilderExt;
+                    let mut builder = builder;
+                    builder.mode(mode);
+                    builder
+                };
+                builder.create(host)?;
+                Ok(())
+            },
+        )
+    };
+    if warn && let Err(error) = &result {
+        let message = if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("'{path}' already exists")
         } else {
-            // 0777 & ~umask exactly as GNU's mkdir discipline.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = 0o777 & !heap.io.umask_state & 0o7777;
-                if let Some(host) = &host_path {
-                    let _ = std::fs::set_permissions(
-                        host,
-                        std::fs::Permissions::from_mode(mode as u32),
-                    );
-                }
-            }
-        }
+            format!(
+                "cannot create dir '{path}', reason '{}'",
+                file_reason(error)
+            )
+        };
+        signal_warning(heap, interner, &message, caller_env)?;
     }
-    Ok(heap.alloc(RObject::Logical(vec![if created { 1 } else { 0 }])))
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(result.is_ok())])))
 }
 
 pub(super) fn list_dirs_builtin(
@@ -850,6 +899,14 @@ pub(super) fn file_info_builtin(
     let mut gids = Vec::with_capacity(n);
     let mut unames = Vec::with_capacity(n);
     let mut grnames = Vec::with_capacity(n);
+    // Directory listings commonly repeat one owner and group. Keep both
+    // hits and misses local to this call so later grant changes and
+    // account directory updates are observed.
+    #[cfg(all(unix, not(target_os = "android"), not(target_arch = "wasm32")))]
+    let (mut users, mut groups) = (
+        std::collections::HashMap::new(),
+        std::collections::HashMap::new(),
+    );
 
     let sys_time_secs = |t: Result<std::time::SystemTime, std::io::Error>| -> f64 {
         match t {
@@ -880,6 +937,25 @@ pub(super) fn file_info_builtin(
                 ctimes.push(m.ctime() as f64);
                 uids.push(m.uid() as i32);
                 gids.push(m.gid() as i32);
+                #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+                if extra_cols && heap.io.host_process_allowed() {
+                    use nix::unistd::{Gid, Group, Uid, User};
+                    let user = *users.entry(m.uid()).or_insert_with(|| {
+                        User::from_uid(Uid::from_raw(m.uid()))
+                            .ok()
+                            .flatten()
+                            .map_or(empty_str, |user| interner.intern_string(&user.name))
+                    });
+                    let group = *groups.entry(m.gid()).or_insert_with(|| {
+                        Group::from_gid(Gid::from_raw(m.gid()))
+                            .ok()
+                            .flatten()
+                            .map_or(empty_str, |group| interner.intern_string(&group.name))
+                    });
+                    unames.push(user);
+                    grnames.push(group);
+                    continue;
+                }
             }
             #[cfg(not(unix))]
             {

@@ -149,7 +149,6 @@ pub fn grconvert_external(
     caller_env: ValueId,
     horizontal: bool,
 ) -> EvalResult {
-    use r_core::graphics::state::DeviceKind;
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
     roots.protect(caller_env);
@@ -180,11 +179,7 @@ pub fn grconvert_external(
     let mut converted = input.clone();
     let graphics = &heap.graphics;
     let log = graphics.logical_override(if horizontal { "xlog" } else { "ylog" });
-    let y_down = matches!(
-        graphics.device_kind,
-        DeviceKind::Png | DeviceKind::PngRaster { .. }
-    ) || (matches!(graphics.device_kind, DeviceKind::Svg)
-        && graphics.uses_screen_coordinates());
+    let y_down = graphics.device_y_down();
     graphics
         .layout
         .convert_locations(&mut converted, from, to, horizontal, log, y_down)

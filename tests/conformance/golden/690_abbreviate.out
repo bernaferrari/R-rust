@@ -4,3 +4,15 @@ Stts
 Albm,Alsk,Arzn
 foo bar
 abcdef
+c(A = "A", A = "A", A = "A", A = "A")
+c("Fbar.", "Fbar.", "Fbaz.", "fbiz.", "Stts.", "")
+c("Foob.", "Foob.", "Foob.", "foob.", "Stat.", "")
+c("Fbar.", "Fbar.", "Fbaz.", "fbiz.", "Stts.", "")
+c("Foobar.", "Foobar.", "Foobaz.", "foob.", "Stat.", "")
+c("Fbar.", "Fbar.", "Fbaz.", "fbiz.", "Stts.", "")
+c("Foob.", "Foob.", "Foob.", "foob.", "Stat.", "")
+c("Fbar.", "Fbar.", "Fbaz.", "fbiz.", "Stts.", "")
+c("Foob.", "Foob.", "obaz.", "foob.", "Stat.", "")
+c("", "")
+structure(c(NA, "Fbar", "Fbar"), names = c(NA, "Foo bar", "Foo bar"
+))

@@ -242,6 +242,16 @@ pub fn readbin_primitive(
             caller,
         )?;
     }
+    let request = if kind == Kind::Character {
+        Request::Strings(n)
+    } else {
+        Request::Bytes(n.saturating_mul(size))
+    };
+    let window = if raw {
+        None
+    } else {
+        read_window(heap, con, request)?
+    };
     let mut warning = None;
     let mut decode = |src: &[u8]| -> Result<(RObject, usize), EvalError> {
         let used = src.len().min(n.saturating_mul(size));
@@ -343,7 +353,7 @@ pub fn readbin_primitive(
     } else {
         with_conn(heap, con, |s| {
             s.begin_read();
-            let (value, used) = decode(&s.read_buf[s.cursor.min(s.read_buf.len())..])?;
+            let (value, used) = decode(s.remaining(&window))?;
             s.cursor += used;
             Ok::<_, EvalError>(value)
         })

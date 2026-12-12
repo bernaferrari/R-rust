@@ -11,6 +11,7 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{eval_matched_args, logical_or_na, reals_of_value, string_operand};
 
+mod ink;
 pub use r_graphics_engine::scene_to_svg;
 
 /// Keep both base frames in sync with the session's numbered device
@@ -422,18 +423,23 @@ pub fn png_primitive(
     Ok(ValueId::NIL)
 }
 
-/// A PNG device's background is a page property. Query it at the page
-/// boundary, before later par(bg=...) calls can change it.
+/// Capture par("bg") when a new page starts. A later par(bg=...)
+/// applies to the next page, not to any of the retained ones.
 pub(crate) fn clear_page(heap: &mut Heap) {
-    if matches!(
-        heap.graphics.device_kind,
-        DeviceKind::Png | DeviceKind::PngRaster { .. }
-    ) {
-        let color = crate::axis::color_of_name(&crate::axis::par_text(heap, "bg", "white"));
-        heap.graphics.clear_scene_with_background(color);
-    } else {
+    if matches!(heap.graphics.device_kind, DeviceKind::Svg) {
         heap.graphics.clear_scene();
+        return;
     }
+    let color = crate::axis::color_of_name(&crate::axis::par_text(heap, "bg", "white"));
+    if matches!(heap.graphics.device_kind, DeviceKind::PostScript { .. })
+        && !matches!(color.a, 0 | 255)
+    {
+        crate::par_specify::warn(
+            heap,
+            "semi-transparency is not supported on this device: reported only once per page".into(),
+        );
+    }
+    heap.graphics.clear_scene_with_background(color);
 }
 
 /// Registered grDevices routines take positional arguments in devPS.c
@@ -480,7 +486,7 @@ pub fn pdf_primitive(
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
     roots.protect(caller_env);
-    let slots = r_core::prim::eval_matched_args_rooted(
+    let mut slots = r_core::prim::eval_matched_args_rooted(
         heap,
         interner,
         args,
@@ -511,6 +517,7 @@ pub fn pdf_primitive(
         ],
         &roots,
     )?;
+    ink::check_options(heap, interner, &mut slots[10..12]);
     open_pdf(heap, interner, &slots)
 }
 
@@ -531,6 +538,7 @@ fn open_pdf(
     {
         return Err(EvalError::TypeError("invalid 'fonts' parameter in PDF").into());
     }
+    let ink = ink::Ink::read(heap, interner, slots[10], slots[11], "pdf")?;
     let discard = slots[0] == Some(ValueId::NIL);
     // devPS.c: the PDF MediaBox is the whole sheet, while par("din")
     // measures only the drawable rectangle within that sheet.
@@ -586,6 +594,15 @@ fn open_pdf(
     let onefile = slots[3]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
+    use r_graphics_engine::PdfColorModel;
+    let colormodel = match slots[14]
+        .and_then(|v| string_operand(heap, interner, v))
+        .as_deref()
+    {
+        Some("gray" | "grey") => PdfColorModel::Gray,
+        Some("cmyk") => PdfColorModel::Cmyk,
+        _ => PdfColorModel::Rgb,
+    };
     let pointsize = vector_pointsize(heap, slots[12], media_width.max(media_height));
     check_device_binding(heap, interner)?;
     heap.graphics.open_file_device(
@@ -593,6 +610,7 @@ fn open_pdf(
         media_width,
         media_height,
         DeviceKind::Pdf {
+            colormodel,
             family,
             use_kerning,
             compress,
@@ -603,6 +621,7 @@ fn open_pdf(
     heap.graphics
         .layout
         .set_pdf_region(left, bottom, width * 72.0, height * 72.0);
+    ink.install(heap)?;
     initialize_device(heap, interner)?;
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
@@ -622,7 +641,7 @@ pub fn postscript_primitive(
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
     roots.protect(caller_env);
-    let slots = r_core::prim::eval_matched_args_rooted(
+    let mut slots = r_core::prim::eval_matched_args_rooted(
         heap,
         interner,
         args,
@@ -650,6 +669,7 @@ pub fn postscript_primitive(
         ],
         &roots,
     )?;
+    ink::check_options(heap, interner, &mut slots[6..8]);
     open_postscript(heap, interner, &slots)
 }
 
@@ -688,43 +708,7 @@ fn open_postscript(
             }
         }
     }
-    let color_arg = |slot: Option<ValueId>, default: r_graphics_engine::Color| match slot {
-        None | Some(ValueId::NIL) => Ok(default),
-        Some(value) => {
-            let transparent = matches!(heap.object(value), Some(RObject::String(values))
-                    if values.len() == 1 && interner.string_text(values[0]) == "transparent");
-            if transparent {
-                Ok(r_graphics_engine::Color {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                    a: 0,
-                })
-            } else {
-                crate::drawing::resolve_rcolor(heap, interner, value, 0).ok_or_else(|| {
-                    EvalError::Condition(
-                        "invalid foreground/background color (postscript)".to_string(),
-                    )
-                })
-            }
-        }
-    };
-    let bg = color_arg(
-        slots[6],
-        r_graphics_engine::Color {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 0,
-        },
-    )?;
-    let fg = color_arg(slots[7], r_graphics_engine::Color::BLACK)?;
-    if fg.a == 0 {
-        return Err(EvalError::Condition(
-            "invalid foreground/background color (postscript)".to_string(),
-        )
-        .into());
-    }
+    let ink = ink::Ink::read(heap, interner, slots[6], slots[7], "postscript")?;
     let title = slots[3]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "R Graphics Output".to_string());
@@ -761,11 +745,10 @@ fn open_postscript(
     let colormodel_name = slots[16]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "srgb".to_string());
-    let colormodel = PostScriptColorModel::parse(&colormodel_name).ok_or_else(|| {
-        EvalError::Condition(format!(
-            "invalid colormodel '{colormodel_name}' (postscript)"
-        ))
-    })?;
+    // devPS.c PostScriptSetCol falls through to ordinary device RGB
+    // with the gray optimization for an unrecognized model.
+    let colormodel =
+        PostScriptColorModel::parse(&colormodel_name).unwrap_or(PostScriptColorModel::Rgb);
     let use_kerning = slots[17]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
@@ -848,11 +831,12 @@ fn open_postscript(
             x_offset: left as f32,
             y_offset: bottom as f32,
             max_point_size,
-            bg,
-            fg,
+            bg: ink.bg,
+            fg: ink.fg,
             title,
         },
     );
+    ink.install(heap)?;
     initialize_device(heap, interner)?;
     heap.graphics.set_device_pointsize(ps_pointsize);
     heap.eval.visible = false;
@@ -1072,6 +1056,7 @@ pub fn encode_file_device(
             .ok_or_else(|| "png rasterization failed".into()),
         DeviceKind::Pdf { discard: true, .. } => Ok(None),
         DeviceKind::Pdf {
+            colormodel,
             compress,
             family,
             use_kerning,
@@ -1096,12 +1081,13 @@ pub fn encode_file_device(
                     .ok_or_else(|| format!("unknown family '{family}'"))?;
                 r_graphics_engine::PdfFamily::Type1(family)
             };
-            r_graphics_engine::write_device_pdf(
+            r_graphics_engine::write_device_pdf_with_model(
                 to_write,
                 &mut bytes,
                 compress,
                 selected,
                 use_kerning,
+                colormodel,
             )
             .map_err(|error| error.to_string())?;
             Ok(Some(bytes))

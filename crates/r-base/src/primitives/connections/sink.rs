@@ -104,6 +104,7 @@ fn destination(
     file: ValueId,
     append: bool,
     capture: bool,
+    caller_env: ValueId,
 ) -> Result<(ValueId, SinkOwnership), RSignal> {
     let mode = if append { "a" } else { "w" };
     if let Some(RObject::String(paths)) = heap.object(file) {
@@ -111,7 +112,7 @@ fn destination(
             return Err(EvalError::TypeError("invalid 'description' argument").into());
         };
         let path = interner.string_text(*path).to_owned();
-        let con = open_file_connection(heap, interner, path, mode.into(), "file")?;
+        let con = open_file_connection(heap, interner, path, mode.into(), "file", caller_env)?;
         return Ok((con, SinkOwnership::Created));
     }
     if !class_contains(heap, interner, file, "connection") {
@@ -128,7 +129,7 @@ fn destination(
     }
     if let Some((open, writable)) = with_conn(heap, file, |state| (state.open, state.writable())) {
         if !open {
-            open_connection(heap, file, mode.into())?;
+            open_connection(heap, interner, file, mode.into(), caller_env)?;
             return Ok((
                 file,
                 if capture {
@@ -273,7 +274,7 @@ pub fn sink_primitive(
             return Err(EvalError::TypeError("sink stack is full").into());
         }
         let append = args[1].is_some_and(|v| logical_scalar(heap, v));
-        let (connection, ownership) = destination(heap, interner, file, append, false)?;
+        let (connection, ownership) = destination(heap, interner, file, append, false, caller_env)?;
         heap.io.output_diversions.push(OutputDiversion {
             connection,
             ownership,
@@ -343,7 +344,7 @@ pub(in crate::primitives) fn capture_output_builtin(
             make_text_connection(heap, interner, "rval".into(), "w".into(), Vec::new(), None)?;
         (con, SinkOwnership::Created)
     } else {
-        destination(heap, interner, file, append, true)?
+        destination(heap, interner, file, append, true, caller_env)?
     };
     roots.protect(connection);
     let index = heap.io.output_diversions.len();

@@ -37,7 +37,10 @@ pub enum PostScriptColorModel {
 impl PostScriptColorModel {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
-            "gray" | "grey" => Some(Self::Gray),
+            // devPS.c keeps "grey" verbatim on PostScript, where it
+            // reaches the RGB fallback; only PDF aliases it to "gray".
+            "gray" => Some(Self::Gray),
+            "grey" => Some(Self::Rgb),
             "rgb" => Some(Self::Rgb),
             "rgb-nogray" => Some(Self::RgbNoGray),
             "srgb" => Some(Self::Srgb),
@@ -233,9 +236,6 @@ fn write_color_body(
     color: Color,
     model: PostScriptColorModel,
 ) -> io::Result<()> {
-    let r = f64::from(color.r) / 255.0;
-    let g = f64::from(color.g) / 255.0;
-    let b = f64::from(color.b) / 255.0;
     if color.r == color.g
         && color.g == color.b
         && !matches!(
@@ -250,22 +250,10 @@ fn write_color_body(
     }
     match model {
         PostScriptColorModel::Gray => {
-            write!(out, "{:.4} setgray", 0.213 * r + 0.715 * g + 0.072 * b)?;
+            write!(out, "{:.4} setgray", color.gray())?;
         }
         PostScriptColorModel::Cmyk => {
-            let mut c = 1.0 - r;
-            let mut m = 1.0 - g;
-            let mut y = 1.0 - b;
-            let k = c.min(m).min(y);
-            if k == 1.0 {
-                c = 0.0;
-                m = 0.0;
-                y = 0.0;
-            } else {
-                c = (c - k) / (1.0 - k);
-                m = (m - k) / (1.0 - k);
-                y = (y - k) / (1.0 - k);
-            }
+            let [c, m, y, k] = color.cmyk();
             // GNU's PostScriptSetCol includes the newline in the cmyk branch
             // itself; preserving that rather odd byte shape is intentional.
             writeln!(
@@ -1162,8 +1150,13 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
         writeln!(out, "%%Page: {} {}", index + 1, index + 1)?;
         writeln!(out, "bp")?;
         state.invalidate();
-        if options.bg.a != 0 {
-            write_fill(&mut out, &mut state, options.bg, options.colormodel)?;
+        let background = match page.operations().first() {
+            Some(DrawOperation::Clear(color)) => *color,
+            _ => options.bg,
+        };
+        // PS_NewPage only paints an opaque fill.
+        if background.a == 255 {
+            write_fill(&mut out, &mut state, background, options.colormodel)?;
             writeln!(
                 out,
                 "0.00 0.00 {:.2} {:.2} r p2",

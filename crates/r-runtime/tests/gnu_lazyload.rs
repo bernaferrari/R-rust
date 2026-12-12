@@ -214,3 +214,62 @@ fn gnu_lazyload_reads_every_database_byte_through_browser_vfile() {
         .expect("browser GNU lazyload validation");
     assert!(output.ends_with("gnu-lazyload-ok"), "{output}");
 }
+
+#[test]
+fn public_lazyload_filters_shares_environments_and_defers_browser_fetch() {
+    let mut session = PureSession::new();
+    session.enable_browser_files();
+    // Installing promises and running a filtered callback need only the index.
+    for (name, bytes) in fixture_files() {
+        if !name.ends_with(".rdb") {
+            session.import_file(&format!("/lib/{name}"), bytes);
+        }
+    }
+    session
+        .eval_output(
+            r#"
+        msg <- tryCatch(suppressWarnings(lazyLoad("/lib/missing", new.env())),
+                        error=conditionMessage)
+        stopifnot(identical(msg, "cannot open the connection"))
+        db <- "/lib/tinygnu/R/tinygnu"
+        e <- new.env(parent=emptyenv())
+        lazyLoad(db, e, function(n) n %in% c("pair_data", "e1", "e2"))
+        stopifnot(identical(ls(e), c("e1", "e2", "pair_data")))
+        selected <- lazyLoadDBexec(db, function(d) {
+            stopifnot(is.environment(d), is.function(d$envhook),
+                      identical(d$datafile,paste0(db,".rdb")),
+                      identical(d$vals$e1,c(1281L,51L)))
+            d$vars
+        }, function(n) n=="e1")
+        stopifnot(identical(selected,"e1"))
+        "#,
+        )
+        .unwrap();
+    for (name, bytes) in fixture_files() {
+        if name.ends_with(".rdb") {
+            session.import_file(&format!("/lib/{name}"), bytes);
+        }
+    }
+    session
+        .eval_output(
+            r#"
+        gctorture(TRUE)
+        stopifnot(identical(e$e1$peer,e$e2), identical(e$e2$peer,e$e1),
+                  identical(e$e2$marker,"two"), identical(e$pair_data$values,c(1,2,3)))
+        local({
+            lazyLoad(db, filter=function(n) n=="pair_data")
+            stopifnot(identical(pair_data$label, "tiny"))
+        })
+        .libPaths("/lib")
+        library(tinygnu)
+        x <- new.env()
+        lazyLoad(db, x)
+        stopifnot(x$make_pair(2)==42, x$delayed_value==42,
+                  identical(environment(x$make_pair),asNamespace("tinygnu")))
+        src <- attr(attr(x$make_pair, "srcref"), "srcfile")
+        stopifnot(is.environment(src), is.character(src$original$lines))
+        gctorture(FALSE)
+        "#,
+        )
+        .unwrap();
+}

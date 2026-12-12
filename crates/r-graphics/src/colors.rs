@@ -1,6 +1,6 @@
 //! Color construction, conversion, palettes, and color-space transforms.
 //! This corresponds to GNU grDevices' `colors.c` surface: hsv/gray/rgb,
-//! color ramps, named colors, col2rgb, palette, hcl, adjustcolor, and
+//! color ramps, named colors, col2rgb, palette, hcl, and
 //! rgb2hsv.
 
 use r_core::attrib::{get_attrib, string_vec};
@@ -658,71 +658,6 @@ pub fn hcl_color(
         Some(a) => hex_rgba(r, g, b, scale_alpha(a)?),
         None => hex_rgb(r, g, b),
     }))
-}
-
-/// adjustcolor(col, alpha.f, red.f, green.f, blue.f, offset) — GNU's
-/// matrix composition exactly: channels scaled to [0,1], diagonal
-/// transform applied, offsets added, clamped, alpha appended exactly
-/// as rgb with an alpha argument.
-pub fn adjustcolor_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let slots = eval_matched_args(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &[
-            "col",
-            "alpha.f",
-            "red.f",
-            "green.f",
-            "blue.f",
-            "offset",
-            "transform",
-        ],
-    )?;
-    let input = slots[0].unwrap_or(ValueId::NIL);
-    let names = string_vec(heap, interner, input);
-    let factor = |index: usize| -> f64 {
-        slots[index]
-            .and_then(|v| reals_of_value(heap, v).ok())
-            .and_then(|r| r.first().copied())
-            .unwrap_or(1.0)
-    };
-    let alpha_f = factor(1);
-    let red_f = factor(2);
-    let green_f = factor(3);
-    let blue_f = factor(4);
-    let offsets: Vec<f64> = slots[5]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_else(|| vec![0.0, 0.0, 0.0, 0.0]);
-    let offset_at = |i: usize| -> f64 { offsets.get(i).copied().unwrap_or(0.0) };
-    let clamp01 = |x: f64| -> f64 { x.clamp(0.0, 1.0) };
-    let quant = |x: f64| -> u32 { (255.0 * x + 0.5) as u32 };
-    let out: Vec<r_core::intern::InternedStr> = names
-        .iter()
-        .map(|name| match resolve_named_color(name) {
-            Some((r, g, b, a)) => {
-                let rn = clamp01(r as f64 / 255.0 * red_f + offset_at(0));
-                let gn = clamp01(g as f64 / 255.0 * green_f + offset_at(1));
-                let bn = clamp01(b as f64 / 255.0 * blue_f + offset_at(2));
-                let an = clamp01(a as f64 / 255.0 * alpha_f + offset_at(3));
-                interner.intern_string(&format!(
-                    "#{:02X}{:02X}{:02X}{:02X}",
-                    quant(rn),
-                    quant(gn),
-                    quant(bn),
-                    quant(an)
-                ))
-            }
-            None => interner.intern_string(""),
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
 }
 
 /// GNU's rgb2hsv exactly as colors.c — the min/max branch structure

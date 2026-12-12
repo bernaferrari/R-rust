@@ -5,6 +5,10 @@
 //! gap.axis overlap rule, and the sorted `at` return value.
 
 use crate::par::dots_value;
+use crate::par_specify::{length_check, par_error, warn};
+use r_core::prim::vector_length;
+use r_core::support::number_parse::parse_double_str;
+
 use crate::par_specify::{as_integer, as_real, lty_name, rgbpar_name};
 use r_core::attrib::get_attrib;
 use r_core::eval::{EvalError, EvalResult, RSignal};
@@ -202,6 +206,43 @@ pub(crate) fn compute_padj(padj: f64, side: i32, las: i32) -> f64 {
     }
 }
 
+fn invalid_numeric(text: &str) -> bool {
+    text != "\0NA" && !text.trim().is_empty() && parse_double_str(text).is_none()
+}
+
+fn axis_real(heap: &mut Heap, interner: &SymbolInterner, value: ValueId) -> f64 {
+    if let Some(RObject::String(strings)) = heap.object(value)
+        && let Some(&first) = strings.first()
+    {
+        let text = interner.string_text(first);
+        let x = parse_double_str(text);
+        if x.is_none() && text != "\0NA" && !text.trim().is_empty() {
+            warn(heap, "NAs introduced by coercion".into());
+        }
+        x.unwrap_or(f64::NAN)
+    } else {
+        as_real(heap, interner, value)
+    }
+}
+
+fn warn_character_numbers(heap: &mut Heap, interner: &SymbolInterner, value: ValueId) {
+    if let Some(RObject::String(strings)) = heap.object(value)
+        && strings
+            .iter()
+            .any(|s| invalid_numeric(interner.string_text(*s)))
+    {
+        warn(heap, "NAs introduced by coercion".into());
+    }
+}
+
+fn axis_width(heap: &mut Heap, interner: &SymbolInterner, value: Option<ValueId>) -> f64 {
+    let Some(v) = value.filter(|&v| vector_length(heap, v).unwrap_or(0) > 0) else {
+        return 1.;
+    };
+    let w = axis_real(heap, interner, v);
+    if w < 0. { f64::NAN } else { w }
+}
+
 /// axis(side, at = NULL, labels = TRUE, tick = TRUE, line = NA, pos = NA,
 ///      outer = FALSE, font = NA, lty = "solid", lwd = 1,
 ///      lwd.ticks = lwd, col = NULL, col.ticks = NULL, hadj = NA,
@@ -239,6 +280,9 @@ pub fn axis_primitive(
     let roots = heap.eval.eval_roots.frame();
     for value in slots.iter().flatten() {
         roots.protect(*value);
+    }
+    if !heap.graphics.frame_started() {
+        return Err(EvalError::TypeError("plot.new has not been called yet").into());
     }
     let side_value = slots[0]
         .ok_or_else(|| condition("argument \"side\" is missing, with no default".to_string()))?;
@@ -288,27 +332,38 @@ pub fn axis_primitive(
         }
     };
     let doticks = flag(slots[3], true);
-    let real_slot = |heap: &Heap, interner: &SymbolInterner, slot: Option<ValueId>| {
-        slot.map(|v| as_real(heap, interner, v)).unwrap_or(f64::NAN)
+    let outer = flag(slots[6], false);
+    let real_slot = |heap: &mut Heap, interner: &SymbolInterner, slot: Option<ValueId>| {
+        slot.map(|v| axis_real(heap, interner, v))
+            .unwrap_or(f64::NAN)
     };
     let mut line = real_slot(heap, interner, slots[4]);
     let mut pos = real_slot(heap, interner, slots[5]);
-    let outer = flag(slots[6], false);
-    let font = slots[7]
-        .map(|v| as_integer(heap, interner, v))
-        .unwrap_or(NA_INTEGER);
+    let font = match slots[7] {
+        Some(v) if vector_length(heap, v).unwrap_or(0) > 0 => {
+            if !matches!(
+                heap.object(v),
+                Some(
+                    RObject::Real(_)
+                        | RObject::Logical(_)
+                        | RObject::Integer(_)
+                        | RObject::Altrep(_)
+                )
+            ) {
+                return Err(EvalError::TypeError("invalid font specification").into());
+            }
+            let n = as_integer(heap, interner, v);
+            if (1..=5).contains(&n) { n } else { NA_INTEGER }
+        }
+        _ => NA_INTEGER,
+    };
     let lty = match slots[8] {
+        Some(v) if vector_length(heap, v) == Some(0) || v == ValueId::NIL => "blank".to_owned(),
         Some(v) => lty_name(heap, interner, v)?,
         None => "solid".to_string(),
     };
-    let lwd = slots[9]
-        .map(|v| as_real(heap, interner, v))
-        .filter(|v| v.is_finite())
-        .unwrap_or(1.0);
-    let lwd_ticks = slots[10]
-        .map(|v| as_real(heap, interner, v))
-        .filter(|v| v.is_finite())
-        .unwrap_or(lwd);
+    let lwd = axis_width(heap, interner, slots[9]);
+    let lwd_ticks = axis_width(heap, interner, slots[10].or(slots[9]));
     // R wrapper: col defaults to an inline fg before the C code.
     let col_value = slots[11]
         .filter(|v| *v != ValueId::NIL)
@@ -329,7 +384,11 @@ pub fn axis_primitive(
     }
     let hadj = real_slot(heap, interner, slots[13]);
     let padj: Vec<f64> = match slots[14] {
-        Some(v) => reals_of_value(heap, v).unwrap_or_default(),
+        Some(v) => {
+            warn_character_numbers(heap, interner, v);
+            heap.check_allocation(vector_length(heap, v).unwrap_or(0), size_of::<f64>())?;
+            crate::par_specify::reals(heap, interner, v)
+        }
         None => vec![f64::NAN],
     };
     if padj.is_empty() {
@@ -341,78 +400,119 @@ pub fn axis_primitive(
         return Err(condition("'gap.axis' must be of length one".to_string()));
     }
     let mut gap = real_slot(heap, interner, slots[15]);
-    // ProcessInlinePars: the inline values shadow par for this call.
-    let inline_real = |heap: &Heap, interner: &SymbolInterner, name: &str, dflt: f64| {
-        dots_value(&dots, name)
-            .map(|v| as_real(heap, interner, v))
-            .unwrap_or(dflt)
-    };
-    let las = dots_value(&dots, "las")
-        .map(|v| as_integer(heap, interner, v))
-        .unwrap_or_else(|| par_int(heap, "las", 0));
-    let cexbase = par_real(heap, "cex", 1.0);
-    let cex_axis = inline_real(heap, interner, "cex.axis", par_real(heap, "cex.axis", 1.0));
-    let font_axis = dots_value(&dots, "font.axis")
-        .map(|v| as_integer(heap, interner, v))
-        .unwrap_or_else(|| par_int(heap, "font.axis", 1));
-    let col_axis = match dots_value(&dots, "col.axis") {
-        Some(v) => rgbpar_name(heap, interner, v, "col.axis")?,
-        None => par_text(heap, "col.axis", "black"),
-    };
-    let mgp = match dots_value(&dots, "mgp").and_then(|v| reals_of_value(heap, v).ok()) {
-        Some(v) if v.len() == 3 => v,
-        _ => {
-            let v = par_reals(heap, "mgp");
-            if v.len() == 3 { v } else { vec![3.0, 1.0, 0.0] }
-        }
-    };
+    // ProcessInlinePars in call order. A bad inline value is an error even
+    // when the labels are hidden or the option applies to the other axis.
+    let mut las = par_int(heap, "las", 0);
+    let cexbase = par_real(heap, "cex", 1.);
+    let mut cex_axis = par_real(heap, "cex.axis", 1.);
+    let mut font_axis = par_int(heap, "font.axis", 1);
+    let mut col_axis = par_text(heap, "col.axis", "black");
+    let mut mgp = par_reals(heap, "mgp");
+    if mgp.len() != 3 {
+        mgp = vec![3., 1., 0.];
+    }
     let mut tck = par_real(heap, "tck", f64::NAN);
     let mut tcl = par_real(heap, "tcl", -0.5);
-    if let Some(v) = dots_value(&dots, "tck") {
-        tck = as_real(heap, interner, v);
-        if tck.is_finite() {
-            tcl = f64::NAN;
-        } else if !tcl.is_finite() {
-            tcl = -0.5;
-        }
-    }
-    if let Some(v) = dots_value(&dots, "tcl") {
-        tcl = as_real(heap, interner, v);
-        if tcl.is_finite() {
-            tck = f64::NAN;
-        } else if !tck.is_finite() {
-            tck = -0.01;
-        }
-    }
     let axt_name = if x_axis { "xaxt" } else { "yaxt" };
-    let axt = match dots_value(&dots, axt_name) {
-        Some(v) => match heap.object(v) {
-            Some(RObject::String(values)) if !values.is_empty() => {
-                interner.string_text(values[0]).to_owned()
-            }
-            _ => par_text(heap, axt_name, "s"),
-        },
-        None => par_text(heap, axt_name, "s"),
-    };
-    let xpd = match dots_value(&dots, "xpd") {
-        Some(v) => {
-            let ix = as_integer(heap, interner, v);
-            if ix == NA_INTEGER {
-                2
-            } else {
-                i32::from(ix != 0)
-            }
-        }
-        None => match heap.graphics.query("xpd") {
-            Some(ParValue::Logical(v)) if !v.is_empty() => {
-                if v[0] == NA_INTEGER {
-                    2
+    let mut axt = par_text(heap, axt_name, "s");
+    let mut xpd = par_int(heap, "xpd", 0);
+    for (tag, value) in &dots {
+        let value = *value;
+        let Some(name) = tag.as_deref() else {
+            continue;
+        };
+        match name {
+            "las" | "font.axis" | "font.main" | "font.sub" | "font.lab" | "xpd" => {
+                length_check(heap, name, value, 1)?;
+                let v = axis_real(heap, interner, value);
+                if !v.is_nan() && v.abs() >= 2147483648. {
+                    warn(heap, "NAs introduced by coercion to integer range".into());
+                }
+                let n = if v.is_finite() && v.abs() < 2147483648. {
+                    v as i32
                 } else {
-                    i32::from(v[0] != 0)
+                    NA_INTEGER
+                };
+                match name {
+                    "las" if (0..=3).contains(&n) => las = n,
+                    "las" => return Err(par_error(name)),
+                    "xpd" => xpd = n,
+                    _ if n <= 0 => return Err(par_error(name)),
+                    "font.axis" => font_axis = n,
+                    _ => {}
                 }
             }
-            _ => 0,
-        },
+            "adj" | "cex" | "cex.axis" | "cex.main" | "cex.lab" | "cex.sub" | "tck" | "tcl" => {
+                if name != "cex" {
+                    length_check(heap, name, value, 1)?;
+                }
+                let n = axis_real(heap, interner, value);
+                match name {
+                    "tck" => {
+                        tck = n;
+                        if n.is_finite() {
+                            tcl = f64::NAN;
+                        } else if !tcl.is_finite() {
+                            tcl = -0.5;
+                        }
+                    }
+                    "tcl" => {
+                        tcl = n;
+                        if n.is_finite() {
+                            tck = f64::NAN;
+                        } else if !tck.is_finite() {
+                            tck = -0.01;
+                        }
+                    }
+                    "adj" if (0.0..=1.0).contains(&n) => {}
+                    "adj" => return Err(par_error(name)),
+                    _ if !n.is_finite() || n <= 0. => return Err(par_error(name)),
+                    "cex.axis" => cex_axis = n,
+                    _ => {}
+                }
+            }
+            "col.axis" | "col.lab" | "col.main" | "col.sub" | "fg" => {
+                length_check(heap, name, value, 1)?;
+                let color = rgbpar_name(heap, interner, value, name)?;
+                if name == "col.axis" {
+                    col_axis = color;
+                }
+            }
+            "mgp" => {
+                warn_character_numbers(heap, interner, value);
+                length_check(heap, name, value, 3)?;
+                mgp = crate::par_specify::reals(heap, interner, value);
+                if mgp.len() != 3 || mgp.iter().any(|v| !v.is_finite()) {
+                    return Err(par_error(name));
+                }
+                if mgp[0] * mgp[1] < 0. || mgp[0] * mgp[2] < 0. {
+                    warn(heap, "`mgp[1:3]' are of differing sign".into());
+                }
+            }
+            "xaxt" | "yaxt" => {
+                let setting = crate::par_specify::axis_char(
+                    heap,
+                    interner,
+                    value,
+                    name,
+                    &['s', 'l', 't', 'n'],
+                )?;
+                if name == axt_name
+                    && let ParValue::String(style) = setting
+                {
+                    axt = style;
+                }
+            }
+            _ if crate::par_specify::par_code(name) == -1 => {
+                warn(heap, format!("\"{name}\" is not a graphical parameter"))
+            }
+            _ => {}
+        }
+    }
+    let xpd = if xpd == NA_INTEGER {
+        2
+    } else {
+        i32::from(xpd != 0)
     };
     let perpendicular = if x_axis {
         las == 2 || las == 3
@@ -650,12 +750,12 @@ pub fn axis_primitive(
     };
     let axis_tick = axis_base - outward * tick_inward;
     let stroke_for = |heap: &Heap, color: &str, width: f64| {
-        let mut stroke = crate::drawing::par_stroke(heap, color_of_name(color));
-        stroke.width = (width.max(0.0) as f32).max(0.5);
-        if lty == "blank" {
-            stroke.color.a = 0;
-        }
-        stroke
+        crate::drawing::stroke_with_line_style(
+            heap,
+            color_of_name(color),
+            Some(width),
+            Some(lty.clone()),
+        )
     };
     let point = |along: f64, across: f64| -> (f32, f32) {
         if x_axis {
@@ -666,6 +766,9 @@ pub fn axis_primitive(
     };
     let mut operations = Vec::new();
     if doticks {
+        if lwd == f64::INFINITY || lwd_ticks == f64::INFINITY {
+            return Err(EvalError::TypeError("'lwd' must be non-negative and finite").into());
+        }
         if lwd > 0.0 {
             let (x0, y0) = point(axis_low, axis_base);
             let (x1, y1) = point(axis_high, axis_base);

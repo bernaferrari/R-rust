@@ -2004,206 +2004,95 @@ pub fn encoding_assign_primitive(
     Ok(bare)
 }
 
-type StripPredicate = Box<dyn Fn(&[char], usize) -> bool>;
+// Match character.c's five right-to-left passes. Keep word boundaries
+// until the final pass, even when they no longer count toward the width.
+fn abbreviate_text(text: &str, width: usize, classes: bool) -> String {
+    const VOWELS: &str = "aeiouàáâãäåèéêëìíîïòóôõöøùúûüýāăąēĕėęěĩīĭįıōŏőũūŭůűų";
+    let mut chars: Vec<_> = text.chars().collect();
+    let mut needed = chars
+        .iter()
+        .filter(|c| !c.is_whitespace())
+        .count()
+        .saturating_sub(width);
+    for pass in (if classes { 0 } else { 4 })..5 {
+        if needed == 0 {
+            break;
+        }
+        let mut word_end = true;
+        // Compact each pass once. Removing characters individually can
+        // move a long suffix once per character.
+        let mut write = chars.len();
+        for i in (0..chars.len()).rev() {
+            let c = chars[i];
+            let initial = i == 0 || chars[i - 1].is_whitespace();
+            let remove = needed > 0
+                && !initial
+                && !c.is_whitespace()
+                && match pass {
+                    0 => word_end && VOWELS.contains(c),
+                    1 => VOWELS.contains(c),
+                    2 => word_end && c.is_lowercase(),
+                    3 => c.is_lowercase(),
+                    _ => true,
+                };
+            if remove {
+                needed -= 1;
+            } else {
+                write -= 1;
+                chars[write] = c;
+                word_end = c.is_whitespace();
+            }
+        }
+        chars.drain(..write);
+    }
+    if chars.len() > width {
+        let mut first = true;
+        chars.retain(|c| std::mem::take(&mut first) || !c.is_whitespace());
+    }
+    chars.into_iter().collect()
+}
 
-/// abbreviate(names, minlength) — GNU's exact stripping order: spaces
-/// and punctuation first, then lowercase vowels, then lowercase
-/// consonants, always scanning right-to-left and never touching the
-/// first character, exactly as the utils C routine.
 pub fn abbreviate_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let positional = eval_matched_args(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &[
-            "names.arg",
-            "minlength",
-            "use.classes",
-            "dot",
-            "strict",
-            "method",
-            "named",
-        ],
-    )?;
-    let input = positional
-        .first()
-        .copied()
-        .flatten()
-        .unwrap_or(ValueId::NIL);
-    let minlength_raw = positional
-        .get(1)
-        .copied()
-        .flatten()
-        .map(|v| {
-            reals_of_value(heap, v)
-                .map(|r| r.first().copied().unwrap_or(4.0))
-                .unwrap_or(4.0)
-        })
-        .unwrap_or(4.0);
-    let names = string_vec(heap, interner, input);
-    // GNU's wrapper lattice exactly as character.R arranges — a nonpositive
-    // minlength never reaches the stripchars primitive at all: every element
-    // answers the empty string with the input carried onto the names exactly
-    // as named=TRUE arranges.
-    if minlength_raw <= 0.0 {
-        let out: Vec<r_core::intern::InternedStr> =
-            names.iter().map(|_| interner.intern_string("")).collect();
-        let result = heap.alloc(RObject::String(out));
-        let names_interned: Vec<r_core::intern::InternedStr> =
-            names.iter().map(|n| interner.intern_string(n)).collect();
-        let names_obj = heap.alloc(RObject::String(names_interned));
-        return copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from);
-    }
-    let minlength = minlength_raw as usize;
-    // GNU's stripchars exactly as character.c arranges — spaces recorded
-    // for removal first, then lowercase vowels at word ends, then vowels
-    // not word-initial, then lowercase letters in the same arrangement,
-    // then brute force — every pass scanning right-to-left with the
-    // length check counting pending spaces exactly as the C arranges.
-    let stripchars = |name: &str, minlen: usize| -> String {
-        let mut chars: Vec<char> = name.chars().collect();
-        let is_space = |c: char| c.is_whitespace();
-        let lc_vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u');
-        if chars.len() < minlen {
-            // short already — the donesc space arrangement still applies below
-        } else {
-            // Record spaces: trailing spaces truncate, internal count as
-            // pending removal exactly as the nspace arrangement arranges.
-            let mut nspace = 0usize;
-            let mut j = 1usize;
-            if chars.len() > 1 {
-                let mut i = chars.len() - 1;
-                loop {
-                    if is_space(chars[i]) {
-                        if j != 0 {
-                            chars.remove(i);
-                        } else {
-                            nspace += 1;
-                        }
-                    } else {
-                        j = 0;
-                    }
-                    if chars.len().saturating_sub(nspace) <= minlen {
-                        break;
-                    }
-                    if i <= 1 {
-                        break;
-                    }
-                    i -= 1;
-                }
-            }
-            let first_char = move |chars: &[char], i: usize| i > 0 && is_space(chars[i - 1]);
-            let last_char = move |chars: &[char], i: usize| {
-                !(i > 0 && is_space(chars[i - 1]))
-                    && (i + 1 >= chars.len() || is_space(chars[i + 1]))
-            };
-            if chars.len().saturating_sub(nspace) > minlen {
-                let passes: Vec<StripPredicate> = vec![
-                    Box::new(move |c: &[char], i: usize| lc_vowel(c[i]) && last_char(c, i)),
-                    Box::new(move |c: &[char], i: usize| lc_vowel(c[i]) && !first_char(c, i)),
-                    Box::new(move |c: &[char], i: usize| {
-                        c[i].is_ascii_lowercase() && last_char(c, i)
-                    }),
-                    Box::new(move |c: &[char], i: usize| {
-                        c[i].is_ascii_lowercase() && !first_char(c, i)
-                    }),
-                    Box::new(move |c: &[char], i: usize| !first_char(c, i) && !is_space(c[i])),
-                ];
-                for pred in &passes {
-                    if chars.len().saturating_sub(nspace) <= minlen {
-                        break;
-                    }
-                    if chars.len() > 1 {
-                        let mut i = chars.len() - 1;
-                        while i >= 1 {
-                            if i < chars.len() && pred(&chars, i) {
-                                chars.remove(i);
-                            }
-                            if chars.len().saturating_sub(nspace) <= minlen {
-                                break;
-                            }
-                            i -= 1;
-                        }
-                    }
-                }
-            }
-        }
-        // donesc — internal spaces drop when still over length exactly as
-        // the C arrangement arranges.
-        if chars.len() > minlen && chars.len() > 1 {
-            let mut i = chars.len() - 1;
-            while i >= 1 {
-                if i < chars.len() && is_space(chars[i]) {
-                    chars.remove(i);
-                }
-                if i == 0 {
-                    break;
-                }
-                i -= 1;
-            }
-        }
-        chars.iter().collect()
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 3, &roots)?;
+    let input = operands[0];
+    let Some(RObject::String(values)) = heap.object(input) else {
+        return Err(EvalError::TypeError("the first argument must be a character vector").into());
     };
-    // GNU's wrapper lattice exactly — duplicates removed before stripping,
-    // uniqueness expanding minlength exactly as the repeat arrangement
-    // arranges.
-    let mut seen: Vec<&str> = Vec::new();
-    let mut unique_idx: Vec<usize> = Vec::new();
-    let mut dup_map: Vec<usize> = Vec::new();
-    for name in names.iter() {
-        if let Some(pos) = seen.iter().position(|s| *s == name.as_str()) {
-            dup_map.push(pos);
+    let width = coercion::first_as_integer(heap, operands[1]);
+    if width == r_core::object::NA_INTEGER {
+        return Err(EvalError::TypeError("invalid 'minlength' argument").into());
+    }
+    let width = width.max(0) as usize;
+    let classes = logical_or_na(heap, operands[2])
+        .ok_or(EvalError::TypeError("invalid 'use.classes' argument"))?;
+    let mut warn = false;
+    let mut out = Vec::with_capacity(values.len());
+    for &id in values {
+        let text = interner.utf8_text(id);
+        if text == "\0NA" || text.chars().count() <= width {
+            out.push(id);
         } else {
-            seen.push(name.as_str());
-            unique_idx.push(seen.len() - 1);
-            dup_map.push(seen.len() - 1);
+            warn |= !text.is_ascii();
+            out.push(interner.intern_string(&abbreviate_text(&text, width, classes)));
         }
     }
-    let mut work_minlen = minlength;
-    let mut stripped: Vec<String> = seen.iter().map(|n| stripchars(n, work_minlen)).collect();
-    // uniqueness expansion exactly as GNU's repeat arrangement arranges;
-    // work_minlen is the algorithmic width parameter, not a bare counter.
-    #[allow(clippy::explicit_counter_loop)]
-    for _ in 0..64 {
-        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for st in stripped.iter() {
-            *counts.entry(st.as_str()).or_insert(0) += 1;
-        }
-        if counts.values().all(|&c| c <= 1) {
-            break;
-        }
-        work_minlen += 1;
-        stripped = seen
-            .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                if counts.get(stripped[i].as_str()).copied().unwrap_or(1) > 1 {
-                    stripchars(n, work_minlen)
-                } else {
-                    stripped[i].clone()
-                }
-            })
-            .collect();
+    if warn && classes {
+        signal_warning(
+            heap,
+            interner,
+            "abbreviate used with non-ASCII chars",
+            caller_env,
+        )?;
     }
-    let out: Vec<r_core::intern::InternedStr> = dup_map
-        .iter()
-        .map(|&di| interner.intern_string(&stripped[di]))
-        .collect();
     let result = heap.alloc(RObject::String(out));
-    // GNU's named arrangement exactly — the result named after the input
-    // values themselves exactly as the named=TRUE default arranges.
-    {
-        let names_interned: Vec<r_core::intern::InternedStr> =
-            names.iter().map(|n| interner.intern_string(n)).collect();
-        let names_obj = heap.alloc(RObject::String(names_interned));
-        copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
-    }
+    copy_shallow_attributes(heap, input, result);
+    Ok(result)
 }
 
 /// strsplit(x, split, fixed) — GNU's list-of-pieces exactly: empty

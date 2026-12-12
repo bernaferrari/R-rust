@@ -283,7 +283,7 @@ fn canonical_lty(index: i32) -> &'static str {
 /// cascade. The engine's Stroke is the render-state path for both width
 /// and dash pattern, so these are genuine rendering parameters rather
 /// than tolerated placeholders.
-fn stroke_with_line_style(
+pub(crate) fn stroke_with_line_style(
     heap: &Heap,
     color: r_graphics_engine::Color,
     lwd_override: Option<f64>,

@@ -2,5 +2,6 @@ calc.R
 xyz.coords.R
 palette.R
 colorstuff.R
+convertColor.R
 recording.R
 postscript.R

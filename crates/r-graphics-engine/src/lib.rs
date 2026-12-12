@@ -122,6 +122,26 @@ pub struct Color {
 }
 
 impl Color {
+    /// devPS.c uses the same colour conversion for PS and PDF.
+    fn gray(self) -> f64 {
+        let [r, g, b] = [self.r, self.g, self.b].map(|x| f64::from(x) / 255.);
+        0.213 * r + 0.715 * g + 0.072 * b
+    }
+    fn cmyk(self) -> [f64; 4] {
+        let [c, m, y] = [self.r, self.g, self.b].map(|x| 1. - f64::from(x) / 255.);
+        let k = c.min(m).min(y);
+        if k == 1. {
+            [0., 0., 0., 1.]
+        } else {
+            [
+                (c - k) / (1. - k),
+                (m - k) / (1. - k),
+                (y - k) / (1. - k),
+                k,
+            ]
+        }
+    }
+
     pub const BLACK: Self = Self {
         r: 0,
         g: 0,
@@ -481,7 +501,10 @@ mod pdf;
 mod scene;
 mod svg;
 
-pub use pdf::{PdfFamily, write_device_pdf, write_pdf, write_pdf_with_compression};
+pub use pdf::{
+    PdfColorModel, PdfFamily, write_device_pdf, write_device_pdf_with_model, write_pdf,
+    write_pdf_with_compression,
+};
 pub use scene::{DisplayList, DrawOperation, Scene};
 pub use svg::scene_to_svg;
 

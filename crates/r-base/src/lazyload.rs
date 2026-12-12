@@ -1147,12 +1147,28 @@ pub(crate) fn fetch_record(
             }
         }
     };
+    let namespace = |heap: &mut r_core::heap::Heap, interner: &mut SymbolInterner, name: &str| {
+        // Only reactivate already decoded, bundled namespaces. Serialized names
+        // must never cause a search of .libPaths() or evaluation of package files.
+        crate::packages::asset_for_package(name)?;
+        heap.packages.namespace_runtime.get(name)?.namespace_env?;
+        match crate::primitives::load_namespace_impl(heap, interner, name) {
+            Ok(value) => Some(roots.protect(value)),
+            Err(signal) => {
+                failure.set(Some(signal));
+                None
+            }
+        }
+    };
     let decoded = record
         .decode(
             heap,
             interner,
             global,
-            Some(gnuser::PersistentRestore::Hook(&restore)),
+            Some(gnuser::PersistentRestore::LazyFetch {
+                restore: &restore,
+                namespace: &namespace,
+            }),
         )
         .map_err(|_| corrupt())?;
     if let Some(error) = failure.take() {
@@ -1722,6 +1738,72 @@ mod tests {
                 record.len()
             );
             session.eval_script(&script).unwrap();
+        }
+    }
+
+    #[test]
+    fn lazy_fetch_reactivates_only_predecoded_bundled_namespaces() {
+        let mut session = crate::session::Session::new();
+        session.heap.io.browser_files_enabled = true;
+        let mut writer = crate::session::Session::new();
+        for name in ["stats4", "outside"] {
+            let ns = if name == "stats4" {
+                writer.heap.packages.namespace_runtime[name]
+                    .namespace_env
+                    .unwrap()
+            } else {
+                env::new_environment(&mut writer.heap, ValueId::EMPTY_ENV)
+            };
+            writer.heap.register_loaded_namespace(name, ns);
+            let wire = gnuser::encode_rds_with_persistent_namer(
+                &writer.heap,
+                &writer.interner,
+                ns,
+                gnuser::WireFormat::Xdr,
+                LAZY_DATABASE_SERIALIZE_VERSION,
+                &primitive_print_name,
+                None,
+            );
+            vfile::write_file(&mut session.heap, "namespace.rdb", &wire).unwrap();
+            let fetch = format!(
+                "lazyLoadDBfetch(c(0L, {}L), 'namespace.rdb', 0L, NULL)",
+                wire.len()
+            );
+            assert!(!session.heap.packages.package_registry.contains_key(name));
+            if name == "stats4" {
+                session
+                    .eval_script(&format!(
+                        "ns <- {fetch}
+                   stopifnot('stats4' %in% loadedNamespaces(), !'package:stats4' %in% search(),
+                             identical(ns, asNamespace('stats4')))"
+                    ))
+                    .unwrap();
+            } else {
+                vfile::browser_create_dir(&mut session.heap, "/lib/outside/R", true).unwrap();
+                vfile::write_file(
+                    &mut session.heap,
+                    "/lib/outside/DESCRIPTION",
+                    b"Package: outside\nVersion: 1.0\n",
+                )
+                .unwrap();
+                vfile::write_file(&mut session.heap, "/lib/outside/NAMESPACE", b"export(x)\n")
+                    .unwrap();
+                vfile::write_file(&mut session.heap, "/lib/outside/R/a.R", b"x <- 1\n").unwrap();
+                session
+                    .eval_script(&format!(
+                        r#"
+                    .libPaths('/lib')
+                    stopifnot('/lib' %in% .libPaths())
+                    msg <- tryCatch({fetch}, error=conditionMessage)
+                    stopifnot(identical(msg, "lazy-load database 'namespace.rdb' is corrupt"),
+                              !'outside' %in% loadedNamespaces())
+                    # Explicit loading follows ordinary package policy. Only
+                    # now may the same serialized reference resolve.
+                    stopifnot(outside::x == 1, identical({fetch}, asNamespace('outside')))
+                "#
+                    ))
+                    .unwrap();
+            }
         }
     }
 

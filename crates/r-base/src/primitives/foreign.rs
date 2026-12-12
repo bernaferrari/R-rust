@@ -2257,21 +2257,22 @@ fn countfields_native_adapter(
     let was_open = super::connections::with_conn(heap, file, |state| state.open)
         .ok_or(EvalError::TypeError("invalid connection"))?;
     super::connections::ensure_file_read_open(heap, file)?;
+    let window = super::connections::read_window(heap, file, super::connections::Request::All)?;
     let outcome = super::connections::with_conn(heap, file, |state| {
         if !state.readable {
             return Err("cannot read from this connection".to_string());
         }
-        let bytes = state.read_buf[state.cursor.min(state.read_buf.len())..].to_vec();
+        let bytes = state.remaining(&window);
         let counts =
-            scan_countfields_bytes(&bytes, separator, &quotes, skip, blank_lines_skip, comment)?;
-        state.cursor = state.read_buf.len();
+            scan_countfields_bytes(bytes, separator, &quotes, skip, blank_lines_skip, comment)?;
+        state.cursor += bytes.len();
         Ok(counts)
     });
     let counts = match outcome {
         Some(Ok(counts)) => counts,
         Some(Err(message)) => {
             if !was_open {
-                let _ = super::connections::with_conn(heap, file, |state| state.open = false);
+                let _ = super::connections::with_conn(heap, file, |state| state.close_input());
             }
             return Err(EvalError::Condition(message).into());
         }
@@ -2279,7 +2280,7 @@ fn countfields_native_adapter(
     };
     if !was_open {
         let _ = super::connections::with_conn(heap, file, |state| {
-            state.open = false;
+            state.close_input();
             state.cursor = 0;
         });
     }

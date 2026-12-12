@@ -191,6 +191,19 @@ enum StringOrder {
 /// entries. Missing placement is controlled by na.last before the key-wise
 /// decreasing reversal; ties retain original position exactly as R's
 /// index-tiebreaking shell/radix arrangements answer.
+fn unsupported_comparison(heap: &Heap, key: ValueId) -> Option<&'static str> {
+    match heap.object(key) {
+        Some(RObject::List(_)) => Some("list"),
+        Some(RObject::Expression(_)) => Some("expression"),
+        Some(RObject::Raw(_)) => Some("raw"),
+        _ => None,
+    }
+}
+
+fn comparison_error(kind: &str, routine: &str) -> EvalError {
+    EvalError::Condition(format!("unimplemented type '{kind}' in '{routine}'\n"))
+}
+
 fn stable_multi_order(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -229,9 +242,16 @@ fn stable_multi_order(
         }
     }
     let mut indices: Vec<usize> = (0..n).collect();
+    // A secondary key is compared only to break ties. Unsupported keys
+    // are harmless for an empty or singleton input, or after unique keys.
+    let mut unsupported = None;
     indices.sort_by(|&a, &b| {
         use std::cmp::Ordering;
         for (col, key) in keys.iter().enumerate() {
+            if let Some(kind) = unsupported_comparison(heap, *key) {
+                unsupported.get_or_insert(kind);
+                return a.cmp(&b);
+            }
             let am = atomic_is_missing(heap, interner, *key, a);
             let bm = atomic_is_missing(heap, interner, *key, b);
             let ord = match (am, bm) {
@@ -279,6 +299,14 @@ fn stable_multi_order(
         }
         a.cmp(&b)
     });
+    if let Some(kind) = unsupported {
+        let routine = if keys.len() == 1 {
+            "orderVector1"
+        } else {
+            "listgreater"
+        };
+        return Err(comparison_error(kind, routine));
+    }
     if na_last.is_none() {
         indices.retain(|i| !row_missing[*i]);
     }
@@ -771,7 +799,9 @@ pub fn order_internal_primitive(
                 EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into(),
             );
         };
-        if sort_scalars(heap, interner, *key).is_none() {
+        if unsupported_comparison(heap, *key).is_none()
+            && sort_scalars(heap, interner, *key).is_none()
+        {
             return Err(
                 EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into(),
             );
@@ -978,9 +1008,6 @@ pub fn rank_internal_primitive(
     if !object && matches!(heap.object(x), Some(RObject::Raw(_))) {
         return Err(EvalError::Condition("raw vectors cannot be sorted".to_string()).into());
     }
-    if !object && sort_scalars(heap, interner, x).is_none() {
-        return Err(EvalError::Condition("only atomic vectors can be sorted".to_string()).into());
-    }
     let n = match heap.object(operands[1]) {
         Some(RObject::Integer(vals)) => {
             vals.first().copied().unwrap_or(r_core::object::NA_INTEGER) as i64
@@ -999,6 +1026,17 @@ pub fn rank_internal_primitive(
         .into());
     }
     let len = vector_length(heap, x).unwrap_or(0).min(n as usize);
+    if !object {
+        if let Some(kind) = unsupported_comparison(heap, x) {
+            if len > 1 {
+                return Err(comparison_error(kind, "greater").into());
+            }
+        } else if sort_scalars(heap, interner, x).is_none() {
+            return Err(
+                EvalError::Condition("only atomic vectors can be sorted".to_string()).into(),
+            );
+        }
+    }
     let mut order: Vec<usize> = (0..len).collect();
     if !object {
         order.sort_by(|&a, &b| {

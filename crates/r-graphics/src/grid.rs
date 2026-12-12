@@ -7,9 +7,9 @@ use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::prim::{eval_args, raw_args, reals_of_value, string_operand};
+use r_core::prim::{eval_args_rooted, raw_args, reals_of_value, string_operand};
 use r_graphics_engine::{
-    DrawOperation, FontFace, LineCap, LineJoin, Path, PlotParameters, Point, Stroke,
+    DrawOperation, FontFace, LineCap, LineJoin, Path, PathCommand, PlotParameters, Point, Stroke,
     default_font_book,
 };
 
@@ -169,6 +169,97 @@ fn panel_bounds(
     ))
 }
 
+/// Device-space origin in big points and the viewport's composed rotation.
+/// Keep y upwards until the final conversion to the recording surface.
+#[derive(Clone, Copy)]
+struct Transform {
+    left: f64,
+    bottom: f64,
+    sin: f64,
+    cos: f64,
+}
+
+impl Transform {
+    fn new(left: f64, bottom: f64, angle: f64) -> Self {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        Self {
+            left,
+            bottom,
+            sin,
+            cos,
+        }
+    }
+
+    fn dimension(self, x: f64, y: f64) -> (f64, f64) {
+        (self.cos * x - self.sin * y, self.sin * x + self.cos * y)
+    }
+
+    fn location(self, x: f64, y: f64) -> (f64, f64) {
+        let (dx, dy) = self.dimension(x, y);
+        (self.left + dx, self.bottom + dy)
+    }
+
+    fn scene(self, x: f64, y: f64, device_height: f64) -> (f32, f32) {
+        let (px, py) = self.location(x, y);
+        (px as f32, (device_height - py) as f32)
+    }
+
+    fn device_coordinates(
+        self,
+        heap: &mut Heap,
+        x: ValueId,
+        y: ValueId,
+        dimension: bool,
+        device: bool,
+    ) -> EvalResult {
+        let (Some(RObject::Real(xs)), Some(RObject::Real(ys))) = (heap.object(x), heap.object(y))
+        else {
+            return Err(EvalError::TypeError("invalid grid coordinates").into());
+        };
+        if xs.is_empty() || ys.is_empty() {
+            return Err(EvalError::TypeError("zero-length grid parameter").into());
+        }
+        let n = xs.len().max(ys.len());
+        heap.check_allocation(n, 2 * size_of::<f64>())?;
+        let mut out_x = Vec::new();
+        let mut out_y = Vec::new();
+        for output in [&mut out_x, &mut out_y] {
+            output
+                .try_reserve_exact(n)
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        }
+        let top = if dimension {
+            0.0
+        } else {
+            heap.graphics.layout.device_size().1
+        };
+        let flip = device && heap.graphics.device_y_down();
+        for i in 0..n {
+            if i % 1024 == 0 {
+                heap.check_numerical_limits()?;
+            }
+            let x = xs[i % xs.len()] * 72.0;
+            let y = ys[i % ys.len()] * 72.0;
+            let (px, py) = if dimension {
+                self.dimension(x, y)
+            } else {
+                self.location(x, y)
+            };
+            out_x.push(if device { px } else { px / 72.0 });
+            out_y.push(if flip {
+                top - py
+            } else if device {
+                py
+            } else {
+                py / 72.0
+            });
+        }
+        let x = heap.alloc(RObject::Real(out_x));
+        let y = heap.alloc(RObject::Real(out_y));
+        Ok(heap.alloc(RObject::List(vec![x, y])))
+    }
+}
+
 fn viewport(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -188,6 +279,8 @@ fn viewport(
         respect,
         fontsize,
         cex,
+        angle,
+        clip,
     ] = *operands
     else {
         return Err(EvalError::TypeError("invalid grid viewport"));
@@ -200,6 +293,9 @@ fn viewport(
         return Err(EvalError::TypeError("invalid viewport font size"));
     }
     let root = GridViewport {
+        rotation: 0.0,
+        clip: None,
+        clip_rejected: false,
         fontsize: heap.graphics.device_pointsize(),
         cex: 1.0,
         left: 0.0,
@@ -215,24 +311,42 @@ fn viewport(
         .viewports
         .get(&heap.graphics.grid.path)
         .unwrap_or(&root);
-    let (left, bottom, width, height) = if row != ValueId::NIL || col != ValueId::NIL {
+    let angle = numbers(heap, angle)?;
+    let &[angle] = angle.as_slice() else {
+        return Err(EvalError::TypeError("invalid 'angle' in viewport"));
+    };
+    let rotation = parent.rotation + angle;
+    if !rotation.is_finite() {
+        return Err(EvalError::TypeError("invalid 'angle' in viewport"));
+    }
+    // A layout supplies a bottom-left anchor. Otherwise rotate about
+    // the requested justification point, not the center of the device.
+    let (x, y, width, height, dx, dy) = if (row != ValueId::NIL || col != ValueId::NIL)
+        && !parent.rows.is_empty()
+        && !parent.columns.is_empty()
+    {
         let (x, w) = panel_bounds(heap, col, &parent.columns, parent.width)?;
         let (top, h) = panel_bounds(heap, row, &parent.rows, parent.height)?;
-        (
-            parent.left + x,
-            parent.bottom + parent.height - top - h,
-            w,
-            h,
-        )
+        (x, parent.height - top - h, w, h, 0., 0.)
     } else {
         let snpc = parent.width.min(parent.height);
-        let points = |id, axis| UnitVector::read(heap, interner, id)?.points(0, axis, snpc, line);
+        let parent_line = parent.fontsize * parent.cex * 1.2;
+        let points =
+            |id, axis| UnitVector::read(heap, interner, id)?.points(0, axis, snpc, parent_line);
         let width = points(w, parent.width)?;
         let height = points(h, parent.height)?;
-        let left = parent.left + points(x, parent.width)? - width * numbers(heap, hj)?[0];
-        let bottom = parent.bottom + points(y, parent.height)? - height * numbers(heap, vj)?[0];
-        (left, bottom, width, height)
+        (
+            points(x, parent.width)?,
+            points(y, parent.height)?,
+            width,
+            height,
+            width * numbers(heap, hj)?[0],
+            height * numbers(heap, vj)?[0],
+        )
     };
+    let parent_transform = Transform::new(parent.left, parent.bottom, parent.rotation);
+    let (anchor_x, anchor_y) = parent_transform.location(x, y);
+    let (left, bottom) = Transform::new(anchor_x, anchor_y, rotation).location(-dx, -dy);
     if ![left, bottom, width, height]
         .iter()
         .all(|value| value.is_finite())
@@ -269,7 +383,30 @@ fn viewport(
         }
         (x.finish(&cols, scale), y.finish(&rows, scale))
     };
+    let Some(RObject::Logical(mode)) = heap.object(clip) else {
+        return Err(EvalError::TypeError("invalid 'clip' value"));
+    };
+    // GNU tests the cumulative angle directly, without reducing modulo 360.
+    let clip_rejected = mode.as_slice() == [1] && !matches!(rotation, 0. | 90. | 270. | 360.);
+    let clip = match mode.as_slice() {
+        [0] => parent.clip,
+        [i32::MIN] => None,
+        [1] if clip_rejected => parent.clip,
+        [1] => {
+            let t = Transform::new(left, bottom, rotation);
+            let (x1, y1) = t.scene(0., 0., dh);
+            let (x2, y2) = t.scene(width, height, dh);
+            if ![x1, y1, x2, y2].iter().all(|v| v.is_finite()) {
+                return Err(EvalError::TypeError("non-finite viewport clip"));
+            }
+            Some([x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)])
+        }
+        _ => return Err(EvalError::TypeError("invalid 'clip' value")),
+    };
     Ok(GridViewport {
+        rotation,
+        clip,
+        clip_rejected,
         fontsize,
         cex,
         left,
@@ -312,22 +449,34 @@ pub fn grid_device(
     caller_env: ValueId,
 ) -> EvalResult {
     let count = raw_args(heap, args).len();
-    let values = eval_args(heap, interner, args, caller_env, count)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let values = eval_args_rooted(heap, interner, args, caller_env, count, &roots)?;
     let Some((&action, operands)) = values.split_first() else {
         return Err(EvalError::TypeError("missing grid operation").into());
     };
     let action = string_operand(heap, interner, action).unwrap_or_default();
     let (dw, dh) = heap.graphics.layout.device_size();
-    let (left, bottom, vw, vh) = heap
+    let (left, bottom, vw, vh, rotation, previous_clip) = heap
         .graphics
         .grid
         .viewports
         .get(&heap.graphics.grid.path)
-        .map_or((0.0, 0.0, dw, dh), |vp| {
-            (vp.left, vp.bottom, vp.width, vp.height)
+        .map_or((0.0, 0.0, dw, dh, 0.0, None), |vp| {
+            (
+                vp.left,
+                vp.bottom,
+                vp.width,
+                vp.height,
+                vp.rotation,
+                vp.clip,
+            )
         });
+    let transform = Transform::new(left, bottom, rotation);
     let snpc = vw.min(vh);
     let drawing_count = heap.graphics.scene().operations().len();
+    let mut result = ValueId::NIL;
     match (action.as_str(), operands) {
         ("newpage", []) => {
             crate::devices::ensure_page_device(heap, interner, caller_env)?;
@@ -373,11 +522,35 @@ pub fn grid_device(
             }
             return Ok(heap.alloc(RObject::Real(extents)));
         }
+        ("rotation", []) => return Ok(heap.alloc(RObject::Real(vec![rotation]))),
+        ("transform", []) => {
+            let Transform { sin, cos, .. } = transform;
+            return Ok(heap.alloc(RObject::Real(vec![
+                cos,
+                -sin,
+                left / 72.,
+                sin,
+                cos,
+                bottom / 72.,
+                0.,
+                0.,
+                1.,
+            ])));
+        }
+        ("location" | "dimension", &[x, y, device]) => {
+            let device = numbers(heap, device)?[0] != 0.0;
+            return transform.device_coordinates(heap, x, y, action == "dimension", device);
+        }
         ("inches", []) => {
             return Ok(heap.alloc(RObject::Real(vec![vw / 72.0, vh / 72.0])));
         }
-        ("push", [name, geometry @ ..]) => {
+        ("push", [name, warned, geometry @ ..]) => {
             let vp = viewport(heap, interner, geometry)?;
+            // Signal in R before committing the navigation. A handler may raise
+            // an error, change viewports or close a device, so retry by name.
+            if vp.clip_rejected && numbers(heap, *warned)?[0] == 0.0 {
+                return Ok(heap.alloc(RObject::Logical(vec![0])));
+            }
             let name = string_operand(heap, interner, *name).unwrap_or_else(|| {
                 heap.graphics.grid.next_viewport += 1;
                 format!("GRID.VP.{}", heap.graphics.grid.next_viewport)
@@ -416,30 +589,30 @@ pub fn grid_device(
             }
             grid.path.truncate(keep);
         }
-        ("down" | "seek", &[name, strict]) => {
+        ("down", &[name, strict, warned]) => {
             let name = string_operand(heap, interner, name)
                 .ok_or(EvalError::TypeError("invalid viewport path"))?;
             let suffix: Vec<_> = name.split("::").map(str::to_owned).collect();
             let strict = numbers(heap, strict)?[0] != 0.0;
+            let warned = numbers(heap, warned)?[0] != 0.0;
             let grid = &mut heap.graphics.grid;
-            let base = if action == "seek" {
-                &[][..]
-            } else {
-                &grid.path[..]
-            };
-            let target = grid
+            let base = &grid.path[..];
+            let (target, vp) = grid
                 .viewports
-                .keys()
-                .filter(|key| {
+                .iter()
+                .filter(|(key, _)| {
                     key.starts_with(base)
                         && key[base.len()..].ends_with(&suffix)
                         && (!strict || key.len() == base.len() + suffix.len())
                 })
-                .min_by_key(|key| key.len())
+                .min_by_key(|(key, _)| key.len())
                 .ok_or_else(|| EvalError::Condition(format!("Viewport '{name}' was not found")))?;
+            if vp.clip_rejected && !warned {
+                return Ok(heap.alloc(RObject::Logical(vec![0])));
+            }
             let depth = target.len() - base.len();
             grid.path.clone_from(target);
-            return Ok(heap.alloc(RObject::Integer(vec![depth as i32])));
+            result = heap.alloc(RObject::Integer(vec![depth as i32]));
         }
         ("record", &[kind, value]) => {
             if heap.graphics.display_list_recording() {
@@ -469,9 +642,12 @@ pub fn grid_device(
                 let radius = r
                     .points(i, vw, snpc, line)?
                     .min(r.points(i, vh, snpc, line)?);
-                let cx = left + x.points(i, vw, snpc, line)?;
-                let cy = dh - bottom - y.points(i, vh, snpc, line)?;
-                if ![cx, cy, radius].iter().all(|v| v.is_finite()) {
+                let (cx, cy) = transform.scene(
+                    x.points(i, vw, snpc, line)?,
+                    y.points(i, vh, snpc, line)?,
+                    dh,
+                );
+                if !cx.is_finite() || !cy.is_finite() || !(radius as f32).is_finite() {
                     continue;
                 }
                 let fill = resolve_rcolor(heap, interner, fill, i).unwrap_or_default();
@@ -483,7 +659,7 @@ pub fn grid_device(
                 let path = Path {
                     fill,
                     stroke,
-                    ..Path::circle(cx as f32, cy as f32, radius as f32)
+                    ..Path::circle(cx, cy, radius as f32)
                 };
                 heap.graphics.scene_mut().push(DrawOperation::Path(path));
             }
@@ -501,9 +677,16 @@ pub fn grid_device(
             for i in 0..count {
                 let line = line[i % line.len()];
                 let (w, h) = (w.points(i, vw, snpc, line)?, h.points(i, vh, snpc, line)?);
-                let left = left + x.points(i, vw, snpc, line)? - hj[i % hj.len()] * w;
-                let top = dh - bottom - y.points(i, vh, snpc, line)? - (1.0 - vj[i % vj.len()]) * h;
-                if ![left, top, w, h].iter().all(|v| v.is_finite()) {
+                let x = x.points(i, vw, snpc, line)? - hj[i % hj.len()] * w;
+                let y = y.points(i, vh, snpc, line)? + (1.0 - vj[i % vj.len()]) * h;
+                let (x1, y1) = transform.scene(x, y, dh);
+                let (x2, y2) = transform.scene(x + w, y, dh);
+                let (x3, y3) = transform.scene(x + w, y - h, dh);
+                let (x4, y4) = transform.scene(x, y - h, dh);
+                if ![x1, y1, x2, y2, x3, y3, x4, y4]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
                     continue;
                 }
                 let fill = resolve_rcolor(heap, interner, fill, i).unwrap_or_default();
@@ -515,7 +698,14 @@ pub fn grid_device(
                 let path = Path {
                     fill,
                     stroke,
-                    ..Path::rect(left as f32, top as f32, w as f32, h as f32)
+                    anti_alias: true,
+                    commands: vec![
+                        PathCommand::MoveTo(x1, y1),
+                        PathCommand::LineTo(x2, y2),
+                        PathCommand::LineTo(x3, y3),
+                        PathCommand::LineTo(x4, y4),
+                        PathCommand::Close,
+                    ],
                 };
                 heap.graphics.scene_mut().push(DrawOperation::Path(path));
             }
@@ -541,8 +731,11 @@ pub fn grid_device(
                 let text = interner.string_text(labels[i % labels.len()]).to_owned();
                 let font_size = size[i % size.len()] as f32;
                 let line = line[i % line.len()];
-                let px = (left + x.points(i, vw, snpc, line)?) as f32;
-                let py = (dh - bottom - y.points(i, vh, snpc, line)?) as f32;
+                let (px, py) = transform.scene(
+                    x.points(i, vw, snpc, line)?,
+                    y.points(i, vh, snpc, line)?,
+                    dh,
+                );
                 if !px.is_finite() || !py.is_finite() || !font_size.is_finite() || font_size <= 0.0
                 {
                     continue;
@@ -554,7 +747,10 @@ pub fn grid_device(
                 let dx = -metrics.width * hj[i % hj.len()] as f32;
                 let dy =
                     (metrics.ascent + metrics.descent) * vj[i % vj.len()] as f32 - metrics.descent;
-                let rotation = angle[i % angle.len()] as f32;
+                let rotation = (rotation + angle[i % angle.len()]) as f32;
+                if !rotation.is_finite() {
+                    continue;
+                }
                 let (sin, cos) = rotation.to_radians().sin_cos();
                 let position = Point {
                     x: px + cos * dx + sin * dy,
@@ -576,9 +772,16 @@ pub fn grid_device(
         }
         _ => return Err(EvalError::TypeError("invalid grid device operation").into()),
     }
-    if matches!(action.as_str(), "rect" | "text" | "circle") {
+    if matches!(action.as_str(), "push" | "pop" | "up" | "down") {
+        let grid = &heap.graphics.grid;
+        let clip = grid.viewports.get(&grid.path).and_then(|vp| vp.clip);
+        if clip != previous_clip {
+            heap.graphics.scene_mut().push(DrawOperation::Clip(clip));
+        }
+    }
+    if !matches!(action.as_str(), "newpage" | "replaypage") {
         heap.graphics.grid.drawing_operations +=
             heap.graphics.scene().operations().len() - drawing_count;
     }
-    Ok(ValueId::NIL)
+    Ok(result)
 }

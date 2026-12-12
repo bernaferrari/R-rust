@@ -162,9 +162,22 @@ pub fn matrix_primitive(
         Some(value) if value != ValueId::MISSING => value,
         _ => roots.protect(heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER]))),
     };
-    let data_len = vector_length(heap, data)
-        .ok_or(EvalError::TypeError("matrix data must be a vector"))
-        .map_err(RSignal::from)?;
+    // matrix() first calls as.vector(mode = "any") on non-atomic
+    // data. Calls and pairlists survive that coercion, then fail the
+    // vector check in do_matrix. A call's R length is not a payload.
+    let object = heap.object(data);
+    let data_len = object.and_then(r_core::altrep::vector_len).ok_or_else(|| {
+        let kind = match object {
+            Some(RObject::Primitive(id)) if id.is_special() => "special",
+            _ => types::type_name(heap, data),
+        };
+        EvalError::Condition(match kind {
+            "NULL" | "pairlist" | "language" => {
+                format!("'data' must be of a vector type, was '{kind}'")
+            }
+            _ => format!("cannot coerce type '{kind}' to vector of type 'any'"),
+        })
+    })?;
     // GNU's interdependent extents exactly: one missing margin derives
     // from the other through ceiling division, both missing answering
     // the single-column shape.

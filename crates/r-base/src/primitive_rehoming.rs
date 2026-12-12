@@ -130,7 +130,6 @@ pub const GRAPHICS: &[&str] = &[
 ];
 
 pub const GRDEVICES: &[&str] = &[
-    "adjustcolor",
     "boxplot.stats",
     "cm.colors",
     "colors",

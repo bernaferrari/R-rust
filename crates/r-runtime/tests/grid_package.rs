@@ -96,3 +96,122 @@ fn interpreted_callers_can_edit_custom_grobs_and_preserve_quoted_arguments() {
         "[1] 0"
     );
 }
+
+#[test]
+fn rotated_viewport_maps_each_primitive_and_restores_the_parent() {
+    let mut session = PureSession::new();
+    let scene = session
+        .record_scene(
+            r#"
+        library(grid)
+        grid.newpage()
+        pushViewport(viewport(angle=90,width=.5,height=.5,name='outer'))
+        grid.rect(width=1,height=1)
+        grid.circle(x=0,y=0,r=unit(5,'bigpts'))
+        grid.text('rotated',rot=-15)
+        grid.rect(width=1,height=1,vp=viewport(angle=-90))
+        stopifnot(current.rotation()==90)
+        popViewport()
+        stopifnot(current.rotation()==0)
+        "#,
+            200,
+            120,
+        )
+        .unwrap();
+    let [
+        DrawOperation::Clear(_),
+        DrawOperation::Path(rect),
+        DrawOperation::Path(circle),
+        DrawOperation::Text { params, .. },
+        DrawOperation::Path(inner),
+    ] = scene.operations()
+    else {
+        panic!("unexpected grid scene: {:?}", scene.operations());
+    };
+    assert_eq!(
+        rect.commands,
+        [
+            PathCommand::MoveTo(70., 110.),
+            PathCommand::LineTo(70., 10.),
+            PathCommand::LineTo(130., 10.),
+            PathCommand::LineTo(130., 110.),
+            PathCommand::Close,
+        ]
+    );
+    assert_eq!(circle.commands[0], PathCommand::MoveTo(135., 110.));
+    assert_eq!(params.text_angle, 75.);
+    assert_eq!(inner.commands[0], PathCommand::MoveTo(50., 30.));
+    assert_eq!(inner.commands[2], PathCommand::LineTo(150., 90.));
+}
+
+#[test]
+fn rotated_grid_coordinates_survive_navigation_and_replay() {
+    let mut session = PureSession::new();
+    session
+        .record_scene(
+            r#"
+        library(grid)
+        grid.newpage()
+        pushViewport(viewport(name='outer', width=.5, height=.5, angle=90))
+        pushViewport(viewport(name='inner', x=.5,y=.25,width=.5,height=.25,
+                              angle=-30,just=c('right','bottom')))
+        grid.rect()
+        saved <- recordPlot()
+        grid.newpage()
+        replayPlot(saved)
+        stopifnot(current.rotation()==60)
+        xy <- deviceLoc(unit(c(0,1),'npc'),unit(0,'npc'),TRUE)
+        stopifnot(max(abs(xy$x-c(2.75,3.5)))<1e-10,
+                  max(abs(xy$y-c(2-sqrt(3)*.75,2)))<1e-10)
+        upViewport()
+        stopifnot(current.rotation()==90)
+        downViewport('inner')
+        stopifnot(current.rotation()==60)
+        "#,
+            432,
+            288,
+        )
+        .unwrap();
+}
+
+#[test]
+fn viewport_clip_follows_rotated_ancestors_and_navigation() {
+    let mut session = PureSession::new();
+    let scene = session
+        .record_scene(
+            r#"
+        library(grid)
+        grid.newpage()
+        pushViewport(viewport(name='outer', angle=90, width=.5, height=.5, clip='on'))
+        pushViewport(viewport(name='inherited', angle=45))
+        grid.rect(width=3)
+        pushViewport(viewport(name='outside', clip='off'))
+        upViewport()
+        downViewport('outside')
+        seekViewport('outer')
+        popViewport()
+        "#,
+            200,
+            120,
+        )
+        .unwrap();
+    let bounded = DrawOperation::Clip(Some([70., 10., 130., 110.]));
+    let free = DrawOperation::Clip(None);
+    let [
+        DrawOperation::Clear(_),
+        first,
+        DrawOperation::Path(_),
+        off,
+        up,
+        down,
+        seek,
+        pop,
+    ] = scene.operations()
+    else {
+        panic!("unexpected grid scene: {:?}", scene.operations());
+    };
+    assert_eq!(
+        [first, off, up, down, seek, pop],
+        [&bounded, &free, &bounded, &free, &bounded, &free]
+    );
+}

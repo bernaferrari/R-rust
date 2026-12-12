@@ -190,10 +190,11 @@ fn read_workspace(
         return Err(EvalError::TypeError("connection not open for reading"));
     }
     state.begin_read();
-    let start = state.cursor.min(state.read_buf.len());
-    let result = decode_workspace(heap, interner, &state.read_buf[start..], false);
+    let start = state.cursor;
+    let window = state.window(heap, super::connections::Request::All)?;
+    let result = decode_workspace(heap, interner, state.remaining(&window), false);
     if !already_open {
-        state.open = false;
+        state.close_input();
         state.read_buf = Vec::new();
         state.cursor = 0;
     }
@@ -623,18 +624,23 @@ pub(super) fn read_xz(heap: Option<&Heap>, bytes: &[u8]) -> std::io::Result<Vec<
     })
 }
 
+fn bzip_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 10
+        && bytes.starts_with(b"BZh")
+        && (b'1'..=b'9').contains(&bytes[3])
+        && (bytes[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
+            || bytes[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
+}
+pub(super) fn compressed_header(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b]) || bzip_header(bytes) || bytes.starts_with(b"\xfd7zXZ\0")
+}
 fn unpack(heap: Option<&Heap>, bytes: &[u8]) -> Option<std::io::Result<Vec<u8>>> {
     if bytes.starts_with(&[0x1f, 0x8b]) {
         return Some(read_payload(heap, || {
             flate2::read::MultiGzDecoder::new(bytes)
         }));
     }
-    if bytes.len() >= 10
-        && bytes.starts_with(b"BZh")
-        && (b'1'..=b'9').contains(&bytes[3])
-        && (bytes[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
-            || bytes[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
-    {
+    if bzip_header(bytes) {
         return Some(read_payload(heap, || {
             bzip2::read::MultiBzDecoder::new(bytes)
         }));
@@ -1063,8 +1069,10 @@ pub(super) fn info_from_connection(
         return Err(EvalError::TypeError("connection not open for reading").into());
     }
     state.begin_read();
-    let start = state.cursor.min(state.read_buf.len());
-    let (header, consumed) = r_core::gnuser::stream_header(heap, &state.read_buf[start..])
+    let start = state.cursor; // The v3 native encoding is limited to 128 bytes. Allow room
+    // for escaped ASCII encodings and the wire format/version fields.
+    let window = state.window(heap, super::connections::Request::Bytes(4096))?;
+    let (header, consumed) = r_core::gnuser::stream_header(heap, state.remaining(&window))
         .ok_or(EvalError::TypeError("error reading from connection"))?;
     state.cursor = start + consumed;
     drop(state);
@@ -1170,8 +1178,9 @@ fn read_frame_from_connection(
         return Err(EvalError::TypeError("cannot read from a write-mode connection").into());
     }
     state.begin_read();
-    let start = state.cursor.min(state.read_buf.len());
-    let bytes = &state.read_buf[start..];
+    let start = state.cursor;
+    let window = state.window(heap, super::connections::Request::All)?;
+    let bytes = state.remaining(&window);
     if bytes.is_empty() {
         return Err(EvalError::Condition("error reading from connection".to_string()).into());
     }
@@ -1207,14 +1216,15 @@ fn read_frame_from_connection(
             .map_err(|_| EvalError::TypeError("invalid connection"))?;
         if !state.open
             || state.cursor != start
-            || state.read_buf.get(start..) != Some(snapshot.as_slice())
+            || state.remaining(&state.window(heap, super::connections::Request::All)?)
+                != snapshot.as_slice()
         {
             return Err(EvalError::TypeError("connection changed during restore hook").into());
         }
         result
     };
     let consumed = frame.consumed;
-    let bytes = &state.read_buf[start..];
+    let bytes = state.remaining(&window);
     let advance =
         consumed + usize::from(bytes.starts_with(b"A\n") && bytes.get(consumed) == Some(&b'\n'));
     state.cursor = start + advance;

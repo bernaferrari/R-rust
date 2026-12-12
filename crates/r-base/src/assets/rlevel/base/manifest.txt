@@ -169,3 +169,4 @@ save.image.R
 rm.R
 eapply.R
 base-methods.R
+lazyload.R

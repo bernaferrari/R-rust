@@ -131,6 +131,7 @@ pub enum DeviceKind {
         height: u32,
     },
     Pdf {
+        colormodel: r_graphics_engine::PdfColorModel,
         family: String,
         use_kerning: bool,
         compress: bool,
@@ -175,6 +176,12 @@ pub enum DeviceKind {
 
 #[derive(Debug, Clone)]
 pub struct GridViewport {
+    /// Counterclockwise degrees including all ancestor viewports.
+    pub rotation: f64,
+    /// Effective clip rectangle in scene coordinates, including inheritance.
+    pub clip: Option<[f32; 4]>,
+    /// Re-entering this viewport must repeat the unsupported rotation warning.
+    pub clip_rejected: bool,
     pub fontsize: f64,
     pub cex: f64,
     pub left: f64,
@@ -423,6 +430,14 @@ impl GraphicsParState {
     /// SVG and explicit host capture use downward screen coordinates.
     pub fn uses_screen_coordinates(&self) -> bool {
         self.has_active_device() && (self.device_file.is_some() || self.host_boundary.is_some())
+    }
+
+    /// Raster and screen coordinates measure y down from the top edge.
+    pub fn device_y_down(&self) -> bool {
+        matches!(
+            self.device_kind,
+            DeviceKind::Png | DeviceKind::PngRaster { .. }
+        ) || (matches!(self.device_kind, DeviceKind::Svg) && self.uses_screen_coordinates())
     }
 
     pub fn file_pages(&self) -> &[Scene] {

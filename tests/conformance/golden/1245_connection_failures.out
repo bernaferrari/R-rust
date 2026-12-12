@@ -1,0 +1,12 @@
+file direct preserved
+file delayed preserved
+gzfile direct preserved
+gzfile delayed preserved
+bzfile direct preserved
+bzfile delayed preserved
+xzfile direct preserved
+xzfile delayed preserved
+warning error
+warning FALSE
+warning FALSE
+FALSE

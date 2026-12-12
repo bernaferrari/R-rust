@@ -10,6 +10,16 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 
+/// Process colours emitted by the vector writer. The portable backend
+/// has no embedded ICC profile. The default sRGB transport and explicit
+/// "rgb" use DeviceRGB, whereas gray and CMYK use native PDF operators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfColorModel {
+    Rgb,
+    Gray,
+    Cmyk,
+}
+
 const FONT_OBJECTS: usize = 8;
 const PAGE_OBJECTS: usize = 3;
 const FIRST_RESOURCE: usize = 4;
@@ -30,7 +40,14 @@ pub fn write_pdf_with_compression<W: Write>(
     output: &mut W,
     compress_pages: bool,
 ) -> io::Result<()> {
-    write_document(pages, output, compress_pages, None, false)
+    write_document(
+        pages,
+        output,
+        compress_pages,
+        None,
+        false,
+        PdfColorModel::Rgb,
+    )
 }
 
 /// Encode the R PDF file device using its own font selection and kerning.
@@ -41,7 +58,32 @@ pub fn write_device_pdf<W: Write>(
     family: PdfFamily,
     use_kerning: bool,
 ) -> io::Result<()> {
-    write_document(pages, output, compress_pages, Some(family), use_kerning)
+    write_device_pdf_with_model(
+        pages,
+        output,
+        compress_pages,
+        family,
+        use_kerning,
+        PdfColorModel::Rgb,
+    )
+}
+
+pub fn write_device_pdf_with_model<W: Write>(
+    pages: &[Scene],
+    output: &mut W,
+    compress_pages: bool,
+    family: PdfFamily,
+    use_kerning: bool,
+    model: PdfColorModel,
+) -> io::Result<()> {
+    write_document(
+        pages,
+        output,
+        compress_pages,
+        Some(family),
+        use_kerning,
+        model,
+    )
 }
 
 fn write_document<W: Write>(
@@ -50,8 +92,9 @@ fn write_document<W: Write>(
     compress_pages: bool,
     family: Option<PdfFamily>,
     use_kerning: bool,
+    model: PdfColorModel,
 ) -> io::Result<()> {
-    let resources = Resources::collect(pages, family, use_kerning)?;
+    let resources = Resources::collect(pages, family, use_kerning, model)?;
     let first_page = resources.first_device_font() + resources.device_fonts.len();
     let object_count = pages
         .len()
@@ -231,6 +274,7 @@ struct Glyph {
 type Glyphs = BTreeMap<char, Glyph>;
 
 struct Resources {
+    model: PdfColorModel,
     family: Option<PdfFamily>,
     use_kerning: bool,
     device_fonts: BTreeMap<&'static str, PdfFamily>,
@@ -241,8 +285,14 @@ struct Resources {
 }
 
 impl Resources {
-    fn collect(pages: &[Scene], family: Option<PdfFamily>, use_kerning: bool) -> io::Result<Self> {
+    fn collect(
+        pages: &[Scene],
+        family: Option<PdfFamily>,
+        use_kerning: bool,
+        model: PdfColorModel,
+    ) -> io::Result<Self> {
         let mut out = Self {
+            model,
             family,
             use_kerning,
             device_fonts: BTreeMap::new(),
@@ -487,7 +537,7 @@ fn write_page(out: &mut impl Write, page: &Scene, resources: &Resources) -> io::
             DrawOperation::Clear(color) => {
                 if color.a != 0 {
                     out.write_all(b"q\n")?;
-                    write_color(out, *color, false)?;
+                    write_color(out, *color, false, resources.model)?;
                     writeln!(out, "0 0 {width} {height} re f\nQ")?;
                 }
             }
@@ -505,7 +555,7 @@ fn write_page(out: &mut impl Write, page: &Scene, resources: &Resources) -> io::
                     )?;
                 }
             }
-            DrawOperation::Path(path) => write_path(out, path, f64::from(height))?,
+            DrawOperation::Path(path) => write_path(out, path, f64::from(height), resources.model)?,
             DrawOperation::Text {
                 text,
                 position,
@@ -521,19 +571,41 @@ fn write_page(out: &mut impl Write, page: &Scene, resources: &Resources) -> io::
     out.write_all(b"Q\n")
 }
 
-fn write_color(out: &mut impl Write, color: Color, stroke: bool) -> io::Result<()> {
-    let [r, g, b] =
-        [color.r, color.g, color.b].map(|component| Number(f64::from(component) / 255.));
-    let (operator, prefix) = if stroke { ("RG", 'S') } else { ("rg", 'F') };
-    writeln!(out, "{r} {g} {b} {operator}")?;
+fn write_color(
+    out: &mut impl Write,
+    color: Color,
+    stroke: bool,
+    model: PdfColorModel,
+) -> io::Result<()> {
+    match model {
+        PdfColorModel::Rgb => {
+            let [r, g, b] = [color.r, color.g, color.b].map(|v| Number(f64::from(v) / 255.));
+            writeln!(out, "{r} {g} {b} {}", if stroke { "RG" } else { "rg" })?;
+        }
+        PdfColorModel::Gray => writeln!(
+            out,
+            "{:.3} {}",
+            color.gray(),
+            if stroke { "G" } else { "g" }
+        )?,
+        PdfColorModel::Cmyk => {
+            let [c, m, y, k] = color.cmyk();
+            writeln!(
+                out,
+                "{c:.3} {m:.3} {y:.3} {k:.3} {}",
+                if stroke { "K" } else { "k" }
+            )?;
+        }
+    }
+    let prefix = if stroke { 'S' } else { 'F' };
     if color.a < 255 {
         writeln!(out, "/{prefix}{} gs", color.a)?;
     }
     Ok(())
 }
 
-fn write_stroke(out: &mut impl Write, stroke: &Stroke) -> io::Result<()> {
-    write_color(out, stroke.color, true)?;
+fn write_stroke(out: &mut impl Write, stroke: &Stroke, model: PdfColorModel) -> io::Result<()> {
+    write_color(out, stroke.color, true, model)?;
     let cap = match stroke.cap {
         LineCap::Butt => 0,
         LineCap::Round => 1,
@@ -569,7 +641,12 @@ fn write_stroke(out: &mut impl Write, stroke: &Stroke) -> io::Result<()> {
     Ok(())
 }
 
-fn write_path(out: &mut impl Write, path: &Path, height: f64) -> io::Result<()> {
+fn write_path(
+    out: &mut impl Write,
+    path: &Path,
+    height: f64,
+    model: PdfColorModel,
+) -> io::Result<()> {
     let fill = path.fill.a > 0;
     let stroke = visible_stroke(&path.stroke);
     let paint = match (fill, stroke) {
@@ -583,10 +660,10 @@ fn write_path(out: &mut impl Write, path: &Path, height: f64) -> io::Result<()> 
     }
     out.write_all(b"q\n")?;
     if fill {
-        write_color(out, path.fill, false)?;
+        write_color(out, path.fill, false, model)?;
     }
     if stroke {
-        write_stroke(out, &path.stroke)?;
+        write_stroke(out, &path.stroke, model)?;
     }
     let x = |x: f32| Number(f64::from(x));
     let y = |y: f32| Number(height - f64::from(y));
@@ -686,7 +763,7 @@ fn write_text(
     let x = Number(f64::from(position.x) + adjustment * cos);
     let y = Number(height - f64::from(position.y) + adjustment * sin);
     out.write_all(b"q\n")?;
-    write_color(out, params.text_color, false)?;
+    write_color(out, params.text_color, false, resources.model)?;
     writeln!(
         out,
         "BT /{name} {} Tf {} {} {} {} {x} {y} Tm",
@@ -712,6 +789,38 @@ fn write_text(
 mod tests {
     use super::*;
     use crate::{DashPattern, DrawTarget, RasterImage, TextAnchor};
+
+    #[test]
+    fn color_models_cover_stroke_fill_alpha_and_black() {
+        for (model, fill, line, black) in [
+            (PdfColorModel::Gray, "0.213 g", "0.072 G", "0.000 g"),
+            (
+                PdfColorModel::Cmyk,
+                "0.000 1.000 1.000 0.000 k",
+                "1.000 1.000 0.000 0.000 K",
+                "0.000 0.000 0.000 1.000 k",
+            ),
+            (PdfColorModel::Rgb, "1 0 0 rg", "0 0 1 RG", "0 0 0 rg"),
+        ] {
+            let mut bytes = Vec::new();
+            write_color(&mut bytes, Color::RED, false, model).unwrap();
+            write_color(
+                &mut bytes,
+                Color {
+                    a: 128,
+                    ..Color::BLUE
+                },
+                true,
+                model,
+            )
+            .unwrap();
+            write_color(&mut bytes, Color::BLACK, false, model).unwrap();
+            assert_eq!(
+                String::from_utf8(bytes).unwrap(),
+                format!("{fill}\n{line}\n/S128 gs\n{black}\n")
+            );
+        }
+    }
 
     fn sample() -> Scene {
         let mut page = Scene::new(150, 100);

@@ -93,6 +93,15 @@ host capabilities, locale and session state. The following limits also apply.
 
 - Browser imports and anonymous temporary files have a 1 MiB limit. The
   browser's named file store admits 128 user files and 8 MiB in aggregate.
+- Regular file reads use the length at the start of each request. Later
+  requests see appends and truncations. A native connection keeps its file
+  descriptor across renames. A browser connection resolves its virtual name
+  again on each read. Files reporting zero length read as empty, including
+  synthetic files on some hosts. Native file connections reject FIFOs and
+  special devices except for the Unix EOF device `/dev/null`.
+- Compressed connections keep the decoded input until close. Reading a whole
+  frame or scanning without a line limit can also require enough workspace
+  for the remaining input. A session memory limit can reject these reads.
 - Each graphics device budgets 16 MiB for recorded commands across its
   retained pages. A page that exceeded the budget cannot be exported as a
   partial image. The default headless device avoids implicit filesystem
@@ -105,8 +114,9 @@ host capabilities, locale and session state. The following limits also apply.
   Web and mobile clients receive output across the worker boundary.
 - Session environment changes affect R lookups and supported child processes.
   They cannot change the parent process environment or redirect trusted
-  helper lookup. Home expansion uses the session home directory and avoids
-  enumerating other system accounts.
+  helper lookup. A bare tilde expands to the session home directory.
+  Trusted Unix sessions can also resolve named users. Browser, Android and
+  confined sessions do not query the host account database.
 - `memory.profile()` describes objects retained by the Rust arena.
   `gc.time()` tracks elapsed time. The collector uses mark and sweep.
   These counters do not measure process-wide resident memory.
