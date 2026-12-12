@@ -18,17 +18,43 @@ pub(super) fn encode_string_fields(
             .and_then(|&id| interner.string_text(id).chars().next()),
         _ => None,
     };
-    let mut fields = Vec::with_capacity(strings.len());
-    let mut widths = Vec::with_capacity(strings.len());
-    for &id in strings {
-        let (field, width) =
-            r_core::print::encode_character_field(interner, id, quote, heap.io.native_encoding);
-        fields.push(interner.intern_string(&field));
-        widths.push(width as i32);
+    let len = strings.len();
+    let entry_bytes = size_of::<r_core::intern::InternedStr>() + 2 * size_of::<i32>();
+    heap.check_allocation(len, entry_bytes)?;
+    let mut fields = Vec::new();
+    let mut widths = Vec::new();
+    let mut measured = Vec::new();
+    let too_large = |_| EvalError::TypeError("allocation is too large");
+    fields.try_reserve_exact(len).map_err(too_large)?;
+    widths.try_reserve_exact(len).map_err(too_large)?;
+    measured.try_reserve_exact(len).map_err(too_large)?;
+    let shape = heap.reserve_diagnostic(len * entry_bytes)?;
+    for i in 0..len {
+        let Some(RObject::String(strings)) = heap.object(operands[0]) else {
+            unreachable!()
+        };
+        let id = strings[i];
+        let (field, width, automatic) =
+            r_core::print::encode_string_field(interner, id, quote, heap.io.native_encoding);
+        let mark = match interner.enc_mark(id) {
+            r_core::intern::EncMark::Utf8 => r_core::intern::EncMark::Utf8,
+            _ => r_core::intern::EncMark::Unknown,
+        };
+        fields.push(interner.intern_bytes_marked_checked(
+            heap,
+            field.as_bytes(),
+            mark,
+            field.capacity(),
+        )?);
+        widths.push(i32::try_from(width).map_err(|_| EvalError::TypeError("field too wide"))?);
+        measured
+            .push(i32::try_from(automatic).map_err(|_| EvalError::TypeError("field too wide"))?);
     }
+    drop(shape);
     let fields = heap.alloc(RObject::String(fields));
     let widths = heap.alloc(RObject::Integer(widths));
-    Ok(heap.alloc(RObject::List(vec![fields, widths])))
+    let measured = heap.alloc(RObject::Integer(measured));
+    Ok(heap.alloc(RObject::List(vec![fields, widths, measured])))
 }
 
 /// GNU's substr<- internal exactly — x/start/stop/value positional. The

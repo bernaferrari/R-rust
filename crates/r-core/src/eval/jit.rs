@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::{EvalError, EvalResult, call, eval_checked, eval_node, eval_symbol, lookup_callable};
+use super::{EvalError, EvalResult, call, eval_checked, eval_node, eval_symbol, resolve_call_head};
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{SymId, SymbolInterner};
@@ -412,8 +412,7 @@ pub(super) fn execute(
         Op::Variable(name) => eval_symbol(heap, names, *name, env),
         Op::Interpret => eval_node(heap, names, code.source, env),
         Op::Call { name, args, action } => {
-            let callee = lookup_callable(heap, names, env, *name)?
-                .ok_or_else(|| EvalError::UnboundVariable(names.symbol_name(*name).to_owned()))?;
+            let callee = resolve_call_head(heap, names, env, *name, code.source)?;
             let primitive = match heap.object(callee) {
                 Some(RObject::Primitive(id)) => Some(*id),
                 _ => None,

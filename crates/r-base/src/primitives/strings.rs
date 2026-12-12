@@ -526,7 +526,7 @@ pub fn nchar_primitive(
             }
             match type_name.as_str() {
                 "bytes" => interner.string_bytes(*s).len() as i32,
-                "width" => r_core::unicode_width::display_width(text) as i32,
+                "width" => text_columns(text, heap.io.native_encoding) as i32,
                 _ => text.chars().count() as i32,
             }
         })
@@ -770,6 +770,26 @@ pub fn transform_strings(
     }
 }
 
+// A handler can see at most warning.length - 1 bytes. Keep the overflow
+// byte so the existing condition formatter still knows when to back up
+// over an incomplete final scalar. Avoid copying an unbounded input.
+fn casing_message(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
+    let parts: [&[u8]; 3] = [b"invalid input '", input, b"' in 'utf8towcs'"];
+    let size = parts
+        .iter()
+        .fold(0usize, |n, part| n.saturating_add(part.len()))
+        .min(8170);
+    heap.check_allocation(size, 1)?;
+    let mut message = Vec::new();
+    message
+        .try_reserve_exact(size)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    for part in parts {
+        message.extend_from_slice(&part[..part.len().min(size - message.len())]);
+    }
+    Ok(message)
+}
+
 /// toupper/tolower — GNU's simple Unicode case transform. The public
 /// closure owns as.character coercion; the internal entry point requires
 /// an already-character vector. UTF-8 and latin1 elements translate into
@@ -812,10 +832,7 @@ pub fn case_transform_primitive(
                     // utf8towcs formats the offending input with `%s` —
                     // the bytes ride the condition verbatim, including the
                     // invalid sequence itself.
-                    let mut message = b"invalid input '".to_vec();
-                    message.extend_from_slice(bytes);
-                    message.extend_from_slice(b"' in 'utf8towcs'");
-                    return Err(EvalError::ByteCondition(message).into());
+                    return Err(EvalError::ByteCondition(casing_message(heap, bytes)?).into());
                 }
             }
         };
@@ -1073,25 +1090,22 @@ fn strwrap_sentence_end(word: &str) -> bool {
     matches!(chars.last(), Some('.' | '?' | '!'))
 }
 
-/// GNU `nchar(type = "width")` for one token in the runtime's UTF-8
-/// locale. Control characters occupy no columns; invalid input has already
-/// been byte-substituted before tokenization.
-fn strwrap_width(text: &str) -> usize {
-    text.chars()
-        .map(|ch| {
-            if ch == '\0' || (ch as u32) < 0x20 || (0x7f..0xa0).contains(&(ch as u32)) {
-                0
-            } else {
-                r_core::unicode_width::print_columns(ch).unwrap_or(0)
-            }
-        })
-        .sum()
+/// GNU counts native ASCII one byte per column in single-byte
+/// locales, including control bytes such as print.htest's tab prefix.
+/// In UTF-8 those controls occupy zero display columns.
+fn text_columns(text: &str, native: r_core::locale::NativeEncoding) -> usize {
+    if native != r_core::locale::NativeEncoding::Utf8 && text.is_ascii() {
+        text.len()
+    } else {
+        r_core::unicode_width::display_width(text)
+    }
 }
 
 /// Wrap the filtered words of one paragraph through GNU strwrap's block
 /// index recursion. `initial` and `indent` apply only to the first output
 /// line; `prefix` and `exdent` apply to continuation lines.
 fn strwrap_wrap_words(
+    native: r_core::locale::NativeEncoding,
     words: &[String],
     width: f64,
     indent: usize,
@@ -1101,7 +1115,7 @@ fn strwrap_wrap_words(
 ) -> Vec<String> {
     let mut nc: Vec<f64> = words
         .iter()
-        .map(|word| strwrap_width(word) as f64)
+        .map(|word| text_columns(word, native) as f64)
         .collect();
     let mut filtered = Vec::new();
     for (index, word) in words.iter().enumerate() {
@@ -1128,14 +1142,14 @@ fn strwrap_wrap_words(
     let mut lower_block_index = vec![0usize];
     let mut upper_block_index = Vec::new();
     let mut first = true;
-    let mut max_length = width - strwrap_width(initial) as f64 - indent as f64;
+    let mut max_length = width - text_columns(initial, native) as f64 - indent as f64;
 
     while !lens.is_empty() {
         let fitting = lens.iter().take_while(|len| **len <= max_length).count();
         let mut k = fitting.max(1);
         if first {
             first = false;
-            max_length = width - strwrap_width(prefix) as f64 - exdent as f64;
+            max_length = width - text_columns(prefix, native) as f64 - exdent as f64;
         }
         current_index += k;
         let current_zero = current_index - 1;
@@ -1352,8 +1366,15 @@ pub fn strwrap_primitive(
                 yi.push(initial_for_stream.clone());
                 continue;
             }
-            let lines =
-                strwrap_wrap_words(&words, width, indent, exdent, &initial_for_stream, &prefix);
+            let lines = strwrap_wrap_words(
+                heap.io.native_encoding,
+                &words,
+                width,
+                indent,
+                exdent,
+                &initial_for_stream,
+                &prefix,
+            );
             if lines.is_empty() {
                 yi.push(String::new());
                 yi.push(initial_for_stream.clone());
@@ -2156,6 +2177,7 @@ pub fn strsplit_primitive(
         Some(Some(RObject::Nil)) | Some(None)
     );
     let splits: Vec<String> = match slots[1].map(|v| heap.object(v)) {
+        Some(Some(RObject::String(values))) if values.is_empty() => vec![String::new()],
         Some(Some(RObject::String(values))) => values
             .iter()
             .map(|s| interner.string_text(*s).to_string())
@@ -2169,13 +2191,23 @@ pub fn strsplit_primitive(
         }
         _ => false,
     });
-    if texts.is_empty() || splits.is_empty() {
-        return Ok(heap.alloc(RObject::List(Vec::new())));
-    }
     let perl = slots[3]
         .map(|v| gnu_boolean_scalar(heap, interner, v))
         .transpose()?
         .unwrap_or(false);
+    if !fixed && !perl {
+        // GNU compiles every delimiter, including a delimiter recycled
+        // against no text or a missing text. Preserve warning order.
+        for split in &splits {
+            if !split.is_empty() && split != "\0NA" {
+                regex_workspace_guard(split)?;
+                regex::validate_tre_pattern(heap, interner, split, caller_env)?;
+            }
+        }
+    }
+    if texts.is_empty() || splits.is_empty() {
+        return Ok(heap.alloc(RObject::List(Vec::new())));
+    }
     let regexes = if perl && !fixed {
         splits
             .iter()
@@ -2191,7 +2223,7 @@ pub fn strsplit_primitive(
         Vec::new()
     };
     let na_str = interner.intern_string("\0NA");
-    let n = texts.len().max(splits.len());
+    let n = texts.len();
     let mut elements: Vec<ValueId> = Vec::new();
     for i in 0..n {
         let text = &texts[i % texts.len()];
@@ -2239,44 +2271,29 @@ pub fn strsplit_primitive(
             }
             out
         } else {
-            // Iterative first-match over the shrinking remainder exactly
-            // as successive non-overlapping delimiters — regex_search
-            // answers (start, end) in char positions, so the scan works
-            // over chars throughout.
-            let all_chars: Vec<char> = text.chars().collect();
-            let mut out: Vec<String> = Vec::new();
-            let mut pos = 0usize;
-            let mut piece_start = 0usize;
-            let mut guard = 0usize;
-            while pos <= all_chars.len() {
-                guard += 1;
-                if guard > 100_000 {
-                    break;
-                }
-                let rest: String = all_chars[pos..].iter().collect();
-                regex_workspace_guard(split)?;
-                match r_core::regex::regex_search(split, &rest) {
-                    Some((start, end)) if end > start => {
-                        let match_start = pos + start;
-                        let match_end = pos + end;
-                        out.push(all_chars[piece_start..match_start].iter().collect());
-                        piece_start = match_end;
-                        pos = match_end;
+            // Each remaining suffix is a fresh input for ^. Reuse the
+            // compiled automaton and the original character buffer.
+            let pattern = r_core::regex::PosixPattern::new(split);
+            let chars: Vec<char> = text.chars().collect();
+            let mut rest = chars.as_slice();
+            let mut out = Vec::new();
+            while !rest.is_empty() {
+                match pattern.find(rest, 0) {
+                    Some((0, 0)) => {
+                        // Empty separators at the cursor consume and emit
+                        // one full character, guaranteeing progress.
+                        out.push(rest[0].to_string());
+                        rest = &rest[1..];
                     }
-                    Some((start, end)) if end == start => {
-                        // Empty match: skip one character exactly as the
-                        // non-overlapping scan must advance.
-                        let skip = pos + start + 1;
-                        pos = skip.min(all_chars.len());
-                        if pos == all_chars.len() {
-                            break;
-                        }
+                    Some((start, end)) => {
+                        out.push(rest[..start].iter().collect());
+                        rest = &rest[end..];
                     }
-                    _ => break,
+                    None => {
+                        out.push(rest.iter().collect());
+                        break;
+                    }
                 }
-            }
-            if piece_start < all_chars.len() {
-                out.push(all_chars[piece_start..].iter().collect());
             }
             out
         };
@@ -2909,4 +2926,27 @@ pub(super) fn charmatch_builtin(
         })
         .collect();
     Ok(heap.alloc(RObject::Integer(out)))
+}
+
+#[cfg(test)]
+mod casing_tests {
+    use super::*;
+
+    #[test]
+    fn malformed_input_only_allocates_the_visible_diagnostic_and_overflow_byte() {
+        let mut session = crate::session::Session::new();
+        let input = [0xff; 32_768];
+        let base = session.heap.payload_bytes();
+        session.heap.limits.memory_cap_bytes = Some(base + 8169);
+        assert!(casing_message(&session.heap, &input).is_err());
+        session.heap.limits.memory_cap_bytes = Some(base + 8170);
+        let msg = casing_message(&session.heap, &input).unwrap();
+        assert_eq!(msg.len(), 8170);
+        assert!(msg.starts_with(b"invalid input '"));
+        assert_eq!(msg.last(), Some(&0xff));
+        assert_eq!(
+            casing_message(&session.heap, b"a\xff").unwrap(),
+            b"invalid input 'a\xff' in 'utf8towcs'"
+        );
+    }
 }

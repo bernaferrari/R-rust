@@ -80,3 +80,56 @@ fn expression_heads_keep_calls_but_use_anonymous_closure_frames() {
         assert!(out.stderr.ends_with(expected), "{}", out.stderr);
     }
 }
+
+#[test]
+fn primitive_errors_keep_calls_without_synthetic_closure_frames() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        math <- function() sqrt("bad")
+        summed <- function() sum("bad")
+        added <- function() 1L + "bad"
+        alias <- sqrt
+        aliased <- function() alias("bad")
+        extracted <- function() list(f=sqrt)$f("bad")
+        shadowed <- function() {
+            sqrt <- function(x) stop("bad")
+            sqrt(1)
+        }
+        wrapped <- function() stats::qnorm("bad")
+    "#,
+        )
+        .unwrap();
+    for (expr, expected) in [
+        ("math()", "math"),
+        ("summed()", "summed"),
+        ("added()", "added"),
+        ("aliased()", "aliased"),
+        ("extracted()", "extracted"),
+        ("shadowed()", "shadowed -> sqrt"),
+        ("wrapped()", "wrapped -> <Anonymous>"),
+    ] {
+        let out = session.eval_full(expr);
+        assert!(out.stderr.starts_with("Error in "), "{}", out.stderr);
+        assert!(
+            out.stderr.ends_with(&format!("Calls: {expected}\n")),
+            "{}",
+            out.stderr
+        );
+    }
+}
+
+#[test]
+fn error_and_warning_call_options_can_be_restored_together() {
+    Session::new()
+        .eval_script(
+            r#"
+old <- options(showErrorCalls = FALSE, showWarnCalls = TRUE)
+stopifnot(identical(old, list(showErrorCalls = TRUE, showWarnCalls = FALSE)))
+options(old)
+stopifnot(isTRUE(getOption("showErrorCalls")), identical(getOption("showWarnCalls"), FALSE))
+"#,
+        )
+        .unwrap();
+}

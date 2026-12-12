@@ -159,3 +159,32 @@ stopifnot(identical(levels(f),"NA"), identical(as.integer(f),c(1L,NA_integer_,1L
         )
         .expect("factor levels replacement preserves metadata");
 }
+
+#[test]
+fn as_raw_evaluates_once_before_method_dispatch_and_fallback_arity() {
+    Session::new()
+        .eval_script(
+            r#"
+err <- function(x) tryCatch(x, error=conditionMessage)
+two <- "2 arguments passed to 'as.raw' which requires 1"
+stopifnot(identical(err(as.raw()), "0 arguments passed to 'as.raw' which requires 1"),
+          identical(err(as.raw(1L, 2L)),two),
+          identical(err(do.call(as.raw,list(1L,2L))),two),
+          identical(err(as.raw(1L,NULL,3L)), "3 arguments passed to 'as.raw' which requires 1"),
+          identical(err(as.raw(1L,)), "argument 2 is empty"),
+          identical(err(as.raw(1L,stop("boom"))), "boom"),
+          identical(err(as.raw(y=stop("boom"))), "boom"))
+state <- 0L
+step <- function(value) { state <<- state + 1L; value }
+stopifnot(identical(err(as.raw(step(1L),step(2L))),two), state==2L)
+obj <- structure(12L, class="demo")
+as.raw.demo <- function(x,y,...) list(substitute(x),substitute(y),state)
+stopifnot(identical(as.raw(obj,step(23L)),list(obj,23L,3L)),
+          identical(as.raw(obj,NULL),list(obj,NULL,3L)),
+          identical(as.raw(obj,quote(z)),list(obj,quote(z),3L)),
+          identical(err(as.raw(obj,3L,stop("boom"))),"boom"),
+          identical(as.raw(1:3),as.raw(c(1L,2L,3L))))
+"#,
+        )
+        .unwrap();
+}

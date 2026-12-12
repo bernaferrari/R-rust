@@ -195,6 +195,37 @@ dynGet <- function(x, ifnotfound = stop(gettextf("%s not found",
     ifnotfound
 }
 
+requireNamespace <- function (package, ..., quietly = FALSE)
+{
+    package <- as.character(package)[[1L]] # like loadNamespace
+    ns <- .Internal(getRegisteredNamespace(package))
+    if (is.null(ns) && !quietly) {
+        packageStartupMessage(gettextf("Loading required namespace: %s",
+                                       package), domain = NA)
+    }
+    res <- TRUE
+    if (is.null(ns) || ...length()) {
+        ## not already loaded or ... is non-ecmpty
+        ## (LoadNamepace will only look at versionCheck, but this catches
+        ## misspelled arguments.)
+        value <- tryCatch(loadNamespace(package, ...), error = function(e) e)
+        if (inherits(value, "error")) {
+            if(quietly) { # invalid 'versionCheck' error should signal
+                if(any("versionCheck" == ...names()) &&
+                   grepl("versionCheck", conditionMessage(value), fixed=TRUE))
+                    stop(value)
+            } else {
+                msg <- conditionMessage(value)
+                cat("Failed with error:  ",
+                    sQuote(msg), "\n", file = stderr(), sep = "")
+                .Internal(printDeferredWarnings())
+            }
+            res <- FALSE
+        }
+    }
+    invisible(res)
+}
+
 unloadNamespace <- function(ns) {
     name <- if (is.character(ns)) ns[1L] else getNamespaceName(ns)
     pos <- match(paste0("package:", name), search())

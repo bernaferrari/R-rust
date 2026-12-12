@@ -1541,7 +1541,12 @@ fn push_native_singlebyte_character(
 /// single-byte locale writes nonprintable high bytes in octal. Printable
 /// non-ASCII scalars pass through literally; nonprintable Unicode scalars
 /// use GNU's `\u`/`\U{}` escapes.
-fn render_native_print_bytes(bytes: &[u8], native: NativeEncoding, quote: Option<char>) -> String {
+fn render_native_print_bytes(
+    bytes: &[u8],
+    native: NativeEncoding,
+    quote: Option<char>,
+    escape_wide: bool,
+) -> String {
     use std::fmt::Write;
     let mut body = String::new();
     if let Some(quote) = quote {
@@ -1554,7 +1559,7 @@ fn render_native_print_bytes(bytes: &[u8], native: NativeEncoding, quote: Option
                 if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
                     if scalar < 0x80 {
                         push_escaped_character(&mut body, char::from(scalar as u8), quote);
-                    } else if unicode_scalar_prints(scalar) {
+                    } else if !escape_wide && unicode_scalar_prints(scalar) {
                         let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
                         body.push(ch);
                     } else {
@@ -1602,16 +1607,58 @@ pub fn encode_character_field(
     } else {
         translate_char_to_native(original, mark, native).unwrap_or_else(|_| original.to_vec())
     };
-    let body = render_native_print_bytes(&native_bytes, native, quote);
+    let body = render_native_print_bytes(&native_bytes, native, quote, false);
     let width = if mark == EncMark::Utf8 && native == NativeEncoding::Utf8 {
         // In a UTF-8 locale no translation occurs for UTF-8-marked input,
         // and GNU measures the original bytes with its historical UTF-8
         // decoder rather than the strict renderer's byte-wise lattice.
-        marked_utf8_width(original, quote, native)
+        marked_utf8_width(original, quote, native, false)
     } else {
         display_width(&body)
     };
     (body, width)
+}
+
+/// encodeString returns character data rather than printing to a device.
+/// UTF-8-marked strings keep their bytes and bypass native translation.
+/// The second width is for Rstrlen's automatic field size, which can
+/// differ from the padding applied to NA and byte-marked elements.
+pub fn encode_string_field(
+    interner: &SymbolInterner,
+    id: InternedStr,
+    quote: Option<char>,
+    native: NativeEncoding,
+) -> (String, usize, usize) {
+    let quotes = usize::from(quote.is_some()) * 2;
+    let bytes = interner.string_bytes(id);
+    let mark = interner.enc_mark(id);
+    if mark == EncMark::Utf8 {
+        let escape_wide =
+            cfg!(all(target_os = "linux", target_env = "gnu")) && native == NativeEncoding::Ascii;
+        let text = render_native_print_bytes(bytes, NativeEncoding::Utf8, quote, escape_wide);
+        let width = marked_utf8_width(bytes, quote, native, true);
+        return (text, width, width);
+    }
+    let (text, width) = encode_character_field(interner, id, quote, native);
+    if bytes == b"\0NA" {
+        return (text, width, 2 + quotes);
+    }
+    if mark == EncMark::Bytes {
+        // Rstrlen counts the initial byte projection, before escaping its
+        // backslashes. EncodeString also counts embedded double quotes.
+        let measured = quotes
+            + bytes
+                .iter()
+                .map(|&b| if (0x20..0x80).contains(&b) { 1 } else { 4 })
+                .sum::<usize>();
+        let extra = if quote.is_some() {
+            bytes.iter().filter(|&&b| b == b'"').count()
+        } else {
+            0
+        };
+        return (text, measured + extra, measured);
+    }
+    (text, width, width)
 }
 
 /// The field-measurement half of GNU's character-vector layout. `formatString`
@@ -1629,13 +1676,18 @@ pub fn character_format_width(
         return display_width(&escape_character_text(interner.string_text(id), quote));
     }
     if interner.enc_mark(id) == EncMark::Utf8 {
-        marked_utf8_width(interner.string_bytes(id), quote, native)
+        marked_utf8_width(interner.string_bytes(id), quote, native, false)
     } else {
         encode_character_field(interner, id, quote, native).1
     }
 }
 
-fn marked_utf8_width(bytes: &[u8], quote: Option<char>, native: NativeEncoding) -> usize {
+fn marked_utf8_width(
+    bytes: &[u8],
+    quote: Option<char>,
+    native: NativeEncoding,
+    returned: bool,
+) -> usize {
     let mut pos = 0;
     let mut width = usize::from(quote.is_some()) * 2;
     let mut unit = String::new();
@@ -1645,9 +1697,10 @@ fn marked_utf8_width(bytes: &[u8], quote: Option<char>, native: NativeEncoding) 
             // glibc's C locale treats non-ASCII wide characters as
             // unprintable. Rstrlen measures their Unicode escape before
             // translateChar emits its longer native substitution.
-            if cfg!(all(target_os = "linux", target_env = "gnu"))
-                && native == NativeEncoding::Ascii
-                && !ch.is_ascii()
+            if !ch.is_ascii()
+                && ((returned && !unicode_scalar_prints(scalar))
+                    || (cfg!(all(target_os = "linux", target_env = "gnu"))
+                        && native == NativeEncoding::Ascii))
             {
                 width += if scalar <= 0xffff { 6 } else { 10 };
             } else {

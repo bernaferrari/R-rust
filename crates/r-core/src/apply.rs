@@ -1168,7 +1168,7 @@ pub fn with_calling_handlers_form(
     // still evaluates in the caller and the form owns no closure frame.
     let nargs = crate::prim::raw_args(heap, args).len();
     heap.eval.contexts.push(crate::heap::ContextFrame {
-        frame: caller_env,
+        frame: ValueId::NIL,
         call: call_expr,
         closure: ValueId::NIL,
         nargs,
@@ -1327,15 +1327,11 @@ pub fn eval_form(
     frame.protect(call_expr);
     let saved_call = heap.eval.primitive_call;
     heap.eval.primitive_call = call_expr;
-    // GNU's do_eval arrangement exactly — the eval invocation rides the
-    // context stack while its arguments force and its payload evaluates,
-    // so an error inside `eval(nomatch)` attributes to the eval call
-    // itself exactly as the oracle's traceback arranges. Primitive
-    // invocations otherwise carry no frame, matching GNU's lazy-bit
-    // lattice where only context-creating primitives enter the stack.
+    // The wrapper forces its operands in the caller. Only the second,
+    // payload context owns the environment selected by envir/enclos.
     let nargs = crate::prim::raw_args(heap, args).len();
     heap.eval.contexts.push(crate::heap::ContextFrame {
-        frame: caller_env,
+        frame: ValueId::NIL,
         call: call_expr,
         closure: ValueId::NIL,
         nargs,
@@ -1396,6 +1392,15 @@ fn eval_extent(
         _ => caller_env,
     };
     frame.protect(eval_env);
+    let wrapper = *heap
+        .eval
+        .contexts
+        .last()
+        .ok_or(EvalError::TypeError("missing eval context"))?;
+    heap.eval.contexts.push(crate::heap::ContextFrame {
+        frame: eval_env,
+        ..wrapper
+    });
     let outcome = match heap.object(operands[0]) {
         Some(RObject::Expression(items)) => {
             // The clone is only the walking cursor: every item remains
@@ -1418,6 +1423,7 @@ fn eval_extent(
         }
         _ => eval(heap, interner, operands[0], eval_env),
     };
+    heap.eval.contexts.pop();
     match outcome {
         Err(RSignal::Return(value, Some(target))) if target == eval_env => Ok(value),
         other => other,

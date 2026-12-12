@@ -69,6 +69,7 @@ struct TaggedNode {
     submatch_id: Option<usize>,
     num_submatches: usize,
     num_tags: usize,
+    minimal: bool,
     nullable: bool,
     firstpos: Vec<PosAndTags>,
     lastpos: Vec<PosAndTags>,
@@ -81,6 +82,7 @@ impl TaggedNode {
             submatch_id: None,
             num_submatches: 0,
             num_tags: 0,
+            minimal: false,
             nullable: false,
             firstpos: Vec::new(),
             lastpos: Vec::new(),
@@ -126,6 +128,169 @@ pub(crate) struct TaggedNfa {
     end_tag: usize,
     tag_directions: Vec<TagDirection>,
     submatches: Vec<SubmatchTags>,
+    minimal_tags: Vec<(usize, usize)>,
+}
+
+// Preflight the expensive parts of the tagged compiler before making any
+// counted copies. First/last lists are cloned at each ancestor; transitions
+// cross the last positions of a prefix with the first positions of its suffix.
+// All arithmetic saturates, including nested repeat products.
+#[derive(Clone, Copy, Default)]
+struct Size {
+    nodes: usize,
+    depth: usize,
+    first: usize,
+    last: usize,
+    nullable: bool,
+    lists: usize,
+    edges: usize,
+    tags: usize,
+}
+
+impl Size {
+    fn leaf(symbols: usize) -> Self {
+        let levels = symbols.max(1).next_power_of_two().ilog2() as usize;
+        Self {
+            nodes: symbols.saturating_mul(2).max(1),
+            depth: levels + 1,
+            first: symbols,
+            last: symbols,
+            nullable: symbols == 0,
+            lists: symbols.saturating_mul(2 * (levels + 1)),
+            ..Self::default()
+        }
+    }
+
+    fn pair(self, right: Self, union: bool) -> Self {
+        let first = if union || self.nullable {
+            self.first.saturating_add(right.first)
+        } else {
+            self.first
+        };
+        let last = if union || right.nullable {
+            self.last.saturating_add(right.last)
+        } else {
+            right.last
+        };
+        let cross = if union {
+            0
+        } else {
+            self.last.saturating_mul(right.first)
+        };
+        Self {
+            nodes: self.nodes.saturating_add(right.nodes).saturating_add(1),
+            depth: self.depth.max(right.depth).saturating_add(1),
+            nullable: if union {
+                self.nullable || right.nullable
+            } else {
+                self.nullable && right.nullable
+            },
+            first,
+            last,
+            lists: self
+                .lists
+                .saturating_add(right.lists)
+                .saturating_add(first)
+                .saturating_add(last),
+            edges: self.edges.saturating_add(right.edges).saturating_add(cross),
+            tags: self
+                .tags
+                .saturating_add(right.tags)
+                .saturating_add(if union { 3 } else { 0 }),
+        }
+    }
+
+    fn repeat(self, min: usize, max: usize) -> Self {
+        // Optional copies produce both a union and a concatenation.
+        let copies = if max == usize::MAX && min <= 1 {
+            1
+        } else if max == usize::MAX {
+            min.saturating_add(1)
+        } else {
+            max
+        }
+        .max(1);
+        let nullable = min == 0 || self.nullable;
+        let multiplier = if nullable { copies } else { 1 };
+        let first = self.first.saturating_mul(multiplier);
+        let last = self.last.saturating_mul(if self.nullable {
+            copies
+        } else {
+            copies.saturating_sub(min).saturating_add(1)
+        });
+        let extra = copies.saturating_mul(2);
+        Self {
+            nodes: self.nodes.saturating_add(3).saturating_mul(copies),
+            depth: self.depth.saturating_add(extra),
+            first,
+            last,
+            nullable,
+            lists: self
+                .lists
+                .saturating_mul(copies)
+                .saturating_add(first.saturating_add(last).saturating_mul(extra)),
+            edges: self
+                .edges
+                .saturating_mul(copies)
+                .saturating_add(first.saturating_mul(last).saturating_mul(copies)),
+            tags: self.tags.saturating_add(1),
+        }
+    }
+
+    fn measure(node: &Node) -> Self {
+        match node {
+            Node::Char(_) | Node::Any => Self::leaf(1),
+            Node::Class {
+                negate,
+                ranges,
+                chars,
+            } => Self::leaf((chars.len() + ranges.len() + if *negate { 2 } else { 0 }).max(1)),
+            Node::AnchorStart | Node::AnchorEnd => Self::leaf(0),
+            Node::Group(inner, _) => {
+                let mut s = Self::measure(inner);
+                s.tags = s.tags.saturating_add(2);
+                s.depth = s.depth.saturating_add(2);
+                s.nodes = s.nodes.saturating_add(4);
+                s
+            }
+            Node::Star(inner, _) => Self::measure(inner).repeat(0, usize::MAX),
+            Node::Plus(inner, _) => Self::measure(inner).repeat(1, usize::MAX),
+            Node::Opt(inner) => Self::measure(inner).repeat(0, 1),
+            Node::Repeat(inner, min, max) => Self::measure(inner).repeat(*min, *max),
+            Node::Alt(parts) => parts
+                .iter()
+                .map(Self::measure)
+                .reduce(|l, r| l.pair(r, true))
+                .unwrap_or_else(|| Self::leaf(0)),
+            Node::Concat(parts) => crate::regex::atom_runs(parts)
+                .map(|run| {
+                    let mut s = Self::measure(&run[0]);
+                    let mut depth = s.depth;
+                    for atom in &run[1..] {
+                        let next = Self::measure(atom);
+                        depth = depth.max(next.depth);
+                        s = s.pair(next, false);
+                    }
+                    s.depth = depth.saturating_add(run.len().next_power_of_two().ilog2() as usize);
+                    s
+                })
+                .reduce(|l, r| l.pair(r, false))
+                .unwrap_or_else(|| Self::leaf(0)),
+        }
+    }
+}
+
+pub(crate) fn fits_workspace(node: &Node) -> bool {
+    // The grep-family compile budget is 4 MiB. Include the two tree
+    // generations, transient copies, tag vectors and transition storage.
+    let s = Size::measure(node);
+    let entry = 192usize.saturating_add(s.tags.saturating_mul(2 * size_of::<usize>()));
+    let lists = s.lists.saturating_add(s.edges).saturating_add(s.last);
+    s.depth <= 96
+        && s.nodes
+            .saturating_mul(768)
+            .saturating_add(lists.saturating_mul(entry))
+            <= 4 * 1024 * 1024
 }
 
 struct TreeBuilder {
@@ -164,7 +329,7 @@ impl TreeBuilder {
 
     // TRE does not compile a bracket expression as one atom in the syntax
     // tree. Each alternative range is a separate literal, all sharing one
-    // position, combined as a left-associative union. The sharing is usually
+    // position, joined in the same order by a balanced union. Sharing is
     // invisible, but becomes observable when counted-repetition expansion
     // makes positions overlap inside nested loops.
     fn class_symbols(negate: bool, ranges: &[(char, char)], chars: &[char]) -> Vec<TaggedSymbol> {
@@ -243,6 +408,22 @@ impl TreeBuilder {
             .collect()
     }
 
+    // Combining neighboring pairs preserves leaf order. Only use this
+    // where there are no tag-bearing boundaries within the run.
+    fn balance(&mut self, mut ids: Vec<usize>, join: fn(usize, usize) -> TaggedKind) -> usize {
+        while ids.len() > 1 {
+            let n = ids.len();
+            for i in 0..n / 2 {
+                ids[i] = self.push(join(ids[2 * i], ids[2 * i + 1]));
+            }
+            if !n.is_multiple_of(2) {
+                ids[n / 2] = ids[n - 1];
+            }
+            ids.truncate(n.div_ceil(2));
+        }
+        ids[0]
+    }
+
     fn class_node(&mut self, negate: bool, ranges: &[(char, char)], chars: &[char]) -> usize {
         let position = self.next_position;
         self.next_position += 1;
@@ -260,13 +441,11 @@ impl TreeBuilder {
                 position,
             );
         }
-        let mut symbols = symbols.into_iter();
-        let mut acc = self.symbol_at(symbols.next().unwrap(), position);
-        for symbol in symbols {
-            let right = self.symbol_at(symbol, position);
-            acc = self.push(TaggedKind::Union(acc, right));
-        }
-        acc
+        let ids = symbols
+            .into_iter()
+            .map(|symbol| self.symbol_at(symbol, position))
+            .collect();
+        self.balance(ids, TaggedKind::Union)
     }
 
     fn build(&mut self, node: &Node) -> usize {
@@ -286,13 +465,20 @@ impl TreeBuilder {
                 if parts.is_empty() {
                     return self.push(TaggedKind::Literal(TaggedLiteral::Empty));
                 }
-                let mut parts = parts.iter();
-                let mut acc = self.build(parts.next().unwrap());
-                for part in parts {
-                    let right = self.build(part);
-                    acc = self.push(TaggedKind::Concat(acc, right));
+                let mut acc = None;
+                for run in crate::regex::atom_runs(parts) {
+                    let right = if run.len() == 1 {
+                        self.build(&run[0])
+                    } else {
+                        let ids = run.iter().map(|part| self.build(part)).collect();
+                        self.balance(ids, TaggedKind::Concat)
+                    };
+                    acc = Some(match acc {
+                        None => right,
+                        Some(left) => self.push(TaggedKind::Concat(left, right)),
+                    });
                 }
-                acc
+                acc.expect("nonempty concatenation")
             }
             Node::Alt(branches) => {
                 if branches.is_empty() {
@@ -310,21 +496,15 @@ impl TreeBuilder {
                 let inner = self.build(inner);
                 self.attach_submatch(inner, *group)
             }
-            Node::Star(inner, _) => {
+            Node::Star(inner, greedy) | Node::Plus(inner, greedy) => {
                 let arg = self.build(inner);
-                self.push(TaggedKind::Iteration {
+                let id = self.push(TaggedKind::Iteration {
                     arg,
-                    min: 0,
+                    min: usize::from(matches!(node, Node::Plus(..))),
                     max: usize::MAX,
-                })
-            }
-            Node::Plus(inner, _) => {
-                let arg = self.build(inner);
-                self.push(TaggedKind::Iteration {
-                    arg,
-                    min: 1,
-                    max: usize::MAX,
-                })
+                });
+                self.nodes[id].minimal = !greedy;
+                id
             }
             Node::Opt(inner) => {
                 let arg = self.build(inner);
@@ -334,6 +514,7 @@ impl TreeBuilder {
                     max: 1,
                 })
             }
+            Node::Repeat(_, 0, 0) => self.push(TaggedKind::Literal(TaggedLiteral::Empty)),
             Node::Repeat(inner, min, max) => {
                 let arg = self.build(inner);
                 self.push(TaggedKind::Iteration {
@@ -369,6 +550,7 @@ fn collect_group_parents(node: &Node, ancestors: &mut Vec<usize>, out: &mut [Vec
             collect_group_parents(inner, ancestors, out);
             ancestors.pop();
         }
+        Node::Repeat(_, 0, 0) => {}
         Node::Star(inner, _)
         | Node::Plus(inner, _)
         | Node::Opt(inner)
@@ -424,7 +606,7 @@ fn count_tags(nodes: &mut [TaggedNode], node: usize, pending: &mut Vec<usize>) -
             entry + left_count + right_count + if nodes[node].num_submatches > 0 { 2 } else { 0 }
         }
         TaggedKind::Iteration { arg, .. } => {
-            let entry = if pending.is_empty() {
+            let entry = if pending.is_empty() && !nodes[node].minimal {
                 0
             } else {
                 pending.clear();
@@ -442,6 +624,8 @@ fn count_tags(nodes: &mut [TaggedNode], node: usize, pending: &mut Vec<usize>) -
 }
 
 struct TagPass {
+    minimal_start: Option<usize>,
+    minimal_tags: Vec<(usize, usize)>,
     before: Vec<Option<usize>>,
     after: Vec<Option<usize>>,
     directions: Vec<TagDirection>,
@@ -455,6 +639,8 @@ struct TagPass {
 impl TagPass {
     fn new(node_count: usize, num_tags: usize, submatch_count: usize) -> Self {
         Self {
+            minimal_start: None,
+            minimal_tags: Vec::new(),
             before: vec![None; node_count],
             after: vec![None; node_count],
             directions: vec![TagDirection::Minimize; num_tags],
@@ -467,6 +653,9 @@ impl TagPass {
     }
 
     fn purge(&mut self, pending: &mut Vec<usize>, tag: usize) {
+        if let Some(start) = self.minimal_start.take() {
+            self.minimal_tags.push((start, tag));
+        }
         for event in pending.iter() {
             let submatch = event / 2;
             if submatch < self.start_tags.len() {
@@ -558,12 +747,22 @@ fn assign_tags(nodes: &[TaggedNode], node: usize, pending: &mut Vec<usize>, pass
             pass.direction = TagDirection::Maximize;
         }
         TaggedKind::Iteration { arg, .. } => {
-            if !pending.is_empty() {
+            let minimal = nodes[node].minimal;
+            let enter = pass.tag;
+            if minimal {
+                pass.direction = TagDirection::Maximize;
+            }
+            if minimal || !pending.is_empty() {
                 pass.add_before(node, pending);
             }
             pass.direction = TagDirection::Minimize;
             assign_tags(nodes, arg, pending, pass);
-            pass.direction = TagDirection::Maximize;
+            if minimal {
+                pass.minimal_start = Some(enter);
+                pass.direction = TagDirection::Minimize;
+            } else {
+                pass.direction = TagDirection::Maximize;
+            }
         }
     }
 
@@ -1139,6 +1338,7 @@ impl TaggedNfa {
             final_state: final_position,
             num_tags,
             end_tag,
+            minimal_tags: pass.minimal_tags,
             tag_directions: pass.directions,
             submatches,
         }
@@ -1186,6 +1386,18 @@ impl TaggedNfa {
                 break;
             }
 
+            // tre-match-parallel.c discards states that are still inside
+            // a minimal repetition after a new accepting path is found.
+            // Paths already in the suffix may continue to a longer match.
+            if match_end == Some(pos) && !self.minimal_tags.is_empty() {
+                reach.retain(|(_, tags)| {
+                    self.minimal_tags.iter().all(|&(start, end)| {
+                        start < self.num_tags
+                            && end < self.num_tags
+                            && (tags[start] != match_tags[start] || tags[end] >= match_tags[end])
+                    })
+                });
+            }
             let input = chars[pos];
             let end_pos = pos + 1;
             let mut next_reach: Vec<(usize, Vec<isize>)> = Vec::new();
@@ -1240,6 +1452,17 @@ impl TaggedNfa {
         let mut captures: CaptureSpans = vec![None; self.submatches.len()];
         let mut raw = vec![(-1isize, -1isize); self.submatches.len()];
         for (index, submatch) in self.submatches.iter().enumerate() {
+            // TRE eliminates a {0} subtree but retains its capture slots.
+            // The absent tags refer to a zero-length span at match start,
+            // independently of the enclosing group's final iteration.
+            if index != 0 && submatch.start == usize::MAX && submatch.end == usize::MAX {
+                let start = raw[0].0;
+                raw[index] = (start, start);
+                if start >= 0 {
+                    captures[index] = Some((start as usize, start as usize));
+                }
+                continue;
+            }
             let start = if submatch.start == self.end_tag {
                 end as isize
             } else {

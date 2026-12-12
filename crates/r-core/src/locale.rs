@@ -160,46 +160,78 @@ pub fn translate_char_to_native(
     mark: EncMark,
     native: NativeEncoding,
 ) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::new();
+    visit_native_bytes(bytes, mark, native, |chunk| {
+        out.extend_from_slice(chunk);
+        true
+    })?;
+    Ok(out)
+}
+
+/// Visit native bytes without constructing the whole translation. A native
+/// input is borrowed in one piece. Otherwise each piece represents one
+/// source character or substitution. Returning false stops at that piece.
+pub fn visit_native_bytes(
+    bytes: &[u8],
+    mark: EncMark,
+    native: NativeEncoding,
+    mut visit: impl FnMut(&[u8]) -> bool,
+) -> Result<(), &'static str> {
     if mark == EncMark::Bytes {
         return Err("translating strings with \"bytes\" encoding is not allowed");
     }
-    if mark == EncMark::Utf8 && native == NativeEncoding::Utf8
+    if mark == EncMark::Unknown
+        || mark == EncMark::Utf8 && native == NativeEncoding::Utf8
         || mark == EncMark::Latin1 && native == NativeEncoding::Latin1
     {
-        return Ok(bytes.to_vec());
+        visit(bytes);
+        return Ok(());
     }
 
-    match mark {
-        EncMark::Latin1 => {
-            let mut out = Vec::with_capacity(bytes.len());
-            for &byte in bytes {
-                match latin1_input_scalar(byte) {
-                    Some(scalar) if encode_native_scalar(native, scalar, &mut out) => {}
-                    _ => push_byte_substitution(byte, &mut out),
-                }
-            }
-            Ok(out)
-        }
-        EncMark::Utf8 => {
-            let mut out = Vec::with_capacity(bytes.len());
-            let mut pos = 0usize;
-            while pos < bytes.len() {
-                if let Some((scalar, len)) = decode_utf8_unit_strict(bytes, pos) {
-                    if encode_native_scalar(native, scalar, &mut out) {
-                        pos += len;
-                        continue;
+    let mut piece = Vec::with_capacity(12);
+    let mut pos = 0;
+    while pos < bytes.len() {
+        piece.clear();
+        if mark == EncMark::Latin1 {
+            let byte = bytes[pos];
+            match latin1_input_scalar(byte) {
+                Some(scalar) if encode_native_scalar(native, scalar, &mut piece) => {}
+                // The pinned Apple CP1252 converter processes up to 32
+                // source bytes. An undefined byte in that window leaves
+                // the already converted prefix in its fallback form. Keep
+                // ASCII pairs intact and replace other code units by '?'.
+                Some(scalar)
+                    if cfg!(target_os = "macos")
+                        && native == NativeEncoding::Ascii
+                        && bytes[pos + 1..]
+                            .iter()
+                            .take(31)
+                            .any(|&next| !crate::intern::latin1_byte_is_defined(next)) =>
+                {
+                    let pair = (scalar as u16).to_le_bytes();
+                    if pair.is_ascii() {
+                        piece.extend_from_slice(&pair);
+                    } else {
+                        piece.push(b'?');
                     }
-                    push_unicode_substitution(scalar, &mut out);
-                    pos += len;
-                } else {
-                    push_byte_substitution(bytes[pos], &mut out);
-                    pos += 1;
                 }
+                _ => push_byte_substitution(byte, &mut piece),
             }
-            Ok(out)
+            pos += 1;
+        } else if let Some((scalar, len)) = decode_utf8_unit_strict(bytes, pos) {
+            if !encode_native_scalar(native, scalar, &mut piece) {
+                push_unicode_substitution(scalar, &mut piece);
+            }
+            pos += len;
+        } else {
+            push_byte_substitution(bytes[pos], &mut piece);
+            pos += 1;
         }
-        _ => Ok(bytes.to_vec()),
+        if !visit(&piece) {
+            break;
+        }
     }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -10,6 +10,7 @@ pub struct DispatchOrEvalProbe {
     pub dispatched: Option<ValueId>,
     pub promised_args: ValueId,
     pub object: ValueId,
+    pub(super) argc: usize,
 }
 
 /// GNU eval.c's DispatchOrEval lattice in the form primitive implementations
@@ -52,6 +53,7 @@ pub(super) fn probe_primitive_methods(
             dispatched: None,
             promised_args: ValueId::NIL,
             object: ValueId::NIL,
+            argc: 0,
         });
     }
 
@@ -69,17 +71,18 @@ pub(super) fn probe_primitive_methods(
         } else {
             r_core::eval::new_promise(heap, car, caller_env)
         };
-        // bind.c compacts the evaluated arguments of c before dispatch.
+        // The builtins c and as.raw dispatch on evaluated arguments.
+        // Only c compacts NULLs after the first argument.
         // Methods see values in substitute(...), but the original call
         // remains available to sys.call() and diagnostics.
-        let cell = if generic == "c" {
+        let cell = if matches!(generic, "c" | "as.raw") {
             if cell == ValueId::MISSING {
                 return Err(
                     EvalError::Condition(format!("argument {} is empty", index + 1)).into(),
                 );
             }
             let value = force_if_promise(heap, interner, roots.protect(cell))?;
-            if index > 0 && value == ValueId::NIL {
+            if generic == "c" && index > 0 && value == ValueId::NIL {
                 continue;
             }
             roots.protect(heap.alloc(RObject::Promise {
@@ -91,6 +94,9 @@ pub(super) fn probe_primitive_methods(
             cell
         };
         promised_cells.push((cell, tag));
+    }
+    if generic == "as.raw" {
+        check_primitive_arg_names(heap, interner, AS_RAW, args)?;
     }
     let mut promised_args = ValueId::NIL;
     for (car, tag) in promised_cells.iter().rev() {
@@ -112,6 +118,7 @@ pub(super) fn probe_primitive_methods(
         dispatched,
         promised_args,
         object,
+        argc: promised_cells.len(),
     };
 
     if let Some(id) = primitive

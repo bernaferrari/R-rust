@@ -476,6 +476,19 @@ fn eval_node(
     }
 }
 
+/// GNU getLexicalCall attributes symbol lookup failures to the frame
+/// evaluating a symbol, even when another function forced the promise.
+fn lexical_error_call(heap: &Heap, env_id: ValueId) -> ValueId {
+    heap.eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == env_id)
+        .map(|ctx| ctx.call)
+        .filter(|&call| call != ValueId::NIL)
+        .unwrap_or(ValueId::NO_CALL)
+}
+
 /// Symbol resolution exactly as the evaluator's single arm arranges —
 /// outlined so the lookup and active-binding machinery's slots weigh only
 /// the symbol evaluations that need them, never the dispatch frame every
@@ -498,18 +511,7 @@ fn eval_symbol(
                 || matches!(heap.object(binding.value),
                     Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
             if is_missing_arg && !binding.active {
-                // GNU getLexicalCall(rho) matches the frame evaluating
-                // the symbol. A promise may be forced by a different
-                // function, or may refer back to the global workspace.
-                let call = heap
-                    .eval
-                    .contexts
-                    .iter()
-                    .rev()
-                    .find(|ctx| ctx.frame == env_id)
-                    .map(|ctx| ctx.call)
-                    .filter(|&call| call != ValueId::NIL)
-                    .unwrap_or(ValueId::NO_CALL);
+                let call = lexical_error_call(heap, env_id);
                 set_error_call(heap, interner, call);
                 return Err(RSignal::from(EvalError::MissingArgument(
                     interner.symbol_name(sym).to_owned(),
@@ -578,9 +580,30 @@ fn eval_symbol(
             if label == "..." {
                 return Err(EvalError::TypeError("'...' used in an incorrect context").into());
             }
+            let call = lexical_error_call(heap, env_id);
+            set_error_call(heap, interner, call);
             Err(RSignal::from(EvalError::UnboundVariable(label)))
         }
     }
+}
+
+/// The failed lookup names the offending call, but execution never
+/// entered it. Keep the active callers for the traceback in both the
+/// interpreter and threaded code.
+fn resolve_call_head(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+    sym: SymId,
+    expr: ValueId,
+) -> EvalResult {
+    lookup_callable(heap, interner, env, sym)?.ok_or_else(|| {
+        if heap.conditions.error_call == ValueId::NIL {
+            set_error_call(heap, interner, expr);
+            heap.conditions.error_before_entry = true;
+        }
+        EvalError::UnboundFunction(interner.symbol_name(sym).to_owned()).into()
+    })
 }
 
 /// Language-node evaluation — the call dispatch half of the evaluator's
@@ -598,17 +621,7 @@ fn eval_language(
     // `names` never shadows the primitive in function position.
     let callee = match heap.object(car) {
         Some(RObject::Symbol { name, .. }) => {
-            let sym = *name;
-            match lookup_callable(heap, interner, env_id, sym)? {
-                Some(value) => value,
-                None => {
-                    let label = interner.symbol_name(sym).to_string();
-                    if heap.conditions.error_call == ValueId::NIL {
-                        heap.conditions.error_call = expr;
-                    }
-                    return Err(RSignal::from(EvalError::UnboundFunction(label)));
-                }
-            }
+            resolve_call_head(heap, interner, env_id, *name, expr)?
         }
         _ => eval(heap, interner, car, env_id)?,
     };
@@ -1498,8 +1511,19 @@ fn call(
             Err(EvalError::NotCallable.into())
         }
     };
-    if matches!(result, Err(RSignal::Error(_))) && heap.conditions.error_call == ValueId::NIL {
-        attribute_error_call(heap, interner, call_expr);
+    if matches!(result, Err(RSignal::Error(_))) {
+        if heap.conditions.error_call == ValueId::NIL {
+            attribute_error_call(heap, interner, call_expr);
+        }
+        // Preserve the offending expression for Error in ..., but never
+        // invent a closure frame for a builtin. Use the actual callee so
+        // aliases and expression heads work, and shadowing remains visible.
+        if heap.conditions.error_call == call_expr
+            && let Some(RObject::Primitive(id)) = heap.object(callee)
+            && id.is_gnu_primitive()
+        {
+            heap.conditions.error_before_entry = true;
+        }
     }
     result
 }
@@ -1928,8 +1952,12 @@ pub fn apply_closure_with_bindings(
     }
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
+    // .addCondHands installs local handlers for this activation only.
+    // Restore the previous depth before unwinding on every R signal.
+    let handler_depth = heap.conditions.calling_handlers.len();
     let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
     let result = eval_checked(heap, interner, body, frame, code.as_deref());
+    heap.conditions.calling_handlers.truncate(handler_depth);
     heap.eval.current_srcref = call_srcref;
     heap.eval.contexts.pop();
     finish_closure_activation(heap, interner, frame, result)

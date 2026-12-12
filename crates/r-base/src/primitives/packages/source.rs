@@ -79,7 +79,7 @@ pub(super) fn installed_version(
             return Ok(version);
         }
     }
-    Err(package_not_found_condition(package))
+    Err(package_not_found_condition(heap, interner, package))
 }
 
 fn dependencies(field: Option<&String>) -> Vec<Dependency> {
@@ -887,8 +887,8 @@ pub(super) fn load_checked(
         }
         return Ok(namespace);
     }
-    let dir =
-        directory(heap, package, roots).ok_or_else(|| package_not_found_condition(package))?;
+    let dir = directory(heap, package, roots)
+        .ok_or_else(|| package_not_found_condition(heap, interner, package))?;
     if !heap
         .packages
         .loading_source_packages
@@ -902,8 +902,8 @@ pub(super) fn load_checked(
     let roots = dependency_roots(heap, roots);
     let result = load(heap, interner, package, &dir, &roots, requirement);
     if result.is_err() {
-        // Lazy databases register early to resolve namespace self references.
-        // A failed import or export must not leave that partial identity cached.
+        // Both lazy and source packages register before initialization finishes.
+        // Never leave a partial namespace visible to retries.
         heap.packages.package_registry.remove(package);
         heap.packages
             .loaded_namespace_order
@@ -935,6 +935,95 @@ fn resident_virtual_files(heap: &Heap, dir: &str) -> Vec<String> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+// tools/R/admin.R checks the Collate declaration before evaluating any R
+// source. Only reorder discovered names; never open paths supplied by DCF.
+fn collate_sources(
+    files: Vec<String>,
+    fields: &BTreeMap<String, String>,
+    dir: &str,
+) -> Result<Vec<String>, EvalError> {
+    let os_key = if cfg!(windows) {
+        "Collate.windows"
+    } else {
+        "Collate.unix"
+    };
+    let Some((key, spec)) = [os_key, "Collate"]
+        .into_iter()
+        .find_map(|key| fields.get(key).map(|s| (key, s)))
+    else {
+        return Ok(files);
+    };
+    // .read_collate_field scans whitespace-separated paths, optionally
+    // enclosed in single or double quotes. DCF continuation lines have
+    // already been folded by description().
+    let mut names = Vec::new();
+    let mut chars = spec.chars().peekable();
+    while let Some(first) = chars.next() {
+        if first.is_whitespace() {
+            continue;
+        }
+        let mut name = String::new();
+        if matches!(first, '\'' | '"') {
+            loop {
+                match chars.next() {
+                    Some(c) if c == first => break,
+                    Some('\\') if chars.peek() == Some(&first) => {
+                        chars.next();
+                        name.push(first);
+                    }
+                    Some(c) => name.push(c),
+                    None => {
+                        return Err(EvalError::Condition(format!(
+                            "unterminated quote in '{key}' field"
+                        )));
+                    }
+                }
+            }
+        } else {
+            name.push(first);
+            name.extend(chars.by_ref().take_while(|c| !c.is_whitespace()));
+        }
+        names.push(name);
+    }
+    let mut seen = BTreeSet::new();
+    let mut duplicates = Vec::new();
+    let mut duplicated = BTreeSet::new();
+    let available = files.iter().collect::<BTreeSet<_>>();
+    let mut unknown = Vec::new();
+    for name in &names {
+        if !seen.insert(name) && duplicated.insert(name) {
+            duplicates.push(name.as_str());
+        }
+        if !available.contains(name) {
+            unknown.push(name.as_str());
+        }
+    }
+    if !duplicates.is_empty() {
+        return Err(EvalError::Condition(format!(
+            "\nduplicated files in '{key}' field:\n  {}",
+            duplicates.join("\n  ")
+        )));
+    }
+    if !unknown.is_empty() {
+        return Err(EvalError::Condition(format!(
+            "\nfiles in '{key}' field missing from '{dir}':\n  {}",
+            unknown.join("\n  ")
+        )));
+    }
+    let omitted = files
+        .iter()
+        .filter(|file| !seen.contains(file))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if !omitted.is_empty() {
+        return Err(EvalError::Condition(format!(
+            "\nfiles in '{dir}' missing from '{key}' field:\n  {}",
+            omitted.join("\n  ")
+        )));
+    }
+    Ok(names)
 }
 
 pub(in crate::primitives) fn source_files(
@@ -1097,7 +1186,10 @@ fn load(
         }
     };
     let r_dir = format!("{dir}/R");
-    let files = source_files(heap, &r_dir)?;
+    let mut files = source_files(heap, &r_dir)?;
+    if !files.is_empty() {
+        files = collate_sources(files, &fields, &r_dir)?;
+    }
 
     let base = heap
         .packages
@@ -1224,15 +1316,17 @@ fn load(
         )
         .map_err(|_| EvalError::TypeError("cannot define package name"))?;
     }
-    for file in files.iter().filter(|_| !use_lazy_database) {
-        eval_source_file(heap, interner, &r_dir, file, namespace)?;
+    if !use_lazy_database {
+        // Top-level code can look itself up via asNamespace() and assign into
+        // this frame. Register after imports so dependency cycles still fail.
+        heap.register_loaded_namespace(package, namespace);
+        for file in &files {
+            eval_source_file(heap, interner, &r_dir, file, namespace)?;
+        }
     }
-    // Make the namespace visible during .onLoad while its frame is mutable.
-    // load_checked removes this registration on any hook or export failure.
     let library = dir
         .rsplit_once('/')
         .map_or(".", |(path, _)| if path.is_empty() { "/" } else { path });
-    heap.register_loaded_namespace(package, namespace);
     // A hook can dispatch its own methods or load a qualified generic's
     // provider. Publish both eager and deferred declarations first.
     if let Some(directives) = &directives {

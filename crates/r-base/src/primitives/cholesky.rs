@@ -1,5 +1,5 @@
-//! Pure Rust implementations of the real upper-triangle LAPACK operations
-//! used by base/R/chol.R. Matrices use R's column-major storage throughout.
+//! Real LAPACK operations for base/R/chol.R and base/R/det.R.
+//! Matrices use R's column-major storage throughout.
 use super::*;
 use r_core::object::{NA_INTEGER, NA_REAL_BITS};
 use r_core::prim::{eval_args_rooted, vector_length};
@@ -18,6 +18,7 @@ pub(super) fn internal(
     // .Internal evaluates even surplus arguments before checking arity.
     let values = eval_args_rooted(heap, interner, args, caller, count, &roots)?;
     let answer = match (name, values.as_slice()) {
+        ("det_ge_real", &[a, flag]) => det_ge_real(heap, interner, caller, a, flag),
         ("La_chol", &[a, pivot, tol]) => chol(heap, interner, caller, a, pivot, tol),
         ("La_chol2inv", &[a, size]) => chol2inv(heap, interner, caller, a, size),
         _ => {
@@ -177,6 +178,84 @@ fn real_data(
     };
     coercion.warn(heap, interner, caller)?;
     Ok(data)
+}
+
+// Lapack.c reads only the first element of the logarithm argument.
+fn log_flag(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<bool> {
+    match heap.object(value)? {
+        RObject::String(x) => match interner.string_text(*x.first()?) {
+            "TRUE" | "True" | "T" | "true" => Some(true),
+            "FALSE" | "False" | "F" | "false" => Some(false),
+            _ => None,
+        },
+        RObject::Complex(x) => {
+            let z = x.first()?;
+            (!z.r.is_nan() && !z.i.is_nan()).then_some(z.r != 0.0 || z.i != 0.0)
+        }
+        RObject::Raw(x) => Some(*x.first()? != 0),
+        _ => super::coercion::first_as_logical(heap, value)
+            .filter(|&x| x != NA_INTEGER)
+            .map(|x| x != 0),
+    }
+}
+
+fn det_ge_real(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    a: ValueId,
+    logarithm: ValueId,
+) -> EvalResult {
+    let (m, n) = dimensions(heap, interner, a)?;
+    let use_log = log_flag(heap, interner, logarithm)
+        .ok_or_else(|| EvalError::Condition("argument 'logarithm' must be logical".into()))?;
+    let mut lu = real_data(heap, interner, caller, a)?;
+    if m != n {
+        return Err(EvalError::Condition("'a' must be a square matrix".into()).into());
+    }
+    heap.check_allocation(n, n * size_of::<f64>() + size_of::<usize>())?;
+    let (info, pivots) =
+        crate::lapack::dgetrf(n, n, &mut lu, n.max(1), || heap.check_numerical_limits())?;
+    if info < 0 {
+        return Err(EvalError::Condition(format!(
+            "error code {info} from Lapack routine 'dgetrf'"
+        ))
+        .into());
+    }
+    let mut sign = 1;
+    let mut modulus = if use_log { 0.0 } else { 1.0 };
+    if info > 0 {
+        modulus = if use_log { f64::NEG_INFINITY } else { 0.0 };
+    } else {
+        for (i, pivot) in pivots.into_iter().enumerate() {
+            if pivot != i {
+                sign = -sign;
+            }
+            let d = lu[i * (n + 1)];
+            if use_log {
+                // Summing in pivot order avoids overflow and preserves small
+                // changes in log determinants between successive AR fits.
+                modulus += d.abs().ln();
+                if d < 0.0 {
+                    sign = -sign;
+                }
+            } else {
+                modulus *= d;
+            }
+        }
+        if !use_log && modulus < 0.0 {
+            sign = -sign;
+            modulus = -modulus;
+        }
+    }
+    let flag = heap.alloc(RObject::Logical(vec![i32::from(use_log)]));
+    let value = heap.alloc(RObject::Real(vec![modulus]));
+    let value = copy_with_attrib(heap, interner, value, "logarithm", flag)?;
+    let sign = heap.alloc(RObject::Integer(vec![sign]));
+    let result =
+        r_core::prim::named_list(heap, interner, vec![("modulus", value), ("sign", sign)])?;
+    let class = heap.alloc(RObject::String(vec![interner.intern_string("det")]));
+    Ok(copy_with_attrib(heap, interner, result, "class", class)?)
 }
 
 // DPOTRF2: factor the leading block, solve U11' U12 = A12, then

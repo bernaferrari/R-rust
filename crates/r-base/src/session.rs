@@ -552,7 +552,6 @@ impl Session {
         let error_head = match self.heap.object(call) {
             Some(RObject::Language { car, .. }) => match self.heap.object(*car) {
                 Some(RObject::Symbol { name, .. }) => Some(self.interner.symbol_name(*name)),
-                Some(RObject::Language { .. }) if self.qualified_base_primitive(*car) => Some(""),
                 Some(RObject::Closure { .. } | RObject::Language { .. }) => Some("<Anonymous>"),
                 _ => None,
             },
@@ -647,46 +646,6 @@ impl Session {
         drop(formatted);
         self.publish_traceback();
         Ok(rendered)
-    }
-
-    /// A qualified primitive does not add a closure frame. Inspect only
-    /// the installed base binding, without evaluating the call a second time.
-    fn qualified_base_primitive(&self, head: ValueId) -> bool {
-        let Some(RObject::Language { car, cdr, .. }) = self.heap.object(head) else {
-            return false;
-        };
-        let Some(RObject::Symbol { name, .. }) = self.heap.object(*car) else {
-            return false;
-        };
-        if !matches!(self.interner.symbol_name(*name), "::" | ":::") {
-            return false;
-        }
-        let Some(RObject::Pairlist {
-            car: package,
-            cdr: tail,
-            ..
-        }) = self.heap.object(*cdr)
-        else {
-            return false;
-        };
-        let Some(RObject::Symbol { name: pkg, .. }) = self.heap.object(*package) else {
-            return false;
-        };
-        let Some(RObject::Pairlist { car: target, .. }) = self.heap.object(*tail) else {
-            return false;
-        };
-        let Some(RObject::Symbol { name: symbol, .. }) = self.heap.object(*target) else {
-            return false;
-        };
-        self.interner.symbol_name(*pkg) == "base"
-            && self
-                .heap
-                .packages
-                .base_env_id
-                .and_then(|base| env::lookup_in_frame(&self.heap, base, *symbol))
-                .is_some_and(|binding| {
-                    matches!(self.heap.object(binding.value), Some(RObject::Primitive(_)))
-                })
     }
 
     fn publish_traceback(&mut self) {
@@ -1596,6 +1555,8 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("useFancyQuotes", RObject::Logical(vec![1])),
             ("show.error.messages", RObject::Logical(vec![1])),
             ("catch.script.errors", RObject::Logical(vec![0])),
+            ("showErrorCalls", RObject::Logical(vec![1])),
+            ("showWarnCalls", RObject::Logical(vec![0])),
             ("check.bounds", RObject::Logical(vec![0])),
             ("show.coef.Pvalues", RObject::Logical(vec![1])),
             ("show.signif.stars", RObject::Logical(vec![1])),
@@ -1771,9 +1732,6 @@ getNamespaceVersion <- function(ns) {
     ns <- asNamespace(ns)
     if (isBaseNamespace(ns)) c(version = as.character(getRversion()))
     else ns[[\".__NAMESPACE__.\"]][[\"spec\"]][\"version\"]
-}
-requireNamespace <- function(package, ..., quietly = FALSE) {
-    tryCatch({ loadNamespace(package, ...); TRUE }, error = function(e) FALSE)
 }
 suppressPackageStartupMessages <- function(expr)
     withCallingHandlers(expr, packageStartupMessage = function(c) {

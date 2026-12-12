@@ -18,12 +18,8 @@ pub(crate) enum Node {
         ranges: Vec<(char, char)>,
         chars: Vec<char>,
     },
-    // greedy flag retained: POSIX ERE is uniformly greedy exactly as GNU
-    // compiles it; the flag exists for the GNU extension surface the
-    // engine does not yet implement.
-    #[allow(dead_code)]
+    // The boolean selects greedy vs TRE's minimal (*? and +?) repetition.
     Star(Box<Node>, bool),
-    #[allow(dead_code)] // greediness flag — same POSIX-uniform semantics as Star
     Plus(Box<Node>, bool),
     Opt(Box<Node>),
     Repeat(Box<Node>, usize, usize),
@@ -42,7 +38,7 @@ fn parse_pattern(pattern: &str) -> (Node, usize) {
     let chars: Vec<char> = pattern.chars().collect();
     let mut pos = 0usize;
     let mut next_group = 1usize;
-    let node = parse_alternation(&chars, &mut pos, &mut next_group);
+    let node = parse_alternation(&chars, &mut pos, &mut next_group, 0);
     (node, next_group - 1)
 }
 
@@ -51,11 +47,11 @@ pub(crate) fn parse_pattern_for_tnfa(pattern: &str) -> (Node, usize) {
     parse_pattern(&expand_posix_classes(pattern))
 }
 
-fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
-    let mut branches = vec![parse_concat(chars, pos, next_group)];
+fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
+    let mut branches = vec![parse_concat(chars, pos, next_group, depth)];
     while *pos < chars.len() && chars[*pos] == '|' {
         *pos += 1;
-        branches.push(parse_concat(chars, pos, next_group));
+        branches.push(parse_concat(chars, pos, next_group, depth));
     }
     if branches.len() == 1 {
         branches.pop().unwrap()
@@ -64,10 +60,10 @@ fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize) ->
     }
 }
 
-fn parse_concat(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
+fn parse_concat(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
     let mut nodes = Vec::new();
     while *pos < chars.len() && chars[*pos] != '|' && chars[*pos] != ')' {
-        nodes.push(parse_quantified(chars, pos, next_group));
+        nodes.push(parse_quantified(chars, pos, next_group, depth));
     }
     if nodes.len() == 1 {
         nodes.pop().unwrap()
@@ -76,8 +72,8 @@ fn parse_concat(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node
     }
 }
 
-fn parse_quantified(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
-    let atom = parse_atom(chars, pos, next_group);
+fn parse_quantified(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
+    let atom = parse_atom(chars, pos, next_group, depth);
     if *pos >= chars.len() {
         return atom;
     }
@@ -127,7 +123,11 @@ fn parse_quantified(chars: &[char], pos: &mut usize, next_group: &mut usize) -> 
                 return atom;
             }
             *pos = end + 1;
-            Node::Repeat(Box::new(atom), min, max)
+            if min == 1 && max == 1 {
+                atom
+            } else {
+                Node::Repeat(Box::new(atom), min, max)
+            }
         }
         _ => atom,
     }
@@ -142,16 +142,22 @@ fn consume_question(chars: &[char], pos: &mut usize) -> bool {
     }
 }
 
-fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
+fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
     if *pos >= chars.len() {
         return Node::Concat(vec![]);
     }
     match chars[*pos] {
         '(' => {
             *pos += 1;
+            // Direct callers may skip diagnostic validation. An empty
+            // alternation cannot match and bounds recursion on this path.
+            if depth >= MAX_GROUP_DEPTH {
+                *pos = chars.len();
+                return Node::Alt(Vec::new());
+            }
             let group = *next_group;
             *next_group += 1;
-            let inner = parse_alternation(chars, pos, next_group);
+            let inner = parse_alternation(chars, pos, next_group, depth + 1);
             if *pos < chars.len() && chars[*pos] == ')' {
                 *pos += 1;
             }
@@ -294,29 +300,93 @@ pub fn regex_search(pattern: &str, text: &str) -> Option<(usize, usize)> {
     PosixPattern::new(pattern).find(&text.chars().collect::<Vec<_>>(), 0)
 }
 
+// Bound parser recursion independently of input length. The diagnostic and
+// matching parsers both descend only at group boundaries.
+const MAX_GROUP_DEPTH: i32 = 64;
+
+// Adjacent literal atoms have no internal tag boundaries. Balancing only
+// these runs keeps TRE's precedence between tagged children intact.
+pub(crate) fn atom_runs(nodes: &[Node]) -> impl Iterator<Item = &[Node]> {
+    fn atom(node: &Node) -> bool {
+        matches!(node, Node::Char(_) | Node::Any | Node::Class { .. })
+    }
+    nodes.chunk_by(|left, right| atom(left) && atom(right))
+}
+
+fn needs_repetition_tags(node: &Node, grouped: bool) -> bool {
+    match node {
+        Node::Group(inner, _) => needs_repetition_tags(inner, true),
+        Node::Opt(inner) | Node::Repeat(inner, ..) => {
+            grouped || matches!(**inner, Node::Group(..)) || needs_repetition_tags(inner, grouped)
+        }
+        Node::Star(inner, greedy) | Node::Plus(inner, greedy) => {
+            !greedy
+                || grouped
+                || matches!(**inner, Node::Group(..))
+                || needs_repetition_tags(inner, grouped)
+        }
+        Node::Alt(parts) => {
+            grouped
+                || parts
+                    .iter()
+                    .any(|part| needs_repetition_tags(part, grouped))
+        }
+        Node::Concat(parts) => {
+            // Keep a single ungrouped greedy repetition on the simple
+            // path. Backtracking across several grows exponentially.
+            let mut repeated = false;
+            parts.iter().any(|part| {
+                if matches!(
+                    part,
+                    Node::Star(..) | Node::Plus(..) | Node::Opt(_) | Node::Repeat(..)
+                ) {
+                    if repeated {
+                        return true;
+                    }
+                    repeated = true;
+                }
+                needs_repetition_tags(part, grouped)
+            })
+        }
+        _ => false,
+    }
+}
+
 /// A compiled extended regular expression reused for successive matches.
 pub struct PosixPattern {
     node: Node,
     group_count: usize,
-    tnfa: std::sync::OnceLock<crate::regex_tnfa::TaggedNfa>,
+    tagged_search: bool,
+    tnfa: std::sync::OnceLock<Option<crate::regex_tnfa::TaggedNfa>>,
 }
 
 impl PosixPattern {
     pub fn new(pattern: &str) -> Self {
-        let (node, group_count) = parse_pattern(&expand_posix_classes(pattern));
+        let expanded = expand_posix_classes(pattern);
+        let (node, group_count) = parse_pattern(&expanded);
+        let tagged_search = needs_repetition_tags(&node, false);
         Self {
             node,
             group_count,
+            tagged_search,
             tnfa: std::sync::OnceLock::new(),
         }
     }
 
-    fn tagged_nfa(&self) -> &crate::regex_tnfa::TaggedNfa {
+    fn tagged_nfa(&self) -> Result<&crate::regex_tnfa::TaggedNfa, CaptureSearchOverflow> {
         self.tnfa
-            .get_or_init(|| crate::regex_tnfa::TaggedNfa::compile(&self.node, self.group_count))
+            .get_or_init(|| {
+                crate::regex_tnfa::fits_workspace(&self.node)
+                    .then(|| crate::regex_tnfa::TaggedNfa::compile(&self.node, self.group_count))
+            })
+            .as_ref()
+            .ok_or(CaptureSearchOverflow)
     }
 
     pub fn find(&self, chars: &[char], offset: usize) -> Option<(usize, usize)> {
+        if self.tagged_search {
+            return self.tagged_nfa().ok()?.find(chars, offset)?.captures[0];
+        }
         (offset..=chars.len())
             .find_map(|start| match_at(&self.node, chars, start).map(|end| (start, end)))
     }
@@ -331,11 +401,21 @@ impl PosixPattern {
 fn match_at(node: &Node, chars: &[char], start: usize) -> Option<usize> {
     match node {
         Node::Concat(nodes) => match_concat(nodes, chars, start),
-        _ => match_at(&Node::Concat(vec![node.clone()]), chars, start),
+        _ => match_concat(std::slice::from_ref(node), chars, start),
     }
 }
 
-fn match_concat(nodes: &[Node], chars: &[char], pos: usize) -> Option<usize> {
+fn match_concat(mut nodes: &[Node], chars: &[char], mut pos: usize) -> Option<usize> {
+    while let Some((node, rest)) = nodes.split_first() {
+        if matches!(
+            node,
+            Node::Star(..) | Node::Plus(..) | Node::Repeat(..) | Node::Opt(_)
+        ) {
+            break;
+        }
+        pos = match_single_node(node, chars, pos)?;
+        nodes = rest;
+    }
     if nodes.is_empty() {
         return Some(pos);
     }
@@ -378,10 +458,7 @@ fn match_concat(nodes: &[Node], chars: &[char], pos: usize) -> Option<usize> {
             }
             match_concat(&nodes[1..], chars, pos)
         }
-        other => {
-            let next = match_single_node(other, chars, pos)?;
-            match_concat(&nodes[1..], chars, next)
-        }
+        _ => unreachable!("ordinary atoms already consumed"),
     }
 }
 
@@ -501,10 +578,7 @@ pub struct PosixCaptureMatch {
     pub captures: CaptureSpans,
 }
 
-/// Historical fallback signal retained for the public capture API. The
-/// tagged-NFA matcher is linear-state and does not overflow, but keeping the
-/// error type lets callers retain their fallback shape without an interface
-/// migration.
+/// The tagged automaton would exceed the compilation workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureSearchOverflow;
 
@@ -517,7 +591,7 @@ impl PosixPattern {
         chars: &[char],
         offset: usize,
     ) -> Result<Option<PosixCaptureMatch>, CaptureSearchOverflow> {
-        Ok(self.tagged_nfa().find(chars, offset))
+        Ok(self.tagged_nfa()?.find(chars, offset))
     }
 }
 
@@ -640,7 +714,14 @@ impl PosixRegexError {
 /// repetition operators, TRE's `(?...)` extensions, and its approximate-
 /// repetition grammar) without building the matching automaton.
 pub fn validate_posix_ere(pattern: &str) -> Result<(), PosixRegexError> {
-    validate_bounded(pattern, i32::MAX).map(|_| ())
+    validate_bounded(pattern, MAX_GROUP_DEPTH)?;
+    if pattern.contains(['(', '*', '+', '?', '{']) {
+        let (node, _) = parse_pattern(&expand_posix_classes(pattern));
+        if needs_repetition_tags(&node, false) && !crate::regex_tnfa::fits_workspace(&node) {
+            return Err(PosixRegexError::Space);
+        }
+    }
+    Ok(())
 }
 
 fn validate_bounded(pattern: &str, max_depth: i32) -> Result<bool, PosixRegexError> {
@@ -1145,6 +1226,82 @@ mod tests {
                 "{pattern}"
             );
         }
+    }
+
+    #[test]
+    fn tagged_search_is_independent_of_prefix_length() {
+        for n in [121, 122, 123, 124, 125, 256, 512] {
+            let prefix = "z".repeat(n);
+            for (tail, end) in [("a.*?b", 2), ("a(.*)b", 3)] {
+                let pattern = format!("{prefix}{tail}");
+                assert_eq!(validate_posix_ere(&pattern), Ok(()));
+                assert_eq!(
+                    regex_search(&pattern, &format!("{prefix}abb")),
+                    Some((0, n + end))
+                );
+                assert_eq!(regex_search(&pattern, &format!("{prefix}acc")), None);
+            }
+        }
+        assert_eq!(regex_search("a{1}(.+?)b", "axbbbbbb"), Some((0, 4)));
+        assert_eq!(regex_search("a{2}(.*)b", "aabb"), Some((0, 4)));
+        for pat in ["(a|ab)+bc", "(a|ab)*bc"] {
+            assert_eq!(regex_search(pat, "abc"), Some((0, 3)));
+            assert_eq!(regex_search(pat, "abd"), None);
+        }
+        let pat = format!("a([{}].*)b", "b".repeat(150));
+        assert_eq!(regex_search(&pat, "abb"), Some((0, 3)));
+        assert_eq!(regex_search(&pat, "acc"), None);
+        let literal = "z".repeat(8192);
+        assert_eq!(regex_search(&literal, &literal), Some((0, literal.len())));
+    }
+
+    #[test]
+    fn grouped_alternatives_and_zero_count_match_tre() {
+        for pat in ["(a|ab)bc", "(a|ab){1}bc", "(a|ab)?bc"] {
+            assert_eq!(regex_search(pat, "abc"), Some((0, 3)));
+            assert_eq!(regex_search(pat, "abd"), None);
+        }
+        assert_eq!(regex_search("(a|ab){0}bc", "abc"), Some((1, 3)));
+        assert_eq!(regex_search("(a{0})b", "abc"), Some((1, 2)));
+        assert_eq!(
+            captures("a(b(x){0})c", "abc"),
+            vec![Some((0, 3)), Some((1, 2)), Some((0, 0))]
+        );
+        assert_eq!(
+            captures("a(x){0}bc", "abc"),
+            vec![Some((0, 3)), Some((0, 0))]
+        );
+        assert_eq!(regex_search("a*a*b", "aaaab"), Some((0, 5)));
+        assert_eq!(regex_search("a*a*b", "aaaac"), None);
+        let chain = "a?".repeat(4096);
+        assert_eq!(validate_posix_ere(&chain), Err(PosixRegexError::Space));
+        assert_eq!(regex_search(&chain, "a"), None);
+    }
+
+    #[test]
+    fn reject_unsafe_tagged_compilations_before_expansion() {
+        let deep = format!("{}a{}", "(".repeat(65), ")".repeat(65));
+        assert_eq!(validate_posix_ere(&deep), Err(PosixRegexError::Space));
+        for pat in ["((a{255}){255})+", "((a?){255})+"] {
+            assert_eq!(validate_posix_ere(pat), Err(PosixRegexError::Space));
+            assert!(PosixPattern::new(pat).find_captures(&[], 0).is_err());
+        }
+    }
+
+    #[test]
+    fn grouped_repetition_respects_its_suffix_and_minimal_marker() {
+        let text = "A {{one}} and {{two}}";
+        let key = PosixPattern::new(r"\{\{(.+?)\}\}");
+        let chars: Vec<_> = text.chars().collect();
+        assert_eq!(key.find(&chars, 0), Some((2, 9)));
+        assert_eq!(key.find(&chars, 9), Some((14, 21)));
+        assert_eq!(regex_search(r"\{\{(.+)\}\}", text), Some((2, 21)));
+        assert_eq!(regex_search("a.*?b", "abb"), Some((0, 2)));
+        assert_eq!(regex_search("a(.*?)b", "abb"), Some((0, 3)));
+        assert_eq!(regex_search("a(.+?)b", "axbbbbbb"), Some((0, 4)));
+        assert_eq!(regex_search("a(.+?)bb", "axbbbbbb"), Some((0, 6)));
+        assert_eq!(regex_search("a((.+?))b", "axbb"), Some((0, 4)));
+        assert_eq!(regex_search("(a?)*?b", "x"), None);
     }
 
     #[test]

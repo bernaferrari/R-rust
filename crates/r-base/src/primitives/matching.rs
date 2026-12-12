@@ -8,7 +8,7 @@ pub fn membership_primitive(
     left: ValueId,
     right: ValueId,
 ) -> EvalResult {
-    let positions = match_positions(heap, interner, left, right, 0, &[]);
+    let positions = match_operands(heap, interner, left, right, 0, None)?;
     let out: Vec<i32> = positions.iter().map(|p| (*p > 0) as i32).collect();
     Ok(heap.alloc(RObject::Logical(out)))
 }
@@ -229,6 +229,7 @@ pub fn match_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
     let mut positional: Vec<ValueId> = Vec::new();
     let mut nomatch = r_core::object::NA_INTEGER;
     let mut incomparables_value: Option<ValueId> = None;
@@ -241,6 +242,7 @@ pub fn match_primitive(
         let evaluated = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
         let v = materialize_operand(heap, v)?;
+        roots.protect(v);
         match tag_name.as_deref() {
             Some("nomatch") => {
                 nomatch = match heap.object(v) {
@@ -281,11 +283,59 @@ pub fn match_primitive(
     if positional.len() > 3 && incomparables_value.is_none() {
         incomparables_value = Some(positional[3]);
     }
+    let positions = match_operands(
+        heap,
+        interner,
+        positional[0],
+        positional[1],
+        nomatch,
+        incomparables_value,
+    )?;
+    Ok(heap.alloc(RObject::Integer(positions)))
+}
+
+// unique.c::match5 handles empty inputs before match_transform replaces
+// factor codes with labels. Only then is the common matching type known.
+fn match_operands(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+    nomatch: i32,
+    incomparables_value: Option<ValueId>,
+) -> Result<Vec<i32>, RSignal> {
+    let len = vector_length(heap, left).unwrap_or(0);
+    heap.check_allocation(len, size_of::<i32>())?;
+    if len == 0 || vector_length(heap, right).unwrap_or(0) == 0 {
+        return Ok(vec![nomatch; len]);
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(left);
+    roots.protect(right);
+    if let Some(v) = incomparables_value {
+        roots.protect(v);
+    }
+    let mut operands = [left, right];
+    for value in &mut operands {
+        if is_factor(heap, interner, *value) {
+            let codes = materialize_operand(heap, *value)?;
+            roots.protect(codes);
+            *value = coercion::factor_labels(heap, interner, codes)?;
+            roots.protect(*value);
+        }
+    }
+    let [left, right] = operands;
+    // GNU treats the single logical FALSE as no incomparables.
+    let incomparables_value = incomparables_value.filter(|&v| {
+        !matches!(
+            heap.object(v), Some(RObject::Logical(values)) if values.as_slice() == [0]
+        )
+    });
     // Incomparables enter the same coerced keyspace as the operands:
     // a numeric 1 excludes character "1" when character matching is in
     // effect, exactly as GNU's common-type coercion arranges.
-    let character_family = matches!(heap.object(positional[0]), Some(RObject::String(_)))
-        || matches!(heap.object(positional[1]), Some(RObject::String(_)));
+    let character_family = matches!(heap.object(left), Some(RObject::String(_)))
+        || matches!(heap.object(right), Some(RObject::String(_)));
     let incomparables: Vec<String> = incomparables_value
         .map(|v| {
             if character_family {
@@ -295,15 +345,14 @@ pub fn match_primitive(
             }
         })
         .unwrap_or_default();
-    let positions = match_positions(
+    Ok(match_positions(
         heap,
         interner,
-        positional[0],
-        positional[1],
+        left,
+        right,
         nomatch,
         &incomparables,
-    );
-    Ok(heap.alloc(RObject::Integer(positions)))
+    ))
 }
 
 pub fn unique_primitive(

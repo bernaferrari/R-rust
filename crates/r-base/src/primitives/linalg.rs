@@ -118,7 +118,8 @@ pub(super) fn la_dgecon_internal(
     let mut lu = vals;
     // The rectangular storage GNU passes — dgecon then reads n columns of
     // n rows from it exactly as the bridge arranges.
-    let (info, _pivots) = crate::lapack::dgetrf(m, n, &mut lu, lda);
+    let (info, _pivots) =
+        crate::lapack::dgetrf(m, n, &mut lu, lda, || heap.check_numerical_limits())?;
     if info < 0 {
         return Err(RSignal::Error(EvalError::Condition(format!(
             "error code {info} from Lapack routine 'dgetrf()'"

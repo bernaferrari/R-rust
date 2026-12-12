@@ -8,8 +8,9 @@
 //! codeset cannot represent it, and copyback through mkChar(CE_NATIVE) is
 //! encoding-neutral even when the bytes happen to be valid UTF-8.
 
+use super::{EvalError, EvalResult, Heap, RObject, ValueId, coercion};
 use r_core::intern::{EncMark, InternedStr, SymbolInterner};
-use r_core::locale::NativeEncoding;
+use r_core::locale::{NativeEncoding, visit_native_bytes};
 
 /// GNU `translateChar` for one CHARSXP payload, shared with the print
 /// lattice exactly as the single conversion arrangement arranges.
@@ -27,6 +28,109 @@ pub(crate) fn intern_native_copyback(interner: &mut SymbolInterner, bytes: &[u8]
     interner.intern_bytes_marked(bytes, EncMark::Unknown)
 }
 
+/// GNU util.c do_enc2: in a UTF-8 locale both entry points mark native
+/// text as UTF-8. A "bytes" string is opaque even if it decodes cleanly.
+pub(super) fn convert(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    x: ValueId,
+    utf8: bool,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(x);
+    let Some(RObject::String(input)) = heap.object(x) else {
+        return Err(EvalError::TypeError("argument is not a character vector").into());
+    };
+    let native = heap.io.native_encoding;
+    let target = if utf8 { NativeEncoding::Utf8 } else { native };
+    let needs_conversion = |names: &SymbolInterner, id| {
+        let mark = names.enc_mark(id);
+        !names.string_bytes(id).is_ascii()
+            && mark != EncMark::Bytes
+            && match target {
+                NativeEncoding::Utf8 => mark != EncMark::Utf8,
+                NativeEncoding::Latin1 => mark == EncMark::Utf8,
+                NativeEncoding::Ascii => mark != EncMark::Unknown,
+            }
+    };
+    if !input.iter().copied().any(|id| needs_conversion(names, id)) {
+        return Ok(x);
+    }
+    let len = input.len();
+    heap.check_allocation(len, size_of::<InternedStr>())?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    output.extend_from_slice(input);
+    let shape = heap.reserve_diagnostic(output.capacity() * size_of::<InternedStr>())?;
+    let result_mark = match target {
+        NativeEncoding::Utf8 => EncMark::Utf8,
+        NativeEncoding::Latin1 => EncMark::Latin1,
+        NativeEncoding::Ascii => EncMark::Unknown,
+    };
+    for id in &mut output {
+        if !needs_conversion(names, *id) {
+            continue;
+        }
+        let mark = names.enc_mark(*id);
+        let bytes = names.string_bytes(*id);
+        let source = match (mark, native) {
+            (EncMark::Unknown, NativeEncoding::Utf8) => EncMark::Utf8,
+            (EncMark::Unknown, NativeEncoding::Latin1) => EncMark::Latin1,
+            _ => mark,
+        };
+        let visit = |emit: &mut dyn FnMut(&[u8])| {
+            if source == EncMark::Unknown {
+                // Native C-locale input cannot combine adjacent non-ASCII
+                // bytes into a single character, even a valid UTF-8 pair.
+                const HEX: &[u8] = b"0123456789abcdef";
+                for &byte in bytes {
+                    if byte.is_ascii() {
+                        emit(&[byte]);
+                    } else {
+                        emit(&[
+                            b'<',
+                            HEX[(byte >> 4) as usize],
+                            HEX[(byte & 15) as usize],
+                            b'>',
+                        ]);
+                    }
+                }
+                Ok(())
+            } else {
+                visit_native_bytes(bytes, source, target, |piece| {
+                    emit(piece);
+                    true
+                })
+                .map_err(EvalError::TypeError)
+            }
+        };
+        let mut size = 0usize;
+        visit(&mut |chunk| {
+            size = size.saturating_add(chunk.len());
+        })?;
+        heap.check_allocation(size, 1)?;
+        let mut translated = Vec::new();
+        translated
+            .try_reserve_exact(size)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        visit(&mut |chunk| {
+            translated.extend_from_slice(chunk);
+        })?;
+        *id = names.intern_bytes_marked_checked(
+            heap,
+            &translated,
+            result_mark,
+            translated.capacity(),
+        )?;
+    }
+    drop(shape);
+    let result = heap.alloc(RObject::String(output));
+    coercion::copy_shallow_attributes(heap, x, result);
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,7 +144,12 @@ mod tests {
         );
         assert_eq!(
             translate_char_to_native(&input, EncMark::Latin1, NativeEncoding::Ascii).unwrap(),
-            b"a<80><81><e7>b"
+            if cfg!(target_os = "macos") {
+                // Apple CP1252 substitutes the prefix before undefined 0x81.
+                &b"a?<81><e7>b"[..]
+            } else {
+                &b"a<80><81><e7>b"[..]
+            }
         );
     }
 

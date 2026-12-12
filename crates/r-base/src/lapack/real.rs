@@ -176,14 +176,21 @@ pub(crate) fn dlantr(
 /// reference arranges: the factorization runs to min(m, n). Returns (info,
 /// pivots) with info the 1-based first zero pivot exactly as Fortran, zero
 /// when nonsingular, -4 when lda is too small for the row count.
-pub(crate) fn dgetrf(m: usize, n: usize, a: &mut [f64], lda: usize) -> (i32, Vec<usize>) {
+pub(crate) fn dgetrf<E>(
+    m: usize,
+    n: usize,
+    a: &mut [f64],
+    lda: usize,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<(i32, Vec<usize>), E> {
     if lda < m.max(1) {
-        return (-4, Vec::new());
+        return Ok((-4, Vec::new()));
     }
     let k = m.min(n);
     let mut pivots = vec![0usize; k];
     let mut info = 0i32;
     for j in 0..k {
+        check()?;
         // Pivot search exactly as idamax over the column tail.
         let mut jp = j;
         let mut best = a[idx(j, j, lda)].abs();
@@ -215,19 +222,19 @@ pub(crate) fn dgetrf(m: usize, n: usize, a: &mut [f64], lda: usize) -> (i32, Vec
         } else if info == 0 {
             info = (j + 1) as i32;
         }
-        // Rank-one trailing update in dger's column order.
+        // DGETRF2 updates the trailing block with DGEMM. Even a zero
+        // multiplier participates: skipping it would erase a NaN or NA
+        // below the pivot and turn an unknown determinant into a finite one.
         if j + 1 < m && j + 1 < n {
             for col in (j + 1)..n {
                 let temp = a[idx(j, col, lda)];
-                if temp != 0.0 {
-                    for i in (j + 1)..m {
-                        a[idx(i, col, lda)] -= a[idx(i, j, lda)] * temp;
-                    }
+                for i in (j + 1)..m {
+                    a[idx(i, col, lda)] -= a[idx(i, j, lda)] * temp;
                 }
             }
         }
     }
-    (info, pivots)
+    Ok((info, pivots))
 }
 
 /// dtrsv exactly as the reference BLAS — incx=1 paths only. The no-transpose

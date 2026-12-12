@@ -13,8 +13,8 @@ or a claim that tests passed on a particular commit.
 | Upstream files declared expected-pass | 40 |
 | Upstream files marked xfail | 0 |
 | Upstream files marked skip | 30 |
-| Real packages with selected probes | 7 |
-| Package probe sets declared expected-pass | 7 |
+| Real packages with selected probes | 11 |
+| Package probe sets declared expected-pass | 11 |
 | Package probe sets marked partial | 0 |
 | Package probe sets marked blocked | 0 |
 

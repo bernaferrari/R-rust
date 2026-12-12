@@ -87,8 +87,20 @@ fn method(
         }
     }
     let classes = get_attrib(heap, names, value, "class")?;
+    // Nested values are printed through base's print generic. Registered
+    // methods (including non-exported stats::print.formula) live in the
+    // generic's method table and need not be visible on the search path.
+    let table = heap.packages.base_env_id.and_then(|base| {
+        r_core::env::lookup_in_frame(heap, base, names.intern_symbol(".__S3MethodsTable__."))
+    });
     for class in string_vec(heap, names, classes) {
         let sym = names.intern_symbol(&format!("print.{class}"));
+        if let Some(binding) = table
+            .as_ref()
+            .and_then(|table| r_core::env::lookup_in_frame(heap, table.value, sym))
+        {
+            return Some(binding.value);
+        }
         if let Some((_, binding)) = r_core::env::lookup(heap, env, sym) {
             return Some(binding.value);
         }

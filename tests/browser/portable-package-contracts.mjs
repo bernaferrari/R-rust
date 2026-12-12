@@ -211,6 +211,35 @@ for (let generation = 0; generation < 2; generation++) {
       const defaultChecks = runDefaultByteDiagnostics(session, generation);
       console.log(JSON.stringify({ generation, default_byte_diagnostic_checks: defaultChecks }));
     });
+    check('interactive error transcript and recovery', () => {
+      // Rscript --vanilla with stdout and stderr merged in emission order.
+      const result = session.eval_interactive(`
+        oldTraceOptions <- options(catch.script.errors=TRUE, showErrorCalls=TRUE, warning.length=1000L)
+        traceOuter <- function() traceInner()
+        traceInner <- function() utils::charClass(65L, "bad")
+        cat("before\\n")
+        traceOuter()
+        withCallingHandlers(absentTraceFunction(), foo=identity)
+        cat("after\\n")
+        options(oldTraceOptions)
+      `, 480, 480);
+      try {
+        assert.equal(result.has_error(), false);
+        assert.equal(result.output(), [
+          "before",
+          "Error in utils::charClass(65L, \"bad\") : character class \"bad\" is invalid",
+          "Calls: traceOuter -> traceInner -> <Anonymous>",
+          "Error in absentTraceFunction() : ",
+          "  could not find function \"absentTraceFunction\"",
+          "Calls: withCallingHandlers",
+          "after",
+          "",
+        ].join('\n'));
+      } finally {
+        result.free();
+      }
+      assert.equal(session.eval_checked('1L + 1L'), '[1] 2\n');
+    });
     check('browser file import', () => {
       const importChecks = binaryAdmission.checkImportBoundaries(session);
       console.log(JSON.stringify({ generation, browser_file_import_checks: importChecks }));

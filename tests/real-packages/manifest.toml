@@ -1,17 +1,7 @@
-# Real-package corpus manifest: pinned, independently authored pure-R
-# packages from CRAN, vendored under tests/real-packages/vendor/.
-# Each entry records the exact version, source hash, license, why it was
-# chosen (the engine axis it exercises), and its current status.
-#
-# Status values:
-#   pass    — installs and its probe expressions match the oracle
-#   partial — installs and loads; a documented subset of probes pass
-#   blocked — cannot load yet; the blocker names the exact missing feature
-#
-# This is NOT "N supported packages": it is evidence with a denominator.
-# The synthetic feature matrix (SYNTHETIC_PACKAGE_FEATURE_MATRIX in
-# crates/r-embed/tests/embed.rs) remains the systematic loader suite;
-# this corpus shows real-ecosystem compatibility per package.
+# Reviewed, vendored CRAN source tarballs. Executable R snippets are run only
+# by scripts/real_package_corpus.py. See README.md for scope and limitations.
+# Status covers staged source loading, indexed help and selected behavior. An
+# additional unstaged check records missing help separately.
 
 [[package]]
 name = "whisker"
@@ -23,6 +13,7 @@ license = "GPL-3"
 needs_compilation = false
 axis = "templating engine: nested subscripts, newline-continuation, multiline formals, first-class environments, mapply/lapply/strsplit/paste dataflow, data.frame construction"
 status = "pass"
+help_topic = "whisker.render"
 probes = [
   "whisker.render(\"Hello {{name}}!\", list(name=\"World\")) == \"Hello World!\"",
   "whisker.render(\"{{#show}}yes{{/show}}\", list(show=TRUE)) == \"yes\"",
@@ -39,8 +30,12 @@ license = "MIT + file LICENSE"
 needs_compilation = false
 axis = "string templating over data lists: regexpr(perl=TRUE) capture.start/capture.length attribution, substring, sample, paste0, tolower"
 status = "pass"
+help_topic = "praise"
+setup = '''
+set.seed(42)
+'''
 probes = [
-  "praise(\"You are ${adjective}\") matches \"You are <word>\"",
+  "praise()",
 ]
 
 [[package]]
@@ -53,6 +48,7 @@ license = "MIT + file LICENSE"
 needs_compilation = false
 axis = "industrial package: Collate ordering, S3 operators, local(), parent.env<-, grDevices colors, dynamic style generation via assign(envir=asNamespace(pkg)) at load time, package-relative tools/ data reads"
 status = "pass"
+help_topic = "red"
 probes = [
   "crayon::red(\"hi\") == \"hi\"",
 ]
@@ -67,7 +63,11 @@ license = "GPL-2 | GPL-3"
 needs_compilation = false
 axis = "S3-heavy data package: print dispatch on class \"fortune\", read.table over inst/ package data (sep/quote/colClasses, 400+ rows), rbind/data.frame construction, capture.output, $ on S3 objects, toLatex generic"
 status = "pass"
+help_topic = "fortune"
+# Indexed lookup from fortunes.Rd and the real installed CSV dimensions.
 probes = [
+  'fortune(17)$author',
+  'paste(dim(read.fortunes()), collapse="x")',
   "identical(class(fortune(10)), \"fortune\")",
   "grepl(\"SAS\", capture.output(print(fortune(10)))[2])",
   "is.data.frame(read.fortunes())",
@@ -85,7 +85,28 @@ license = "MIT + file LICENSE"
 needs_compilation = false
 axis = "environment semantics: class generators as environments (new.env(parent=), enclosing-environment chains for self/super/private, environment(fn)<- rebinding copies, list2env, makeActiveBinding for active bindings and self, lockBinding/lockEnvironment, `<<-` walking env chains, clone rebuilding the env graph, S3 print dispatch on classed generators via namespace method tables)"
 status = "pass"
+help_topic = "R6Class"
+setup = '''
+# First generator and instance example from is.R6.Rd.
+class_generator <- R6Class()
+object <- class_generator$new()
+Q <- R6Class("Queue",
+  public = list(items = NULL, add = function(x) self$items <- c(self$items, x)),
+  active = list(size = function() length(self$items)))
+q <- Q$new()
+q$add(1)
+q$add(2)
+Counter <- R6Class("Counter", public = list(n = 0L, inc = function() self$n <- self$n + 1L))
+c1 <- Counter$new()
+c1$inc()
+c1$inc()
+Base <- R6Class("Base", public = list(greet = function() "base"))
+Derived <- R6Class("Derived", inherit = Base,
+  public = list(greet = function() paste(super$greet(), "derived")))
+'''
 probes = [
+  "is.R6Class(class_generator)",
+  "is.R6(object)",
   "q$size == 2",
   "identical(q$items, c(1, 2))",
   "c1$n == 2L",
@@ -105,11 +126,24 @@ license = "MIT + file LICENSE"
 needs_compilation = false
 axis = "regex capture extraction: regexpr/gregexpr with perl=TRUE named capture groups (capture.start/capture.length matrices with dimnames list(NULL, capture.names), capture.names vector, PCRE2_UNSET 0/0 vs no-match -1 arithmetic), global multi-match iteration through gregexpr list elements, vapply matrix simplification folding per-group substring columns, character-matrix result shaping via cbind/rbind/colnames, identical() on attribute-stripped vectors via as.vector"
 status = "pass"
+help_topic = "re_match"
+setup = '''
+# Named group example from re_match.Rd.
+dates <- c("2016-04-20", "1977-08-08", "not a date", "2016",
+           "76-03-02", "2012-06-30", "2015-01-21 19:58")
+isodaten <- "(?<year>[0-9]{4})-(?<month>[0-1][0-9])-(?<day>[0-3][0-9])"
+parsed <- re_match(text=dates, pattern=isodaten)
+pattern <- "(?<word>[a-z]+)(?<num>[0-9]+)"
+m <- re_match(pattern, "abc123")
+m2 <- re_match(pattern, "?")
+ma <- re_match_all("(?<w>[a-z]+)", c("a b", "?"))
+'''
 probes = [
   "identical(colnames(m), c(\".match\",\"word\",\"num\")) && m[1,\"word\"]==\"abc\" && m[1,\"num\"]==\"123\"",
   "is.na(m2[1,\"num\"]) && is.na(m2[1,\".match\"])",
   "is.list(ma) && length(ma)==2 && nrow(ma[[1]])==2 && ma[[1]][1,\"w\"]==\"a\" && nrow(ma[[2]])==0",
   "is.matrix(m) && is.character(m)",
+  'paste(parsed[, "year"], parsed[, "month"], parsed[, "day"], sep="/", collapse=",")',
 ]
 
 [[package]]
@@ -122,6 +156,11 @@ license = "MIT + file LICENSE"
 needs_compilation = false
 axis = "destructuring assignment: custom infix %<-%/%->% operators, destructure() S3 dispatch, nested LHS patterns, named-element matching, assignment-callback env semantics"
 status = "pass"
+help_topic = "operator"
+setup = '''
+c(x, y) %<-% list(0, 1)
+stopifnot(identical(c(x, y), c(0, 1)))
+'''
 probes = [
   "c(x, y) %<-% c(1, 2); x + y == 3",
   "c(a, c(b, d)) %<-% list(1, list(2, 3)); a + b + d == 6",
@@ -129,4 +168,109 @@ probes = [
   "tryCatch({ c(x, y) %<-% c(1) }, error = function(e) conditionMessage(e))",
   "c(1, 2) %->% c(p, q); q == 2",
   "c(da, db) %<-% data.frame(a=11, b=22); da == 11 && db == 22",
+]
+
+[[package]]
+name = "poorman"
+version = "0.2.7"
+tarball = "vendor/poorman_0.2.7.tar.gz"
+sha256 = "089418293cdfde3b46bf53e891a3a8ad924d953a1a7e5ae981de54ebde62b4aa"
+cran_md5 = "4bbc26912e651669c58e9eab98856f0f"
+license = "MIT + file LICENSE"
+needs_compilation = false
+axis = "Base-only package with startup messages, non-standard evaluation, grouped summaries and infix pipes."
+status = "pass"
+help_topic = "count"
+# Selected examples from count.Rd, arrange.Rd and between.Rd. Capture
+# each deprecation warning at emission time on both runtimes.
+setup = '''
+data(mtcars, package="datasets")
+notes <- character()
+collect <- function(w) {
+    notes <<- c(notes, conditionMessage(w))
+    invokeRestart("muffleWarning")
+}
+groups <- withCallingHandlers(mtcars %>% count(cyl, sort=TRUE), warning=collect)
+ordered_cars <- withCallingHandlers(mtcars %>% arrange(cyl, mpg), warning=collect)
+'''
+probes = [
+  'paste(groups$cyl, groups$n, sep=":", collapse=",")',
+  'paste(rownames(ordered_cars)[1:4], collapse=",")',
+  'paste(which(between(1:12, 7, 9)), collapse=",")',
+  'paste(notes, collapse=" | ")',
+]
+
+[[package]]
+name = "tinyplot"
+version = "0.8.1"
+tarball = "vendor/tinyplot_0.8.1.tar.gz"
+sha256 = "c77235f244f2431d63cfc744135d8c0eeb82aa8859989fcd31c920932c327545"
+cran_md5 = "8deb2d750d7a3a17229f7894e7dd0f09"
+license = "Apache License (>= 2)"
+needs_compilation = false
+axis = "Imports from graphics, grDevices, stats, tools and utils. Inspect plotting types without opening a device."
+status = "pass"
+help_topic = "tinyplot"
+# Data preparation from tinyplot.Rd and constructors from type_lm.Rd
+# and type_lines.Rd. PDF export is checked in the everyday plotting lane.
+setup = '''
+data(airquality, package="datasets")
+aq <- transform(airquality, Month=factor(Month, labels=month.abb[unique(Month)]))
+linear <- type_lm(level=0.8)
+'''
+probes = [
+  'paste(levels(aq$Month), as.integer(table(aq$Month)), sep=":", collapse=",")',
+  'paste(class(linear), names(linear), sep=":", collapse=",")',
+  'class(type_lines(type="s"))',
+  'paste(tinytheme_list()$builtin, collapse=",")',
+]
+
+[[package]]
+name = "KernSmooth"
+version = "2.23-27"
+tarball = "vendor/KernSmooth_2.23-27.tar.gz"
+sha256 = "d501066a63959bee97d1ce7c556cb90862b3261fa6fc1c3cf8e5b2cdea2cc70d"
+cran_md5 = "fcb00c7502387107c125ca4ca6382139"
+license = "Unlimited"
+needs_compilation = true
+axis = "Depends on stats and uses a registered Fortran provider for binned density estimation."
+status = "pass"
+help_topic = "bkde"
+# Adapt bkde.Rd to datasets::faithful, avoiding the optional MASS dependency.
+setup = '''
+data(faithful, package="datasets")
+density <- bkde(faithful$eruptions, bandwidth=0.25)
+'''
+probes = [
+  'length(density$x)',
+  'paste(sprintf("%.8f", density$y[c(1, 51, 101, 201, 301, 401)]), collapse=",")',
+  'sprintf("%.8f", sum(density$y) * diff(density$x[1:2]))',
+]
+
+[[package]]
+name = "nnet"
+version = "7.3-21"
+tarball = "vendor/nnet_7.3-21.tar.gz"
+sha256 = "c3914e2b8fd2cc2df7afb60cfa106070fc43cd5b60f877f3790303fc6513895b"
+cran_md5 = "63b195beb45883dd357387ee29164607"
+license = "GPL-2 | GPL-3"
+needs_compilation = true
+axis = "Depends on stats and utils. Registered C routines, S3 prediction, seeded fitting and three-dimensional dataset slicing."
+status = "pass"
+help_topic = "nnet"
+# First nnet.Rd iris3 example with a fixed seed and optimizer trace disabled.
+setup = '''
+data(iris3, package="datasets")
+set.seed(123L)
+ir <- rbind(iris3[,,1], iris3[,,2], iris3[,,3])
+targets <- class.ind(c(rep("s", 50), rep("c", 50), rep("v", 50)))
+samp <- c(sample(1:50,25), sample(51:100,25), sample(101:150,25))
+ir1 <- nnet(ir[samp,], targets[samp,], size=2, rang=0.1, decay=5e-4, maxit=200, trace=FALSE)
+truth <- max.col(targets[-samp,])
+pred <- max.col(predict(ir1, ir[-samp,]))
+'''
+probes = [
+  'paste(colnames(targets), colSums(targets), sep=":", collapse=",")',
+  'ir1$convergence',
+  'paste(as.integer(table(truth, pred)), collapse=",")',
 ]

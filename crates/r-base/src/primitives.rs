@@ -234,6 +234,7 @@ mod bits;
 mod iconv;
 mod native_encoding;
 mod strings;
+mod strtrim;
 mod tools_text;
 use strings::gnu_boolean_scalar;
 pub use strings::{
@@ -1569,7 +1570,10 @@ pub fn call_primitive_inner(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    check_primitive_arg_names(heap, interner, id, args)?;
+    // as.raw evaluates all inputs before checking names or dispatching.
+    if id != AS_RAW {
+        check_primitive_arg_names(heap, interner, id, args)?;
+    }
     if let Some(result) = call_delegated_primitive(heap, interner, id, args, caller_env) {
         return result;
     }
@@ -2150,6 +2154,11 @@ fn call_primitive_cold(
                                     heap.eval.visible = true;
                                     return Ok(ValueId::NIL);
                                 }
+                                ".addCondHands" => {
+                                    return conditions::add_calling_handlers(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "rportGlobalHandlers" => {
                                     let list =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
@@ -2344,6 +2353,11 @@ fn call_primitive_cold(
                                     let old = r_core::eval::jit::set_level(heap, level);
                                     return Ok(heap.alloc(RObject::Integer(vec![old])));
                                 }
+                                "strtrim" => {
+                                    return strtrim::internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "rportEncodeStringFields" => {
                                     return printing::encode_string_fields(
                                         heap, interner, inner_args, caller_env,
@@ -2354,7 +2368,7 @@ fn call_primitive_cold(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "La_chol" | "La_chol2inv" => {
+                                "La_chol" | "La_chol2inv" | "det_ge_real" => {
                                     return cholesky::internal(
                                         heap, interner, &head, inner_args, caller_env,
                                     );
@@ -2841,10 +2855,8 @@ fn call_primitive_cold(
         AS_ENVIRONMENT => environment::as_environment_builtin(heap, interner, args, caller_env),
         AS_CALL => evaluation::as_call_builtin(heap, interner, args, caller_env),
         ENC2NATIVE | ENC2UTF8 => {
-            // Identity in this runtime — the native encoding IS UTF-8,
-            // attributes riding through untouched exactly as GNU.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            Ok(operands[0])
+            native_encoding::convert(heap, interner, operands[0], id == ENC2UTF8)
         }
         SEARCH_FN => {
             // The search path walks the enclosure chain dynamically —
@@ -3326,7 +3338,7 @@ fn call_primitive_cold(
             // classification follows the oracle's baseenv table, not the
             // implementation object tag.
             let is = match heap.object(operands[0]) {
-                Some(RObject::Primitive(id)) => registry::is_gnu_primitive_id(*id),
+                Some(RObject::Primitive(id)) => id.is_gnu_primitive(),
                 _ => false,
             };
             Ok(heap.alloc(RObject::Logical(vec![if is { 1 } else { 0 }])))

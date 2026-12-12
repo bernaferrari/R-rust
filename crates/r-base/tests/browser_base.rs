@@ -106,3 +106,29 @@ fn reshape_validates_extents_and_drops_only_the_expected_labels() {
         .unwrap();
     assert_eq!(output, include_str!("fixtures/dimensions.out"));
 }
+
+#[test]
+fn require_namespace_reports_only_the_first_load_and_returns_invisibly() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+seen <- character()
+check <- function() withCallingHandlers(
+    withVisible(requireNamespace("splines")),
+    packageStartupMessage = function(m) {
+        seen <<- c(seen, conditionMessage(m))
+        invokeRestart("muffleMessage")
+    })
+stopifnot(identical(check(), list(value=TRUE, visible=FALSE)),
+          identical(check(), list(value=TRUE, visible=FALSE)),
+          identical(seen, "Loading required namespace: splines\n"),
+          identical(withVisible(requireNamespace("AbsentPkg", quietly=TRUE)),
+                    list(value=FALSE, visible=FALSE)))
+options(useFancyQuotes=FALSE)
+msg <- tryCatch(loadNamespace("AbsentPkg"), error=conditionMessage)
+stopifnot(identical(msg, "there is no package called 'AbsentPkg'"))
+"#,
+        )
+        .unwrap();
+}

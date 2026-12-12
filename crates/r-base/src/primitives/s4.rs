@@ -316,32 +316,7 @@ pub fn setclass_primitive(
     Ok(generator)
 }
 
-/// All slots of a class — own first, then the contains chain exactly as
-/// GNU's slot ordering (deduplicated so completed class definitions never
-/// emit duplicate slots).
-pub fn s4_all_slots(heap: &Heap, class: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut current = Some(class.to_string());
-    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-    while let Some(name) = current {
-        if !visited.insert(name.clone()) {
-            break;
-        }
-        match heap.eval.s4_classes.get(&name) {
-            Some((slots, parent, _validity)) => {
-                for (sname, stype) in slots {
-                    if seen.insert(sname.clone()) {
-                        out.push((sname.clone(), stype.clone()));
-                    }
-                }
-                current = parent.clone();
-            }
-            None => break,
-        }
-    }
-    out
-}
+pub use r_core::attrib::s4_all_slots;
 
 /// Class membership through the contains chain exactly as GNU's is().
 pub fn s4_inherits(heap: &Heap, class: &str, target: &str) -> bool {

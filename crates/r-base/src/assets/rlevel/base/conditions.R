@@ -53,6 +53,16 @@ as.character.error <- function(x, ...) {
         paste0("Error: ", msg, "\n")
 }
 
+withCallingHandlers <- function(expr, ...) {
+    handlers <- list(...)
+    classes <- names(handlers)
+    parentenv <- parent.frame()
+    if (length(classes) != length(handlers))
+        stop("condition handlers must be specified with a condition class")
+    .Internal(.addCondHands(classes, handlers, parentenv, NULL, TRUE))
+    expr
+}
+
 suppressWarnings <- function(expr, classes = "warning") {
     withCallingHandlers(expr,
                         warning = function(w)

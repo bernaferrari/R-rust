@@ -24,6 +24,7 @@ pub use number::{
     format_real_scalar_with_scipen,
 };
 pub use value::{
-    closure_environment_line, encode_character_field, encode_environment, format_cat_element,
-    format_cat_element_with_scipen, format_value, format_value_with_array_options,
+    closure_environment_line, encode_character_field, encode_environment, encode_string_field,
+    format_cat_element, format_cat_element_with_scipen, format_value,
+    format_value_with_array_options,
 };

@@ -635,6 +635,64 @@ fn spaced_pp_binary_width_breaks(op: &str) -> bool {
     ) || (op.starts_with('%') && op.ends_with('%') && !matches!(op, "%%" | "%/%"))
 }
 
+// deparse.c parenthesizeCaller and names.c PPinfo. Literal heads and
+// ordinary calls bind directly, even when they would fail at evaluation.
+fn parenthesize_caller(heap: &Heap, interner: &SymbolInterner, caller: ValueId) -> bool {
+    match heap.object(caller) {
+        Some(RObject::Closure { .. }) => true,
+        Some(RObject::Language { car, .. }) => {
+            let Some(RObject::Symbol { name, .. }) = heap.object(*car) else {
+                return true;
+            };
+            let op = interner.symbol_name(*name);
+            (op.starts_with('%') && op.ends_with('%'))
+                || matches!(
+                    op,
+                    "if" | "while"
+                        | "for"
+                        | "repeat"
+                        | "break"
+                        | "next"
+                        | "return"
+                        | "function"
+                        | "<-"
+                        | "="
+                        | "<<-"
+                        | "[<-"
+                        | "[[<-"
+                        | "$<-"
+                        | "@<-"
+                        | "+"
+                        | "-"
+                        | "*"
+                        | "/"
+                        | "^"
+                        | "=="
+                        | "!="
+                        | "<"
+                        | "<="
+                        | ">"
+                        | ">="
+                        | "&"
+                        | "&&"
+                        | "|"
+                        | "||"
+                        | "!"
+                        | ":"
+                        | "~"
+                        | ".C"
+                        | ".Fortran"
+                        | ".External"
+                        | ".External2"
+                        | ".Call"
+                        | ".External.graphics"
+                        | ".Call.graphics"
+                )
+        }
+        _ => false,
+    }
+}
+
 /// The outermost operator precedence of an expression — None for atoms
 /// and calls, which bind tightest and never parenthesize.
 fn expression_precedence(
@@ -1046,34 +1104,12 @@ fn deparse_sourceable_walk(
     if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
         return deparse_sourceable_walk(ctx, heap, interner, *expr);
     }
-    if !ctx.skip_s4 && s4_class_of(heap, interner, value).is_some() {
+    if !ctx.skip_s4
+        && let Some(class) = s4_class_of(heap, interner, value)
+    {
         let child_ctx = ctx.without_skip_s4();
-        let mut cursor = heap
-            .get(value)
-            .map(|slot| slot.attrib)
-            .unwrap_or(ValueId::NIL);
-        let mut has_s3_class = false;
-        let mut attrs: Vec<(String, ValueId)> = Vec::new();
-        for _ in 0..1000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr, tag }) => {
-                    if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
-                        let attr_name = interner.symbol_name(*name).to_string();
-                        if attr_name == ".S3Class" {
-                            has_s3_class = true;
-                        }
-                        if attr_name != "class" && attr_name != "srcref" {
-                            attrs.push((attr_name, *car));
-                        }
-                    }
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
+        let attrs = s4_deparse_slots(heap, interner, value, &class);
+        let has_s3_class = attrs.iter().any(|(name, _)| name == ".S3Class");
         let is_pure_s4 = matches!(heap.object(value), Some(RObject::S4Object));
         if !is_pure_s4 {
             let mut payload_ctx = child_ctx;
@@ -1092,10 +1128,14 @@ fn deparse_sourceable_walk(
         }
         return true;
     }
-    let attrib = heap
-        .get(value)
-        .map(|slot| slot.attrib)
-        .unwrap_or(ValueId::NIL);
+    // The .Data payload excludes its owner's attributes. Its children
+    // still use their own classes and attributes.
+    let attrib = if ctx.skip_s4 {
+        ValueId::NIL
+    } else {
+        heap.get(value).map_or(ValueId::NIL, |slot| slot.attrib)
+    };
+    let ctx = ctx.without_skip_s4();
     match heap.object(value) {
         Some(
             RObject::Environment { .. }
@@ -1655,35 +1695,13 @@ fn deparse_base(
     }
 
     // S4 objects deparse as their constructing new() call exactly as GNU —
-    // class name first, slots in attribute order (or legacy positional list
-    // slots), plus `.Data = <payload>` (or positional payload for .S3Class
+    // class name first, slots in declaration order, plus `.Data = <payload>` (or positional payload for .S3Class
     // wrappers) when the object is not a pure S4Object.
     if !ctx.skip_s4
         && let Some(class_text) = s4_class_of(heap, interner, value)
     {
         let child_ctx = ctx.without_skip_s4();
-        let mut attr_slots: Vec<(String, ValueId)> = Vec::new();
-        let mut cursor = heap
-            .get(value)
-            .map(|slot| slot.attrib)
-            .unwrap_or(crate::id::ValueId::NIL);
-        for _ in 0..1000 {
-            if cursor == crate::id::ValueId::NIL {
-                break;
-            }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr, tag }) => {
-                    if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
-                        let attr_name = interner.symbol_name(*name).to_string();
-                        if attr_name != "class" && attr_name != "srcref" {
-                            attr_slots.push((attr_name, *car));
-                        }
-                    }
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
+        let attr_slots = s4_deparse_slots(heap, interner, value, &class_text);
         let is_pure_s4 = matches!(heap.object(value), Some(RObject::S4Object));
         let has_s3_class = attr_slots.iter().any(|(n, _)| n == ".S3Class");
         let mut parts: Vec<String> = Vec::new();
@@ -2361,29 +2379,12 @@ fn deparse_language(
     };
     if op_text.is_none() {
         let head = deparse_at_depth(ctx, heap, interner, car, depth + 1);
-        // A subscript used as a function (e.g. value[[3L]](cond) in
-        // tryCatch) binds directly. Preserve explicit grouping once.
-        let unparenthesized_head = matches!(
-            heap.object(car),
-            Some(RObject::Language { car: head_car, .. })
-                if matches!(
-                    heap.object(*head_car),
-                    Some(RObject::Symbol { name, .. })
-                        if matches!(interner.symbol_name(*name), "::" | ":::" | "$" | "@" | "[" | "[[" | "(")
-                )
-        );
-        if unparenthesized_head {
-            return format!(
-                "{}({})",
-                head,
-                render_call_items(&items, &item_tags).join(", ")
-            );
-        }
-        return format!(
-            "({})({})",
-            head,
-            render_call_items(&items, &item_tags).join(", ")
-        );
+        let arguments = render_call_items(&items, &item_tags).join(", ");
+        return if parenthesize_caller(heap, interner, car) {
+            format!("({head})({arguments})")
+        } else {
+            format!("{head}({arguments})")
+        };
     }
     let op_text = op_text.expect("symbol-headed language object");
     if matches!(op_text.as_str(), "break" | "next") {
@@ -2689,6 +2690,50 @@ fn deparse_closure_body(
     depth: u32,
 ) -> String {
     deparse_at_depth(ctx, heap, interner, body, depth + 1)
+}
+
+/// deparse.c uses names(getClassDef(class)@slots), in declaration
+/// order. Extra attributes are visible to str(), but are neither new()
+/// arguments nor inputs to the incomplete-deparse warning.
+fn s4_deparse_slots(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    class: &str,
+) -> Vec<(String, ValueId)> {
+    if heap.eval.s4_classes.contains_key(class) {
+        return crate::attrib::s4_all_slots(heap, class)
+            .into_iter()
+            .filter_map(|(name, _)| {
+                let slot = crate::attrib::get_attrib_public(heap, interner, value, &name)?;
+                Some((name, slot))
+            })
+            .collect();
+    }
+    // Imported objects can lack a local class definition.
+    let mut cursor = heap
+        .get(value)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    let mut attrs: Vec<(String, ValueId)> = Vec::new();
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                    let attr_name = interner.symbol_name(*name).to_string();
+                    if attr_name != "class" && attr_name != "srcref" {
+                        attrs.push((attr_name, *car));
+                    }
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    attrs
 }
 
 /// The object's class when it names an S4 object — honoring the S4 flag

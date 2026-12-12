@@ -81,3 +81,42 @@ f()
         ]
     );
 }
+
+#[test]
+fn nested_calls_observe_the_handler_closure_but_evaluate_in_the_caller() {
+    Session::new()
+        .eval_script(
+            r##"
+stopifnot(typeof(withCallingHandlers) == "closure")
+h <- function() {
+    k <- sys.nframe() - 1L
+    stopifnot(identical(parent.frame(), outer),
+              identical(sys.parent(), k - 1L),
+              identical(sys.function(k), withCallingHandlers),
+              identical(sys.call(k), quote(withCallingHandlers(h(), foo = identity))),
+              identical(sys.calls()[[k]], sys.call(k)))
+    e <- sys.frame(k)
+    gc()
+    stopifnot(!identical(e, outer), identical(e$parentenv, outer),
+              identical(e$classes, "foo"), identical(e$handlers, list(foo = identity)))
+    k
+}
+outer <- globalenv()
+value <- withCallingHandlers(h(), foo=identity)
+stopifnot(identical(value, 1L))
+g <- function() {
+    outer <<- environment()
+    withCallingHandlers(h(), foo=identity)
+}
+value <- g()
+stopifnot(identical(value, 2L))
+n <- 0L
+handler <- function(m) {n <<- n+1L; invokeRestart("muffleMessage")}
+withCallingHandlers(message("one"), message=handler)
+stopifnot(n == 1L, identical(withCallingHandlers(sys.nframe()), 0L))
+invisible(tryCatch(withCallingHandlers(stop("unwind"), message=handler), error=identity))
+globalCallingHandlers(NULL)
+"##,
+        )
+        .unwrap();
+}

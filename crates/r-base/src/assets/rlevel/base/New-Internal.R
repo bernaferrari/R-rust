@@ -15,7 +15,7 @@ encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
     sizes <- fields[[2L]]
     present <- if (na.encode) rep(TRUE, length(x)) else !is.na(x)
     out[!present] <- NA_character_
-    if (is.na(width)) width <- max(c(0L, sizes[present]))
+    if (is.na(width)) width <- max(c(0L, fields[[3L]][present]))
     if (justify != "none" && width > 0L) {
         for (i in which(present & sizes < width)) {
             pad <- width - sizes[i]

@@ -30,7 +30,11 @@ pub(super) fn as_character_factor_internal(
 
 // Both direct factor calls and native coercions reject invalid level
 // codes. The output has no dimensions, names or factor attributes.
-fn factor_labels(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> EvalResult {
+pub(super) fn factor_labels(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> EvalResult {
     let malformed = || EvalError::TypeError("malformed factor");
     let Some(RObject::String(levels)) =
         get_attrib(heap, interner, value, "levels").and_then(|id| heap.object(id))
@@ -41,6 +45,7 @@ fn factor_labels(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId)
         return Err(malformed().into());
     };
     let na = interner.intern_string("\0NA");
+    heap.check_allocation(codes.len(), size_of::<r_core::intern::InternedStr>())?;
     let mut labels = Vec::with_capacity(codes.len());
     for &code in codes {
         labels.push(if code == r_core::object::NA_INTEGER {
@@ -1448,22 +1453,25 @@ pub(super) fn as_raw_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let probe = dispatch_or_eval_probe(heap, interner, "as.raw", args, caller_env)?;
+    let probe = dispatch::probe_primitive_methods(
+        heap,
+        interner,
+        "as.raw",
+        args,
+        caller_env,
+        Some(AS_RAW),
+    )?;
     if let Some(dispatched) = probe.dispatched {
         return Ok(dispatched);
     }
-    let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
-    if let Some(dispatched) = s4::dispatch_primitive(
-        heap,
-        interner,
-        AS_RAW,
-        operands[0],
-        probe.promised_args,
-        caller_env,
-    )? {
-        return Ok(dispatched);
+    if probe.argc != 1 {
+        return Err(EvalError::Condition(format!(
+            "{} arguments passed to 'as.raw' which requires 1",
+            probe.argc
+        ))
+        .into());
     }
-    coerce_raw(heap, interner, operands[0], caller_env)
+    coerce_raw(heap, interner, probe.object, caller_env)
 }
 
 /// Raw conversion truncates through GNU's integer conversion first. Emit

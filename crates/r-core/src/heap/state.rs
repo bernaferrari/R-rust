@@ -375,7 +375,8 @@ pub struct ConditionState {
     /// stack to render the concise `Calls:` traceback. Strings are copied so
     /// unwinding and collection never invalidate the traceback.
     pub error_traceback: Vec<String>,
-    /// Failed argument matching attributes the call without entering its frame.
+    /// Failed argument matching and genuine primitive calls have a diagnostic
+    /// call but no additional closure frame for the concise traceback.
     pub error_before_entry: bool,
     /// Inner-to-outer `(call, srcref)` pairs captured on error for `.Traceback`.
     pub error_traceback_calls: Vec<(ValueId, ValueId)>,

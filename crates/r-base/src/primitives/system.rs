@@ -1102,6 +1102,8 @@ pub(super) fn sys_setlocale_builtin(
             } else {
                 requested.clone()
             };
+            heap.io.native_encoding =
+                r_core::locale::NativeEncoding::from_locale(&heap.io.locale_ctype);
         }
         if matches!(category.as_str(), "LC_ALL" | "LC_TIME") {
             heap.io.locale_time = if requested.is_empty() {
@@ -1423,19 +1425,7 @@ pub(super) fn list_files_builtin(
             .map(|(_, v)| *v)
             .or_else(|| positional.get(position).copied())
     };
-    let root_arg = lookup("path", 0);
-    let root = match root_arg {
-        Some(v) => {
-            let paths = string_vec(heap, interner, v);
-            if paths.is_empty() {
-                return Ok(heap.alloc(RObject::String(Vec::new())));
-            }
-            paths[0].clone()
-        }
-        None => ".".to_string(),
-    };
     let full_names = lookup("full.names", 3).is_some_and(|value| logical_scalar(heap, value));
-    let pattern = lookup("pattern", 1).and_then(|v| string_operand(heap, interner, v));
     let all_files = lookup("all.files", 2)
         .map(|v| logical_scalar(heap, v))
         .unwrap_or(false);
@@ -1451,21 +1441,50 @@ pub(super) fn list_files_builtin(
     let include_dirs = lookup("include.dirs", 6)
         .map(|v| logical_scalar(heap, v))
         .unwrap_or(false);
-    if let Some(p) = &pattern {
-        regex_workspace_guard(p)?;
-    }
-    let matches_pattern = |name: &str| -> bool {
-        match &pattern {
-            None => true,
-            Some(p) => {
-                let (pat, text) = if ignore_case {
-                    (p.to_lowercase(), name.to_lowercase())
-                } else {
-                    (p.clone(), name.to_string())
-                };
-                r_core::regex::regex_search(&pat, &text).is_some()
-            }
+    let pattern = match lookup("pattern", 1).and_then(|value| heap.object(value)) {
+        None | Some(RObject::Nil) => None,
+        Some(RObject::String(values)) if values.is_empty() => None,
+        Some(RObject::String(values)) if interner.string_text(values[0]) != "\0NA" => {
+            let raw = interner.string_text(values[0]);
+            let folded;
+            let pattern = if ignore_case {
+                folded = raw.to_lowercase();
+                folded.as_str()
+            } else {
+                raw
+            };
+            regex_workspace_guard(pattern)?;
+            // list.files reports its own error without a TRE warning.
+            r_core::regex::validate_posix_ere(pattern)
+                .map_err(|_| EvalError::Condition("invalid 'pattern' regular expression".into()))?;
+            Some(r_core::regex::PosixPattern::new(pattern))
         }
+        _ => return Err(EvalError::Condition("invalid 'pattern' argument".into()).into()),
+    };
+    let root_arg = lookup("path", 0);
+    let root = match root_arg {
+        Some(v) => {
+            let paths = string_vec(heap, interner, v);
+            if paths.is_empty() {
+                return Ok(heap.alloc(RObject::String(Vec::new())));
+            }
+            paths[0].clone()
+        }
+        None => ".".to_string(),
+    };
+    let matches_pattern = |name: &str| -> bool {
+        pattern.as_ref().is_none_or(|compiled| {
+            let folded;
+            let text = if ignore_case {
+                folded = name.to_lowercase();
+                folded.as_str()
+            } else {
+                name
+            };
+            compiled
+                .find(&text.chars().collect::<Vec<_>>(), 0)
+                .is_some()
+        })
     };
     let mut listing = listing::Listing::new(heap, full_names, recursive, all_files);
     let opened = listing.scan(&root, |name, dir| {

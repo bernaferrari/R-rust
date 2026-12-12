@@ -727,6 +727,52 @@ fn unpack_brace_or_expr(
     }
 }
 
+/// GNU stop.R evaluates the unnamed stopifnot call assembled from
+/// exprs/exprObject as eval(cl, envir = envir). Use the ordinary eval
+/// path so nested conditions can distinguish that call from the caller.
+fn eval_assertions(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    items: &[(Option<String>, ValueId)],
+    eval_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let mut elements = Vec::with_capacity(items.len() + 1);
+    elements.push(heap.install_symbol_object(
+        interner.intern_symbol("stopifnot"),
+        ValueId::NIL,
+        ValueId::NIL,
+    ));
+    elements.extend(items.iter().map(|(_, expr)| *expr));
+    let cl = roots.protect(evaluation::language_rebuild(heap, &elements));
+    let base = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)
+        .ok_or_else(|| EvalError::UnboundFunction("eval".into()))?;
+    let frame = roots.protect(r_core::env::new_environment(heap, base));
+    let mut args = ValueId::NIL;
+    for (name, value) in [("envir", eval_env), ("cl", cl)] {
+        let sym = interner.intern_symbol(name);
+        r_core::env::define(heap, frame, sym, value)
+            .map_err(|_| EvalError::UnboundVariable(name.into()))?;
+        let car = heap.install_symbol_object(sym, ValueId::NIL, ValueId::NIL);
+        args = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: args,
+            tag: if name == "envir" { car } else { ValueId::NIL },
+        });
+    }
+    let car =
+        heap.install_symbol_object(interner.intern_symbol("eval"), ValueId::NIL, ValueId::NIL);
+    let call = roots.protect(heap.alloc(RObject::Language {
+        car,
+        cdr: args,
+        tag: ValueId::NIL,
+    }));
+    eval(heap, interner, call, frame)
+}
+
 pub fn stopifnot_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -798,7 +844,9 @@ pub fn stopifnot_primitive(
     let call = heap.eval.primitive_call;
     let item_count = items.len();
     heap.eval.contexts.push(r_core::heap::ContextFrame {
-        frame: eval_env,
+        // A synthetic traceback entry does not own the evaluation
+        // environment of the expression being checked.
+        frame: ValueId::NIL,
         call,
         closure: ValueId::NIL,
         nargs: item_count,
@@ -806,6 +854,11 @@ pub fn stopifnot_primitive(
         supplied: ValueId::NIL,
         srcref: heap.eval.current_srcref,
     });
+    if exprs_arg.is_some() || expr_object_arg.is_some() {
+        let result = eval_assertions(heap, interner, &items, eval_env);
+        heap.eval.contexts.pop();
+        return result;
+    }
     let mut evaluation = Ok(());
     let mut failed: Option<(Option<String>, ValueId, ValueId)> = None;
     for (custom_msg, expr) in items {
@@ -822,6 +875,29 @@ pub fn stopifnot_primitive(
                     _ => false,
                 };
                 if !all_true {
+                    // base::stopifnot uses sys.call(sys.parent(1L)) or
+                    // NULL at top level. A promise can be forced through
+                    // several more recent calls, including tryCatch.
+                    let parent = heap
+                        .eval
+                        .contexts
+                        .iter()
+                        .rev()
+                        .find(|ctx| ctx.frame == eval_env && ctx.closure != ValueId::NIL)
+                        .or_else(|| {
+                            if Some(eval_env) == heap.packages.global_env_id {
+                                return None;
+                            }
+                            heap.eval
+                                .contexts
+                                .iter()
+                                .rev()
+                                .find(|ctx| ctx.frame == eval_env)
+                        })
+                        .map(|ctx| ctx.call)
+                        .filter(|&call| call != ValueId::NIL)
+                        .unwrap_or(ValueId::NO_CALL);
+                    r_core::eval::set_error_call(heap, interner, parent);
                     failed = Some((custom_msg, expr, v));
                     break;
                 }
@@ -927,22 +1003,6 @@ pub fn stopifnot_primitive(
                 }
             }
         };
-        // GNU's stopifnot attribution exactly: the R-level original
-        // signals through stop inside its own frame, transparent to
-        // the context scan — the error carries the innermost enclosing
-        // closure's call and renders bare at top level exactly as the
-        // oracle's `Error: FALSE is not TRUE` arranges. The synthesized
-        // frame popped above is invisible to this scan exactly as GNU's
-        // stop() call inside the closure arranges — the attribution
-        // answers the enclosing caller, never stopifnot itself.
-        if heap.conditions.error_call == ValueId::NIL {
-            let scanned = r_core::apply::condition_call(heap, interner);
-            heap.conditions.error_call = if scanned == ValueId::NIL {
-                ValueId::NO_CALL
-            } else {
-                scanned
-            };
-        }
         return Err(EvalError::Condition(msg).into());
     }
     heap.eval.visible = false;
@@ -1399,6 +1459,64 @@ pub(super) fn stop_builtin(
         heap.conditions.error_signaled = true;
     }
     Err(stop_error_signal(text_bytes).into())
+}
+
+/// Register the calling handlers from base::withCallingHandlers in
+/// its own closure activation. The expression promise is forced by R
+/// after this returns, in the environment that supplied the expression.
+pub(super) fn add_calling_handlers(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let values = r_core::prim::eval_args_rooted(heap, names, args, caller_env, 5, &roots)?;
+    let [classes, handlers, _parentenv, target, calling] = values[..] else {
+        return Err(EvalError::TypeError("bad handler data").into());
+    };
+    if classes == ValueId::NIL || handlers == ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
+    // Exiting handlers continue to use the evaluator's tryCatch form.
+    // No activation may install handlers that outlive its context.
+    let Some(context) = heap
+        .eval
+        .contexts
+        .last()
+        .filter(|ctx| ctx.frame == caller_env && ctx.closure != ValueId::NIL)
+    else {
+        return Err(EvalError::TypeError("bad handler data").into());
+    };
+    if target != ValueId::NIL || !logical_scalar(heap, calling) {
+        return Err(EvalError::TypeError("bad handler data").into());
+    }
+    let (Some(RObject::String(classes)), Some(RObject::List(handlers))) =
+        (heap.object(classes), heap.object(handlers))
+    else {
+        return Err(EvalError::TypeError("bad handler data").into());
+    };
+    if classes.len() != handlers.len() {
+        return Err(EvalError::TypeError("bad handler data").into());
+    }
+    let context_depth = heap.eval.contexts.len();
+    let call = context.call;
+    let entries: Vec<_> = classes
+        .iter()
+        .zip(handlers)
+        .rev()
+        .map(
+            |(&class_name, &handler)| r_core::heap::CallingHandlerEntry {
+                exit: None,
+                context_depth,
+                call,
+                handler,
+                class_name,
+            },
+        )
+        .collect();
+    heap.conditions.calling_handlers.extend(entries);
+    Ok(ValueId::NIL)
 }
 
 pub(super) fn global_handlers(

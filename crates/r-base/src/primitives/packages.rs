@@ -230,11 +230,17 @@ pub(super) fn namespace_member(
     }
 }
 
-/// GNU's loaded-namespace error uses Unicode quotation marks in the
-/// condition text. Keep one constructor so loadNamespace, :: autoloading,
-/// and attachNamespace agree exactly.
-pub(super) fn package_not_found_condition(pkg_name: &str) -> RSignal {
-    EvalError::Condition(format!("there is no package called ‘{pkg_name}’")).into()
+/// Match sQuote in loadNamespace, including C locales and useFancyQuotes.
+pub(super) fn package_not_found_condition(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    pkg_name: &str,
+) -> RSignal {
+    let (left, right) = super::attributes::squote_marks(heap, interner);
+    EvalError::Condition(format!(
+        "there is no package called {left}{pkg_name}{right}"
+    ))
+    .into()
 }
 
 /// Copy the exported namespace bindings into one fresh attachment

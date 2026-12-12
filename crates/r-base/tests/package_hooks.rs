@@ -168,3 +168,44 @@ Version: 0.1.0
         assert_eq!(session.eval_script(script).unwrap(), expected);
     }
 }
+
+#[test]
+fn source_can_resolve_its_namespace_and_failed_evaluation_rolls_back() {
+    let mut session = Session::new();
+    r_core::vfile::enable_browser_files(&mut session.heap);
+    for (path, contents) in [
+        ("DESCRIPTION", "Package: selflookup\nVersion: 1.0\n"),
+        ("NAMESPACE", "export(value)\n"),
+        (
+            "R/init.R",
+            r#"ns <- asNamespace("selflookup")
+stopifnot(identical(ns, environment()), isNamespaceLoaded("selflookup"))
+assign("value", 42L, envir=ns)
+options(source.observed = TRUE)
+if (isTRUE(getOption("fail.source"))) stop("source refused")
+"#,
+        ),
+    ] {
+        r_core::vfile::import_browser_file(
+            &mut session.heap,
+            &format!("installed/selflookup/{path}"),
+            contents.as_bytes().to_vec(),
+        )
+        .unwrap();
+    }
+    session
+        .eval_script(
+            r#"
+.libPaths("/installed")
+options(fail.source = TRUE)
+msg <- tryCatch(loadNamespace("selflookup"), error=conditionMessage)
+stopifnot(is.character(msg), isTRUE(getOption("source.observed")), !isNamespaceLoaded("selflookup"),
+          !("selflookup" %in% loadedNamespaces()))
+options(fail.source = FALSE)
+ns <- loadNamespace("selflookup")
+stopifnot(identical(ns, ns$ns), identical(selflookup::value, 42L),
+          sum(loadedNamespaces() == "selflookup") == 1L)
+"#,
+        )
+        .unwrap();
+}

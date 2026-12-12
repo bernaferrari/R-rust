@@ -33,6 +33,33 @@ pub fn get_attrib(
     None
 }
 
+/// All slots of a class — own first, then the contains chain exactly as
+/// GNU's slot ordering (deduplicated so completed class definitions never
+/// emit duplicate slots).
+pub fn s4_all_slots(heap: &Heap, class: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut current = Some(class.to_string());
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(name) = current {
+        if !visited.insert(name.clone()) {
+            break;
+        }
+        match heap.eval.s4_classes.get(&name) {
+            Some((slots, parent, _validity)) => {
+                for (sname, stype) in slots {
+                    if seen.insert(sname.clone()) {
+                        out.push((sname.clone(), stype.clone()));
+                    }
+                }
+                current = parent.clone();
+            }
+            None => break,
+        }
+    }
+    out
+}
+
 /// The names attribute as plain strings — slot ordering for the S4
 /// deparser exactly as the attribute carries it.
 pub fn attrib_names(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {

@@ -24,7 +24,7 @@ fn report_tre_compile_error(
     .into()
 }
 
-fn validate_tre_pattern(
+pub(super) fn validate_tre_pattern(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     pattern: &str,
