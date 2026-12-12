@@ -38,6 +38,30 @@ function(f, x, right = FALSE, nomatch = NULL)
         nomatch
 }
 
+Compose <-
+function(...)
+{
+    funs <- lapply(list(...), match.fun)
+    if(!length(funs))
+        stop("No functions specified")
+    function(...)
+        Reduce(function(e, f) f(e), funs[-1L], funs[[1L]](...))
+}
+
+Funcall <-
+function(f, ...)
+    f(...)
+
+Partial <-
+function(f, ...)
+{
+    f <- match.fun(f)
+    args <- list(...)
+    function(...) {
+        do.call(f, c(args, list(...)))
+    }
+}
+
 # GNU's mtfrm generic and methods exactly as base/R/match.R defines them.
 mtfrm <- function(x)
     UseMethod("mtfrm")

@@ -356,6 +356,10 @@ impl Runtime {
         self.get(id).map(|slot| &slot.body)
     }
 
+    pub fn is_dots(&self, id: ValueId) -> bool {
+        self.get(id).is_some_and(|slot| slot.flags.dots)
+    }
+
     /// Mutable access to just the payload.
     pub fn object_mut(&mut self, id: ValueId) -> Option<&mut RObject> {
         self.get_mut(id).map(|slot| &mut slot.body)

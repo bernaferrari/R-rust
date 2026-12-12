@@ -2,7 +2,9 @@
 //! generation, coordinate conversion, five-number summaries, boxplot
 //! statistics, and pretty number formatting.
 
+use crate::par_specify::warn;
 use r_core::eval::{EvalError, EvalResult, RSignal};
+use r_core::graphics::axis_scales::{c_format_g, c_format_g_wp};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
@@ -87,6 +89,29 @@ pub fn pretty_primitive(
         f_min,
         eps_correct,
     );
+    // Queue diagnostics in GNU order. The primitive boundary roots the
+    // result while invoking R condition handlers with the wrapper call.
+    if n < 2 && !(up - lo).is_finite() {
+        warn(
+            heap,
+            format!("R_pretty(): infinite range; *ndiv={n}, should have ndiv >= 2"),
+        );
+    }
+    if let Some((cell, adjusted)) = result.cell_warning {
+        let (size, action) = if cell < adjusted {
+            ("small", "increased")
+        } else {
+            ("large", "decreased")
+        };
+        warn(
+            heap,
+            format!(
+                "R_pretty(): very {size} range 'cell'={}, {action} to {}",
+                c_format_g_wp(cell, 0, 3),
+                c_format_g(adjusted)
+            ),
+        );
+    }
     let scalar_real = |heap: &mut Heap, value: f64| heap.alloc(RObject::Real(vec![value]));
     let n_value = heap.alloc(RObject::Integer(vec![result.ndiv]));
     if bounded != 0 {

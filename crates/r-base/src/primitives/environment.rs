@@ -29,6 +29,21 @@ pub fn read_binding(
     }
 }
 
+/// Environment extraction exposes the missing argument as the empty
+/// symbol. Keep the internal sentinel in the frame for missing() and get().
+pub(super) fn extracted_binding(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    binding: r_core::object::Binding,
+    caller_env: ValueId,
+) -> EvalResult {
+    if binding.value == ValueId::MISSING {
+        let sym = interner.intern_symbol("");
+        return Ok(evaluation::name_sym_obj(heap, interner, sym));
+    }
+    read_binding(heap, interner, binding, caller_env)
+}
+
 /// Active-binding write — invoke the stored closure with the assigned
 /// value as its single pre-forced argument, exactly as GNU.
 pub fn invoke_active_write(
@@ -218,6 +233,9 @@ pub fn dollar_primitive(
             }
         }
     }
+    if heap.is_dots(object) {
+        return Err(EvalError::TypeError("object of type '...' is not subsettable").into());
+    }
     // Language and pairlist objects extract through their tagged spine
     // exactly as GNU's pairlist-rooted `$` — the tagged cell's car answers.
     let pairlist_root = match heap.object(object) {
@@ -258,7 +276,7 @@ pub fn dollar_primitive(
     if matches!(heap.object(object), Some(RObject::Environment { .. })) {
         let sym = interner.intern_symbol(&wanted);
         return match r_core::env::lookup_in_frame(heap, object, sym) {
-            Some(binding) => read_binding(heap, interner, binding, caller_env),
+            Some(binding) => extracted_binding(heap, interner, binding, caller_env),
             None => Ok(ValueId::NIL),
         };
     }
@@ -937,7 +955,7 @@ fn lookup_mode(heap: &Heap, value: ValueId) -> &'static str {
         },
         Some(RObject::Primitive(_) | RObject::Closure { .. }) => "function",
         Some(RObject::Symbol { .. }) => "symbol",
-        Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Pairlist { .. }) => types::type_name(heap, value),
         Some(RObject::Language { .. }) => "language",
         Some(RObject::Environment { .. }) => "environment",
         Some(RObject::String(_)) => "character",

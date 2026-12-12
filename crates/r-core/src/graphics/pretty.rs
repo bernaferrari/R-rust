@@ -20,6 +20,9 @@ pub struct PrettyResult {
     pub up: f64,
     pub ndiv: i32,
     pub unit: f64,
+    /// Original and adjusted cell sizes when pretty.c requests a warning.
+    /// Axis layout also uses this computation, without an R condition context.
+    pub cell_warning: Option<(f64, f64)>,
     /// GNU's internal multipliers exactly as pretty.c's ns/nu — the
     /// bounds=FALSE lattice reads the unbounded endpoints from these.
     pub ns: f64,
@@ -94,8 +97,8 @@ pub fn r_pretty(
     let subsmall = f_min * DBL_MIN;
     let subsmall = if subsmall == 0.0 { DBL_MIN } else { subsmall };
 
-    // GNU warns through the error channel for extreme cells; the pure
-    // world clamps silently exactly as far as results are concerned.
+    // pretty.c silently clamps a cell that underflowed all the way to zero.
+    let original_cell = cell;
     if cell < subsmall {
         cell = subsmall;
     } else if cell > DBL_MAX / max_f {
@@ -219,6 +222,8 @@ pub fn r_pretty(
         up,
         ndiv: new_ndiv,
         unit,
+        cell_warning: (original_cell > 0.0 && original_cell != cell)
+            .then_some((original_cell, cell)),
         ns,
         nu,
     }

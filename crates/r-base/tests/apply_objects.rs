@@ -81,3 +81,52 @@ stopifnot(identical(vapply(p, identity, 1L), c(x = 1L, y = 2L)))
         )
         .expect("apply converts language and pairlist inputs with tags");
 }
+
+#[test]
+fn classed_apply_uses_physical_length_and_dispatches_double_bracket_in_order() {
+    Session::new()
+        .eval_script(
+            r##"
+assertErrV <- function(...) tools::assertError(..., verbose=TRUE)
+## str(x) when x has "unusual" length() semantics such that lapply() / vapply() fails:
+length.Strange4 <- function(x) 4
+`[[.Strange4` <- function(x, i) {
+    stopifnot(length(i) == 1)
+    if(i %in% 1:4) paste(sprintf("content of  x[[%d]]", i))
+    else stop("invalid [[-index, partly out of 1..4")
+}
+`[.Strange4` <- function(x, i) {
+    isM <- length(i) > 1
+    if(all(i %in% 1:4)) paste(sprintf("content of  x[%s]",
+                                      if(isM) paste0("c(", i, collapse=", ", ")")
+                                      else paste0(i, collapse=", ")))
+    else stop("invalid indices, partly out of 1..4")
+}
+L <- structure(as.list(1:6), class="Strange4")
+stopifnot(is.list(L), length(L) == 4, length(unclass(L)) == 6)
+assertErrV(lapply(L, length))
+assertErrV(vapply(L, typeof, ""))
+lns <- capture.output(str(L)) # no longer fails
+stopifnot(length(lns) == 1+6,  grepl("hidden list", lns[1]))
+## str() failed for these and similar in R <= 4.0.x
+
+obj <- structure(list(a=11L,b=14L),class="shape")
+events <- character()
+`[[.shape` <- function(x,i) {
+    invisible(gc())
+    stopifnot(identical(substitute(x),quote(X)),identical(substitute(i),quote(i)))
+    events <<- c(events,paste0("extract", i))
+    NextMethod("[[") + i
+}
+f <- function(e) {
+   invisible(gc())
+   events <<- c(events,paste0("callback",e))
+   e
+}
+stopifnot(identical(lapply(obj,f),list(a=12L,b=16L)),
+          identical(vapply(obj,f,1L),c(a=12L,b=16L)),
+          identical(events, rep(c("extract1","callback12","extract2","callback16"),2)))
+"##,
+        )
+        .unwrap();
+}

@@ -324,34 +324,33 @@ pub fn grep_primitive(
     caller_env: ValueId,
     logical: bool,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 8)?;
+    use r_core::intern::EncMark;
+    use r_core::locale::NativeEncoding;
     let roots = heap.eval.eval_roots.frame();
-    for operand in &operands {
-        roots.protect(*operand);
-    }
-    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 8, &roots)?;
+    let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
     let x_arg = operands[1];
     let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
     let value_mode = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
     let perl = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
     let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
-    let _use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
+    let use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
     let invert = gnu_boolean_scalar(heap, interner, operands[7]).map_err(RSignal::from)?;
-    let texts = regex_subjects(heap, interner, x_arg);
+    let subjects = regex_subject_ids(heap, x_arg).to_vec();
 
     // GNU's NA-pattern lattice: grep/grepl answer one missing value per
     // input element regardless of mode; value=TRUE is a character missing
     // vector rather than a selection.
-    if pattern_raw == "\0NA" {
+    if interner.string_bytes(pattern_id) == b"\0NA" {
         if logical {
             return Ok(heap.alloc(RObject::Logical(vec![
                 r_core::object::NA_INTEGER;
-                texts.len()
+                subjects.len()
             ])));
         }
         if value_mode {
             let sentinel = interner.intern_string("\0NA");
-            let out = heap.alloc(RObject::String(vec![sentinel; texts.len()]));
+            let out = heap.alloc(RObject::String(vec![sentinel; subjects.len()]));
             if let Some(names) = get_attrib(heap, interner, x_arg, "names") {
                 return copy_with_attrib(heap, interner, out, "names", names)
                     .map_err(RSignal::from);
@@ -360,10 +359,65 @@ pub fn grep_primitive(
         }
         return Ok(heap.alloc(RObject::Integer(vec![
             r_core::object::NA_INTEGER;
-            texts.len()
+            subjects.len()
         ])));
     }
 
+    // GNU do_grep chooses an encoding for the entire input. Byte marks
+    // suppress translation for all subjects. Validate before creating any
+    // lossy display string, or a malformed suffix can still match a prefix.
+    let native = heap.io.native_encoding;
+    let all = std::iter::once(&pattern_id).chain(&subjects);
+    let use_bytes = use_bytes
+        || all
+            .clone()
+            .any(|&id| interner.enc_mark(id) == EncMark::Bytes);
+    let utf8 = !use_bytes
+        && ((!fixed && native == NativeEncoding::Utf8)
+            || all.clone().any(|&id| {
+                interner.enc_mark(id) == EncMark::Utf8
+                    || (native != NativeEncoding::Latin1
+                        && interner.enc_mark(id) == EncMark::Latin1)
+            }));
+    let wide = utf8 && !fixed && !perl;
+    let reason = if wide {
+        "invalid"
+    } else if utf8 {
+        "invalid UTF-8"
+    } else {
+        "invalid in this locale"
+    };
+    let invalid = |interner: &SymbolInterner, id| {
+        !use_bytes
+            && !interner.string_is_valid_utf8(id)
+            && (interner.enc_mark(id) == EncMark::Utf8
+                || (interner.enc_mark(id) == EncMark::Unknown && native == NativeEncoding::Utf8))
+    };
+    let wide_warning =
+        |heap: &mut Heap, interner: &mut SymbolInterner, id| -> Result<(), RSignal> {
+            if wide {
+                let shown = strings::utf8_byte_substitute(interner.string_bytes(id));
+                signal_warning(
+                    heap,
+                    interner,
+                    &format!("unable to translate '{shown}' to a wide string"),
+                    caller_env,
+                )?;
+            }
+            Ok(())
+        };
+    if invalid(interner, pattern_id) {
+        wide_warning(heap, interner, pattern_id)?;
+        return Err(EvalError::Condition(format!("regular expression is {reason}")).into());
+    }
+    let decode = |interner: &SymbolInterner, id| {
+        if use_bytes {
+            bytes_as_regex_text(interner.string_bytes(id))
+        } else {
+            interner.utf8_text(id).into_owned()
+        }
+    };
+    let pattern_raw = decode(interner, pattern_id);
     let pattern = if ignore_case && !perl {
         pattern_raw.to_lowercase()
     } else {
@@ -384,39 +438,51 @@ pub fn grep_primitive(
     } else {
         None
     };
-    let matches: Vec<bool> = texts
-        .iter()
-        .map(|text| {
-            // NA strings are simply non-matching — invert then selects
-            // them exactly as any other non-match.
-            if text == "\0NA" {
-                invert
-            } else {
-                let haystack = if ignore_case && !perl {
-                    text.to_lowercase()
-                } else {
-                    text.clone()
-                };
-                let found = if fixed {
-                    haystack.contains(&pattern)
-                } else if let Some(re) = &compiled {
-                    re.is_match(&haystack).unwrap_or(false)
-                } else {
-                    let primary = r_core::regex::regex_search(&pattern, &haystack).is_some();
-                    if primary {
-                        true
-                    } else {
-                        let expanded = r_core::regex::expand_posix_classes(&pattern);
-                        fancy_regex::Regex::new(&expanded)
-                            .ok()
-                            .and_then(|re| re.find(&haystack).ok().flatten())
-                            .is_some()
-                    }
-                };
-                found != invert
+    let mut warnings = 0;
+    let mut matches = Vec::with_capacity(subjects.len());
+    for (i, &id) in subjects.iter().enumerate() {
+        if invalid(interner, id) {
+            wide_warning(heap, interner, id)?;
+            if warnings < 5 {
+                signal_warning(
+                    heap,
+                    interner,
+                    &format!("input string {} is {reason}", i + 1),
+                    caller_env,
+                )?;
+                warnings += 1;
             }
-        })
-        .collect();
+            matches.push(false);
+            continue;
+        }
+        if interner.string_bytes(id) == b"\0NA" {
+            matches.push(invert);
+            continue;
+        }
+        let text = decode(interner, id);
+        let haystack = if ignore_case && !perl {
+            text.to_lowercase()
+        } else {
+            text
+        };
+        let found = if fixed {
+            haystack.contains(&pattern)
+        } else if let Some(re) = &compiled {
+            re.is_match(&haystack).unwrap_or(false)
+        } else {
+            let primary = r_core::regex::regex_search(&pattern, &haystack).is_some();
+            if primary {
+                true
+            } else {
+                let expanded = r_core::regex::expand_posix_classes(&pattern);
+                fancy_regex::Regex::new(&expanded)
+                    .ok()
+                    .and_then(|re| re.find(&haystack).ok().flatten())
+                    .is_some()
+            }
+        };
+        matches.push(found != invert);
+    }
     if logical {
         let out: Vec<i32> = matches.iter().map(|m| if *m { 1 } else { 0 }).collect();
         return Ok(heap.alloc(RObject::Logical(out)));
@@ -427,8 +493,7 @@ pub fn grep_primitive(
         .filter_map(|(i, matched)| if *matched { Some(i) } else { None })
         .collect();
     if value_mode {
-        let ids = regex_subject_ids(heap, x_arg);
-        let out = selected.iter().map(|index| ids[*index]).collect();
+        let out = selected.iter().map(|index| subjects[*index]).collect();
         let mut result = heap.alloc(RObject::String(out));
         // value=TRUE preserves the selected input names exactly as GNU.
         if let Some(names_id) = get_attrib(heap, interner, x_arg, "names") {

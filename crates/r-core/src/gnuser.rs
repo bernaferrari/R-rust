@@ -670,6 +670,8 @@ impl<'h, 'i> Writer<'h, 'i> {
                 RObject::Pairlist { car, cdr, tag } | RObject::Language { car, cdr, tag } => {
                     let type_num = if matches!(body, RObject::Language { .. }) {
                         LANGSXP
+                    } else if slot.flags.dots {
+                        DOTSXP
                     } else {
                         LISTSXP
                     };
@@ -1886,6 +1888,7 @@ fn read_chain(
         let slot = heap.get_mut(id)?;
         slot.attrib = attrib;
         slot.flags.s4 = levs & S4_OBJECT_LEVS != 0;
+        slot.flags.dots = type_num == DOTSXP;
         let tag_value = if hastag {
             read_object_item(heap, interner, reader, default_env, prim_lookup)?
         } else {

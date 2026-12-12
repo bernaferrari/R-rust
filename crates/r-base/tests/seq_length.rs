@@ -73,3 +73,52 @@ stopifnot(identical(err(seq.int(1.2,1,by=1)),"wrong sign in 'by' argument"),
         )
         .expect("seq int checks step direction and computes endpoints by index");
 }
+
+#[test]
+fn seq_interpolates_when_finite_endpoints_have_an_infinite_span() {
+    Session::new()
+        .eval_script(
+            r##"
+## more systematically: ------------------------------------------------------
+## test a series
+B <- .Machine$double.xmax; B. <- 1.79769e308
+Lby  <- lapply(1:25, function(N)     seq.int(-.99*B, B ,   by = N*2e306) / B)
+LbyR <- lapply(1:25, function(N) seq.default(-.99*B, B ,   by = N*2e306) / B)
+Llen <- lapply(2:26, function(N)     seq.int(- B,    B., length.out = N) / B)
+LleR <- lapply(2:26, function(N) seq.default(- B,    B., length.out = N) / B)
+## first diff  should be constant
+relE <- function(x) { m <- mean(x); max(abs(x - m) / m) }
+relEdiff <- function(L) vapply(lapply(L, diff), relE, 1.23)
+by <- 1e307
+stopifnot(exprs = {
+    ## C = R :  seq.int() <==> seq.default :
+    all.equal(Lby , LbyR, tol=1e-15)
+    all.equal(Llen, LleR, tol=1e-15)
+    ## by :
+    abs(diff(s <- seq.int(-1.5e308, 1e308, by=by))/by - 1) < 1e-14
+    is.matrix(rng <- vapply(Lby, range, numeric(2)))
+    all.equal(rep(-.99, 25), rng[1,])
+    0.79 <= rng[2,] ; rng[2,] <= 0.991
+    ## length.out
+    is.matrix(rng <- vapply(Llen, range, numeric(2)))
+    all.equal(rep( -1,  25), rng[1,])
+    all.equal(rep(B./B, 25), rng[2,])
+    ## first diff s:
+    abs(relEdiff(Llen) / lengths(Llen)^1.5) < 2e-16 # see max ~3e-17
+    abs(relEdiff(Llen) / lengths(Llen)^1.5) < 2e-16 #   (ditto)
+})
+for (sign in c(-1, 1)) {
+    start <- sign * B
+    end <- -sign * B.
+    for (n in c(1L, 2L, 3L, 4L, 33L, 101L)) {
+        s <- seq.default(start, end, length.out = n)
+        stopifnot(length(s) == n, is.finite(s), identical(s[1L], start),
+                  n == 1L || identical(s[n], end),
+                  identical(s, seq(start, end, along.with = seq_len(n))))
+    }
+}
+stopifnot(identical(seq(-1e308, 1e308, length.out = 3), c(-1e308, 0, 1e308)))
+"##,
+        )
+        .unwrap();
+}

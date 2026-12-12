@@ -1787,6 +1787,9 @@ pub(super) fn standard_generic(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // Signature forcing temporarily detaches handlers. Keep selection and
+    // primitive-method fallbacks opaque, as for UseMethod.
+    let selection = heap.enter_opaque_primitive();
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
     let activation = heap
@@ -1833,13 +1836,14 @@ pub(super) fn standard_generic(
                     EvalError::MissingArgument(a) | EvalError::GetMissingArgument(a) => {
                         format!("argument \"{a}\" is missing, with no default")
                     }
-                    EvalError::NotCallable => "attempt to apply non-function".to_string(),
+                    EvalError::NotCallable => r_core::diagnostic::NOT_CALLABLE.to_string(),
                     EvalError::RecursiveForcing => {
-                        "promise already under evaluation: recursive default argument reference or earlier problems?".to_string()
+                        r_core::diagnostic::RECURSIVE_FORCING.to_string()
                     }
                     EvalError::NodeStackOverflow => "node stack overflow".to_string(),
                     EvalError::ExpressionStackOverflow => {
-                        "evaluation nested too deeply: infinite recursion / options(expressions=)?".to_string()
+                        "evaluation nested too deeply: infinite recursion / options(expressions=)?"
+                            .to_string()
                     }
                 };
                 RSignal::Error(EvalError::Condition(format!(
@@ -2048,6 +2052,9 @@ pub(super) fn standard_generic(
             {
                 bindings.push((interner.intern_symbol(".nextMethod"), *next));
             }
+            // Closure application binds the continuation and roots the
+            // activation before any method code can run.
+            drop(selection);
             r_core::eval::apply_closure_with_bindings(
                 heap,
                 interner,

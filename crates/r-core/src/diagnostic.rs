@@ -11,6 +11,10 @@
 
 use std::fmt::Write;
 
+pub const NOT_CALLABLE: &str = "attempt to apply non-function";
+pub const RECURSIVE_FORCING: &str =
+    "promise already under evaluation: recursive default argument reference or earlier problems?";
+
 /// Slice borrowed fragments before allocating, just as Rvsnprintf_mbcs would
 /// trim the concatenation. If a scalar straddles the cut, no suffix can fit
 /// in the bytes freed by dropping the incomplete scalar.

@@ -105,15 +105,17 @@ pub use environment::{
 pub(crate) use evaluation::{build_traceback_pairlist, make_srcfilecopy};
 mod evaluation;
 pub use evaluation::{
-    alist_primitive, assign_form, brace_form, for_form, function_form, gc_primitive, if_form,
-    internal_transparent_call_text, is_ordered_classed, language_elements, language_rebuild,
-    loop_jump_or_site_error, matchcall_primitive, parse_primitive, parse_source,
-    reconstruct_call_text, repeat_form, return_form, sequence_elements, substitute_in_tree,
-    substitute_primitive, switch_primitive, truthy, trycatch_primitive, while_form,
+    alist_primitive, assign_form, function_form, gc_primitive, internal_transparent_call_text,
+    is_ordered_classed, language_elements, language_rebuild, loop_jump_or_site_error,
+    matchcall_primitive, parse_primitive, parse_source, reconstruct_call_text, return_form,
+    substitute_in_tree, substitute_primitive, switch_primitive, trycatch_primitive,
 };
 use evaluation::{
     coerce_logical_scalar, collect_pairlist_cells, eval_internal_args, evaluated_pairlist,
     force_arg, format_block_stmt, name_sym_obj,
+};
+pub use r_core::eval::{
+    brace_form, for_form, if_form, repeat_form, sequence_elements, truthy, while_form,
 };
 
 mod factor;
@@ -4412,10 +4414,11 @@ fn call_primitive_cold(
         }
         IS_LIST => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let is = matches!(
-                heap.object(operands[0]),
-                Some(RObject::List(_) | RObject::Pairlist { .. })
-            );
+            let is = !heap.is_dots(operands[0])
+                && matches!(
+                    heap.object(operands[0]),
+                    Some(RObject::List(_) | RObject::Pairlist { .. })
+                );
             Ok(heap.alloc(RObject::Logical(vec![if is { 1 } else { 0 }])))
         }
         GREPL => grep_primitive(heap, interner, args, caller_env, true),

@@ -62,19 +62,11 @@ pub(crate) fn bd0(x: f64, np: f64) -> f64 {
     } else {
         log(x) - log(np)
     };
-    // Wasm follows the fused direct expression used by the arm64 oracle.
-    // Preserve the subtraction after the multiply-add for x <= np.
-    let madd = |term| {
-        if cfg!(target_arch = "wasm32") {
-            fma(x, term, np)
-        } else {
-            c_madd(x, term, np)
-        }
-    };
+    // Keep the subtraction after the multiply-add for x <= np.
     if x > np {
-        madd(lg_x_n - 1.0)
+        nmath_madd(x, lg_x_n - 1.0, np)
     } else {
-        madd(lg_x_n) - x
+        nmath_madd(x, lg_x_n, np) - x
     }
 }
 

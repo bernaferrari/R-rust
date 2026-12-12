@@ -165,13 +165,23 @@ pub fn write_file_at(
     usize::try_from(file.stream_position()?).map_err(io::Error::other)
 }
 
+/// Native sessions see installed virtual directories at absolute paths only.
+/// Relative paths continue to resolve against the native working directory.
+pub fn installed_directory(heap: &Heap, path: &str) -> bool {
+    !heap.io.browser_files_enabled
+        && path
+            .trim_end_matches('/')
+            .strip_prefix('/')
+            .is_some_and(|key| heap.io.browser_directories.contains(key))
+}
+
 /// Existence exactly as the read contract — virtual hits exist, and
 /// enabled-mode misses do not regardless of what the host holds.
 pub fn file_exists(heap: &Heap, path: &str) -> bool {
     if heap.io.browser_files_enabled {
         return browser_bytes(heap, path).is_some() || browser_dir_exists(heap, path);
     }
-    if heap.io.browser_files.contains_key(path) {
+    if heap.io.browser_files.contains_key(path) || installed_directory(heap, path) {
         return true;
     }
     match crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path) {

@@ -658,14 +658,21 @@ pub fn new_promise(heap: &mut Heap, expr: ValueId, env: ValueId) -> ValueId {
     })
 }
 
-/// Collect the unevaluated operand expressions of a control form. This is
-/// the same pairlist walk the primitive special forms use; keeping it local
-/// avoids making the evaluator depend on the primitive-authoring layer.
-fn control_args(heap: &Heap, args: ValueId) -> Vec<ValueId> {
-    collect_pairlist(heap, args)
+/// Registry callers may supply a fresh argument chain with no enclosing
+/// language object. Keep the operands and environment live across nested
+/// evaluations, including lazy tests and loop-body collection points.
+fn control_args(
+    heap: &Heap,
+    args: ValueId,
+    caller_env: ValueId,
+) -> (Vec<ValueId>, crate::roots::RootFrame) {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect_all(&[args, caller_env]);
+    let parts = collect_pairlist(heap, args)
         .into_iter()
         .map(|(expr, _)| expr)
-        .collect()
+        .collect();
+    (parts, roots)
 }
 
 /// Root every heap payload an evaluation result carries across a
@@ -776,14 +783,23 @@ fn collect_between_statements(heap: &mut Heap) {
 /// `{ ... }` — sequence evaluation in the same environment, value and
 /// visibility of the last expression; empty blocks yield NIL exactly as the
 /// primitive implementation this core form replaces.
-fn brace_form(
+pub fn brace_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    brace_form_at(heap, interner, args, caller_env, ValueId::NIL)
+}
+
+fn brace_form_at(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    let parts = control_args(heap, args);
+    let (parts, roots) = control_args(heap, args, caller_env);
     let Some((last, leading)) = parts.split_last() else {
         return Ok(ValueId::NIL);
     };
@@ -795,8 +811,7 @@ fn brace_form(
             }
         });
     let prev_srcref = heap.eval.current_srcref;
-    let roots = heap.eval.eval_roots.frame();
-    roots.protect_all(&[prev_srcref, args]);
+    roots.protect_all(&[prev_srcref, call_expr]);
     for (idx, expr) in leading.iter().enumerate() {
         if let Some(ref refs) = srcrefs
             && let Some(&sr) = refs.get(idx + 1)
@@ -822,109 +837,89 @@ fn brace_form(
     result
 }
 
-/// GNU's asLogicalNoNA for `if` and `while` conditions: logical, numeric,
-/// string spellings of logicals and raw scalars; NA, empty and over-length
-/// conditions are errors.
-fn condition_truth(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    test: ValueId,
-    form: &str,
-) -> Result<bool, RSignal> {
-    let truth = {
-        match heap.object(test) {
-            Some(RObject::Logical(values)) if !values.is_empty() => {
-                if values.len() > 1 {
-                    return Err(EvalError::TypeError("the condition has length > 1").into());
-                }
-                if values[0] == crate::object::NA_INTEGER {
-                    return Err(
-                        EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
-                    );
-                }
-                values[0] != 0
-            }
-            Some(RObject::Integer(values)) if !values.is_empty() => {
-                if values.len() > 1 {
-                    return Err(EvalError::TypeError("the condition has length > 1").into());
-                }
-                if values[0] == crate::object::NA_INTEGER {
-                    return Err(
-                        EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
-                    );
-                }
-                values[0] != 0
-            }
-            Some(RObject::Real(values)) if !values.is_empty() => {
-                if values.len() > 1 {
-                    return Err(EvalError::TypeError("the condition has length > 1").into());
-                }
-                if values[0].is_nan() {
-                    return Err(
-                        EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
-                    );
-                }
-                values[0] != 0.0
-            }
-            Some(RObject::String(values)) if !values.is_empty() => {
-                if values.len() > 1 {
-                    return Err(EvalError::TypeError("the condition has length > 1").into());
-                }
-                match interner.string_text(values[0]) {
-                    "TRUE" | "True" | "true" | "T" => true,
-                    "FALSE" | "False" | "false" | "F" => false,
-                    _ => {
-                        return Err(
-                            EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
-                        );
-                    }
-                }
-            }
-            Some(RObject::Raw(values)) if !values.is_empty() => {
-                if values.len() > 1 {
-                    return Err(EvalError::TypeError("the condition has length > 1").into());
-                }
-                values[0] != 0
-            }
-            Some(RObject::Logical(_))
-            | Some(RObject::Integer(_))
-            | Some(RObject::Real(_))
-            | Some(RObject::String(_))
-            | Some(RObject::Raw(_)) => {
-                return Err(EvalError::TypeError("argument is of length zero").into());
-            }
-            _ => {
-                return Err(EvalError::TypeError(if form == "if" {
-                    "if condition must be logical"
-                } else {
-                    "argument is not interpretable as logical"
-                })
-                .into());
-            }
-        }
-    };
-    Ok(truth)
+/// Scalar logical test for callers without a string interner.
+pub fn truthy(heap: &Heap, value: ValueId) -> Result<bool, RSignal> {
+    condition_truth(heap, None, value)
 }
 
-/// `if (test) yes else no` with the same coercion lattice as the primitive
-/// implementation: logical/integer/numeric nonzero, string spellings of
-/// logicals, NA and over-length conditions as errors.
-fn if_form(
+/// GNU's asLogicalNoNA tests length before coercion. Only a logical NA
+/// gets the missing-value diagnostic; coercions producing NA are invalid.
+fn condition_truth(
+    heap: &Heap,
+    interner: Option<&SymbolInterner>,
+    test: ValueId,
+) -> Result<bool, RSignal> {
+    use crate::object::{EnvFrame, NA_INTEGER};
+    const INVALID: EvalError = EvalError::TypeError("argument is not interpretable as logical");
+    let zero = EvalError::TypeError("argument is of length zero");
+    if matches!(test, ValueId::NIL | ValueId::EMPTY_ENV) {
+        return Err(zero.into());
+    }
+    let object = heap.object(test).ok_or(INVALID)?;
+    // Only 0, 1 or many matters. Do not traverse a long pairlist or
+    // materialize an ALTREP vector just to reject a multi-element test.
+    let len = match object {
+        RObject::Nil => 0,
+        RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. } => {
+            1 + usize::from(*cdr != ValueId::NIL)
+        }
+        RObject::Environment { frame, .. } => match frame {
+            EnvFrame::Empty => 0,
+            EnvFrame::Single(_) => 1,
+            EnvFrame::List(bindings) => bindings.as_slice().len(),
+            EnvFrame::Hash(bindings) => bindings.entries().take(2).count(),
+        },
+        _ => crate::altrep::vector_len(object).unwrap_or(1),
+    };
+    match len {
+        0 => return Err(zero.into()),
+        1 => {}
+        _ => return Err(EvalError::TypeError("the condition has length > 1").into()),
+    }
+    let object = crate::altrep::read_object(object).ok_or(INVALID)?;
+    match object.as_object() {
+        RObject::Logical(v) if v[0] == NA_INTEGER => {
+            Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into())
+        }
+        RObject::Logical(v) | RObject::Integer(v) if v[0] != NA_INTEGER => Ok(v[0] != 0),
+        RObject::Real(v) if !v[0].is_nan() => Ok(v[0] != 0.0),
+        RObject::Complex(v) if !v[0].r.is_nan() && !v[0].i.is_nan() => {
+            Ok(v[0].r != 0.0 || v[0].i != 0.0)
+        }
+        RObject::Raw(v) => Ok(v[0] != 0),
+        RObject::String(v) => match interner.map(|names| names.string_text(v[0])) {
+            Some("TRUE" | "True" | "true" | "T") => Ok(true),
+            Some("FALSE" | "False" | "false" | "F") => Ok(false),
+            _ => Err(INVALID.into()),
+        },
+        _ => Err(INVALID.into()),
+    }
+}
+
+fn eval_condition(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    caller_env: ValueId,
+) -> Result<bool, RSignal> {
+    let value = eval(heap, interner, expr, caller_env)?;
+    let test = force_if_promise(heap, interner, value)?;
+    condition_truth(heap, Some(interner), test)
+}
+
+/// Evaluate only the chosen branch. A false test without an alternative
+/// yields invisible NULL.
+pub fn if_form(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let parts = control_args(heap, args);
+    let (parts, _roots) = control_args(heap, args, caller_env);
     if parts.len() < 2 || parts.len() > 3 {
         return Err(EvalError::UnsupportedForm("if arity").into());
     }
-    let truth = {
-        let test = eval(heap, interner, parts[0], caller_env)?;
-        let test = force_if_promise(heap, interner, test)?;
-        condition_truth(heap, interner, test, "if")?
-    };
-    if truth {
+    if eval_condition(heap, interner, parts[0], caller_env)? {
         eval(heap, interner, parts[1], caller_env)
     } else if parts.len() == 3 {
         eval(heap, interner, parts[2], caller_env)
@@ -942,29 +937,36 @@ fn invisible_nil(heap: &mut Heap) -> ValueId {
 /// `while (test) body` with collection opportunities after each body
 /// evaluation. Test and body results are dead before the safepoint; only
 /// control-flow payloads crossing the iteration receive temporary roots.
-fn while_form(
+pub fn while_form(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let parts = control_args(heap, args);
+    let (parts, _roots) = control_args(heap, args, caller_env);
     if parts.len() != 2 {
         return Err(EvalError::UnsupportedForm("while arity").into());
     }
     let code = jit::program(heap, interner, parts[1], parts[1], jit::Trigger::Loop);
     loop {
-        let truth = {
-            let test = eval(heap, interner, parts[0], caller_env)?;
-            let test = force_if_promise(heap, interner, test)?;
-            condition_truth(heap, interner, test, "while")?
-        };
-        if !truth {
-            return Ok(invisible_nil(heap));
-        }
+        // break/next in the test belong to this loop, even when another
+        // loop is active in the same environment.
         heap.eval.loop_frames.push(caller_env);
-        let outcome = eval_checked(heap, interner, parts[1], caller_env, code.as_deref());
+        let outcome = match eval_condition(heap, interner, parts[0], caller_env) {
+            Ok(true) => Some(eval_checked(
+                heap,
+                interner,
+                parts[1],
+                caller_env,
+                code.as_deref(),
+            )),
+            Ok(false) => None,
+            Err(signal) => Some(Err(signal)),
+        };
         heap.eval.loop_frames.pop();
+        let Some(outcome) = outcome else {
+            return Ok(invisible_nil(heap));
+        };
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
             Err(RSignal::Break(target)) if target == caller_env => return Ok(invisible_nil(heap)),
@@ -977,13 +979,13 @@ fn while_form(
 }
 
 /// `repeat body` — an unconditional loop; only `break` exits.
-fn repeat_form(
+pub fn repeat_form(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let parts = control_args(heap, args);
+    let (parts, _roots) = control_args(heap, args, caller_env);
     if parts.len() != 1 {
         return Err(EvalError::UnsupportedForm("repeat arity").into());
     }
@@ -1003,9 +1005,6 @@ fn repeat_form(
     }
 }
 
-/// `for (var in seq) body`. Integer payloads are copied before the body
-/// can change the source and boxed only when an iteration uses them.
-/// Sequences of heap handles keep all pending values rooted across GC.
 /// GNU's do_for factor coercion: `for` iterates a factor through
 /// asCharacterFactor, binding the level labels rather than the codes.
 fn factor_as_character(heap: &mut Heap, interner: &mut SymbolInterner, seq: ValueId) -> ValueId {
@@ -1034,13 +1033,15 @@ fn factor_as_character(heap: &mut Heap, interner: &mut SymbolInterner, seq: Valu
     heap.alloc(RObject::String(labels))
 }
 
-fn for_form(
+/// Copy integer payloads before the body can change the source, boxing
+/// elements on demand. Root pending reference elements across iterations.
+pub fn for_form(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let parts = control_args(heap, args);
+    let (parts, _roots) = control_args(heap, args, caller_env);
     if parts.len() != 3 {
         return Err(EvalError::UnsupportedForm("for arity").into());
     }
@@ -1112,7 +1113,7 @@ fn for_form(
 
 /// Explode a vector into per-element length-one vectors — what for-loop
 /// iteration binds. List elements pass through unboxed, exactly GNU.
-fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, RSignal> {
+pub fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, RSignal> {
     let elements: Vec<RObject> = match heap.object(seq) {
         Some(RObject::Real(values)) => values.iter().map(|v| RObject::Real(vec![*v])).collect(),
         Some(RObject::Integer(values)) => {
@@ -1144,7 +1145,7 @@ fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, RSig
         }
         Some(RObject::Nil) | None => return Ok(Vec::new()),
         _ => {
-            return Err(EvalError::TypeError("for sequence must be a vector").into());
+            return Err(EvalError::TypeError("invalid for() loop sequence").into());
         }
     };
     Ok(elements.into_iter().map(|body| heap.alloc(body)).collect())
@@ -1280,6 +1281,18 @@ fn args_have_dots(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool
     false
 }
 
+/// Only the do.call bridge delegates evaluation of a complete, rooted
+/// call here. Other .Internal implementations still need the outer veto.
+fn internal_do_call(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool {
+    let Some(RObject::Pairlist { car: expr, .. }) = heap.object(args) else {
+        return false;
+    };
+    let Some(RObject::Language { car: head, .. }) = heap.object(*expr) else {
+        return false;
+    };
+    matches!(heap.object(*head), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "do.call")
+}
+
 /// Call a resolved callee with an argument pairlist in the caller's
 /// environment.
 fn call(
@@ -1341,7 +1354,7 @@ fn call(
             // read is exactly the one the primitive implementations saw.
             match id {
                 crate::primitive_ids::BRACE => {
-                    brace_form(heap, interner, args, caller_env, call_expr)
+                    brace_form_at(heap, interner, args, caller_env, call_expr)
                 }
                 crate::primitive_ids::IF => if_form(heap, interner, args, caller_env),
                 crate::primitive_ids::WHILE => while_form(heap, interner, args, caller_env),
@@ -1414,16 +1427,20 @@ fn call(
                     // Replace/restore keeps nested primitive dispatches exact.
                     let saved_call = heap.eval.primitive_call;
                     heap.eval.primitive_call = call_expr;
-                    // switch and UseMethod guard selection themselves. return
-                    // only evaluates and forces its argument. Keep the call,
-                    // argument and destination environment live while any
-                    // of these expressions runs, including across loop GC.
+                    // return only evaluates and forces its expression. The
+                    // other transparent primitives guard selection or option
+                    // validation themselves. Outer opaque guards still win.
                     let transparent = matches!(
                         id,
                         crate::primitive_ids::SWITCH
-                            | crate::primitive_ids::USEMETHOD
                             | crate::primitive_ids::RETURN
-                    );
+                            | crate::primitive_ids::LIST
+                            | crate::primitive_ids::USEMETHOD
+                            | crate::primitive_ids::STANDARDGENERIC
+                            | crate::primitive_ids::SERIALIZE
+                            | crate::primitive_ids::DO_CALL
+                    ) || (id == crate::primitive_ids::INTERNAL
+                        && internal_do_call(heap, interner, args));
                     let roots = transparent.then(|| heap.eval.eval_roots.frame());
                     if let Some(roots) = &roots {
                         roots.protect_all(&[saved_call, call_expr, args, caller_env]);
@@ -1456,7 +1473,13 @@ fn call(
                 None,
             )
         }
-        _ => Err(EvalError::NotCallable.into()),
+        _ => {
+            // GNU eval uses error(), so the active closure owns this error.
+            // The attempted call never entered a function.
+            let context = crate::apply::condition_call(heap, interner);
+            set_error_call(heap, interner, context);
+            Err(EvalError::NotCallable.into())
+        }
     };
     if matches!(result, Err(RSignal::Error(_))) && heap.conditions.error_call == ValueId::NIL {
         attribute_error_call(heap, interner, call_expr);
@@ -2082,6 +2105,11 @@ fn bind_closure_arguments(
                 cdr: dots,
                 tag,
             });
+        }
+        if let Some(head) = heap.get_mut(dots) {
+            head.flags.dots = true;
+        } else {
+            dots = ValueId::MISSING;
         }
         env::define(heap, frame, dots_sym, dots)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("dots define")))?;

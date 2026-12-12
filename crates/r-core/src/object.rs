@@ -111,8 +111,10 @@ impl Clone for RObject {
 
 pub use crate::primitive_ids::PrimitiveId;
 
-/// Compiled bytecode chunk placeholder; the real chunk type arrives with the
-/// bytecode VM migration. Reference-counted so closures share one copy.
+/// GNU bytecode shared by closures and serialized promises. The decoder
+/// stores opcode and operand words as little-endian i32 values. The imported
+/// instruction decoder accepts only the subset it can lower, and the GC
+/// traces the entire constant pool, including retained source expressions.
 #[derive(Debug)]
 pub struct BytecodeChunk {
     pub code: Vec<u8>,
@@ -797,6 +799,9 @@ impl RObject {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ObjectFlags {
     pub named: u8,
+    /// The head of a captured ... chain has GNU type DOTSXP. Its tail
+    /// and the argument lists built when forwarding remain ordinary cons cells.
+    pub dots: bool,
     pub s4: bool,
     pub active_binding: bool,
     pub locked_binding: bool,
@@ -926,6 +931,30 @@ mod tests {
             }
             other => panic!("expected weakref copy, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn copy_with_attrib_shares_bytecode_and_traces_constants() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let value = heap.alloc(RObject::Integer(vec![42]));
+        let chunk = Rc::new(BytecodeChunk {
+            code: [12_i32, 16, 1, 1]
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect(),
+            constants: vec![ValueId::NIL, value],
+        });
+        let original = heap.alloc(RObject::Bytecode(chunk.clone()));
+        let copy = copy_with_test_attr(&mut heap, &mut interner, original);
+        assert_ne!(copy, original);
+        let Some(RObject::Bytecode(copied)) = heap.object(copy) else {
+            panic!("expected a bytecode copy");
+        };
+        assert!(Rc::ptr_eq(copied, &chunk));
+        let mut edges = Vec::new();
+        heap.object(copy).unwrap().trace_edges(&mut edges);
+        assert!(edges.contains(&value));
     }
 
     #[test]

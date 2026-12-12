@@ -906,12 +906,13 @@ pub fn unlist_primitive(
     let Some(list) = heap.get(value) else {
         return Ok(value);
     };
-    let RObject::List(items) = &list.body else {
+    if !matches!(list.body, RObject::List(_) | RObject::Pairlist { .. }) {
         return Ok(value);
-    };
+    }
     // Flat homogeneous scalar lists need neither the coercion lattice nor
     // the name walk. Preserve NA/NaN payloads by copying the stored scalars.
-    if (!use_names || list.attrib == ValueId::NIL)
+    if let RObject::List(items) = &list.body
+        && (!use_names || list.attrib == ValueId::NIL)
         && let Some(first) = items.first().and_then(|item| heap.object(*item))
     {
         fn collect_scalars<T>(
@@ -973,28 +974,59 @@ pub fn unlist_primitive(
             _ => 0,
         }
     }
-    #[allow(clippy::too_many_arguments)] // algorithm-shaped signature exactly as the GNU/Fortran port arranges
-    fn walk(
-        heap: &Heap,
-        interner: &SymbolInterner,
-        value: ValueId,
-        prefix: &str,
-        depth: usize,
+    struct Flatten<'a> {
+        heap: &'a Heap,
+        interner: &'a SymbolInterner,
         recursive: bool,
         use_names: bool,
-        out: &mut Vec<Leaf>,
-        crossed_list: &mut bool,
-        empty_lattice: &mut Option<u8>,
-    ) -> Result<(), RSignal> {
-        if depth > 0 {
-            *crossed_list = true;
-        }
-        if let Some(RObject::List(items)) = heap.object(value) {
-            let names = if use_names {
-                r_core::attrib::attrib_names(heap, interner, value)
+        out: Vec<Leaf>,
+        crossed_list: bool,
+        empty_lattice: Option<u8>,
+    }
+
+    impl Flatten<'_> {
+        // Return the number of leaves without an intervening tag, capped
+        // at two. NewExtractNames uses it to decide whether to add suffixes.
+        fn walk(&mut self, value: ValueId, prefix: &str, depth: usize) -> Result<usize, RSignal> {
+            if depth > 128 {
+                return Err(EvalError::Condition(
+                    "evaluation nested too deeply: infinite recursion / options(expressions=)?"
+                        .into(),
+                )
+                .into());
+            }
+            let heap = self.heap;
+            let interner = self.interner;
+            let recursive = self.recursive;
+            let use_names = self.use_names;
+            self.crossed_list |= depth > 0;
+            let mut chain = Vec::new();
+            let mut names = Vec::new();
+            let items = if let Some(RObject::List(items)) = heap.object(value) {
+                if use_names {
+                    names = r_core::attrib::attrib_names(heap, interner, value);
+                }
+                items
             } else {
-                Vec::new()
+                let mut cursor = value;
+                while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                    if chain.len() >= heap.live_count() {
+                        return Err(EvalError::TypeError("invalid pairlist").into());
+                    }
+                    chain.push(car);
+                    if use_names {
+                        names.push(match heap.object(tag) {
+                            Some(RObject::Symbol { name, .. }) => {
+                                interner.symbol_name(*name).to_owned()
+                            }
+                            _ => String::new(),
+                        });
+                    }
+                    cursor = cdr;
+                }
+                &chain
             };
+            let mut count = 0;
             for (i, item) in items.iter().enumerate() {
                 let outer = names.get(i).map(String::as_str).unwrap_or("");
                 let item_prefix = if prefix.is_empty() {
@@ -1005,31 +1037,34 @@ pub fn unlist_primitive(
                     format!("{prefix}.{outer}")
                 };
                 if !recursive && depth > 0 {
-                    out.push(Leaf::Intact {
+                    count = (count + 1).min(2);
+                    self.out.push(Leaf::Intact {
                         value: *item,
                         name: item_prefix,
                     });
                     continue;
                 }
-                if matches!(heap.object(*item), Some(RObject::List(_))) {
-                    if recursive || depth == 0 {
-                        walk(
-                            heap,
-                            interner,
-                            *item,
-                            &item_prefix,
-                            depth + 1,
-                            recursive,
-                            use_names,
-                            out,
-                            crossed_list,
-                            empty_lattice,
-                        )?;
-                    } else {
-                        out.push(Leaf::Intact {
-                            value: *item,
-                            name: item_prefix,
-                        });
+                if matches!(
+                    heap.object(*item),
+                    Some(RObject::List(_) | RObject::Pairlist { .. })
+                ) {
+                    let start = self.out.len();
+                    let unnamed = self.walk(*item, &item_prefix, depth + 1)?;
+                    if outer.is_empty() {
+                        count = (count + unnamed).min(2);
+                    } else if unnamed > 1 {
+                        // Named descendants use their own suffix sequence
+                        // but still advance this branch's output position.
+                        for (k, leaf) in self.out[start..].iter_mut().enumerate() {
+                            let name = match leaf {
+                                Leaf::Intact { name, .. } | Leaf::Scalar(Scalar { name, .. }) => {
+                                    name
+                                }
+                            };
+                            if *name == item_prefix {
+                                name.push_str(&(k + 1).to_string());
+                            }
+                        }
                     }
                     continue;
                 }
@@ -1043,7 +1078,10 @@ pub fn unlist_primitive(
                     if *item != ValueId::NIL
                         && !matches!(heap.object(*item), Some(RObject::Nil) | None)
                     {
-                        out.push(Leaf::Intact {
+                        if outer.is_empty() {
+                            count = (count + 1).min(2);
+                        }
+                        self.out.push(Leaf::Intact {
                             value: *item,
                             name: item_prefix,
                         });
@@ -1070,10 +1108,13 @@ pub fn unlist_primitive(
                         )
                     {
                         let rank = rank_of(operand.as_deref());
-                        *empty_lattice =
-                            Some(empty_lattice.map_or(rank, |best: u8| best.max(rank)));
+                        self.empty_lattice =
+                            Some(self.empty_lattice.map_or(rank, |best| best.max(rank)));
                     }
                     continue;
+                }
+                if outer.is_empty() {
+                    count = (count + len.min(2)).min(2);
                 }
                 let inner_names = if use_names {
                     r_core::attrib::attrib_names(heap, interner, *item)
@@ -1083,7 +1124,7 @@ pub fn unlist_primitive(
                 let rank = rank_of(operand.as_deref());
                 for k in 0..len {
                     let inner = inner_names.get(k).map(String::as_str).unwrap_or("");
-                    let name = if len == 1 || !inner.is_empty() {
+                    let name = if outer.is_empty() || len == 1 || !inner.is_empty() {
                         if inner.is_empty() {
                             item_prefix.clone()
                         } else if item_prefix.is_empty() {
@@ -1124,7 +1165,7 @@ pub fn unlist_primitive(
                         }
                         _ => (0, f64::NAN, 0.0, None),
                     };
-                    out.push(Leaf::Scalar(Scalar {
+                    self.out.push(Leaf::Scalar(Scalar {
                         rank,
                         int,
                         real,
@@ -1134,24 +1175,25 @@ pub fn unlist_primitive(
                     }));
                 }
             }
+            Ok(count)
         }
-        Ok(())
     }
-    let mut leaves: Vec<Leaf> = Vec::new();
-    let mut crossed_list = false;
-    let mut empty_lattice: Option<u8> = None;
-    walk(
+    let mut flatten = Flatten {
         heap,
         interner,
-        value,
-        "",
-        0,
         recursive,
         use_names,
-        &mut leaves,
-        &mut crossed_list,
-        &mut empty_lattice,
-    )?;
+        out: Vec::new(),
+        crossed_list: false,
+        empty_lattice: None,
+    };
+    flatten.walk(value, "", 0)?;
+    let Flatten {
+        out: leaves,
+        crossed_list,
+        empty_lattice,
+        ..
+    } = flatten;
     // recursive=FALSE atomizes exactly like recursive=TRUE when no sublist
     // boundary was crossed — the shallow shape only appears once list
     // structure actually participates, exactly as GNU.
@@ -1170,10 +1212,14 @@ pub fn unlist_primitive(
                     real,
                     text,
                     name,
-                    ..
+                    imag,
                 }) => {
                     let scalar = match rank {
                         3 => heap.alloc(RObject::Real(vec![*real])),
+                        4 => heap.alloc(RObject::Complex(vec![r_core::object::RComplex {
+                            r: *real,
+                            i: *imag,
+                        }])),
                         5 => heap.alloc(RObject::String(vec![
                             text.unwrap_or_else(|| interner.intern_string("")),
                         ])),
@@ -1228,12 +1274,22 @@ pub fn unlist_primitive(
                         return scalar.text.unwrap_or_else(|| interner.intern_string(""));
                     }
                     let text = match scalar.rank {
-                        1 | 2 => scalar.int.to_string(),
-                        3 => r_core::print::format_real(scalar.real),
-                        4 => r_core::print::format_complex(r_core::object::RComplex {
-                            r: scalar.real,
-                            i: scalar.imag,
-                        }),
+                        _ if r_core::object::is_na_real(scalar.real)
+                            || r_core::object::is_na_real(scalar.imag) =>
+                        {
+                            "\0NA".into()
+                        }
+                        0 => format!("{:02x}", scalar.int),
+                        1 => if scalar.int == 0 { "FALSE" } else { "TRUE" }.into(),
+                        2 => scalar.int.to_string(),
+                        3 => r_core::print::format_real_scalar_d(scalar.real, 15),
+                        4 => r_core::print::format_complex_scalar_d(
+                            r_core::object::RComplex {
+                                r: scalar.real,
+                                i: scalar.imag,
+                            },
+                            15,
+                        ),
                         _ => String::new(),
                     };
                     interner.intern_string(&text)
@@ -1837,18 +1893,27 @@ pub fn seq_primitive(
     }
     let mut out: Vec<f64> = Vec::new();
     if let Some(n) = length_out.filter(|_| lookup("by", 2).is_none()) {
-        // The interpolation form exactly: exactly n points, endpoints
-        // inclusive, avoiding the floating-point endpoint drift of the
-        // stepping loop.
-        if n == 1 {
+        heap.check_allocation(n, size_of::<f64>())?;
+        if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<f64>() {
+            return Err(EvalError::TypeError("allocation is too large").into());
+        }
+        out.reserve_exact(n);
+        // GNU seq.default keeps both endpoints verbatim. When the span
+        // overflows, divide the endpoints before taking their difference.
+        if n > 0 {
             out.push(from_v);
-        } else {
-            for i in 0..n {
-                out.push(from_v + i as f64 * by_v);
+        }
+        if n > 2 {
+            if by_v.is_finite() {
+                out.extend((1..n - 1).map(|i| from_v + i as f64 * by_v));
+            } else {
+                let first = from_v / 4.0;
+                let step = (to_v / 4.0 - first) / (n - 1) as f64;
+                out.extend((1..n - 1).map(|i| (first + i as f64 * step) * 4.0));
             }
-            if let Some(last) = out.last_mut() {
-                *last = to_v;
-            }
+        }
+        if n > 1 {
+            out.push(to_v);
         }
     } else {
         // GNU seq.default's by-stepping arrangement: the number of steps is
@@ -3842,6 +3907,11 @@ pub(super) fn list_builtin(
 ) -> EvalResult {
     // Variadic: every evaluated operand becomes one list element;
     // tags attach as the names attribute exactly as GNU.
+    // Later arguments may run arbitrary R (including gc()). Keep both
+    // the spliced promise spine and every completed element reachable.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
     let mut items = Vec::new();
     let mut tags: Vec<Option<String>> = Vec::new();
     let mut cursor = args;
@@ -3856,7 +3926,12 @@ pub(super) fn list_builtin(
             );
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
-        items.push(force_if_promise(heap, interner, evaluated)?);
+        roots.protect(evaluated);
+        let item = force_if_promise(heap, interner, evaluated)?;
+        if item != evaluated {
+            roots.protect(item);
+        }
+        items.push(item);
         tags.push(tag_name);
         if cdr == ValueId::NIL {
             break;

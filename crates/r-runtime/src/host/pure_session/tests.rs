@@ -883,7 +883,7 @@ fn eval_expression_loop_allocation_peak_plateaus() {
 
 // Keep the original embedding fixtures intact. Count mid-evaluation
 // collections separately from bootstrap and end-of-script maintenance.
-fn check_gc_torture(label: &str, exercise: impl FnOnce(&mut PureSession)) {
+fn check_gc_torture(label: &str, exercise: impl FnOnce(&mut PureSession)) -> usize {
     let started = web_time::Instant::now();
     let mut session = PureSession::new();
     let before = session.inner().heap.mid_eval_collection_count();
@@ -896,6 +896,7 @@ fn check_gc_torture(label: &str, exercise: impl FnOnce(&mut PureSession)) {
     );
     assert!(collections > 0, "{label} never collected mid-evaluation");
     assert_eq!(heap.arena.gctorture_gap, 0, "{label} left torture enabled");
+    collections
 }
 
 #[test]
@@ -924,6 +925,79 @@ fn record_serialization_survives_gc_torture() {
         assert!(png.len() > 256);
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     });
+}
+
+// The original scripts can also collect before the critical expression.
+// Change only the inner loop length and require one extra round per added
+// iteration while the continuation or the recording is live.
+fn check_torture_window(label: &str, source: &str, run: impl Fn(&mut PureSession, &str)) {
+    let count = |n| check_gc_torture(label, |session| run(session, &source.replace("N_ITER", n)));
+    let short = count("1L");
+    let long = count("5L");
+    assert!(
+        long >= short + 4,
+        "{label}: expected four extra collections, got {short} -> {long}"
+    );
+}
+
+#[test]
+fn continuation_window_collects_under_gc_torture() {
+    check_torture_window(
+        "live S4 continuation",
+        r#"
+local({
+    setClass("A")
+    setClass("B", contains="A")
+    setClass("C", contains="B")
+    setGeneric("f", function(x) standardGeneric("f"))
+    setMethod("f", "A", function(x) "A")
+    setMethod("f", "B", function(x) paste("B", callNextMethod()))
+    setMethod("f", "C", function(x) {
+        gctorture(TRUE)
+        for (i in seq_len(N_ITER)) tmp <- raw(64L)
+        gctorture(FALSE)
+        paste("C", callNextMethod())
+    })
+    f(new("C"))
+})
+"#,
+        |session, code| {
+            let output = session
+                .eval_output(code)
+                .expect("dispatch after in-method collections");
+            assert_eq!(output.trim(), "[1] \"C B A\"");
+        },
+    );
+}
+
+#[test]
+#[cfg(feature = "renderplot-device")]
+fn recording_window_collects_under_gc_torture() {
+    check_torture_window(
+        "live recording",
+        r#"
+dev.control(displaylist="enable")
+plot(1:3, c(1,4,9), col="blue")
+saved <- serialize(local({
+    snapshot <- recordPlot()
+    gctorture(TRUE)
+    for (i in seq_len(N_ITER)) tmp <- raw(64L)
+    gctorture(FALSE)
+    snapshot
+}), NULL)
+plot.new()
+stopifnot(!identical(recordPlot(),unserialize(saved)))
+replayPlot(unserialize(saved))
+stopifnot(identical(recordPlot(),unserialize(saved)))
+"#,
+        |session, code| {
+            let png = session
+                .render_with_dimensions(code, 320, 240)
+                .expect("serialize after in-promise collections");
+            assert!(png.len() > 256);
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        },
+    );
 }
 
 #[test]
@@ -996,10 +1070,8 @@ fn trycatch_error_handler_body_collects_and_preserves_condition() {
 
 #[test]
 fn trycatch_condition_survives_handler_expression_collection() {
-    // The condition object is constructed before the handler EXPRESSION
-    // evaluates. That expression here is itself an allocation-heavy
-    // loop yielding the handler closure, so a missing scoped root would
-    // sweep the condition before application.
+    // GNU forces the handler expressions in list(...) before evaluating
+    // the guarded expression. Their loops must still be able to collect.
     let mut session = PureSession::new();
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
@@ -1016,6 +1088,35 @@ fn trycatch_condition_survives_handler_expression_collection() {
         session.session.heap.mid_eval_collection_count() > mid_before,
         "handler-expression loops must collect mid-evaluation for this survival proof"
     );
+}
+
+#[test]
+fn list_retains_earlier_values_during_argument_collection() {
+    let mut session = PureSession::new();
+    session.eval("0");
+    let before = session.session.heap.mid_eval_collection_count();
+    let result = session.eval(&format!(
+        r#"f <- function(...) list(first = list(42L, "a"), ...)
+x <- f(second = {{ {}; 7L }})
+stopifnot(identical(x, list(first = list(42L, "a"), second = 7L)))
+x$second"#,
+        gc_churn(600)
+    ));
+    assert_eq!(result.stdout, "[1] 7\n");
+    assert!(session.session.heap.mid_eval_collection_count() > before);
+}
+
+#[test]
+fn trycatch_preserves_condition_during_handler_body_collection() {
+    let mut session = PureSession::new();
+    session.eval("0");
+    let before = session.session.heap.mid_eval_collection_count();
+    let result = session.eval(&format!(
+        r#"tryCatch(stop("boom"), error = function(e) {{ {}; conditionMessage(e) }})"#,
+        gc_churn(600)
+    ));
+    assert_eq!(result.stdout, "[1] \"boom\"\n");
+    assert!(session.session.heap.mid_eval_collection_count() > before);
 }
 
 #[test]

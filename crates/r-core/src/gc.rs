@@ -422,6 +422,29 @@ mod tests {
     }
 
     #[test]
+    fn full_collection_preserves_protected_integer_at_node_cap() {
+        let mut heap = Heap::new();
+        let baseline = heap.live_count();
+        heap.limits.node_cap = Some(baseline + 1);
+        let id = heap.alloc(RObject::Integer(vec![99]));
+        let (stack, table, extra) = fixture(&heap);
+        let frame = stack.frame();
+        frame.protect(id);
+        let roots = RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &extra,
+        };
+        assert_eq!(collect(&mut heap, &roots).collected, 0);
+        assert_eq!(heap.live_count(), baseline + 1);
+        assert!(!heap.limits.node_cap_tripped);
+        assert!(matches!(&heap.get(id).unwrap().body, RObject::Integer(v) if v == &[99]));
+        drop(frame);
+        assert_eq!(collect(&mut heap, &roots).collected, 1);
+        assert!(!heap.is_live(id));
+    }
+
+    #[test]
     fn unrooted_objects_are_collected_rooted_survive() {
         let mut heap = Heap::new();
         let rooted = heap.alloc(RObject::Real(vec![1.0]));

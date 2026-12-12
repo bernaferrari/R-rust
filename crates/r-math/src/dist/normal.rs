@@ -4,7 +4,7 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::sysmath::{exp, fabs, ldexp, log, log1p, sqrt, trunc};
+use crate::sysmath::{exp, fabs, ldexp, log, log1p, nmath_madd, sqrt, trunc};
 use crate::utils::*;
 
 // ---- dnorm ----
@@ -309,13 +309,12 @@ pub fn pnorm5_inner(x: f64, mu: f64, sigma: f64, lower_tail: bool, log_p: bool) 
 
 // ---- qnorm ----
 
-/// GNU floating contraction for the AS241 Horner ladders. Apple clang
-/// contracts every rung to fmadd exactly; the explicit ladder keeps the
-/// same rounding on the pure Rust lattice.
+/// AS 241 uses ordinary C products and sums. The pinned Apple clang
+/// contracts them, while the Linux x86-64 build rounds twice.
 fn horner_qnorm_gnu(r: f64, coefficients: &[f64]) -> f64 {
     let mut acc = coefficients[0];
     for &coefficient in &coefficients[1..] {
-        acc = acc.mul_add(r, coefficient);
+        acc = nmath_madd(acc, r, coefficient);
     }
     acc
 }
@@ -364,7 +363,7 @@ pub fn qnorm5_inner(p: f64, mu: f64, sigma: f64, lower_tail: bool, log_p: bool) 
     /*-- use AS 241 --- */
     if fabs(q) <= 0.425 {
         /* |p~ - 0.5| <= .425  <==> 0.075 <= p~ <= 0.925 */
-        let r = (-q).mul_add(q, 0.180625); // = .425^2 - q^2  >= 0
+        let r = nmath_madd(-q, q, 0.180625); // = .425^2 - q^2  >= 0
         let numerator = horner_qnorm_gnu(
             r,
             &[
@@ -392,7 +391,7 @@ pub fn qnorm5_inner(p: f64, mu: f64, sigma: f64, lower_tail: bool, log_p: bool) 
             ],
         );
         let val = q * numerator / denominator;
-        sigma.mul_add(val, mu)
+        nmath_madd(sigma, val, mu)
     } else {
         /* closer than 0.075 from {0,1} boundary :
          *  r := log(p~);  p~ = min(p, 1-p) < 0.075 :  */
@@ -508,7 +507,7 @@ pub fn qnorm5_inner(p: f64, mu: f64, sigma: f64, lower_tail: bool, log_p: bool) 
             }
         }
         let val = if q < 0.0 { -val } else { val };
-        sigma.mul_add(val, mu)
+        nmath_madd(sigma, val, mu)
     }
 }
 
@@ -576,6 +575,22 @@ mod tests {
     // -----------------------------------------------------------------------
     // Normal distribution invariants
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn qnorm_as241_uses_target_contraction() {
+        // d-p-q-r-tst-2.R, qs[4] = 2^(3/8). Fix the lower-tail probability
+        // here to isolate AS 241 from libm rounding in pnorm and expm1.
+        let p = f64::from_bits(0x3fec_e290_840a_18d7);
+        let expected = if cfg!(any(
+            target_arch = "wasm32",
+            all(target_arch = "aarch64", target_os = "macos")
+        )) {
+            0x3ff4_bfda_d536_2a28
+        } else {
+            0x3ff4_bfda_d536_2a29
+        };
+        assert_eq!(qnorm5_inner(p, 0.0, 1.0, true, false).to_bits(), expected);
+    }
 
     /// pnorm(qnorm(p)) ≈ p  — CDF/quantile round-trip
     #[test]

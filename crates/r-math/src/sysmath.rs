@@ -262,6 +262,17 @@ pub(crate) fn c_madd(x: f64, y: f64, z: f64) -> f64 {
     }
 }
 
+/// NMath expressions where Wasm follows the arm64 oracle's contraction.
+/// Native builds follow the compiler used for their local GNU R.
+#[inline]
+pub(crate) fn nmath_madd(x: f64, y: f64, z: f64) -> f64 {
+    if cfg!(target_arch = "wasm32") {
+        fma(x, y, z)
+    } else {
+        c_madd(x, y, z)
+    }
+}
+
 #[inline]
 pub fn hypot(x: f64, y: f64) -> f64 {
     x.hypot(y)

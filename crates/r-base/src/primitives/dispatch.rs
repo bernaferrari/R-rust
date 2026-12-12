@@ -588,7 +588,7 @@ pub fn implicit_class_vector(
             Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => {
                 vec!["function".to_string()]
             }
-            Some(RObject::Pairlist { .. }) => vec!["pairlist".to_string()],
+            Some(RObject::Pairlist { .. }) => vec![types::type_name(heap, value).to_string()],
             Some(RObject::Nil) | None => vec!["NULL".to_string()],
             Some(RObject::Bytecode(_)) => vec!["bytecode".to_string()],
             Some(RObject::External(_)) => vec!["externalptr".to_string()],

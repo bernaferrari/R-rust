@@ -965,7 +965,7 @@ fn strwrap_decode_utf8(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
 /// GNU's `iconv(..., sub = "byte")` rendering for invalid UTF-8 input:
 /// valid sequences pass through unchanged while every invalid input byte
 /// appears as lowercase hexadecimal in angle brackets.
-fn strwrap_byte_substitute(bytes: &[u8]) -> String {
+pub(super) fn utf8_byte_substitute(bytes: &[u8]) -> String {
     let mut out = String::new();
     let mut pos = 0;
     while pos < bytes.len() {
@@ -992,7 +992,7 @@ fn strwrap_input_text(interner: &SymbolInterner, id: r_core::intern::InternedStr
     if interner.string_is_valid_utf8(id) {
         interner.string_text(id).to_string()
     } else {
-        strwrap_byte_substitute(interner.string_bytes(id))
+        utf8_byte_substitute(interner.string_bytes(id))
     }
 }
 

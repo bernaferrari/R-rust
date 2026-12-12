@@ -310,6 +310,9 @@ pub fn subset_primitive(
     {
         return Ok(result);
     }
+    if heap.is_dots(prepared_source) {
+        return Err(EvalError::TypeError("object of type '...' is not subsettable").into());
+    }
     let raw_count = raw_args(heap, args).len();
     if dispatch
         && raw_count >= 2
@@ -3139,6 +3142,9 @@ pub fn extract_primitive_with_dispatch(
     }
 
     let prepared = prepare_extract_call(heap, interner, args, caller_env)?;
+    if heap.is_dots(prepared_source) {
+        return Err(EvalError::TypeError("object of type '...' is not subsettable").into());
+    }
     let source = index_source(heap, prepared_source)?;
     let nsubs = prepared.subscripts.len();
     if nsubs == 0 {
@@ -3195,7 +3201,7 @@ pub fn extract_primitive_with_dispatch(
         }
         let sym = interner.intern_symbol(&key);
         return match r_core::env::lookup_in_frame(heap, source, sym) {
-            Some(binding) => read_binding(heap, interner, binding, caller_env),
+            Some(binding) => environment::extracted_binding(heap, interner, binding, caller_env),
             None => Ok(ValueId::NIL),
         };
     }

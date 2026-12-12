@@ -804,6 +804,7 @@ fn format_value_in_context(
             ));
             return out;
         }
+        RObject::Pairlist { .. } if heap.is_dots(value) => return "<...>".to_string(),
         RObject::Pairlist { .. } => {
             // GNU's printList recursion: tagged entries take `$name` headers,
             // untagged entries positional `[[i]]` headers, every element

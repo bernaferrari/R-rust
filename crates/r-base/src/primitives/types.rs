@@ -42,10 +42,13 @@ pub fn type_predicate_primitive(
                 | Some(RObject::Language { .. })
                 | Some(RObject::Expression(_))
         ),
-        IS_PAIRLIST => matches!(
-            object,
-            Some(RObject::Pairlist { .. }) | Some(RObject::Nil) | None
-        ),
+        IS_PAIRLIST => {
+            !heap.is_dots(operands[0])
+                && matches!(
+                    object,
+                    Some(RObject::Pairlist { .. }) | Some(RObject::Nil) | None
+                )
+        }
         IS_ATOMIC => matches!(
             object,
             Some(RObject::Altrep(_))
@@ -299,7 +302,7 @@ fn compare_identical(
     let same = |a, b| compare_identical(heap, interner, a, b, options, false);
     let left_flags = heap.get(left).map(|slot| slot.flags.s4);
     let right_flags = heap.get(right).map(|slot| slot.flags.s4);
-    if left_flags != right_flags {
+    if left_flags != right_flags || heap.is_dots(left) != heap.is_dots(right) {
         return false;
     }
     let attributes = |value, ignore_srcref| {
@@ -335,6 +338,11 @@ fn compare_identical(
         }
     };
     let payload_same = match (heap.object(left), heap.object(right)) {
+        // Captured dots can expose promise cells to identical(). Compare
+        // expressions without evaluating arguments or comparing caches.
+        (Some(RObject::Promise { expr: a, .. }), Some(RObject::Promise { expr: b, .. })) => {
+            same(*a, *b)
+        }
         (Some(RObject::Nil), Some(RObject::Nil)) => true,
         (Some(RObject::Logical(a)), Some(RObject::Logical(b))) => a == b,
         (Some(RObject::Integer(a)), Some(RObject::Integer(b))) => a == b,
@@ -663,6 +671,7 @@ pub(super) fn type_name(heap: &Heap, value: ValueId) -> &'static str {
         Some(RObject::Closure { .. }) => "closure",
         Some(RObject::Environment { .. }) => "environment",
         Some(RObject::Symbol { .. }) => "symbol",
+        Some(RObject::Pairlist { .. }) if heap.is_dots(value) => "...",
         Some(RObject::Pairlist { .. }) => "pairlist",
         Some(RObject::Language { .. }) => "language",
         Some(RObject::Promise { .. }) => "promise",

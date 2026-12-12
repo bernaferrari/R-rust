@@ -2439,6 +2439,9 @@ pub(super) fn deparse1_builtin(
     if operands.is_empty() {
         return Err(EvalError::TypeError("deparse requires an object").into());
     }
+    if heap.is_dots(operands[0]) {
+        return Err(EvalError::TypeError("unimplemented type '...' in 'deparse2buff'\n").into());
+    }
     let tagged = |name: &str| tags.iter().position(|tag| tag.as_deref() == Some(name));
     let positional = |index: usize| {
         (index < operands.len() && tags.get(index).and_then(|t| t.as_deref()).is_none())

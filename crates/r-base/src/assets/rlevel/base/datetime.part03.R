@@ -124,6 +124,12 @@ mean.difftime <- function (x, ...)
 `[.difftime` <- function(x, ..., drop = TRUE)
     .difftime(NextMethod("["), attr(x, "units"), oldClass(x))
 
+`[<-.difftime` <- function(x, i, value) {
+    if(inherits(value, "difftime") && !identical(units(x), units(value)))
+        units(value) <- units(x)
+    NextMethod("[<-")
+}
+
 diff.difftime <- function(x, ...)
     .difftime(NextMethod("diff"), attr(x, "units"), oldClass(x))
 

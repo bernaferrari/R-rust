@@ -29,7 +29,8 @@ pub fn factor_primitive(
     if args == ValueId::NIL {
         return finish_factor(heap, interner, Vec::new(), Vec::new(), false);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 1, &roots)?;
     if matches!(
         pairlist_parts(heap, args),
         Some((_, ValueId::NIL, ValueId::NIL))
@@ -175,7 +176,7 @@ pub fn factor_primitive(
     // empties included — exactly as GNU; otherwise levels derive sorted
     // from the data.
     let mut tagged_levels: Option<Vec<String>> = None;
-    let mut labels_arg: Option<Vec<String>> = None;
+    let mut labels_arg = None;
     let mut ordered = is_ordered_classed(heap, interner, operands[0]);
     // GNU's exclude semantics exactly: the tagged argument lists values
     // removed from the level set, NA excluded by default. exclude absent
@@ -243,13 +244,7 @@ pub fn factor_primitive(
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
             if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                labels_arg = Some(
-                    strings_of_value(heap, interner, v)
-                        .map_err(RSignal::from)?
-                        .iter()
-                        .map(|id| interner.string_text(*id).to_string())
-                        .collect(),
-                );
+                labels_arg = Some(strings_of_value(heap, interner, v)?);
             }
         }
         if (tag_name.as_deref() == Some("ordered")) || (tag_name.is_none() && positional == 5) {
@@ -473,15 +468,20 @@ pub fn factor_primitive(
     // GNU's labels lattice exactly: one label is a stem suffixed by the
     // level index; otherwise the width must equal the level width. Duplicate
     // labels collapse levels (via levels(f) <- labels in GNU factor.R).
-    let output_levels = if let Some(labels) = labels_arg {
+    // Explicit character labels are CHARSXPs. Converting them to display
+    // text would lose encoding marks and collapse distinct invalid bytes.
+    let labels = if let Some(labels) = labels_arg {
         if labels.len() == levels.len() {
-            let mut unique_labels: Vec<String> = Vec::with_capacity(labels.len());
+            let mut unique_labels = Vec::with_capacity(labels.len());
             let mut remap: Vec<i32> = Vec::with_capacity(labels.len());
-            for label in &labels {
-                if let Some(pos) = unique_labels.iter().position(|u| u == label) {
+            for label in labels {
+                if let Some(pos) = unique_labels
+                    .iter()
+                    .position(|&u| charsxp_identical(interner, u, label))
+                {
                     remap.push(pos as i32 + 1);
                 } else {
-                    unique_labels.push(label.clone());
+                    unique_labels.push(label);
                     remap.push(unique_labels.len() as i32);
                 }
             }
@@ -492,8 +492,9 @@ pub fn factor_primitive(
             }
             unique_labels
         } else if labels.len() == 1 {
+            let stem = interner.string_text(labels[0]).to_owned();
             (1..=levels.len())
-                .map(|i| format!("{}{}", labels[0], i))
+                .map(|i| interner.intern_string(&format!("{stem}{i}")))
                 .collect()
         } else {
             return Err(EvalError::Condition(format!(
@@ -505,11 +506,10 @@ pub fn factor_primitive(
         }
     } else {
         levels
+            .iter()
+            .map(|label| interner.intern_string(label))
+            .collect()
     };
-    let labels = output_levels
-        .iter()
-        .map(|label| interner.intern_string(label))
-        .collect();
     let factor = finish_factor(heap, interner, codes, labels, ordered)?;
     if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
         return Ok(copy_with_attrib(heap, interner, factor, "names", names)?);

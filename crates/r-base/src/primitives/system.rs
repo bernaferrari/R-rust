@@ -1723,6 +1723,9 @@ pub(super) fn virtual_dir_exists(heap: &Heap, path: &str) -> bool {
     if heap.io.browser_files_enabled {
         return r_core::vfile::browser_dir_exists(heap, path);
     }
+    if r_core::vfile::installed_directory(heap, path) {
+        return true;
+    }
     if heap.io.browser_files.is_empty() {
         return false;
     }

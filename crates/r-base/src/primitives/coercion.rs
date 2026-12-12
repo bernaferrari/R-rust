@@ -1133,6 +1133,11 @@ pub(super) fn as_list_builtin(
 }
 
 fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> EvalResult {
+    if heap.is_dots(v) {
+        return Err(
+            EvalError::TypeError("cannot coerce type '...' to vector of type 'list'").into(),
+        );
+    }
     // Language and pairlist chains flatten to their node cars with
     // names carried from the tags exactly as GNU's as.list; lists
     // pass through and atomic vectors become element lists.

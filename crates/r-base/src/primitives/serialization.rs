@@ -1171,6 +1171,7 @@ pub fn serialize_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let validation = heap.enter_opaque_primitive();
     let raw = raw_args(heap, args);
     let &[
         obj_expr,
@@ -1249,8 +1250,15 @@ pub fn serialize_primitive(
             EvalError::Condition("RBG1 does not support reference hooks".to_string()).into(),
         );
     }
+    // Only the destination must survive across the object expression.
+    // No connection borrow spans this evaluation, and format options are
+    // plain Rust values. The evaluator guards the call and argument list.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(connection);
+    drop(validation);
     // The object exactly once — after every option validated.
     let object = force_arg(heap, interner, obj_expr, caller_env)?;
+    let _encoding = heap.enter_opaque_primitive();
     let format = gnu_wire_format(ascii, xdr);
     let bytes =
         r_core::gnuser::encode_rds(heap, interner, object, format, version_num, &gnu_prim_name);
@@ -1324,6 +1332,9 @@ pub(super) fn dput_builtin(
     let file = force_if_promise(heap, interner, file)?;
     let opts_value = eval(heap, interner, raw[2], caller_env)?;
     let opts_value = force_if_promise(heap, interner, opts_value)?;
+    if heap.is_dots(x) {
+        return Err(EvalError::TypeError("unimplemented type '...' in 'deparse2buff'\n").into());
+    }
     // NULL control answers the plain SHOWATTRIBUTES bit exactly as
     // do_dput's isNull arm arranges.
     let opts = if matches!(heap.object(opts_value), Some(RObject::Nil) | None) {

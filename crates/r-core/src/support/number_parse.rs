@@ -333,6 +333,14 @@ mod tests {
             .collect()
     }
     #[test]
+    fn binary64_digit_accumulation_is_portable_even_on_extended_hosts() {
+        // Exercise the binary64 path directly under isolated Miri on x86 as well.
+        let parsed = parse_with::<f64>(b"9007199254740993", b'.', false, 0);
+        assert_eq!(parsed.consumed, 16);
+        assert_eq!(parsed.value, 9007199254740992.0);
+    }
+
+    #[test]
     fn gnu_number_prefix_preserves_abi_nan_payloads() {
         // Direct R_strtod5 controls from scripts/number_oracle.R, r90451.
         const QUIET: u64 = 0x7ff8_0000_0000_07a2;

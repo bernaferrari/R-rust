@@ -94,6 +94,9 @@ tryCatch <- function(expr, ..., finally) {
         }
         value <- doTryCatch(return(expr), name, parentenv, handler)
         cond <- value[[1L]]
+        ## The compiled base handler reports the failing invocation itself.
+        if (!is.function(value[[3L]]))
+            stop(simpleError("attempt to apply non-function", quote(value[[3L]](cond))))
         value[[3L]](cond)
     }
     if (!missing(finally)) on.exit(finally)

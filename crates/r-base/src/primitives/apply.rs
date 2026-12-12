@@ -6,46 +6,14 @@ pub fn apply_sequence_elements(
     interner: &mut SymbolInterner,
     x: ValueId,
 ) -> Result<Vec<ValueId>, RSignal> {
-    // Shape extraction first — the match borrows the heap immutably while
-    // symbol allocation borrows it mutably exactly as the lattice arranges.
-    let closure_parts = match heap.object(x) {
-        Some(RObject::Closure { formals, body, .. }) => Some((*formals, *body)),
-        _ => None,
-    };
-    if let Some((formals, body)) = closure_parts {
-        {
-            let mut out: Vec<ValueId> = Vec::new();
-            let mut cursor = formals;
-            while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
-                let (car, cdr) = (*car, *cdr);
-                // GNU's c(formals(x)) materialization exactly — the
-                // missing-default sentinel reads as the empty-name symbol
-                // once it leaves the pairlist lattice exactly as
-                // as.list.function arranges.
-                let entry = if car == ValueId::MISSING {
-                    let empty_name = interner.intern_symbol("");
-                    heap.alloc(RObject::Symbol {
-                        name: empty_name,
-                        value: ValueId::NIL,
-                        internal: ValueId::NIL,
-                    })
-                } else {
-                    car
-                };
-                out.push(entry);
-                if cdr == ValueId::NIL {
-                    break;
-                }
-                cursor = cdr;
-            }
-            out.push(body);
-            return Ok(out);
-        }
-    }
-    match heap.object(x) {
-        Some(RObject::Primitive(_)) => Ok(vec![heap.alloc(RObject::Nil)]),
-        _ => sequence_elements(heap, x),
-    }
+    let roots = heap.eval.eval_roots.frame();
+    let (mut plan, count) = r_core::apply::ApplyElements::prepare(heap, interner, x, &roots)?;
+    (0..count)
+        .map(|i| {
+            plan.extract(heap, interner, i)
+                .map(|value| roots.protect(value))
+        })
+        .collect()
 }
 
 pub fn apply_family(
@@ -54,106 +22,8 @@ pub fn apply_family(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let roots = heap.eval.eval_roots.frame();
-    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
-    let fun = roots.protect(r_core::apply::resolve_apply_function(
-        heap,
-        interner,
-        operands[1],
-        caller_env,
-    )?);
-    let x = roots.protect(r_core::apply::apply_input(heap, interner, operands[0])?);
-    let elements = apply_sequence_elements(heap, interner, x)?;
-    // GNU's variadic forwarding exactly — the trailing operands ride
-    // every application behind the element exactly as lapply's ...
-    // arranges, their tags carrying the named matching lattice.
-    let mut extra_nodes: Vec<(ValueId, ValueId)> = Vec::new();
-    {
-        let mut cursor = args;
-        let mut position = 0usize;
-        for _ in 0..100_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
-            let (car, tag, next) = match heap.object(cursor) {
-                Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-                _ => break,
-            };
-            position += 1;
-            if position > 2 {
-                let promise = if matches!(heap.object(car), Some(RObject::Promise { .. })) {
-                    car
-                } else {
-                    r_core::eval::new_promise(heap, car, caller_env)
-                };
-                extra_nodes.push((promise, tag));
-            }
-            cursor = next;
-        }
-    }
-    // Primitives and closures both apply through the shared value passing
-    // machinery exactly as GNU's lapplyFUN dispatches.
-    let closure_parts = match heap.object(fun) {
-        Some(RObject::Closure { formals, body, env }) => Some((*formals, *body, *env)),
-        _ => None,
-    };
-    let mut results = Vec::new();
-    for element in elements {
-        if let Some((formals, body, closure_env)) = closure_parts {
-            let forced = heap.alloc(RObject::Promise {
-                expr: element,
-                env: caller_env,
-                value: element,
-            });
-            let mut tail = ValueId::NIL;
-            for (extra, etag) in extra_nodes.iter().rev() {
-                tail = heap.alloc(RObject::Pairlist {
-                    car: *extra,
-                    cdr: tail,
-                    tag: *etag,
-                });
-            }
-            let arg_node = heap.alloc(RObject::Pairlist {
-                car: forced,
-                cdr: tail,
-                tag: ValueId::NIL,
-            });
-            let applied = r_core::eval::apply_closure_with_id(
-                heap,
-                interner,
-                formals,
-                body,
-                closure_env,
-                arg_node,
-                caller_env,
-                fun,
-            )?;
-            let applied = force_if_promise(heap, interner, applied)?;
-            results.push(applied);
-        } else {
-            results.push(apply_fun_to_extra(
-                heap,
-                interner,
-                fun,
-                element,
-                &extra_nodes,
-                caller_env,
-            )?);
-        }
-    }
-    // Iteration names ride the output exactly as GNU's apply family —
-    // pairlist inputs contribute their tags.
-    let iter_names = iteration_names_impl(heap, interner, x, false);
-    let list = heap.alloc(RObject::List(results));
-    if iter_names.is_empty() {
-        return Ok(list);
-    }
-    let names = iter_names
-        .iter()
-        .map(|n| interner.intern_string(n))
-        .collect();
-    let names = heap.alloc(RObject::String(names));
-    copy_with_attrib(heap, interner, list, "names", names).map_err(Into::into)
+    let call = heap.eval.primitive_call;
+    r_core::apply::lapply_form(heap, interner, args, caller_env, call)
 }
 
 /// GNU's factor-decode lattice exactly — factor-classed results simplify
@@ -2435,7 +2305,7 @@ pub(super) fn vapply_builtin(
                     use_names = !matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 0);
                 } else {
                     let lazy = r_core::eval::new_promise(heap, car, caller_env);
-                    extras.push((lazy, tag));
+                    extras.push((roots.protect(lazy), tag));
                 }
             }
             if cdr == ValueId::NIL {
@@ -2444,16 +2314,16 @@ pub(super) fn vapply_builtin(
             cursor = cdr;
         }
     }
-    let elements = apply_sequence_elements(heap, interner, x)?;
-    let mut results: Vec<ValueId> = Vec::with_capacity(elements.len());
-    for element in elements {
-        let applied = apply_fun_to_extra(heap, interner, fun, element, &extras, caller_env)?;
-        results.push(applied);
-    }
-    let names = get_attrib(heap, interner, x, "names");
+    let (mut plan, count) = r_core::apply::ApplyElements::prepare(heap, interner, x, &roots)?;
+    let mut results: Vec<ValueId> = Vec::with_capacity(count);
     let template_len = vector_length(heap, template).unwrap_or(1);
-    for (pos, result) in results.iter().enumerate() {
-        let len = vector_length(heap, *result).unwrap_or(1);
+    for pos in 0..count {
+        let element = plan.extract(heap, interner, pos)?;
+        let result = roots.protect(apply_fun_to_extra(
+            heap, interner, fun, element, &extras, caller_env,
+        )?);
+        results.push(result);
+        let len = vector_length(heap, result).unwrap_or(1);
         if len != template_len {
             return Err(EvalError::Condition(format!(
                 "values must be length {template_len}, but FUN(X[[{}]]) result is length {len}",
@@ -2462,6 +2332,7 @@ pub(super) fn vapply_builtin(
             .into());
         }
     }
+    let names = get_attrib(heap, interner, x, "names");
     // simplify2array's column-major lattice exactly: every application
     // contributes one column of template_len rows; a scalar template
     // remains a plain vector while longer templates carry

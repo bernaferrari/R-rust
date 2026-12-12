@@ -9,9 +9,7 @@
 //! boundary, so collection can fire mid-extent instead of vetoing for the
 //! whole dynamic extent. The forms here extend that treatment to:
 //!
-//! - `lapply(X, FUN, ...)` — the idiomatic iteration primitive. The opaque
-//!   registry implementation accumulates results and exploded elements in
-//!   Rust locals no tracer can see; this port preallocates the result list
+//! - `lapply(X, FUN, ...)` — preallocates the result list
 //!   in the heap (GNU's own arrangement), extracts elements lazily per
 //!   iteration exactly as GNU's lapply does, and roots the entire extent's
 //!   state in one scoped frame.
@@ -578,6 +576,81 @@ pub fn apply_input(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -
     force_if_promise(heap, interner, result)
 }
 
+/// After as.list(), a classed list may still provide its own [[ method.
+/// Iterate over the storage length, evaluating X[[i]] before each callback
+/// so side effects and failures have the same order as in GNU apply.c.
+pub struct ApplyElements {
+    plan: ElementPlan,
+    subscript: Option<(ValueId, ValueId, crate::intern::SymId)>,
+}
+
+impl ApplyElements {
+    /// The caller keeps `roots` alive throughout iteration.
+    pub fn prepare(
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        x: ValueId,
+        roots: &crate::roots::RootFrame,
+    ) -> Result<(Self, usize), RSignal> {
+        let (plan, count) = ElementPlan::analyze(heap, x)?;
+        roots.protect(x);
+        let subscript = if crate::attrib::get_attrib(heap, interner, x, "class").is_some() {
+            let base = heap
+                .packages
+                .base_namespace_id
+                .or(heap.packages.base_env_id)
+                .ok_or_else(|| EvalError::UnboundFunction("[[".into()))?;
+            let env = roots.protect(crate::env::new_environment(heap, base));
+            let name = interner.intern_symbol("X");
+            let index = interner.intern_symbol("i");
+            crate::env::define(heap, env, name, x)
+                .map_err(|_| EvalError::UnboundVariable("X".into()))?;
+            let mut args = ValueId::NIL;
+            for sym in [index, name] {
+                let car = heap.install_symbol_object(sym, ValueId::NIL, ValueId::NIL);
+                args = heap.alloc(RObject::Pairlist {
+                    car,
+                    cdr: args,
+                    tag: ValueId::NIL,
+                });
+            }
+            let head = heap.install_symbol_object(
+                interner.intern_symbol("[["),
+                ValueId::NIL,
+                ValueId::NIL,
+            );
+            let call = roots.protect(heap.alloc(RObject::Language {
+                car: head,
+                cdr: args,
+                tag: ValueId::NIL,
+            }));
+            Some((call, env, index))
+        } else {
+            None
+        };
+        Ok((Self { plan, subscript }, count))
+    }
+
+    pub fn extract(
+        &mut self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        index: usize,
+    ) -> EvalResult {
+        let Some((call, env, sym)) = self.subscript else {
+            return Ok(self.plan.extract(heap, interner, index));
+        };
+        let i = match i32::try_from(index + 1) {
+            Ok(i) => heap.alloc(RObject::Integer(vec![i])),
+            Err(_) => heap.alloc(RObject::Real(vec![(index + 1) as f64])),
+        };
+        crate::env::define(heap, env, sym, i)
+            .map_err(|_| EvalError::UnboundVariable("i".into()))?;
+        let value = eval(heap, interner, call, env)?;
+        force_if_promise(heap, interner, value)
+    }
+}
+
 /// The lapply extent proper — outlined from the attribution wrapper so the
 /// restore discipline reads exactly as the dispatch lattice's own.
 fn lapply_extent(
@@ -641,7 +714,7 @@ fn lapply_extent(
     // Validate and measure the input upfront — the type error fires before
     // any application exactly as the eager lattice arranged — then extract
     // lazily per element.
-    let (mut plan, count) = ElementPlan::analyze(heap, x)?;
+    let (mut plan, count) = ApplyElements::prepare(heap, interner, x, frame)?;
     // Primitives and closures both apply through the shared value passing
     // machinery exactly as GNU's lapplyFUN dispatches.
     let closure_parts = match heap.object(fun) {
@@ -663,8 +736,9 @@ fn lapply_extent(
         // Give the ordinary activation its first call, including promise
         // forcing, before reading the bindings for the batch.
         if index == 1
+            && plan.subscript.is_none()
             && matches!(
-                plan,
+                plan.plan,
                 ElementPlan::AtomicInteger(_) | ElementPlan::AtomicReal(_)
             )
         {
@@ -679,7 +753,7 @@ fn lapply_extent(
         } else {
             // The fallback can run user code and change any guarded binding.
             numeric_callback = None;
-            let element = plan.extract(heap, interner, index);
+            let element = plan.extract(heap, interner, index)?;
             if let Some((formals, body, closure_env)) = closure_parts {
                 let forced = heap.alloc(RObject::Promise {
                     expr: element,

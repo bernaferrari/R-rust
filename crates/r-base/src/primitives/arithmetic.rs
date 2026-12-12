@@ -41,6 +41,23 @@ fn eval_ops_operands(
     Ok(operands)
 }
 
+/// Ops.difftime compares durations in seconds. Its mixed-unit sums and
+/// differences use the same conversion. Keep names and dimensions for
+/// the subsequent binary operation and propagate integer NA as NA_real_.
+fn difftime_seconds(heap: &mut Heap, interner: &SymbolInterner, value: ValueId) -> EvalResult {
+    let scale = unit_seconds(&difftime_units(heap, interner, value));
+    if scale == 1.0 {
+        return Ok(value);
+    }
+    let mut values = numeric_input(heap, value)?.into_reals().into_owned();
+    for x in &mut values {
+        *x *= scale;
+    }
+    let scaled = heap.alloc(RObject::Real(values));
+    copy_shallow_attributes(heap, value, scaled);
+    Ok(scaled)
+}
+
 pub fn arithmetic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -219,11 +236,6 @@ pub fn arithmetic(
             *operand = ct;
         }
     }
-    // The datetime operand lattice: difftime operands rescale into the
-    // target unit of the operation — seconds against POSIXct, days
-    // against Dates — and difftime-difftime pairs convert into their
-    // finer unit, shedding class so the fold sees bare numerics exactly
-    // as GNU's arithmetic methods arrange.
     // GNU's Ops.factor routing exactly — arithmetic on a factor dispatches
     // to the group method exactly as the class lattice arranges, the call
     // carrying the raw expressions exactly as the attribution arranges.
@@ -262,72 +274,80 @@ pub fn arithmetic(
     let right_posix = right_classed && is_posixct_classed(heap, interner, operands[1]);
     let left_dt = left_classed && is_difftime_classed(heap, interner, operands[0]);
     let right_dt = right_classed && is_difftime_classed(heap, interner, operands[1]);
-    let left_dt_units = if left_dt {
-        difftime_units(heap, interner, operands[0])
-    } else {
-        String::new()
-    };
-    let right_dt_units = if right_dt {
-        difftime_units(heap, interner, operands[1])
-    } else {
-        String::new()
-    };
-    // Convert a difftime operand into the given unit count, as a bare
-    // numeric — the class sheds exactly as the method dispatch does.
-    let convert_difftime =
-        |heap: &mut Heap, interner: &SymbolInterner, v: ValueId, target_secs: f64| -> ValueId {
-            let units = difftime_units(heap, interner, v);
-            let factor = unit_seconds(&units) / target_secs;
-            let scaled: Vec<f64> = match heap.object(v) {
-                Some(RObject::Real(vals)) => vals.iter().map(|x| x * factor).collect(),
-                Some(RObject::Integer(vals)) => vals.iter().map(|&x| x as f64 * factor).collect(),
-                _ => return v,
-            };
-            heap.alloc(RObject::Real(scaled))
-        };
-    let dt_pair = left_dt && right_dt && matches!(op, ADD | SUB);
-    let dt_pair_units = if dt_pair {
-        // The finer unit wins — the smaller seconds-per-unit exactly as
-        // GNU's mixed-unit conversion.
-        if unit_seconds(&left_dt_units) <= unit_seconds(&right_dt_units) {
-            left_dt_units.as_str()
-        } else {
-            right_dt_units.as_str()
-        }
-    } else {
-        "secs"
-    };
-    let operands = {
-        let mut ops = operands;
-        if matches!(op, ADD | SUB) {
-            if left_posix || right_posix {
-                if left_dt {
-                    let c = convert_difftime(heap, interner, ops[0], 1.0);
-                    ops[0] = c;
-                }
-                if right_dt {
-                    let c = convert_difftime(heap, interner, ops[1], 1.0);
-                    ops[1] = c;
-                }
-            } else if left_date || right_date {
-                if left_dt {
-                    let c = convert_difftime(heap, interner, ops[0], 86400.0);
-                    ops[0] = c;
-                }
-                if right_dt {
-                    let c = convert_difftime(heap, interner, ops[1], 86400.0);
-                    ops[1] = c;
-                }
-            } else if dt_pair {
-                let target = unit_seconds(dt_pair_units);
-                let c0 = convert_difftime(heap, interner, ops[0], target);
-                ops[0] = c0;
-                let c1 = convert_difftime(heap, interner, ops[1], target);
-                ops[1] = c1;
+    let duration = (left_dt || right_dt) && !(left_date || right_date || left_posix || right_posix);
+    let duration_units = if duration {
+        match op {
+            DIV if right_dt => {
+                return Err(EvalError::Condition(
+                    "second argument of / cannot be a \"difftime\" object".into(),
+                )
+                .into());
+            }
+            MUL if left_dt && right_dt => {
+                return Err(EvalError::Condition(
+                    "both arguments of * cannot be \"difftime\" objects".into(),
+                )
+                .into());
+            }
+            ADD | SUB | MUL | DIV => {}
+            _ => {
+                return Err(EvalError::Condition(format!(
+                    "'{}' not defined for \"difftime\" objects",
+                    dispatch::ops_generic_name(op)
+                ))
+                .into());
             }
         }
-        ops
+        let first = if left_dt { operands[0] } else { operands[1] };
+        let units = difftime_units(heap, interner, first);
+        if left_dt && right_dt && units != difftime_units(heap, interner, operands[1]) {
+            for value in &mut operands {
+                *value = difftime_seconds(heap, interner, *value)?;
+                roots.protect(*value);
+            }
+            Some("secs".to_owned())
+        } else {
+            Some(units)
+        }
+    } else {
+        None
     };
+    // .difftime() sets class and units on the arithmetic result, including
+    // when a longer numeric vector supplied its attributes or it is empty.
+    let finish = |heap: &mut Heap, interner: &mut SymbolInterner, result: ValueId| {
+        if let Some(units) = duration_units {
+            let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
+            let units = heap.alloc(RObject::String(vec![interner.intern_string(&units)]));
+            install_attribute_in_place(heap, interner, result, "class", class);
+            install_attribute_in_place(heap, interner, result, "units", units);
+        }
+        result
+    };
+    // Date methods round durations to whole days (ties to even) before
+    // adding or subtracting them. POSIXt retains fractional seconds.
+    if (left_dt || right_dt) && !duration && matches!(op, ADD | SUB) {
+        let value = if left_dt {
+            &mut operands[0]
+        } else {
+            &mut operands[1]
+        };
+        let seconds = unit_seconds(&difftime_units(heap, interner, *value));
+        let mut values = numeric_input(heap, *value)?.into_reals().into_owned();
+        for x in &mut values {
+            if left_posix || right_posix {
+                *x *= seconds;
+            } else {
+                let days = if seconds < 86400.0 {
+                    *x / (86400.0 / seconds)
+                } else {
+                    *x * (seconds / 86400.0)
+                };
+                *x = days.round_ties_even();
+            }
+        }
+        *value = heap.alloc(RObject::Real(values));
+        roots.protect(*value);
+    }
     // GNU's R_binary pre-pass exactly: once both operands are known to be
     // arithmetic types, length-one arrays shed their dimension against a
     // vector operand, conformability and time-series lengths are checked,
@@ -353,7 +373,8 @@ pub fn arithmetic(
     let complex_involved = matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
         || matches!(heap.object(operands[1]), Some(RObject::Complex(_)));
     if complex_involved {
-        return complex_arithmetic(heap, interner, op, operands[0], operands[1]);
+        let result = complex_arithmetic(heap, interner, op, operands[0], operands[1])?;
+        return Ok(finish(heap, interner, result));
     }
     let left = numeric_input(heap, operands[0]).map_err(RSignal::from)?;
     let right = numeric_input(heap, operands[1]).map_err(RSignal::from)?;
@@ -429,13 +450,9 @@ pub fn arithmetic(
                     call,
                 )?;
             }
-            Ok(propagate_arithmetic_attributes(
-                heap,
-                interner,
-                operands[0],
-                operands[1],
-                result,
-            ))
+            let result =
+                propagate_arithmetic_attributes(heap, interner, operands[0], operands[1], result);
+            Ok(finish(heap, interner, result))
         }
         (a, b) => {
             let left_reals = a.into_reals();
@@ -481,46 +498,6 @@ pub fn arithmetic(
                 MOD => "%%",
                 _ => "op",
             };
-            // difftime arithmetic: pairs in +/- already folded in their
-            // finer unit — stamp the class back with that unit. Scaling
-            // by a plain number keeps the difftime and its units exactly
-            // as GNU; difftime*difftime and division-by-difftime error.
-            if left_dt && right_dt && op == DIV {
-                return Err(EvalError::Condition(
-                    "second argument of / cannot be a \"difftime\" object".to_string(),
-                )
-                .into());
-            }
-            if left_dt && right_dt && op != ADD && op != SUB {
-                return Err(EvalError::Condition(format!(
-                    "both arguments of {op_text} cannot be \"difftime\" objects"
-                ))
-                .into());
-            }
-            if dt_pair {
-                let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
-                let units =
-                    heap.alloc(RObject::String(vec![interner.intern_string(dt_pair_units)]));
-                let stripped = strip_all_attributes(heap, result);
-                let with_class = copy_with_attrib(heap, interner, stripped, "class", class)
-                    .map_err(RSignal::from)?;
-                return copy_with_attrib(heap, interner, with_class, "units", units)
-                    .map_err(RSignal::from);
-            }
-            if (left_dt || right_dt) && matches!(op, MUL | DIV) {
-                let units_text = if left_dt {
-                    &left_dt_units
-                } else {
-                    &right_dt_units
-                };
-                let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
-                let units = heap.alloc(RObject::String(vec![interner.intern_string(units_text)]));
-                let stripped = strip_all_attributes(heap, result);
-                let with_class = copy_with_attrib(heap, interner, stripped, "class", class)
-                    .map_err(RSignal::from)?;
-                return copy_with_attrib(heap, interner, with_class, "units", units)
-                    .map_err(RSignal::from);
-            }
             // POSIXct mirrors the Date matrix exactly, in seconds, with
             // POSIXt in the message text precisely as GNU's method.
             if left_posix && right_posix && op != SUB {
@@ -620,7 +597,7 @@ pub fn arithmetic(
                 return copy_with_attrib(heap, interner, with_class, "units", units)
                     .map_err(RSignal::from);
             }
-            Ok(result)
+            Ok(finish(heap, interner, result))
         }
     }
 }
@@ -1685,6 +1662,7 @@ fn comparison_inner(
         }
         ops
     };
+    let converted_roots = heap.eval.eval_roots.frame();
     // GNU Ops.difftime: only rescale to seconds when BOTH operands are
     // difftime; comparing a difftime against a plain numeric compares
     // the unscaled numeric values directly.
@@ -1694,17 +1672,8 @@ fn comparison_inner(
             && is_difftime_classed(heap, interner, ops[1])
         {
             for op in ops.iter_mut() {
-                let factor = unit_seconds(&difftime_units(heap, interner, *op));
-                let scaled: Vec<f64> = match heap.object(*op) {
-                    Some(RObject::Real(vals)) => vals.iter().map(|x| x * factor).collect(),
-                    Some(RObject::Integer(vals)) => {
-                        vals.iter().map(|&x| x as f64 * factor).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                if !scaled.is_empty() {
-                    *op = heap.alloc(RObject::Real(scaled));
-                }
+                *op = difftime_seconds(heap, interner, *op)?;
+                converted_roots.protect(*op);
             }
         }
         ops
@@ -4236,6 +4205,21 @@ pub fn sign_primitive(
     Ok(shallow_duplicate_attrib(heap, result, operands[0]))
 }
 
+// In seq.c the scaled interpolation is a single C expression, unlike
+// seq.default's separate vector multiply and add. The pinned arm64 build
+// contracts it to an FMA, including at cancellation near zero.
+fn scaled_seq_point(start: f64, step: f64, index: usize) -> f64 {
+    let x = start / 4.0;
+    let by = step / 4.0;
+    let i = index as f64;
+    let value = if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+        i.mul_add(by, x)
+    } else {
+        x + i * by
+    };
+    value * 4.0
+}
+
 /// seq.int — GNU's three forms relevant here: (from, to, by) stepped
 /// sequences and the single-argument form descending to seq_len behavior.
 pub fn seq_int_primitive(
@@ -4356,7 +4340,7 @@ pub fn seq_int_primitive(
             } else if interpolate && i == n - 1 {
                 last
             } else if interpolate && !delta.is_finite() {
-                (first / 4.0 + i as f64 * (step / 4.0)) * 4.0
+                scaled_seq_point(first, step, i)
             } else {
                 first + i as f64 * step
             }
@@ -4485,7 +4469,7 @@ pub fn seq_int_primitive(
             if delta.is_finite() {
                 start + i as f64 * by
             } else {
-                (start / 4.0 + i as f64 * (by / 4.0)) * 4.0
+                scaled_seq_point(start, by, i)
             }
         })
         .collect();

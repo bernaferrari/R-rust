@@ -98,9 +98,30 @@ impl<'a> Listing<'a> {
         // exposing a host directory for their virtual prefixes.
         let base = format!("{}/", root.trim_end_matches('/'));
         let heap = self.heap;
-        for key in heap.io.browser_files.keys() {
+        if vfile::installed_directory(heap, root) {
+            found = true;
+        }
+        for (key, directory) in heap
+            .io
+            .browser_files
+            .keys()
+            .map(|key| (key.as_str(), false))
+            .chain(
+                heap.io
+                    .browser_directories
+                    .iter()
+                    .map(|key| (key.as_str(), true)),
+            )
+        {
+            let Some(base) = (if directory {
+                base.strip_prefix('/')
+            } else {
+                Some(base.as_str())
+            }) else {
+                continue;
+            };
             self.visit()?;
-            let Some(relative) = key.strip_prefix(&base) else {
+            let Some(relative) = key.strip_prefix(base) else {
                 continue;
             };
             found = true;
@@ -114,7 +135,7 @@ impl<'a> Listing<'a> {
                     path.push('/');
                 }
                 path.push_str(name);
-                if select(name, parts.peek().is_some()) {
+                if select(name, directory || parts.peek().is_some()) {
                     self.push(root, &path)?;
                 }
                 if !self.recursive {

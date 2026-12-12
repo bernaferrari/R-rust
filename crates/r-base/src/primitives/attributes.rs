@@ -1066,7 +1066,7 @@ pub(super) fn data_class(
             Some(RObject::Symbol { .. }) => "name",
             Some(RObject::Environment { .. }) => "environment",
             Some(RObject::Closure { .. } | RObject::Primitive(_)) => "function",
-            Some(RObject::Pairlist { .. }) => "pairlist",
+            Some(RObject::Pairlist { .. }) => types::type_name(heap, value),
             Some(RObject::Language { car, .. }) => match heap.object(*car) {
                 Some(RObject::Symbol { name, .. }) => match interner.symbol_name(*name) {
                     "if" | "for" | "while" | "=" | "<-" | "(" | "{" => interner.symbol_name(*name),
@@ -1446,7 +1446,9 @@ pub fn attributes_primitive(
         .unwrap_or(ValueId::NIL);
     let mut values: Vec<ValueId> = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    if matches!(heap.object(operands[0]), Some(RObject::Pairlist { .. })) {
+    if !heap.is_dots(operands[0])
+        && matches!(heap.object(operands[0]), Some(RObject::Pairlist { .. }))
+    {
         let tags = raw_names(heap, interner, operands[0])?;
         if tags != ValueId::NIL {
             names.push("names".to_string());

@@ -378,6 +378,8 @@ pub(crate) fn signal_eval_error(
             let message: &str = match other {
                 EvalError::Condition(text) => text,
                 EvalError::TypeError(text) => text,
+                EvalError::NotCallable => crate::diagnostic::NOT_CALLABLE,
+                EvalError::RecursiveForcing => crate::diagnostic::RECURSIVE_FORCING,
                 other => {
                     fallback = format!("{other:?}");
                     &fallback

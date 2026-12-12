@@ -1235,22 +1235,19 @@ pub fn render_eval_error(signal: &RSignal) -> String {
             r_core::diagnostic::unbound_function(name).concat()
         }
         RSignal::Error(r_core::eval::EvalError::NotCallable) => {
-            "attempt to apply non-function".to_string()
+            r_core::diagnostic::NOT_CALLABLE.to_string()
         }
         RSignal::Error(r_core::eval::EvalError::MissingArgument(name))
         | RSignal::Error(r_core::eval::EvalError::GetMissingArgument(name)) => {
             r_core::diagnostic::missing_argument(name).concat()
         }
         RSignal::Error(r_core::eval::EvalError::RecursiveForcing) => {
-            "promise already under evaluation: recursive default argument reference or earlier problems?"
-                .to_string()
+            r_core::diagnostic::RECURSIVE_FORCING.to_string()
         }
         RSignal::Error(r_core::eval::EvalError::UnsupportedForm(form)) => {
             format!("unsupported form: {form}")
         }
-        RSignal::Error(r_core::eval::EvalError::TypeError(message)) => {
-            message.to_string()
-        }
+        RSignal::Error(r_core::eval::EvalError::TypeError(message)) => message.to_string(),
         RSignal::Error(r_core::eval::EvalError::Condition(message)) => message.clone(),
         RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => {
             // The host projection escapes invalid bytes explicitly exactly
@@ -1285,6 +1282,14 @@ fn provision_baked_package_files(heap: &mut Heap) {
             .browser_files
             .insert(key.clone(), description.as_bytes().to_vec());
         heap.io.runtime_resource_keys.insert(key);
+    }
+    // These installed directories are empty in the pinned build. They
+    // cannot be reconstructed from the file keys as other directories are.
+    for package in ["stats", "utils"] {
+        let root = crate::assets::BAKED_LIBRARY_ROOT.trim_start_matches('/');
+        heap.io
+            .browser_directories
+            .insert(format!("{root}/{package}/doc"));
     }
     for &(package, resource, bytes) in crate::assets::BAKED_PACKAGE_FILES {
         let key = format!("{}/{package}/{resource}", crate::assets::BAKED_LIBRARY_ROOT);
@@ -1585,6 +1590,7 @@ loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
 isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
 ", include_str!("assets/library.R"), "
 identity <- function(x) x
+dontCheck <- identity
 cbind <- function(..., deparse.level = 1) .Internal(cbind(deparse.level, ...))
 rbind <- function(..., deparse.level = 1) .Internal(rbind(deparse.level, ...))
 summary <- function(object, ...) .Internal(summary(object, ...))
