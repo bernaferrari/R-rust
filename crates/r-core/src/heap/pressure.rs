@@ -3,6 +3,28 @@
 use super::Heap;
 
 impl Heap {
+    /// Cooperative cancellation for long-running numerical routines.
+    pub fn check_numerical_limits(&self) -> Result<(), crate::eval::EvalError> {
+        if self
+            .limits
+            .cancellation
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Err(crate::eval::EvalError::TypeError("operation cancelled"));
+        }
+        if self
+            .limits
+            .eval_deadline
+            .is_some_and(|t| web_time::Instant::now() >= t)
+        {
+            return Err(crate::eval::EvalError::TypeError(
+                "evaluation time limit exceeded",
+            ));
+        }
+        Ok(())
+    }
+
     /// High-water mark of simultaneously live slots since the last reset.
     pub fn peak_live_count(&self) -> usize {
         self.arena.peak_live_count

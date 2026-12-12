@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) mod nnet;
+
 fn value_pairlist(heap: &mut Heap, values: &[ValueId]) -> ValueId {
     let mut out = ValueId::NIL;
     for value in values.iter().rev() {
@@ -2262,17 +2264,30 @@ pub fn foreign_interface_stub(
                             | "kmeans_Lloyd"
                             | "kmeans_MacQueen"
                     ))
+                    || (registration.package == "nnet" && registration.interface == "C")
                     || (registration.package == "tools" && registration.symbol == "Renctest"))
             {
                 let (native_tagged, naok) =
                     strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
+                let roots = heap.eval.eval_roots.frame();
                 let mut values = Vec::new();
                 for (expr, _) in &native_tagged {
                     let value = eval(heap, interner, *expr, caller_env)?;
-                    values.push(force_if_promise(heap, interner, value)?);
+                    let forced = force_if_promise(heap, interner, value)?;
+                    roots.protect(forced);
+                    values.push(r_core::prim::materialize_operand(heap, forced)?);
                 }
                 if !naok {
                     check_dotcode_na(heap, &values)?;
+                }
+                if registration.package == "nnet" {
+                    return nnet::call(
+                        heap,
+                        interner,
+                        &native_tagged,
+                        &values,
+                        registration.symbol,
+                    );
                 }
                 if registration.package == "tools" && registration.symbol == "Renctest" {
                     return renctest_c_native_adapter(heap, interner, &native_tagged, &values);

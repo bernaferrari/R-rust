@@ -5,8 +5,17 @@ analysis with behavior they can verify against GNU R. The versioned inventory
 includes file and package workflows alongside statistical checks.
 [Workflow inventory](../tests/everyday-analysis/workflows.json)
 
-Version 1 has 20 workflows. The 90% checkpoint requires at least 18 passing
-workflows on each target. The 95% checkpoint requires 19. Every declared
+Version 2 adds a multinomial fit with nnet 7.3-21 to the original 20
+workflows. Run it with `--workflow package-nnet`. GNU R installs the
+pinned CRAN archive. Native Rport and Wasm load the same R sources
+and use session-local Rust implementations of the seven registered
+routines. The comparison includes convergence, deviance, three
+class predictions and all 450 fitted probabilities to eight decimal
+places. This covers a specific package version and analysis. Arbitrary
+shared libraries remain unsupported.
+
+Of 21 workflows, 19 must pass on each target to reach 90% and 20 to
+reach 95%. Every declared
 workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.

@@ -21,7 +21,7 @@ from everyday_report import EXPECTED_FIGURE, FORECASTS, OUTPUTS, PHASES, inspect
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/everyday-analysis/sessions'
-SOURCE_PACKAGE_WORKFLOWS = ('package-native-code', 'package-wrangling', 'package-plotting')
+SOURCE_PACKAGE_WORKFLOWS = ('package-native-code', 'package-nnet', 'package-wrangling', 'package-plotting')
 
 
 def configure_environment():

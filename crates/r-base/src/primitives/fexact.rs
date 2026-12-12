@@ -132,24 +132,6 @@ fn hybrid_offset(
     Some((df, offset))
 }
 
-fn check_limits(heap: &Heap) -> Result<(), EvalError> {
-    if heap
-        .limits
-        .cancellation
-        .as_ref()
-        .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
-    {
-        return Err(EvalError::TypeError("operation cancelled"));
-    }
-    if heap
-        .limits
-        .eval_deadline
-        .is_some_and(|t| web_time::Instant::now() >= t)
-    {
-        return Err(EvalError::TypeError("evaluation time limit exceeded"));
-    }
-    Ok(())
-}
 // Only approximate subtrees with completions on both sides of the
 // observed statistic. A second network keeps just the shortest and
 // longest path to each node, so this pass needs no path frequencies.
@@ -175,7 +157,7 @@ fn bounds(
                 &mut |values| {
                     edges += 1;
                     if edges.is_multiple_of(1024) {
-                        check_limits(heap)?;
+                        heap.check_numerical_limits()?;
                     }
                     let edge = log_multinomial(fact, c, values);
                     for ((r, &m), &v) in residual.iter_mut().zip(&margins).zip(values) {
@@ -283,7 +265,7 @@ fn network(
             allocations(&margins, c, total + c, &mut column, &mut |values| {
                 edges += 1;
                 if edges.is_multiple_of(1024) {
-                    check_limits(heap)?;
+                    heap.check_numerical_limits()?;
                 }
                 for ((r, &m), &v) in residual.iter_mut().zip(&margins).zip(values) {
                     *r = m - v;
@@ -300,7 +282,7 @@ fn network(
                 };
                 for (path_index, &(past, count)) in paths.0.iter().enumerate() {
                     if path_index > 0 && path_index.is_multiple_of(1024) {
-                        check_limits(heap)?;
+                        heap.check_numerical_limits()?;
                     }
                     let length = past + edge;
                     // Every completion has weight at least one and at most

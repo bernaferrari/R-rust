@@ -219,6 +219,7 @@ struct Directives {
 }
 
 struct DynlibDirective {
+    name: Option<String>,
     registration: bool,
 }
 
@@ -270,6 +271,8 @@ fn directives(
         };
         let directive = interner.symbol_name(*name).to_owned();
         if directive == "useDynLib" {
+            let name = pairlist_parts(heap, *cdr)
+                .and_then(|(arg, _, _)| namespace_atom_text(heap, interner, arg));
             let mut registration = false;
             let mut args = *cdr;
             while let Some((arg, next, tag)) = pairlist_parts(heap, args) {
@@ -278,7 +281,7 @@ fn directives(
                 }
                 args = next;
             }
-            result.dynlibs.push(DynlibDirective { registration });
+            result.dynlibs.push(DynlibDirective { name, registration });
             continue;
         }
         if !matches!(
@@ -610,10 +613,9 @@ fn load(
         .ok_or(EvalError::TypeError("missing or invalid package Version"))?;
     check_version(package, version, requirement, false)?;
     let kernsmooth = package == "KernSmooth" && version == "2.23-27";
-    // Base-package compiled code is not a host dlopen in the pure world;
-    // splines is supported through its two registered kernels mirrored in
-    // native_inventory.rs. Other NeedsCompilation packages still fail closed.
-    let supported_compiled = kernsmooth || (package == "splines" && version == "4.7.0");
+    let nnet = package == "nnet" && version == "7.3-21";
+    // Only versions with checked Rust adapters may declare compiled code.
+    let supported_compiled = kernsmooth || nnet || (package == "splines" && version == "4.7.0");
     for dependency in dependencies(fields.get("Depends")) {
         if dependency.package == "R"
             && let Some((op, required)) = dependency.requirement
@@ -670,15 +672,30 @@ fn load(
     let mut exports = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(exports);
 
-    if kernsmooth {
-        let registration = crate::native_inventory::NativeRoutineRegistration {
+    if nnet
+        && !directives.as_ref().is_some_and(|d| {
+            d.dynlibs
+                .iter()
+                .any(|lib| lib.registration && lib.name.as_deref() == Some(package))
+        })
+    {
+        return Err(EvalError::TypeError("nnet requires registered routines").into());
+    }
+    let extra = if nnet {
+        super::super::foreign::nnet::ROUTINES
+    } else if kernsmooth {
+        &[crate::native_inventory::NativeRoutineRegistration {
             package: "KernSmooth",
             binding: "F_linbin",
             symbol: "linbin",
             interface: "Fortran",
             arity: 7,
-        };
-        let binding = crate::packages::make_native_symbol_object(heap, interner, &registration);
+        }][..]
+    } else {
+        &[]
+    };
+    for registration in extra {
+        let binding = crate::packages::make_native_symbol_object(heap, interner, registration);
         env::define(
             heap,
             namespace,

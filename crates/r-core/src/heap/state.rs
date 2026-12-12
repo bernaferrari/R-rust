@@ -505,6 +505,10 @@ pub struct PackageState {
     /// Session-owned .Devices pairlist. Updating it never mutates a
     /// replacement supplied by user code through an unlocked base binding.
     pub device_list: Option<crate::id::ValueId>,
+    /// Parameters of the active nnet model, retained only until unset.
+    pub nnet_layout: Option<[crate::id::ValueId; 8]>,
+    /// Row count, training matrix and case weights used by VR_dfunc.
+    pub nnet_training: Option<[crate::id::ValueId; 3]>,
     /// The loaded-package registry — package name to namespace
     /// environment exactly as GNU's loadedNamespaces. Synthetic
     /// registration seeds it today; RBG1 asset loading supplies

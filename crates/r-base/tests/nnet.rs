@@ -1,0 +1,87 @@
+#![forbid(unsafe_code)]
+
+use r_base::session::Session;
+
+// Minimal namespace for exercising the registered interface directly.
+// The everyday analysis workflow separately runs the original CRAN archive.
+fn session(version: &str, library: &str) -> Session {
+    let mut s = Session::new();
+    s.heap.io.browser_files_enabled = true;
+    for (name, text) in [
+        (
+            "DESCRIPTION",
+            format!("Package: nnet\nVersion: {version}\nNeedsCompilation: yes\n"),
+        ),
+        (
+            "NAMESPACE",
+            format!("useDynLib({library}, .registration=TRUE)\nexport(symbol)\n"),
+        ),
+        (
+            "R/lookup.R",
+            "symbol <- function(name) get(name, asNamespace('nnet'))\n".to_string(),
+        ),
+    ] {
+        r_core::vfile::import_browser_file(
+            &mut s.heap,
+            &format!("library/nnet/{name}"),
+            text.into_bytes(),
+        )
+        .unwrap();
+    }
+    s.eval_script(".libPaths('/library')").unwrap();
+    s
+}
+
+const LOAD: &str = r#"
+library(nnet)
+reject <- function(expr) inherits(try(expr, silent=TRUE), "try-error")
+setup <- symbol("VR_set_net")
+predictor <- symbol("VR_nntest")
+unset <- symbol("VR_unset_net")
+predict_one <- function() .C(predictor,3L,c(1,2,3),result=double(3),c(-2,3))$result
+"#;
+
+#[test]
+fn model_survives_gc_and_failed_requests_but_does_not_cross_sessions() {
+    let mut a = session("7.3-21", "nnet");
+    let mut b = session("7.3-21", "nnet");
+    a.eval_script(LOAD).unwrap();
+    b.eval_script(LOAD).unwrap();
+    a.eval_script(
+        r#"
+        invisible(.C(setup, c(1L,0L,1L),c(0L,0L,0L,2L),c(0L,1L),c(0,0),2L,0L,0L,0L))
+        invisible(gc())
+        stopifnot(identical(predict_one(),c(1,4,7)))
+    "#,
+    )
+    .unwrap();
+    b.eval_script("stopifnot(reject(predict_one())); invisible(.C(unset))")
+        .unwrap();
+    a.eval_script(
+        r#"
+        stopifnot(reject(.C(setup, c(1L,0L,1L),c(0L,0L,0L,2L),c(0L,2L),c(0,0),2L,0L,0L,0L)),
+                  reject(.C(predictor,3L,1.0,double(3),c(-2,3))),
+                  reject(.C(predictor,3L,c(1,2,3),double(2),c(-2,3))),
+                  reject(.C(predictor,3L,c(1,2,3),double(3),c(-2,NA_real_))),
+                  reject(.C("VR_unset_net")), reject(.C(unset, 1L)),
+                  identical(predict_one(),c(1,4,7)))
+        invisible(.C(unset))
+        stopifnot(reject(predict_one()))
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn only_the_supported_package_and_library_can_register() {
+    for (version, library) in [("7.3-20", "nnet"), ("7.3-21", "other")] {
+        let mut s = session(version, library);
+        s.eval_script(
+            r#"
+            stopifnot(inherits(try(library(nnet), silent=TRUE),"try-error"),
+                      !("nnet" %in% loadedNamespaces()))
+        "#,
+        )
+        .unwrap();
+    }
+}

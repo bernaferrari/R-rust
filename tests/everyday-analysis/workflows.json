@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "workflows": [
     {"id": "csv-summary", "workflow": "Import quoted CSV data, join a lookup table, summarize by group and export results", "case": "1208_everyday_csv_summary"},
     {"id": "model-persistence", "workflow": "Fit and predict a linear model with categorical inputs and save the results as RDS", "case": "1209_everyday_model_persistence"},
@@ -17,6 +17,7 @@
     {"id": "fresh-session-restore", "workflow": "Restore saved analysis objects and reproduce results in a fresh session"},
     {"id": "pure-r-package", "workflow": "Install or provision a pinned pure-R package, load it and use it in an analysis"},
     {"id": "package-native-code", "workflow": "Provision a package that uses compiled numerical code and run its analysis example"},
+    {"id": "package-nnet", "workflow": "Fit a multinomial model with nnet and compare probabilities and predicted classes"},
     {"id": "package-wrangling", "workflow": "Run an existing grouped join and transformation using a widely used wrangling package"},
     {"id": "package-plotting", "workflow": "Run an existing faceted plot using a widely used plotting package"},
     {"id": "repeatable-report", "workflow": "Rebuild an analysis report with model results, tables and plots from source data"},

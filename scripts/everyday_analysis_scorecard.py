@@ -19,7 +19,7 @@ else:
     from everyday_report import EXPECTED_FIGURE, FORECASTS, PHASES
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PACKAGE_WORKFLOWS = ('package-native-code', 'package-wrangling', 'package-plotting')
+SOURCE_PACKAGE_WORKFLOWS = ('package-native-code', 'package-nnet', 'package-wrangling', 'package-plotting')
 
 
 def native_results(paths):

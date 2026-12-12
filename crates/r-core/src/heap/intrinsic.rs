@@ -115,6 +115,8 @@ impl PackageState {
             out.push(id);
         }
         out.extend(self.device_list);
+        out.extend(self.nnet_layout.into_iter().flatten());
+        out.extend(self.nnet_training.into_iter().flatten());
         out.extend(self.package_registry.values().copied());
         for runtime in self.namespace_runtime.values() {
             out.extend(runtime.namespace_env);
