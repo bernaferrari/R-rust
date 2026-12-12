@@ -529,6 +529,18 @@ impl GraphicsParState {
         self.current_device = slot + 1;
     }
 
+    /// The R-visible .Devices list keeps closed slots as empty strings
+    /// until a later open reuses their numbers.
+    pub fn device_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        (1..=self.device_slots.len().max(1)).map(|number| {
+            if self.device_number_open(number) {
+                self.device_number_name(number)
+            } else {
+                ""
+            }
+        })
+    }
+
     /// The R-level number of the current device — 1 is the null device.
     pub fn current_device_number(&self) -> usize {
         self.current_device

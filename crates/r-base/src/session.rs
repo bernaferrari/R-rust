@@ -1444,6 +1444,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     order.retain(|name| heap.packages.package_registry.contains_key(name));
     heap.packages.loaded_namespace_order = order;
     crate::packages::seal_namespace_environments(heap, base);
+    r_graphics::sync_device_bindings(heap, interner);
     user
 }
 

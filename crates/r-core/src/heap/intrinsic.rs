@@ -114,6 +114,7 @@ impl PackageState {
         if let Some(id) = self.base_namespace_id {
             out.push(id);
         }
+        out.extend(self.device_list);
         out.extend(self.package_registry.values().copied());
         for runtime in self.namespace_runtime.values() {
             out.extend(runtime.namespace_env);

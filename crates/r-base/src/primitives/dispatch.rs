@@ -2759,15 +2759,21 @@ pub(super) fn methods_builtin(
             }
         }
     }
-    // Registered-namespace methods are invisible to the search-path scan.
-    // GNU reads the generic home's .__S3MethodsTable__.; unioning every
-    // loaded table here covers the same baked registrations while still
-    // filtering by the requested generic/class spelling.
+    // Base has a separate method table outside namespace_runtime.
+    // Search-path bindings (e.g. pretty.default) stay visible even
+    // when a second registration exists in the base table.
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let base_table = heap
+        .packages
+        .base_namespace_id
+        .and_then(|home| r_core::env::lookup_in_frame(heap, home, table_sym))
+        .map(|binding| binding.value);
     let registered_tables: Vec<ValueId> = heap
         .packages
         .namespace_runtime
         .values()
         .filter_map(|runtime| runtime.s3methods_env)
+        .chain(base_table)
         .collect();
     for table in registered_tables {
         if let Some(RObject::Environment { frame, .. }) = heap.object(table)
@@ -2784,6 +2790,9 @@ pub(super) fn methods_builtin(
                         .iter_mut()
                         .find(|(candidate, _, _, _)| *candidate == name)
                     {
+                        if Some(table) == base_table {
+                            continue;
+                        }
                         // Namespace internals can leak into rport's enclosure scan
                         // even though GNU's search-path attachment does not expose
                         // them. Registration metadata wins exactly as .S3methods'

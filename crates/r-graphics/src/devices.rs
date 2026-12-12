@@ -13,6 +13,70 @@ use r_core::prim::{eval_matched_args, logical_or_na, reals_of_value, string_oper
 
 pub use r_graphics_engine::scene_to_svg;
 
+/// Keep both base frames in sync with the session's numbered device
+/// table. GNU updates .Devices in place, including saved aliases.
+pub fn sync_device_bindings(heap: &mut Heap, interner: &mut SymbolInterner) {
+    let current = interner.intern_string(heap.graphics.current_device_name());
+    let device = heap.alloc(RObject::String(vec![current]));
+    let names: Vec<_> = heap.graphics.device_names().collect();
+    let initializing = heap.packages.device_list.is_none();
+    let mut devices = heap.packages.device_list.unwrap_or(ValueId::NIL);
+    let mut cursor = devices;
+    let mut previous = ValueId::NIL;
+    for name in names {
+        let item = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
+        if let Some(RObject::Pairlist { car, cdr, .. }) = heap.object_mut(cursor) {
+            *car = item;
+            previous = cursor;
+            cursor = *cdr;
+        } else {
+            let node = heap.alloc(RObject::Pairlist {
+                car: item,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(previous) {
+                *cdr = node;
+            } else {
+                devices = node;
+            }
+            previous = node;
+            cursor = ValueId::NIL;
+        }
+    }
+    heap.packages.device_list = Some(devices);
+    for (name, value) in [(".Device", device), (".Devices", devices)] {
+        let sym = interner.intern_symbol(name);
+        for base in [heap.packages.base_env_id, heap.packages.base_namespace_id]
+            .into_iter()
+            .flatten()
+        {
+            if initializing {
+                // Both bindings are initially writable even in sealed base.
+                let _ = r_core::env::define_unlocked_internal(heap, base, sym, value);
+            } else if name == ".Device" {
+                let _ = r_core::env::mutate_binding_public(heap, base, sym, |binding| {
+                    binding.value = value
+                });
+            }
+        }
+    }
+}
+
+fn check_device_binding(heap: &Heap, interner: &mut SymbolInterner) -> Result<(), RSignal> {
+    let sym = interner.intern_symbol(".Device");
+    if [heap.packages.base_env_id, heap.packages.base_namespace_id]
+        .into_iter()
+        .flatten()
+        .any(|base| r_core::env::binding_is_locked(heap, base, sym))
+    {
+        return Err(
+            EvalError::TypeError("cannot change value of locked binding for '.Device'").into(),
+        );
+    }
+    Ok(())
+}
+
 /// The integer table consumed by grDevices::dev.capabilities. Report
 /// what the portable writers can replay, including the absence of input
 /// callbacks, even when GNU's corresponding driver supports more.
@@ -152,12 +216,14 @@ pub fn svg_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|r| r.first().copied())
         .unwrap_or(7.0);
+    check_device_binding(heap, interner)?;
     heap.graphics.open_file_device(
         filename,
         width_in * 72.0,
         height_in * 72.0,
         r_core::graphics::state::DeviceKind::Svg,
     );
+    sync_device_bindings(heap, interner);
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -198,12 +264,14 @@ pub fn png_primitive(
         .and_then(|r| r.first().copied())
         .unwrap_or(480.0);
     let pointsize = slot_pointsize(heap, slots[4]);
+    check_device_binding(heap, interner)?;
     heap.graphics.open_file_device(
         filename,
         width,
         height,
         r_core::graphics::state::DeviceKind::Png,
     );
+    sync_device_bindings(heap, interner);
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -275,6 +343,7 @@ pub fn pdf_primitive(
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
     let pointsize = slot_pointsize(heap, slots[12]);
+    check_device_binding(heap, interner)?;
     heap.graphics.open_file_device(
         filename,
         width,
@@ -285,6 +354,7 @@ pub fn pdf_primitive(
             onefile,
         },
     );
+    sync_device_bindings(heap, interner);
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -497,6 +567,7 @@ pub fn postscript_primitive(
     let device_width = width * 72.0;
     let device_height = height * 72.0;
     let max_point_size = (72.0 * pageheight.max(pagewidth)) as i32;
+    check_device_binding(heap, interner)?;
     heap.graphics.open_file_device(
         filename,
         device_width,
@@ -524,6 +595,7 @@ pub fn postscript_primitive(
             title,
         },
     );
+    sync_device_bindings(heap, interner);
     heap.graphics.set_device_pointsize(ps_pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -786,6 +858,7 @@ pub fn dev_off_primitive(
         )
         .into());
     }
+    check_device_binding(heap, interner)?;
     if which >= 2
         && heap.graphics.device_number_open(which as usize)
         && let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(which as usize)
@@ -795,11 +868,13 @@ pub fn dev_off_primitive(
         // discipline. During host rendering this also hands the surface
         // back to the banked embedder device.
         let state_close = heap.graphics.finish_device_close(which as usize);
+        sync_device_bindings(heap, interner);
         write_device_output(heap, &file, kind, pages, scene)?;
         heap.eval.visible = true;
         return device_number_value(heap, interner, state_close);
     }
     let current = heap.graphics.finish_device_close(which as usize);
+    sync_device_bindings(heap, interner);
     heap.eval.visible = true;
     device_number_value(heap, interner, current)
 }
@@ -870,7 +945,9 @@ pub fn dev_set_primitive(
     if which == r_core::object::NA_INTEGER {
         return Err(EvalError::Condition("NA argument is invalid".to_string()).into());
     }
+    check_device_binding(heap, interner)?;
     let selected = heap.graphics.select_device(which as usize);
+    sync_device_bindings(heap, interner);
     heap.eval.visible = true;
     device_number_value(heap, interner, selected)
 }

@@ -502,6 +502,9 @@ pub struct PackageState {
     /// package imports while baseenv is the terminal search-path exports
     /// environment. Their bindings carry the same implementation objects.
     pub base_namespace_id: Option<crate::id::ValueId>,
+    /// Session-owned .Devices pairlist. Updating it never mutates a
+    /// replacement supplied by user code through an unlocked base binding.
+    pub device_list: Option<crate::id::ValueId>,
     /// The loaded-package registry — package name to namespace
     /// environment exactly as GNU's loadedNamespaces. Synthetic
     /// registration seeds it today; RBG1 asset loading supplies

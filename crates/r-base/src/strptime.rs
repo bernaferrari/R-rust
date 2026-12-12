@@ -1253,7 +1253,7 @@ pub fn assemble(
             // The seconds component carries the input bits exactly as the
             // non-finite lattice arranges — NA, NaN and the infinities
             // surviving the round trip verbatim; GNU sets isdst = -1L and
-            // zone = "" for invalid/non-finite POSIXlt rows.
+            // an empty zone unless Date conversion supplies a zone.
             sec.push(row.sec);
             min.push(na32);
             hour.push(na32);
@@ -1263,8 +1263,16 @@ pub fn assemble(
             wday.push(na32);
             yday.push(na32);
             isdst.push(-1);
-            zone.push(zone_empty);
-            gmtoff.push(na32);
+            zone.push(
+                row.zone_override
+                    .as_deref()
+                    .map_or(zone_empty, |name| interner.intern_string(name)),
+            );
+            gmtoff.push(if row.gmtoff.is_finite() {
+                row.gmtoff as i32
+            } else {
+                na32
+            });
         } else {
             sec.push(row.sec);
             min.push(row.min as i32);

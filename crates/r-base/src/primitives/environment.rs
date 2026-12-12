@@ -1089,6 +1089,37 @@ pub fn find_primitive(
     }
 }
 
+fn environment_operand(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<ValueId> {
+    if value == ValueId::EMPTY_ENV
+        || matches!(heap.object(value), Some(RObject::Environment { .. }))
+    {
+        return Some(value);
+    }
+    if !heap.get(value)?.flags.s4 {
+        return None;
+    }
+    let data = get_attrib(heap, interner, value, ".xData")?;
+    (data == ValueId::EMPTY_ENV || matches!(heap.object(data), Some(RObject::Environment { .. })))
+        .then_some(data)
+}
+
+fn check_parent_arity(
+    heap: &Heap,
+    args: ValueId,
+    name: &str,
+    expected: usize,
+) -> Result<(), RSignal> {
+    let count = raw_args(heap, args).len();
+    if count != expected {
+        let plural = if count == 1 { "" } else { "s" };
+        return Err(EvalError::Condition(format!(
+            "{count} argument{plural} passed to .Internal({name}) which requires {expected}"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 /// parent.env<- — GNU's exact lattice: the target mutates in place so
 /// every alias observes the new enclosure, locked modeled namespaces and
 /// their imports refusing exactly as builtin.c's protection arranges.
@@ -1098,24 +1129,20 @@ pub fn parent_env_set(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let target = operands[0];
-    let parent = operands[1];
-    if target == ValueId::NIL || matches!(heap.object(target), Some(RObject::Nil)) {
-        return Err(EvalError::Condition("use of NULL environment is defunct".to_string()).into());
+    check_parent_arity(heap, args, "parent.env<-", 2)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
+    if operands[0] == ValueId::NIL {
+        return Err(EvalError::TypeError("use of NULL environment is defunct").into());
     }
+    let target = environment_operand(heap, interner, operands[0])
+        .ok_or(EvalError::TypeError("argument is not an environment"))?;
     if target == ValueId::EMPTY_ENV {
         return Err(EvalError::Condition(
             "can not set parent of the empty environment".to_string(),
         )
         .into());
     }
-    if !matches!(heap.object(target), Some(RObject::Environment { .. })) {
-        return Err(EvalError::Condition("argument is not an environment".to_string()).into());
-    }
-    // GNU's protection exactly — only locked modeled namespaces and
-    // imports refuse; user environments never do, however they are named
-    // or populated.
     if r_core::env::is_locked(heap, target) {
         if heap
             .packages
@@ -1128,27 +1155,43 @@ pub fn parent_env_set(
             )
             .into());
         }
-        let enclosing_base = heap.packages.base_env_id.is_some()
-            && r_core::env::enclosure_of(heap, target) == heap.packages.base_env_id;
-        if enclosing_base && environment_name_of(heap, interner, target).starts_with("imports:") {
+        let imports = heap
+            .packages
+            .namespace_runtime
+            .values()
+            .any(|runtime| runtime.imports_env == Some(target));
+        if imports
+            || (r_core::env::enclosure_of(heap, target) == heap.packages.base_namespace_id
+                && environment_name_of(heap, interner, target).starts_with("imports:"))
+        {
             return Err(EvalError::Condition(
                 "can not set the parent environment of package imports".to_string(),
             )
             .into());
         }
     }
-    if parent == ValueId::NIL || matches!(heap.object(parent), Some(RObject::Nil)) {
-        return Err(EvalError::Condition("use of NULL environment is defunct".to_string()).into());
+    if operands[1] == ValueId::NIL {
+        return Err(EvalError::TypeError("use of NULL environment is defunct").into());
     }
-    let parent_ok = parent == ValueId::EMPTY_ENV
-        || matches!(heap.object(parent), Some(RObject::Environment { .. }));
-    if !parent_ok {
-        return Err(EvalError::Condition("'parent' is not an environment".to_string()).into());
+    let parent = environment_operand(heap, interner, operands[1])
+        .ok_or(EvalError::TypeError("'parent' is not an environment"))?;
+    // Check the complete proposed chain before changing the target. Do not
+    // rely on the bounded search-path display helper for cycle detection.
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = parent;
+    while cursor != ValueId::EMPTY_ENV {
+        if cursor == target || !seen.insert(cursor) {
+            return Err(EvalError::TypeError("cycles in parent chains are not allowed").into());
+        }
+        let Some(next) = r_core::env::enclosure_of(heap, cursor) else {
+            break;
+        };
+        cursor = next;
     }
     if let Some(RObject::Environment { enclos: slot, .. }) = heap.object_mut(target) {
         *slot = parent;
     }
-    Ok(target)
+    Ok(operands[0])
 }
 
 /// The environment's print name exactly as environmentName arranges.
@@ -1471,17 +1514,16 @@ pub(super) fn parent_env_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    // GNU's exact lattice — the empty environment has no parent
-    // to answer, and non-environments reject rather than silently
-    // answering empty.
-    if operands[0] == ValueId::EMPTY_ENV {
-        return Err(EvalError::Condition("the empty environment has no parent".to_string()).into());
+    check_parent_arity(heap, args, "parent.env", 1)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 1, &roots)?;
+    let env = environment_operand(heap, interner, operands[0])
+        .ok_or(EvalError::TypeError("argument is not an environment"))?;
+    if env == ValueId::EMPTY_ENV {
+        return Err(EvalError::TypeError("the empty environment has no parent").into());
     }
-    match heap.object(operands[0]) {
-        Some(RObject::Environment { enclos, .. }) => Ok(*enclos),
-        _ => Err(EvalError::Condition("argument is not an environment".to_string()).into()),
-    }
+    r_core::env::enclosure_of(heap, env)
+        .ok_or_else(|| EvalError::TypeError("argument is not an environment").into())
 }
 
 pub(super) fn as_environment_builtin(

@@ -801,22 +801,24 @@ pub fn as_posixlt_primitive(
                 .iter()
                 .map(|&v| {
                     if is_date {
-                        if !v.is_finite() {
-                            return crate::strptime::broken_from_epoch(v);
-                        }
+                        // do_D2POSIXlt assigns zone and gmtoff for every
+                        // element, including missing and out-of-range days.
+                        let name = if zone.is_empty() { "UTC" } else { &zone };
+                        let invalid = || crate::strptime::Broken {
+                            sec: v,
+                            zone_override: Some(name.to_owned()),
+                            gmtoff: 0.0,
+                            ..crate::strptime::broken_from_epoch(f64::NAN)
+                        };
                         let days = v.floor();
-                        if days.abs() > 1_000_000_000_000.0 {
-                            let mut row = crate::strptime::broken_from_epoch(f64::NAN);
-                            row.sec = v;
-                            return row;
+                        if !days.is_finite() || days.abs() > 1_000_000_000_000.0 {
+                            return invalid();
                         }
                         let days_i = days as i64;
                         let (y, m, d) = r_core::civil::civil_from_days(days_i);
                         let year1900 = y - 1900;
                         if !((i32::MIN as i64 + 1)..=i32::MAX as i64).contains(&year1900) {
-                            let mut row = crate::strptime::broken_from_epoch(f64::NAN);
-                            row.sec = v;
-                            return row;
+                            return invalid();
                         }
                         let jan1 = r_core::civil::days_from_civil(y, 1, 1);
                         return crate::strptime::Broken {
@@ -830,11 +832,7 @@ pub fn as_posixlt_primitive(
                             yday: days_i - jan1,
                             isdst: 0,
                             gmtoff: 0.0,
-                            zone_override: Some(if zone.is_empty() {
-                                "UTC".to_string()
-                            } else {
-                                zone.clone()
-                            }),
+                            zone_override: Some(name.to_owned()),
                             valid: true,
                             has_date: true,
                         };
@@ -851,15 +849,8 @@ pub fn as_posixlt_primitive(
                         scaled
                     });
                     row.gmtoff = offset;
-                    row.isdst = if is_date {
-                        0
-                    } else {
-                        i64::from(crate::strptime::zone_isdst_at(&zone, scaled))
-                    };
-                    if is_date {
-                        row.zone_override =
-                            Some(if zone.is_empty() { "UTC" } else { &zone }.to_string());
-                    } else if scaled.is_finite()
+                    row.isdst = i64::from(crate::strptime::zone_isdst_at(&zone, scaled));
+                    if scaled.is_finite()
                         && let Some(abbrev) = crate::strptime::zone_abbrev_at(&zone, scaled)
                     {
                         // The era-aware element zone exactly as GNU's

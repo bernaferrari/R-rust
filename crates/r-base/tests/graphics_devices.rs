@@ -77,3 +77,48 @@ fn log_axes_survive_nested_devices_and_independent_sessions() {
         }
     });
 }
+#[test]
+fn device_bindings_follow_open_switch_and_close_in_both_base_frames() {
+    Session::new()
+        .eval_script(
+            r#"
+        for (e in list(baseenv(), asNamespace("base"))) {
+            stopifnot(environmentIsLocked(e),bindingIsLocked("sum", e),
+                      !bindingIsLocked(".Device",e), !bindingIsLocked(".Devices",e))
+        }
+        saved <- .Devices
+        pdf(NULL)
+        a <- dev.cur()
+        pdf(NULL)
+        b <- dev.cur()
+        stopifnot(identical(.Device,"pdf"), identical(typeof(saved),"pairlist"),
+                  identical(saved[[3]],"pdf"))
+        invisible(dev.set(a))
+        invisible(dev.off(b))
+        stopifnot(identical(saved[[3]],""), identical(saved[[2]],"pdf"))
+        invisible(dev.off(a))
+        stopifnot(identical(.Device,"null device"), identical(saved[[2]],""),
+                  identical(baseenv()$.Devices, get(".Devices", asNamespace("base"))))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn locked_device_name_rejects_new_devices_without_changing_state() {
+    Session::new()
+        .eval_script(
+            r#"
+        lockBinding(".Device",baseenv())
+        problem <- tryCatch(pdf(NULL),error=conditionMessage)
+        stopifnot(identical(problem, "cannot change value of locked binding for '.Device'"),
+                  bindingIsLocked(".Device",baseenv()),unname(dev.cur()) == 1L)
+        unlockBinding(".Device", baseenv())
+        lockBinding(".Devices",baseenv())
+        pdf(NULL)
+        stopifnot(bindingIsLocked(".Devices",baseenv()), identical(.Devices[[2]], "pdf"))
+        invisible(dev.off())
+    "#,
+        )
+        .unwrap();
+}

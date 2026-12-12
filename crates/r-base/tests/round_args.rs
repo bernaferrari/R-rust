@@ -83,3 +83,21 @@ cat('r11', e9, '\n')
         )
     );
 }
+
+#[test]
+fn pretty_date_methods_and_missing_calendar_components() {
+    Session::new()
+        .eval_script(
+            r#"
+        p <- methods("pretty")
+        stopifnot(identical(as.character(p), c("pretty.Date","pretty.default","pretty.POSIXt")),
+                  identical(attr(p,"info")$visible,c(FALSE,TRUE,FALSE)))
+        d <- as.Date("2000-02-29") + c(0,365250)
+        stopifnot(identical(attr(pretty(d),"labels"),as.character(seq(2000,3200,200))))
+        lt <- as.POSIXlt(as.Date(c(NA_real_,0),origin="1970-01-01"),tz="UTC")
+        stopifnot(identical(lt$zone,c("UTC","UTC")),identical(lt$gmtoff,c(0L,0L)),
+                  identical(lt$year,c(NA_integer_,70L)))
+    "#,
+        )
+        .unwrap();
+}
