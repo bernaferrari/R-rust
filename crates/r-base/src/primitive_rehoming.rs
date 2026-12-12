@@ -112,8 +112,6 @@ pub const UTILS: &[&str] = &[
     "methods",
     "read.fwf",
     "tail",
-    "write.csv2",
-    "write.table",
 ];
 
 pub const GRAPHICS: &[&str] = &[

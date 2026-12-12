@@ -337,7 +337,7 @@ pub fn writelines_primitive(
     // writeLines returns invisible NULL either way.
     if is_connection(heap, con_arg) {
         let wasopen = with_conn(heap, con_arg, |state| state.open).unwrap_or(true);
-        connection_write(heap, interner, con_arg, content.as_bytes()).map_err(RSignal::from)?;
+        connection_write_text(heap, interner, con_arg, &content).map_err(RSignal::from)?;
         if !wasopen {
             // GNU's write-use of a closed connection is transient: the
             // stream closes when writeLines returns, finalizing compressed
@@ -1342,106 +1342,6 @@ pub fn file_path_primitive(
     Ok(heap.alloc(RObject::String(paths)))
 }
 
-/// write.table/write.csv2 — tabular serialization: the header row of
-/// column names precedes the rows, empty frames write the bare quoted
-/// empty header exactly as GNU's three-byte artifact.
-pub fn write_table_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    op: PrimitiveId,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let bound = bind_formals(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &[
-            "x",
-            "file",
-            "sep",
-            "row.names",
-            "col.names",
-            "quote",
-            "dec",
-            "qmethod",
-        ],
-    )?;
-    let x = bound[0]
-        .ok_or(EvalError::TypeError("write.table requires x"))
-        .map_err(RSignal::from)?;
-    let default_sep = if op == WRITE_CSV2 { ";" } else { " " };
-    let sep = bound[2]
-        .and_then(|v| string_operand(heap, interner, v))
-        .unwrap_or_else(|| default_sep.to_string());
-    let mut text = String::new();
-    if let Some(RObject::List(items)) = heap.object(x).cloned() {
-        let names = get_attrib(heap, interner, x, "names")
-            .map(|n| string_vec(heap, interner, n))
-            .unwrap_or_default();
-        let nrows = items
-            .first()
-            .map(|c| vector_length(heap, *c).unwrap_or(0))
-            .unwrap_or(0);
-        if items.is_empty() {
-            // The empty frame artifact: the quoted empty header alone.
-            text.push_str("\"\"\n");
-        } else {
-            text.push_str(
-                &names
-                    .iter()
-                    .map(|n| format!("\"{n}\""))
-                    .collect::<Vec<_>>()
-                    .join(&sep),
-            );
-            text.push('\n');
-            for row in 0..nrows {
-                let mut fields: Vec<String> = Vec::new();
-                for col in &items {
-                    let field = match heap.object(*col) {
-                        Some(RObject::Real(vals)) => {
-                            if vals[row].is_nan() {
-                                "NA".to_string()
-                            } else if vals[row].fract() == 0.0 {
-                                format!("{}", vals[row] as i64)
-                            } else {
-                                format!("{}", vals[row])
-                            }
-                        }
-                        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-                            if vals[row] == r_core::object::NA_INTEGER {
-                                "NA".to_string()
-                            } else {
-                                vals[row].to_string()
-                            }
-                        }
-                        Some(RObject::String(vals)) => {
-                            let s = interner.string_text(vals[row]);
-                            if s == "\0NA" {
-                                "NA".to_string()
-                            } else {
-                                format!("\"{s}\"")
-                            }
-                        }
-                        _ => "NA".to_string(),
-                    };
-                    fields.push(field);
-                }
-                text.push_str(&fields.join(&sep));
-                text.push('\n');
-            }
-        }
-    }
-    let path = bound[1]
-        .and_then(|v| string_operand(heap, interner, v))
-        .unwrap_or_default();
-    r_core::vfile::write_file(heap, &path, text.as_bytes())
-        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
-    heap.eval.visible = false;
-    Ok(ValueId::NIL)
-}
-
 /// read.fwf — fixed-width field parsing: positive widths read columns,
 /// zero widths contribute all-NA logical columns, negative widths skip
 /// characters exactly as GNU.
@@ -1937,6 +1837,7 @@ pub struct ConnState {
     pub compression_buf: Vec<u8>,
     /// Stack of lines pushed back via `pushBack()` (top-of-stack = next line read).
     pub pushback: Vec<String>,
+    latin1_text: bool,
 }
 
 #[derive(Default)]
@@ -2112,13 +2013,28 @@ pub fn file_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args_up_to(heap, interner, args, caller_env, 6)?;
-    let path = string_operand(heap, interner, operands[0]).ok_or(EvalError::TypeError(
-        "'description' must be a character string",
-    ))?;
-    let mode = operands
-        .get(1)
-        .and_then(|v| string_operand(heap, interner, *v))
+    let bound = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "description",
+            "open",
+            "blocking",
+            "encoding",
+            "raw",
+            "method",
+        ],
+    )?;
+    let path = match bound[0] {
+        Some(id) => string_operand(heap, interner, id).ok_or(EvalError::TypeError(
+            "'description' must be a character string",
+        ))?,
+        None => String::new(),
+    };
+    let mode = bound[1]
+        .and_then(|id| string_operand(heap, interner, id))
         .unwrap_or_default();
     if path.is_empty() && !matches!(mode.as_str(), "" | "w+" | "w+b") {
         signal_warning(
@@ -2131,30 +2047,14 @@ pub fn file_primitive(
     // GNU validates the marked encoding before registering the connection:
     // only the native/UTF-8/latin1 input lattice is accepted. An unknown
     // encoding raises "invalid connection" and leaves no table entry behind.
-    let mut cursor = args;
-    let mut encoding = None;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tagged = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "encoding");
-        if tagged {
-            let value = eval(heap, interner, car, caller_env)?;
-            let value = force_if_promise(heap, interner, value)?;
-            encoding = string_operand(heap, interner, value);
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    if encoding.is_none()
-        && let Some(value) = operands.get(3)
-    {
-        encoding = string_operand(heap, interner, *value);
-    }
-    if let Some(encoding) = encoding
-        && !matches!(encoding.as_str(), "" | "native.enc" | "UTF-8" | "latin1")
-    {
-        return Err(EvalError::Condition("invalid connection".to_string()).into());
-    }
+    let encoding = bound[3]
+        .and_then(|id| string_operand(heap, interner, id))
+        .unwrap_or_default();
+    let latin1 = match encoding.to_ascii_lowercase().as_str() {
+        "latin1" | "iso-8859-1" => true,
+        "" | "native.enc" | "utf-8" | "utf8" => false,
+        _ => return Err(EvalError::Condition("invalid connection".to_string()).into()),
+    };
     // GNU hands the mode to fopen(), which rejects anything but r/w/a
     // with optional '+' and 'b'/'t': the open fails with a warning and
     // "cannot open the connection", leaving the target file untouched.
@@ -2172,7 +2072,9 @@ pub fn file_primitive(
         return Err(EvalError::Condition("cannot open the connection".to_string()).into());
     }
     heap.eval.visible = true;
-    open_file_connection(heap, interner, path, mode, "file")
+    let connection = open_file_connection(heap, interner, path, mode, "file")?;
+    with_conn(heap, connection, |state| state.latin1_text = latin1);
+    Ok(connection)
 }
 
 pub fn open_file_connection(
@@ -2241,6 +2143,7 @@ pub fn open_file_connection(
         compression: None,
         compression_buf: Vec::new(),
         pushback: Vec::new(),
+        latin1_text: false,
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
@@ -2720,6 +2623,7 @@ pub fn pipe_primitive(
         compression: None,
         compression_buf: Vec::new(),
         pushback: Vec::new(),
+        latin1_text: false,
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -3104,6 +3008,27 @@ pub fn push_back_length_internal(
 /// through to disk, raw connections grow their in-memory buffer exactly
 /// as GNU's raw connection arranges. Direction is checked before any
 /// byte moves and real I/O errors propagate instead of being swallowed.
+pub(super) fn connection_write_text(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    con: ValueId,
+    text: &str,
+) -> Result<(), EvalError> {
+    if with_conn(heap, con, |state| state.latin1_text && !state.binary()).unwrap_or(false)
+        && !text.is_ascii()
+    {
+        let bytes = r_core::locale::translate_char_to_native(
+            text.as_bytes(),
+            r_core::intern::EncMark::Utf8,
+            r_core::locale::NativeEncoding::Latin1,
+        )
+        .map_err(EvalError::TypeError)?;
+        connection_write(heap, interner, con, &bytes)
+    } else {
+        connection_write(heap, interner, con, text.as_bytes())
+    }
+}
+
 pub fn connection_write(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -3466,6 +3391,7 @@ pub fn rawconnection_primitive(
         compression: None,
         compression_buf: Vec::new(),
         pushback: Vec::new(),
+        latin1_text: false,
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -3630,6 +3556,7 @@ pub(super) fn text_connection(
         compression_buf: Vec::new(),
         positions: FilePositions::default(),
         pushback: Vec::new(),
+        latin1_text: false,
     };
     if let Some((env, sym)) = target
         && r_core::env::binding_is_locked(heap, env, sym)

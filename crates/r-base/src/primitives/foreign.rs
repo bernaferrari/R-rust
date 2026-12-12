@@ -2153,6 +2153,7 @@ pub fn foreign_interface_stub(
                 ("grDevices", "playSnapshot") if values.len() == 1 => {
                     r_graphics::play_graphics_snapshot(heap, interner, values[0])
                 }
+                ("utils", "writetable") => write_table::write(heap, interner, &values),
                 ("utils", "edit") if values.len() == 4 => {
                     return edit_native_adapter(heap, interner, &values);
                 }

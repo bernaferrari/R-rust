@@ -55,6 +55,7 @@ pub use conditions::{
 };
 
 mod connections;
+mod write_table;
 pub use connections::{
     ConnCell, ConnKind, ConnState, cat_internal_primitive, close_primitive, collect_bin_args,
     connection_write, file_copy_primitive, file_exists_primitive, file_path_primitive,
@@ -62,8 +63,8 @@ pub use connections::{
     isopen_primitive, mem_compress_primitive, mem_decompress_primitive, open_file_connection,
     pipe_primitive, rawconnection_primitive, rawconnectionvalue_primitive, read_dcf_primitive,
     read_fwf_primitive, readbin_primitive, readchar_primitive, readlines_primitive, scalar_usize,
-    scan_primitive, sink_primitive, standard_connection_primitive, with_conn,
-    write_table_primitive, writebin_primitive, writechar_primitive, writelines_primitive,
+    scan_primitive, sink_primitive, standard_connection_primitive, with_conn, writebin_primitive,
+    writechar_primitive, writelines_primitive,
 };
 
 mod dataframe;
@@ -384,7 +385,7 @@ use primitive_ids::{
     UNLOCK_BINDING, UNNAME, UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC,
     VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEIGHTED_MEAN, WHICH,
     WHICH_MAX, WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE,
-    WRAP_META, WRITE_CSV2, WRITE_TABLE, WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM, XZFILE,
+    WRAP_META, WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM, XZFILE,
 };
 use primitive_ids::{
     BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX,
@@ -660,8 +661,6 @@ pub fn call_primitive(
                 | SOURCE
                 | SYS_SOURCE
                 | SUPPRESS_MESSAGES
-                | WRITE_TABLE
-                | WRITE_CSV2
                 | SAVE_RDS
                 | DATA_FN
                 | PLOT_NEW
@@ -1305,7 +1304,6 @@ fn call_delegated_primitive(
         CHAREXPAND => charexpand_primitive(heap, interner, args, caller_env),
         DATAMATRIX => datamatrix_primitive(heap, interner, args, caller_env),
         ALIST => alist_primitive(heap, interner, args, caller_env),
-        WRITE_TABLE | WRITE_CSV2 => write_table_primitive(heap, interner, id, args, caller_env),
         READ_FWF => read_fwf_primitive(heap, interner, args, caller_env),
         TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id, args, caller_env),
         CHARTR => chartr_primitive(heap, interner, args, caller_env),
@@ -3996,7 +3994,6 @@ fn call_primitive_cold(
         ALIST => alist_primitive(heap, interner, args, caller_env),
         SAVE_RDS => save_rds_primitive(heap, interner, args, caller_env),
         READ_RDS => read_rds_primitive(heap, interner, args, caller_env),
-        WRITE_TABLE | WRITE_CSV2 => write_table_primitive(heap, interner, id, args, caller_env),
         READ_FWF => read_fwf_primitive(heap, interner, args, caller_env),
         TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id, args, caller_env),
         CHARTR => chartr_primitive(heap, interner, args, caller_env),
