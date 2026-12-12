@@ -311,7 +311,9 @@ if __name__ == "__main__":
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
-                "bgra",
+                "rgba"
+                if surf.imageInfo().colorType() == s.kRGBA_8888_ColorType
+                else "bgra",
                 "-s",
                 "1920x1080",
                 "-r",
