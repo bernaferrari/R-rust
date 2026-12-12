@@ -3,3 +3,7 @@
 [1] FALSE
 [1] TRUE
 [1] TRUE
+[1] TRUE
+[1] "argument 1 (type 'special') cannot be handled by 'cat'"
+[1] "object of type 'special' is not subsettable"
+[1] "is.na() applied to non-(list or vector) of type 'special'"

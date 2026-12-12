@@ -12,6 +12,8 @@ use crate::object::RObject;
 use crate::primitive_ids::{self as ids, PrimitiveId};
 
 mod imported;
+mod leaf;
+pub use leaf::{compile_leaf, eval_bytecode};
 mod scalar;
 pub use scalar::replacement::write_global_scalar;
 
@@ -23,6 +25,7 @@ const MAX_BLOCK: usize = 64;
 #[derive(Debug)]
 pub struct Jit {
     level: i32,
+    compile_packages: i32,
     // Weak generational keys: all instruction operands are descendants of
     // the original body. Nothing here prolongs the life of R objects.
     cache: Vec<Option<Entry>>,
@@ -100,6 +103,12 @@ impl Default for Jit {
             .unwrap_or(3);
         Self {
             level,
+            compile_packages: i32::from(
+                std::env::var("_R_COMPILE_PKGS_")
+                    .ok()
+                    .and_then(|value| value.parse::<i32>().ok())
+                    .is_some_and(|v| v > 0),
+            ),
             base_dispatch: None,
             cache: Vec::new(),
             explicit: HashMap::new(),
@@ -557,7 +566,15 @@ pub fn set_level(heap: &mut Heap, level: i32) -> i32 {
     old
 }
 
-pub fn compile_function(heap: &mut Heap, names: &SymbolInterner, f: ValueId) -> EvalResult {
+pub fn set_compile_packages(heap: &mut Heap, enabled: i32) -> i32 {
+    std::mem::replace(&mut heap.eval.jit.compile_packages, enabled)
+}
+
+pub(crate) fn compile_packages(heap: &Heap) -> bool {
+    heap.eval.jit.compile_packages != 0 && !heap.eval.jit.disable_bytecode
+}
+
+pub fn compile_function(heap: &mut Heap, names: &mut SymbolInterner, f: ValueId) -> EvalResult {
     let Some(slot) = heap.get(f) else {
         return Err(EvalError::TypeError("first argument must be a function").into());
     };
@@ -570,10 +587,15 @@ pub fn compile_function(heap: &mut Heap, names: &SymbolInterner, f: ValueId) -> 
     };
     let attrib = slot.attrib;
     let s4 = slot.flags.s4;
-    let copy = heap.alloc(RObject::Closure { formals, body, env });
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(f);
+    let copy = roots.protect(heap.alloc(RObject::Closure { formals, body, env }));
     let slot = heap.get_mut(copy).expect("freshly allocated closure");
     slot.attrib = attrib;
     slot.flags.s4 = s4;
+    if let Some(bytecode) = compile_leaf(heap, names, body)? {
+        heap.register_compiled_body(copy, bytecode);
+    }
     let code = Rc::new(compile(heap, names, body, true));
     heap.eval.jit.explicit.insert(copy, code);
     Ok(copy)

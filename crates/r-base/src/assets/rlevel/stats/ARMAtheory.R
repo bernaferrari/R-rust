@@ -1,26 +1,5 @@
-# GNU's ARMAtoMA exactly as the psi-weight recursion arranges.
-ARMAtoMA <- function(ar = numeric(0), ma = numeric(0), lag.max) {
-    p <- length(ar); q <- length(ma)
-    if (!p && !q) stop("either 'ar' or 'ma' must be supplied")
-    psi <- numeric(lag.max)
-    for (j in seq_len(lag.max)) {
-        acc <- if (j <= q) ma[j] else 0
-        for (i in seq_len(p)) {
-            if (j - i >= 1) {
-                acc <- acc + ar[i] * (if (j - i == 1) 1 else psi[j - i - 1 + 1])
-            }
-        }
-        # correct indexing: psi_0 = 1, psi_j = sum_i ar_i psi_{j-i} + ma_j
-        acc <- if (j <= q) ma[j] else 0
-        for (i in seq_len(p)) {
-            k <- j - i
-            if (k == 0) acc <- acc + ar[i]
-            else if (k > 0) acc <- acc + ar[i] * psi[k]
-        }
-        psi[j] <- acc
-    }
-    psi
-}
+ARMAtoMA <- function(ar = numeric(), ma = numeric(), lag.max)
+    .Call(C_ARMAtoMA, as.double(ar), as.double(ma), as.integer(lag.max))
 
 # GNU's ARMAacf exactly as the theoretical autocorrelation arranges: the
 # initial values solved from the linear system, then the AR recursion.

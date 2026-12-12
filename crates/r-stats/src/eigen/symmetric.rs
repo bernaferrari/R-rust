@@ -24,7 +24,7 @@ fn hypot(x: f64, y: f64) -> f64 {
 
 // DLARFG. Store the implicit leading 1 in the column; the displaced
 // first entry becomes the tridiagonal's subdiagonal.
-fn reflector(v: &mut [f64]) -> (f64, f64) {
+pub(crate) fn reflector(v: &mut [f64]) -> (f64, f64) {
     let (head, tail) = v.split_first_mut().unwrap();
     let mut alpha = *head;
     let norm = dnrm2(tail);

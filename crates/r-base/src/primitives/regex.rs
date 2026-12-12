@@ -2762,6 +2762,13 @@ pub fn gsub_primitive(
     if !fixed {
         validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
     }
+    // Wide TRE and UTF-8 fixed replacements produce UTF-8 bytes. The
+    // interner clears the mark for ASCII. Unchanged subjects keep their ID.
+    let output_mark = match encoding {
+        SubstitutionEncoding::Wide | SubstitutionEncoding::Utf8 => EncMark::Utf8,
+        SubstitutionEncoding::Native => EncMark::Unknown,
+        SubstitutionEncoding::Bytes => byte_replacement.mark,
+    };
     let replacement_is_na = replacement == "\0NA";
     // Keep the full subject for every search. Starting a new regular
     // expression on each suffix would make ^ match after the first hit.
@@ -2924,7 +2931,7 @@ pub fn gsub_primitive(
             interner.intern_string("\0NA")
         } else {
             result.append(heap, &text.as_bytes()[cursor..])?;
-            result.store(heap, interner, EncMark::Unknown)?
+            result.store(heap, interner, output_mark)?
         });
     }
     drop(output_ids);

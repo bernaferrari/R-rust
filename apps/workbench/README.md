@@ -91,6 +91,16 @@ For the release smoke path, run:
 - Proper keyboard insets handling
 - Edge-to-edge display support
 
+## Navigating a zoomed plot
+
+Choose **Zoom in on plot** until part of the image extends past the viewport.
+Drag the plot to explore it, or focus the image with Tab and use the arrow
+keys. Directions always refer to the physical axes, including in RTL layouts.
+With TalkBack, focus the image and open its actions menu to move toward
+an offscreen edge. The image reports the zoom level and the position along
+each scrollable axis. At an edge the corresponding action disappears.
+**Reset plot zoom** recenters the image. Selecting another plot starts at 100%.
+
 ## Current Runtime Scope
 
 Gradle builds the Rust runtime through `cargo-ndk` and packages the generated

@@ -141,3 +141,38 @@ fn crowded_arena_collects_between_statements_before_an_opaque_operand() {
     assert!(session.heap.mid_eval_collection_count() > before);
     assert!(session.heap.peak_live_count() < live + 15_000);
 }
+
+#[test]
+fn completed_statements_release_syntax_without_losing_live_values() {
+    let mut session = Session::new();
+    session.heap.limits.node_cap = Some(500_000);
+    session.eval_script("invisible(1L + 2L)").unwrap();
+    let live = session.heap.live_count();
+    let many = "invisible(1L + 2L)\n".repeat(160);
+    session.eval_script(&many).unwrap();
+    // A retained syntax tree per statement would leave hundreds of nodes.
+    assert!(session.heap.live_count() < live + 64);
+    session.eval_value(&many).unwrap();
+    assert!(session.heap.live_count() < live + 64);
+    let output = session.eval_full(&many);
+    assert!(output.error.is_none());
+    assert!(session.heap.live_count() < live + 64);
+
+    // Both parses can be active when the script changes keep.source.
+    // Surviving functions, their default expressions and quoted syntax
+    // must remain reachable after the script releases their parent calls.
+    let output = session
+        .eval_script(
+            r#"
+            f <- function(x = 40L) x + 2L
+            options(keep.source = TRUE)
+            q <- quote(f())
+            options(keep.source = FALSE)
+            invisible(gc())
+            options(keep.source = TRUE)
+            print(eval(q))
+            "#,
+        )
+        .unwrap();
+    assert_eq!(output, "[1] 42\n");
+}

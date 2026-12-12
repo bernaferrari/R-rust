@@ -326,12 +326,18 @@ Browser plot/log tabs inspect one captured execution rather than rerunning code
 without a graphics device. The 70-path Monte Carlo example is covered by an
 actual Wasm regression.
 
-The portable `compiler::cmpfun` namespace now exposes the existing private
-compiler for supported closure bodies. It preserves the original function and
-rejects unsupported syntax or non-NULL options explicitly. JIT reports success
-only when compilation actually succeeds. This is not the GNU bytecode VM or
-complete compiler package compatibility. Compiled GNU imports still follow the
-previous retained-source policy.
+For ordinary variable references and self-evaluating atomic constants,
+`compiler::compile` and `compiler::cmpfun` produce GNU version 12 code
+with an expression index. Standalone `eval` resolves variables in its
+evaluation environment. Package serialization can compile these bodies
+without replacing the source closure. Other expressions retain the
+source fallback and may use private execution plans. General GNU code
+generation, optimization passes and source-reference tables are incomplete.
+
+Compiler options and JIT settings belong to the session. The option setter
+checks the proposed optimization level against the active JIT level before
+publishing changes. Storing an option does not imply that the portable
+compiler implements all GNU optimizations.
 
 The shared deparse string buffer now reserves against vector length rather than
 subtracting capacity incorrectly. A growing-buffer regression passes strict-

@@ -388,7 +388,7 @@ fn warning_join(heap: &Heap, parts: &[&[u8]]) -> Result<Vec<u8>, EvalError> {
     Ok(out)
 }
 
-fn warning_deparse1s(
+pub(super) fn warning_deparse1s(
     heap: &Heap,
     interner: &SymbolInterner,
     call: ValueId,
@@ -397,7 +397,9 @@ fn warning_deparse1s(
         heap,
         interner,
         call,
-        r_core::print::DEFAULT_DEPARSE_OPTS,
+        // GNU warning calls print the value of a forced promise without
+        // structure() wrappers for its class, dimensions or levels.
+        r_core::print::DEFAULT_DEPARSE_OPTS & !r_core::print::SHOWATTRIBUTES,
     )?;
     if let Some(end) = text.find('\n') {
         text.truncate(end);
@@ -579,6 +581,11 @@ fn warning_default(
             };
         return Err(stop_error_signal(error).into());
     }
+    // A replacement setter has an already evaluated RHS promise. Use its
+    // cached value for diagnostics only. Handlers and substitute() still
+    // see the original call and expression.
+    let setter = super::subassign::setter_diagnostic(heap, call);
+    let call = setter.map_or(call, |(_, display)| display);
     if warn_level >= 1.0 {
         emit_immediate_warning(heap, interner, text, call, controls.no_break)?;
     } else {
@@ -589,7 +596,17 @@ fn warning_default(
                 Some(warning_deparse1s(heap, interner, call)?)
             };
         let _call = heap.reserve_diagnostic(attribution.as_ref().map_or(0, String::capacity))?;
+        let before = heap.conditions.warnings_queued;
         heap.defer_warning_bytes((warning_join(heap, &[text])?, attribution));
+        // A full warning queue discards this entry. Its predecessor may
+        // belong to a handler or a completely different replacement.
+        if heap.conditions.warnings_queued != before
+            && let Some((head, _)) = setter
+        {
+            heap.conditions
+                .setter_warnings
+                .push((heap.conditions.warnings_queued, head));
+        }
     }
     Ok(())
 }

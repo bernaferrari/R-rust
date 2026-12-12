@@ -91,9 +91,6 @@ pub const WRITER_VERSION: u32 = crate::compatibility_target::PACKED_VERSION;
 /// that introduced each stream format generation.
 const MIN_READER_V2: u32 = 2 * 65536 + 3 * 256;
 const MIN_READER_V3: u32 = 3 * 65536 + 5 * 256;
-/// The native encoding version 3 streams declare — this runtime is
-/// UTF-8 native exactly as the pinned GNU baseline.
-const NATIVE_ENCODING: &str = "UTF-8";
 
 /// The container formats exactly as GNU's pstream type lattice arranges.
 /// AsciiHex reads identically to Ascii — the distinction lives only in
@@ -457,7 +454,7 @@ struct Buffer {
     format: WireFormat,
 }
 impl Buffer {
-    fn header(version: u32, format: WireFormat) -> Self {
+    fn header(version: u32, format: WireFormat, native: crate::locale::NativeEncoding) -> Self {
         let mut writer = Self {
             out: Vec::new(),
             format,
@@ -475,8 +472,9 @@ impl Buffer {
             MIN_READER_V3
         } as i32);
         if version == 3 {
-            writer.out_int(NATIVE_ENCODING.len() as i32);
-            writer.out_string(NATIVE_ENCODING.as_bytes());
+            let encoding = native.stream_encoding();
+            writer.out_int(encoding.len() as i32);
+            writer.out_string(encoding.as_bytes());
         }
         writer
     }
@@ -760,6 +758,10 @@ impl<'h, 'i> Writer<'h, 'i> {
     }
 
     fn write_item(&mut self, value: ValueId) {
+        // A temporary compiled body is not reachable from its source
+        // closure. Keep it alive across recursive writes and reference
+        // hooks, including the next iteration of the CDR loop.
+        let mut compiled_roots = None;
         let mut current = value;
         // The chain tail loop exactly as GNU's tailcall arrangement: list
         // and language nodes continue on their CDR, closures on their
@@ -847,6 +849,32 @@ impl<'h, 'i> Writer<'h, 'i> {
                     self.ref_register(key);
                 }
                 _ => {}
+            }
+            // Package serialization may compile a closure without changing
+            // its live body. Only session writers can allocate a new pool.
+            let mut emitted = None;
+            if let Some(RObject::Closure { body, .. }) = self.heap.object(current) {
+                let body = *body;
+                emitted = self.heap.compiled_body(current);
+                if emitted.is_none()
+                    && crate::eval::jit::compile_packages(&self.heap)
+                    && self.heap.get(current).is_some_and(|slot| !slot.flags.s4)
+                    && let (Access::Session(heap), Access::Session(names)) =
+                        (&mut self.heap, &mut self.interner)
+                {
+                    match crate::eval::jit::compile_leaf(heap, names, body) {
+                        Ok(Some(code)) => {
+                            let roots =
+                                compiled_roots.get_or_insert_with(|| heap.eval.eval_roots.frame());
+                            emitted = Some(roots.protect(code));
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.failure = Some(error.into());
+                            return;
+                        }
+                    }
+                }
             }
             let Some(slot) = self.heap.get(current) else {
                 self.buffer.out_int(NILVALUE_SXP as i32);
@@ -997,7 +1025,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     // in the compiled-body side table. GNU's BODY
                     // slot is the bytecode object itself, so the wire form
                     // must prefer that association whenever it exists.
-                    let bodyv = self.heap.compiled_body(current).unwrap_or(*body);
+                    let bodyv = emitted.unwrap_or(*body);
                     let (formals, env) = (*formals, *env);
                     if hasattr {
                         self.write_item(attrib);
@@ -1541,9 +1569,9 @@ pub fn encode_rds_with_persistent_namer(
 ) -> Vec<u8> {
     let mut writer = Writer {
         version,
+        buffer: Buffer::header(version, format, heap.io.native_encoding),
         heap: Access::Shared(heap),
         interner: Access::Shared(interner),
-        buffer: Buffer::header(version, format),
         refs: Default::default(),
         reference_count: 0,
         prim_name,
@@ -1569,9 +1597,9 @@ pub fn encode_public(
     let _guard = heap.enter_opaque_primitive();
     let mut writer = Writer {
         version,
+        buffer: Buffer::header(version, format, heap.io.native_encoding),
         heap: Access::Session(heap),
         interner: Access::Session(interner),
-        buffer: Buffer::header(version, format),
         refs: Default::default(),
         reference_count: 0,
         prim_name,
@@ -3299,6 +3327,61 @@ mod tests {
     }
 
     #[test]
+    fn version_three_identifies_the_writing_session_in_every_container() {
+        use crate::locale::NativeEncoding;
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let ascii = if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            "ANSI_X3.4-1968"
+        } else if cfg!(windows) {
+            "ASCII"
+        } else {
+            "US-ASCII"
+        };
+        let latin1 = if cfg!(windows) {
+            "CP1252"
+        } else {
+            "ISO-8859-1"
+        };
+        for (native, label) in [
+            (NativeEncoding::Ascii, ascii),
+            (NativeEncoding::Utf8, "UTF-8"),
+            (NativeEncoding::Latin1, latin1),
+        ] {
+            heap.io.native_encoding = native;
+            for fmt in [
+                WireFormat::Xdr,
+                WireFormat::Binary,
+                WireFormat::Ascii,
+                WireFormat::AsciiHex,
+            ] {
+                for version in 2..=3 {
+                    let bytes = encode_public(
+                        &mut heap,
+                        &mut names,
+                        ValueId::NIL,
+                        fmt,
+                        version,
+                        &|_| None,
+                        ValueId::NIL,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        bytes,
+                        encode_rds(&heap, &names, ValueId::NIL, fmt, version, &|_| None)
+                    );
+                    let (header, _) = stream_header(&heap, &bytes).unwrap();
+                    assert_eq!(header.encoding.as_deref(), (version == 3).then_some(label));
+                    assert_eq!(
+                        decode_rds(&mut heap, &mut names, &bytes, ValueId::NIL, &|_| None),
+                        Some((ValueId::NIL, bytes.len()))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn plain_xdr_vectors_match_the_pinned_gnu_bytes_exactly() {
         fn bytes(hex: &str) -> Vec<u8> {
             (0..hex.len())
@@ -3307,6 +3390,8 @@ mod tests {
                 .collect()
         }
         let mut heap = Heap::new();
+        // The pinned stream below was emitted in a UTF-8 session.
+        heap.io.native_encoding = crate::locale::NativeEncoding::Utf8;
         let interner = SymbolInterner::new();
         let real = heap.alloc(RObject::Real(vec![1.0, 2.0, 3.0]));
         assert_eq!(
@@ -3404,6 +3489,8 @@ mod tests {
     #[test]
     fn version_three_preserves_compact_integer_identity_and_symbol_indexes() {
         let mut heap = Heap::new();
+        // The pinned stream below was emitted in a UTF-8 session.
+        heap.io.native_encoding = crate::locale::NativeEncoding::Utf8;
         let mut strings = SymbolInterner::new();
         let mut range = |first, last| {
             heap.alloc_integer_sequence(crate::altrep::CompactSeq::int_range(first, last).unwrap())

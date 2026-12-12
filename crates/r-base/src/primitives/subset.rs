@@ -313,13 +313,36 @@ pub fn subset_primitive(
     if heap.is_dots(prepared_source) {
         return Err(EvalError::TypeError("object of type '...' is not subsettable").into());
     }
-    let raw_count = raw_args(heap, args).len();
+    let arguments = raw_args(heap, args);
     if dispatch
-        && raw_count >= 2
+        && arguments.len() >= 2
         && let Some(dispatched) =
             extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[.")?
     {
         return Ok(dispatched);
+    }
+
+    if matches!(
+        heap.object(prepared_source),
+        Some(
+            RObject::Primitive(_)
+                | RObject::Closure { .. }
+                | RObject::Environment { .. }
+                | RObject::Symbol { .. }
+        )
+    ) {
+        // Default subsetting forces indices (including drop) before
+        // rejecting the source, even for empty or multidimensional calls.
+        let kind = extraction_type_name(heap.object(prepared_source));
+        for expr in arguments.into_iter().skip(1) {
+            if !is_missing_arg(heap, interner, expr) {
+                let value = eval(heap, interner, expr, caller_env)?;
+                force_if_promise(heap, interner, value)?;
+            }
+        }
+        return Err(
+            EvalError::Condition(format!("object of type '{kind}' is not subsettable")).into(),
+        );
     }
 
     // .subset bypasses the data.frame method and indexes the underlying
@@ -2416,7 +2439,7 @@ pub(super) fn extraction_type_name(object: Option<&RObject>) -> &'static str {
         Some(RObject::Pairlist { .. }) => "pairlist",
         Some(RObject::Language { .. }) => "language",
         Some(RObject::Promise { .. }) => "promise",
-        Some(RObject::Primitive(_)) => "builtin",
+        Some(RObject::Primitive(id)) => id.type_name(),
         Some(RObject::Bytecode(_)) => "bytecode",
         Some(RObject::External(_)) => "externalptr",
         _ => "unknown",

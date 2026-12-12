@@ -1,6 +1,7 @@
 //! Symmetric tridiagonal and general Schur eigenvalue solvers.
 
 mod symmetric;
+pub(crate) use symmetric::reflector as real_reflector;
 pub use symmetric::solve as symmetric_eigen;
 
 use r_core::attrib::get_attrib;

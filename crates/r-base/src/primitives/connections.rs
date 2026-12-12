@@ -12,7 +12,7 @@ fn cat_object_type_name(object: Option<&RObject>) -> &'static str {
         Some(RObject::Expression(_)) => "expression",
         Some(RObject::Closure { .. }) => "closure",
         Some(RObject::Environment { .. }) => "environment",
-        Some(RObject::Primitive(_)) => "builtin",
+        Some(RObject::Primitive(id)) => id.type_name(),
         Some(RObject::Promise { .. }) => "promise",
         Some(RObject::External(_)) => "externalptr",
         Some(RObject::Nil) | None => "NULL",

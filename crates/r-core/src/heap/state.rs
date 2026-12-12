@@ -362,6 +362,12 @@ pub struct ConditionState {
     /// Deferred warning texts — GNU's end-of-task warning queue. The harness
     /// drains this into `Warning message:` blocks after each top-level task.
     pub pending_warnings: Vec<(Vec<u8>, Option<String>)>,
+    /// Absolute sequence numbers prevent a setter warning from changing
+    /// an unrelated warning after a handler flushed the original queue.
+    pub warnings_queued: u64,
+    /// Setter heads and warning numbers for the currently active setter.
+    /// No language object or promise survives in the diagnostic queue.
+    pub setter_warnings: Vec<(u64, crate::intern::SymId)>,
     /// Parse-time literal warnings keyed by top-level expression index —
     /// GNU attaches each warning to the expression carrying the literal,
     /// flushing it at that expression's end-of-task exactly as the REPL.

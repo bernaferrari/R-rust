@@ -34,3 +34,37 @@ fn shutdown_and_dev_off_write_identical_numbered_pages_including_banked_devices(
         assert!(session.export_file("doc-%d.pdf").is_err());
     }
 }
+
+#[test]
+fn pdf_opens_its_first_destination_before_installing_the_device() {
+    let mut session = PureSession::new();
+    session.enable_browser_files();
+    session
+        .eval_output(
+            r#"
+pdf(NULL)
+stopifnot(!file.exists("Rplots.pdf"))
+before <- dev.cur()
+msg <- tryCatch(pdf("missing/file.pdf"),error=conditionMessage)
+stopifnot(identical(msg, "cannot open file 'missing/file.pdf'"),identical(before,dev.cur()))
+invisible(dev.off())
+dir.create("in%d")
+setwd("in%d")
+writeLines("old", "p-01.pdf")
+pdf("p-%02d.pdf",onefile=FALSE)
+stopifnot(file.exists("p-01.pdf"),!file.exists("p-%02d.pdf"),
+          file.size("p-01.pdf")==0,
+          length(list.files(".",all.files=TRUE,recursive=TRUE))==1L)
+setwd("..")
+invisible(dev.off())
+stopifnot(!file.exists("p-01.pdf"))
+"#,
+        )
+        .unwrap();
+    assert!(
+        session
+            .export_file("in%d/p-01.pdf")
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+}

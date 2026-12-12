@@ -521,6 +521,48 @@ pub fn pdf_primitive(
     open_pdf(heap, interner, &slots)
 }
 
+// GNU devPS.c opens the first PDF file before publishing the device,
+// even with onefile=FALSE. Keep its template tied to the opening directory
+// across setwd(), without treating percent signs in that directory as format
+// directives. Every write still goes through the session's file policy.
+fn open_pdf_file(heap: &mut Heap, template: String) -> Result<String, RSignal> {
+    let first = expand_page_filename(&template, 1);
+    let fail = || EvalError::Condition(format!("cannot open file '{first}'"));
+    let directory = if std::path::Path::new(&first).is_absolute() {
+        None
+    } else if heap.io.browser_files_enabled {
+        Some(r_core::vfile::browser_getwd(heap))
+    } else if r_core::vfile::browser_bytes(heap, &first).is_some() {
+        // A host session can also contain an exact-name virtual overlay.
+        None
+    } else if let Some(policy) = &heap.io.path_policy {
+        // A relative-only grant must never be widened to an absolute grant.
+        let path = policy.resolve(&first).map_err(|_| fail())?;
+        policy
+            .resolve(&path)
+            .is_ok_and(|p| p == path)
+            .then(|| policy.working_directory().to_owned())
+    } else {
+        Some(
+            std::env::current_dir()
+                .map_err(|_| fail())?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| fail())?,
+        )
+    };
+    r_core::vfile::write_file(heap, &first, &[]).map_err(|_| fail())?;
+    Ok(if let Some(directory) = directory {
+        format!(
+            "{}/{}",
+            directory.trim_end_matches('/').replace('%', "%%"),
+            template
+        )
+    } else {
+        template
+    })
+}
+
 fn open_pdf(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -605,6 +647,11 @@ fn open_pdf(
     };
     let pointsize = vector_pointsize(heap, slots[12], media_width.max(media_height));
     check_device_binding(heap, interner)?;
+    let filename = if discard {
+        filename
+    } else {
+        open_pdf_file(heap, filename)?
+    };
     heap.graphics.open_file_device(
         filename,
         media_width,
@@ -1007,7 +1054,11 @@ pub fn write_device_output(
             discard: false,
             ..
         }
-        | DeviceKind::PostScript { onefile: false, .. } => {
+        | DeviceKind::PostScript { onefile: false, .. }
+            if current.is_some()
+                || !pages.is_empty()
+                || matches!(kind, DeviceKind::PostScript { .. }) =>
+        {
             for (index, page) in all.enumerate() {
                 if let Some(bytes) =
                     encode_file_device(kind.clone(), &[], page).map_err(EvalError::Condition)?

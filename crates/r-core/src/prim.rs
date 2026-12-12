@@ -39,7 +39,7 @@ pub fn type_name(heap: &Heap, value: ValueId) -> &'static str {
         Some(RObject::Pairlist { .. }) => "pairlist",
         Some(RObject::Language { .. }) => "language",
         Some(RObject::Promise { .. }) => "promise",
-        Some(RObject::Primitive(_)) => "builtin",
+        Some(RObject::Primitive(id)) => id.type_name(),
         // GNU's BCODESXP answers "bytecode" exactly as the compiler
         // package's compiledness probe arranges.
         Some(RObject::Bytecode(_)) => "bytecode",

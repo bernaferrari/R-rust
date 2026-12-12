@@ -1509,6 +1509,9 @@ fn eval_extent(
     // original call site is rooted by the wrapper context until restoration.
     heap.eval.current_srcref = ValueId::NIL;
     let outcome = match heap.object(operands[0]) {
+        Some(RObject::Bytecode(_)) => {
+            crate::eval::jit::eval_bytecode(heap, interner, operands[0], eval_env)
+        }
         Some(RObject::Expression(items)) => {
             // The clone is only the walking cursor: every item remains
             // reachable through operands[0], which eval_args_up_to_rooted

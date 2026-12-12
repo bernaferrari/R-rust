@@ -210,6 +210,74 @@ pub(crate) fn dqrdc2_impl(
     *k = rank as i32;
 }
 
+// Unblocked real DGEQP3. Pinned GNU src/modules/lapack/dlapack.f
+// (bac583951b728e97b9786804d3b4081f0fe18df5), DLAQP2 with OFFSET=0.
+// This preserves the unblocked arithmetic order; large blocked panels
+// can round differently. See docs/license-provenance.md for LAPACK.
+fn dgeqp3(
+    heap: &Heap,
+    a: &mut [f64],
+    rows: usize,
+    tau: &mut [f64],
+    pivot: &mut [i32],
+) -> Result<(), EvalError> {
+    let cols = pivot.len();
+    let mut norms = Vec::new();
+    norms
+        .try_reserve_exact(cols)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    for col in a.chunks_exact(rows) {
+        let norm = dnrm2(col);
+        norms.push((norm, norm));
+    }
+    let threshold = (f64::EPSILON * 0.5).sqrt();
+    for (j, t) in tau.iter_mut().enumerate() {
+        heap.check_numerical_limits()?;
+        let mut best = j;
+        for k in j + 1..cols {
+            if norms[k].0 > norms[best].0 {
+                best = k;
+            }
+        }
+        if j != best {
+            for i in 0..rows {
+                a.swap(i + j * rows, i + best * rows);
+            }
+            pivot.swap(j, best);
+            norms.swap(j, best);
+        }
+        let (packed, trailing) = a.split_at_mut((j + 1) * rows);
+        let v = &mut packed[j * rows + j..];
+        let (beta, factor) = crate::eigen::real_reflector(v);
+        v[0] = beta;
+        *t = factor;
+        for (column, (partial, original)) in
+            trailing.chunks_exact_mut(rows).zip(&mut norms[j + 1..])
+        {
+            let (head, tail) = column[j..].split_first_mut().unwrap();
+            if factor != 0.0 {
+                // DLARF1F computes the tail dot first, then adds the
+                // implicit 1's contribution. Summing head first changes
+                // even the direction of the last reflector on aliases.
+                let w = ddot(tail, &v[1..]) + *head;
+                *head = blas_madd(-factor, w, *head);
+                daxpy(-factor * w, &v[1..], tail);
+            }
+            if *partial != 0.0 {
+                let ratio = head.abs() / *partial;
+                let remaining = blas_madd(-ratio, ratio, 1.0).max(0.0);
+                if remaining * (*partial / *original).powi(2) <= threshold {
+                    *partial = dnrm2(tail);
+                    *original = *partial;
+                } else {
+                    *partial *= remaining.sqrt();
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // --- complex stable norms ---
 
 /// Stable complex 2-norm exactly as LAPACK's scaled accumulation arranges.
@@ -230,7 +298,7 @@ fn znrm2(x: &[c64]) -> f64 {
     scale * ssq.sqrt()
 }
 
-// --- unblocked GEQP3 over c64, shared by real-LAPACK and complex paths ---
+// --- complex GEQP3 ---
 
 /// Column-pivoted Householder QR exactly as LAPACK's unblocked GEQP3
 /// arranges: earliest-largest tail-norm pivoting, reflectors packed below
@@ -402,8 +470,22 @@ pub fn qr_factor_primitive(
     let (n, p) = matrix_shape(heap, interner, x)?;
     admit_alloc(heap, n.saturating_mul(p), 16)?;
     let is_complex = matches!(heap.object(x), Some(RObject::Complex(_)));
-    if !is_complex && !lapack {
-        // LINPACK dqrdc2 exactly as GNU's Fortran lattice arranges.
+    if !is_complex {
+        if lapack && n == 0 {
+            return Err(
+                EvalError::TypeError("BLAS/LAPACK routine 'DGEQP3' gave error code -4").into(),
+            );
+        }
+        let aux_len = if lapack { n.min(p) } else { p };
+        // Both decompositions need two real work arrays per column.
+        // Check them together with the packed output, tau and pivot,
+        // including zero-extent shapes before allocating by column count.
+        let bytes = n
+            .saturating_mul(p)
+            .saturating_add(aux_len)
+            .saturating_mul(size_of::<f64>())
+            .saturating_add(p.saturating_mul(2 * size_of::<f64>() + size_of::<i32>()));
+        admit_alloc(heap, bytes, 1)?;
         let mut data: Vec<f64> = match heap.object(x) {
             Some(RObject::Real(v)) => v.clone(),
             Some(RObject::Integer(v)) | Some(RObject::Logical(v)) => {
@@ -414,20 +496,24 @@ pub fn qr_factor_primitive(
         if data.iter().any(|v| !v.is_finite()) {
             return Err(finite_err(1));
         }
-        if !tol.is_finite() {
+        if !lapack && !tol.is_finite() {
             return Err(finite_err(5));
         }
-        let mut qraux = vec![0.0f64; p];
+        let mut qraux = vec![0.0f64; aux_len];
         let mut jpvt: Vec<i32> = (1..=p as i32).collect();
-        let mut work = vec![0.0f64; 2 * p];
-        let mut rank: i32 = 0;
-        // The zero-row lattice leaves the packed matrix empty exactly as
-        // the Fortran never entering its reflector loop arranges.
-        if p > 0 && n > 0 {
-            dqrdc2_impl(
-                &mut data, n, n, p, tol, &mut rank, &mut qraux, &mut jpvt, &mut work,
-            );
-        }
+        let rank = if lapack {
+            dgeqp3(heap, &mut data, n, &mut qraux, &mut jpvt)?;
+            aux_len as i32
+        } else {
+            let mut rank = 0;
+            if p > 0 && n > 0 {
+                let mut work = vec![0.0f64; 2 * p];
+                dqrdc2_impl(
+                    &mut data, n, n, p, tol, &mut rank, &mut qraux, &mut jpvt, &mut work,
+                );
+            }
+            rank
+        };
         let qr_id = heap.alloc(RObject::Real(data));
         let qr_id = stamp_dim(heap, interner, qr_id, n, p)?;
         let rank_id = heap.alloc(RObject::Integer(vec![rank]));
@@ -444,15 +530,10 @@ pub fn qr_factor_primitive(
             ],
         );
     }
-    // LAPACK / complex path through the shared complex GEQP3 lattice.
-    let mut data: Vec<c64> = match heap.object(x) {
-        Some(RObject::Complex(v)) => v.iter().map(|z| c(*z)).collect(),
-        Some(RObject::Real(v)) => v.iter().map(|e| c64::new(*e, 0.0)).collect(),
-        Some(RObject::Integer(v)) | Some(RObject::Logical(v)) => {
-            v.iter().map(|e| c64::new(*e as f64, 0.0)).collect()
-        }
-        _ => return Err(EvalError::Condition("matrix argument expected".to_string()).into()),
+    let Some(RObject::Complex(values)) = heap.object(x) else {
+        return Err(matrix_arg_err());
     };
+    let mut data: Vec<c64> = values.iter().map(|z| c(*z)).collect();
     if data.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
         return Err(finite_err(1));
     }
@@ -462,18 +543,10 @@ pub fn qr_factor_primitive(
     } else {
         (vec![c64::new(0.0, 0.0); rank], (1..=p as i32).collect())
     };
-    let qr_id = if is_complex {
-        heap.alloc(RObject::Complex(data.iter().map(|z| rc(*z)).collect()))
-    } else {
-        heap.alloc(RObject::Real(data.iter().map(|z| z.re).collect()))
-    };
+    let qr_id = heap.alloc(RObject::Complex(data.iter().map(|z| rc(*z)).collect()));
     let qr_id = stamp_dim(heap, interner, qr_id, n, p)?;
     let rank_id = heap.alloc(RObject::Integer(vec![rank as i32]));
-    let aux_id = if is_complex {
-        heap.alloc(RObject::Complex(taus.iter().map(|z| rc(*z)).collect()))
-    } else {
-        heap.alloc(RObject::Real(taus.iter().map(|z| z.re).collect()))
-    };
+    let aux_id = heap.alloc(RObject::Complex(taus.iter().map(|z| rc(*z)).collect()));
     let pivot_id = heap.alloc(RObject::Integer(jpvt));
     named_list(
         heap,

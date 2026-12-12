@@ -192,7 +192,7 @@ pub use regex::{
 };
 
 mod registry;
-use registry::gnu_internal_only_primitive;
+use registry::{DirectInternal, gnu_internal_only_primitive};
 pub use registry::{builtins_primitive, primitive_id_for_name, primitive_names};
 
 mod s4;
@@ -214,6 +214,7 @@ use splines_native::{spline_basis_native_adapter, spline_value_native_adapter};
 
 mod htest_native;
 mod port_native;
+mod stats_direct;
 mod stats_native;
 use stats_native::{
     approx_native_adapter, approx_test_native_adapter, arima_css_native_adapter,
@@ -1951,13 +1952,13 @@ fn call_primitive_cold(
                         let inner_args = *cdr;
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
-                            match head.as_str() {
-                                "setFileTime" => {
+                            match registry::direct_internal(&head) {
+                                Some(DirectInternal::SetFileTime) => {
                                     return system::set_file_time(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "commandArgs" => {
+                                Some(DirectInternal::CommandArgs) => {
                                     eval_args(heap, interner, inner_args, caller_env, 0)?;
                                     heap.check_allocation(
                                         heap.io.command_args.len(),
@@ -1971,10 +1972,10 @@ fn call_primitive_cold(
                                         .collect();
                                     return Ok(heap.alloc(RObject::String(strings)));
                                 }
-                                "getLoadedDLLs" => {
+                                Some(DirectInternal::GetLoadedDlls) => {
                                     return crate::packages::lookup::loaded(heap, interner);
                                 }
-                                "getSymbolInfo" => {
+                                Some(DirectInternal::GetSymbolInfo) => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 3)?;
                                     let name = string_operand(heap, interner, ops[0])
                                         .ok_or(EvalError::TypeError("invalid symbol name"))?;
@@ -1983,32 +1984,32 @@ fn call_primitive_cold(
                                         heap, interner, &name, ops[1], registered,
                                     );
                                 }
-                                "getRegisteredRoutines" => {
+                                Some(DirectInternal::GetRegisteredRoutines) => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
                                     return crate::packages::lookup::routines(
                                         heap, interner, ops[0],
                                     );
                                 }
-                                "Recall" => {
+                                Some(DirectInternal::Recall) => {
                                     return evaluation::recall_builtin(heap, interner, caller_env);
                                 }
-                                "cbind" | "rbind" => {
+                                Some(DirectInternal::Bind) => {
                                     let op = if head == "cbind" { CBIND } else { RBIND };
                                     return dataframe::bind_internal(
                                         heap, interner, op, *expr, inner_args, caller_env,
                                     );
                                 }
-                                "asCharacterFactor" => {
+                                Some(DirectInternal::AsCharacterFactor) => {
                                     return coercion::as_character_factor_internal(
                                         heap, interner, *expr, inner_args, caller_env,
                                     );
                                 }
-                                "readDCF" => {
+                                Some(DirectInternal::ReadDcf) => {
                                     return read_dcf_primitive(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "getNamespaceValue" => {
+                                Some(DirectInternal::GetNamespaceValue) => {
                                     let v = eval_args(heap, interner, inner_args, caller_env, 3)?;
                                     let package = string_operand(heap, interner, v[0])
                                         .or_else(|| {
@@ -2024,17 +2025,17 @@ fn call_primitive_cold(
                                         heap, interner, package, name, !public,
                                     );
                                 }
-                                "setS4Object" => {
+                                Some(DirectInternal::SetS4Object) => {
                                     return s4::set_s4_object(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "stop" => {
+                                Some(DirectInternal::Stop) => {
                                     return conditions::stop_builtin(
                                         heap, interner, inner_args, caller_env, true,
                                     );
                                 }
-                                ".signalCondition" => {
+                                Some(DirectInternal::SignalCondition) => {
                                     let values =
                                         eval_args(heap, interner, inner_args, caller_env, 3)?;
                                     r_core::apply::signal_condition(
@@ -2043,62 +2044,62 @@ fn call_primitive_cold(
                                     heap.eval.visible = true;
                                     return Ok(ValueId::NIL);
                                 }
-                                ".addCondHands" => {
+                                Some(DirectInternal::AddCondHands) => {
                                     return conditions::add_calling_handlers(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "rportGlobalHandlers" => {
+                                Some(DirectInternal::RportGlobalHandlers) => {
                                     let list =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
                                     return conditions::global_handlers(
                                         heap, interner, list, caller_env,
                                     );
                                 }
-                                name @ ("refcnt" | "named" | "address") => {
+                                Some(DirectInternal::ObjectInfo) => {
                                     return evaluation::identity_builtin(
-                                        heap, interner, inner_args, caller_env, name,
+                                        heap, interner, inner_args, caller_env, &head,
                                     );
                                 }
-                                "sys.calls" => {
+                                Some(DirectInternal::SysCalls) => {
                                     return Ok(evaluation::sys_stack(heap, caller_env, false));
                                 }
-                                "sys.frames" => {
+                                Some(DirectInternal::SysFrames) => {
                                     return Ok(evaluation::sys_stack(heap, caller_env, true));
                                 }
-                                "open" => {
+                                Some(DirectInternal::Open) => {
                                     return connections::open_connection_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "pushBack" => {
+                                Some(DirectInternal::PushBack) => {
                                     return connections::push_back_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "clearPushBack" => {
+                                Some(DirectInternal::ClearPushBack) => {
                                     return connections::clear_push_back_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "textConnection" => {
+                                Some(DirectInternal::TextConnection) => {
                                     return connections::text_connection(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "textConnectionValue" => {
+                                Some(DirectInternal::TextConnectionValue) => {
                                     let con =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
                                     return Ok(connections::text_connection_value(
                                         heap, interner, con, false,
                                     )?);
                                 }
-                                "copyDFattr" => {
+                                Some(DirectInternal::CopyDfAttr) => {
                                     return dataframe::copy_df_attr(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "shortRowNames" => {
+                                Some(DirectInternal::ShortRowNames) => {
                                     let v = eval_args(heap, interner, inner_args, caller_env, 2)?;
                                     let rn = get_attrib(heap, interner, v[0], "row.names")
                                         .unwrap_or(ValueId::NIL);
@@ -2126,12 +2127,12 @@ fn call_primitive_cold(
                                         n
                                     }])));
                                 }
-                                "prmatrix" => {
+                                Some(DirectInternal::Prmatrix) => {
                                     return printing::prmatrix(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "rportMethodsDispatch" => {
+                                Some(DirectInternal::RportMethodsDispatch) => {
                                     let value =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
                                     let prior = !heap.eval.methods_dispatch_disabled;
@@ -2141,29 +2142,28 @@ fn call_primitive_cold(
                                     }
                                     return Ok(heap.alloc(RObject::Logical(vec![i32::from(prior)])));
                                 }
-                                "as.function.default" => {
+                                Some(DirectInternal::AsFunctionDefault) => {
                                     return evaluation::as_function_default(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "rawToBits" | "intToBits" | "numToBits" | "numToInts"
-                                | "packBits" | "rawShift" => {
+                                Some(DirectInternal::BitConversion) => {
                                     return bits::convert(
                                         heap, interner, &head, inner_args, caller_env,
                                     );
                                 }
-                                "rportGlibcTime" => {
+                                Some(DirectInternal::RportGlibcTime) => {
                                     return Ok(heap.alloc(RObject::Logical(vec![i32::from(
                                         cfg!(all(target_os = "linux", target_env = "gnu")),
                                     )])));
                                 }
-                                "rportTimezoneName" => {
+                                Some(DirectInternal::RportTimezoneName) => {
                                     let name = system::system_timezone_name(heap);
                                     let name =
                                         interner.intern_string(name.as_deref().unwrap_or("\0NA"));
                                     return Ok(heap.alloc(RObject::String(vec![name])));
                                 }
-                                "rportCanUnloadNamespace" => {
+                                Some(DirectInternal::RportCanUnloadNamespace) => {
                                     let ns =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
                                     let supported =
@@ -2175,12 +2175,12 @@ fn call_primitive_cold(
                                         heap.alloc(RObject::Logical(vec![i32::from(supported)]))
                                     );
                                 }
-                                "unregisterNamespace" => {
+                                Some(DirectInternal::UnregisterNamespace) => {
                                     return packages::unregister_namespace(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "getRegisteredNamespace" => {
+                                Some(DirectInternal::GetRegisteredNamespace) => {
                                     let value =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
                                     let name = match heap.object(value) {
@@ -2197,7 +2197,7 @@ fn call_primitive_cold(
                                         .copied()
                                         .unwrap_or(ValueId::NIL));
                                 }
-                                "get0" => {
+                                Some(DirectInternal::Get0) => {
                                     return environment::lookup_variable(
                                         heap,
                                         interner,
@@ -2206,7 +2206,7 @@ fn call_primitive_cold(
                                         environment::Lookup::Get0,
                                     );
                                 }
-                                "isNamespaceEnv" => {
+                                Some(DirectInternal::IsNamespaceEnv) => {
                                     let ns =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
                                     let result = packages::is_namespace(heap, interner, ns)?;
@@ -2214,28 +2214,47 @@ fn call_primitive_cold(
                                         heap.alloc(RObject::Logical(vec![i32::from(result)]))
                                     );
                                 }
-                                "topenv" => {
+                                Some(DirectInternal::Topenv) => {
                                     return packages::topenv(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "rportNamespaceExportsEnv" => {
+                                Some(DirectInternal::RportNamespaceExportsEnv) => {
                                     return packages::namespace_exports_env(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "bodyCode" => {
+                                Some(DirectInternal::BodyCode) => {
                                     return bytecode::body_code_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "disassemble" => {
+                                Some(DirectInternal::Disassemble) => {
                                     return bytecode::disassemble_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "enableJIT" | "rportCompileFunction" => {
+                                Some(DirectInternal::BcVersion) => {
+                                    eval_args(heap, interner, inner_args, caller_env, 0)?;
+                                    return Ok(heap.alloc(RObject::Integer(vec![
+                                        r_core::gnuser::GNU_BC_VERSION,
+                                    ])));
+                                }
+                                Some(DirectInternal::Compiler) => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    if head == "rportCompileExpression" {
+                                        return Ok(r_core::eval::jit::compile_leaf(
+                                            heap, interner, ops[0],
+                                        )?
+                                        .unwrap_or(ops[0]));
+                                    }
+                                    if head == "compilePKGS" {
+                                        let enabled = first_as_logical(heap, ops[0])
+                                            .unwrap_or(r_core::object::NA_INTEGER);
+                                        let old =
+                                            r_core::eval::jit::set_compile_packages(heap, enabled);
+                                        return Ok(heap.alloc(RObject::Logical(vec![old])));
+                                    }
                                     if head == "rportCompileFunction" {
                                         return r_core::eval::jit::compile_function(
                                             heap, interner, ops[0],
@@ -2255,67 +2274,67 @@ fn call_primitive_cold(
                                     let old = r_core::eval::jit::set_level(heap, level);
                                     return Ok(heap.alloc(RObject::Integer(vec![old])));
                                 }
-                                "all.names" => {
+                                Some(DirectInternal::AllNames) => {
                                     return allnames::internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "strtrim" => {
+                                Some(DirectInternal::Strtrim) => {
                                     return strtrim::internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "rportEncodeStringFields" => {
+                                Some(DirectInternal::RportEncodeStringFields) => {
                                     return printing::encode_string_fields(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "rportGrid" => {
+                                Some(DirectInternal::RportGrid) => {
                                     return r_graphics::grid_device(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "La_chol" | "La_chol2inv" | "det_ge_real" | "La_rs" => {
+                                Some(DirectInternal::Lapack) => {
                                     return cholesky::internal(
                                         heap, interner, &head, inner_args, caller_env,
                                     );
                                 }
-                                "La_dgecon" => {
+                                Some(DirectInternal::LaDgecon) => {
                                     return la_dgecon_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "La_zgecon" => {
+                                Some(DirectInternal::LaZgecon) => {
                                     return la_zgecon_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "La_dtrcon" => {
+                                Some(DirectInternal::LaDtrcon) => {
                                     return la_dtrcon_internal(
                                         heap, interner, inner_args, caller_env, false,
                                     );
                                 }
-                                "La_dtrcon3" => {
+                                Some(DirectInternal::LaDtrcon3) => {
                                     return la_dtrcon_internal(
                                         heap, interner, inner_args, caller_env, true,
                                     );
                                 }
-                                "La_ztrcon" => {
+                                Some(DirectInternal::LaZtrcon) => {
                                     return la_ztrcon_internal(
                                         heap, interner, inner_args, caller_env, false,
                                     );
                                 }
-                                "La_ztrcon3" => {
+                                Some(DirectInternal::LaZtrcon3) => {
                                     return la_ztrcon_internal(
                                         heap, interner, inner_args, caller_env, true,
                                     );
                                 }
-                                "isdebugged" => {
+                                Some(DirectInternal::Isdebugged) => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
                                     let marked = heap.eval.debugged.contains(&ops[0]);
                                     return Ok(heap.alloc(RObject::Logical(vec![marked as i32])));
                                 }
-                                "is.primitive" => {
+                                Some(DirectInternal::IsPrimitive) => {
                                     return call_primitive(
                                         heap,
                                         interner,
@@ -2324,12 +2343,12 @@ fn call_primitive_cold(
                                         caller_env,
                                     );
                                 }
-                                "is.vector" => {
+                                Some(DirectInternal::IsVector) => {
                                     return call_primitive(
                                         heap, interner, IS_VECTOR, inner_args, caller_env,
                                     );
                                 }
-                                "is.unsorted" => {
+                                Some(DirectInternal::IsUnsorted) => {
                                     return call_primitive(
                                         heap,
                                         interner,
@@ -2338,12 +2357,12 @@ fn call_primitive_cold(
                                         caller_env,
                                     );
                                 }
-                                "is.loaded" => {
+                                Some(DirectInternal::IsLoaded) => {
                                     return call_primitive(
                                         heap, interner, IS_LOADED, inner_args, caller_env,
                                     );
                                 }
-                                "debug" | "debugonce" | "undebug" => {
+                                Some(DirectInternal::DebugMode) => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
                                     if head == "undebug" {
                                         heap.eval.debugged.remove(&ops[0]);
@@ -2352,12 +2371,12 @@ fn call_primitive_cold(
                                     }
                                     return Ok(ValueId::NIL);
                                 }
-                                "serializeInfoFromConn" => {
+                                Some(DirectInternal::SerializeInfoFromConn) => {
                                     return serialization::info_from_connection(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "delayedAssign" => {
+                                Some(DirectInternal::DelayedAssign) => {
                                     // delayedAssign(name, expr, eval.env,
                                     // assign.env): the binding enters the
                                     // target frame as a promise — forcing
@@ -2396,7 +2415,7 @@ fn call_primitive_cold(
                                     heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
                                 }
-                                "file.show" => {
+                                Some(DirectInternal::FileShow) => {
                                     // file.show(files, header, title,
                                     // delete.file, pager): contents stream
                                     // with a trailing blank line, deletion
@@ -2434,7 +2453,7 @@ fn call_primitive_cold(
                                     heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
                                 }
-                                "sample" | "sample2" => {
+                                Some(DirectInternal::Sample) => {
                                     return sampling::sample(
                                         heap,
                                         interner,
@@ -2443,7 +2462,7 @@ fn call_primitive_cold(
                                         head == "sample2",
                                     );
                                 }
-                                "warning" => {
+                                Some(DirectInternal::Warning) => {
                                     // GNU's internal contract exactly:
                                     // warning(call., immediate., noBreaks.,
                                     // message...) — the logical flag triple
@@ -2466,7 +2485,7 @@ fn call_primitive_cold(
                                     let text = interner.intern_string(&message);
                                     return Ok(heap.alloc(RObject::String(vec![text])));
                                 }
-                                ".dfltWarn" => {
+                                Some(DirectInternal::DfltWarn) => {
                                     // The default warning handler — buffer
                                     // the message exactly as warning() does.
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
@@ -2478,7 +2497,7 @@ fn call_primitive_cold(
                                     heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
                                 }
-                                _ => {}
+                                None => {}
                             }
                             if primitive_id_for_name(&head).is_none()
                                 && !matches!(
@@ -3048,13 +3067,12 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::Logical(vec![0])))
         }
         L10N_INFO => {
-            let (mbcs, utf8, latin1, codeset) = match heap.io.native_encoding {
-                r_core::locale::NativeEncoding::Utf8 => (1, 1, 0, "UTF-8"),
-                r_core::locale::NativeEncoding::Latin1 => (0, 0, 1, "ISO8859-1"),
-                #[cfg(all(target_os = "linux", target_env = "gnu"))]
-                r_core::locale::NativeEncoding::Ascii => (0, 0, 0, "ANSI_X3.4-1968"),
-                #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-                r_core::locale::NativeEncoding::Ascii => (0, 0, 0, "US-ASCII"),
+            let native = heap.io.native_encoding;
+            let codeset = native.codeset();
+            let (mbcs, utf8, latin1) = match native {
+                r_core::locale::NativeEncoding::Utf8 => (1, 1, 0),
+                r_core::locale::NativeEncoding::Latin1 => (0, 0, 1),
+                r_core::locale::NativeEncoding::Ascii => (0, 0, 0),
             };
             let entries: Vec<(&str, ValueId)> = vec![
                 ("MBCS", heap.alloc(RObject::Logical(vec![mbcs]))),
@@ -3619,6 +3637,13 @@ fn call_primitive_cold(
                     ("stats", "port_ivset") => port_native::ivset(heap, &values),
                     ("stats", "port_nlminb") => {
                         port_native::minimize(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "ARMAtoMA") => {
+                        stats_direct::arma_to_ma(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "isoreg") => stats_direct::isoreg(heap, interner, &values),
+                    ("stats", "cutree") => {
+                        stats_direct::cutree(heap, interner, &values, caller_env)
                     }
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "fft") if values.len() == 2 => {

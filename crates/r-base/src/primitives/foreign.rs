@@ -512,11 +512,16 @@ fn strip_dotcode_controls(
     Ok((native, naok))
 }
 
-fn check_dotcode_na(heap: &Heap, values: &[ValueId]) -> Result<(), RSignal> {
+fn check_dotcode_buffers(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    values: &[ValueId],
+    naok: bool,
+) -> Result<(), RSignal> {
     for (index, &value) in values.iter().enumerate() {
         match heap.object(value) {
             Some(RObject::Logical(items)) | Some(RObject::Integer(items))
-                if items.contains(&r_core::object::NA_INTEGER) =>
+                if !naok && items.contains(&r_core::object::NA_INTEGER) =>
             {
                 return Err(EvalError::Condition(format!(
                     "NAs in foreign function call (arg {})",
@@ -524,15 +529,34 @@ fn check_dotcode_na(heap: &Heap, values: &[ValueId]) -> Result<(), RSignal> {
                 ))
                 .into());
             }
-            Some(RObject::Real(items)) if items.iter().any(|x| !x.is_finite()) => {
+            Some(RObject::Real(items)) if !naok && items.iter().any(|x| !x.is_finite()) => {
                 return Err(EvalError::Condition(format!(
                     "NA/NaN/Inf in foreign function call (arg {})",
                     index + 1
                 ))
                 .into());
             }
+            // GNU dotcode.c selects float* for a marked REALSXP. No
+            // bundled adapter declares an f32 buffer. NAOK can waive
+            // only the finite-value check, never this representation.
+            Some(RObject::Real(_))
+                if r_core::attrib::get_attrib(heap, interner, value, "Csingle").is_some_and(
+                    |marker| {
+                        !matches!(
+                            r_core::prim::scalar_as_logical(heap, interner, marker),
+                            0 | r_core::object::NA_INTEGER
+                        )
+                    },
+                ) =>
+            {
+                return Err(EvalError::Condition(format!(
+                    "unsupported single-precision buffer in foreign function call (arg {})",
+                    index + 1
+                ))
+                .into());
+            }
             Some(RObject::Complex(items))
-                if items.iter().any(|z| !z.r.is_finite() || !z.i.is_finite()) =>
+                if !naok && items.iter().any(|z| !z.r.is_finite() || !z.i.is_finite()) =>
             {
                 return Err(EvalError::Condition(format!(
                     "complex NA/NaN/Inf in foreign function call (arg {})",
@@ -2717,9 +2741,7 @@ fn dispatch_foreign(
                     roots.protect(forced);
                     values.push(r_core::prim::materialize_operand(heap, forced)?);
                 }
-                if !naok {
-                    check_dotcode_na(heap, &values)?;
-                }
+                check_dotcode_buffers(heap, interner, &values, naok)?;
                 if registration.package == "nnet" {
                     return nnet::call(
                         heap,
@@ -2774,21 +2796,9 @@ fn dispatch_foreign(
         if !raw_tagged.is_empty() {
             let first_value = eval(heap, interner, raw_tagged[0].0, caller_env)?;
             let first = force_if_promise(heap, interner, first_value)?;
-            if native_registration_of(heap, first).is_some_and(|registration| {
-                registration.package == "KernSmooth" && registration.symbol == "linbin"
-            }) {
-                let mut values = Vec::new();
-                let roots = heap.eval.eval_roots.frame();
-                for (expr, _) in &raw_tagged[1..] {
-                    let value = eval(heap, interner, *expr, caller_env)?;
-                    let value = force_if_promise(heap, interner, value)?;
-                    roots.protect(value);
-                    values.push(value);
-                }
-                return kernsmooth_linbin(heap, interner, &raw_tagged[1..], &values);
-            }
             if let Some(registration) = native_registration_of(heap, first)
                 && ((registration.package == "base" && registration.symbol == "dtrco")
+                    || (registration.package == "KernSmooth" && registration.symbol == "linbin")
                     || (registration.package == "stats"
                         && matches!(
                             registration.symbol,
@@ -2816,8 +2826,9 @@ fn dispatch_foreign(
                     roots.protect(forced);
                     values.push(roots.protect(r_core::prim::materialize_operand(heap, forced)?));
                 }
-                if !naok {
-                    check_dotcode_na(heap, &values)?;
+                check_dotcode_buffers(heap, interner, &values, naok)?;
+                if registration.package == "KernSmooth" {
+                    return kernsmooth_linbin(heap, interner, &native_tagged, &values);
                 }
                 if registration.symbol == "dtrco" {
                     return linpack::estimate(heap, interner, &native_tagged, &values);

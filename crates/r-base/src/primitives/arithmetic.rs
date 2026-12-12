@@ -3977,7 +3977,7 @@ pub fn is_na_primitive(
         Some(RObject::Language { .. }) => Some("language"),
         Some(RObject::Symbol { .. }) => Some("symbol"),
         Some(RObject::Closure { .. }) => Some("closure"),
-        Some(RObject::Primitive(_)) => Some("builtin"),
+        Some(RObject::Primitive(id)) => Some(id.type_name()),
         Some(RObject::Environment { .. }) => Some("environment"),
         _ => None,
     };
@@ -4925,6 +4925,19 @@ pub fn pminmax_primitive(
     copy_pminmax_attributes(heap, interner, res, inputs[0], len)
 }
 
+// On a coordinate axis the zero factor in the complex trigonometric
+// identities is exact, even when the other factor overflows or is undefined.
+// Avoid Inf * 0 and NaN * 0 without losing the sign of a directed zero.
+fn trig_product(x: f64, y: f64) -> f64 {
+    if x == 0.0 && !y.is_finite() {
+        return if y.is_nan() { x } else { x * y.signum() };
+    }
+    if y == 0.0 && !x.is_finite() {
+        return if x.is_nan() { y } else { y * x.signum() };
+    }
+    x * y
+}
+
 /// sin/cos/tan and the log10/log2/gamma family — GNU's do_math1 and
 /// do_log1arg arrangement exactly: the Math group dispatches first, the
 /// elementwise computation answering over real-coerced or complex inputs,
@@ -4945,35 +4958,78 @@ pub fn trig_unary(
         return Ok(value);
     }
     if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
+        if !matches!(
+            op,
+            LOG10 | LOG2 | SIN | COS | SINH | COSH | ASIN | ACOS | ATAN | TAN | TANH_F
+        ) {
+            return Err(EvalError::TypeError("unimplemented complex function").into());
+        }
+        let log_base = matches!(op, LOG10 | LOG2);
+        // do_log1arg routes complex arguments through complex_math2, whose
+        // empty result has no attributes, even when the input is named.
+        if log_base && vals.is_empty() {
+            return Ok(heap.alloc(RObject::Complex(Vec::new())));
+        }
         let na = f64::from_bits(NA_REAL_BITS);
+        let mut produced_nan = false;
         let out: Vec<RComplex> = vals
             .iter()
             .map(|z| {
+                // z_logbase is a binary operation in GNU R. Unlike
+                // cmath1 it lets clog observe the individual components.
+                // Infinity dominates NaN in the modulus. Otherwise carry
+                // the first NaN payload, including R's distinguished NA.
+                if log_base && (z.r.is_nan() || z.i.is_nan()) {
+                    if z.r.is_infinite() || z.i.is_infinite() {
+                        return RComplex {
+                            r: f64::INFINITY,
+                            i: f64::NAN,
+                        };
+                    }
+                    let part = if z.r.is_nan() { z.r } else { z.i };
+                    return RComplex { r: part, i: part };
+                }
                 if complex_na(*z) {
                     return RComplex { r: na, i: na };
                 }
                 let (a, b) = (z.r, z.i);
-                match op {
+                let value = match op {
+                    // GNU z_logbase divides the principal logarithms as
+                    // complex numbers, including the imaginary NaN at zero.
+                    LOG10 | LOG2 => {
+                        let base = if op == LOG10 {
+                            std::f64::consts::LN_10
+                        } else {
+                            std::f64::consts::LN_2
+                        };
+                        complex_ops::divide(
+                            RComplex {
+                                r: complex_ops::log_abs(*z),
+                                i: b.atan2(a),
+                            },
+                            RComplex { r: base, i: 0.0 },
+                        )
+                    }
                     ASIN => complex_zasin(*z),
                     ACOS => complex_zacos(*z),
                     ATAN => complex_zatan(*z),
                     SIN => RComplex {
-                        r: a.sin() * b.cosh(),
-                        i: a.cos() * b.sinh(),
+                        r: trig_product(a.sin(), b.cosh()),
+                        i: trig_product(a.cos(), b.sinh()),
                     },
                     COS => RComplex {
-                        r: a.cos() * b.cosh(),
-                        i: -a.sin() * b.sinh(),
+                        r: trig_product(a.cos(), b.cosh()),
+                        i: trig_product(-a.sin(), b.sinh()),
                     },
                     SINH => RComplex {
-                        r: a.sinh() * b.cos(),
-                        i: a.cosh() * b.sin(),
+                        r: trig_product(a.sinh(), b.cos()),
+                        i: trig_product(a.cosh(), b.sin()),
                     },
                     COSH => RComplex {
-                        r: a.cosh() * b.cos(),
-                        i: a.sinh() * b.sin(),
+                        r: trig_product(a.cosh(), b.cos()),
+                        i: trig_product(a.sinh(), b.sin()),
                     },
-                    _ => {
+                    TAN | TANH_F => {
                         // tan(z) = -i * tanh(i * z).
                         let (a, b) = if op == TAN { (-b, a) } else { (a, b) };
                         // tanh = sinh/cosh stabilized through the tanh(a)
@@ -5005,9 +5061,31 @@ pub fn trig_unary(
                             }
                         }
                     }
-                }
+                    _ => unreachable!("unexpected primitive in trig_unary"),
+                };
+                // complex.c:cmath1 warns once only for a newly produced NaN.
+                produced_nan |=
+                    (value.r.is_nan() || value.i.is_nan()) && !a.is_nan() && !b.is_nan();
+                value
             })
             .collect();
+        if produced_nan && !heap.conditions.warn_suppressed {
+            let name = match op {
+                LOG10 => Some("log10"),
+                LOG2 => Some("log2"),
+                SIN => Some("sin"),
+                COS => Some("cos"),
+                SINH => Some("sinh"),
+                COSH => Some("cosh"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                r_math::error::warn_message_to(
+                    &format!("NaNs produced in function \"{name}\""),
+                    &mut heap.math.warnings,
+                );
+            }
+        }
         let result = heap.alloc(RObject::Complex(out));
         // GNU's complex_math1 epilogue exactly — the input's attribute
         // chain riding the complex result exactly as the real path.
@@ -7340,7 +7418,7 @@ pub(super) fn is_finite_builtin(
                 RObject::List(_) => "list",
                 RObject::Pairlist { .. } => "pairlist",
                 RObject::Closure { .. } => "closure",
-                RObject::Primitive(_) => "builtin",
+                RObject::Primitive(id) => id.type_name(),
                 RObject::Environment { .. } => "environment",
                 RObject::Symbol { .. } => "symbol",
                 RObject::Language { .. } => "language",

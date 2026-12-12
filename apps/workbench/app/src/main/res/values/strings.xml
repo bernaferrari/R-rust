@@ -10,6 +10,14 @@
     <string name="plot_zoom_in">Zoom in on plot</string>
     <string name="plot_zoom_out">Zoom out of plot</string>
     <string name="plot_zoom_percent">%1$d%%</string>
+    <string name="plot_pan_left">Show more on the left</string>
+    <string name="plot_pan_right">Show more on the right</string>
+    <string name="plot_pan_up">Show more above</string>
+    <string name="plot_pan_down">Show more below</string>
+    <!-- %1$s is the formatted zoom level. Position is measured from the left and top of the plot. -->
+    <string name="plot_position_horizontal">%1$s zoom, horizontal position %2$d%%</string>
+    <string name="plot_position_vertical">%1$s zoom, vertical position %2$d%%</string>
+    <string name="plot_position_both">%1$s zoom, horizontal position %2$d%%, vertical position %3$d%%</string>
     <string name="plot_reset_zoom">Reset plot zoom</string>
     <string name="plot_export_png">Export plot as PNG</string>
     <string name="plot_share">Share plot</string>

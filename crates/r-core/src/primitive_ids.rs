@@ -962,6 +962,15 @@ impl PrimitiveId {
         )
     }
 
+    /// GNU reports the resolved function's SEXP type even through aliases.
+    pub fn type_name(self) -> &'static str {
+        if self.is_special() {
+            "special"
+        } else {
+            "builtin"
+        }
+    }
+
     /// GNU builtin/special identity. R-level wrappers implemented natively
     /// here still contribute closure frames to GNU's concise traceback.
     pub fn is_gnu_primitive(self) -> bool {

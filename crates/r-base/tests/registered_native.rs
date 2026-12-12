@@ -152,3 +152,30 @@ withCallingHandlers({
 stopifnot(identical(warned, paste0("'", c("PACKAGE","PACKAGE","NAOK","DUP"), "' used more than once")))
 "#).unwrap();
 }
+
+#[test]
+fn registered_double_adapters_refuse_float_buffers_before_projection() {
+    // Only the valid doubles are GNU oracle cases. Passing float storage
+    // to an actual double* routine would violate the native ABI.
+    Session::new().eval_script(r#"
+f <- function(x,out) .Fortran(.F_dtrco,x,1L,1L,out,0,1L)[[4L]]
+lloyd <- function(x,work) .C(stats:::C_kmeans_Lloyd,x,2L,1L,0,1L,integer(2L),10L,integer(1),work)[[9L]]
+msg <- function(expr) tryCatch({ force(expr); "accepted" }, error=conditionMessage)
+denied <- function(i) paste0("unsupported single-precision buffer in foreign function call (arg ",i,")")
+stopifnot(identical(msg(f(as.single(1),0)),denied(1L)),
+          identical(msg(f(1,single(1))),denied(4L)),
+          identical(msg(f(structure(1,Csingle=2L),0)),denied(1L)),
+          identical(msg(f(structure(1,Csingle="TRUE"),0)),denied(1L)),
+          identical(msg(.Fortran(.F_dtrco,as.single(1),1L,1L,0,0,1L,NAOK=TRUE)),denied(1L)),
+          identical(msg(lloyd(as.single(c(1,3)),0)),denied(1L)),
+          identical(msg(lloyd(c(1,3),single(1))),denied(9L)),
+          identical(msg(.Fortran(.F_dtrco,as.single(NA_real_),1L,1L,0,0,1L)),
+                    "NA/NaN/Inf in foreign function call (arg 1)"),
+          identical(msg(.Fortran(.F_dtrco,as.single(1))),
+                    "Incorrect number of arguments (1), expecting 6 for 'dtrco'"))
+stopifnot(identical(f(1,0),1),identical(f(structure(1,Csingle=FALSE),0),1),
+          identical(f(structure(1,Csingle=NA),0),1),
+          identical(lloyd(c(1,3),0),2),
+          identical(lloyd(structure(c(1,3),Csingle=FALSE),0),2))
+"#).unwrap();
+}

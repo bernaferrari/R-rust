@@ -42,7 +42,8 @@ fn s4_is_a_header_bit_except_on_session_references() {
 for (version in c(2L,3L)) {
     header <- function(x) {
         bytes <- serialize(x,NULL,version=version)
-        i <- if(version==2L) 15L else 24L
+        # XDR v3 prefixes the object with the length and native codeset.
+        i <- if(version==2L) 15L else 19L + as.integer(bytes[18L])
         as.integer(bytes[i:(i+3L)])
     }
     stopifnot(identical(header(asS4(1L)),c(0L,1L,0L,13L)),

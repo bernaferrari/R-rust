@@ -81,6 +81,15 @@ impl RootFrame {
         id
     }
 
+    /// Retire one entry in protection order without disturbing younger
+    /// frames or changing the indices of the remaining entries.
+    pub fn retire(&self, index: usize, expected: ValueId) {
+        let mut frames = self.stack.frames.borrow_mut();
+        let entry = &mut frames[self.depth - 1][index];
+        assert_eq!(*entry, expected, "unexpected evaluation root");
+        *entry = ValueId::NIL;
+    }
+
     pub(crate) fn protect_all(&self, ids: &[ValueId]) {
         let mut frames = self.stack.frames.borrow_mut();
         assert!(frames.len() >= self.depth, "frame guard outlives its frame");

@@ -2684,6 +2684,9 @@ pub(super) fn eval_builtin(
     }
     let eval_env = r_core::apply::eval_environment(heap, interner, &operands, caller_env)?;
     match heap.object(operands[0]) {
+        Some(RObject::Bytecode(_)) => {
+            r_core::eval::jit::eval_bytecode(heap, interner, operands[0], eval_env)
+        }
         Some(RObject::Expression(items)) => {
             let items = items.clone();
             let mut last = ValueId::NIL;

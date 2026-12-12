@@ -216,6 +216,20 @@ impl<'a> Script<'a> {
         })
     }
 
+    // The evaluator has returned. The result, saved closures and pending
+    // conditions have their own roots. Only future expressions still need
+    // protection from the script itself during boundary collection.
+    fn finish_expression(&mut self, index: usize) {
+        let expr = std::mem::replace(&mut self.initial[index], ValueId::NIL);
+        self.roots.retire(index, expr);
+        if let Some(alternate) = &mut self.alternate
+            && let Some(slot) = alternate.get_mut(index)
+        {
+            let expr = std::mem::replace(slot, ValueId::NIL);
+            self.roots.retire(self.initial.len() + index, expr);
+        }
+    }
+
     fn expression(&mut self, session: &mut Session, index: usize) -> Result<ValueId, ParseError> {
         if Self::keep_source(session) == self.with_source {
             return Ok(self.initial[index]);
@@ -225,7 +239,9 @@ impl<'a> Script<'a> {
             let pending = std::mem::take(&mut session.heap.conditions.parse_warning_schedule);
             let parsed = Self::parse(session, self.source, !self.with_source);
             session.heap.conditions.parse_warning_schedule = pending;
-            let alternate = parsed?;
+            let mut alternate = parsed?;
+            let consumed = index.min(alternate.len());
+            alternate[..consumed].fill(ValueId::NIL);
             for &expr in &alternate {
                 self.roots.protect(expr);
             }
@@ -1104,6 +1120,7 @@ impl Session {
             };
             // Printing and finalizers can change visibility. Keep the result of eval.
             let visible = self.heap.eval.visible;
+            script.finish_expression(expr_index);
             if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
@@ -1185,6 +1202,7 @@ impl Session {
                     return Err(SessionError::Eval(signal));
                 }
             };
+            script.finish_expression(index);
             if let Err(text) = self.boundary_maintenance(last, &script.initial) {
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
@@ -1298,6 +1316,7 @@ impl Session {
                 Ok(value) => {
                     // Printing and finalizers can change visibility. Keep the result of eval.
                     let visible = self.heap.eval.visible;
+                    script.finish_expression(expr_index);
                     if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                         append_capture_to_full(&mut full, self.take_output_capture());
                         self.drain_finalizers_into_full(&mut full);

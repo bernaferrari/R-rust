@@ -26,3 +26,25 @@ fn substitution_validates_marked_inputs_in_gnu_order() {
         stopifnot(identical(Encoding(z),"bytes"),identical(charToRaw(z),as.raw(c(88,255))))
     "#).unwrap();
 }
+
+#[test]
+fn substitution_marks_translated_results_and_keeps_unmatched_encodings() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- sub("a", "\u00e4", c("a", "b"))
+stopifnot(identical(Encoding(x), c("UTF-8", "unknown")))
+x <- sub("b", "\u00f6", x)
+stopifnot(identical(Encoding(x), c("UTF-8", "UTF-8")))
+latin <- rawToChar(as.raw(228L))
+Encoding(latin) <- "latin1"
+y <- gsub("a", latin, c("aa", latin, NA_character_), fixed=TRUE)
+stopifnot(identical(Encoding(y), c("UTF-8", "latin1", "unknown")),
+          identical(charToRaw(y[1]), as.raw(c(195,164,195,164))),
+          identical(Encoding(gsub("(.)", "\\1\\1", x)), Encoding(x)),
+          identical(Encoding(sub(x[1], "a", x)), c("unknown", "UTF-8")),
+          identical(Encoding(sub("a", x[1], "a", useBytes=TRUE)), "unknown"))
+"#,
+        )
+        .unwrap();
+}

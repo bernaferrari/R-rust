@@ -604,8 +604,6 @@ pub fn primitive_names() -> &'static [&'static str] {
         "lgamma",
         "digamma",
         "trigamma",
-        "factorial",
-        "lfactorial",
         "beta",
         "lbeta",
         "choose",
@@ -1032,8 +1030,6 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "lgamma" => Some(LGAMMAFN),
         "digamma" => Some(DIGAMMA),
         "trigamma" => Some(TRIGAMMA),
-        "factorial" => Some(FACTORIAL),
-        "lfactorial" => Some(LFACTORIAL),
         "beta" => Some(BETA),
         "lbeta" => Some(LBETA),
         "choose" => Some(CHOOSE),
@@ -1504,10 +1500,24 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
     }
 }
 
-/// GNU names.c entries whose eval bits mark them internal-only (11/111).
+/// GNU names.c entries marked internal-only, including special forms.
 /// .Internal can resolve them through the table, but .Primitive cannot
 /// materialize them as user-visible builtin objects.
 const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
+    "Recall",
+    "cbind",
+    "do.call",
+    "eapply",
+    "env.profile",
+    "eval",
+    "getNamespaceValue",
+    "objsxp",
+    "options",
+    "rbind",
+    "recordGraphics",
+    "system",
+    "withVisible",
+    "writeBin",
     "lapply",
     "vapply",
     "stop",
@@ -1752,10 +1762,6 @@ const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
     "machine",
     "commandArgs",
     "internalsID",
-    "shell.exec",
-    "Sys.which",
-    "mkjunction",
-    "tzone_name",
     "parse",
     "save",
     "saveToConn",
@@ -1985,11 +1991,6 @@ const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
     "isRegisteredNamespace",
     "getNamespaceRegistry",
     "importIntoEnv",
-    "rportLoadNamespace",
-    "rportPackageVersion",
-    "rportAttachNamespace",
-    "rportLoadedNamespaces",
-    "rportIsNamespaceLoaded",
     "Encoding",
     "setEncoding",
     "setTimeLimit",
@@ -2060,17 +2061,174 @@ const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
     "curlGetHeaders",
     "curlDownload",
     "compilerVersion",
-    "addTaskCallback",
-    "removeTaskCallback",
-    "getTaskCallbackNames",
 ];
 
 pub(super) fn gnu_internal_only_primitive(name: &str) -> bool {
     GNU_INTERNAL_ONLY_NAMES.contains(&name)
+        || matches!(
+            name,
+            "Sys.which"
+                | "addTaskCallback"
+                | "getTaskCallbackNames"
+                | "mkjunction"
+                | "removeTaskCallback"
+                | "rportAttachNamespace"
+                | "rportIsNamespaceLoaded"
+                | "rportLoadNamespace"
+                | "rportLoadedNamespaces"
+                | "rportPackageVersion"
+                | "shell.exec"
+                | "tzone_name"
+        )
 }
 
-/// builtins(internal) — the primitive name table exactly as GNU's .Internal
-/// form: internals=TRUE lists the internal-only set, FALSE the full table.
+/// Internal handlers that bypass the ordinary primitive ID dispatch. Both
+/// execution and enumeration use this resolver without invoking a handler.
+pub(super) enum DirectInternal {
+    SetFileTime,
+    CommandArgs,
+    GetLoadedDlls,
+    GetSymbolInfo,
+    GetRegisteredRoutines,
+    Recall,
+    Bind,
+    AsCharacterFactor,
+    ReadDcf,
+    GetNamespaceValue,
+    SetS4Object,
+    Stop,
+    SignalCondition,
+    AddCondHands,
+    RportGlobalHandlers,
+    ObjectInfo,
+    SysCalls,
+    SysFrames,
+    Open,
+    PushBack,
+    ClearPushBack,
+    TextConnection,
+    TextConnectionValue,
+    CopyDfAttr,
+    ShortRowNames,
+    Prmatrix,
+    RportMethodsDispatch,
+    AsFunctionDefault,
+    BitConversion,
+    RportGlibcTime,
+    RportTimezoneName,
+    RportCanUnloadNamespace,
+    UnregisterNamespace,
+    GetRegisteredNamespace,
+    Get0,
+    IsNamespaceEnv,
+    Topenv,
+    RportNamespaceExportsEnv,
+    BodyCode,
+    Disassemble,
+    BcVersion,
+    Compiler,
+    AllNames,
+    Strtrim,
+    RportEncodeStringFields,
+    RportGrid,
+    Lapack,
+    LaDgecon,
+    LaZgecon,
+    LaDtrcon,
+    LaDtrcon3,
+    LaZtrcon,
+    LaZtrcon3,
+    Isdebugged,
+    IsPrimitive,
+    IsVector,
+    IsUnsorted,
+    IsLoaded,
+    DebugMode,
+    SerializeInfoFromConn,
+    DelayedAssign,
+    FileShow,
+    Sample,
+    Warning,
+    DfltWarn,
+}
+
+pub(super) fn direct_internal(name: &str) -> Option<DirectInternal> {
+    match name {
+        "setFileTime" => Some(DirectInternal::SetFileTime),
+        "commandArgs" => Some(DirectInternal::CommandArgs),
+        "getLoadedDLLs" => Some(DirectInternal::GetLoadedDlls),
+        "getSymbolInfo" => Some(DirectInternal::GetSymbolInfo),
+        "getRegisteredRoutines" => Some(DirectInternal::GetRegisteredRoutines),
+        "Recall" => Some(DirectInternal::Recall),
+        "cbind" | "rbind" => Some(DirectInternal::Bind),
+        "asCharacterFactor" => Some(DirectInternal::AsCharacterFactor),
+        "readDCF" => Some(DirectInternal::ReadDcf),
+        "getNamespaceValue" => Some(DirectInternal::GetNamespaceValue),
+        "setS4Object" => Some(DirectInternal::SetS4Object),
+        "stop" => Some(DirectInternal::Stop),
+        ".signalCondition" => Some(DirectInternal::SignalCondition),
+        ".addCondHands" => Some(DirectInternal::AddCondHands),
+        "rportGlobalHandlers" => Some(DirectInternal::RportGlobalHandlers),
+        "refcnt" | "named" | "address" => Some(DirectInternal::ObjectInfo),
+        "sys.calls" => Some(DirectInternal::SysCalls),
+        "sys.frames" => Some(DirectInternal::SysFrames),
+        "open" => Some(DirectInternal::Open),
+        "pushBack" => Some(DirectInternal::PushBack),
+        "clearPushBack" => Some(DirectInternal::ClearPushBack),
+        "textConnection" => Some(DirectInternal::TextConnection),
+        "textConnectionValue" => Some(DirectInternal::TextConnectionValue),
+        "copyDFattr" => Some(DirectInternal::CopyDfAttr),
+        "shortRowNames" => Some(DirectInternal::ShortRowNames),
+        "prmatrix" => Some(DirectInternal::Prmatrix),
+        "rportMethodsDispatch" => Some(DirectInternal::RportMethodsDispatch),
+        "as.function.default" => Some(DirectInternal::AsFunctionDefault),
+        "rawToBits" | "intToBits" | "numToBits" | "numToInts" | "packBits" | "rawShift" => {
+            Some(DirectInternal::BitConversion)
+        }
+        "rportGlibcTime" => Some(DirectInternal::RportGlibcTime),
+        "rportTimezoneName" => Some(DirectInternal::RportTimezoneName),
+        "rportCanUnloadNamespace" => Some(DirectInternal::RportCanUnloadNamespace),
+        "unregisterNamespace" => Some(DirectInternal::UnregisterNamespace),
+        "getRegisteredNamespace" => Some(DirectInternal::GetRegisteredNamespace),
+        "get0" => Some(DirectInternal::Get0),
+        "isNamespaceEnv" => Some(DirectInternal::IsNamespaceEnv),
+        "topenv" => Some(DirectInternal::Topenv),
+        "rportNamespaceExportsEnv" => Some(DirectInternal::RportNamespaceExportsEnv),
+        "bodyCode" => Some(DirectInternal::BodyCode),
+        "disassemble" => Some(DirectInternal::Disassemble),
+        "bcVersion" => Some(DirectInternal::BcVersion),
+        "compilePKGS" | "rportCompileExpression" | "enableJIT" | "rportCompileFunction" => {
+            Some(DirectInternal::Compiler)
+        }
+        "all.names" => Some(DirectInternal::AllNames),
+        "strtrim" => Some(DirectInternal::Strtrim),
+        "rportEncodeStringFields" => Some(DirectInternal::RportEncodeStringFields),
+        "rportGrid" => Some(DirectInternal::RportGrid),
+        "La_chol" | "La_chol2inv" | "det_ge_real" | "La_rs" => Some(DirectInternal::Lapack),
+        "La_dgecon" => Some(DirectInternal::LaDgecon),
+        "La_zgecon" => Some(DirectInternal::LaZgecon),
+        "La_dtrcon" => Some(DirectInternal::LaDtrcon),
+        "La_dtrcon3" => Some(DirectInternal::LaDtrcon3),
+        "La_ztrcon" => Some(DirectInternal::LaZtrcon),
+        "La_ztrcon3" => Some(DirectInternal::LaZtrcon3),
+        "isdebugged" => Some(DirectInternal::Isdebugged),
+        "is.primitive" => Some(DirectInternal::IsPrimitive),
+        "is.vector" => Some(DirectInternal::IsVector),
+        "is.unsorted" => Some(DirectInternal::IsUnsorted),
+        "is.loaded" => Some(DirectInternal::IsLoaded),
+        "debug" | "debugonce" | "undebug" => Some(DirectInternal::DebugMode),
+        "serializeInfoFromConn" => Some(DirectInternal::SerializeInfoFromConn),
+        "delayedAssign" => Some(DirectInternal::DelayedAssign),
+        "file.show" => Some(DirectInternal::FileShow),
+        "sample" | "sample2" => Some(DirectInternal::Sample),
+        "warning" => Some(DirectInternal::Warning),
+        ".dfltWarn" => Some(DirectInternal::DfltWarn),
+        _ => None,
+    }
+}
+
+/// GNU do_builtins scans either base bindings or the internal function
+/// table. A pinned name alone does not establish an installed handler.
 pub fn builtins_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2078,35 +2236,25 @@ pub fn builtins_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let internal_only = matches!(heap.object(operands[0]), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == 1);
-    // GNU's internal set is the .Internal-dispatched family — builtins
-    /// itself among them — disjoint from the primitive arithmetic surface.
-    const INTERNALS: &[&str] = &[
-        "builtins",
-        "copyDFattr",
-        "eval",
-        "substitute",
-        "sys.calls",
-        "sys.frames",
-        "sys.function",
-        "sys.parent",
-        "browser",
-        "traceback",
-        "asCharacterFactor",
-        "gc",
-    ];
-    let names: Vec<String> = if internal_only {
-        INTERNALS.iter().map(|s| s.to_string()).collect()
-    } else {
-        let mut all: Vec<String> = primitive_names().iter().map(|s| s.to_string()).collect();
-        for extra in INTERNALS {
-            if !all.iter().any(|n| n == extra) {
-                all.push(extra.to_string());
-            }
+    let flag = r_core::prim::scalar_as_logical(heap, interner, operands[0]);
+    if matches!(flag, 0 | r_core::object::NA_INTEGER) {
+        let base = heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV);
+        let listing = ls_primitive(heap, interner, base, true, true)?;
+        if let Some(RObject::String(names)) = heap.object_mut(listing) {
+            names.reverse();
         }
-        all
-    };
+        return Ok(listing);
+    }
+    let mut names: Vec<_> = GNU_INTERNAL_ONLY_NAMES
+        .iter()
+        .copied()
+        .filter(|name| primitive_id_for_name(name).is_some() || direct_internal(name).is_some())
+        .collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
     Ok(heap.alloc(RObject::String(
-        names.iter().map(|n| interner.intern_string(n)).collect(),
+        names
+            .into_iter()
+            .map(|name| interner.intern_string(name))
+            .collect(),
     )))
 }

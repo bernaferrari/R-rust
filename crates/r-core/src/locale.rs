@@ -24,6 +24,29 @@ pub enum NativeEncoding {
 }
 
 impl NativeEncoding {
+    /// The process codeset name used by l10n_info(). GNU libc and Darwin
+    /// use different names for the same single-byte locales.
+    pub fn codeset(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Latin1 if cfg!(all(target_os = "linux", target_env = "gnu")) => "ISO-8859-1",
+            Self::Latin1 => "ISO8859-1",
+            Self::Ascii if cfg!(all(target_os = "linux", target_env = "gnu")) => "ANSI_X3.4-1968",
+            Self::Ascii => "US-ASCII",
+        }
+    }
+
+    /// GNU platform.c R_check_locale canonicalizes UTF-8 and Latin-1,
+    /// while leaving other POSIX codeset labels intact for R_Serialize.
+    pub(crate) fn stream_encoding(self) -> &'static str {
+        match self {
+            Self::Latin1 if cfg!(windows) => "CP1252",
+            Self::Latin1 => "ISO-8859-1",
+            Self::Ascii if cfg!(windows) => "ASCII",
+            _ => self.codeset(),
+        }
+    }
+
     /// Classify one POSIX locale name by its normalized charset suffix.
     /// Unknown or explicitly empty locales conservatively follow POSIX/C;
     /// the UTF-8 spellings cover both `en_US.UTF-8` and macOS's bare `UTF-8`.

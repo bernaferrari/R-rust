@@ -385,3 +385,26 @@ are preserved. The behavior suite also runs independently with
 `scripts/probe_namespace_behaviors.py` and the same three named arguments.
 Neither report infers correctness from the number of bindings. The native
 registration join remains a separate report.
+
+## Primitive lookup and internal names
+
+Run the following with the same native runner and optimized Wasm package used
+for the namespace probe. Choose a fresh output directory.
+
+```sh
+python3 scripts/probe_primitive_bindings.py --runner /path/to/native-r \
+  --wasm-dir target/website-runtime --output /tmp/primitive-bindings
+```
+
+The pinned oracle supplies the names and types for `primitives.csv`. Each
+target resolves the names through `.Primitive`. A `special` result identifies
+a function that receives its arguments unevaluated. A `builtin` result for
+that name counts as a type mismatch, even when both lookups succeed.
+
+The separate `internals.csv` records the union of the three advertised
+internal tables. Rport enumerates names with a primitive ID or a direct
+internal handler, restricted to the pinned public inventory. Internal
+helpers specific to Rport stay private. Enumerating the table never invokes
+a handler. A name can have a registered handler with incomplete behavior,
+so the table leaves dispatch and behavior unverified. The accompanying
+`provenance.json` records the input hashes and per-target differences.

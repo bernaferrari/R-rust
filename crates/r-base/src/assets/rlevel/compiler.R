@@ -1,17 +1,74 @@
 # The compiler shares the session's portable evaluator and call dispatcher.
 cmpfun <- function(f, options = NULL) {
+    if (!is.function(f)) stop("cannot compile a non-function")
     .Internal(rportCompileFunction(f))
 }
 
-compile <- function(e, env = parent.frame(), options = NULL) {
-    if (is.function(e)) cmpfun(e) else e
+compile <- function(e, env = .GlobalEnv, options = NULL, srcref = NULL) {
+    .Internal(rportCompileExpression(e))
 }
 
 cmpprim <- function(f, options = NULL) {
     f
 }
 
-enableJIT <- function(level) .Internal(enableJIT(as.integer(level)))
+compilePKGS <- function(enable) .Internal(compilePKGS(as.logical(enable)))
+
+# Compiler policy belongs to this session. Keep updates private until all
+# names and the interaction between JIT and optimization have been checked.
+compilerOptions <- new.env(parent = emptyenv())
+compilerOptions$optimize <- 2
+compilerOptions$suppressAll <- TRUE
+compilerOptions$suppressNoSuperAssignVar <- FALSE
+compilerOptions$suppressUndefined <- c(".Generic", ".Method", ".Random.seed", ".self")
+
+getCompilerOption <- function(name, options = NULL) {
+    if (name %in% names(options)) options[[name]]
+    else get(name, envir = compilerOptions, inherits = FALSE)
+}
+
+checkCompilerOptions <- function(jitEnabled, options = NULL) {
+    optimize <- getCompilerOption("optimize", options)
+    if (jitEnabled > 2 && optimize < 2)
+        stop(sprintf("invalid compiler options: optimize(==%d)<2 and jitEnabled(==%d)>2",
+                     optimize, jitEnabled))
+    TRUE
+}
+
+enableJIT <- function(level) {
+    level <- as.integer(level)
+    if (length(level) && isTRUE(level[1L] >= 0L))
+        checkCompilerOptions(level[1L])
+    .Internal(enableJIT(level))
+}
+
+setCompilerOptions <- function(...) {
+    changes <- list(...)
+    for (key in names(changes))
+        if (!exists(key, envir = compilerOptions, inherits = FALSE))
+            stop(sprintf("'%s' is not a valid compiler option", key))
+    previous <- list()
+    pending <- list()
+    for (key in names(changes)) {
+        value <- changes[[key]]
+        if (key == "optimize") {
+            value <- as.integer(value)
+            accept <- length(value) == 1L && value >= 0L && value <= 3L
+        } else if (key == "suppressNoSuperAssignVar") {
+            accept <- isTRUE(value) || isFALSE(value)
+        } else {
+            accept <- identical(value, TRUE) || identical(value, FALSE) ||
+                (key == "suppressUndefined" && is.character(value))
+        }
+        if (accept) {
+            previous <- c(previous, structure(list(getCompilerOption(key)), names = key))
+            pending[[key]] <- value
+        }
+    }
+    checkCompilerOptions(enableJIT(-1L), pending)
+    for (key in names(pending)) assign(key, pending[[key]], envir = compilerOptions)
+    invisible(previous)
+}
 
 
 ##

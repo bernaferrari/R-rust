@@ -312,6 +312,7 @@ impl Runtime {
     pub fn defer_warning_bytes(&mut self, warning: (Vec<u8>, Option<String>)) {
         if self.conditions.pending_warnings.len() < self.warning_limit() {
             self.conditions.pending_warnings.push(warning);
+            self.conditions.warnings_queued = self.conditions.warnings_queued.wrapping_add(1);
         }
     }
 

@@ -1,3 +1,6 @@
+factorial <- function(x) gamma(x + 1)
+lfactorial <- function(x) lgamma(x + 1)
+
 encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
                          justify = c("left", "right", "centre", "none")) {
     justify <- match.arg(justify)

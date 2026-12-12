@@ -678,44 +678,34 @@ fn decode_graph(
                     slot.attrib = attrib;
                 }
             }
+            // Pass 2a already allocated and charged these exact buffers. Fill them
+            // in place so linking never changes the storage swept by GC.
             T_STR => {
-                let attrib = ids
+                let slot = heap.get_mut(id)?;
+                slot.attrib = ids
                     .get(node.refs[0] as usize)
                     .copied()
                     .unwrap_or(ValueId::NIL);
-                let elements: Vec<InternedStr> = node.refs[1..]
-                    .iter()
-                    .filter_map(|r| chars.get(*r as usize).copied().flatten())
-                    .collect();
-                if let Some(slot) = heap.get_mut(id) {
-                    slot.attrib = attrib;
-                    if let RObject::String(items) = &mut slot.body {
-                        *items = elements;
-                    }
+                let RObject::String(items) = &mut slot.body else {
+                    return None;
+                };
+                for (item, &reference) in items.iter_mut().zip(&node.refs[1..]) {
+                    *item = chars.get(reference as usize).copied().flatten()?;
                 }
             }
             T_VEC | T_EXPR | T_BCODE => {
-                let attrib = ids
+                let slot = heap.get_mut(id)?;
+                slot.attrib = ids
                     .get(node.refs[0] as usize)
                     .copied()
                     .unwrap_or(ValueId::NIL);
-                let elements: Vec<ValueId> = node.refs[1..]
-                    .iter()
-                    .map(|r| ids.get(*r as usize).copied().unwrap_or(ValueId::NIL))
-                    .collect();
-                if let Some(slot) = heap.get_mut(id) {
-                    slot.attrib = attrib;
-                    match &mut slot.body {
-                        RObject::List(items) | RObject::Expression(items) => {
-                            *items = elements;
-                        }
-                        RObject::Bytecode(chunk) => {
-                            if let Some(chunk) = std::rc::Rc::get_mut(chunk) {
-                                chunk.constants = elements;
-                            }
-                        }
-                        _ => {}
-                    }
+                let items = match &mut slot.body {
+                    RObject::List(items) | RObject::Expression(items) => items,
+                    RObject::Bytecode(chunk) => &mut std::rc::Rc::get_mut(chunk)?.constants,
+                    _ => return None,
+                };
+                for (item, &reference) in items.iter_mut().zip(&node.refs[1..]) {
+                    *item = ids.get(reference as usize).copied().unwrap_or(ValueId::NIL);
                 }
             }
             T_EXTPTR => {
@@ -1527,6 +1517,62 @@ mod tests {
         assert_eq!(frame_len(&bad), None);
         // Empty input.
         assert_eq!(frame_len(&[]), None);
+    }
+
+    #[test]
+    fn linking_keeps_the_admitted_vector_storage_and_sweeps_only_its_charge() {
+        let (mut source, mut names) = bare_heap();
+        let name = names.intern_string("x");
+        let string = source.alloc(RObject::String(vec![name]));
+        let expr = source.alloc(RObject::Expression(vec![string]));
+        let list = source.alloc(RObject::List(vec![expr, string]));
+        let bytes = encode_rds(&source, &names, list);
+
+        let (mut heap, mut names) = bare_heap();
+        let keep = heap.alloc(RObject::Raw(vec![0; 64]));
+        let baseline = heap.payload_bytes();
+        let result = decode_rds(&mut heap, &mut names, &bytes, ValueId::NIL).unwrap();
+        let Some(RObject::List(items)) = heap.object(result) else {
+            panic!("expected a list");
+        };
+        assert_eq!(items.capacity(), 2);
+        let Some(RObject::Expression(expr)) = heap.object(items[0]) else {
+            panic!("expected an expression");
+        };
+        assert_eq!(expr.capacity(), 1);
+        assert_eq!(expr, &[items[1]]);
+        let Some(RObject::String(values)) = heap.object(items[1]) else {
+            panic!("expected a string");
+        };
+        assert_eq!(values, &[names.intern_string("x")]);
+        assert_eq!(values.capacity(), 1);
+
+        let roots = crate::gc::RootSet {
+            stack: &crate::roots::RootStack::new(),
+            table: &crate::roots::RootTable::new(),
+            extra: &[keep],
+        };
+        crate::gc::collect(&mut heap, &roots);
+        assert_eq!(heap.payload_bytes(), baseline);
+    }
+
+    #[test]
+    fn invalid_string_reference_cannot_silently_shorten_a_charged_vector() {
+        let mut payload = 2u32.to_le_bytes().to_vec();
+        payload.push(T_STR);
+        for word in [0u32, 1, 0, 1] {
+            payload.extend_from_slice(&word.to_le_bytes());
+        }
+        let (mut heap, mut names) = bare_heap();
+        let baseline = heap.payload_bytes();
+        assert!(decode_payload(&mut heap, &mut names, &payload, ValueId::NIL).is_none());
+        let roots = crate::gc::RootSet {
+            stack: &crate::roots::RootStack::new(),
+            table: &crate::roots::RootTable::new(),
+            extra: &[],
+        };
+        crate::gc::collect(&mut heap, &roots);
+        assert_eq!(heap.payload_bytes(), baseline);
     }
 
     #[test]

@@ -200,6 +200,49 @@ fn replacement_call(
     }))
 }
 
+/// Render the value stored in the setter's forced promise. Keep the
+/// original promise and source call intact for handlers and substitution.
+pub(super) fn setter_diagnostic(
+    heap: &mut Heap,
+    call: ValueId,
+) -> Option<(r_core::intern::SymId, ValueId)> {
+    let (setter, _) = heap.eval.replacement_call?;
+    if setter != call {
+        return None;
+    }
+    let RObject::Language { car: head, cdr, .. } = *heap.object(call)? else {
+        return None;
+    };
+    let RObject::Symbol { name, .. } = *heap.object(head)? else {
+        return None;
+    };
+    let mut args = pairlist_cells(heap, cdr);
+    let (rhs, _) = args.last_mut()?;
+    let RObject::Promise { value, .. } = *heap.object(*rhs)? else {
+        return None;
+    };
+    if value == ValueId::UNBOUND {
+        return None;
+    }
+    *rhs = value;
+    let mut tail = ValueId::NIL;
+    for (car, tag) in args.into_iter().rev() {
+        tail = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: tail,
+            tag,
+        });
+    }
+    Some((
+        name,
+        heap.alloc(RObject::Language {
+            car: head,
+            cdr: tail,
+            tag: ValueId::NIL,
+        }),
+    ))
+}
+
 fn update_tmp_binding(
     heap: &mut Heap,
     env: ValueId,
@@ -375,18 +418,48 @@ fn complex_assignment_define(
     // Evaluation therefore sees the intermediate exactly once, while
     // substitute(value) in inner setters observes the same marker GNU's
     // contemporary oracle exposes.
+    let mut deferred = Vec::new();
     for (depth, frame) in frames.iter().enumerate() {
         let partial_index = partials.len() - 1 - depth;
         update_tmp_binding(heap, caller_env, tmp_sym, partials[partial_index])?;
         let setter = replacement_call(heap, interner, frame, tmp_sym_obj, rhs_promise)?;
         roots.protect(setter);
+        let outer_warnings = std::mem::take(&mut heap.conditions.setter_warnings);
         let replaced =
-            r_core::eval::eval_replacement_setter(heap, interner, setter, assign_call, caller_env)?;
+            r_core::eval::eval_replacement_setter(heap, interner, setter, assign_call, caller_env);
+        let warnings = std::mem::replace(&mut heap.conditions.setter_warnings, outer_warnings);
+        let replaced = replaced?;
         let replaced = force_if_promise(heap, interner, replaced)?;
         roots.protect(replaced);
-        if let Some(RObject::Promise { expr, value, .. }) = heap.object_mut(rhs_promise) {
-            *expr = vtmp_obj;
-            *value = replaced;
+        if depth + 1 < frames.len() {
+            if let Some(RObject::Promise { expr, value, .. }) = heap.object_mut(rhs_promise) {
+                *expr = vtmp_obj;
+                *value = replaced;
+            }
+            // GNU keeps the same cached RHS across setters. While unwinding,
+            // update only warnings emitted by this setter chain, never
+            // immediate warnings, handler calls, or nested assignments.
+            deferred.extend(
+                warnings
+                    .into_iter()
+                    .map(|(number, head)| (number, head, depth)),
+            );
+            for &(number, head, origin) in &deferred {
+                let age = heap.conditions.warnings_queued.wrapping_sub(number);
+                let len = heap.conditions.pending_warnings.len();
+                if age >= len as u64 {
+                    continue;
+                }
+                let display =
+                    replacement_call(heap, interner, &frames[origin], tmp_sym_obj, replaced)?;
+                let symbol = symbol_object(heap, head);
+                if let Some(RObject::Language { car, .. }) = heap.object_mut(display) {
+                    *car = symbol;
+                }
+                let text = super::conditions::warning_deparse1s(heap, interner, display)?;
+                let _charge = heap.reserve_diagnostic(text.capacity())?;
+                heap.conditions.pending_warnings[len - 1 - age as usize].1 = Some(text);
+            }
         }
         final_value = replaced;
     }
@@ -679,9 +752,16 @@ pub fn replace_s3_dispatch(
                     tag: ValueId::NIL,
                 }));
                 heap.eval.s3_dispatch.push((generic, source, remaining));
+                let original = heap.eval.replacement_call;
+                if let Some((setter, assignment)) = original
+                    && setter == heap.eval.primitive_call
+                {
+                    heap.eval.replacement_call = Some((call, assignment));
+                }
                 let result = r_core::eval::apply_closure_dispatched(
                     heap, interner, formals, body, env, node, caller_env, method, call,
                 );
+                heap.eval.replacement_call = original;
                 heap.eval.s3_dispatch.pop();
                 return Ok(Some(force_if_promise(heap, interner, result?)?));
             }
