@@ -100,7 +100,7 @@ pub use environment::{
     search_path_names, with_primitive,
 };
 
-pub(crate) use evaluation::build_traceback_pairlist;
+pub(crate) use evaluation::{build_traceback_pairlist, make_srcfilecopy};
 mod evaluation;
 pub use evaluation::{
     alist_primitive, assign_form, bquote_splice, brace_form, for_form, function_form, gc_primitive,

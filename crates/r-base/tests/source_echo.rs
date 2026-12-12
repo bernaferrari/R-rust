@@ -28,3 +28,31 @@ source(f, echo=TRUE)
         )
     );
 }
+
+#[test]
+fn script_boundaries_honor_keep_source_across_gc_and_option_changes() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        options(keep.source=TRUE)
+        f <- function(x=1) { # retained
+            x+x + 2*x+1 # spaces
+        }
+        invisible(gc())
+        options(keep.source=FALSE)
+        g <- function(x) x
+        stopifnot(length(capture.output(f))==3, is.null(attr(g,"srcref")),
+                  grepl('# retained',capture.output(f)[1],fixed=TRUE),
+                  length(capture.output(print(f,useSource=FALSE)))==4)
+        body(f) <- quote(x+1)
+        stopifnot(is.null(attr(f,"srcref")))
+    "#,
+        )
+        .unwrap();
+    session
+        .eval_value("options(keep.source=TRUE); h <- function(x) x*2")
+        .unwrap();
+    let full = session.eval_full("invisible(gc()); print(h)");
+    assert_eq!(full.stdout, "function(x) x*2\n");
+}

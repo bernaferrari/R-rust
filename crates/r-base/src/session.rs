@@ -41,6 +41,76 @@ struct FinalizerDrain {
     warnings: Option<String>,
 }
 
+/// Validate the entire input before executing it. R reads keep.source
+/// at each top-level boundary, including after options() in this input.
+/// Only a mid-script change needs a second syntax tree. Both versions
+/// stay rooted across evaluation, finalizers, and task callbacks.
+struct Script<'a> {
+    source: &'a str,
+    initial: Vec<ValueId>,
+    with_source: bool,
+    alternate: Option<Vec<ValueId>>,
+    roots: r_core::roots::RootFrame,
+}
+
+impl<'a> Script<'a> {
+    fn keep_source(session: &mut Session) -> bool {
+        crate::primitives::lookup_option(&session.heap, &mut session.interner, "keep.source")
+            .is_some_and(|id| r_core::prim::logical_scalar(&session.heap, id))
+    }
+
+    fn parse(session: &mut Session, source: &str, keep: bool) -> Result<Vec<ValueId>, ParseError> {
+        let heap = &mut session.heap;
+        let interner = &mut session.interner;
+        if !keep {
+            return parse_native_expressions(source, heap, interner);
+        }
+        let lines = source.split('\n').map(str::to_owned).collect::<Vec<_>>();
+        let file = crate::primitives::make_srcfilecopy(heap, interner, "", &lines, false, source);
+        let mut parser = r_core::parser::Parser::new(source, heap, interner);
+        parser.set_srcfile(file);
+        parser.parse_top_level_expressions()
+    }
+
+    fn new(session: &mut Session, source: &'a str) -> Result<Self, ParseError> {
+        let with_source = Self::keep_source(session);
+        let initial = Self::parse(session, source, with_source)?;
+        let roots = session.heap.eval.eval_roots.frame();
+        for &expr in &initial {
+            roots.protect(expr);
+        }
+        Ok(Self {
+            source,
+            initial,
+            with_source,
+            alternate: None,
+            roots,
+        })
+    }
+
+    fn expression(&mut self, session: &mut Session, index: usize) -> Result<ValueId, ParseError> {
+        if Self::keep_source(session) == self.with_source {
+            return Ok(self.initial[index]);
+        }
+        if self.alternate.is_none() {
+            // Literal diagnostics were scheduled by the initial parse.
+            let pending = std::mem::take(&mut session.heap.conditions.parse_warning_schedule);
+            let parsed = Self::parse(session, self.source, !self.with_source);
+            session.heap.conditions.parse_warning_schedule = pending;
+            let alternate = parsed?;
+            for &expr in &alternate {
+                self.roots.protect(expr);
+            }
+            self.alternate = Some(alternate);
+        }
+        self.alternate
+            .as_ref()
+            .and_then(|exprs| exprs.get(index))
+            .copied()
+            .ok_or_else(|| ParseError("inconsistent source expression spans".to_string(), None))
+    }
+}
+
 /// The new-world interpreter session — the unit of runtime embedding the
 /// host facade migrates onto.
 pub struct Session {
@@ -664,8 +734,7 @@ impl Session {
     /// expression's output. The first error aborts the remaining script.
     /// Returns the accumulated standard output.
     pub fn eval_script(&mut self, source: &str) -> Result<String, SessionError> {
-        let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner)
-        {
+        let mut script = match Script::new(self, source) {
             Ok(expressions) => expressions,
             Err(error) => {
                 // Parse failures are uncaught call-less conditions in GNU:
@@ -676,22 +745,11 @@ impl Session {
                 return Err(SessionError::Parse(error));
             }
         };
-        // Parsed-but-unevaluated expressions must survive collections
-        // triggered mid-evaluation — a long loop in the first expression
-        // collects with no knowledge of this loop's Rust locals, so the
-        // whole batch roots in one evaluator frame for the script's
-        // duration. The RAII guard closes on error and panic unwinding
-        // alike, with no release bookkeeping at any exit.
-        let parsed_roots = self.heap.eval.eval_roots.frame();
-        for expr in &expressions {
-            parsed_roots.protect(*expr);
-        }
-        self.eval_script_loop(&expressions)
-    }
-
-    fn eval_script_loop(&mut self, expressions: &[ValueId]) -> Result<String, SessionError> {
-        for (expr_index, expr) in expressions.iter().enumerate() {
-            let value = match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
+        for expr_index in 0..script.initial.len() {
+            let expr = script
+                .expression(self, expr_index)
+                .map_err(SessionError::Parse)?;
+            let value = match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
                     // The uncaught composition precedes the maintenance
@@ -704,12 +762,12 @@ impl Session {
                     // admit again after a budget failure. Finalizer cleanup
                     // is contained exactly as on the success path and never
                     // replaces the statement's own error.
-                    let _ = self.boundary_maintenance(ValueId::NIL, expressions);
+                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                     self.drain_finalizers_into_output();
                     return Err(SessionError::Eval(signal));
                 }
             };
-            if let Err(text) = self.boundary_maintenance(value, expressions) {
+            if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
                     text,
@@ -760,7 +818,7 @@ impl Session {
             // drained inside this helper rather than left for a later task.
             self.drain_finalizers_into_output();
             let visible = self.heap.eval.visible;
-            self.run_task_callbacks(*expr, value, true, visible);
+            self.run_task_callbacks(expr, value, true, visible);
         }
         Ok(self.take_output_capture().stdout)
     }
@@ -770,28 +828,22 @@ impl Session {
     /// follows the script contract exactly as `eval_script`; the caller
     /// reads the heap state directly for the value snapshot.
     pub fn eval_value(&mut self, source: &str) -> Result<ValueId, SessionError> {
-        let expressions = parse_native_expressions(source, &mut self.heap, &mut self.interner)
-            .map_err(SessionError::Parse)?;
-        // The same parsed-expression discipline as eval_script — a long
-        // loop in an early expression collects mid-evaluation now, and the
-        // not-yet-evaluated tail of this batch is invisible to the tracer
-        // except through the evaluator root frame the RAII guard holds.
-        let parsed_roots = self.heap.eval.eval_roots.frame();
-        for expr in &expressions {
-            parsed_roots.protect(*expr);
-        }
+        let mut script = Script::new(self, source).map_err(SessionError::Parse)?;
         let mut last = ValueId::NIL;
-        for expr in &expressions {
-            last = match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
+        for index in 0..script.initial.len() {
+            let expr = script
+                .expression(self, index)
+                .map_err(SessionError::Parse)?;
+            last = match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
                     self.last_uncaught_error = Some(self.compose_uncaught_error(&signal));
-                    let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
+                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                     self.drain_finalizers_into_output();
                     return Err(SessionError::Eval(signal));
                 }
             };
-            if let Err(text) = self.boundary_maintenance(last, &expressions) {
+            if let Err(text) = self.boundary_maintenance(last, &script.initial) {
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
                     text,
@@ -839,8 +891,7 @@ impl Session {
             stderr_ranges: self.heap.io.message_ranges.as_ref().map(|_| Vec::new()),
             ..FullEval::default()
         };
-        let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner)
-        {
+        let mut script = match Script::new(self, source) {
             Ok(expressions) => expressions,
             Err(error) => {
                 let text = format!("{error}");
@@ -849,16 +900,15 @@ impl Session {
                 return full;
             }
         };
-        // Parsed-but-unevaluated expressions must survive collections
-        // triggered mid-evaluation — user-invoked gc() has no knowledge of
-        // this loop's Rust locals, so the expressions root in one evaluator
-        // frame for the script's duration exactly as eval_script arranges;
-        // the RAII guard closes on every exit path with no bookkeeping.
-        let parsed_roots = self.heap.eval.eval_roots.frame();
-        for expr in &expressions {
-            parsed_roots.protect(*expr);
-        }
-        for (expr_index, expr) in expressions.iter().enumerate() {
+        for expr_index in 0..script.initial.len() {
+            let expr = match script.expression(self, expr_index) {
+                Ok(id) => id,
+                Err(error) => {
+                    full.append_diagnostic(&format!("Error: {error}\n"));
+                    full.error = Some(error.to_string());
+                    return full;
+                }
+            };
             // Parse-time literal warnings keyed to this expression join
             // the deferred channel exactly as GNU's per-expression
             // attachment arranges.
@@ -875,9 +925,9 @@ impl Session {
                 }
                 self.heap.conditions.parse_warning_schedule = remaining;
             }
-            match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
+            match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => {
-                    if let Err(text) = self.boundary_maintenance(value, &expressions) {
+                    if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                         append_capture_to_full(&mut full, self.take_output_capture());
                         self.drain_finalizers_into_full(&mut full);
                         let line = format!("Error: {text}\n");
@@ -919,7 +969,7 @@ impl Session {
                     // effects rather than rewriting their ordering.
                     self.drain_finalizers_into_full(&mut full);
                     let visible = self.heap.eval.visible;
-                    self.run_task_callbacks(*expr, value, true, visible);
+                    self.run_task_callbacks(expr, value, true, visible);
                     append_capture_to_full(&mut full, self.take_output_capture());
                     full.value = Some(value);
                     full.visible = visible;
@@ -933,7 +983,7 @@ impl Session {
                     self.last_uncaught_error = Some(composed.clone());
                     // Collection still runs — the unwound garbage must
                     // leave the admission measure before the next eval.
-                    let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
+                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                     append_capture_to_full(&mut full, self.take_output_capture());
                     self.drain_finalizers_into_full(&mut full);
                     let text = render_eval_error(&signal);

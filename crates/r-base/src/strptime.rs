@@ -507,7 +507,11 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     if raw.sec_invalid {
         return invalid;
     }
-    let year = raw.year;
+    // %j can specify a calendar date without %Y. Use the current
+    // year in the requested zone, just as for a clock-only parse.
+    let year = raw
+        .year
+        .or_else(|| raw.yday.map(|_| r_core::civil::civil_from_days(today).0));
     let mut mon = raw.mon;
     let mut mday = raw.mday;
 
@@ -552,39 +556,39 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         return invalid;
     }
 
-    // %j fills month and day exactly as glibc arranges, the leap-year
-    // boundary deciding the maximum. GNU's warning lattice exactly as
-    // Rstrptime.h arranges — the year-bearing day-of-year parse beyond
-    // the leap-aware maximum warning once per row exactly as the
-    // scan-time arrangement arranges, month and day left unfilled only
-    // when both already rode the input.
+    // Rstrptime.h fills missing calendar fields during the scan if
+    // month, day or year requested weekday computation. Otherwise
+    // datetime.c::glibc_fix resolves the ordinal after filling the year.
     if let (Some(y), Some(j)) = (year, raw.yday) {
-        let both_present = raw.mon.is_some() && raw.mday.is_some();
-        if !both_present && raw.wday.is_none() && j > days_in_year(y) {
-            warnings.push(format!("day-of-year {} in year {} is invalid", j, y));
+        if !(1..=366).contains(&j) {
+            return invalid;
         }
-        if !both_present {
-            if j >= 1 && j <= days_in_year(y) {
-                let days = r_core::civil::days_from_civil(y, 1, 1) + (j - 1);
-                let (_, m, d) = r_core::civil::civil_from_days(days);
-                if raw.mon.is_none() {
-                    mon = Some(m as i64);
-                }
-                if raw.mday.is_none() {
-                    mday = Some(d as i64);
-                }
+        if mon.is_none() || mday.is_none() {
+            let during_scan =
+                raw.wday.is_none() && (raw.year.is_some() || mon.is_some() || mday.is_some());
+            let calendar = if during_scan {
+                // The scanner's unfilled tm_year is NA_INTEGER. Its
+                // Gregorian calendar has a leap day.
+                raw.year
+                    .unwrap_or(i64::from(r_core::object::NA_INTEGER) + 1900)
             } else {
-                // GNU's out-of-range arrangement exactly as Rstrptime.h
-                // arranges — t_mon pinned past December so the derived
-                // mday overshoots the month exactly as validate_tm's
-                // correction lattice rejects, a parsed mday surviving
-                // untouched when it rode the input.
-                if raw.mon.is_none() {
-                    mon = Some(12);
+                y
+            };
+            if j > days_in_year(calendar) {
+                if !during_scan {
+                    return invalid;
                 }
-                if raw.mday.is_none() {
-                    let before_dec = if is_leap(y) { 335 } else { 334 };
-                    mday = Some((j - 1) - before_dec + 1);
+                warnings.push(format!("day-of-year {j} in year {calendar} is invalid"));
+                mon.get_or_insert(12);
+                mday.get_or_insert(32);
+            } else {
+                let days = r_core::civil::days_from_civil(calendar, 1, 1) + j - 1;
+                let (_, m, d) = r_core::civil::civil_from_days(days);
+                if !during_scan || mon.is_none() {
+                    mon = Some(i64::from(m));
+                }
+                if !during_scan || mday.is_none() {
+                    mday = Some(i64::from(d));
                 }
             }
         }

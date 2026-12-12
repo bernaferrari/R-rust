@@ -83,3 +83,17 @@ fn olson_names_and_non_hour_transitions_use_the_pinned_zone_database() {
         )
         .unwrap();
 }
+
+#[test]
+fn day_of_year_without_year_fills_calendar_fields() {
+    Session::new()
+        .eval_script(
+            r#"
+        x <- strptime(c("346 23 40","347 0 10"),"%j %H %M",tz="UTC")
+        stopifnot(all(x$mon==11),diff(x$mday)==1,identical(x$yday,c(345L,346L)))
+        leap <- strptime(c("2024-060","2025-060","2024-366"),"%Y-%j",tz="UTC")
+        stopifnot(identical(leap$mon,c(1L,2L,11L)),identical(leap$mday,c(29L,1L,31L)))
+    "#,
+        )
+        .unwrap();
+}
