@@ -1294,7 +1294,7 @@ pub(super) fn dput_builtin(
         } else {
             x
         };
-        let text = r_core::print::deparse_with_control(heap, interner, target, opts);
+        let text = r_core::print::try_deparse_with_control(heap, interner, target, opts)?;
         let sourceable = opts & r_core::print::WARNINCOMPLETE == 0
             || r_core::print::deparse_is_sourceable(heap, interner, target, opts);
         (text, sourceable)

@@ -215,6 +215,7 @@ pub fn coerce_logical(
 /// atomics coerce through the ordinary scalar lattice, while everything
 /// else contributes its one-line deparsed object representation.
 fn list_character_element_text(
+    control: u32,
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
@@ -238,11 +239,10 @@ fn list_character_element_text(
             return Ok(interner.string_text(*first).to_string());
         }
     }
-    Ok(r_core::print::deparse(heap, interner, value)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_string())
+    // GNU deparse1line_ex retains every line at MAX_Cutoff.
+    Ok(r_core::print::try_deparse_with_width_control(
+        heap, interner, value, true, 500, control,
+    )?)
 }
 
 /// GNU's character coercion — integers and logicals render as decimal and
@@ -261,7 +261,7 @@ pub fn coerce_character(
         // non-syntactic-symbol backticks the argument positions carry.
         let head_text = match heap.object(car) {
             Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => r_core::print::deparse(heap, interner, car),
+            _ => list_character_element_text(0, heap, interner, car)?,
         };
         out.push(interner.intern_string(&head_text));
         let mut cursor = cdr;
@@ -271,8 +271,10 @@ pub fn coerce_character(
             }
             match heap.object(cursor) {
                 Some(RObject::Pairlist { car, cdr: next, .. }) => {
-                    out.push(interner.intern_string(&r_core::print::deparse(heap, interner, *car)));
+                    let value = *car;
                     cursor = *next;
+                    let text = list_character_element_text(0, heap, interner, value)?;
+                    out.push(interner.intern_string(&text));
                 }
                 _ => break,
             }
@@ -299,7 +301,7 @@ pub fn coerce_character(
         }
         let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
         for cell in cells {
-            let text = list_character_element_text(heap, interner, cell)?;
+            let text = list_character_element_text(0, heap, interner, cell)?;
             out.push(interner.intern_string(&text));
         }
         return Ok(heap.alloc(RObject::String(out)));
@@ -502,7 +504,8 @@ pub fn coerce_character(
         Some(RObject::List(items)) => {
             let mut gathered: Vec<r_core::intern::InternedStr> = Vec::new();
             for item in items.clone() {
-                let text = list_character_element_text(heap, interner, item)?;
+                let text =
+                    list_character_element_text(r_core::print::NICE_NAMES, heap, interner, item)?;
                 gathered.push(interner.intern_string(&text));
             }
             return Ok(heap.alloc(RObject::String(gathered)));

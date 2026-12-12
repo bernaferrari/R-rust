@@ -1801,3 +1801,30 @@ pub(super) fn setnames_builtin(
     };
     names_assign_core(heap, interner, object, names).map_err(RSignal::from)
 }
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::*;
+
+    #[test]
+    fn pairlist_names_nested_cycle_is_bounded() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let target = heap.alloc(RObject::Integer(vec![1]));
+        let cycle = heap.alloc(RObject::List(vec![ValueId::NIL]));
+        let Some(RObject::List(items)) = heap.object_mut(cycle) else {
+            panic!()
+        };
+        items[0] = cycle;
+        let names = heap.alloc(RObject::Pairlist {
+            car: cycle,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        assert!(matches!(
+            names_attr_assign_core(&mut heap, &mut interner, target, names),
+            Err(EvalError::TypeError("cannot deparse a cyclic object"))
+        ));
+        assert!(get_attrib(&heap, &interner, target, "names").is_none());
+    }
+}

@@ -1,10 +1,12 @@
 //! Source reconstruction for language objects and attributed values — GNU's
 //! deparse lattice.
 
+use crate::eval::EvalError;
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::RObject;
+use std::cell::Cell;
 
 use super::number::format_real_scalar_d;
 
@@ -29,13 +31,38 @@ pub const NICE_NAMES: u32 = 1024;
 /// control reads this default.
 pub const DEFAULT_DEPARSE_OPTS: u32 = KEEPINTEGER | SHOWATTRIBUTES | KEEPNA | NICE_NAMES;
 
+// The heap is immutably borrowed for the entire walk. Each ancestor lives
+// in its own Rust stack frame and expires before a sibling is visited.
+// ValueId includes the generation, so no pointer or global registry is
+// needed. The S4 payload may visit the same value once with skip_s4 set.
+struct Ancestor<'a> {
+    value: ValueId,
+    skip_s4: bool,
+    parent: Option<&'a Ancestor<'a>>,
+}
+
+impl Ancestor<'_> {
+    fn repeats(&self) -> bool {
+        let mut cursor = self.parent;
+        while let Some(entry) = cursor {
+            if entry.value == self.value && entry.skip_s4 == self.skip_s4 {
+                return true;
+            }
+            cursor = entry.parent;
+        }
+        false
+    }
+}
+
 /// The immutable state one deparse walk threads through its recursion —
 /// the control bitmap exactly as deparse.c's LocalParseData opts arranges,
 /// plus the scoped layout counters. The counters copy downward rather than
 /// mutating in place: every child frame receives the section it belongs to,
 /// so no shared cell can leak state across entries or hosts.
 #[derive(Clone, Copy)]
-struct DeparseCtx {
+struct DeparseCtx<'a> {
+    ancestors: Option<&'a Ancestor<'a>>,
+    cyclic: &'a Cell<bool>,
     backtick: bool,
     control: u32,
     incurly: u32,
@@ -43,9 +70,11 @@ struct DeparseCtx {
     skip_s4: bool,
 }
 
-impl DeparseCtx {
-    fn new(control: u32) -> DeparseCtx {
+impl<'a> DeparseCtx<'a> {
+    fn new(control: u32, cyclic: &'a Cell<bool>) -> Self {
         DeparseCtx {
+            ancestors: None,
+            cyclic,
             backtick: true,
             control,
             incurly: 0,
@@ -70,17 +99,17 @@ impl DeparseCtx {
         }
     }
 
-    fn without_skip_s4(mut self) -> DeparseCtx {
+    fn without_skip_s4(mut self) -> Self {
         self.skip_s4 = false;
         self
     }
 
-    fn enter_curly(mut self) -> DeparseCtx {
+    fn enter_curly(mut self) -> Self {
         self.incurly = self.incurly.saturating_add(1);
         self
     }
 
-    fn enter_inlist(mut self) -> DeparseCtx {
+    fn enter_inlist(mut self) -> Self {
         self.inlist = self.inlist.saturating_add(1);
         self
     }
@@ -572,7 +601,7 @@ fn expression_precedence(
 /// right of left-associative operators and the left of ^, with the
 /// exponent's unary minus exempt exactly as x^-0.5 arranges.
 fn deparse_operand(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     v: crate::id::ValueId,
@@ -846,7 +875,20 @@ pub fn deparse_with_control(
     value: ValueId,
     control: u32,
 ) -> String {
-    let mut flat = deparse_attributed(DeparseCtx::new(control), heap, interner, value, 0);
+    try_deparse_with_control(heap, interner, value, control).unwrap_or_else(|_| "...".into())
+}
+
+pub fn try_deparse_with_control(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    control: u32,
+) -> Result<String, EvalError> {
+    let cyclic = Cell::new(false);
+    let mut flat = deparse_attributed(DeparseCtx::new(control, &cyclic), heap, interner, value, 0);
+    if cyclic.get() {
+        return Err(EvalError::TypeError("cannot deparse a cyclic object"));
+    }
     if control & QUOTEEXPRESSIONS != 0 {
         let should_quote = match heap.object(value) {
             Some(RObject::Symbol { name, .. }) => !interner.symbol_name(*name).is_empty(),
@@ -860,7 +902,7 @@ pub fn deparse_with_control(
             flat = format!("quote({flat})");
         }
     }
-    deparse_wrap_cutoff(&flat, 60)
+    Ok(deparse_wrap_cutoff(&flat, 60))
 }
 
 /// GNU's `d->sourceable` flag from deparse.c — false whenever deparsing
@@ -873,16 +915,35 @@ pub fn deparse_is_sourceable(
     value: ValueId,
     control: u32,
 ) -> bool {
-    deparse_sourceable_walk(DeparseCtx::new(control), heap, interner, value, 0)
+    deparse_sourceable_walk(
+        DeparseCtx::new(control, &Cell::new(false)),
+        heap,
+        interner,
+        value,
+        0,
+    )
 }
 
 fn deparse_sourceable_walk(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
     depth: u32,
 ) -> bool {
+    let entry = Ancestor {
+        value,
+        skip_s4: ctx.skip_s4,
+        parent: ctx.ancestors,
+    };
+    if ctx.cyclic.get() || entry.repeats() {
+        ctx.cyclic.set(true);
+        return false;
+    }
+    let ctx = DeparseCtx {
+        ancestors: Some(&entry),
+        ..ctx
+    };
     if depth > 256 || value == ValueId::NIL || value == ValueId::MISSING {
         return true;
     }
@@ -1102,11 +1163,28 @@ pub fn deparse_with_width_control(
     cutoff: usize,
     control: u32,
 ) -> String {
+    try_deparse_with_width_control(heap, interner, value, backtick, cutoff, control)
+        .unwrap_or_else(|_| "...".into())
+}
+
+pub fn try_deparse_with_width_control(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    backtick: bool,
+    cutoff: usize,
+    control: u32,
+) -> Result<String, EvalError> {
+    let cyclic = Cell::new(false);
     let ctx = DeparseCtx {
         backtick,
-        ..DeparseCtx::new(control)
+        ..DeparseCtx::new(control, &cyclic)
     };
-    deparse_wrap_cutoff(&deparse_attributed(ctx, heap, interner, value, 0), cutoff)
+    let flat = deparse_attributed(ctx, heap, interner, value, 0);
+    if cyclic.get() {
+        return Err(EvalError::TypeError("cannot deparse a cyclic object"));
+    }
+    Ok(deparse_wrap_cutoff(&flat, cutoff))
 }
 
 /// The consumption one deparse level can add below the deepest guard
@@ -1131,7 +1209,7 @@ const DEPARSE_STACK_RESERVE: usize = 192 * 1024;
 const DEPARSE_STACK_RESERVE: usize = 24 * 1024;
 
 fn deparse_at_depth(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -1156,7 +1234,7 @@ fn deparse_at_depth(
 }
 
 fn deparse_base_ignoring_names(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -1188,12 +1266,25 @@ fn deparse_base_ignoring_names(
 }
 
 fn deparse_attributed(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
     depth: u32,
 ) -> String {
+    let entry = Ancestor {
+        value,
+        skip_s4: ctx.skip_s4,
+        parent: ctx.ancestors,
+    };
+    if ctx.cyclic.get() || entry.repeats() {
+        ctx.cyclic.set(true);
+        return String::new();
+    }
+    let ctx = DeparseCtx {
+        ancestors: Some(&entry),
+        ..ctx
+    };
     let attrib = heap
         .get(value)
         .map(|slot| slot.attrib)
@@ -1421,7 +1512,7 @@ fn deparse_attributed(
 /// Element-wise deparse of an atomic vector for the named-inline
 /// construction — scalar renderings exactly as GNU's c() entries.
 fn deparse_elements(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -1452,7 +1543,7 @@ fn deparse_elements(
 }
 
 fn deparse_base(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -2083,7 +2174,7 @@ static GNU_PRIMITIVE_NAMES: &[&str] = &[
 ];
 
 fn deparse_language(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     car: ValueId,
@@ -2445,7 +2536,7 @@ fn deparse_language(
 /// statement per indented line, the signature's line break already
 /// emitted exactly as the CLOSXP case arranges.
 fn deparse_closure_body(
-    ctx: DeparseCtx,
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     body: ValueId,
@@ -2480,6 +2571,61 @@ mod tests {
     use super::*;
     use crate::heap::Heap;
     use crate::intern::SymbolInterner;
+
+    #[test]
+    fn deparse_cycle_is_local_to_the_live_path() {
+        use crate::gc::{RootSet, collect};
+        use crate::roots::{RootStack, RootTable};
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let one = heap.alloc(RObject::Integer(vec![1]));
+        let child = heap.alloc(RObject::List(vec![one]));
+        let root = heap.alloc(RObject::List(vec![child, child]));
+        let render =
+            |heap: &Heap| try_deparse_with_control(heap, &interner, root, DEFAULT_DEPARSE_OPTS);
+        let expected = "list(list(1L), list(1L))";
+        assert_eq!(render(&heap).unwrap(), expected);
+        let Some(RObject::List(items)) = heap.object_mut(child) else {
+            panic!()
+        };
+        items[0] = root;
+        let stack = RootStack::new();
+        let table = RootTable::new();
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[root, one],
+            },
+        );
+        assert!(matches!(
+            render(&heap),
+            Err(EvalError::TypeError("cannot deparse a cyclic object"))
+        ));
+        assert_eq!(deparse(&heap, &interner, root), "...");
+        assert!(!deparse_is_sourceable(
+            &heap,
+            &interner,
+            root,
+            DEFAULT_DEPARSE_OPTS
+        ));
+        let Some(RObject::List(items)) = heap.object_mut(child) else {
+            panic!()
+        };
+        items[0] = one;
+        assert_eq!(render(&heap).unwrap(), expected);
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[],
+            },
+        );
+        assert!(heap.object(root).is_none());
+        assert!(heap.object(child).is_none());
+    }
 
     fn parse_one(source: &str, heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
         crate::parser::parse_native_expressions(source, heap, interner)
