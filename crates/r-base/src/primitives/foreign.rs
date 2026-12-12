@@ -2053,6 +2053,14 @@ pub fn foreign_interface_stub(
             let routine_value = eval(heap, interner, operands[0], caller_env)?;
             let routine = force_if_promise(heap, interner, routine_value)?;
             if let Some(registration) = native_registration_of(heap, routine) {
+                if registration.package == "grDevices" && registration.symbol == "devcap" {
+                    if operands.len() != 2 {
+                        return Err(incorrect_foreign_count("devcap", operands.len() - 1, 1));
+                    }
+                    let template = eval(heap, interner, operands[1], caller_env)?;
+                    force_if_promise(heap, interner, template)?;
+                    return r_graphics::device_capabilities(heap, interner, caller_env);
+                }
                 if registration.package == "grDevices"
                     && registration.symbol == "devcontrol"
                     && operands.len() == 2
@@ -2147,6 +2155,38 @@ pub fn foreign_interface_stub(
                 values.push(force_if_promise(heap, interner, value)?);
             }
             return match (registration.package, registration.symbol) {
+                ("grDevices", "getGraphicsEventEnv" | "setGraphicsEventEnv") => {
+                    let count = registration.arity as usize;
+                    if values.len() != count {
+                        return Err(incorrect_foreign_count(
+                            registration.symbol,
+                            values.len(),
+                            count,
+                        ));
+                    }
+                    // Argument evaluation can run R code that closes the requested
+                    // device or makes another one current. Resolve the numbered
+                    // slot only after forcing every argument, as in gevents.c.
+                    let number = first_as_integer(heap, values[0]);
+                    if !(2..=64).contains(&number) {
+                        return Err(EvalError::TypeError("invalid graphical device number").into());
+                    }
+                    if !heap.graphics.device_number_open(number as usize) {
+                        return Err(EvalError::TypeError("invalid device").into());
+                    }
+                    // Portable output devices have no mouse, key or idle event
+                    // source. They never retain a callback environment.
+                    if let Some(&env) = values.get(1) {
+                        if !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+                            return Err(EvalError::TypeError("internal error").into());
+                        }
+                        return Err(EvalError::TypeError(
+                            "this graphics device does not support event handling",
+                        )
+                        .into());
+                    }
+                    Ok(ValueId::NIL)
+                }
                 ("grDevices", "getSnapshot") if values.is_empty() => {
                     r_graphics::graphics_snapshot(heap, interner)
                 }

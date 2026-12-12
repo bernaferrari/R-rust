@@ -13,6 +13,37 @@ use r_core::prim::{eval_matched_args, logical_or_na, reals_of_value, string_oper
 
 pub use r_graphics_engine::scene_to_svg;
 
+/// The integer table consumed by grDevices::dev.capabilities. Report
+/// what the portable writers can replay, including the absence of input
+/// callbacks, even when GNU's corresponding driver supports more.
+pub fn device_capabilities(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+) -> EvalResult {
+    ensure_page_device(heap, interner, caller_env)?;
+    // Transparency and raster codes follow grDevices/src/devices.c.
+    let (alpha, background, raster) = match heap.graphics.device_kind {
+        DeviceKind::Pdf { .. } => (2, 3, 1),
+        DeviceKind::PostScript { .. } => (1, 2, 3),
+        DeviceKind::Svg => (1, 1, 1),
+        DeviceKind::Png if cfg!(feature = "renderplot-device") => (2, 3, 2),
+        DeviceKind::Png => (0, 0, 1),
+    };
+    let mut fields = Vec::with_capacity(14);
+    for value in [alpha, background, raster, 1, 1] {
+        fields.push(heap.alloc(RObject::Integer(vec![value])));
+    }
+    // Mouse down/move/up, keyboard and idle.
+    fields.push(heap.alloc(RObject::Integer(vec![0; 5])));
+    // No pattern, clip path, mask, compositing group, transformation,
+    // path, glyph or variable font callbacks.
+    for _ in 0..8 {
+        fields.push(heap.alloc(RObject::Integer(vec![0])));
+    }
+    Ok(heap.alloc(RObject::List(fields)))
+}
+
 /// Invoke an explicitly configured default device only when no device
 /// is open. Without a device option the portable host owns the scene.
 pub(crate) fn ensure_page_device(
