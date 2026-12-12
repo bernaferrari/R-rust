@@ -629,7 +629,7 @@ pub fn qnbinom_mu_inner_with_warnings(
 
 #[must_use]
 pub fn rnbinom_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     size: f64,
     prob: f64,
@@ -651,7 +651,7 @@ pub fn rnbinom_inner(
 
 #[must_use]
 pub fn rnbinom_mu_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     size: f64,
     mu: f64,
@@ -769,7 +769,7 @@ pub fn qnbinom_mu(
 
 #[must_use]
 pub fn rnbinom(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     size: c_double,
     prob: c_double,
@@ -779,7 +779,7 @@ pub fn rnbinom(
 
 #[must_use]
 pub fn rnbinom_mu(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     size: c_double,
     mu: c_double,

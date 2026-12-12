@@ -29,7 +29,7 @@ pub fn qchisq_inner(p: f64, df: f64, lower_tail: bool, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn rchisq_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df: f64,
 ) -> f64 {
@@ -57,6 +57,10 @@ pub fn qchisq(p: f64, df: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rchisq(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f64) -> f64 {
+pub fn rchisq(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    df: f64,
+) -> f64 {
     rchisq_inner(rng, ms, df)
 }

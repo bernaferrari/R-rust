@@ -53,12 +53,22 @@ fn gamma_sign(x: f64) -> i32 {
     if s >= 0.0 { 1 } else { -1 }
 }
 
+fn rounded_k(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
+    let rounded = r_forceint(k);
+    if !n.is_nan() && (rounded - k).abs() > 1e-9 * k.abs().max(1.0) {
+        crate::error::warn_message_to(
+            &format!("'k' ({k:.2}) must be integer, rounded to {rounded:.0}"),
+            warnings,
+        );
+    }
+    rounded
+}
+
 mod imp {
     use super::*;
 
     pub fn lchoose(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
-        let _k0 = k;
-        let k = r_forceint(k);
+        let k = rounded_k(n, k, warnings);
 
         // NaNs propagated correctly
         if isnan(n) || isnan(k) {
@@ -100,8 +110,7 @@ mod imp {
     }
 
     pub fn choose(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
-        let _k0 = k;
-        let k = r_forceint(k);
+        let k = rounded_k(n, k, warnings);
 
         // NaNs propagated correctly
         if isnan(n) || isnan(k) {

@@ -807,7 +807,7 @@ impl Default for GammaState {
 
 #[must_use]
 pub fn rgamma_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     a: f64,
     scale: f64,
@@ -851,7 +851,7 @@ pub fn rgamma_inner(
         // GS algorithm for parameters a < 1
         let e = 1.0 + EXP_M1 * a;
         loop {
-            let p = e * rng();
+            let p = e * rng.unif();
             if p >= 1.0 {
                 let x = -log((e - p) / a);
                 if exp_rand(rng) >= (1.0 - a) * log(x) {
@@ -892,7 +892,7 @@ pub fn rgamma_inner(
     }
 
     // Step 3: u = 0,1 - uniform sample. squeeze acceptance (s)
-    let u = rng();
+    let u = rng.unif();
     if state.d * u <= t * t * t {
         return scale * ret_val;
     }
@@ -960,7 +960,7 @@ pub fn rgamma_inner(
         //         u = 0,1 - uniform deviate
         //         t = (b,si)-double exponential (laplace) sample
         let e = exp_rand(rng);
-        let mut u = rng();
+        let mut u = rng.unif();
         u = u + u - 1.0;
         let t = if u < 0.0 {
             b_val - si * e
@@ -1013,7 +1013,7 @@ pub fn qgamma(p: f64, shape: f64, scale: f64, lower_tail: i32, log_p: i32) -> f6
 
 #[must_use]
 pub fn rgamma(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     shape: f64,
     scale: f64,

@@ -118,13 +118,11 @@ pub fn native(
         let mut z = vec![0.0; psqr];
         {
             let rng = &mut heap.rng;
-            let mut unif = move || rng.unif();
             for j in 0..p {
                 z[j * (p + 1)] =
-                    r_math::dist::chisq::rchisq_inner(&mut unif, &mut heap.math, nu - j as f64)
-                        .sqrt();
+                    r_math::dist::chisq::rchisq_inner(rng, &mut heap.math, nu - j as f64).sqrt();
                 for i in 0..j {
-                    z[i + j * p] = r_math::dist::normal::norm_rand(&mut unif);
+                    z[i + j * p] = r_math::dist::normal::norm_rand(rng);
                 }
             }
         }

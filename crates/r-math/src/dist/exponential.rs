@@ -11,7 +11,7 @@ use crate::sysmath::*;
 /// exp_rand: random variate from the standard exponential distribution.
 #[must_use]
 /// Ahrens-Dieter (1972) algorithm.
-pub fn exp_rand(rng: &mut dyn FnMut() -> f64) -> f64 {
+pub fn exp_rand(rng: &mut (impl crate::rng::RandomSource + ?Sized)) -> f64 {
     // q[k-1] = sum(log(2)^k / k!)  k=1,..,n,
     // The highest n (here 16) is determined by q[n-1] = 1.0
     // within standard precision
@@ -35,9 +35,9 @@ pub fn exp_rand(rng: &mut dyn FnMut() -> f64) -> f64 {
     ];
 
     let mut a = 0.0_f64;
-    let mut u = rng();
+    let mut u = rng.unif();
     while u <= 0.0 || u >= 1.0 {
-        u = rng();
+        u = rng.unif();
     }
     loop {
         u += u;
@@ -53,10 +53,10 @@ pub fn exp_rand(rng: &mut dyn FnMut() -> f64) -> f64 {
     }
 
     let mut i: usize = 0;
-    let mut ustar = rng();
+    let mut ustar = rng.unif();
     let mut umin = ustar;
     loop {
-        ustar = rng();
+        ustar = rng.unif();
         if umin > ustar {
             umin = ustar;
         }
@@ -133,7 +133,7 @@ pub fn qexp_inner(p: f64, scale: f64, lower_tail: bool, log_p: bool) -> f64 {
 }
 
 #[must_use]
-pub fn rexp_inner(rng: &mut dyn FnMut() -> f64, scale: f64) -> f64 {
+pub fn rexp_inner(rng: &mut (impl crate::rng::RandomSource + ?Sized), scale: f64) -> f64 {
     if !r_finite(scale) || scale <= 0.0 {
         if scale == 0.0 {
             return 0.0;
@@ -161,6 +161,6 @@ pub fn qexp(p: f64, scale: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rexp(rng: &mut dyn FnMut() -> f64, scale: f64) -> f64 {
+pub fn rexp(rng: &mut (impl crate::rng::RandomSource + ?Sized), scale: f64) -> f64 {
     rexp_inner(rng, scale)
 }

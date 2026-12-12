@@ -3173,6 +3173,68 @@ fn complex_zatan(z: r_core::object::RComplex) -> r_core::object::RComplex {
     complex_catan(z)
 }
 
+// Compute the larger component without cancellation, then use
+// 2*Re(w)*Im(w) = Im(z). Scaling avoids squaring extreme inputs.
+fn complex_sqrt(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    use r_core::object::RComplex;
+    let (x, y) = (z.r, z.i);
+    if y.is_infinite() {
+        return RComplex {
+            r: f64::INFINITY,
+            i: y,
+        };
+    }
+    if x.is_infinite() {
+        let small = if y.is_nan() { f64::NAN } else { 0.0 };
+        return if x > 0.0 {
+            RComplex {
+                r: x,
+                i: small.copysign(y),
+            }
+        } else {
+            RComplex {
+                r: small,
+                i: f64::INFINITY.copysign(y),
+            }
+        };
+    }
+    if y == 0.0 && !x.is_nan() {
+        return if x < 0.0 {
+            RComplex {
+                r: 0.0,
+                i: (-x).sqrt().copysign(y),
+            }
+        } else {
+            RComplex {
+                r: x.abs().sqrt(),
+                i: y,
+            }
+        };
+    }
+    let scale = x.abs().max(y.abs());
+    let (a, b, factor) = if scale > f64::MAX / 4.0 {
+        (x * 0.25, y * 0.25, 2.0)
+    } else if scale < f64::MIN_POSITIVE * 2.0 {
+        (
+            x * 2.0_f64.powi(54),
+            y * 2.0_f64.powi(54),
+            2.0_f64.powi(-27),
+        )
+    } else {
+        (x, y, 1.0)
+    };
+    let large = factor * ((a.hypot(b) + a.abs()) * 0.5).sqrt();
+    let small = y / (2.0 * large);
+    if x < 0.0 {
+        RComplex {
+            r: small.abs(),
+            i: large.copysign(y),
+        }
+    } else {
+        RComplex { r: large, i: small }
+    }
+}
+
 fn complex_zacosh(z: r_core::object::RComplex) -> r_core::object::RComplex {
     let w = complex_zacos(z);
     r_core::object::RComplex { r: -w.i, i: w.r }
@@ -3270,7 +3332,7 @@ fn math_unary_inner(
     // GNU's complex mathematics exactly: abs answers the modulus as a
     // real vector; sqrt/exp/log evaluate their principal branches in the
     // complex plane — exp(z) = e^re·(cos im + i·sin im), log the
-    // principal logarithm, sqrt the half-angle form.
+    // principal logarithm, sqrt the principal root.
     if let Some(RObject::Complex(vals)) = heap.object(input) {
         let vals = vals.clone();
         let na = f64::from_bits(r_core::object::NA_REAL_BITS);
@@ -3319,15 +3381,7 @@ fn math_unary_inner(
                                 i: z.i.atan2(z.r),
                             }
                         }
-                        SQRT => {
-                            let modulus = (z.r * z.r + z.i * z.i).sqrt();
-                            let half = modulus.sqrt();
-                            let theta = z.i.atan2(z.r) / 2.0;
-                            r_core::object::RComplex {
-                                r: half * theta.cos(),
-                                i: half * theta.sin(),
-                            }
-                        }
+                        SQRT => complex_sqrt(*z),
                         ACOSH => complex_zacosh(*z),
                         ASINH => complex_zasinh(*z),
                         ATANH => complex_zatanh(*z),
@@ -4163,7 +4217,7 @@ pub fn sign_primitive(
         .iter()
         .map(|&v| {
             if v.is_nan() {
-                f64::from_bits(r_core::object::NA_REAL_BITS)
+                v
             } else if v > 0.0 {
                 1.0
             } else if v < 0.0 {

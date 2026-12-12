@@ -18,7 +18,7 @@ use super::poisson::rpois_inner;
 /// Random variates from noncentral chi-squared distribution
 /// Ported from rnchisq.c
 fn rnchisq(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df: f64,
     lambda: f64,
@@ -261,7 +261,7 @@ pub fn qnf_inner_with_warnings(
 
 #[must_use]
 pub fn rnf_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df1: f64,
     df2: f64,
@@ -310,7 +310,7 @@ pub fn qnf(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: i32, log_p: i32) ->
 
 #[must_use]
 pub fn rnf(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df1: f64,
     df2: f64,

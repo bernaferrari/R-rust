@@ -390,7 +390,7 @@ pub fn qnt_inner_with_warnings(
 
 #[must_use]
 pub fn rnt_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df: f64,
     ncp: f64,
@@ -441,7 +441,7 @@ pub fn qnt(p: c_double, df: c_double, ncp: c_double, lower_tail: c_int, log_p: c
 
 #[must_use]
 pub fn rnt(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df: c_double,
     ncp: c_double,

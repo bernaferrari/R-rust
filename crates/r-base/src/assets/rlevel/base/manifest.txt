@@ -19,6 +19,7 @@ LAPACK.part01.R
 constants.part01.R
 print.R
 summary.R
+colSums.R
 all.equal.R
 factor.part01.R
 all.equal.part02.R
@@ -136,6 +137,7 @@ append.R
 namespace.R
 dynload.R
 get.R
+replace.R
 formals.R
 diff.R
 mean.R

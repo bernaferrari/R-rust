@@ -63,6 +63,7 @@ impl Ancestor<'_> {
 struct DeparseCtx<'a> {
     ancestors: Option<&'a Ancestor<'a>>,
     failure: &'a Cell<Option<&'static str>>,
+    retained: &'a Cell<usize>,
     stack_base: usize,
     backtick: bool,
     control: u32,
@@ -73,10 +74,15 @@ struct DeparseCtx<'a> {
 }
 
 impl<'a> DeparseCtx<'a> {
-    fn new(control: u32, failure: &'a Cell<Option<&'static str>>) -> Self {
+    fn new(
+        control: u32,
+        failure: &'a Cell<Option<&'static str>>,
+        retained: &'a Cell<usize>,
+    ) -> Self {
         DeparseCtx {
             ancestors: None,
             failure,
+            retained,
             stack_base: crate::eval::stack_watermark(),
             backtick: true,
             control,
@@ -85,6 +91,53 @@ impl<'a> DeparseCtx<'a> {
             skip_s4: false,
             left_operand: false,
         }
+    }
+
+    // Sibling renderings stay live until their parent assembles its
+    // result. Account them once, including repeated edges in a shared DAG.
+    fn fits(self, heap: &Heap, more: usize) -> bool {
+        if self.failure.get().is_some() {
+            return false;
+        }
+        if let Err(EvalError::TypeError(reason)) =
+            heap.check_allocation(self.retained.get().saturating_add(more), 1)
+        {
+            self.failure.set(Some(reason));
+            return false;
+        }
+        true
+    }
+
+    fn hold(self, heap: &Heap, bytes: usize) -> bool {
+        if !self.fits(heap, bytes) {
+            return false;
+        }
+        self.retained.set(self.retained.get().saturating_add(bytes));
+        true
+    }
+
+    // The recursive ancestor stack sees car edges, but never the cdr
+    // spine. Check that spine without collecting IDs or reading any lazy
+    // elements. An improper tail ends the same prefix as the renderer.
+    fn spine_len(self, heap: &Heap, start: ValueId) -> usize {
+        let mut count: usize = 0;
+        let mut slow = start;
+        let mut fast = start;
+        while let Some(RObject::Pairlist { cdr, .. }) = heap.object(fast) {
+            count += 1;
+            fast = *cdr;
+            if count.is_multiple_of(2) {
+                let Some(RObject::Pairlist { cdr, .. }) = heap.object(slow) else {
+                    break;
+                };
+                slow = *cdr;
+            }
+            if fast == slow {
+                self.failure.set(Some("cannot deparse a cyclic object"));
+                return 0;
+            }
+        }
+        count
     }
 
     fn enter(self, heap: &Heap, mut value: ValueId) -> Option<(Ancestor<'a>, usize)> {
@@ -1046,7 +1099,14 @@ pub fn try_deparse_with_control(
     control: u32,
 ) -> Result<String, EvalError> {
     let failure = Cell::new(None);
-    let mut flat = deparse_attributed(DeparseCtx::new(control, &failure), heap, interner, value, 0);
+    let retained = Cell::new(0);
+    let mut flat = deparse_attributed(
+        DeparseCtx::new(control, &failure, &retained),
+        heap,
+        interner,
+        value,
+        0,
+    );
     if let Some(reason) = failure.get() {
         return Err(EvalError::TypeError(reason));
     }
@@ -1076,12 +1136,14 @@ pub fn deparse_is_sourceable(
     value: ValueId,
     control: u32,
 ) -> bool {
+    let failure = Cell::new(None);
+    let retained = Cell::new(0);
     deparse_sourceable_walk(
-        DeparseCtx::new(control, &Cell::new(None)),
+        DeparseCtx::new(control, &failure, &retained),
         heap,
         interner,
         value,
-    )
+    ) && failure.get().is_none()
 }
 
 fn deparse_sourceable_walk(
@@ -1108,7 +1170,7 @@ fn deparse_sourceable_walk(
         && let Some(class) = s4_class_of(heap, interner, value)
     {
         let child_ctx = ctx.without_skip_s4();
-        let attrs = s4_deparse_slots(heap, interner, value, &class);
+        let attrs = s4_deparse_slots(ctx, heap, interner, value, &class);
         let has_s3_class = attrs.iter().any(|(name, _)| name == ".S3Class");
         let is_pure_s4 = matches!(heap.object(value), Some(RObject::S4Object));
         if !is_pure_s4 {
@@ -1169,10 +1231,7 @@ fn deparse_sourceable_walk(
                 return false;
             }
             let mut cursor = *cdr;
-            for _ in 0..100_000 {
-                if cursor == ValueId::NIL {
-                    break;
-                }
+            for _ in 0..ctx.spine_len(heap, cursor) {
                 match heap.object(cursor) {
                     Some(RObject::Pairlist {
                         car: item,
@@ -1222,10 +1281,7 @@ fn deparse_sourceable_walk(
         }
         Some(RObject::Pairlist { .. }) => {
             let mut cursor = value;
-            for _ in 0..100_000 {
-                if cursor == ValueId::NIL {
-                    break;
-                }
+            for _ in 0..ctx.spine_len(heap, cursor) {
                 match heap.object(cursor) {
                     Some(RObject::Pairlist { car, cdr, .. }) => {
                         if !deparse_sourceable_walk(ctx, heap, interner, *car) {
@@ -1241,10 +1297,7 @@ fn deparse_sourceable_walk(
     }
     if ctx.control & SHOWATTRIBUTES != 0 && attrib != ValueId::NIL {
         let mut cursor = attrib;
-        for _ in 0..1000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
+        for _ in 0..ctx.spine_len(heap, cursor) {
             match heap.object(cursor) {
                 Some(RObject::Pairlist { car, cdr, tag }) => {
                     let skip_srcref = matches!(
@@ -1316,9 +1369,10 @@ pub fn try_deparse_with_width_control(
     control: u32,
 ) -> Result<String, EvalError> {
     let failure = Cell::new(None);
+    let retained = Cell::new(0);
     let ctx = DeparseCtx {
         backtick,
-        ..DeparseCtx::new(control, &failure)
+        ..DeparseCtx::new(control, &failure, &retained)
     };
     let flat = deparse_attributed(ctx, heap, interner, value, 0);
     if let Some(reason) = failure.get() {
@@ -1357,7 +1411,6 @@ fn deparse_base_ignoring_names(
     depth: u32,
 ) -> String {
     if let Some(RObject::List(items)) = heap.object(value) {
-        let items = items.clone();
         let item_ctx = ctx.without_skip_s4();
         let parts: Vec<String> = items
             .iter()
@@ -1366,7 +1419,6 @@ fn deparse_base_ignoring_names(
         return format!("list({LAYOUT_FIRST_ELEMENT}{})", parts.join(", "));
     }
     if let Some(RObject::Expression(items)) = heap.object(value) {
-        let items = items.clone();
         if items.is_empty() {
             return "expression()".to_string();
         }
@@ -1396,14 +1448,40 @@ fn deparse_attributed(
         ancestors: Some(&entry),
         ..ctx
     };
-    if wrappers == 0 {
-        return deparse_inner(ctx, heap, interner, value, depth);
+    let previous = ctx.retained.get();
+    // The parts vectors survive all recursive visits. Constant-space
+    // compact ranges and singleton lists have already been folded away.
+    if let Some(RObject::List(items) | RObject::Expression(items)) = heap.object(value)
+        && !ctx.hold(heap, items.len().saturating_mul(size_of::<String>()))
+    {
+        return String::new();
     }
-    let inner = deparse_inner(ctx, heap, interner, value, depth + 1);
-    let mut out = format!("list({LAYOUT_FIRST_ELEMENT}").repeat(wrappers);
-    out.push_str(&inner);
-    out.extend(std::iter::repeat_n(')', wrappers));
-    out
+    let mut result = deparse_inner(ctx, heap, interner, value, depth + u32::from(wrappers != 0));
+    if !ctx.fits(heap, result.capacity()) {
+        return String::new();
+    }
+    ctx.retained.set(previous);
+    if wrappers != 0 {
+        let unit = "list(".len() + LAYOUT_FIRST_ELEMENT.len_utf8() + 1;
+        let length = wrappers.saturating_mul(unit).saturating_add(result.len());
+        if !ctx.fits(heap, length.saturating_add(result.capacity())) {
+            return String::new();
+        }
+        let mut out = String::new();
+        if out.try_reserve_exact(length).is_err() {
+            ctx.failure.set(Some("allocation is too large"));
+            return String::new();
+        }
+        for _ in 0..wrappers {
+            out.push_str("list(");
+            out.push(LAYOUT_FIRST_ELEMENT);
+        }
+        out.push_str(&result);
+        out.extend(std::iter::repeat_n(')', wrappers));
+        result = out;
+    }
+    ctx.retained.set(previous.saturating_add(result.capacity()));
+    result
 }
 
 fn deparse_inner(
@@ -1420,10 +1498,11 @@ fn deparse_inner(
     // Collect the chain in insertion order — (name, value) pairs.
     let mut entries: Vec<(String, crate::id::ValueId)> = Vec::new();
     let mut cursor = attrib;
-    for _ in 0..1000 {
-        if cursor == crate::id::ValueId::NIL {
-            break;
-        }
+    let len = ctx.spine_len(heap, cursor);
+    if !ctx.hold(heap, len.saturating_mul(size_of::<(String, ValueId)>())) {
+        return String::new();
+    }
+    for _ in 0..len {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
@@ -1707,7 +1786,7 @@ fn deparse_base(
         && let Some(class_text) = s4_class_of(heap, interner, value)
     {
         let child_ctx = ctx.without_skip_s4();
-        let attr_slots = s4_deparse_slots(heap, interner, value, &class_text);
+        let attr_slots = s4_deparse_slots(ctx, heap, interner, value, &class_text);
         let is_pure_s4 = matches!(heap.object(value), Some(RObject::S4Object));
         let has_s3_class = attr_slots.iter().any(|(n, _)| n == ".S3Class");
         let mut parts: Vec<String> = Vec::new();
@@ -1773,6 +1852,21 @@ fn deparse_base(
                 format!("{first}:{last}")
             }
         };
+    }
+    if let Some(RObject::Altrep(provider)) = heap.object(value) {
+        // Charge both the dense temporary and the formatting vector
+        // before asking a provider for any elements.
+        let width = match provider.logical_type() {
+            crate::object::AltrepLogicalType::Integer
+            | crate::object::AltrepLogicalType::Logical => size_of::<i32>(),
+            crate::object::AltrepLogicalType::Real => size_of::<f64>(),
+            crate::object::AltrepLogicalType::Unknown => 0,
+        };
+        let len = provider.len();
+        let words = if len > 1 { size_of::<String>() } else { 0 };
+        if !ctx.hold(heap, len.saturating_mul(width + words)) {
+            return String::new();
+        }
     }
     let read = match crate::prim::read_operand(heap, value) {
         Ok(read) => read,
@@ -1937,18 +2031,18 @@ fn deparse_base(
         // exactly as GNU — each element deparsed comma-separated, NULL
         // rendering bare, names attaching as `name = value` entries.
         Some(RObject::List(items)) => {
-            let items = items.clone();
-            let names: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "names")
-            {
-                Some(n) => crate::attrib::string_vec_pub(heap, interner, n),
-                None => Vec::new(),
-            };
+            let names = crate::attrib::get_attrib(heap, interner, value, "names")
+                .and_then(|id| match heap.object(id) {
+                    Some(RObject::String(names)) => Some(names.as_slice()),
+                    _ => None,
+                })
+                .unwrap_or_default();
             let parts: Vec<String> = items
                 .iter()
                 .enumerate()
                 .map(|(index, item)| {
                     let body = deparse_at_depth(ctx, heap, interner, *item, depth + 1);
-                    match names.get(index) {
+                    match names.get(index).map(|name| interner.string_text(*name)) {
                         Some(n) if !n.is_empty() => format!("{} = {body}", deparse_name(n)),
                         _ => body,
                     }
@@ -1960,10 +2054,14 @@ fn deparse_base(
             let mut nodes: Vec<(ValueId, Option<String>)> = Vec::new();
             let mut cursor = value;
             let mut has_missing = false;
-            for _ in 0..100_000 {
-                if cursor == crate::id::ValueId::NIL {
-                    break;
-                }
+            let len = ctx.spine_len(heap, cursor);
+            if !ctx.hold(
+                heap,
+                len.saturating_mul(size_of::<(ValueId, Option<String>)>() + size_of::<String>()),
+            ) {
+                return String::new();
+            }
+            for _ in 0..len {
                 match heap.object(cursor) {
                     Some(RObject::Pairlist { car, cdr, tag }) => {
                         let is_missing = *car == crate::id::ValueId::MISSING
@@ -2048,10 +2146,11 @@ fn deparse_base(
             clos_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES | USESOURCE);
             let mut formal_parts: Vec<String> = Vec::new();
             let mut cursor = *formals;
-            for _ in 0..10_000 {
-                if cursor == crate::id::ValueId::NIL {
-                    break;
-                }
+            let len = ctx.spine_len(heap, cursor);
+            if !ctx.hold(heap, len.saturating_mul(size_of::<String>())) {
+                return String::new();
+            }
+            for _ in 0..len {
                 match heap.object(cursor) {
                     Some(RObject::Pairlist { car, cdr, tag }) => {
                         let name = match heap.object(*tag) {
@@ -2332,10 +2431,14 @@ fn deparse_language(
     let mut items: Vec<ValueId> = Vec::new();
     let mut item_tags: Vec<Option<String>> = Vec::new();
     let mut cursor = cdr;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    let len = ctx.spine_len(heap, cursor);
+    if !ctx.hold(
+        heap,
+        len.saturating_mul(size_of::<ValueId>() + size_of::<Option<String>>()),
+    ) {
+        return String::new();
+    }
+    for _ in 0..len {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag, .. }) => {
                 items.push(*car);
@@ -2619,10 +2722,11 @@ fn deparse_language(
     if op_text == "function" && items.len() >= 2 {
         let mut formal_parts: Vec<String> = Vec::new();
         let mut cursor = items[0];
-        for _ in 0..1000 {
-            if cursor == crate::id::ValueId::NIL {
-                break;
-            }
+        let len = ctx.spine_len(heap, cursor);
+        if !ctx.hold(heap, len.saturating_mul(size_of::<String>())) {
+            return String::new();
+        }
+        for _ in 0..len {
             match heap.object(cursor) {
                 Some(RObject::Pairlist { car, cdr, tag }) => {
                     let name = match heap.object(*tag) {
@@ -2702,6 +2806,7 @@ fn deparse_closure_body(
 /// order. Extra attributes are visible to str(), but are neither new()
 /// arguments nor inputs to the incomplete-deparse warning.
 fn s4_deparse_slots(
+    ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -2722,10 +2827,7 @@ fn s4_deparse_slots(
         .map(|slot| slot.attrib)
         .unwrap_or(ValueId::NIL);
     let mut attrs: Vec<(String, ValueId)> = Vec::new();
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    for _ in 0..ctx.spine_len(heap, cursor) {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
@@ -2875,6 +2977,67 @@ mod tests {
         ));
         assert_eq!(deparse(&heap, &interner, root), "...");
         assert_eq!(deparse(&heap, &interner, shallow), "list(1L, 1L)");
+    }
+
+    #[test]
+    fn deparse_shared_subtrees_stop_at_the_owner_limit() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let leaf = heap.alloc(RObject::Integer(vec![1]));
+        let mut root = leaf;
+        for _ in 0..20 {
+            root = heap.alloc(RObject::List(vec![root, root]));
+        }
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before + 1024);
+        assert_eq!(
+            try_deparse_with_control(&heap, &interner, root, DEFAULT_DEPARSE_OPTS),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        assert_eq!(heap.payload_bytes(), before);
+        assert_eq!(
+            try_deparse_with_control(&heap, &interner, leaf, DEFAULT_DEPARSE_OPTS).unwrap(),
+            "1L"
+        );
+    }
+
+    #[test]
+    fn reject_cycles_in_pairlists_call_arguments_and_attributes() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let value = heap.alloc(RObject::Integer(vec![1]));
+        let cell = heap.alloc(RObject::Pairlist {
+            car: value,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let call = heap.alloc(RObject::Language {
+            car: value,
+            cdr: cell,
+            tag: ValueId::NIL,
+        });
+        let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(cell) else {
+            panic!()
+        };
+        *cdr = cell;
+        let attributed = heap.alloc(RObject::Integer(vec![2]));
+        heap.get_mut(attributed).unwrap().attrib = cell;
+        for root in [cell, call, attributed] {
+            assert_eq!(
+                try_deparse_with_control(&heap, &interner, root, DEFAULT_DEPARSE_OPTS),
+                Err(EvalError::TypeError("cannot deparse a cyclic object"))
+            );
+            assert!(!deparse_is_sourceable(
+                &heap,
+                &interner,
+                root,
+                DEFAULT_DEPARSE_OPTS
+            ));
+        }
+        assert_eq!(
+            try_deparse_with_control(&heap, &interner, value, DEFAULT_DEPARSE_OPTS).unwrap(),
+            "1L"
+        );
     }
 
     #[test]

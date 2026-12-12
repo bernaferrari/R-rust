@@ -6,9 +6,9 @@ or a claim that tests passed on a particular commit.
 
 | Inventory | Count |
 | --- | ---: |
-| Curated ordinary fixtures | 1217 |
+| Curated ordinary fixtures | 1219 |
 | Curated error fixtures | 68 |
-| Total curated fixtures | 1285 |
+| Total curated fixtures | 1287 |
 | Whole upstream files tracked | 70 |
 | Upstream files declared expected-pass | 40 |
 | Upstream files marked xfail | 0 |

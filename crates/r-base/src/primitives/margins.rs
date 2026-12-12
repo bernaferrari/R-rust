@@ -1,0 +1,182 @@
+use super::*;
+use r_core::altrep::{int_elt, real_elt, vector_len};
+use r_core::object::{AltrepLogicalType, NA_INTEGER, NA_REAL_BITS, RComplex};
+use r_core::support::extended::{Extended, USE_EXTENDED};
+
+/// GNU array.c accumulates in LDOUBLE. Nonfinite values are added in
+/// visitation order so a lone NaN is not replaced with an NA sentinel.
+#[derive(Clone, Copy, Default)]
+struct Total {
+    finite: Extended,
+    value: f64,
+}
+
+impl Total {
+    fn add(&mut self, x: f64, by_row: bool) {
+        if USE_EXTENDED && x.is_finite() {
+            self.finite.add_finite(x);
+        } else if x.is_nan() {
+            // Addition of two NaNs has no portable payload order. The
+            // binary64 row loop in array.c keeps the incoming NaN, while
+            // column and extended sums retain NA over ordinary NaN.
+            if (by_row && !USE_EXTENDED) || !r_core::object::is_na_real(self.value) {
+                self.value = x;
+            }
+        } else if !self.value.is_nan() {
+            self.value += x;
+        }
+    }
+
+    fn finish(self, mean: bool, count: usize) -> f64 {
+        if USE_EXTENDED && self.value.is_finite() {
+            if mean {
+                self.finite.mean(count)
+            } else {
+                self.finite.to_f64(false)
+            }
+        } else if mean && !self.value.is_nan() {
+            self.value / count as f64
+        } else {
+            self.value
+        }
+    }
+}
+
+/// The R wrappers collapse the array into a column-major rectangle. One
+/// accumulator per component suffices even for strided rows. A complex
+/// element counts only if both its components survive na.rm.
+fn reduce<const N: usize, T>(
+    heap: &Heap,
+    id: PrimitiveId,
+    (rows, cols): (usize, usize),
+    na_rm: bool,
+    read: impl Fn(usize) -> Option<[f64; N]>,
+    pack: impl Fn([f64; N]) -> T,
+) -> Result<Vec<T>, EvalError> {
+    let mean = matches!(id, ROWMEANS | COLMEANS);
+    let (len, terms, step, stride) = if matches!(id, COLSUMS | COLMEANS) {
+        (cols, rows, rows, 1)
+    } else {
+        (rows, cols, 1, rows)
+    };
+    heap.check_allocation(len, size_of::<T>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    for k in 0..len {
+        if k.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        let mut totals = [Total::default(); N];
+        let mut count = 0;
+        for j in 0..terms {
+            if j != 0 && j.is_multiple_of(4096) {
+                heap.check_numerical_limits()?;
+            }
+            // The product was checked against the vector length before
+            // entering either loop, so the final offset is in range.
+            let parts =
+                read(k * step + j * stride).ok_or(EvalError::TypeError("'x' is too short"))?;
+            if na_rm && parts.iter().any(|x| x.is_nan()) {
+                continue;
+            }
+            for (total, x) in totals.iter_mut().zip(parts) {
+                total.add(x, matches!(id, ROWSUMS | ROWMEANS));
+            }
+            count += 1;
+        }
+        out.push(pack(totals.map(|total| total.finish(mean, count))));
+    }
+    Ok(out)
+}
+
+pub(super) fn colsums_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    // Avoid expanding a compact sequence: a .rowSums/.colSums call may
+    // request just a short prefix of a much longer vector.
+    let mut values = raw_args(heap, args);
+    for (i, value) in values.iter_mut().enumerate() {
+        if *value == ValueId::MISSING {
+            return Err(EvalError::Condition(format!("argument {} is empty", i + 1)).into());
+        }
+        let evaluated = eval(heap, interner, *value, caller_env)?;
+        *value = roots.protect(force_if_promise(heap, interner, evaluated)?);
+    }
+    let &[x, n, p, na_rm] = values.as_slice() else {
+        let name = match id {
+            COLSUMS => "colSums",
+            COLMEANS => "colMeans",
+            ROWSUMS => "rowSums",
+            _ => "rowMeans",
+        };
+        let count = values.len();
+        let plural = if count == 1 { "" } else { "s" };
+        return Err(EvalError::Condition(format!(
+            "{count} argument{plural} passed to .Internal({name}) which requires 4"
+        ))
+        .into());
+    };
+    let n = coercion::vector_size(heap, interner, n, caller_env)?;
+    let p = coercion::vector_size(heap, interner, p, caller_env)?;
+    if n < 0 {
+        return Err(EvalError::TypeError("invalid 'n' argument").into());
+    }
+    if p < 0 {
+        return Err(EvalError::TypeError("invalid 'p' argument").into());
+    }
+    let na_rm = match coercion::scalar_as_logical(heap, interner, na_rm) {
+        NA_INTEGER => return Err(EvalError::TypeError("invalid 'na.rm' argument").into()),
+        v => v != 0,
+    };
+    let invalid = EvalError::TypeError("'x' must be numeric or complex");
+    let Some(object) = heap.object(x) else {
+        return Err(invalid.into());
+    };
+    match object {
+        RObject::Integer(_) | RObject::Real(_) | RObject::Logical(_) | RObject::Complex(_) => {}
+        RObject::Altrep(provider) if provider.logical_type() != AltrepLogicalType::Unknown => {}
+        _ => return Err(invalid.into()),
+    }
+    let len = vector_len(object).unwrap_or(0);
+    if n.checked_mul(p).is_none_or(|size| size as u64 > len as u64) {
+        return Err(EvalError::TypeError("'x' is too short").into());
+    }
+    let shape = (
+        usize::try_from(n).map_err(|_| EvalError::TypeError("allocation is too large"))?,
+        usize::try_from(p).map_err(|_| EvalError::TypeError("allocation is too large"))?,
+    );
+    let result = if let RObject::Complex(items) = object {
+        RObject::Complex(reduce(
+            heap,
+            id,
+            shape,
+            na_rm,
+            |i| items.get(i).map(|z| [z.r, z.i]),
+            |[r, i]| RComplex { r, i },
+        )?)
+    } else {
+        let read = |i| {
+            real_elt(object, i)
+                .or_else(|| {
+                    int_elt(object, i).map(|v| {
+                        if v == NA_INTEGER {
+                            f64::from_bits(NA_REAL_BITS)
+                        } else {
+                            f64::from(v)
+                        }
+                    })
+                })
+                .map(|x| [x])
+        };
+        RObject::Real(reduce(heap, id, shape, na_rm, read, |[x]| x)?)
+    };
+    Ok(heap.alloc(result))
+}

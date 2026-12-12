@@ -39,7 +39,7 @@ fn invalid_seed_warning(heap: &Heap, interner: &mut SymbolInterner) -> Option<St
         .first()
         .copied()
         .unwrap_or(r_core::object::NA_INTEGER);
-    if kinds == r_core::object::NA_INTEGER || kinds < 0 {
+    if !(0..=111000).contains(&kinds) {
         return Some("'.Random.seed[1]' is not a valid integer, so ignored".to_string());
     }
     let generator = kinds.rem_euclid(100);
@@ -51,19 +51,13 @@ fn invalid_seed_warning(heap: &Heap, interner: &mut SymbolInterner) -> Option<St
             "'.Random.seed[1]' is not a valid Normal | Sample | Binom type, so ignored".to_string(),
         );
     }
-    // A length-one header is GNU's reseed-on-first-use form. Accept every
-    // valid GNU generator ordinal there even when this runtime's full lattice
-    // importer supports only Wichmann-Hill and Mersenne-Twister; no lattice
-    // is read before the later PutRNGstate replaces the header.
-    if values.len() == 1 && matches!(generator, 0..=7) {
-        return None;
+    if generator == 5 {
+        return Some(
+            "'.Random.seed[1] % 100 = 5' but no user-supplied generator, so ignored".to_string(),
+        );
     }
-    // This runtime implements Wichmann-Hill and Mersenne-Twister full state
-    // lattices. Other legacy ordinals are GNU-valid but cannot round-trip
-    // here, so treat their full lattices as corrupt rather than refusing the
-    // otherwise valid sample call.
-    if !matches!(generator, 0 | 3) {
-        return Some("'.Random.seed[1]' is not a valid RNG kind so ignored".to_string());
+    if r_core::rng::RngKind::from_ordinal(generator).is_none() {
+        return Some("'.Random.seed[1] % 100' is not a valid RNG kind so ignored".to_string());
     }
     None
 }

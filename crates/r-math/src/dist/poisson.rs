@@ -372,7 +372,11 @@ impl RpoisState {
 }
 
 #[must_use]
-pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, mu: f64) -> f64 {
+pub fn rpois_inner(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    mu: f64,
+) -> f64 {
     let fact: [f64; 10] = [1., 1., 2., 6., 24., 120., 720., 5040., 40320., 362880.];
 
     if !r_finite(mu) || mu < 0.0 {
@@ -413,7 +417,7 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
         if !big_mu {
             // Small mu path: inversion method
             loop {
-                let u = rng();
+                let u = rng.unif();
                 if u <= st.p0 {
                     return 0.0;
                 }
@@ -462,7 +466,7 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
             }
             fk = pois;
             difmuk = mu - fk;
-            let u = rng();
+            let u = rng.unif();
             if st.d * u >= difmuk * difmuk * difmuk {
                 return pois;
             }
@@ -542,7 +546,7 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
 
         loop {
             let e = exp_rand(rng);
-            let u = 2.0 * rng() - 1.0;
+            let u = 2.0 * rng.unif() - 1.0;
             let t = 1.8 + fsign(e, u);
             if t > -0.6744 {
                 let pois_v = floor(mu + st.s * t);
@@ -574,7 +578,11 @@ pub fn qpois(p: f64, lambda: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rpois(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, mu: f64) -> f64 {
+pub fn rpois(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    mu: f64,
+) -> f64 {
     rpois_inner(rng, ms, mu)
 }
 

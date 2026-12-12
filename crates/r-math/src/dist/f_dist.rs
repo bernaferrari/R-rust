@@ -341,7 +341,7 @@ pub fn qf_inner_with_warnings(
 
 #[must_use]
 pub fn rf_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     n1: f64,
     n2: f64,
@@ -381,7 +381,12 @@ pub fn qf(p: f64, df1: f64, df2: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rf(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, n1: f64, n2: f64) -> f64 {
+pub fn rf(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    n1: f64,
+    n2: f64,
+) -> f64 {
     rf_inner(rng, ms, n1, n2)
 }
 

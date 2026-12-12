@@ -22,6 +22,11 @@ callCC <- function(fun) {
     fun(function(v) { value <<- v; throw })
 }
 
+with <- function(data, expr, ...) UseMethod("with")
+
+with.default <- function(data, expr, ...)
+    eval(substitute(expr), data, enclos=parent.frame())
+
 within <- function(data, expr, ...) UseMethod("within")
 
 within.data.frame <- function(data, expr, ...)

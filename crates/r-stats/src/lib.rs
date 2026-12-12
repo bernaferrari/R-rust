@@ -73,8 +73,8 @@ pub fn blas_madd(x: f64, y: f64, sum: f64) -> f64 {
 
 pub use contingency::{r2dtable_primitive, rcont2, rsmirnov_primitive};
 pub use dpq::{
-    bessel_i_primitive, bessel_j_primitive, bessel_k_primitive, bessel_y_primitive,
-    dhyper_primitive, dpq_primitive, phyper_primitive, ptukey_primitive, qhyper_primitive,
+    bessel_i_primitive, bessel_j_primitive, bessel_k_primitive, bessel_y_primitive, dpq_primitive,
+    ptukey_primitive,
 };
 pub use eigen::eigen_general_primitive;
 pub use loess::{loess_core_fit, loess_primitive, predict_primitive};

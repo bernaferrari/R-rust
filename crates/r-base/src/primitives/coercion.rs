@@ -1,5 +1,111 @@
 use super::*;
 
+/// GNU builtin.c::asVecSize reads one element. A negative result is
+/// interpreted by the caller (readLines accepts it, rowSums does not).
+pub(super) fn vector_size(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> Result<i64, RSignal> {
+    use r_core::object::{AltrepLogicalType, NA_INTEGER};
+    let Some(object) = heap.object(value) else {
+        return Ok(-999);
+    };
+    if matches!(object, RObject::Integer(_))
+        || matches!(object, RObject::Altrep(p) if p.logical_type() == AltrepLogicalType::Integer)
+    {
+        return match r_core::altrep::int_elt(object, 0) {
+            Some(NA_INTEGER) => Err(EvalError::TypeError("vector size cannot be NA").into()),
+            Some(size) => Ok(i64::from(size)),
+            None => Ok(-999),
+        };
+    }
+    let size = match object {
+        RObject::String(v) if !v.is_empty() => {
+            let text = numeric_text(interner.string_text(v[0]));
+            if text == "\0NA" || text.is_empty() {
+                f64::NAN
+            } else if let Some(size) = parse_gnu_double(text) {
+                size
+            } else {
+                numeric_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
+                f64::NAN
+            }
+        }
+        _ => match r_core::altrep::real_elt(object, 0) {
+            Some(size) => size,
+            None => return Ok(-999),
+        },
+    };
+    if size.is_nan() {
+        return Err(EvalError::TypeError("vector size cannot be NA/NaN").into());
+    }
+    if size.is_infinite() {
+        return Err(EvalError::TypeError("vector size cannot be infinite").into());
+    }
+    if size > 4_503_599_627_370_496.0 {
+        return Err(EvalError::TypeError("vector size specified is too large").into());
+    }
+    Ok(size as i64)
+}
+
+/// GNU asLogical uses only the first element, including for partial
+/// matching flags and the na.rm argument of matrix reductions.
+pub(super) fn scalar_as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
+    if value == ValueId::MISSING {
+        return r_core::object::NA_INTEGER;
+    }
+    match heap.object(value) {
+        Some(
+            obj @ (RObject::Logical(_)
+            | RObject::Integer(_)
+            | RObject::Real(_)
+            | RObject::Altrep(_)),
+        ) => {
+            if let Some(value) = r_core::altrep::int_elt(obj, 0) {
+                return value;
+            }
+            r_core::altrep::real_elt(obj, 0)
+                .map(|value| {
+                    if value.is_nan() {
+                        r_core::object::NA_INTEGER
+                    } else if value == 0.0 {
+                        0
+                    } else {
+                        1
+                    }
+                })
+                .unwrap_or(r_core::object::NA_INTEGER)
+        }
+        Some(RObject::Complex(values)) => values
+            .first()
+            .map(|value| {
+                if value.r.is_nan() || value.i.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else if value.r == 0.0 && value.i == 0.0 {
+                    0
+                } else {
+                    1
+                }
+            })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Raw(values)) => values
+            .first()
+            .map(|value| if *value == 0 { 0 } else { 1 })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::String(values)) => values
+            .first()
+            .map(|value| match interner.string_text(*value) {
+                "TRUE" | "True" | "true" | "T" => 1,
+                "FALSE" | "False" | "false" | "F" => 0,
+                _ => r_core::object::NA_INTEGER,
+            })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        _ => r_core::object::NA_INTEGER,
+    }
+}
+
 pub(super) fn as_character_factor_internal(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

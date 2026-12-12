@@ -94,7 +94,11 @@ pub fn qlnorm_inner(p: f64, meanlog: f64, sdlog: f64, lower_tail: bool, log_p: b
 }
 
 #[must_use]
-pub fn rlnorm_inner(rng: &mut dyn FnMut() -> f64, meanlog: f64, sdlog: f64) -> f64 {
+pub fn rlnorm_inner(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    meanlog: f64,
+    sdlog: f64,
+) -> f64 {
     if isnan(meanlog) || !r_finite(sdlog) || sdlog < 0.0 {
         return ml_warn_return_nan();
     }
@@ -120,6 +124,6 @@ pub fn qlnorm(p: f64, meanlog: f64, sdlog: f64, lower_tail: i32, log_p: i32) -> 
 }
 
 #[must_use]
-pub fn rlnorm(rng: &mut dyn FnMut() -> f64, meanlog: f64, sdlog: f64) -> f64 {
+pub fn rlnorm(rng: &mut (impl crate::rng::RandomSource + ?Sized), meanlog: f64, sdlog: f64) -> f64 {
     rlnorm_inner(rng, meanlog, sdlog)
 }

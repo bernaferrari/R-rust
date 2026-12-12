@@ -238,72 +238,97 @@ fn match_kind(text: &str, table: &[&str], name: &str, leading: bool) -> Result<i
     }
 }
 
-/// The setter lattice shared by RNGkind and set.seed exactly as GNU's
-/// wrappers arrange — validation, the buggy-choice warnings, and the
-/// flag updates. Returns whether any kind argument was supplied. The
-/// kind itself applies through `apply_kind` since RNGkind reseeds
-/// while set.seed initializes directly.
-#[allow(clippy::too_many_arguments)]
+/// Validate all four choices before changing the session stream.
 fn apply_kind_args(
     heap: &mut Heap,
-    // The kind strings arrive already extracted through kind_arg — the
-    // interner rides the signature parallel with the wrappers unused.
-    _interner: &mut SymbolInterner,
-    kind: &KindArg,
-    normal: &KindArg,
-    sample: &KindArg,
-    binom: &KindArg,
+    [kind, normal, sample, binom]: [&KindArg; 4],
+    seeding: bool,
     warnings: &mut Vec<String>,
-) -> Result<Option<i32>, RSignal> {
-    let kind_ord = match kind {
+) -> Result<Option<r_core::rng::RngKind>, RSignal> {
+    use r_core::rng::RngKind;
+    let kind = match kind {
         KindArg::Absent => None,
         KindArg::Value(text) => {
             let ord = match_kind(text, &RNG_KINDS, "kind", true)?;
-            // Only Wichmann-Hill and Mersenne-Twister carry pure-world
-            // implementations — the remaining valid abbreviations error
-            // honestly rather than silently misgenerating.
-            let resolved = if ord == -1 { 3 } else { ord };
-            if resolved != 0 && resolved != 3 {
-                return Err(RSignal::Error(EvalError::Condition(format!(
-                    "'{text}' is not a valid RNG kind in this build"
-                ))));
-            }
-            Some(ord)
+            Some(
+                RngKind::from_ordinal(if ord == -1 { 3 } else { ord }).ok_or_else(|| {
+                    RSignal::Error(EvalError::Condition(
+                        "'user_unif_rand' not in load table".to_string(),
+                    ))
+                })?,
+            )
         }
     };
-    if let KindArg::Value(text) = normal {
-        let ord = match_kind(text, &RNG_NKINDS, "normal.kind", false)?;
-        let resolved = if ord == -1 { 4 } else { ord };
-        if ord == 0 {
-            warnings.push("buggy version of Kinderman-Ramage generator used".to_string());
+    use r_math::rng::NormalKind;
+    let normal = match normal {
+        KindArg::Absent => None,
+        KindArg::Value(text) => {
+            let ord = match_kind(text, &RNG_NKINDS, "normal.kind", false).map_err(|e| {
+                if seeding {
+                    RSignal::Error(EvalError::Condition(
+                        "'NA' is not a valid choice".to_string(),
+                    ))
+                } else {
+                    e
+                }
+            })?;
+            if ord == 0 {
+                if seeding {
+                    return Err(RSignal::Error(EvalError::Condition(
+                        "buggy version of Kinderman-Ramage generator is not allowed".to_string(),
+                    )));
+                }
+                warnings.push("buggy version of Kinderman-Ramage generator used".to_string());
+            }
+            Some(
+                NormalKind::from_ordinal(if ord == -1 { 4 } else { ord }).ok_or_else(|| {
+                    RSignal::Error(EvalError::Condition(
+                        "'user_norm_rand' not in load table".to_string(),
+                    ))
+                })?,
+            )
         }
-        if resolved != 4 {
-            return Err(RSignal::Error(EvalError::Condition(format!(
-                "'{text}' is not a valid normal kind in this build"
-            ))));
-        }
-    }
-    if let KindArg::Value(text) = sample {
-        let ord = match_kind(text, &RNG_SKINDS, "sample.kind", false)?;
-        let resolved = if ord == -1 { 1 } else { ord };
-        if resolved == 0 {
+    };
+    let rounding = match sample {
+        KindArg::Absent => None,
+        KindArg::Value(text) => Some(match_kind(text, &RNG_SKINDS, "sample.kind", false)? == 0),
+    };
+    let buggy = match binom {
+        KindArg::Absent => None,
+        KindArg::Value(text) => Some(match_kind(text, &RNG_BKINDS, "binom.kind", false)? == 0),
+    };
+    if let Some(flag) = rounding {
+        if flag {
             warnings.push("non-uniform 'Rounding' sampler used".to_string());
-            heap.rng.sample_kind_rounding = true;
-        } else {
-            heap.rng.sample_kind_rounding = false;
         }
+        heap.rng.sample_kind_rounding = flag;
     }
-    if let KindArg::Value(text) = binom {
-        let ord = match_kind(text, &RNG_BKINDS, "binom.kind", false)?;
-        let resolved = if ord == -1 { 1 } else { ord };
-        if resolved == 0 {
+    if let Some(flag) = buggy {
+        if flag {
             warnings.push("Buggy BTPE algorithm used for rbinom()".to_string());
-            heap.math.btpe_buggy = true;
-        } else {
-            heap.math.btpe_buggy = false;
         }
+        heap.math.btpe_buggy = flag;
     }
-    Ok(kind_ord)
+    if kind == Some(RngKind::MarsagliaMulticarry) {
+        warnings.push("RNGkind: Marsaglia-Multicarry has poor statistical properties".to_string());
+    }
+    if let Some(normal) = normal {
+        if kind.unwrap_or(heap.rng.kind) == RngKind::MarsagliaMulticarry {
+            match normal {
+                NormalKind::KindermanRamage => warnings.push(
+                    "RNGkind: severe deviations from normality for Kinderman-Ramage + Marsaglia-Multicarry"
+                        .to_string(),
+                ),
+                NormalKind::AhrensDieter => warnings.push(
+                    "RNGkind: deviations from normality for Ahrens-Dieter + Marsaglia-Multicarry"
+                        .to_string(),
+                ),
+                _ => {}
+            }
+        }
+        heap.rng.set_normal_kind(normal);
+    }
+    Ok(kind)
 }
 
 fn binom_kind_name(heap: &Heap) -> &'static str {
@@ -320,7 +345,6 @@ pub fn rngkind_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_core::rng::RngKind;
     let slots = eval_matched_args(
         heap,
         interner,
@@ -333,7 +357,7 @@ pub fn rngkind_primitive(
     import_random_seed(heap, interner, caller_env)?;
     let prior = [
         heap.rng.kind.name(),
-        "Inversion",
+        heap.rng.normal_kind.name(),
         if heap.rng.sample_kind_rounding {
             "Rounding"
         } else {
@@ -350,27 +374,14 @@ pub fn rngkind_primitive(
         || matches!(sample, KindArg::Value(_))
         || matches!(binom, KindArg::Value(_));
     let mut warnings: Vec<String> = Vec::new();
-    let kind_ord = apply_kind_args(
+    if let Some(new_kind) = apply_kind_args(
         heap,
-        interner,
-        &kind,
-        &normal,
-        &sample,
-        &binom,
+        [&kind, &normal, &sample, &binom],
+        false,
         &mut warnings,
-    )?;
-    if let Some(ord) = kind_ord {
-        // The reseed draws one uniform from the outgoing stream and
-        // scrambles it into the incoming kind exactly as RNG.c's
-        // RNGkind — "default" resolving to the Mersenne-Twister — even
-        // when the kind itself is unchanged.
-        let new_kind = if ord == -1 {
-            RngKind::MersenneTwister
-        } else if ord == 0 {
-            RngKind::WichmannHill
-        } else {
-            RngKind::MersenneTwister
-        };
+    )? {
+        // An explicit choice reseeds from the outgoing stream, even when
+        // the kind is unchanged.
         let u = heap.rng.unif();
         heap.rng.kind = new_kind;
         heap.rng.set_seed((u * 4294967295.0) as i64);
@@ -394,7 +405,6 @@ pub fn set_seed_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_core::rng::RngKind;
     let slots = eval_matched_args(
         heap,
         interner,
@@ -407,29 +417,11 @@ pub fn set_seed_primitive(
     let sample = kind_arg(heap, interner, slots[3], "sample.kind", false)?;
     let binom = kind_arg(heap, interner, slots[4], "binom.kind", false)?;
     let mut warnings: Vec<String> = Vec::new();
-    let kind_ord = apply_kind_args(
-        heap,
-        interner,
-        &kind,
-        &normal,
-        &sample,
-        &binom,
-        &mut warnings,
-    )?;
-    if let Some(ord) = kind_ord {
-        heap.rng.kind = if ord == -1 {
-            RngKind::MersenneTwister
-        } else if ord == 0 {
-            RngKind::WichmannHill
-        } else {
-            RngKind::MersenneTwister
-        };
-    }
     // GNU's asInteger validation exactly — the coercion's NA, nonfinite
     // and out-of-range outcomes all error identically.
     let seed_valid: Option<i64> = slots[0].and_then(|v| match heap.object(v) {
         Some(RObject::Real(vals)) => vals.first().copied().and_then(|x| {
-            if x.is_finite() && x.abs() <= 2147483647.0 && x.fract() == x.fract() {
+            if x.is_finite() && x.abs() < 2147483648.0 {
                 Some(x as i64)
             } else {
                 None
@@ -450,6 +442,12 @@ pub fn set_seed_primitive(
             "supplied seed is not a valid integer".to_string(),
         )));
     };
+    r_core::rng::import_seed_kinds(heap, interner);
+    if let Some(new_kind) =
+        apply_kind_args(heap, [&kind, &normal, &sample, &binom], true, &mut warnings)?
+    {
+        heap.rng.kind = new_kind;
+    }
     heap.rng.set_seed(seed);
     sync_random_seed(heap, interner, caller_env);
     for text in warnings {
@@ -746,11 +744,11 @@ pub fn runif_primitive(
         caller_env,
         &["min", "max"],
         &[0.0, 1.0],
-        |rng, _, p| r_math::dist::uniform::runif(rng, p[0], p[1]),
+        |rng, _, p| r_math::dist::uniform::runif(&mut || rng.unif(), p[0], p[1]),
     )
 }
 
-/// rnorm(n, mean, sd) — inversion normals scaled exactly as GNU.
+/// rnorm(n, mean, sd) — session normals scaled exactly as GNU.
 pub fn rnorm_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -894,7 +892,7 @@ pub fn r_zoo(
     caller_env: ValueId,
     param_names: &[&str],
     defaults: &[f64],
-    draw: impl Fn(&mut dyn FnMut() -> f64, &mut r_math::state::MathState, &[f64]) -> f64,
+    draw: impl Fn(&mut r_core::rng::PureRng, &mut r_math::state::MathState, &[f64]) -> f64,
 ) -> EvalResult {
     let mut names: Vec<&str> = vec!["n"];
     names.extend_from_slice(param_names);
@@ -932,7 +930,7 @@ pub fn r_zoo(
         for (p, values) in draw_params.iter_mut().zip(&params) {
             *p = values[i % values.len()];
         }
-        out.push(draw(&mut || heap.rng.unif(), &mut heap.math, &draw_params));
+        out.push(draw(&mut heap.rng, &mut heap.math, &draw_params));
     }
     if out.iter().any(|v| v.is_nan()) {
         r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
@@ -977,7 +975,7 @@ fn r_discrete_zoo(
     caller_env: ValueId,
     param_names: &[&str],
     defaults: &[f64],
-    draw: impl Fn(&mut dyn FnMut() -> f64, &mut r_math::state::MathState, &[f64]) -> f64,
+    draw: impl Fn(&mut r_core::rng::PureRng, &mut r_math::state::MathState, &[f64]) -> f64,
 ) -> EvalResult {
     let mut names: Vec<&str> = vec!["n"];
     names.extend_from_slice(param_names);
@@ -1011,7 +1009,7 @@ fn r_discrete_zoo(
         for (p, values) in draw_params.iter_mut().zip(&params) {
             *p = values[i % values.len()];
         }
-        out.push(draw(&mut || heap.rng.unif(), &mut heap.math, &draw_params));
+        out.push(draw(&mut heap.rng, &mut heap.math, &draw_params));
     }
     if out.iter().any(|v| v.is_nan()) {
         r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
@@ -1050,15 +1048,15 @@ discrete_zoo_primitive!(
     rbinom_primitive,
     ["size", "prob"],
     [1.0, 0.5],
-    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::binomial::rbinom(rng, ms, ps[0], ps[1])
+    |rng: &mut r_core::rng::PureRng, ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::binomial::rbinom(&mut || rng.unif(), ms, ps[0], ps[1])
     }
 );
 discrete_zoo_primitive!(
     rpois_primitive,
     ["lambda"],
     [1.0],
-    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+    |rng: &mut r_core::rng::PureRng, ms: &mut r_math::state::MathState, ps: &[f64]| {
         r_math::dist::poisson::rpois(rng, ms, ps[0])
     }
 );
@@ -1132,12 +1130,7 @@ pub fn rbeta_primitive(
             for i in 0..n {
                 let s1 = shape1s[i % shape1s.len()];
                 let ncp = nv[i % nv.len()];
-                let x = r_math::dist::nchisq::rnchisq(
-                    &mut || heap.rng.unif(),
-                    &mut heap.math,
-                    2.0 * s1,
-                    ncp,
-                );
+                let x = r_math::dist::nchisq::rnchisq(&mut heap.rng, &mut heap.math, 2.0 * s1, ncp);
                 if x.is_nan() {
                     warned = true;
                 }
@@ -1145,8 +1138,7 @@ pub fn rbeta_primitive(
             }
             for (i, x) in xs.into_iter().enumerate() {
                 let s2 = shape2s[i % shape2s.len()];
-                let y =
-                    r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, 2.0 * s2);
+                let y = r_math::dist::chisq::rchisq(&mut heap.rng, &mut heap.math, 2.0 * s2);
                 if y.is_nan() {
                     warned = true;
                 }
@@ -1206,13 +1198,10 @@ pub fn rchisq_primitive(
     for i in 0..n {
         let df = dfs[i % dfs.len()];
         let draw = match &ncps {
-            Some(nv) => r_math::dist::nchisq::rnchisq(
-                &mut || heap.rng.unif(),
-                &mut heap.math,
-                df,
-                nv[i % nv.len()],
-            ),
-            None => r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, df),
+            Some(nv) => {
+                r_math::dist::nchisq::rnchisq(&mut heap.rng, &mut heap.math, df, nv[i % nv.len()])
+            }
+            None => r_math::dist::chisq::rchisq(&mut heap.rng, &mut heap.math, df),
         };
         out.push(draw);
     }
@@ -1266,7 +1255,7 @@ pub fn rt_primitive(
         None => {
             for i in 0..n {
                 let df = dfs[i % dfs.len()];
-                let draw = r_math::dist::t_dist::rt(&mut || heap.rng.unif(), &mut heap.math, df);
+                let draw = r_math::dist::t_dist::rt(&mut heap.rng, &mut heap.math, df);
                 if draw.is_nan() {
                     warned = true;
                 }
@@ -1277,7 +1266,7 @@ pub fn rt_primitive(
             let mut nums = Vec::with_capacity(n);
             for i in 0..n {
                 let ncp = nv[i % nv.len()];
-                let num = r_math::dist::normal::rnorm(&mut || heap.rng.unif(), ncp, 1.0);
+                let num = r_math::dist::normal::rnorm(&mut heap.rng, ncp, 1.0);
                 if num.is_nan() {
                     warned = true;
                 }
@@ -1285,7 +1274,7 @@ pub fn rt_primitive(
             }
             for (i, num) in nums.into_iter().enumerate() {
                 let df = dfs[i % dfs.len()];
-                let chi = r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, df);
+                let chi = r_math::dist::chisq::rchisq(&mut heap.rng, &mut heap.math, df);
                 if chi.is_nan() {
                     warned = true;
                 }
@@ -1359,8 +1348,7 @@ pub fn rf_primitive(
             for i in 0..n {
                 let df1 = df1s[i % df1s.len()];
                 let df2 = df2s[i % df2s.len()];
-                let draw =
-                    r_math::dist::f_dist::rf(&mut || heap.rng.unif(), &mut heap.math, df1, df2);
+                let draw = r_math::dist::f_dist::rf(&mut heap.rng, &mut heap.math, df1, df2);
                 if draw.is_nan() {
                     warned = true;
                 }
@@ -1372,12 +1360,7 @@ pub fn rf_primitive(
             for i in 0..n {
                 let df1 = df1s[i % df1s.len()];
                 let ncp = nv[i % nv.len()];
-                let chi1 = r_math::dist::nchisq::rnchisq(
-                    &mut || heap.rng.unif(),
-                    &mut heap.math,
-                    df1,
-                    ncp,
-                );
+                let chi1 = r_math::dist::nchisq::rnchisq(&mut heap.rng, &mut heap.math, df1, ncp);
                 if chi1.is_nan() {
                     warned = true;
                 }
@@ -1385,8 +1368,7 @@ pub fn rf_primitive(
             }
             for (i, num) in nums.into_iter().enumerate() {
                 let df2 = df2s[i % df2s.len()];
-                let chi2 =
-                    r_math::dist::chisq::rchisq(&mut || heap.rng.unif(), &mut heap.math, df2);
+                let chi2 = r_math::dist::chisq::rchisq(&mut heap.rng, &mut heap.math, df2);
                 if chi2.is_nan() {
                     warned = true;
                 }
@@ -1408,7 +1390,7 @@ zoo_primitive!(
     rlnorm_primitive,
     ["meanlog", "sdlog"],
     [0.0, 1.0],
-    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+    |rng: &mut r_core::rng::PureRng, _ms: &mut r_math::state::MathState, ps: &[f64]| {
         r_math::dist::lnorm::rlnorm(rng, ps[0], ps[1])
     }
 );
@@ -1416,23 +1398,23 @@ zoo_primitive!(
     rlogis_primitive,
     ["location", "scale"],
     [0.0, 1.0],
-    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::logistic::rlogis(rng, ps[0], ps[1])
+    |rng: &mut r_core::rng::PureRng, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::logistic::rlogis(&mut || rng.unif(), ps[0], ps[1])
     }
 );
 zoo_primitive!(
     rcauchy_primitive,
     ["location", "scale"],
     [0.0, 1.0],
-    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::cauchy::rcauchy(rng, ps[0], ps[1])
+    |rng: &mut r_core::rng::PureRng, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::cauchy::rcauchy(&mut || rng.unif(), ps[0], ps[1])
     }
 );
 discrete_zoo_primitive!(
     rgeom_primitive,
     ["prob"],
     [0.5],
-    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+    |rng: &mut r_core::rng::PureRng, ms: &mut r_math::state::MathState, ps: &[f64]| {
         r_math::dist::geometric::rgeom(rng, ms, ps[0])
     }
 );
@@ -1440,8 +1422,8 @@ zoo_primitive!(
     rweibull_primitive,
     ["shape", "scale"],
     [1.0, 1.0],
-    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::weibull::rweibull(rng, ps[0], ps[1])
+    |rng: &mut r_core::rng::PureRng, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::weibull::rweibull(&mut || rng.unif(), ps[0], ps[1])
     }
 );
 /// rnbinom(n, size, prob, mu) — GNU's distn.R arrangement: when `mu` is
@@ -1496,19 +1478,16 @@ pub fn rnbinom_primitive(
     import_random_seed(heap, interner, caller_env)?;
     {
         let rng = &mut heap.rng;
-        let mut unif = move || rng.unif();
+
         for i in 0..n {
             let size = sizes[i % sizes.len()];
             let draw = match (&probs, &mus) {
                 (Some(pv), None) => {
-                    r_math::dist::nbinom::rnbinom(&mut unif, &mut heap.math, size, pv[i % pv.len()])
+                    r_math::dist::nbinom::rnbinom(rng, &mut heap.math, size, pv[i % pv.len()])
                 }
-                (None, Some(mv)) => r_math::dist::nbinom::rnbinom_mu(
-                    &mut unif,
-                    &mut heap.math,
-                    size,
-                    mv[i % mv.len()],
-                ),
+                (None, Some(mv)) => {
+                    r_math::dist::nbinom::rnbinom_mu(rng, &mut heap.math, size, mv[i % mv.len()])
+                }
                 _ => f64::NAN,
             };
             out.push(draw);
@@ -1573,7 +1552,7 @@ pub fn rgamma_primitive(
     import_random_seed(heap, interner, caller_env)?;
     {
         let rng = &mut heap.rng;
-        let mut unif = move || rng.unif();
+
         for i in 0..n {
             let shape = shapes[i % shapes.len()];
             let scale = match &scales {
@@ -1581,7 +1560,7 @@ pub fn rgamma_primitive(
                 None => 1.0 / rates[i % rates.len()],
             };
             out.push(r_math::dist::gamma::rgamma(
-                &mut unif,
+                rng,
                 &mut heap.math,
                 shape,
                 scale,
@@ -1610,7 +1589,7 @@ pub fn rexp_primitive(
         caller_env,
         &["rate"],
         &[1.0],
-        |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        |rng: &mut r_core::rng::PureRng, _ms: &mut r_math::state::MathState, ps: &[f64]| {
             r_math::dist::exponential::rexp(rng, 1.0 / ps[0])
         },
     )

@@ -1441,74 +1441,6 @@ pub fn data_frame_env(
     data_env
 }
 
-/// subset(x, condition) — GNU's data-frame method exactly: the condition
-/// evaluates in the column environment, the frame row-subsets by the
-/// logical result with NA treated as FALSE exactly as `[.data.frame`'s
-/// logical NA handling drops those rows.
-pub fn subset_df_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // The condition must not evaluate in the caller — read raw, evaluate
-    // x only, then the condition inside the column environment.
-    let mut entries: Vec<ValueId> = Vec::new();
-    let mut cursor = args;
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, cdr) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
-            _ => break,
-        };
-        entries.push(car);
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    if entries.len() < 2 {
-        return Err(EvalError::TypeError("subset requires x and condition").into());
-    }
-    let x_evaluated = eval(heap, interner, entries[0], caller_env)?;
-    let x = force_if_promise(heap, interner, x_evaluated)?;
-    if data_frame_shape(heap, interner, x).is_none() {
-        return Err(EvalError::TypeError("subset requires a data frame").into());
-    }
-    let data_env = data_frame_env(heap, interner, x, caller_env);
-    let cond_evaluated = eval(heap, interner, entries[1], data_env)?;
-    let cond = force_if_promise(heap, interner, cond_evaluated)?;
-    // Logical positions exactly as matrix indexing — NA drops the row in
-    // subset exactly as GNU's default.
-    let (nrow, _) = data_frame_shape(heap, interner, x).unwrap_or((0, 0));
-    let positions: Vec<i32> = match heap.object(cond) {
-        Some(RObject::Logical(values)) => {
-            let mut out = Vec::new();
-            for i in 0..if values.is_empty() { 0 } else { nrow } {
-                let flag = values[i % values.len()];
-                if flag != 0 && flag != r_core::object::NA_INTEGER {
-                    out.push((i + 1) as i32);
-                }
-            }
-            out
-        }
-        Some(RObject::Integer(values)) => values.clone(),
-        _ => Vec::new(),
-    };
-    let index_obj = heap.alloc(RObject::Integer(positions));
-    // Compose over the matrix subset machinery — allocated vectors and
-    // frames self-evaluate exactly as R's self-evaluating objects.
-    data_frame_matrix_subset(
-        heap,
-        interner,
-        x,
-        vec![x, index_obj, ValueId::MISSING],
-        caller_env,
-    )
-}
-
 /// transform(x, tag=value, ...) — GNU exactly: each value evaluates in
 /// the column environment, matching names replace their column in place
 /// and new names append exactly as transform.data.frame.
@@ -2336,6 +2268,11 @@ pub fn merge_primitive(
     if y == ValueId::NIL {
         y = build_data_frame(heap, interner, Vec::new(), Vec::new())?;
     }
+    // Selecting rows from a non-key column may call an S3 method. Keep
+    // both input frames and all completed columns live across that call.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(x);
+    roots.protect(y);
     let mut left = MergeFrame::new(heap, interner, x);
     let mut right = MergeFrame::new(heap, interner, y);
     let mut natural = Vec::new();
@@ -2503,19 +2440,14 @@ pub fn merge_primitive(
     };
     let mut out_columns: Vec<ValueId> = Vec::new();
     let mut out_names: Vec<String> = Vec::new();
+    let subset = roots.protect(heap.alloc(RObject::Primitive(SUBSET)));
     let emit_column = |heap: &mut Heap,
                        interner: &mut SymbolInterner,
-                       x_columns: &[ValueId],
-                       y_columns: &[ValueId],
-                       x_index: Option<usize>,
-                       y_index: Option<usize>,
-                       pairs: &[(Option<usize>, Option<usize>)]|
-     -> ValueId {
-        // Column type follows whichever frame supplies it; rows take x's
-        // value when present and y's otherwise exactly as GNU.
-        let template = match x_index {
-            Some(i) => x_columns[i],
-            None => y_columns[y_index.unwrap()],
+                       template: ValueId,
+                       left: bool|
+     -> EvalResult {
+        let row_value = |pair: &(Option<usize>, Option<usize>)| {
+            if left { pair.0 } else { pair.1 }
         };
         // Matrix-valued frame columns expand rowwise: every output row
         // contributes ncol entries, and unmatched outer rows fill the whole
@@ -2532,9 +2464,6 @@ pub fn merge_primitive(
         if let Some((source_nrow, matrix_ncol)) = matrix_shape {
             let row_count = pairs.len();
             let total = row_count * matrix_ncol;
-            let row_value = |pair: &(Option<usize>, Option<usize>)| {
-                if x_index.is_some() { pair.0 } else { pair.1 }
-            };
             let source = heap.object(template).cloned();
             let result = match source {
                 Some(RObject::Real(values)) => {
@@ -2610,24 +2539,22 @@ pub fn merge_primitive(
                     .map_err(RSignal::from)
                     .unwrap_or(shaped);
             }
-            return shaped;
+            return Ok(shaped);
         }
-        let mut pieces: Vec<ValueId> = Vec::new();
-        for pair in pairs {
-            let value = if x_index.is_some() {
-                match pair.0 {
-                    Some(xi) => column_value_at(heap, interner, template, Some(xi)),
-                    None => na_column_like(heap, interner, template, 1),
-                }
-            } else {
-                match pair.1 {
-                    Some(yi) => column_value_at(heap, interner, template, Some(yi)),
-                    None => na_column_like(heap, interner, template, 1),
-                }
-            };
-            pieces.push(value);
-        }
-        concat_columns(heap, interner, template, &pieces)
+        // Keep the column intact until [ selects the complete row vector.
+        // Concatenating bare scalar pieces loses factor levels, dates and
+        // other class-specific metadata, even when no rows match.
+        heap.check_allocation(pairs.len(), size_of::<i32>())?;
+        let rows = pairs
+            .iter()
+            .map(|pair| match row_value(pair) {
+                None => Ok(r_core::object::NA_INTEGER),
+                Some(row) => i32::try_from(row + 1)
+                    .map_err(|_| EvalError::TypeError("long vectors are not supported")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let index = heap.alloc(RObject::Integer(rows));
+        apply_fun_multi(heap, interner, subset, &[template, index], caller_env)
     };
     // Join columns coalesce: x supplies matched rows, y supplies the
     // outer rows exactly as GNU's key carrying.
@@ -2649,23 +2576,15 @@ pub fn merge_primitive(
             pieces.push(value);
         }
         let column = concat_columns(heap, interner, template, &pieces);
-        out_columns.push(column);
+        out_columns.push(roots.protect(column));
         out_names.push(x_names[xi].clone());
     }
     for (index, name) in x_names.iter().enumerate() {
         if by_x.contains(&index) {
             continue;
         }
-        let column = emit_column(
-            heap,
-            interner,
-            &x_columns,
-            &y_columns,
-            Some(index),
-            None,
-            &pairs,
-        );
-        out_columns.push(column);
+        let column = emit_column(heap, interner, x_columns[index], true)?;
+        out_columns.push(roots.protect(column));
         let suffix = if y_names
             .iter()
             .enumerate()
@@ -2681,16 +2600,8 @@ pub fn merge_primitive(
         if by_y.contains(&index) {
             continue;
         }
-        let column = emit_column(
-            heap,
-            interner,
-            &x_columns,
-            &y_columns,
-            None,
-            Some(index),
-            &pairs,
-        );
-        out_columns.push(column);
+        let column = emit_column(heap, interner, y_columns[index], false)?;
+        out_columns.push(roots.protect(column));
         let suffix = suffixes.get(1).unwrap_or(&suffixes[0]);
         let mut output = name.clone();
         if x_names
@@ -2727,10 +2638,6 @@ pub fn merge_primitive(
     // names joining into one plural warning, the single case keeping
     // the singular form.
     if !duplicated.is_empty() {
-        let roots = heap.eval.eval_roots.frame();
-        for &column in &out_columns {
-            roots.protect(column);
-        }
         let msg = if duplicated.len() > 1 {
             let names = duplicated
                 .iter()

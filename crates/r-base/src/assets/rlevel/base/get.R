@@ -47,3 +47,6 @@ dynGet <- function(x, ifnotfound = stop(gettextf("%s not found",
     ifnotfound
 }
 
+getElement <- function(object, name) {
+    if(isS4(object)) methods::slot(object, name) else object[[name, exact=TRUE]]
+}

@@ -2338,59 +2338,6 @@ fn eval_extract_operand(
     materialize_operand(heap, value)
 }
 
-/// GNU's internal asLogical scalar read for the `exact` control: logical,
-/// integer, real, complex, raw and the T/F/TRUE/FALSE spellings answer a
-/// truth value; empty, invalid, missing and unsupported input is NA, which
-/// `[[` interprets as partial matching with warnings.
-fn exact_as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
-    if value == ValueId::MISSING {
-        return r_core::object::NA_INTEGER;
-    }
-    match heap.object(value) {
-        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => values
-            .first()
-            .copied()
-            .unwrap_or(r_core::object::NA_INTEGER),
-        Some(RObject::Real(values)) => values
-            .first()
-            .map(|value| {
-                if value.is_nan() {
-                    r_core::object::NA_INTEGER
-                } else if *value == 0.0 {
-                    0
-                } else {
-                    1
-                }
-            })
-            .unwrap_or(r_core::object::NA_INTEGER),
-        Some(RObject::Complex(values)) => values
-            .first()
-            .map(|value| {
-                if value.r.is_nan() || value.i.is_nan() {
-                    r_core::object::NA_INTEGER
-                } else if value.r == 0.0 && value.i == 0.0 {
-                    0
-                } else {
-                    1
-                }
-            })
-            .unwrap_or(r_core::object::NA_INTEGER),
-        Some(RObject::Raw(values)) => values
-            .first()
-            .map(|value| if *value == 0 { 0 } else { 1 })
-            .unwrap_or(r_core::object::NA_INTEGER),
-        Some(RObject::String(values)) => values
-            .first()
-            .map(|value| match interner.string_text(*value) {
-                "TRUE" | "True" | "true" | "T" => 1,
-                "FALSE" | "False" | "false" | "F" => 0,
-                _ => r_core::object::NA_INTEGER,
-            })
-            .unwrap_or(r_core::object::NA_INTEGER),
-        _ => r_core::object::NA_INTEGER,
-    }
-}
-
 fn prepare_extract_call(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2421,7 +2368,7 @@ fn prepare_extract_call(
                     {
                         1
                     } else {
-                        exact_as_logical(heap, interner, value)
+                        coercion::scalar_as_logical(heap, interner, value)
                     };
                 }
             } else if tag_name == Some("drop") && !drop_seen {

@@ -136,7 +136,11 @@ pub fn qgeom_inner(p: f64, prob: f64, lower_tail: bool, log_p: bool) -> f64 {
 // ---- rgeom ----
 
 #[must_use]
-pub fn rgeom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, p: f64) -> f64 {
+pub fn rgeom_inner(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    p: f64,
+) -> f64 {
     if !r_finite(p) || p <= 0.0 || p > 1.0 {
         return ml_warn_return_nan();
     }
@@ -163,6 +167,10 @@ pub fn qgeom(p: f64, prob: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rgeom(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, p: f64) -> f64 {
+pub fn rgeom(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    p: f64,
+) -> f64 {
     rgeom_inner(rng, ms, p)
 }

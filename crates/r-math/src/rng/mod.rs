@@ -1,7 +1,22 @@
-//! Marsaglia-MultiCarry uniform generator state, ported from
-//! standalone/sunif.c. Hosts thread explicit state through the sampler
-//! APIs — the uniform source is a caller-supplied closure, so nothing in
-//! this module is global or thread-local.
+//! Explicit random streams. Standalone closures use inversion normals.
+//! Interpreter streams also carry a session-selected normal generator.
+
+mod normal;
+pub use normal::NormalKind;
+
+pub trait RandomSource {
+    fn unif(&mut self) -> f64;
+    fn norm(&mut self) -> f64;
+}
+
+impl<F: FnMut() -> f64 + ?Sized> RandomSource for F {
+    fn unif(&mut self) -> f64 {
+        self()
+    }
+    fn norm(&mut self) -> f64 {
+        normal::inversion(self)
+    }
+}
 
 /// Marsaglia-MultiCarry generator state: two 32-bit seeds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

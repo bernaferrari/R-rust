@@ -500,7 +500,7 @@ pub fn qnchisq_inner_with_warnings(
 
 #[must_use]
 pub fn rnchisq_inner(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df: f64,
     lambda: f64,
@@ -580,7 +580,7 @@ pub fn qnchisq(
 
 #[must_use]
 pub fn rnchisq(
-    rng: &mut dyn FnMut() -> f64,
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
     ms: &mut crate::state::MathState,
     df: c_double,
     ncp: c_double,

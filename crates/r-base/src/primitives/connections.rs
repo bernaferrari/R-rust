@@ -626,35 +626,13 @@ fn text_line_records(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], usize)> {
 // GNU asVecSize consumes the first element. A negative count asks for
 // every remaining line, while -999 is the invalid-size sentinel.
 fn read_lines_limit(
-    heap: &Heap,
-    interner: &SymbolInterner,
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
     value: ValueId,
-) -> Result<Option<usize>, EvalError> {
-    let invalid = EvalError::TypeError("invalid 'n' argument");
-    let size = match heap.object(value) {
-        Some(RObject::Integer(v)) if !v.is_empty() => {
-            if v[0] == r_core::object::NA_INTEGER {
-                return Err(EvalError::TypeError("vector size cannot be NA"));
-            }
-            f64::from(v[0])
-        }
-        Some(RObject::Real(v)) if !v.is_empty() => v[0],
-        Some(RObject::String(v)) if !v.is_empty() => {
-            parse_gnu_double(interner.string_text(v[0])).unwrap_or(f64::NAN)
-        }
-        _ => return Err(invalid),
-    };
-    if size.is_nan() {
-        return Err(EvalError::TypeError("vector size cannot be NA/NaN"));
-    }
-    if size.is_infinite() {
-        return Err(EvalError::TypeError("vector size cannot be infinite"));
-    }
-    if size > 4_503_599_627_370_496.0 {
-        return Err(EvalError::TypeError("vector size specified is too large"));
-    }
-    match size.trunc() as i64 {
-        -999 => Err(invalid),
+    caller_env: ValueId,
+) -> Result<Option<usize>, RSignal> {
+    match coercion::vector_size(heap, interner, value, caller_env)? {
+        -999 => Err(EvalError::TypeError("invalid 'n' argument").into()),
         n if n < 0 => Ok(None),
         n => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
     }
@@ -677,7 +655,7 @@ pub fn readlines_primitive(
     )?;
     let con_arg = slots[0].unwrap_or(ValueId::NIL);
     let n_limit = slots[1]
-        .map(|v| read_lines_limit(heap, interner, v))
+        .map(|v| read_lines_limit(heap, interner, v, caller_env))
         .transpose()?
         .flatten();
     let flag = |value: Option<ValueId>, default: bool, message| {

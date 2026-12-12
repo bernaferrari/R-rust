@@ -132,3 +132,10 @@ local({
     ns$runif <- local({ fn <- ns$runif; function(n, min = 0, max = 1) wrap_call(fn(n, min, max), sys.call()) })
     ns$rweibull <- local({ fn <- ns$rweibull; function(n, shape, scale = 1) wrap_call(fn(n, shape, scale), sys.call()) })
 })
+
+dhyper <- function(x, m, n, k, log = FALSE)
+    .Call(C_dhyper, x, m, n, k, log)
+phyper <- function(q, m, n, k, lower.tail = TRUE, log.p = FALSE)
+    .Call(C_phyper, q, m, n, k, lower.tail, log.p)
+qhyper <- function(p, m, n, k, lower.tail = TRUE, log.p = FALSE)
+    .Call(C_qhyper, p, m, n, k, lower.tail, log.p)

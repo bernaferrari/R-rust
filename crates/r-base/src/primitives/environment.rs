@@ -972,60 +972,6 @@ fn lookup_mode(heap: &Heap, value: ValueId) -> &'static str {
     }
 }
 
-/// with(data, expr) — evaluate the expression with the list or data-frame
-/// columns in scope, exactly as GNU's evaluation inside as.environment(data).
-pub fn with_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // The expression must NOT evaluate here — read the raw pairlist.
-    let mut entries: Vec<ValueId> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr)) = pairlist_car_cdr(heap, cursor) {
-        entries.push(car);
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    if entries.len() < 2 {
-        return Err(EvalError::TypeError("with requires data and expr").into());
-    }
-    let data_evaluated = eval(heap, interner, entries[0], caller_env)?;
-    let data = force_if_promise(heap, interner, data_evaluated)?;
-    let roots = heap.eval.eval_roots.frame();
-    roots.protect(data);
-    // eval(substitute(expr), data, enclos = parent.frame()) uses an
-    // environment directly, so assignments must update the supplied frame.
-    if data == ValueId::EMPTY_ENV || matches!(heap.object(data), Some(RObject::Environment { .. }))
-    {
-        let value = eval(heap, interner, entries[1], data)?;
-        return force_if_promise(heap, interner, value);
-    }
-    // Build the data environment: columns bind by name with the caller
-    // environment enclosing exactly as GNU.
-    let data_env = roots.protect(r_core::env::new_environment(heap, caller_env));
-    if let Some(RObject::List(items)) = heap.object(data).cloned() {
-        let names = get_attrib(heap, interner, data, "names")
-            .and_then(|n| match heap.object(n) {
-                Some(RObject::String(vals)) => Some(vals.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        for (i, item) in items.iter().enumerate() {
-            if i < names.len() {
-                let col_name = interner.string_text(names[i]).to_string();
-                let sym = interner.intern_symbol(&col_name);
-                let _ = r_core::env::define(heap, data_env, sym, *item);
-            }
-        }
-    }
-    let value = eval(heap, interner, entries[1], data_env)?;
-    force_if_promise(heap, interner, value)
-}
-
 /// find(x, mode, numeric) — the two-element search path the new world
 /// models exactly as GNU's user-first ordering: position 1 ".GlobalEnv",
 /// position 2 "package:base". The character form returns the environment

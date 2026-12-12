@@ -514,7 +514,7 @@ pub fn qnorm5_inner(p: f64, mu: f64, sigma: f64, lower_tail: bool, log_p: bool) 
 // ---- rnorm ----
 
 #[must_use]
-pub fn rnorm_inner(rng: &mut dyn FnMut() -> f64, mu: f64, sigma: f64) -> f64 {
+pub fn rnorm_inner(rng: &mut (impl crate::rng::RandomSource + ?Sized), mu: f64, sigma: f64) -> f64 {
     if isnan(mu) || !r_finite(sigma) || sigma < 0.0 {
         return ml_warn_return_nan();
     }
@@ -529,15 +529,8 @@ pub fn rnorm_inner(rng: &mut dyn FnMut() -> f64, mu: f64, sigma: f64) -> f64 {
 
 /// norm_rand: random variate from the STANDARD normal distribution N(0,1).
 #[must_use]
-/// Uses INVERSION method (default for standalone mode).
-pub fn norm_rand(rng: &mut dyn FnMut() -> f64) -> f64 {
-    const BIG: f64 = 134217728.0; /* 2^27 */
-
-    // INVERSION method (default for standalone)
-    /* rng() alone is not of high enough precision */
-    let mut u1 = rng();
-    u1 = (BIG * u1) as i64 as f64 + rng();
-    qnorm5_inner(u1 / BIG, 0.0, 1.0, true, false)
+pub fn norm_rand(rng: &mut (impl crate::rng::RandomSource + ?Sized)) -> f64 {
+    rng.norm()
 }
 
 // ---- FFI shims ----
@@ -558,7 +551,7 @@ pub fn qnorm(p: f64, mu: f64, sigma: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rnorm(rng: &mut dyn FnMut() -> f64, mu: f64, sigma: f64) -> f64 {
+pub fn rnorm(rng: &mut (impl crate::rng::RandomSource + ?Sized), mu: f64, sigma: f64) -> f64 {
     rnorm_inner(rng, mu, sigma)
 }
 

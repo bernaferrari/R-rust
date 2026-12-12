@@ -448,7 +448,11 @@ pub fn qt_inner_with_warnings(
 // ---- rt ----
 
 #[must_use]
-pub fn rt_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f64) -> f64 {
+pub fn rt_inner(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    df: f64,
+) -> f64 {
     if isnan(df) || df <= 0.0 {
         return ml_warn_return_nan();
     }
@@ -479,7 +483,11 @@ pub fn qt(p: f64, ndf: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rt(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f64) -> f64 {
+pub fn rt(
+    rng: &mut (impl crate::rng::RandomSource + ?Sized),
+    ms: &mut crate::state::MathState,
+    df: f64,
+) -> f64 {
     rt_inner(rng, ms, df)
 }
 
