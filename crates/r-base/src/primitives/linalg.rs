@@ -401,7 +401,8 @@ pub fn solve_primitive(
             Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
             _ => Vec::new(),
         },
-        None => Vec::new(),
+        // solve.default calls as.matrix(a), turning a vector into a column.
+        None => vec![vector_length(heap, a_val).unwrap_or(0), 1],
     };
     if a_dims.len() != 2 || a_dims[0] != a_dims[1] {
         return Err(EvalError::Condition("solve requires a square matrix".to_string()).into());
@@ -693,6 +694,8 @@ pub fn solve_primitive(
                 }
                 _ => None,
             })
+        } else if get_attrib(heap, interner, a_val, "dim").is_none() {
+            get_attrib(heap, interner, a_val, "names")
         } else {
             a_dn.and_then(|dn| match heap.object(dn) {
                 Some(RObject::List(items)) => items

@@ -34,7 +34,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,7 +68,7 @@ import com.rstudio.mobile.runtime.Diagnostic
 
 @Composable
 fun ScriptEditor(
-    code: String,
+    initialCode: String,
     fileName: String,
     isDirty: Boolean,
     isRunning: Boolean,
@@ -85,7 +84,12 @@ fun ScriptEditor(
     diagnostics: List<Diagnostic> = emptyList(),
     onExportReport: () -> Unit = {},
 ) {
-    var editor by remember { mutableStateOf(TextFieldValue(code, TextRange(code.length))) }
+    // BasicTextField needs each edit back immediately, including the IME
+    // composition and cursor. A collected model snapshot can lag a burst of
+    // keys. Only a new document or explicit reload seeds a new buffer.
+    var editor by remember {
+        mutableStateOf(TextFieldValue(initialCode, TextRange(initialCode.length)))
+    }
     var menuExpanded by remember { mutableStateOf(false) }
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -95,12 +99,6 @@ fun ScriptEditor(
     val editorLabel = stringResource(R.string.editor_code_label)
     val documentState = stringResource(if (isDirty) R.string.editor_unsaved_changes else R.string.editor_saved)
     val actionModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-
-    LaunchedEffect(code) {
-        if (code != editor.text) {
-            editor = TextFieldValue(code, TextRange(code.length))
-        }
-    }
 
     fun runTarget() {
         if (isRunning) return

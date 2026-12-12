@@ -283,6 +283,9 @@ const LAYOUT_NO_BREAK: char = '\u{8}';
 // vec2buff checks the width before the first list or expression element.
 // A language call with the same spelling is an args2buff frame instead.
 const LAYOUT_FIRST_ELEMENT: char = '\u{e}';
+/// GNU writes non-syntactic list labels verbatim, even embedded quotes.
+/// Protect their punctuation from the layout pass without changing its width.
+const LAYOUT_LITERAL: char = '\u{f}';
 
 /// The control-aware real formatter: finite values render through %a
 /// for hexNumeric and %.17g for digits17 exactly as vector2buff arranges,
@@ -750,6 +753,11 @@ fn expression_precedence(
     interner: &SymbolInterner,
     v: crate::id::ValueId,
 ) -> Option<(u8, bool)> {
+    // A complex scalar prints as a sum (a+bi), so GNU deparse.c
+    // gives it additive precedence even when the real part is zero.
+    if matches!(heap.object(v), Some(RObject::Complex(vals)) if vals.len() == 1) {
+        return Some((infix_precedence("+"), false));
+    }
     if let Some(RObject::Language { car, cdr, .. }) = heap.object(v)
         && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
     {
@@ -931,6 +939,7 @@ fn deparse_wrap_cutoff(heap: &Heap, flat: String, cutoff: usize) -> Result<Strin
         LAYOUT_BIN_OP,
         LAYOUT_NO_BREAK,
         LAYOUT_FIRST_ELEMENT,
+        LAYOUT_LITERAL,
     ]);
     if flat.len() <= cutoff && !has_markers {
         return Ok(flat);
@@ -1085,6 +1094,14 @@ fn deparse_wrap_cutoff(heap: &Heap, flat: String, cutoff: usize) -> Result<Strin
             out.extend(std::iter::repeat_n(' ', padding));
             width = padding;
             pending_indent = false;
+        }
+        if c == LAYOUT_LITERAL
+            && let Some(literal) = chars.next()
+        {
+            reserve(&mut out, literal.len_utf8())?;
+            out.push(literal);
+            width += literal.len_utf8();
+            continue;
         }
         // A quoted escape is one literal unit. In particular, an
         // escaped quote cannot turn a later comma into a line break.
@@ -1719,22 +1736,41 @@ fn deparse_inner(
         let mut parts = elems;
         for (v, &id) in parts.iter_mut().zip(names) {
             let n = interner.string_text(id);
-            if n == "NA" || n.is_empty() {
+            if n.is_empty() {
                 continue;
             }
-            let bare = n
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '.' || c == '_')
-                && !n.starts_with(|c: char| c.is_ascii_digit());
-            let extra = n.len().saturating_add(if bare { 3 } else { 5 });
+            let bare = is_syntactic_name(n);
+            let protect =
+                |c: char| c.is_ascii_control() || matches!(c, '"' | '\\' | '(' | ')' | ',');
+            let markers = if bare {
+                0
+            } else {
+                n.chars().filter(|&c| protect(c)).count()
+            };
+            let extra = n
+                .len()
+                .saturating_add(if bare { 3 } else { 5 })
+                .saturating_add(markers);
             if !ctx.hold(heap, extra) || !ctx.fits(heap, v.len()) {
                 return None;
             }
-            *v = if bare {
-                format!("{n} = {v}")
+            let mut part = String::with_capacity(extra.checked_add(v.len())?);
+            if bare {
+                part.push_str(n);
             } else {
-                format!("`{n}` = {v}")
-            };
+                let quote = if ctx.backtick { '`' } else { '"' };
+                part.push(quote);
+                for c in n.chars() {
+                    if protect(c) {
+                        part.push(LAYOUT_LITERAL);
+                    }
+                    part.push(c);
+                }
+                part.push(quote);
+            }
+            part.push_str(" = ");
+            part.push_str(v);
+            *v = part;
         }
         if matches!(heap.object(value), Some(RObject::List(_))) {
             Some(format!("list({LAYOUT_FIRST_ELEMENT}{})", parts.join(", ")))
@@ -2815,7 +2851,7 @@ fn deparse_language(
     }
     const INFIX: &[&str] = &[
         ":", "+", "-", "*", "/", "^", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-",
-        ":=", "|>", "||", "&&",
+        "<<-", ":=", "|>", "||", "&&",
     ];
     if op_text == "%*%" && items.len() == 1 {
         return format!(
@@ -3448,6 +3484,10 @@ mod tests {
         for (input, expected) in [
             ("x %% y %/% z", "x%%y%/%z"),
             ("a %% (b * c)", "a%%(b * c)"),
+            ("1i %*% x", "(0+1i) %*% x"),
+            ("x + 1i", "x + (0+1i)"),
+            ("1i + x", "0+1i + x"),
+            ("1i < x", "0+1i < x"),
             ("x %*% y", "x %*% y"),
             ("x %custom% y", "x %custom% y"),
             ("`%in%`(x = a, b)", "`%in%`(x = a, b)"),

@@ -14,7 +14,22 @@ impl<'h, 'i> Parser<'h, 'i> {
     pub fn set_strict_newline_else(&mut self, _strict: bool) {}
 
     pub fn new(input: &str, heap: &'h mut Heap, interner: &'i mut SymbolInterner) -> Self {
-        let mut lexer = Lexer::new(input);
+        if heap.io.native_encoding == crate::locale::NativeEncoding::Ascii {
+            return Self::from_ascii_bytes(input.as_bytes(), false, heap, interner);
+        }
+        Self::from_lexer(Lexer::new(input), heap, interner)
+    }
+
+    pub fn from_ascii_bytes(
+        input: &[u8],
+        utf8_literals: bool,
+        heap: &'h mut Heap,
+        interner: &'i mut SymbolInterner,
+    ) -> Self {
+        Self::from_lexer(Lexer::ascii(input, utf8_literals), heap, interner)
+    }
+
+    fn from_lexer(mut lexer: Lexer, heap: &'h mut Heap, interner: &'i mut SymbolInterner) -> Self {
         let mut tokens = Vec::new();
         let mut spans = Vec::new();
         let mut token_literal_warnings = Vec::new();
@@ -138,7 +153,12 @@ impl<'h, 'i> Parser<'h, 'i> {
                     col0 = col0 - col0 % 8 + 8;
                 }
                 _ => {
-                    bytecol += ch.len_utf8();
+                    bytecol +=
+                        if self.heap.io.native_encoding == crate::locale::NativeEncoding::Ascii {
+                            1
+                        } else {
+                            ch.len_utf8()
+                        };
                     col0 += 1;
                 }
             }
@@ -570,7 +590,18 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// input ran out.
     pub fn unexpected_at(&self, index: usize) -> ParseError {
         let tok = self.tokens.get(index).cloned().unwrap_or(Token::Eof);
-        let head = format!("unexpected {}", token_display(&tok));
+        let head = if tok == Token::Invalid
+            && self.heap.io.native_encoding == crate::locale::NativeEncoding::Ascii
+            && self
+                .spans
+                .get(index)
+                .and_then(|&(start, _)| self.source.get(start))
+                .is_some_and(|c| !c.is_ascii())
+        {
+            "unexpected invalid token".to_string()
+        } else {
+            format!("unexpected {}", token_display(&tok))
+        };
         if let Some(filename) = &self.diagnostic_filename {
             return self.numbered_error(filename, index, &head);
         }

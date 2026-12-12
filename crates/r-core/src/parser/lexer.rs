@@ -43,6 +43,7 @@ pub enum Token {
     Assign,      // =
     LeftAssign,  // <-
     RightAssign, // ->
+    RightSuper,  // ->>
     LeftSuper,   // <<-
     // Help operator: `?topic` (unary) and `topic ? help` (binary)
     Question,
@@ -89,6 +90,9 @@ pub enum Token {
 
 pub struct Lexer {
     chars: Vec<char>,
+    // C locale scans one native byte at a time, including invalid UTF-8.
+    native_bytes: bool,
+    utf8_literals: bool,
     pub pos: usize,
     /// Numeric-literal warnings queued during lexing — upstream routes
     /// these through a global; the lexer owns them here and the parser
@@ -103,8 +107,22 @@ pub struct Lexer {
 
 impl Lexer {
     pub fn new(input: &str) -> Self {
+        Self::from_chars(input.chars().collect(), false, false)
+    }
+
+    pub(super) fn ascii(input: &[u8], utf8_literals: bool) -> Self {
+        Self::from_chars(
+            input.iter().copied().map(char::from).collect(),
+            true,
+            utf8_literals,
+        )
+    }
+
+    fn from_chars(chars: Vec<char>, native_bytes: bool, utf8_literals: bool) -> Self {
         Lexer {
-            chars: input.chars().collect(),
+            chars,
+            native_bytes,
+            utf8_literals,
             pos: 0,
             last_token_start: 0,
             pending_literal_warnings: Vec::new(),
@@ -210,6 +228,11 @@ impl Lexer {
             return self.read_number();
         }
 
+        if self.native_bytes && !ch.is_ascii() {
+            self.advance();
+            return Token::Invalid;
+        }
+
         // Identifiers and keywords
         if crate::support::identifier::identifier_alpha(ch) || ch == '.' || ch == '_' {
             return self.read_ident();
@@ -222,7 +245,12 @@ impl Lexer {
             '-' => {
                 if self.peek_char() == Some('>') {
                     self.advance();
-                    Token::RightAssign
+                    if self.peek_char() == Some('>') {
+                        self.advance();
+                        Token::RightSuper
+                    } else {
+                        Token::RightAssign
+                    }
                 } else {
                     Token::Minus
                 }
@@ -585,7 +613,11 @@ impl Lexer {
                             self.advance();
                         }
                         self.advance();
-                        return Token::Str(s);
+                        return if self.native_bytes {
+                            self.string_token(s.chars().map(|c| c as u8).collect(), false)
+                        } else {
+                            Token::Str(s)
+                        };
                     }
                     s.push(c);
                 }
@@ -635,8 +667,12 @@ impl Lexer {
                 break;
             }
             if c != '\\' {
-                let mut buf = [0u8; 4];
-                bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                if self.native_bytes {
+                    bytes.push(c as u8);
+                } else {
+                    let mut buf = [0u8; 4];
+                    bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                }
                 continue;
             }
             let Some(esc) = self.advance() else {
@@ -721,10 +757,14 @@ impl Lexer {
                 _ => return self.bad_escape(),
             }
         }
-        match String::from_utf8(bytes.clone()) {
-            Ok(s) if use_wcs => Token::StrUtf8(s),
+        self.string_token(bytes, use_wcs)
+    }
+
+    fn string_token(&self, bytes: Vec<u8>, unicode_escape: bool) -> Token {
+        match String::from_utf8(bytes) {
+            Ok(s) if unicode_escape || self.utf8_literals => Token::StrUtf8(s),
             Ok(s) => Token::Str(s),
-            Err(_) => Token::StrBytes(bytes),
+            Err(error) => Token::StrBytes(error.into_bytes()),
         }
     }
 
@@ -742,12 +782,19 @@ impl Lexer {
                 None => return Token::Invalid,
             }
         }
+        if self.native_bytes && !s.is_ascii() {
+            let bytes: Vec<u8> = s.chars().map(|c| c as u8).collect();
+            return Token::Ident(String::from_utf8_lossy(&bytes).into_owned());
+        }
         Token::Ident(s)
     }
 
     pub fn read_ident(&mut self) -> Token {
         let mut s = String::new();
         while let Some(ch) = self.peek_char() {
+            if self.native_bytes && !ch.is_ascii() {
+                break;
+            }
             if crate::support::identifier::identifier_alnum(ch) || ch == '.' || ch == '_' {
                 s.push(ch);
                 self.advance();

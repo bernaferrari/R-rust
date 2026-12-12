@@ -63,7 +63,7 @@ impl<'h, 'i> Parser<'h, 'i> {
         self.parse_assignment()
     }
 
-    /// assignment: tilde (('=' | '<-' | '->' | '<<-') assignment)?
+    /// assignment: tilde (('=' | '<-' | '->' | '->>' | '<<-') assignment)?
     pub fn parse_assignment(&mut self) -> Result<ValueId, ParseError> {
         let left = self.parse_tilde()?;
 
@@ -81,19 +81,20 @@ impl<'h, 'i> Parser<'h, 'i> {
                     self.lang3(op_sym, left, right)
                 }
             }
-            Token::RightAssign => {
+            Token::RightAssign | Token::RightSuper => {
                 // Chained right assignment: `1 -> x -> y` assigns both x and
                 // y, folding left-associatively into nested `<-` calls.
                 let mut value = left;
-                while self.peek() == &Token::RightAssign {
-                    self.advance();
+                while matches!(self.peek(), Token::RightAssign | Token::RightSuper) {
+                    let operator = if self.advance() == Token::RightSuper {
+                        "<<-"
+                    } else {
+                        "<-"
+                    };
                     self.skip_newlines();
                     let target = self.parse_tilde()?;
-                    // x -> y is equivalent to y <- x
-                    {
-                        let op_sym = self.install_symbol("<-");
-                        value = self.lang3(op_sym, target, value)?;
-                    }
+                    let op_sym = self.install_symbol(operator);
+                    value = self.lang3(op_sym, target, value)?;
                 }
                 Ok(value)
             }

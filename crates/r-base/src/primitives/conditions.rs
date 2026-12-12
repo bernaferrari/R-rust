@@ -176,34 +176,80 @@ pub fn invoke_restart_primitive(
     caller_env: ValueId,
     try_form: bool,
 ) -> EvalResult {
-    let operands = eval_args_up_to(heap, interner, args, caller_env, 8)?;
-    if operands.is_empty() {
-        return Err(EvalError::TypeError("invokeRestart requires a restart").into());
+    // Resolve r before forcing ... . A missing restart must not run
+    // side effects from a handler's arguments, including in the try form.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    let mut rest = raw_args_tagged(heap, args);
+    let mut named = rest.iter().enumerate().filter(|&(_, &(_, tag))| {
+        matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "r")
+    }).map(|(i, _)| i);
+    let index = named
+        .next()
+        .or_else(|| rest.iter().position(|&(_, tag)| tag == ValueId::NIL));
+    if named.next().is_some() {
+        return Err(EvalError::TypeError(
+            "formal argument \"r\" matched by multiple actual arguments",
+        )
+        .into());
     }
-    // The first argument names the restart — a string or a restart object.
-    let wanted: Option<String> = match heap.object(operands[0]) {
-        Some(RObject::String(_)) => string_operand(heap, interner, operands[0]),
-        _ => restart_field_string(heap, interner, operands[0], "name"),
+    let Some(index) = index.filter(|&i| rest[i].0 != ValueId::MISSING) else {
+        return Err(EvalError::TypeError("argument \"r\" is missing, with no default").into());
     };
-    let found = wanted.and_then(|name| {
+    let target = eval(heap, interner, rest.remove(index).0, caller_env)?;
+    let target = roots.protect(force_if_promise(heap, interner, target)?);
+    let found = if types::inherits_any_class(heap, interner, target, &["restart"]) {
+        // A saved restart refers to its own dynamic extent, even if a
+        // nested withRestarts shadows the name.
         heap.conditions
+            .restart_stack
+            .iter()
+            .find(|entry| entry.object == target)
+            .map(|entry| entry.id)
+            .ok_or(EvalError::TypeError("restart not on stack"))?
+    } else {
+        let len = vector_length(heap, target).unwrap_or(0);
+        if len > 1 {
+            return Err(EvalError::Condition(format!(
+                "'length = {len}' in coercion to 'logical(1)'"
+            ))
+            .into());
+        }
+        if len == 0 || types::element_is_na(heap, interner, target, 0) {
+            return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+        }
+        let names = strings_of_value(heap, interner, target)?;
+        let name = names
+            .first()
+            .map(|s| interner.string_text(*s))
+            .unwrap_or_default();
+        let Some(id) = heap
+            .conditions
             .restart_stack
             .iter()
             .rev()
             .find(|entry| {
-                restart_field_string(heap, interner, entry.object, "name").as_deref()
-                    == Some(name.as_str())
+                restart_field_string(heap, interner, entry.object, "name").as_deref() == Some(name)
             })
             .map(|entry| entry.id)
-    });
-    match found {
-        Some(id) => Err(RSignal::RestartInvoke {
-            id,
-            args: operands[1..].to_vec(),
-        }),
-        None if try_form => Ok(ValueId::NIL),
-        None => Err(EvalError::Condition("no restart found".to_string()).into()),
+        else {
+            if try_form {
+                heap.eval.visible = false;
+                return Ok(ValueId::NIL);
+            }
+            return Err(EvalError::Condition(format!("no 'restart' '{name}' found")).into());
+        };
+        id
+    };
+    let mut values = Vec::with_capacity(rest.len());
+    for (expr, _) in rest {
+        let value = eval(heap, interner, expr, caller_env)?;
+        values.push(roots.protect(force_if_promise(heap, interner, value)?));
     }
+    Err(RSignal::RestartInvoke {
+        id: found,
+        args: values,
+    })
 }
 
 /// findRestart(name) — the innermost matching restart object or NULL.

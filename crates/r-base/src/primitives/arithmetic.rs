@@ -7126,15 +7126,17 @@ pub(super) fn cumsum_builtin(
                 outi.push(r_core::object::NA_INTEGER);
                 continue;
             }
-            acci = if outi.is_empty() {
-                *v
-            } else {
-                match acci.checked_add(*v) {
-                    Some(total) => total,
-                    None => {
-                        poisoned = true;
-                        r_core::object::NA_INTEGER
-                    }
+            acci = match acci.checked_add(*v) {
+                Some(total) if total != r_core::object::NA_INTEGER => total,
+                _ => {
+                    signal_warning(
+                        heap,
+                        interner,
+                        "integer overflow in 'cumsum'; use 'cumsum(as.numeric(.))'",
+                        caller_env,
+                    )?;
+                    poisoned = true;
+                    r_core::object::NA_INTEGER
                 }
             };
             outi.push(acci);

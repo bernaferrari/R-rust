@@ -452,6 +452,9 @@ fn eval_node(
     env_id: ValueId,
 ) -> EvalResult {
     if expr == ValueId::NIL {
+        // The canonical NULL has no heap slot. Like the atomic
+        // constants below it starts a fresh, visible evaluation.
+        heap.eval.visible = true;
         return Ok(ValueId::NIL);
     }
     // GNU's golden-locked behavior exactly: a missing argument forced

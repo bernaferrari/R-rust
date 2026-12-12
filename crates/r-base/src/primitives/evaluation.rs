@@ -662,18 +662,54 @@ pub fn parse_primitive(
     };
     // text beats file; explicit NULL text falls through to file exactly
     // as GNU's argument resolution arranges.
-    let text_strings = match slots[2] {
-        Some(v) if v != ValueId::NIL => Some(string_values(heap, interner, v)),
-        _ => None,
-    };
+    let ascii = heap.io.native_encoding == r_core::locale::NativeEncoding::Ascii;
+    let utf8_literals = slots[6]
+        .and_then(|v| string_operand(heap, interner, v))
+        .as_deref()
+        == Some("UTF-8");
     let file_strings = slots[0].map(|v| string_values(heap, interner, v));
-    if let Some(t) = &text_strings
-        && t.is_empty()
-    {
-        return Ok(heap.alloc(RObject::Expression(Vec::new())));
-    }
-    let (source, filename, is_file) = if let Some(t) = text_strings {
-        (t.join("\n"), "<text>".to_string(), false)
+    let (mut source, filename, is_file) = if let Some(v) = slots[2].filter(|&v| v != ValueId::NIL) {
+        let Some(RObject::String(lines)) = heap.object(v) else {
+            return Ok(heap.alloc(RObject::Expression(Vec::new())));
+        };
+        if lines.is_empty() {
+            return Ok(heap.alloc(RObject::Expression(Vec::new())));
+        }
+        let mut source = Vec::new();
+        for (i, &id) in lines.iter().enumerate() {
+            // The text connection converts marked characters to the native
+            // encoding before scanning. Explicit UTF-8 bypasses translation.
+            let bytes = interner.string_bytes(id);
+            let mark = interner.enc_mark(id);
+            let native = heap.io.native_encoding;
+            let visit = |emit: &mut dyn FnMut(&[u8])| -> Result<(), EvalError> {
+                if (ascii && utf8_literals) || native == r_core::locale::NativeEncoding::Latin1 {
+                    emit(if ascii {
+                        bytes
+                    } else {
+                        interner.string_text(id).as_bytes()
+                    });
+                } else {
+                    r_core::locale::visit_native_bytes(bytes, mark, native, |chunk| {
+                        emit(chunk);
+                        true
+                    })
+                    .map_err(EvalError::TypeError)?;
+                }
+                Ok(())
+            };
+            let mut extra = usize::from(i != 0);
+            visit(&mut |part| extra = extra.saturating_add(part.len()))?;
+            heap.check_allocation(source.len().saturating_add(extra), 1)?;
+            source
+                .try_reserve(extra)
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            if i != 0 {
+                source.push(b'\n');
+            }
+            visit(&mut |part| source.extend_from_slice(part))?;
+        }
+        (source, "<text>".to_string(), false)
     } else if let Some(f) = file_strings {
         let path = f.first().cloned().unwrap_or_default();
         if path.is_empty() {
@@ -682,13 +718,23 @@ pub fn parse_primitive(
         let content = r_core::vfile::read_to_string(heap, &path).map_err(|_| {
             RSignal::from(EvalError::Condition(format!("cannot open file '{path}'")))
         })?;
-        (content, path, true)
+        (content.into_bytes(), path, true)
     } else {
-        (String::new(), "<text>".to_string(), false)
+        (Vec::new(), "<text>".to_string(), false)
     };
     // CRLF normalizes to one newline before lexing and positions exactly
     // as the native scanner consumes it.
-    let source = source.replace("\r\n", "\n");
+    if source.contains(&b'\r') {
+        let mut out = 0;
+        for i in 0..source.len() {
+            if source[i] == b'\r' && source.get(i + 1) == Some(&b'\n') {
+                continue;
+            }
+            source[out] = source[i];
+            out += 1;
+        }
+        source.truncate(out);
+    }
 
     // keep.source resolution exactly as GNU — the explicit argument
     // winning, the option defaulting FALSE in the noninteractive runtime.
@@ -742,6 +788,7 @@ pub fn parse_primitive(
         // text lines preserving trailing empties exactly as splitlines
         // arranges; files dropping the single final terminator piece as
         // readLines arranges.
+        let source = String::from_utf8_lossy(&source);
         let mut lines: Vec<String> = source.split('\n').map(|s| s.to_string()).collect();
         if is_file && source.ends_with('\n') {
             lines.pop();
@@ -767,7 +814,11 @@ pub fn parse_primitive(
     } else {
         filename
     };
-    let mut parser = r_core::parser::Parser::new(&source, heap, interner);
+    let mut parser = if ascii {
+        r_core::parser::Parser::from_ascii_bytes(&source, utf8_literals, heap, interner)
+    } else {
+        r_core::parser::Parser::new(&String::from_utf8_lossy(&source), heap, interner)
+    };
     parser.set_diagnostic_filename(diagnostic_filename);
     if let Some(env) = srcfile {
         parser.set_srcfile(env);
@@ -815,6 +866,18 @@ pub fn parse_primitive(
         Ok(value) => return Ok(value),
         Err(error) => error,
     };
+    // The C scanner consumes one byte of an invalid token. The context
+    // can therefore end with a partial UTF-8 sequence. Keep its bytes.
+    if ascii
+        && error.1.is_none()
+        && let Some((header, context)) = error.0.split_once('\n')
+        && !context.is_ascii()
+    {
+        let mut message = header.as_bytes().to_vec();
+        message.push(b'\n');
+        message.extend(context.chars().map(|ch| ch as u8));
+        return Err(EvalError::ByteCondition(message).into());
+    }
     if let Some(info) = error.1 {
         let message = heap.alloc(RObject::String(vec![interner.intern_string(&error.0)]));
         let filename = heap.alloc(RObject::String(vec![interner.intern_string("<input>")]));
@@ -1611,17 +1674,87 @@ pub(super) fn tailcall_builtin(
     eval(heap, interner, call, caller_env)
 }
 
-/// lazyLoadDBfetch is present as GNU's primitive entry. rport's baked
-/// package databases are materialized before runtime hooks execute, so a
-/// direct fetch reaching this fallback has no database payload to decode.
+/// GNU serialize.c::do_lazyLoadDBfetch. Force each argument once
+/// without materializing a potentially huge compact key or compression flag.
 pub(super) fn lazyloaddbfetch_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let _operands = eval_args(heap, interner, args, caller_env, 4)?;
-    Err(EvalError::Condition("lazy-load database is unavailable".to_string()).into())
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    let mut values = [ValueId::NIL; 4];
+    let mut cursor = args;
+    for (i, slot) in values.iter_mut().enumerate() {
+        let (expr, next, _) =
+            pairlist_parts(heap, cursor).ok_or(EvalError::TypeError("wrong argument count"))?;
+        if expr == ValueId::MISSING {
+            return Err(EvalError::Condition(format!("argument {} is empty", i + 1)).into());
+        }
+        *slot = roots.protect(force_arg(heap, interner, expr, caller_env)?);
+        cursor = next;
+    }
+    if cursor != ValueId::NIL {
+        return Err(EvalError::TypeError("wrong argument count").into());
+    }
+    let [key, file, flag, hook] = values;
+    let compressed = match heap.object(flag) {
+        Some(RObject::String(v)) => v
+            .first()
+            .and_then(|id| interner.string_text(*id).trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(1, |v| v as i32),
+        Some(RObject::Raw(v)) => v.first().copied().map_or(1, i32::from),
+        Some(RObject::Complex(v)) => v
+            .first()
+            .filter(|z| z.r.is_finite())
+            .map_or(1, |z| z.r as i32),
+        Some(obj @ RObject::Altrep(_)) => r_core::altrep::int_elt(obj, 0)
+            .or_else(|| {
+                r_core::altrep::real_elt(obj, 0)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v as i32)
+            })
+            .unwrap_or(1),
+        _ => first_as_integer(heap, flag),
+    };
+    let mode = match compressed {
+        0 | 2 | 3 => compressed,
+        _ => 1,
+    };
+    let Some(RObject::String(paths)) = heap.object(file) else {
+        return Err(EvalError::TypeError("not a proper file name").into());
+    };
+    let path = paths
+        .first()
+        .ok_or(EvalError::TypeError("not a proper file name"))?;
+    let path = interner.utf8_text(*path);
+    let path = if path == "\0NA" { "NA" } else { path.as_ref() };
+    let _name = heap.reserve_diagnostic(path.len())?;
+    let path = path.to_owned();
+    let bad_key = EvalError::TypeError("bad offset/length argument");
+    if types::type_name(heap, key) != "integer" {
+        return Err(bad_key.into());
+    }
+    let key = heap.object(key).ok_or_else(|| bad_key.clone())?;
+    if r_core::altrep::vector_len(key) != Some(2) {
+        return Err(bad_key.into());
+    }
+    let offset = r_core::altrep::int_elt(key, 0).ok_or_else(|| bad_key.clone())?;
+    let length = r_core::altrep::int_elt(key, 1).ok_or_else(|| bad_key.clone())?;
+    let length = u32::try_from(length)
+        .map_err(|_| EvalError::TypeError("negative length vectors are not allowed"))?;
+    let offset = u32::try_from(offset).map_err(|_| bad_key)?;
+    crate::lazyload::fetch_record(
+        heap,
+        interner,
+        &path,
+        (offset, length),
+        mode,
+        hook,
+        caller_env,
+    )
 }
 
 pub(super) fn as_call_builtin(
@@ -3067,4 +3200,55 @@ pub(super) fn get_task_callback_names_builtin(
         .map(|cb| interner.intern_string(&cb.name))
         .collect();
     Ok(heap.alloc(RObject::String(names)))
+}
+
+#[cfg(test)]
+mod native_parse_tests {
+    #[test]
+    fn native_labels_survive_deparse_parse_in_c_locale() {
+        let mut session = crate::session::Session::new();
+        session.heap.io.native_encoding = r_core::locale::NativeEncoding::Ascii;
+        let result = session.eval_full(
+            r#"x <- setNames(3.5^(1:3), paste0("3½^",1:3))
+names(x)[2] <- ""
+s <- deparse(x, backtick=TRUE, control="all")
+dput(Encoding(s))
+dput(identical(eval(parse(text=s)), x))
+"#,
+        );
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(result.stdout_bytes, b"\"unknown\"\nTRUE\n");
+    }
+
+    #[test]
+    fn parse_c_locale_translates_marked_text_and_rejects_raw_symbol_bytes() {
+        let mut session = crate::session::Session::new();
+        session.heap.io.native_encoding = r_core::locale::NativeEncoding::Ascii;
+        let result = session.eval_full(r##"x <- rawToChar(as.raw(c(195,169)))
+check <- function(s,enc="unknown") tryCatch(dput(parse(text=s, encoding=enc)), error=function(e)dput(conditionMessage(e)))
+check(x)
+check(paste0("a",x))
+check(paste0('"',x,'"'))
+check(paste0("#",x,"\n2"))
+Encoding(x) <- "UTF-8"
+check(paste0(x," <- 2"))
+check(paste0('"',x,'"'))
+check(x,"UTF-8")
+Encoding(x) <- "bytes"
+check(x)
+"##);
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(
+            result.stdout_bytes,
+            br##""<text>:1:1: unexpected invalid token\n1: \303\n    ^"
+"<text>:1:2: unexpected invalid token\n1: a\303\n     ^"
+expression("\303\251")
+expression(2)
+"<text>:1:1: unexpected '<'\n1: <\n    ^"
+expression("<U+00E9>")
+"<text>:1:1: unexpected invalid token\n1: \303\n    ^"
+"translating strings with \"bytes\" encoding is not allowed"
+"##
+        );
+    }
 }

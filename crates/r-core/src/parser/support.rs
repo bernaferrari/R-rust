@@ -33,6 +33,7 @@ pub fn token_display(tok: &Token) -> String {
         Token::PipeBind => "'=>'".to_string(),
         Token::Placeholder => "'_'".to_string(),
         Token::Assign => "'='".to_string(),
+        Token::RightSuper => "'->>'".to_string(),
         Token::RightAssign => "'->'".to_string(),
         Token::LeftSuper => "'<<-'".to_string(),
         Token::LParen => "'('".to_string(),

@@ -315,6 +315,30 @@ fn regex_subjects(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
         .collect()
 }
 
+pub(super) fn fixed_flags(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    fixed: bool,
+    ignore_case: bool,
+    perl: bool,
+) -> Result<(bool, bool), RSignal> {
+    if !fixed {
+        return Ok((ignore_case, perl));
+    }
+    for (enabled, flag) in [(ignore_case, "ignore.case"), (perl, "perl")] {
+        if enabled {
+            signal_warning(
+                heap,
+                interner,
+                &format!("argument '{flag} = TRUE' will be ignored"),
+                caller_env,
+            )?;
+        }
+    }
+    Ok((false, false))
+}
+
 /// grep/grepl internal — positional exactly as GNU:
 /// (pattern, x, ignore.case, value, perl, fixed, useBytes, invert).
 pub fn grep_primitive(
@@ -328,7 +352,6 @@ pub fn grep_primitive(
     use r_core::locale::NativeEncoding;
     let roots = heap.eval.eval_roots.frame();
     let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 8, &roots)?;
-    let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
     let x_arg = operands[1];
     let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
     let value_mode = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
@@ -336,6 +359,8 @@ pub fn grep_primitive(
     let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
     let use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
     let invert = gnu_boolean_scalar(heap, interner, operands[7]).map_err(RSignal::from)?;
+    let (ignore_case, perl) = fixed_flags(heap, interner, caller_env, fixed, ignore_case, perl)?;
+    let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
     let subjects = regex_subject_ids(heap, x_arg).to_vec();
 
     // GNU's NA-pattern lattice: grep/grepl answer one missing value per
@@ -1340,7 +1365,7 @@ fn regex_scalar_operand_id(
     Ok(first)
 }
 
-fn bytes_as_regex_text(bytes: &[u8]) -> String {
+pub(super) fn bytes_as_regex_text(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
@@ -1683,16 +1708,18 @@ pub fn gsub_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 7)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 7, &roots)?;
+    let ignore_case = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
+    let perl = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
+    let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
+    let use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
+    let (ignore_case, perl) = fixed_flags(heap, interner, caller_env, fixed, ignore_case, perl)?;
     let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
     let replacement_id =
         regex_scalar_operand_id(heap, interner, operands[1], "replacement", caller_env)?;
     let pattern_raw = interner.utf8_text(pattern_id).into_owned();
     let replacement = interner.utf8_text(replacement_id).into_owned();
-    let ignore_case = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
-    let perl = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
-    let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
-    let use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
     let pattern = if ignore_case && !perl {
         if use_bytes {
             pattern_raw.to_ascii_lowercase()
@@ -1901,8 +1928,13 @@ pub fn gsub_primitive(
     let replacement_is_na = replacement == "\0NA";
     // Keep the full subject for every search. Starting a new regular
     // expression on each suffix would make ^ match after the first hit.
+    // POSIX alternatives compete for the longest match at the first
+    // matching position. Keep the tagged engine's capture boundaries for
+    // replacement references, including when the prefix is multibyte.
+    let alternatives =
+        !fixed && pattern.contains('|') && r_core::regex::capture_engine_supports(&pattern);
     let ascii_fold = ignore_case && use_bytes;
-    let fancy = if fixed {
+    let fancy = if fixed || alternatives {
         None
     } else {
         let source = translate_posix_classes(if ascii_fold { &pattern } else { &pattern_raw });
@@ -1911,7 +1943,13 @@ pub fn gsub_primitive(
         builder.build().ok()
     };
     let fallback = (!fixed && fancy.is_none())
-        .then(|| r_core::regex::SessionPattern::search(heap, &pattern))
+        .then(|| {
+            if alternatives {
+                r_core::regex::SessionPattern::captures(heap, &pattern)
+            } else {
+                r_core::regex::SessionPattern::search(heap, &pattern)
+            }
+        })
         .transpose()?;
     let mut out = Vec::with_capacity(originals.len());
     for (text, original) in texts.iter().zip(originals) {
@@ -1927,7 +1965,15 @@ pub fn gsub_primitive(
             text.as_str()
         };
         let mapped = fallback.as_ref().map(|_| {
-            let chars: Vec<char> = hay.chars().collect();
+            // Fold one scalar at a time to keep capture offsets in the
+            // original string even when full lowercasing would expand it.
+            let chars: Vec<char> = if ignore_case && !ascii_fold {
+                hay.chars()
+                    .map(|c| c.to_lowercase().next().unwrap_or(c))
+                    .collect()
+            } else {
+                hay.chars().collect()
+            };
             let mut offsets: Vec<usize> = hay.char_indices().map(|(i, _)| i).collect();
             offsets.push(hay.len());
             (chars, offsets)
@@ -1956,7 +2002,20 @@ pub fn gsub_primitive(
                 bounds
             } else if let (Some(re), Some((chars, offsets))) = (&fallback, &mapped) {
                 let from = offsets.partition_point(|&x| x < cursor);
-                let Some((start, end)) = re.find(chars, from) else {
+                let (start, end) = if alternatives {
+                    let Some(found) = re
+                        .find_captures(chars, from)
+                        .map_err(|_| EvalError::TypeError("regular expression is too complex"))?
+                    else {
+                        break;
+                    };
+                    for (slot, span) in captures.iter_mut().zip(found.captures) {
+                        *slot = span.map(|(a, b)| (offsets[a], offsets[b]));
+                    }
+                    (found.start, found.end)
+                } else if let Some(bounds) = re.find(chars, from) {
+                    bounds
+                } else {
                     break;
                 };
                 (offsets[start], offsets[end])

@@ -1672,6 +1672,12 @@ pub fn seq_primitive(
     {
         return Err(EvalError::Condition("'by' must be of length 1".to_string()).into());
     }
+    let is_logint = |id| {
+        matches!(
+            heap.object(id),
+            Some(RObject::Integer(_) | RObject::Logical(_))
+        ) && get_attrib(heap, interner, id, "class").is_none()
+    };
     let (length_out, length_out_is_int) = match length_out_value {
         Some(lo) => {
             if value_len(heap, lo) != 1 {
@@ -1683,7 +1689,7 @@ pub fn seq_primitive(
             if !n.is_finite() || n < 0.0 {
                 return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
             }
-            let is_int = matches!(heap.object(lo), Some(RObject::Integer(_)));
+            let is_int = is_logint(lo);
             (Some(n.ceil() as usize), is_int)
         }
         None => match along_with {
@@ -1692,15 +1698,53 @@ pub fn seq_primitive(
         },
     };
     let in_i32 = |v: f64| v.fract() == 0.0 && v >= (i32::MIN + 1) as f64 && v <= i32::MAX as f64;
-    if from_opt.is_none() && to_opt.is_none() {
-        return match length_out {
-            Some(0) => Ok(heap.alloc(RObject::Integer(Vec::new()))),
-            Some(n) => {
-                let out: Vec<i32> = (1..=n as i32).collect();
-                Ok(heap.alloc(RObject::Integer(out)))
-            }
-            None => Ok(heap.alloc(RObject::Integer(vec![1]))),
+    // The default 'from' is a double. Supplying a step and a length
+    // therefore uses 1 + (0L:(n-1L)) * by, even for integer steps.
+    if let Some(n) = length_out {
+        if n == 0 {
+            return Ok(heap.alloc(RObject::Integer(Vec::new())));
+        }
+        if from_opt.is_none() && to_opt.is_none() && by_opt.is_none() {
+            let last = i32::try_from(n)
+                .map_err(|_| EvalError::TypeError("result would be too long a vector"))?;
+            let sequence = r_core::altrep::CompactSeq::int_range(1, last)
+                .ok_or(EvalError::TypeError("result would be too long a vector"))?;
+            return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
+        }
+        let bytes = if [from_opt, to_opt, by_opt]
+            .into_iter()
+            .flatten()
+            .any(|v| matches!(heap.object(v), Some(RObject::Complex(_))))
+        {
+            size_of::<r_core::object::RComplex>()
+        } else {
+            size_of::<f64>()
         };
+        heap.check_allocation(n, bytes)?;
+        if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / bytes {
+            return Err(EvalError::TypeError("allocation is too large").into());
+        }
+        if from_opt.is_none()
+            && to_opt.is_none()
+            && let Some(by) = by_opt
+            && !matches!(heap.object(by), Some(RObject::Complex(_)))
+        {
+            if matches!(heap.object(by), Some(RObject::Integer(v) | RObject::Logical(v)) if v[0] == r_core::object::NA_INTEGER)
+            {
+                return Ok(heap.alloc(RObject::Real(vec![
+                    f64::from_bits(
+                        r_core::object::NA_REAL_BITS
+                    );
+                    n
+                ])));
+            }
+            let step = first_real(heap, by)?;
+            return Ok(heap.alloc(RObject::Real(
+                (0..n).map(|i| 1.0 + i as f64 * step).collect(),
+            )));
+        }
+    } else if from_opt.is_none() && to_opt.is_none() {
+        return Ok(heap.alloc(RObject::Integer(vec![1])));
     }
     if let Some(from) = from_opt
         && to_opt.is_none()
@@ -1718,34 +1762,11 @@ pub fn seq_primitive(
                 )
                 && get_attrib(heap, interner, from, "class").is_none();
             if numeric_scalar {
-                let to = first_real(heap, from).map_err(RSignal::from)?;
-                let is_na_int = matches!(heap.object(from), Some(RObject::Integer(v)) if v[0] == r_core::object::NA_INTEGER);
-                if !to.is_finite() || is_na_int {
-                    return Err(
-                        EvalError::Condition("'from' must be a finite number".to_string()).into(),
-                    );
+                let to = first_real(heap, from).unwrap_or(f64::NAN);
+                if !to.is_finite() {
+                    return Err(EvalError::TypeError("'from' must be a finite number").into());
                 }
-                let count = ((to - 1.0).abs() + 1.0 + f32::EPSILON as f64).floor() as i64;
-                if to.abs() > i32::MAX as f64 {
-                    let out: Vec<f64> = (0..count)
-                        .map(|k| {
-                            if to >= 1.0 {
-                                1.0 + k as f64
-                            } else {
-                                1.0 - k as f64
-                            }
-                        })
-                        .collect();
-                    return Ok(heap.alloc(RObject::Real(out)));
-                }
-                let last = if to >= 1.0 {
-                    count as i32
-                } else {
-                    2 - count as i32
-                };
-                let sequence = r_core::altrep::CompactSeq::int_range(1, last)
-                    .expect("seq endpoints are finite integers in range");
-                return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
+                return seq_colon(heap, 1.0, to);
             }
             let n = len as i32;
             if n < 1 {
@@ -1767,10 +1788,8 @@ pub fn seq_primitive(
                 None => 1.0,
             };
             let out: Vec<f64> = (0..n).map(|i| from_v + i as f64 * by_v).collect();
-            let from_is_int = matches!(heap.object(from), Some(RObject::Integer(_)));
-            let by_is_int = by_opt
-                .map(|b| matches!(heap.object(b), Some(RObject::Integer(_))))
-                .unwrap_or(true);
+            let from_is_int = is_logint(from);
+            let by_is_int = by_opt.map_or(length_out_is_int, is_logint);
             if from_is_int && by_is_int && out.iter().all(|v| in_i32(*v)) {
                 let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
                 return Ok(heap.alloc(RObject::Integer(ints)));
@@ -1795,11 +1814,8 @@ pub fn seq_primitive(
         if let Some(last) = out.last_mut() {
             *last = to_v;
         }
-        let to_is_int = matches!(heap.object(to), Some(RObject::Integer(_)));
-        let by_is_int = by_opt
-            .map(|b| matches!(heap.object(b), Some(RObject::Integer(_))))
-            .unwrap_or(true);
-        let _ = length_out_is_int;
+        let to_is_int = is_logint(to);
+        let by_is_int = by_opt.map_or(length_out_is_int, is_logint);
         if to_is_int && by_is_int && out.iter().all(|v| in_i32(*v)) {
             let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
             return Ok(heap.alloc(RObject::Integer(ints)));
@@ -1893,10 +1909,6 @@ pub fn seq_primitive(
     }
     let mut out: Vec<f64> = Vec::new();
     if let Some(n) = length_out.filter(|_| lookup("by", 2).is_none()) {
-        heap.check_allocation(n, size_of::<f64>())?;
-        if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<f64>() {
-            return Err(EvalError::TypeError("allocation is too large").into());
-        }
         out.reserve_exact(n);
         // GNU seq.default keeps both endpoints verbatim. When the span
         // overflows, divide the endpoints before taking their difference.
@@ -1942,6 +1954,11 @@ pub fn seq_primitive(
             out.push(from_v);
         } else {
             let steps = (n + 1e-10).floor() as usize;
+            heap.check_allocation(steps + 1, size_of::<f64>())?;
+            if steps + 1 > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<f64>() {
+                return Err(EvalError::TypeError("allocation is too large").into());
+            }
+            out.reserve_exact(steps + 1);
             for i in 0..=steps {
                 let scaled = i as f64;
                 let x = if finite_del {
@@ -1953,8 +1970,16 @@ pub fn seq_primitive(
             }
         }
     }
-    // GNU fidelity: integer-valued from and by produce integer sequences.
-    let whole = from_v.fract() == 0.0 && by_v.fract() == 0.0 && out.iter().all(|v| in_i32(*v));
+    // seq.default concatenates short endpoints. Longer interpolations
+    // use integer cumsum only with an integer count and exact step.
+    let whole = if interpolation {
+        from_opt.is_some_and(is_logint)
+            && ((out.len() > 2 && from_v == to_v)
+                || (to_opt.is_some_and(is_logint)
+                    && (out.len() <= 2 || (length_out_is_int && in_i32(by_v)))))
+    } else {
+        in_i32(from_v) && in_i32(by_v) && out.iter().all(|v| in_i32(*v))
+    };
     if whole {
         let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
         return Ok(heap.alloc(RObject::Integer(ints)));

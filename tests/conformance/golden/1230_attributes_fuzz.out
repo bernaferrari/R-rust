@@ -1,0 +1,51 @@
+01 error attributes must be a list or NULL
+02 error attributes must be named
+03-empty error attempt to use zero-length variable name
+03-multi error 'name' must be a scalar string
+04-short a|NA|NA
+04-long error 'names' attribute [3] must be the same length as the vector [2]
+05 error dims [product 4] do not match the length of object [3]
+06 integer
+07 TRUE
+08 error attributes must be named
+09 character|42
+10 FALSE|TRUE|TRUE|TRUE|TRUE|TRUE|TRUE
+10-which 1|2|0|0
+11-row error length of 'dimnames' [1] not equal to array extent
+11-column error length of 'dimnames' [2] not equal to array extent
+12 error 'dimnames' applied to non-array
+13 error invalid 'row.names' length
+14 C|D|E|C|D|C
+15 integer|2|3|a|b|1|4|2|5|3|6
+15-mixed character|2|2|1|a|2|b
+16 names|class|row.names
+17 a||b
+18 one|two.a|two.b|1|2|3
+19 error no 'restart' 'noSuchRestart' found
+20
+list(alpha = c("a", "b", "c", "d", "e", "f", "g", "h", "i", "j"|
+), beta = c(5L, 4L, 20L, 11L, 19L, 13L, 15L, 1L), gamma = c(0, |
+0.25, 0.5, 0.75, 1))|
+21
+`[<-.data.frame`(`*tmp*`, , 1, value = 1:2)
+replacement has 2 rows, data has 3
+05-dimnames error length of 'dimnames' [1] not equal to array extent
+07-replace TRUE
+07-invalid error attempt to set invalid 'class' attribute
+18-filter one|two.a|two.b|1|2|0
+19-lazy error no 'restart' 'noSuchRestart' found
+19-try TRUE
+19-number error no 'restart' '20' found
+19-missing error argument "r" is missing, with no default
+19-null error missing value where TRUE/FALSE needed
+19-reorder 13
+19-many 45
+19-shadow 3
+19-expired error restart not on stack
+`[<-.factor`(`*tmp*`, 1L, value = "c")
+21-factor NA|b
+`[<-.probe`(`*tmp*`, stop("forced index"), value = 1L)
+18-null a|hit
+18-expression expression|a|b|language|double
+18-class missing|1|missing
+18-invalid error invalid 'f' argument

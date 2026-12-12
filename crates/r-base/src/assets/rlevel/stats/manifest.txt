@@ -27,7 +27,6 @@ power.anova.test.R
 ksmooth.R
 smooth.R
 mlm.part01.R
-stepfun.part01.R
 termplot.R
 ts.R
 filter.R
@@ -106,7 +105,6 @@ lm.part11.R
 anova.part01.R
 family.part01.R
 glm.part02.R
-stepfun.part02.R
 selfStart.part01.R
 loess.part03.R
 anova.R
@@ -192,7 +190,6 @@ medpolish.R
 glm.part04.R
 ts.part07.R
 dendrogram.part04.R
-stepfun.part04.R
 nafns.part05.R
 median.R
 family.part02.R
@@ -221,7 +218,6 @@ aggregate.R
 smspline.part01.R
 smspline.R
 qqplot.part02.R
-stepfun.part05.R
 Pair.R
 ave.R
 bandwidths.R

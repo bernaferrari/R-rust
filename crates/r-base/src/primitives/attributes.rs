@@ -631,24 +631,31 @@ pub fn structure_primitive(
                 .iter()
                 .any(|name| name == "factor")
         });
-    if adds_factor && matches!(heap.object(object), Some(RObject::Real(_))) {
+    if adds_factor && types::type_name(heap, object) == "double" {
         let original = object;
-        object = coerce_integer(heap, interner, original, caller_env)?;
+        object = roots.protect(coerce_integer(heap, interner, original, caller_env)?);
         let attributes = heap.get(original).map_or(ValueId::NIL, |slot| slot.attrib);
         if let Some(slot) = heap.get_mut(object) {
             slot.attrib = attributes;
         }
     }
-    // attributes<- installs dimensions first so a names setter sees
-    // the final shape even if dim followed names in the argument list.
-    let has_names = renamed.iter().any(|(name, _)| name == "names");
-    if has_names {
-        renamed.sort_by_key(|(name, _)| name != "dim");
-    }
+    // Like attributes<-, install dim before names and dimnames even
+    // when the caller supplied the arguments in the opposite order.
+    renamed.sort_by_key(|(name, _)| name != "dim");
     for (name, value) in renamed {
         object = match name.as_str() {
             "names" => names_attr_assign_core(heap, interner, object, value)?,
-            "dim" if has_names => dim_assign_core(heap, interner, object, value, caller_env)?,
+            "dim" => dim_assign_core(heap, interner, object, value, caller_env)?,
+            "dimnames" => set_dimnames(heap, interner, object, value)?,
+            "class" => {
+                let class = validate_class_value(heap, interner, object, value, false)?;
+                let class = if vector_length(heap, class) == Some(0) {
+                    ValueId::NIL
+                } else {
+                    class
+                };
+                copy_with_attrib(heap, interner, object, "class", class)?
+            }
             _ => copy_with_attrib(heap, interner, object, &name, value)?,
         };
         roots.protect(object);
@@ -711,8 +718,7 @@ fn validate_class_value(
         }
     };
     let classes = string_vec(heap, interner, value);
-    if classes.iter().any(|c| c == "factor") && !matches!(heap.object(x), Some(RObject::Integer(_)))
-    {
+    if classes.iter().any(|c| c == "factor") && types::type_name(heap, x) != "integer" {
         return Err(EvalError::Condition(
             "adding class \"factor\" to an invalid object".to_string(),
         )

@@ -603,21 +603,23 @@ pub fn replace_s3_dispatch(
                 {
                     vec![raw[0], index, raw[2]]
                 } else {
-                    let mut operands: Vec<ValueId> = vec![source];
-                    for expr in &raw[1..] {
-                        // GNU's missing arrangement exactly — an empty subscript
-                        // rides the replacement dispatch as the missing marker
-                        // itself, never evaluated, so missing() inside the
-                        // method reads the empty slot exactly as do_subassign's
-                        // argument forwarding arranges.
-                        if missing_subscript_arg(heap, interner, *expr) {
-                            operands.push(ValueId::MISSING);
-                            continue;
-                        }
-                        let v = eval(heap, interner, *expr, caller_env)?;
-                        let value = force_if_promise(heap, interner, v)?;
-                        roots.protect(value);
-                        operands.push(value);
+                    // Dispatch forced the object once. Cache that value but
+                    // preserve its expression (usually *tmp*) for sys.call,
+                    // substitute and condition calls. Indices stay lazy and
+                    // assignment already supplied a cached RHS promise.
+                    let object = heap.alloc(RObject::Promise {
+                        expr: raw[0],
+                        env: caller_env,
+                        value: source,
+                    });
+                    let mut operands = Vec::with_capacity(raw.len());
+                    operands.push(object);
+                    for &expr in &raw[1..] {
+                        operands.push(if missing_subscript_arg(heap, interner, expr) {
+                            ValueId::MISSING
+                        } else {
+                            expr
+                        });
                     }
                     operands
                 };
@@ -699,15 +701,58 @@ fn check_negative_subscripts(indices: &[i32]) -> Result<(), EvalError> {
     Ok(())
 }
 
+// GNU arraySubscript reports the array, one-based margin, and offending
+// index on the condition. Numeric subscripts carry a double maximum.
+fn array_bounds_error(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    margin: usize,
+    index: RObject,
+    caller_env: ValueId,
+) -> RSignal {
+    const MESSAGE: &str = "subscript out of bounds";
+    let error = EvalError::TypeError(MESSAGE);
+    if r_core::apply::has_condition_handlers(heap) {
+        let message = heap.alloc(RObject::String(vec![interner.intern_string(MESSAGE)]));
+        let subscript = heap.alloc(RObject::Integer(vec![margin as i32 + 1]));
+        let index = heap.alloc(index);
+        let call = heap.eval.primitive_call;
+        let condition = heap.alloc(RObject::List(vec![message, call, object, subscript, index]));
+        let names = heap.alloc(RObject::String(
+            ["message", "call", "object", "subscript", "index"]
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect(),
+        ));
+        let classes = heap.alloc(RObject::String(
+            ["subscriptOutOfBoundsError", "error", "condition"]
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect(),
+        ));
+        let result = copy_with_attrib(heap, interner, condition, "names", names)
+            .and_then(|cond| copy_with_attrib(heap, interner, cond, "class", classes))
+            .map_err(RSignal::from)
+            .and_then(|cond| r_core::apply::signal_condition(heap, interner, cond, caller_env));
+        if let Err(signal) = result {
+            return signal;
+        }
+        heap.conditions.error_signaled = true;
+    }
+    error.into()
+}
+
 fn resolve_array_margin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     raw: ValueId,
-    extent: usize,
+    object: ValueId,
     margin: usize,
-    dimname_texts: &[Vec<String>],
+    dims: &[usize],
     caller_env: ValueId,
 ) -> Result<Vec<Option<usize>>, RSignal> {
+    let extent = dims[margin];
     if missing_subscript_arg(heap, interner, raw) {
         return Ok((0..extent).map(Some).collect());
     }
@@ -762,11 +807,17 @@ fn resolve_array_margin(
             } else {
                 // GNU's arraySubscript: a positive index past the extent is
                 // an error for matrix/array replacement, never an extension.
-                if ints
-                    .iter()
-                    .any(|v| *v != r_core::object::NA_INTEGER && *v as i64 > extent as i64)
+                if let Some(&maximum) = ints.iter().max()
+                    && i64::from(maximum) > extent as i64
                 {
-                    return Err(EvalError::Condition("subscript out of bounds".to_string()).into());
+                    return Err(array_bounds_error(
+                        heap,
+                        interner,
+                        object,
+                        margin,
+                        RObject::Real(vec![f64::from(maximum)]),
+                        caller_env,
+                    ));
                 }
                 Ok(ints
                     .iter()
@@ -776,21 +827,33 @@ fn resolve_array_margin(
             }
         }
         Some(RObject::String(vals)) => {
-            let names = dimname_texts.get(margin).cloned().unwrap_or_default();
-            let targets: Vec<String> = vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect();
-            let mut positions = Vec::new();
-            for t in &targets {
-                match names.iter().position(|n| n == t) {
-                    Some(pos) => positions.push(Some(pos)),
-                    None => {
-                        return Err(
-                            EvalError::Condition("subscript out of bounds".to_string()).into()
-                        );
-                    }
-                }
+            let Some(dimnames) = get_attrib(heap, interner, object, "dimnames") else {
+                return Err(EvalError::TypeError("no 'dimnames' attribute for array").into());
+            };
+            let names = match heap.object(dimnames) {
+                Some(RObject::List(parts)) => parts.get(margin).and_then(|&id| heap.object(id)),
+                _ => None,
+            };
+            let names = match names {
+                Some(RObject::String(values)) => values.as_slice(),
+                _ => &[],
+            };
+            let mut positions = Vec::with_capacity(vals.len());
+            for &target in vals {
+                let Some(pos) = names
+                    .iter()
+                    .position(|&name| interner.string_text(name) == interner.string_text(target))
+                else {
+                    return Err(array_bounds_error(
+                        heap,
+                        interner,
+                        object,
+                        margin,
+                        RObject::String(vec![target]),
+                        caller_env,
+                    ));
+                };
+                positions.push(Some(pos));
             }
             Ok(positions)
         }
@@ -817,36 +880,10 @@ fn array_margin_replacement(
     if dims.len() != index_args.len() {
         return Ok(None);
     }
-    let dimnames_id = get_attrib(heap, interner, object, "dimnames");
-    let dimname_texts: Vec<Vec<String>> = match dimnames_id {
-        Some(id) if id != ValueId::NIL => {
-            if let Some(RObject::List(margins)) = heap.object(id) {
-                margins
-                    .iter()
-                    .map(|m| match heap.object(*m) {
-                        Some(RObject::String(vals)) => vals
-                            .iter()
-                            .map(|v| interner.string_text(*v).to_string())
-                            .collect(),
-                        _ => Vec::new(),
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        }
-        _ => Vec::new(),
-    };
     let mut margins = Vec::with_capacity(dims.len());
-    for margin in 0..dims.len() {
+    for (margin, &raw) in index_args.iter().enumerate() {
         margins.push(resolve_array_margin(
-            heap,
-            interner,
-            index_args[margin],
-            dims[margin],
-            margin,
-            &dimname_texts,
-            caller_env,
+            heap, interner, raw, object, margin, &dims, caller_env,
         )?);
     }
     let value = eval(heap, interner, value_expr, caller_env)?;

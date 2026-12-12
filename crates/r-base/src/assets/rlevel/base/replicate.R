@@ -98,43 +98,27 @@ write <- function(x, file = "data", ncolumns = if (is.character(x)) 1 else 5,
 rapply <- function(object, f, classes = "ANY", deflt = NULL,
                    how = c("unlist", "replace", "list"), ...)
 {
-    if (!is.list(object)) stop("'object' must be a list")
-    f <- match.fun(f)
     how <- match.arg(how)
-    classes <- as.character(classes)
-    any_class <- "ANY" %in% classes
-    matches <- function(x) {
-        if (any_class) return(TRUE)
-        cl <- class(x)
-        any(cl %in% classes) || typeof(x) %in% classes
-    }
+    if (!typeof(object) %in% c("list", "expression"))
+        stop("'object' must be a list or expression")
+    if (!is.function(f)) stop("invalid 'f' argument")
+    if (!is.character(classes)) stop("invalid 'classes' argument")
+    any_class <- length(classes) && identical(classes[[1L]], "ANY")
     rec <- function(x) {
-        if (is.list(x)) {
+        if (is.null(x)) return(if (how == "replace") NULL else list())
+        if (typeof(x) %in% c("list", "expression")) {
             res <- lapply(x, rec)
             if (how == "replace") {
+                if (is.expression(x)) res <- as.expression(res)
                 attributes(res) <- attributes(x)
             }
             return(res)
         }
-        if (matches(x)) f(x, ...)
+        if (any_class || any(class(x) %in% classes)) f(x, ...)
         else if (how == "replace") x
         else deflt
     }
-    if (how == "unlist") {
-        collect <- list()
-        walk <- function(x) {
-            if (is.list(x)) {
-                for (i in seq_along(x)) walk(x[[i]])
-            } else if (matches(x)) {
-                collect[[length(collect) + 1L]] <<- f(x, ...)
-            } else if (!is.null(deflt)) {
-                collect[[length(collect) + 1L]] <<- deflt
-            }
-        }
-        walk(object)
-        if (!length(collect)) return(NULL)
-        return(unlist(collect, recursive = TRUE))
-    }
-    rec(object)
+    # Let unlist build compound names from the nested list.
+    res <- rec(object)
+    if (how == "unlist") unlist(res, recursive = TRUE) else res
 }
-

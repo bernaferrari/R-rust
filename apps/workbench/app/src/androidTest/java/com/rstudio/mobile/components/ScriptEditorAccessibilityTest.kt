@@ -2,6 +2,7 @@ package com.rstudio.mobile.components
 
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -34,6 +35,50 @@ import org.junit.runner.RunWith
 class ScriptEditorAccessibilityTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun aLateModelEchoCannotReplaceNewerHardwareEdits() {
+        val model = mutableStateOf("")
+        val load = mutableStateOf(0)
+        val edits = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                key(load.value) {
+                    ScriptEditor(
+                        model.value, "script.R", true, false, "Ready", { edits.add(it) },
+                        {}, {}, {}, {}, {}, {}, {},
+                    )
+                }
+            }
+        }
+        val editor = compose.onNode(hasSetTextAction())
+        editor.performClick().performTextInput("coldProof=")
+        editor.performKeyInput {
+            pressKey(Key.Three)
+            pressKey(Key.One)
+            pressKey(Key.Four)
+            pressKey(Key.One)
+        }
+        compose.runOnIdle {
+            assertEquals("coldProof=3141", edits.last())
+            // StateFlow may deliver this earlier prefix after more edits.
+            model.value = edits.first()
+        }
+        compose.waitForIdle()
+        editor.performKeyInput { pressKey(Key.Five) }
+        compose.runOnIdle { assertEquals("coldProof=31415", edits.last()) }
+        editor.assert(SemanticsMatcher("complete edit retained") {
+            it.config[SemanticsProperties.EditableText].text == "coldProof=31415"
+        })
+        compose.runOnIdle {
+            model.value = "reloaded <- TRUE"
+            load.value++
+        }
+        editor.assert(SemanticsMatcher("explicit reload replaces the buffer") {
+            it.config[SemanticsProperties.EditableText].text == "reloaded <- TRUE"
+        })
+    }
 
     @OptIn(ExperimentalTestApi::class)
     @Test

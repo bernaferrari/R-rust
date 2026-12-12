@@ -117,6 +117,7 @@ data class RStudioUiState(
     val helpLoading: Boolean = false,
     val documents: List<EditorDocument> = listOf(EditorDocument("untitled.R", "untitled.R", DEFAULT_CODE)),
     val activeDocumentId: String = "untitled.R",
+    val editorLoad: Long = 0L,
     val diagnostics: List<Diagnostic> = emptyList(),
     val runtimeInfo: RuntimeInfo? = null,
     val dataSourceName: String? = null,
@@ -396,16 +397,9 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
             val name = displayName(uri, "script.R").sanitizeFileName()
             val id = uri.toString()
             _state.update {
-                it.copy(
-                    code = opened,
-                    currentFileName = name,
-                    currentScriptPath = null,
-                    currentDocumentUri = uri.toString(),
-                    isDirty = false,
+                it.openEditorDocument(
+                    EditorDocument(id, name, opened, sourceUri = id),
                     status = "Opened $name",
-                    errorMessage = null,
-                    documents = it.documents.upsert(EditorDocument(id, name, opened, uri.toString())),
-                    activeDocumentId = id,
                 )
             }
             checkpoint()
@@ -524,16 +518,9 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
             val file = File(path)
             val code = withContext(Dispatchers.IO) { file.readText() }
             _state.update {
-                it.copy(
-                    code = code,
-                    currentFileName = file.name,
-                    currentScriptPath = file.absolutePath,
-                    currentDocumentUri = null,
-                    isDirty = false,
+                it.openEditorDocument(
+                    EditorDocument(file.absolutePath, file.name, code, localPath = file.absolutePath),
                     status = "Opened ${file.name}",
-                    errorMessage = null,
-                    documents = it.documents.upsert(EditorDocument(file.absolutePath, file.name, code, null, file.absolutePath)),
-                    activeDocumentId = file.absolutePath,
                 )
             }
             checkpoint()
@@ -1478,9 +1465,6 @@ private fun RStudioUiState.toWorkspaceProject(): WorkspaceProject? {
     val root = projectRoot ?: return null
     return WorkspaceProject(name, treeUri, root, projectFiles)
 }
-
-private fun List<EditorDocument>.upsert(document: EditorDocument): List<EditorDocument> =
-    filterNot { it.id == document.id } + document
 
 private const val DEFAULT_CODE = """# Try real R code
 x <- c(1, 2, 3, 4)

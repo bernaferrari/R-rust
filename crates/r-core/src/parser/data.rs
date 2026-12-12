@@ -26,7 +26,7 @@ fn code(token: &Token, first: char) -> i16 {
         KwFunction => 264,
         LeftAssign | LeftSuper => 266,
         Assign => 267,
-        RightAssign => 268,
+        RightAssign | RightSuper => 268,
         LDoubleBracket => 269,
         KwFor => 270,
         KwIn => 271,

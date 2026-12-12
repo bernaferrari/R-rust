@@ -55,7 +55,7 @@ internal fun RStudioUiState.openEditorDocument(
 ): RStudioUiState = activateEditorDocument(
     document = document,
     documents = documents.upsertDocument(document),
-).copy(status = status, errorMessage = null)
+).copy(status = status, errorMessage = null, editorLoad = editorLoad + 1)
 
 internal fun RStudioUiState.editActiveDocument(newCode: String): RStudioUiState {
     val active = documents.firstOrNull { it.id == activeDocumentId } ?: return this

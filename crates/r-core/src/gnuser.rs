@@ -324,6 +324,20 @@ pub type PersistentNamer<'a> = dyn Fn(ValueId) -> Option<Vec<String>> + 'a;
 /// identity it denotes.
 pub type PersistentResolver<'a> = dyn Fn(&[String]) -> Option<ValueId> + 'a;
 
+pub const GNU_BC_MIN_VERSION: i32 = 9;
+pub const GNU_BC_VERSION: i32 = 12;
+
+pub type RestoreHook<'a> = dyn Fn(&mut Heap, &mut SymbolInterner, ValueId) -> Option<ValueId> + 'a;
+
+/// Package databases resolve placeholder identities without evaluation.
+/// A public lazyLoadDBfetch hook receives the actual serialized string
+/// vector and runs in the owning session at the point it is encountered.
+#[derive(Clone, Copy)]
+pub enum PersistentRestore<'a> {
+    Lookup(&'a PersistentResolver<'a>),
+    Hook(&'a RestoreHook<'a>),
+}
+
 /// Reference keys exactly as GNU's object-identity table arranges — but
 /// keyed by symbol identity rather than heap object, since the runtime's
 /// symbols are per-object spellings of the one interned name GNU would
@@ -1293,7 +1307,7 @@ struct Reader<'a> {
     pos: usize,
     format: WireFormat,
     refs: Vec<ValueId>,
-    persistent_resolver: Option<&'a PersistentResolver<'a>>,
+    persistent_resolver: Option<PersistentRestore<'a>>,
 }
 
 impl<'a> Reader<'a> {
@@ -1600,6 +1614,13 @@ fn read_item_with_flags(
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
     flags: u32,
 ) -> Option<Item> {
+    // A public fetch may target arbitrary bytes. Check before descending
+    // again, including nested types reached through an iterative chain.
+    if matches!(reader.persistent_resolver, Some(PersistentRestore::Hook(_)))
+        && crate::eval::traversal_stack_remaining(heap) == 0
+    {
+        return None;
+    }
     let (type_num, levs, _obj, hasattr, _) = unpack_flags(flags);
     match type_num {
         NILVALUE_SXP => return Some(Item::Object(ValueId::NIL)),
@@ -1650,8 +1671,28 @@ fn read_item_with_flags(
         }
         PERSISTSXP => {
             let names = read_string_vec_items(heap, interner, reader, default_env, prim_lookup)?;
-            let resolver = reader.persistent_resolver?;
-            let value = resolver(&names)?;
+            let value = match reader.persistent_resolver? {
+                PersistentRestore::Lookup(resolve) => {
+                    let bytes = names.iter().try_fold(reader.pending_bytes, |total, id| {
+                        total
+                            .checked_add(size_of::<String>() + size_of::<InternedStr>())?
+                            .checked_add(interner.string_text(*id).len())
+                    })?;
+                    heap.check_allocation(bytes, 1).ok()?;
+                    let strings = names
+                        .iter()
+                        .map(|id| interner.string_text(*id).to_owned())
+                        .collect::<Vec<_>>();
+                    resolve(&strings)?
+                }
+                PersistentRestore::Hook(restore) => {
+                    // The codec buffer and unfinished parent vectors remain
+                    // live while the hook can allocate and fetch recursively.
+                    let _parents = heap.reserve_diagnostic(reader.pending_bytes).ok()?;
+                    let keys = heap.alloc_decoded(RObject::String(names))?;
+                    restore(heap, interner, keys)?
+                }
+            };
             reader.refs.push(value);
             return Some(Item::Object(value));
         }
@@ -2004,6 +2045,17 @@ fn read_bytecode(
                 let Some(RObject::Integer(words)) = heap.object(opcodes) else {
                     return None;
                 };
+                // Public fetch hooks can return arbitrary pre-existing R
+                // graphs. Validate only actual wire bytecode while reading,
+                // before its promise or closure can execute.
+                if matches!(reader.persistent_resolver, Some(PersistentRestore::Hook(_)))
+                    && !matches!(
+                        words.first().copied(),
+                        Some(GNU_BC_MIN_VERSION..=GNU_BC_VERSION)
+                    )
+                {
+                    return None;
+                }
                 let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
                 let remaining = usize::try_from(reader.in_int()?).ok()?;
                 tasks.push(Task::Constants {
@@ -2146,7 +2198,7 @@ fn read_string_vec_items(
     reader: &mut Reader<'_>,
     default_env: ValueId,
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
-) -> Option<Vec<String>> {
+) -> Option<Vec<InternedStr>> {
     if reader.in_int()? != 0 {
         return None;
     }
@@ -2155,10 +2207,10 @@ fn read_string_vec_items(
         return None;
     }
     let enclosing_bytes = reader.pending_bytes;
-    let mut values = reader.vector(heap, len as usize, 4, std::mem::size_of::<String>())?;
+    let mut values = reader.vector(heap, len as usize, 4, 8)?;
     for _ in 0..len {
         match read_item(heap, interner, reader, default_env, prim_lookup)? {
-            Item::Char(text) => values.push(interner.string_text(text).to_string()),
+            Item::Char(text) => values.push(text),
             Item::Object(_) => return None,
         }
     }
@@ -2178,6 +2230,7 @@ fn read_string_vec(
     read_string_vec_items(heap, interner, reader, default_env, prim_lookup)?
         .into_iter()
         .next()
+        .map(|id| interner.string_text(id).to_owned())
 }
 
 /// Walk a wire frame pairlist inserting each binding exactly as GNU's
@@ -2252,6 +2305,25 @@ pub fn decode_rds_with_persistent_resolver(
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
     persistent_resolver: Option<&PersistentResolver<'_>>,
 ) -> Option<(ValueId, usize)> {
+    decode_rds_with_restore(
+        heap,
+        interner,
+        bytes,
+        default_env,
+        prim_lookup,
+        persistent_resolver.map(PersistentRestore::Lookup),
+    )
+}
+
+/// Decode using either a package resolver or an evaluating restore hook.
+pub fn decode_rds_with_restore(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    bytes: &[u8],
+    default_env: ValueId,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
+    persistent_resolver: Option<PersistentRestore<'_>>,
+) -> Option<(ValueId, usize)> {
     let mut input = bytes;
     decode_input(
         heap,
@@ -2280,6 +2352,27 @@ pub fn decode_rds_stream<R: std::io::Read>(
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
     persistent_resolver: Option<&PersistentResolver<'_>>,
 ) -> std::io::Result<Option<(ValueId, usize)>> {
+    decode_rds_stream_with_restore(
+        heap,
+        interner,
+        open,
+        expected,
+        default_env,
+        prim_lookup,
+        persistent_resolver.map(PersistentRestore::Lookup),
+    )
+}
+
+/// Decode using either a package resolver or an evaluating restore hook.
+pub fn decode_rds_stream_with_restore<R: std::io::Read>(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    open: impl Fn() -> R,
+    expected: Option<usize>,
+    default_env: ValueId,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
+    persistent_resolver: Option<PersistentRestore<'_>>,
+) -> std::io::Result<Option<(ValueId, usize)>> {
     use std::io::{BufRead, BufReader, ErrorKind};
     let capacity = expected.unwrap_or(8192).clamp(1, 8192);
     if heap.check_allocation(capacity, 1).is_err() {
@@ -2288,6 +2381,9 @@ pub fn decode_rds_stream<R: std::io::Read>(
     let mut input = BufReader::with_capacity(capacity, open());
     let mut length = 0usize;
     loop {
+        if heap.check_numerical_limits().is_err() {
+            return Ok(None);
+        }
         let n = input.fill_buf()?.len();
         if n == 0 {
             break;
@@ -2322,7 +2418,7 @@ fn decode_input(
     (len, pending_bytes): (usize, usize),
     default_env: ValueId,
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
-    persistent_resolver: Option<&PersistentResolver<'_>>,
+    persistent_resolver: Option<PersistentRestore<'_>>,
 ) -> Option<(ValueId, usize)> {
     let mut reader = Reader {
         input,

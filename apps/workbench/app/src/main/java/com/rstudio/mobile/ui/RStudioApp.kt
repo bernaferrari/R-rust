@@ -22,6 +22,7 @@ import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -201,23 +202,30 @@ private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: 
                 if (document.isDirty) closeRequest = document else runtime.closeDocument(document.id)
             },
         )
-        ScriptEditor(
-            code = state.code,
-            fileName = state.currentFileName,
-            isDirty = state.isDirty,
-            isRunning = state.isRunning,
-            status = state.status,
-            onCodeChange = runtime::updateCode,
-            onRunCode = runtime::runCode,
-            onRunFile = runtime::runCurrentCode,
-            onRenderPlot = runtime::renderCurrentCode,
-            onImportCsv = actions.importData,
-            onOpenScript = actions.openScript,
-            onSaveScript = runtime::saveScriptLocal,
-            onExportScript = actions.exportScript,
-            diagnostics = state.diagnostics,
-            onExportReport = actions.exportReport,
-        )
+        key(state.activeDocumentId, state.editorLoad) {
+            ScriptEditor(
+                initialCode = state.code,
+                fileName = state.currentFileName,
+                isDirty = state.isDirty,
+                isRunning = state.isRunning,
+                status = state.status,
+                onCodeChange = { code ->
+                    val current = runtime.state.value
+                    if (current.activeDocumentId == state.activeDocumentId && current.editorLoad == state.editorLoad) {
+                        runtime.updateCode(code)
+                    }
+                },
+                onRunCode = runtime::runCode,
+                onRunFile = runtime::runCurrentCode,
+                onRenderPlot = runtime::renderCurrentCode,
+                onImportCsv = actions.importData,
+                onOpenScript = actions.openScript,
+                onSaveScript = runtime::saveScriptLocal,
+                onExportScript = actions.exportScript,
+                diagnostics = state.diagnostics,
+                onExportReport = actions.exportReport,
+            )
+        }
     }
     closeRequest?.let { document ->
         DiscardChangesDialog(

@@ -1202,13 +1202,22 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
                 precision = Some(prec);
             }
         }
-        let conversion = if pos < chars.len() {
+        let mut conversion = if pos < chars.len() {
             let c = chars[pos];
             pos += 1;
             c
         } else {
             '\0'
         };
+        // GNU scans through unsupported specifiers until it reaches a
+        // known conversion. A trailing %q has no conversion, while %q %d
+        // reaches the type-specific invalid-format diagnostic below.
+        if matches!(conversion, 'n' | 'q')
+            && !chars[pos..].iter().any(|c| "diosfeEgGxXaA".contains(*c))
+        {
+            conversion = '\0';
+            pos = chars.len();
+        }
         let raw: String = chars[start..pos].iter().collect();
         pieces.push(Err(ConvSpec {
             zero_pad,
@@ -2538,6 +2547,17 @@ pub(super) fn deparse1_builtin(
         },
         _ => false,
     };
+    // A deparsed native name must survive parse(text = deparse(x)).
+    // Marking native bytes as UTF-8 in the C locale would cause the text
+    // connection to translate them to <U+...> before parsing.
+    let ascii = heap.io.native_encoding == r_core::locale::NativeEncoding::Ascii;
+    let intern_line = |interner: &mut SymbolInterner, line: &str| {
+        if ascii && !line.is_ascii() {
+            interner.intern_bytes_marked(line.as_bytes(), r_core::intern::EncMark::Unknown)
+        } else {
+            interner.intern_string(line)
+        }
+    };
     if is_brace {
         let mut lines: Vec<String> = vec!["{".to_string()];
         if let Some(RObject::Language { cdr, .. }) = heap.object(operands[0]) {
@@ -2572,7 +2592,7 @@ pub(super) fn deparse1_builtin(
         if nlines > 0 {
             lines.truncate(nlines as usize);
         }
-        let interned: Vec<_> = lines.iter().map(|l| interner.intern_string(l)).collect();
+        let interned: Vec<_> = lines.iter().map(|l| intern_line(interner, l)).collect();
         return Ok(heap.alloc(RObject::String(interned)));
     }
     let text = if quote_wrap {
@@ -2587,7 +2607,7 @@ pub(super) fn deparse1_builtin(
     Ok(heap.alloc(RObject::String(
         lines
             .iter()
-            .map(|line| interner.intern_string(line))
+            .map(|line| intern_line(interner, line))
             .collect(),
     )))
 }
@@ -2625,6 +2645,21 @@ fn format_control_tag(tag: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn format_digits(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> Result<usize, RSignal> {
+    let digits = printer_integer(heap, interner, value, caller_env)?;
+    if !(1..=22).contains(&digits) {
+        return Err(
+            EvalError::Condition(format!("invalid value {digits} for 'digits' argument")).into(),
+        );
+    }
+    Ok(digits as usize)
 }
 
 pub(super) fn format_builtin(
@@ -2794,6 +2829,29 @@ pub(super) fn format_builtin(
         return Ok(result);
     }
     {
+        // The simplified internal wrapper forwards ... unchanged. Match
+        // the positional digits argument after explicitly tagged controls.
+        let mut cursor = args;
+        let mut trim_named = false;
+        let mut digits_named = false;
+        while let Some((_, next, tag)) = pairlist_parts(heap, cursor) {
+            if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                match format_control_tag(interner.symbol_name(*name)) {
+                    Some("trim") => trim_named = true,
+                    Some("digits") => digits_named = true,
+                    _ => {}
+                }
+            }
+            cursor = next;
+        }
+        let mut unnamed = 0;
+        let mut control = |name: Option<&str>| {
+            if let Some(name) = name {
+                return format_control_tag(name);
+            }
+            unnamed += 1;
+            (!digits_named && unnamed == if trim_named { 1 } else { 2 }).then_some("digits")
+        };
         let coerced = coerce_character(heap, interner, operands[0])?;
         // GNU's numeric-family justification exactly: real,
         // integer, logical and complex input right-justifies
@@ -2839,7 +2897,7 @@ pub(super) fn format_builtin(
                     };
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
-                    match tag_name.as_deref().and_then(format_control_tag) {
+                    match control(tag_name.as_deref()) {
                         Some("trim") => trim = logical_scalar(heap, v),
                         Some("width") if v != ValueId::NIL => {
                             let requested = coercion::first_as_integer(heap, v);
@@ -2851,17 +2909,8 @@ pub(super) fn format_builtin(
                             }
                             width = requested.max(0) as usize;
                         }
-                        Some("digits") => {
-                            if let Some(RObject::Real(vals)) = heap.object(v)
-                                && let Some(&d) = vals.first()
-                            {
-                                digits = (d as usize).clamp(1, 22);
-                            }
-                            if let Some(RObject::Integer(vals)) = heap.object(v)
-                                && let Some(&d) = vals.first()
-                            {
-                                digits = (d as usize).clamp(1, 22);
-                            }
+                        Some("digits") if v != ValueId::NIL => {
+                            digits = format_digits(heap, interner, v, caller_env)?;
                         }
                         Some("nsmall") => {
                             if let Some(RObject::Real(vals)) = heap.object(v)
@@ -3040,7 +3089,10 @@ pub(super) fn format_builtin(
                     };
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
-                    match tag_name.as_deref().and_then(format_control_tag) {
+                    match control(tag_name.as_deref()) {
+                        Some("digits") if v != ValueId::NIL => {
+                            format_digits(heap, interner, v, caller_env)?;
+                        }
                         Some("na.encode") => {
                             na_encode = gnu_boolean_scalar(heap, interner, v)?;
                         }
@@ -3158,7 +3210,10 @@ pub(super) fn format_builtin(
                     };
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
-                    match tag_name.as_deref().and_then(format_control_tag) {
+                    match control(tag_name.as_deref()) {
+                        Some("digits") if v != ValueId::NIL => {
+                            format_digits(heap, interner, v, caller_env)?;
+                        }
                         Some("trim") => trim_flag = logical_scalar(heap, v),
                         Some("width") => {
                             let width = match heap.object(v) {
@@ -3275,7 +3330,7 @@ pub(super) fn format_builtin(
                     };
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
-                    match tag_name.as_deref().and_then(format_control_tag) {
+                    match control(tag_name.as_deref()) {
                         Some("scientific") => {
                             scientific_arg = match heap.object(v) {
                                 Some(RObject::Logical(vals)) => vals.first().and_then(|&x| {
@@ -3296,17 +3351,8 @@ pub(super) fn format_builtin(
                                 _ => None,
                             };
                         }
-                        Some("digits") => {
-                            if let Some(RObject::Real(vals)) = heap.object(v)
-                                && let Some(&d) = vals.first()
-                            {
-                                digits = (d as usize).clamp(1, 22);
-                            }
-                            if let Some(RObject::Integer(vals)) = heap.object(v)
-                                && let Some(&d) = vals.first()
-                            {
-                                digits = (d as usize).clamp(1, 22);
-                            }
+                        Some("digits") if v != ValueId::NIL => {
+                            digits = format_digits(heap, interner, v, caller_env)?;
                         }
                         Some("nsmall") => {
                             if let Some(RObject::Real(vals)) = heap.object(v)

@@ -877,9 +877,34 @@ pub fn chartr_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let old_chars = chartr_spec(&string_operand(heap, interner, operands[0]).unwrap_or_default())?;
-    let new_chars = chartr_spec(&string_operand(heap, interner, operands[1]).unwrap_or_default())?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 3, &roots)?;
+    let mut spec = |value, label| -> Result<_, RSignal> {
+        let Some(RObject::String(values)) = heap.object(value) else {
+            return Err(EvalError::Condition(format!("invalid '{label}' argument")).into());
+        };
+        let Some(&id) = values
+            .first()
+            .filter(|&&id| interner.string_bytes(id) != b"\0NA")
+        else {
+            return Err(EvalError::Condition(format!("invalid '{label}' argument")).into());
+        };
+        if values.len() > 1 {
+            signal_warning(
+                heap,
+                interner,
+                &format!(
+                    "argument '{label}' has length > 1 and only the first element will be used"
+                ),
+                caller_env,
+            )?;
+        }
+        Ok(id)
+    };
+    let old = spec(operands[0], "old")?;
+    let new = spec(operands[1], "new")?;
+    let old_chars = chartr_spec(&interner.utf8_text(old))?;
+    let new_chars = chartr_spec(&interner.utf8_text(new))?;
     if old_chars.len() > new_chars.len() {
         return Err(EvalError::Condition("'old' is longer than 'new'".to_string()).into());
     }
@@ -2163,38 +2188,43 @@ pub fn strsplit_primitive(
         caller_env,
         &["x", "split", "fixed", "perl", "useBytes"],
     )?;
-    let texts: Vec<String> = match slots[0].map(|v| heap.object(v)) {
-        Some(Some(RObject::String(values))) => values
-            .iter()
-            .map(|s| interner.string_text(*s).to_string())
-            .collect(),
-        _ => Vec::new(),
+    use r_core::intern::EncMark;
+    let roots = heap.eval.eval_roots.frame();
+    for &id in slots.iter().flatten() {
+        roots.protect(id);
+    }
+    let flag = |slot: Option<ValueId>| {
+        slot.map(|v| gnu_boolean_scalar(heap, interner, v))
+            .transpose()
+            .map(|v| v.unwrap_or(false))
     };
-    // GNU's NULL split exactly — strsplit's character decomposition
-    // arranges as the empty-split lattice, every character its own piece.
-    let null_split = matches!(
-        slots[1].map(|v| heap.object(v)),
-        Some(Some(RObject::Nil)) | Some(None)
-    );
-    let splits: Vec<String> = match slots[1].map(|v| heap.object(v)) {
-        Some(Some(RObject::String(values))) if values.is_empty() => vec![String::new()],
-        Some(Some(RObject::String(values))) => values
-            .iter()
-            .map(|s| interner.string_text(*s).to_string())
-            .collect(),
-        _ if null_split => vec![String::new()],
-        _ => Vec::new(),
+    let fixed = flag(slots[2])?;
+    let perl = flag(slots[3])?;
+    let use_bytes = flag(slots[4])?;
+    let (_, perl) = regex::fixed_flags(heap, interner, caller_env, fixed, false, perl)?;
+    let Some(Some(RObject::String(values))) = slots[0].map(|v| heap.object(v)) else {
+        return Err(EvalError::TypeError("non-character argument").into());
     };
-    let fixed = slots[2].is_some_and(|v| match heap.object(v) {
-        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
-            values.first().is_some_and(|x| *x != 0)
+    let originals = values.clone();
+    // The public wrapper coerces split to character, including logical NA.
+    let mut delimiters = transform_strings(heap, interner, slots[1].unwrap_or(ValueId::NIL))?;
+    if delimiters.is_empty() {
+        delimiters.push(interner.intern_string(""));
+    }
+    let have_bytes = originals
+        .iter()
+        .chain(&delimiters)
+        .any(|&id| interner.enc_mark(id) == EncMark::Bytes);
+    let use_bytes = use_bytes || have_bytes;
+    let decode = |&id| {
+        if use_bytes {
+            regex::bytes_as_regex_text(interner.string_bytes(id))
+        } else {
+            interner.utf8_text(id).into_owned()
         }
-        _ => false,
-    });
-    let perl = slots[3]
-        .map(|v| gnu_boolean_scalar(heap, interner, v))
-        .transpose()?
-        .unwrap_or(false);
+    };
+    let texts: Vec<_> = originals.iter().map(decode).collect();
+    let splits: Vec<_> = delimiters.iter().map(decode).collect();
     if !fixed && !perl {
         // GNU compiles every delimiter, including a delimiter recycled
         // against no text or a missing text. Preserve warning order.
@@ -2222,46 +2252,36 @@ pub fn strsplit_primitive(
     } else {
         Vec::new()
     };
-    let na_str = interner.intern_string("\0NA");
-    let n = texts.len();
-    let mut elements: Vec<ValueId> = Vec::new();
-    for i in 0..n {
-        let text = &texts[i % texts.len()];
+    let mut elements = Vec::with_capacity(texts.len());
+    for (i, text) in texts.iter().enumerate() {
         let split = &splits[i % splits.len()];
-        if text == "\0NA" {
-            elements.push(heap.alloc(RObject::String(vec![na_str])));
-            continue;
-        }
-        if split == "\0NA" {
-            let id = interner.intern_string(text);
-            elements.push(heap.alloc(RObject::String(vec![id])));
+        if text == "\0NA" || split == "\0NA" {
+            elements.push(heap.alloc(RObject::String(vec![originals[i]])));
             continue;
         }
         let pieces: Vec<String> = if split.is_empty() {
             text.chars().map(|c| c.to_string()).collect()
         } else if let Some(Some(re)) = regexes.get(i % splits.len()) {
+            // GNU passes the remaining suffix as a fresh subject. A
+            // lookbehind cannot inspect bytes consumed by a previous match.
             let mut out = Vec::new();
-            let mut copied = 0;
-            let mut cursor = 0;
-            while cursor < text.len() {
+            let mut rest = text.as_str();
+            while !rest.is_empty() {
                 let Some(m) = re
-                    .find_from_pos(text.as_str(), cursor)
+                    .find_from_pos(rest, 0)
                     .map_err(|e| EvalError::Condition(e.to_string()))?
                 else {
+                    out.push(rest.to_owned());
                     break;
                 };
-                if m.start() == m.end() && m.start() == cursor {
-                    let size = text[cursor..].chars().next().unwrap().len_utf8();
-                    out.push(text[copied..cursor + size].to_string());
-                    copied = cursor + size;
+                if m.end() == 0 {
+                    let size = rest.chars().next().unwrap().len_utf8();
+                    out.push(rest[..size].to_owned());
+                    rest = &rest[size..];
                 } else {
-                    out.push(text[copied..m.start()].to_string());
-                    copied = m.end();
+                    out.push(rest[..m.start()].to_owned());
+                    rest = &rest[m.end()..];
                 }
-                cursor = copied;
-            }
-            if copied < text.len() {
-                out.push(text[copied..].to_string())
             }
             out
         } else if fixed {
@@ -2297,7 +2317,23 @@ pub fn strsplit_primitive(
             }
             out
         };
-        let ids: Vec<_> = pieces.iter().map(|s| interner.intern_string(s)).collect();
+        let ids = pieces
+            .iter()
+            .map(|s| {
+                if use_bytes {
+                    // The regex subject above maps one input byte to one scalar.
+                    let bytes: Vec<_> = s.chars().map(|ch| ch as u8).collect();
+                    let mark = if have_bytes {
+                        EncMark::Bytes
+                    } else {
+                        EncMark::Unknown
+                    };
+                    interner.intern_bytes_marked(&bytes, mark)
+                } else {
+                    interner.intern_string(s)
+                }
+            })
+            .collect();
         elements.push(heap.alloc(RObject::String(ids)));
     }
     Ok(heap.alloc(RObject::List(elements)))
@@ -2654,6 +2690,20 @@ pub(super) fn substr_builtin(
         }
         let start = start as isize;
         let stop = stop as isize;
+        // GNU validates the entire marked string before extracting a
+        // non-reversed range, even if the requested bytes are in bounds.
+        if start.max(1) <= stop
+            && source_ids.get(index).is_some_and(|&id| {
+                interner.enc_mark(id) == r_core::intern::EncMark::Utf8
+                    && !interner.string_is_valid_utf8(id)
+            })
+        {
+            return Err(EvalError::Condition(format!(
+                "invalid multibyte string, element {}",
+                index + 1
+            ))
+            .into());
+        }
         // Bytes and latin1 strings are single-byte encodings: character
         // positions are byte positions, and the piece keeps the mark.
         let single_byte_mark = source_ids
@@ -2818,10 +2868,23 @@ pub(super) fn char_to_raw_builtin(
     // sentinel converting as the literal bytes of "NA" exactly as
     // GNU's NA_STRING renders.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let bytes: Vec<u8> = match heap.object(operands[0]) {
-        Some(RObject::String(vals)) if !vals.is_empty() => interner.string_bytes(vals[0]).to_vec(),
-        _ => Vec::new(),
+    let (id, multiple) = match heap.object(operands[0]) {
+        Some(RObject::String(vals)) if !vals.is_empty() => (vals[0], vals.len() > 1),
+        _ => {
+            return Err(
+                EvalError::TypeError("argument must be a character vector of length 1").into(),
+            );
+        }
     };
+    if multiple {
+        signal_warning(
+            heap,
+            interner,
+            "argument should be a character vector of length 1\nall but the first element will be ignored",
+            caller_env,
+        )?;
+    }
+    let bytes = interner.string_bytes(id).to_vec();
     let bytes = if bytes == b"\0NA" {
         b"NA".to_vec()
     } else {

@@ -18,8 +18,7 @@ use std::io::{Read, Write};
 
 pub(crate) type RecordInventory = std::collections::HashMap<String, (u32, u32)>;
 
-const GNU_BC_MIN_VERSION: i32 = 9;
-const GNU_BC_VERSION: i32 = 12;
+use gnuser::{GNU_BC_MIN_VERSION, GNU_BC_VERSION};
 const LAZY_DATABASE_SERIALIZE_VERSION: u32 = 3;
 const LAZY_REFERENCE_PREFIX: &str = "env::";
 
@@ -876,11 +875,11 @@ impl Record<'_> {
         heap: &mut r_core::heap::Heap,
         interner: &mut SymbolInterner,
         default_env: ValueId,
-        resolver: Option<&gnuser::PersistentResolver<'_>>,
+        resolver: Option<gnuser::PersistentRestore<'_>>,
     ) -> std::io::Result<Option<(ValueId, usize)>> {
         let lookup = &crate::primitives::primitive_id_for_name;
         match self {
-            Self::Stored(bytes) => Ok(gnuser::decode_rds_with_persistent_resolver(
+            Self::Stored(bytes) => Ok(gnuser::decode_rds_with_restore(
                 heap,
                 interner,
                 bytes,
@@ -888,7 +887,7 @@ impl Record<'_> {
                 lookup,
                 resolver,
             )),
-            Self::Compressed(record) => gnuser::decode_rds_stream(
+            Self::Compressed(record) => gnuser::decode_rds_stream_with_restore(
                 heap,
                 interner,
                 || record.open(),
@@ -1055,6 +1054,125 @@ fn bytecode_version_error(
     })
 }
 
+/// Read only the requested extent. Retain the encoded bytes across
+/// both codec passes and any reentrant hook, even if the hook rewrites
+/// the source file. No plaintext staging buffer is necessary.
+pub(crate) fn fetch_record(
+    heap: &mut r_core::heap::Heap,
+    interner: &mut SymbolInterner,
+    path: &str,
+    (offset, length): (u32, u32),
+    mode: i32,
+    hook: ValueId,
+    caller_env: ValueId,
+) -> r_core::eval::EvalResult {
+    use r_core::eval::{EvalError, RSignal, eval};
+    let bad_extent = || EvalError::TypeError("bad offset/length argument");
+    let offset = offset as usize;
+    let length = length as usize;
+    let end = offset.checked_add(length).ok_or_else(bad_extent)?;
+    let available = vfile::file_len(heap, path).map_err(|error| {
+        let reason = match error.kind() {
+            std::io::ErrorKind::NotFound => "No such file or directory",
+            std::io::ErrorKind::PermissionDenied => "Permission denied",
+            _ => "cannot read file",
+        };
+        EvalError::Condition(format!("cannot open file '{path}': {reason}"))
+    })?;
+    if end > available {
+        return Err(bad_extent().into());
+    }
+    let encoded = heap.reserve_diagnostic(length)?;
+    let raw = vfile::read_file_at(heap, path, offset, length).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            bad_extent()
+        } else {
+            EvalError::Condition(format!("read failed on {path}"))
+        }
+    })?;
+    let corrupt = || EvalError::Condition(format!("lazy-load database '{path}' is corrupt"));
+    let Some(record) = record_envelope(&raw, mode) else {
+        if let Some(&tag) = raw.get(4)
+            && matches!(mode, 2 | 3)
+            && !matches!(tag, b'0' | b'1' | b'2')
+            && !(mode == 3 && tag == b'Z')
+        {
+            crate::primitives::signal_warning(
+                heap,
+                interner,
+                &format!("unknown type in R_decompress{mode}"),
+                caller_env,
+            )?;
+        }
+        return Err(corrupt().into());
+    };
+    let global = heap.packages.global_env_id.unwrap_or(caller_env);
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(hook);
+    let failure = std::cell::Cell::<Option<RSignal>>::new(None);
+    let restore = |heap: &mut r_core::heap::Heap, interner: &mut SymbolInterner, keys: ValueId| {
+        if hook == ValueId::NIL {
+            failure.set(Some(
+                EvalError::TypeError("no restore method available").into(),
+            ));
+            return None;
+        }
+        if heap
+            .limits
+            .node_cap
+            .is_some_and(|cap| cap.saturating_sub(heap.live_count()) < 2)
+        {
+            failure.set(Some(
+                EvalError::TypeError("arena node limit exceeded").into(),
+            ));
+            return None;
+        }
+        // GNU CallHook evaluates the hook object with a single, complete
+        // character vector in the global environment. Preserve R signals.
+        let args = heap.alloc(RObject::Pairlist {
+            car: keys,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let call = heap.alloc(RObject::Language {
+            car: hook,
+            cdr: args,
+            tag: ValueId::NIL,
+        });
+        match eval(heap, interner, call, global) {
+            Ok(value) => Some(roots.protect(value)),
+            Err(signal) => {
+                failure.set(Some(signal));
+                None
+            }
+        }
+    };
+    let decoded = record
+        .decode(
+            heap,
+            interner,
+            global,
+            Some(gnuser::PersistentRestore::Hook(&restore)),
+        )
+        .map_err(|_| corrupt())?;
+    if let Some(error) = failure.take() {
+        return Err(error);
+    }
+    heap.check_numerical_limits()?;
+    let Some((value, _)) = decoded else {
+        if mode == 0 && !matches!(raw.first(), Some(b'X' | b'B' | b'A' | b'\n')) {
+            return Err(EvalError::TypeError("unknown input format").into());
+        }
+        return Err(corrupt().into());
+    };
+    roots.protect(value);
+    drop(raw);
+    drop(encoded);
+    let value = force_if_promise(heap, interner, value)?;
+    heap.eval.visible = true;
+    Ok(value)
+}
+
 fn decode_database_record(
     heap: &mut r_core::heap::Heap,
     interner: &mut SymbolInterner,
@@ -1093,7 +1211,12 @@ fn decode_database_record(
         placeholders.get(key).copied()
     };
     let Some((value, _)) = record
-        .decode(heap, interner, default_env, Some(&resolver))
+        .decode(
+            heap,
+            interner,
+            default_env,
+            Some(gnuser::PersistentRestore::Lookup(&resolver)),
+        )
         .map_err(|_| invalid_envelope())?
     else {
         return Err(format!(
@@ -1553,6 +1676,82 @@ mod tests {
     }
 
     #[test]
+    fn lazy_fetch_reads_one_browser_extent_and_restores_each_persistent_name() {
+        let mut session = crate::session::Session::new();
+        session.heap.io.browser_files_enabled = true;
+        let marker = env::new_environment(&mut session.heap, ValueId::EMPTY_ENV);
+        let data = session.heap.alloc(RObject::Raw(vec![0; 16385]));
+        let value = session
+            .heap
+            .alloc(RObject::List(vec![marker, marker, data]));
+        let namer = |v| (v == marker).then(|| vec!["env".to_owned(), "key".to_owned()]);
+        let wire = gnuser::encode_rds_with_persistent_namer(
+            &session.heap,
+            &session.interner,
+            value,
+            gnuser::WireFormat::Xdr,
+            LAZY_DATABASE_SERIALIZE_VERSION,
+            &primitive_print_name,
+            Some(&namer),
+        );
+        for mode in 0..=3 {
+            let record = compress_database_record(&wire, mode).unwrap();
+            let mut database = vec![0; 7];
+            database.extend_from_slice(&record);
+            database.push(0);
+            vfile::write_file(&mut session.heap, "fetch.rdb", &database).unwrap();
+            let script = format!(
+                r#"
+                key <- c(7L, {}L)
+                n <- 0L
+                restore <- function(k) {{
+                    stopifnot(identical(k,c("env","key")))
+                    invisible(gc())
+                    n <<- n+1L
+                    n
+                }}
+                fetch <- function(h) lazyLoadDBfetch(key, "fetch.rdb", {mode}L, h)
+                msg <- function(x) tryCatch(x,error=function(e)conditionMessage(e))
+                stopifnot(identical(msg(fetch(NULL)), "no restore method available"))
+                stopifnot(identical(msg(fetch(function(k)stop("hook failed"))),"hook failed"))
+                result <- fetch(restore)
+                stopifnot(identical(result,list(1L,2L,raw(16385))),identical(n,2L))
+                stopifnot(identical(msg(lazyLoadDBfetch(c(7L,2147483647L),"fetch.rdb",{mode}L,restore)),
+                                    "bad offset/length argument"), identical(n,2L))
+            "#,
+                record.len()
+            );
+            session.eval_script(&script).unwrap();
+        }
+    }
+
+    #[test]
+    fn lazy_fetch_admits_encoded_bytes_before_reading_a_record() {
+        let mut heap = r_core::heap::Heap::new();
+        let mut interner = SymbolInterner::new();
+        heap.io.browser_files_enabled = true;
+        vfile::write_file(&mut heap, "record.rdb", &[0; 128]).unwrap();
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before + 127);
+        let result = fetch_record(
+            &mut heap,
+            &mut interner,
+            "record.rdb",
+            (0, 128),
+            1,
+            ValueId::NIL,
+            ValueId::EMPTY_ENV,
+        );
+        assert!(matches!(
+            result,
+            Err(r_core::eval::RSignal::Error(
+                r_core::eval::EvalError::TypeError("memory limit exceeded")
+            ))
+        ));
+        assert_eq!(heap.payload_bytes(), before);
+    }
+
+    #[test]
     fn gnu_codec_footers_and_extents_are_verified_before_persistent_restore() {
         // Pinned GNU .Internal(lazyLoadDBinsertValue(x,file,0L,mode,hook)),
         // x=list(new.env(parent=emptyenv()),raw(16385)), hook=function(e) "marker".
@@ -1603,7 +1802,7 @@ mod tests {
                         heap,
                         names,
                         ValueId::EMPTY_ENV,
-                        Some(&resolver),
+                        Some(gnuser::PersistentRestore::Lookup(&resolver)),
                     )
                 };
             calls.set(0);

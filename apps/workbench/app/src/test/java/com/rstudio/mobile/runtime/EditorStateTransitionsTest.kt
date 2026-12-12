@@ -80,6 +80,16 @@ class EditorStateTransitionsTest {
     }
 
     @Test
+    fun onlyAnExplicitLoadRestartsTheEditingBufferForTheSameDocument() {
+        val opened = state(active = "a").openEditorDocument(first, "Opened")
+        val edited = opened.editActiveDocument("new text")
+        assertEquals(opened.editorLoad, edited.editorLoad)
+        val reloaded = edited.openEditorDocument(first, "Reloaded")
+        assertEquals(edited.editorLoad + 1, reloaded.editorLoad)
+        assertEquals(first.code, reloaded.code)
+    }
+
+    @Test
     fun unchangedSaveMarksTargetClean() {
         val dirty = state(active = "a").editActiveDocument("a <- 2")
         val snapshot = dirty.activeSaveSnapshot()

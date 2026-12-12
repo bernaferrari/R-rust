@@ -56,7 +56,11 @@ object RSyntaxHighlighter {
                         val quote = ch
                         var i = pos + 1
                         while (i < len) {
-                            if (input[i] == '\\') { i += 2; continue }
+                            if (input[i] == '\\') {
+                                // A draft can end halfway through an escape.
+                                i += if (i + 1 < len) 2 else 1
+                                continue
+                            }
                             if (input[i] == quote) { i++; break }
                             i++
                         }

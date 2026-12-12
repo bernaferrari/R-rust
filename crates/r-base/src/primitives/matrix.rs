@@ -1538,7 +1538,11 @@ pub fn matrix_ops_primitive(
         }
         let (nr, nc) = dims_of(heap, interner, operands[0])
             .ok_or(EvalError::TypeError("max.col requires a matrix"))?;
-        let vals = reals_of(heap, operands[0]);
+        let vals = reals_of_value(heap, operands[0])?;
+        if nr.checked_mul(nc) != Some(vals.len()) {
+            return Err(EvalError::TypeError("invalid matrix dimensions").into());
+        }
+        heap.check_allocation(nr, size_of::<i32>())?;
         let ties_last = operands
             .get(1)
             .and_then(|v| string_operand(heap, interner, *v))
@@ -1618,6 +1622,41 @@ pub fn matrix_ops_primitive(
             caller_env,
         )?;
     }
+
+    // do_matprod validates both inputs after matrixOps dispatch. Only the
+    // optional second cross-product operand can default to the first.
+    for (i, &operand) in operands.iter().take(2).enumerate() {
+        if i == 1 && op != MATRIX_MULT && operand == ValueId::NIL {
+            continue;
+        }
+        if !matches!(
+            heap.object(operand),
+            Some(
+                RObject::Real(_) | RObject::Integer(_) | RObject::Logical(_) | RObject::Complex(_)
+            )
+        ) || is_factor(heap, interner, operand)
+        {
+            return Err(
+                EvalError::TypeError("requires numeric/complex matrix/vector arguments").into(),
+            );
+        }
+        if let Some((rows, cols)) = dims_of(heap, interner, operand)
+            && rows.checked_mul(cols) != vector_length(heap, operand)
+        {
+            return Err(EvalError::TypeError("non-conformable arguments").into());
+        }
+    }
+    let result_size =
+        |heap: &Heap, rows: usize, cols: usize, bytes: usize| -> Result<usize, EvalError> {
+            let count = rows
+                .checked_mul(cols)
+                .ok_or(EvalError::TypeError("allocation is too large"))?;
+            heap.check_allocation(count, bytes)?;
+            if count > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / bytes {
+                return Err(EvalError::TypeError("allocation is too large"));
+            }
+            Ok(count)
+        };
 
     if op == MATRIX_MULT {
         // GNU's vector promotion exactly: two dimensionless operands are
@@ -1747,7 +1786,12 @@ pub fn matrix_ops_primitive(
             };
             let a = cplx_of(heap, operands[0]);
             let b = cplx_of(heap, operands[1]);
-            let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(ar * bc);
+            let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(result_size(
+                heap,
+                ar,
+                bc,
+                size_of::<r_core::object::RComplex>(),
+            )?);
             for j in 0..bc {
                 for i in 0..ar {
                     let mut sr = 0.0;
@@ -1777,7 +1821,7 @@ pub fn matrix_ops_primitive(
         }
         let a = reals_of(heap, operands[0]);
         let b = reals_of(heap, operands[1]);
-        let mut out = vec![0.0f64; ar * bc];
+        let mut out = vec![0.0f64; result_size(heap, ar, bc, size_of::<f64>())?];
         for i in 0..ar {
             for j in 0..bc {
                 let mut sum = 0.0;
@@ -1872,7 +1916,12 @@ pub fn matrix_ops_primitive(
                     Some(RObject::Complex(vals)) => vals.iter().map(|c| (c.r, c.i)).collect(),
                     _ => xb.iter().map(|r| (*r, 0.0)).collect(),
                 };
-                let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(out_r * out_c);
+                let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(result_size(
+                    heap,
+                    out_r,
+                    out_c,
+                    size_of::<r_core::object::RComplex>(),
+                )?);
                 for j in 0..out_c {
                     for i in 0..out_r {
                         let mut sr = 0.0;
@@ -1900,7 +1949,7 @@ pub fn matrix_ops_primitive(
                     .map_err(RSignal::from)?;
                 return crossprod_dimnames(heap, interner, shaped, pair[0], Some(pair[1]), op);
             }
-            let mut out = vec![0.0f64; out_r * out_c];
+            let mut out = vec![0.0f64; result_size(heap, out_r, out_c, size_of::<f64>())?];
             for i in 0..out_r {
                 for j in 0..out_c {
                     let mut sum = 0.0;
@@ -1945,7 +1994,12 @@ pub fn matrix_ops_primitive(
     if let Some(RObject::Complex(cvals)) = heap.object(operands[0]) {
         let cvals: Vec<(f64, f64)> = cvals.iter().map(|c| (c.r, c.i)).collect();
         let (out_dim, count) = if op == CROSSPROD { (nc, nr) } else { (nr, nc) };
-        let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(out_dim * out_dim);
+        let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(result_size(
+            heap,
+            out_dim,
+            out_dim,
+            size_of::<r_core::object::RComplex>(),
+        )?);
         for j in 0..out_dim {
             for i in 0..out_dim {
                 let mut sr = 0.0;
@@ -1975,7 +2029,7 @@ pub fn matrix_ops_primitive(
     }
     let vals = reals_of(heap, operands[0]);
     let (out_dim, result_vals): (usize, Vec<f64>) = if op == CROSSPROD {
-        let mut out = vec![0.0f64; nc * nc];
+        let mut out = vec![0.0f64; result_size(heap, nc, nc, size_of::<f64>())?];
         for i in 0..nc {
             for j in 0..nc {
                 let mut sum = 0.0;
@@ -1987,7 +2041,7 @@ pub fn matrix_ops_primitive(
         }
         (nc, out)
     } else {
-        let mut out = vec![0.0f64; nr * nr];
+        let mut out = vec![0.0f64; result_size(heap, nr, nr, size_of::<f64>())?];
         for i in 0..nr {
             for j in 0..nr {
                 let mut sum = 0.0;

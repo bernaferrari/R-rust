@@ -1,0 +1,166 @@
+1
+list(TRUE, NA, c(NA, FALSE, TRUE))
+2
+list("x ", " x", "x")
+2
+error 'arg' should be one of “both”, “left”, “right”
+3
+"x"
+4
+list("UTF-8", list(c(194L, 160L, 120L, 226L, 128L, 131L)))
+5
+"ABCYZ01"
+6
+"3223"
+7
+warning argument 'old' has length > 1 and only the first element will be used
+warning argument 'new' has length > 1 and only the first element will be used
+"bbb"
+7
+error invalid 'old' argument
+7
+error 'old' is longer than 'new'
+7
+error invalid 'old' argument
+7
+error invalid 'new' argument
+8
+list("UTF-8", list(c(195L, 169L, 98L, 195L, 177L)))
+9
+list(list("latin1", list(c(233L, 97L))), list("latin1", list(
+    c(97L, 241L))))
+10
+error invalid multibyte string, element 2
+10
+""
+10
+error invalid multibyte string, element 1
+10
+NA_character_
+10
+list("UTF-8", list(c(195L, 169L, 97L)))
+10
+error invalid multibyte string, element 1
+11
+list(c("a", "b", "c"), c("a", "b", "b"), character(0))
+11
+list("abc", "abb", character(0))
+11
+list(c("", "", ""), c("", "", ""), character(0))
+11
+list(c("", "b", "c"), c("", "b", "b"), character(0))
+11
+list(c("a", "b", "c"), c("a", "b", "b"), character(0))
+11
+list(c("a", "c"), c("a", ""), character(0))
+12
+list(c("a", "ba", "c"), c("a", "a"), c("a", "ba"))
+13
+list("abc")
+13
+error non-character argument
+13
+list("latin1", list(c(233L, 97L, 241L)))
+13
+list("a-b", "", NA_character_)
+13
+list("a-b", "", NA_character_)
+14
+list(c("UTF-8", "UTF-8"), list(c(195L, 169L), c(195L, 177L)))
+14
+list(c("unknown", "unknown", "unknown"), list(233L, 97L, 241L))
+14
+list(c("unknown", "unknown"), list(233L, 241L))
+14
+list(c("UTF-8", "UTF-8"), list(c(195L, 169L), c(195L, 177L)))
+15
+list(list("UTF-8", list(c(195L, 169L, 97L, 195L, 177L))), list(
+    "UTF-8", list(c(195L, 169L, 97L, 195L, 177L))))
+16
+c("[ab][ab][a]", "é[ab][a]")
+16
+c("[AB][aB][A]", "é[ab][a]")
+16
+list("Xa", "Xba")
+17
+warning argument 'ignore.case = TRUE' will be ignored
+warning argument 'perl = TRUE' will be ignored
+integer(0)
+17
+warning argument 'ignore.case = TRUE' will be ignored
+warning argument 'perl = TRUE' will be ignored
+"AX"
+17
+warning argument 'ignore.case = TRUE' will be ignored
+2L
+17
+warning argument 'perl = TRUE' will be ignored
+2L
+18
+warning unable to translate '<ff>a' to a wide string
+warning input string 1 is invalid
+integer(0)
+18
+warning unable to translate '<ff>a' to a wide string
+warning input string 1 is invalid
+FALSE
+18
+1L
+19
+list(c("", "", "b", ""), "", "b")
+20
+c("XYbX", "", "b")
+21
+c("1,234.00", "-1,234,567.00")
+22
+error 'format' must be one of {"f","e","E","g","G", "fg", "s"}
+23
+error invalid value 0 for 'digits' argument
+23
+error invalid value 0 for 'digits' argument
+23
+error invalid value 0 for 'digits' argument
+23
+error invalid value 0 for 'digits' argument
+23
+error invalid value -2147483648 for 'digits' argument
+23
+"42"
+23
+error invalid value 23 for 'digits' argument
+23
+error invalid value -7 for 'digits' argument
+23
+error invalid value 0 for 'digits' argument
+24
+c("a ", "xy", NA)
+25
+c("a", "xy")
+26
+c("\"a'b\"", "\"a\\\"b\"", "\"d\\$e\"")
+26
+c("'a'\"'\"'b'", "'a\"b'", "'d$e'")
+26
+c("\"a'b\"", "\"a\\\"b\"", "\"d$e\"")
+26
+c("a'b", "a^\"b", "d$e")
+27
+error argument must be a character vector of length 1
+27
+error argument must be a character vector of length 1
+27
+warning argument should be a character vector of length 1
+all but the first element will be ignored
+as.raw(0x61)
+28
+error invalid format '%q %d'; use format %f, %e, %g or %a for numeric objects
+28
+error unrecognised format specification '%q'
+28
+error unrecognised format specification '%q'
+28
+error unrecognised format specification '%q!'
+28
+error unrecognised format specification '%q'
+29
+error NA in coercion to boolean
