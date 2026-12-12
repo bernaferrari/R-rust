@@ -636,7 +636,7 @@ fn attribute_entries(
 /// Rebuild an attribute chain from ordered entries. The chain nodes are
 /// freshly allocated, while the values retain their identities exactly as
 /// GNU's shallow attribute installation arranges.
-fn build_attribute_chain(
+pub(super) fn build_attribute_chain(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     entries: &[(String, ValueId)],
@@ -4595,6 +4595,35 @@ pub fn range_primitive(
     {
         return Err(EvalError::Condition("‘range’ not meaningful for factors".to_string()).into());
     }
+    // range.default uses c(...) before the two reductions. In
+    // particular a logical mixed with strings becomes "TRUE" or "FALSE".
+    if inputs
+        .iter()
+        .any(|v| matches!(heap.object(*v), Some(RObject::String(_))))
+    {
+        let mut text = Vec::new();
+        for value in inputs {
+            let chars = coercion::coerce_character(heap, interner, value)?;
+            if let Some(RObject::String(values)) = heap.object(chars) {
+                heap.check_allocation(
+                    text.len().saturating_add(values.len()),
+                    size_of::<r_core::intern::InternedStr>(),
+                )?;
+                text.extend_from_slice(values);
+            }
+        }
+        let combined = roots.protect(heap.alloc(RObject::String(text)));
+        let min = roots.protect(reduction_fold(
+            heap, interner, MIN, combined, na_rm, caller_env,
+        )?);
+        let max = reduction_fold(heap, interner, MAX, combined, na_rm, caller_env)?;
+        let (Some(RObject::String(lo)), Some(RObject::String(hi))) =
+            (heap.object(min), heap.object(max))
+        else {
+            return Err(EvalError::TypeError("invalid character range").into());
+        };
+        return Ok(heap.alloc(RObject::String(vec![lo[0], hi[0]])));
+    }
     let combined = concat_vectors(heap, &inputs).map_err(RSignal::from)?;
     if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) = heap.object(combined) {
         let mut values = values.clone();
@@ -6184,7 +6213,16 @@ pub(super) fn which_min_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let xs = numerics_of(heap, operands[0]).map_err(RSignal::from)?;
+    let roots = heap.eval.eval_roots.frame();
+    let source = roots.protect(operands[0]);
+    if source == ValueId::NIL {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    let input = match heap.object(source) {
+        Some(RObject::Integer(_) | RObject::Real(_) | RObject::Logical(_)) => source,
+        _ => coercion::coerce_double(heap, interner, source, Some(caller_env))?,
+    };
+    let xs = numerics_of(heap, input)?;
     let mut best: Option<usize> = None;
     for (index, v) in xs.iter().enumerate() {
         if v.is_nan() {
@@ -6202,10 +6240,18 @@ pub(super) fn which_min_builtin(
             }
         };
     }
-    match best {
-        Some(b) => Ok(heap.alloc(RObject::Integer(vec![(b + 1) as i32]))),
-        None => Ok(heap.alloc(RObject::Integer(Vec::new()))),
+    let Some(index) = best else {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    };
+    let result = roots.protect(heap.alloc(RObject::Integer(vec![(index + 1) as i32])));
+    if let Some(names) = get_attrib(heap, interner, source, "names")
+        && let Some(RObject::String(values)) = heap.object(names)
+        && let Some(&name) = values.get(index)
+    {
+        let names = heap.alloc(RObject::String(vec![name]));
+        return Ok(copy_with_attrib(heap, interner, result, "names", names)?);
     }
+    Ok(result)
 }
 
 pub(super) fn iqr_builtin(
@@ -7007,7 +7053,14 @@ pub(super) fn cumsum_builtin(
             Ok(result)
         };
     }
-    let raw: Vec<(f64, bool)> = match heap.object(operands[0]) {
+    let roots = heap.eval.eval_roots.frame();
+    let source = roots.protect(operands[0]);
+    let input = if int_input || matches!(heap.object(source), Some(RObject::Real(_))) {
+        source
+    } else {
+        coercion::coerce_double(heap, interner, source, Some(caller_env))?
+    };
+    let raw: Vec<(f64, bool)> = match heap.object(input) {
         Some(RObject::Integer(_v)) | Some(RObject::Logical(_v)) => {
             let v = match heap.object(operands[0]) {
                 Some(RObject::Integer(iv)) => iv.clone(),

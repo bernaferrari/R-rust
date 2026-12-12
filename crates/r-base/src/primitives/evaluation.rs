@@ -2088,7 +2088,22 @@ pub(super) fn parent_frame_builtin(
     Ok(heap.packages.global_env_id.unwrap_or(caller_env))
 }
 
-pub(super) fn cstack_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
+pub(super) fn cstack_info_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // The public closure rejects unused arguments before evaluation. Direct
+    // .Internal calls evaluate their arguments before the GNU arity check.
+    if args != ValueId::NIL {
+        let count = eval_internal_args(heap, interner, args, caller_env)?.len();
+        let suffix = if count == 1 { "" } else { "s" };
+        return Err(EvalError::Condition(format!(
+            "{count} argument{suffix} passed to .Internal(Cstack_info) which requires 0"
+        ))
+        .into());
+    }
     // A named integer vector exactly as GNU — not a list. rport measures
     // native evaluation consumption against the outermost statement's
     // watermark; that measured high-water mark, rather than a constant,

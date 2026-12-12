@@ -606,82 +606,6 @@ pub fn filter_primitive(
     }
 }
 
-/// Reduce(f, x, init, right, accumulate) — GNU's fold exactly:
-/// left-to-right by default, init prepends, accumulate collects every
-/// intermediate exactly as accumulate=TRUE.
-pub fn reduce_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let slots = eval_matched_args(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &["f", "x", "init", "right", "accumulate"],
-    )?;
-    let fun = match slots[0] {
-        Some(f) => f,
-        None => {
-            return Err(RSignal::Error(EvalError::Condition(
-                "argument \"f\" is missing".to_string(),
-            )));
-        }
-    };
-    let elements = match slots[1] {
-        Some(x) => sequence_elements(heap, x)?,
-        None => Vec::new(),
-    };
-    let right = slots[3].is_some_and(|v| match heap.object(v) {
-        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
-            values.first().is_some_and(|x| *x != 0)
-        }
-        _ => false,
-    });
-    let accumulate = slots[4].is_some_and(|v| match heap.object(v) {
-        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
-            values.first().is_some_and(|x| *x != 0)
-        }
-        _ => false,
-    });
-    let mut seq: Vec<ValueId> = elements;
-    if let Some(init) = slots[2] {
-        if right {
-            seq.push(init);
-        } else {
-            seq.insert(0, init);
-        }
-    }
-    if right {
-        seq.reverse();
-    }
-    if seq.is_empty() {
-        return Ok(ValueId::NIL);
-    }
-    if seq.len() == 1 {
-        return Ok(seq[0]);
-    }
-    let mut acc = seq[0];
-    let mut collected: Vec<ValueId> = if accumulate { vec![acc] } else { Vec::new() };
-    for element in &seq[1..] {
-        acc = apply_fun_multi(heap, interner, fun, &[acc, *element], caller_env)?;
-        acc = force_if_promise(heap, interner, acc)?;
-        if accumulate {
-            collected.push(acc);
-        }
-    }
-    if accumulate {
-        let mut out = collected;
-        if right {
-            out.reverse();
-        }
-        return Ok(heap.alloc(RObject::List(out)));
-    }
-    Ok(acc)
-}
-
 /// GNU's internal mapply measures object inputs through the length
 /// primitive so internal generic dispatch remains observable. The value cell
 /// itself is what do_mapply places in the one-argument pairlist.
@@ -1624,650 +1548,65 @@ pub(super) fn ave_builtin(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
-fn by_call_object(heap: &mut Heap, interner: &mut SymbolInterner, raw: &[ValueId]) -> ValueId {
-    let symbol = |heap: &mut Heap, interner: &mut SymbolInterner, text: &str| {
-        let sym = interner.intern_symbol(text);
-        evaluation::name_sym_obj(heap, interner, sym)
-    };
-    let head = symbol(heap, interner, "by.data.frame");
-    let fun_tag = symbol(heap, interner, "FUN");
-    let indices_tag = symbol(heap, interner, "INDICES");
-    let data_tag = symbol(heap, interner, "data");
-    let fun_node = heap.alloc(RObject::Pairlist {
-        car: raw.get(2).copied().unwrap_or(ValueId::MISSING),
-        cdr: ValueId::NIL,
-        tag: fun_tag,
-    });
-    let indices_node = heap.alloc(RObject::Pairlist {
-        car: raw.get(1).copied().unwrap_or(ValueId::MISSING),
-        cdr: fun_node,
-        tag: indices_tag,
-    });
-    let data_node = heap.alloc(RObject::Pairlist {
-        car: raw.first().copied().unwrap_or(ValueId::MISSING),
-        cdr: indices_node,
-        tag: data_tag,
-    });
-    heap.alloc(RObject::Language {
-        car: head,
-        cdr: data_node,
-        tag: ValueId::NIL,
+// GNU apply.c::do_vapply allocates according to the template, including
+// for empty X. Check the full product before invoking the first callback.
+fn vapply_buffer(heap: &Heap, template: ValueId, count: usize) -> Result<RObject, EvalError> {
+    fn buffer<T>(heap: &Heap, count: usize) -> Result<Vec<T>, EvalError> {
+        heap.check_allocation(count, size_of::<T>())?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        Ok(out)
+    }
+    Ok(match heap.object(template) {
+        Some(RObject::Logical(_)) => RObject::Logical(buffer(heap, count)?),
+        Some(RObject::Integer(_)) => RObject::Integer(buffer(heap, count)?),
+        Some(RObject::Real(_)) => RObject::Real(buffer(heap, count)?),
+        Some(RObject::Complex(_)) => RObject::Complex(buffer(heap, count)?),
+        Some(RObject::String(_)) => RObject::String(buffer(heap, count)?),
+        Some(RObject::Raw(_)) => RObject::Raw(buffer(heap, count)?),
+        Some(RObject::List(_)) => RObject::List(buffer(heap, count)?),
+        Some(RObject::Expression(_)) => {
+            return Err(EvalError::TypeError("type 'expression' is not supported"));
+        }
+        _ => return Err(EvalError::TypeError("'FUN.VALUE' must be a vector")),
     })
 }
 
-/// by.data.frame's native arrangement for the scalar-FUN lattice: row
-/// numbers are grouped by the index columns, every group evaluates FUN on
-/// `data[rows, , drop = FALSE]`, and the scalar summaries form the dim /
-/// dimnames / call / class structure GNU's tapply-backed method returns.
-fn by_data_frame_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let raw = raw_args(heap, args);
-    if raw.len() < 3 {
-        return Err(EvalError::UnsupportedForm("wrong argument count").into());
-    }
-    let data_evaluated = eval(heap, interner, raw[0], caller_env)?;
-    let data = force_if_promise(heap, interner, data_evaluated)?;
-    let indices_evaluated = eval(heap, interner, raw[1], caller_env)?;
-    let indices = force_if_promise(heap, interner, indices_evaluated)?;
-    let fun_evaluated = eval(heap, interner, raw[2], caller_env)?;
-    let fun = force_if_promise(heap, interner, fun_evaluated)?;
-
-    let (index_cols, mut index_names): (Vec<ValueId>, Vec<String>) = match heap.object(indices) {
-        // GNU's is.list() test is the whole lattice here: a data frame
-        // index such as a["ppg.id"] contributes its columns as the index
-        // vectors rather than acting as one opaque column object.
-        Some(RObject::List(items)) => {
-            let names = get_attrib(heap, interner, indices, "names")
-                .map(|id| string_vec(heap, interner, id))
-                .unwrap_or_default();
-            (items.clone(), names)
-        }
-        _ => {
-            let name = r_core::print::deparse(heap, interner, raw[1]);
-            (vec![indices], vec![name])
-        }
-    };
-    if index_names.len() < index_cols.len() {
-        index_names.resize(index_cols.len(), String::new());
-    }
-
-    let (nrow, _) = data_frame_shape(heap, interner, data).unwrap_or((0, 0));
-    let mut col_levels: Vec<Vec<String>> = Vec::new();
-    let mut col_texts: Vec<Vec<String>> = Vec::new();
-    for col in &index_cols {
-        let levels_attr =
-            get_attrib(heap, interner, *col, "levels").map(|id| string_vec(heap, interner, id));
-        let is_factor =
-            levels_attr.is_some() && matches!(heap.object(*col), Some(RObject::Integer(_)));
-        let (levels, texts) = if is_factor {
-            let levels = levels_attr.unwrap_or_default();
-            let texts = match heap.object(*col) {
-                Some(RObject::Integer(codes)) => codes
-                    .iter()
-                    .map(|&code| {
-                        if code == r_core::object::NA_INTEGER {
-                            "\0NA".to_string()
-                        } else {
-                            levels.get((code - 1) as usize).cloned().unwrap_or_default()
-                        }
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            (levels, texts)
-        } else if matches!(heap.object(*col), Some(RObject::String(_))) {
-            let texts = string_vec(heap, interner, *col);
-            let mut levels = texts.clone();
-            levels.retain(|text| text != "\0NA");
-            levels.sort();
-            levels.dedup();
-            (levels, texts)
+// Permit only logical -> integer -> double -> complex widening. Perform
+// this before extracting the next input, so errors stop side effects.
+fn vapply_append(out: &mut RObject, value: Option<&RObject>) -> bool {
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+    let real = |&i: &i32| {
+        if i == NA_INTEGER {
+            f64::from_bits(NA_REAL_BITS)
         } else {
-            let texts: Vec<String> = (0..vector_length(heap, *col).unwrap_or(0))
-                .map(|i| element_text(heap, interner, *col, i))
-                .collect();
-            let mut levels = texts.clone();
-            levels.retain(|text| text != "\0NA");
-            levels.sort();
-            levels.dedup();
-            (levels, texts)
-        };
-        col_levels.push(levels);
-        col_texts.push(texts);
-    }
-
-    let dims: Vec<usize> = col_levels.iter().map(Vec::len).collect();
-    let total: usize = dims.iter().product();
-    // GNU's arrangement exactly as by.data.frame's structure(tapply(...))
-    // arranges — every cell stores the full FUN result, simplification
-    // to a typed array happening only when every participating cell is
-    // a scalar atomic of one kind exactly as tapply's simplify lattice
-    // arranges. Empty combinations carry NULL in the list lattice and
-    // NA in the simplified lattice.
-    let mut cells: Vec<ValueId> = Vec::with_capacity(total);
-    for flat in 0..total {
-        let mut rem = flat;
-        let mut combo: Vec<usize> = Vec::with_capacity(dims.len());
-        for &dim in &dims {
-            combo.push(rem % dim.max(1));
-            rem /= dim.max(1);
-        }
-        let positions: Vec<usize> = (0..nrow)
-            .filter(|&row| {
-                col_texts.iter().enumerate().all(|(margin, texts)| {
-                    texts
-                        .get(row)
-                        .map(|text| text == &col_levels[margin][combo[margin]])
-                        .unwrap_or(false)
-                })
-            })
-            .collect();
-        if positions.is_empty() {
-            cells.push(ValueId::NIL);
-            continue;
-        }
-        let row_index = heap.alloc(RObject::Integer(
-            positions.iter().map(|row| *row as i32 + 1).collect(),
-        ));
-        let keep_frame = heap.alloc(RObject::Logical(vec![0]));
-        let subset = data_frame_matrix_subset(
-            heap,
-            interner,
-            data,
-            vec![data, row_index, ValueId::MISSING, keep_frame],
-            caller_env,
-        )?;
-        let applied = apply_fun_to(heap, interner, fun, subset, caller_env)?;
-        cells.push(applied);
-    }
-
-    // The simplification lattice exactly as tapply arranges — every
-    // non-NULL cell scalar atomic and homogeneous collapses to the
-    // typed array, empty positions answering NA in the cell type.
-    #[derive(Clone, Copy, PartialEq)]
-    enum CellKind {
-        Logical,
-        Integer,
-        Real,
-    }
-    let mut kind: Option<CellKind> = None;
-    let mut simplifies = total > 0;
-    for &cell in &cells {
-        if cell == ValueId::NIL {
-            continue;
-        }
-        let cell_kind = match heap.object(cell) {
-            Some(RObject::Logical(v)) if v.len() == 1 => CellKind::Logical,
-            Some(RObject::Integer(v)) if v.len() == 1 => CellKind::Integer,
-            Some(RObject::Real(v)) if v.len() == 1 => CellKind::Real,
-            _ => {
-                simplifies = false;
-                break;
-            }
-        };
-        kind = Some(match kind {
-            None => cell_kind,
-            Some(prev) if prev == cell_kind => prev,
-            Some(_) => {
-                simplifies = false;
-                break;
-            }
-        });
-    }
-    let values = if total == 0 {
-        // tapply's empty-array initializer is logical in GNU: no level
-        // combinations exist at all, so no FUN result ever participates
-        // in the type lattice.
-        heap.alloc(RObject::Logical(Vec::new()))
-    } else if simplifies && kind.is_some() {
-        let na_int = r_core::object::NA_INTEGER;
-        let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
-        match kind.unwrap() {
-            CellKind::Logical => heap.alloc(RObject::Logical(
-                cells
-                    .iter()
-                    .map(|&c| match heap.object(c) {
-                        Some(RObject::Logical(v)) => v[0],
-                        _ => na_int,
-                    })
-                    .collect(),
-            )),
-            CellKind::Integer => heap.alloc(RObject::Integer(
-                cells
-                    .iter()
-                    .map(|&c| match heap.object(c) {
-                        Some(RObject::Integer(v)) => v[0],
-                        _ => na_int,
-                    })
-                    .collect(),
-            )),
-            CellKind::Real => heap.alloc(RObject::Real(
-                cells
-                    .iter()
-                    .map(|&c| match heap.object(c) {
-                        Some(RObject::Real(v)) => v[0],
-                        _ => na_real,
-                    })
-                    .collect(),
-            )),
-        }
-    } else {
-        heap.alloc(RObject::List(cells.clone()))
-    };
-    let dim_obj = heap.alloc(RObject::Integer(
-        dims.iter().map(|dim| *dim as i32).collect(),
-    ));
-    let mut result =
-        copy_with_attrib(heap, interner, values, "dim", dim_obj).map_err(RSignal::from)?;
-
-    let dimname_entries: Vec<ValueId> = col_levels
-        .iter()
-        .map(|levels| {
-            // GNU array() normalizes a zero-length dimname vector on a
-            // zero-width margin to NULL rather than character(0).
-            if levels.is_empty() {
-                ValueId::NIL
-            } else {
-                let interned: Vec<r_core::intern::InternedStr> = levels
-                    .iter()
-                    .map(|level| interner.intern_string(level))
-                    .collect();
-                heap.alloc(RObject::String(interned))
-            }
-        })
-        .collect();
-    let dimnames = heap.alloc(RObject::List(dimname_entries));
-    let dimnames = if !index_names.is_empty() {
-        let interned: Vec<r_core::intern::InternedStr> = index_names
-            .iter()
-            .map(|name| interner.intern_string(name))
-            .collect();
-        let names_obj = heap.alloc(RObject::String(interned));
-        copy_with_attrib(heap, interner, dimnames, "names", names_obj).map_err(RSignal::from)?
-    } else {
-        dimnames
-    };
-    result =
-        copy_with_attrib(heap, interner, result, "dimnames", dimnames).map_err(RSignal::from)?;
-    let call = by_call_object(heap, interner, &raw);
-    result = copy_with_attrib(heap, interner, result, "call", call).map_err(RSignal::from)?;
-    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("by")]));
-    copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
-}
-
-pub(super) fn by_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // Data frames take GNU's by.data.frame path: row subsets evaluate
-    // FUN rather than the frame columns feeding tapply as one flat list.
-    if let Some(first) = raw_args(heap, args).first().copied() {
-        let evaluated = eval(heap, interner, first, caller_env)?;
-        let data = force_if_promise(heap, interner, evaluated)?;
-        if data_frame_shape(heap, interner, data).is_some() {
-            return by_data_frame_builtin(heap, interner, args, caller_env);
-        }
-    }
-    // GNU's by over atomic data IS tapply plus the "by" class — the
-    // dim/dimnames shape tapply already produces carries over.
-    let applied = call_primitive_inner(heap, interner, TAPPLY, args, caller_env)?;
-    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("by")]));
-    copy_with_attrib(heap, interner, applied, "class", class_obj).map_err(RSignal::from)
-}
-
-pub(super) fn tapply_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // GNU tapply: the index is a vector or a list of vectors; each
-    // contributes a dimension whose levels come from factor levels
-    // or sorted-unique values. The result is an array filled
-    // column-major over the level combinations; empty combinations
-    // yield NA exactly as the oracle documents.
-    let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let x = operands[0];
-    let index = operands[1];
-    let fun = operands[2];
-    // GNU's ... forwarding exactly — every argument past FUN rides into
-    // each group application as a lazy promise exactly as the apply
-    // family arranges, tags preserved for the formal matching.
-    let mut extras: Vec<(ValueId, ValueId)> = Vec::new();
-    {
-        let mut cursor = args;
-        let mut position = 0usize;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            position += 1;
-            if position > 3 {
-                let lazy = r_core::eval::new_promise(heap, car, caller_env);
-                extras.push((lazy, tag));
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
-    }
-    let (index_cols, index_names): (Vec<ValueId>, Vec<String>) = match heap.object(index) {
-        Some(RObject::List(items)) => {
-            let names = match get_attrib(heap, interner, index, "names") {
-                Some(id) => string_vec(heap, interner, id),
-                None => Vec::new(),
-            };
-            (items.clone(), names)
-        }
-        _ => (vec![index], Vec::new()),
-    };
-    // Per-column levels and per-row level text.
-    let mut col_levels: Vec<Vec<String>> = Vec::new();
-    let mut col_texts: Vec<Vec<String>> = Vec::new();
-    for col in &index_cols {
-        let has_levels = get_attrib(heap, interner, *col, "levels").is_some();
-        let mut numeric_texts: Option<Vec<String>> = None;
-        let levels: Vec<String> = match get_attrib(heap, interner, *col, "levels") {
-            Some(id) => string_vec(heap, interner, id),
-            None => match heap.object(*col) {
-                // GNU coerces a non-factor index through the factor
-                // lattice: numeric values contribute sorted unique
-                // numeric levels, not character-sorted labels. This is
-                // load-bearing for regularize.values' match(x,x) index.
-                Some(RObject::Integer(codes)) => {
-                    let mut vals: Vec<i32> = codes
-                        .iter()
-                        .copied()
-                        .filter(|&v| v != r_core::object::NA_INTEGER)
-                        .collect();
-                    vals.sort_unstable();
-                    vals.dedup();
-                    numeric_texts = Some(
-                        codes
-                            .iter()
-                            .map(|&v| {
-                                if v == r_core::object::NA_INTEGER {
-                                    "\0NA".to_string()
-                                } else {
-                                    v.to_string()
-                                }
-                            })
-                            .collect(),
-                    );
-                    vals.iter().map(ToString::to_string).collect()
-                }
-                Some(RObject::Real(values)) => {
-                    let mut vals: Vec<f64> =
-                        values.iter().copied().filter(|v| !v.is_nan()).collect();
-                    vals.sort_by(f64::total_cmp);
-                    vals.dedup_by(|a, b| a.to_bits() == b.to_bits());
-                    numeric_texts = Some(
-                        values
-                            .iter()
-                            .map(|v| {
-                                if v.is_nan() {
-                                    "\0NA".to_string()
-                                } else {
-                                    v.to_string()
-                                }
-                            })
-                            .collect(),
-                    );
-                    vals.iter().map(|v| v.to_string()).collect()
-                }
-                _ => {
-                    let mut vals = string_vec(heap, interner, *col);
-                    vals.retain(|s| s != "\0NA");
-                    vals.sort();
-                    vals.dedup();
-                    vals
-                }
-            },
-        };
-        let is_factor = matches!(heap.object(*col), Some(RObject::Integer(_))) && has_levels;
-        let texts: Vec<String> = if is_factor {
-            match heap.object(*col) {
-                Some(RObject::Integer(codes)) => codes
-                    .iter()
-                    .map(|&c| {
-                        if c == r_core::object::NA_INTEGER {
-                            "\0NA".to_string()
-                        } else {
-                            levels.get((c - 1) as usize).cloned().unwrap_or_default()
-                        }
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            }
-        } else if let Some(texts) = numeric_texts {
-            texts
-        } else {
-            string_vec(heap, interner, *col)
-        };
-        col_levels.push(levels);
-        col_texts.push(texts);
-    }
-    let x_len = vector_length(heap, x).unwrap_or(0);
-    let dims: Vec<usize> = col_levels.iter().map(|l| l.len()).collect();
-    let total: usize = dims.iter().product();
-    let mut cell_results: Vec<Option<ValueId>> = vec![None; total];
-    for (flat, cell_result) in cell_results.iter_mut().enumerate() {
-        // Decode the flat index column-major: first dimension fastest.
-        let mut rem = flat;
-        let mut combo: Vec<usize> = Vec::with_capacity(dims.len());
-        for &d in &dims {
-            combo.push(rem % d.max(1));
-            rem /= d.max(1);
-        }
-        let positions: Vec<usize> = (0..x_len)
-            .filter(|&row| {
-                col_texts.iter().enumerate().all(|(j, texts)| {
-                    texts
-                        .get(row)
-                        .map(|t| t == &col_levels[j][combo[j]])
-                        .unwrap_or(false)
-                })
-            })
-            .collect();
-        if positions.is_empty() {
-            continue;
-        }
-        let sub = extract_positions(heap, interner, x, &positions)?;
-        let applied = apply_fun_to_extra(heap, interner, fun, sub, &extras, caller_env)?;
-        *cell_result = Some(applied);
-    }
-    // GNU's simplify lattice exactly — length-one atomic answers fold
-    // into an array of the common type exactly as simplify2array's type
-    // ladder arranges, empty combinations answering the type's missing
-    // arrangement; any other shape recedes to the list array.
-    let mut kind_rank: i32 = -1;
-    let mut scalar_ok = true;
-    for cell in &cell_results {
-        let rank = match heap.object(cell.unwrap_or(ValueId::NIL)) {
-            Some(RObject::Raw(v)) if v.len() == 1 => 0,
-            Some(RObject::Logical(v)) if v.len() == 1 => 1,
-            Some(RObject::Integer(v)) if v.len() == 1 => 2,
-            Some(RObject::Real(v)) if v.len() == 1 => 3,
-            Some(RObject::Complex(v)) if v.len() == 1 => 4,
-            Some(RObject::String(v)) if v.len() == 1 => 5,
-            _ if cell.is_none() => kind_rank.max(0),
-            _ => {
-                scalar_ok = false;
-                break;
-            }
-        };
-        // Empty cells ride the ladder without lifting it.
-        if cell.is_some() {
-            kind_rank = kind_rank.max(rank);
-        }
-    }
-    // GNU's empty arrangement exactly — FUN never running answers the
-    // logical NA array exactly as the array initializer arranges, the
-    // type ladder never engaging without a result to read.
-    let scalar_lattice = scalar_ok && kind_rank >= -1;
-    // GNU's list-array lattice exactly — when any group's answer is not a
-    // scalar numeric, the array is a list whose cells hold each group's
-    // full result exactly as GNU's vector("list") arrangement arranges,
-    // empty combinations staying NULL exactly as the lattice arranges.
-    if !scalar_lattice {
-        let cells: Vec<ValueId> = cell_results
-            .iter()
-            .map(|cell| cell.unwrap_or(ValueId::NIL))
-            .collect();
-        let values: ValueId = heap.alloc(RObject::List(cells));
-        let dn_inners: Vec<ValueId> = col_levels
-            .iter()
-            .map(|levels| {
-                let interned: Vec<r_core::intern::InternedStr> =
-                    levels.iter().map(|s| interner.intern_string(s)).collect();
-                heap.alloc(RObject::String(interned))
-            })
-            .collect();
-        let dn_list = heap.alloc(RObject::List(dn_inners));
-        let dn_list = if !index_names.is_empty() {
-            let nm: Vec<r_core::intern::InternedStr> = index_names
-                .iter()
-                .map(|s| interner.intern_string(s))
-                .collect();
-            let names_obj = heap.alloc(RObject::String(nm));
-            copy_with_attrib(heap, interner, dn_list, "names", names_obj).map_err(RSignal::from)?
-        } else {
-            dn_list
-        };
-        let dim_vec = heap.alloc(RObject::Integer(dims.iter().map(|&d| d as i32).collect()));
-        let with_dim =
-            copy_with_attrib(heap, interner, values, "dim", dim_vec).map_err(RSignal::from)?;
-        return copy_with_attrib(heap, interner, with_dim, "dimnames", dn_list)
-            .map_err(RSignal::from);
-    }
-    let na_i = r_core::object::NA_INTEGER;
-    let na_r = f64::from_bits(r_core::object::NA_REAL_BITS);
-    // Per-cell scalar extraction across the type ladder — empty
-    // combinations answer the kind's missing arrangement exactly as
-    // GNU's array initializer arranges.
-    let cell_scalar = |cell: &Option<ValueId>| -> (u8, i32, f64, (f64, f64), String) {
-        let mut out = (0u8, na_i, na_r, (na_r, na_r), "\0NA".to_string());
-        if let Some(id) = cell {
-            match heap.object(*id) {
-                Some(RObject::Raw(v)) if v.len() == 1 => {
-                    out.0 = v[0];
-                    out.1 = v[0] as i32;
-                    out.2 = v[0] as f64;
-                    out.3 = (v[0] as f64, 0.0);
-                    out.4 = (v[0] as f64).to_string();
-                }
-                Some(RObject::Logical(v)) if v.len() == 1 => {
-                    out.0 = if v[0] == na_i { 0 } else { v[0] as u8 };
-                    out.1 = v[0];
-                    out.2 = if v[0] == na_i { na_r } else { v[0] as f64 };
-                    out.3 = (out.2, 0.0);
-                    out.4 = if v[0] == na_i {
-                        "\0NA".to_string()
-                    } else if v[0] != 0 {
-                        "TRUE".to_string()
-                    } else {
-                        "FALSE".to_string()
-                    };
-                }
-                Some(RObject::Integer(v)) if v.len() == 1 => {
-                    out.0 = if v[0] == na_i { 0 } else { v[0] as u8 };
-                    out.1 = v[0];
-                    out.2 = if v[0] == na_i { na_r } else { v[0] as f64 };
-                    out.3 = (out.2, 0.0);
-                    out.4 = if v[0] == na_i {
-                        "\0NA".to_string()
-                    } else {
-                        v[0].to_string()
-                    };
-                }
-                Some(RObject::Real(v)) if v.len() == 1 => {
-                    out.0 = if v[0].is_nan() { 0 } else { v[0] as u8 };
-                    out.1 = if v[0].is_nan() { na_i } else { v[0] as i32 };
-                    out.2 = v[0];
-                    out.3 = (v[0], 0.0);
-                    out.4 = if v[0].is_nan() {
-                        "\0NA".to_string()
-                    } else {
-                        r_core::print::format_real(v[0])
-                    };
-                }
-                Some(RObject::Complex(v)) if v.len() == 1 => {
-                    out.2 = v[0].r;
-                    out.3 = (v[0].r, v[0].i);
-                    out.4 = r_core::print::format_real(v[0].r);
-                }
-                Some(RObject::String(v)) if v.len() == 1 => {
-                    out.4 = interner.string_text(v[0]).to_string();
-                }
-                _ => {}
-            }
-        }
-        out
-    };
-    let values: ValueId = if total == 0 {
-        // With no level combinations GNU's array initializer never sees a
-        // FUN result and the empty arranges as logical, not integer.
-        heap.alloc(RObject::Logical(Vec::new()))
-    } else {
-        let scalars: Vec<_> = cell_results.iter().map(cell_scalar).collect();
-        match if kind_rank < 0 { 1 } else { kind_rank } {
-            0 => heap.alloc(RObject::Raw(scalars.iter().map(|s| s.0).collect())),
-            1 => heap.alloc(RObject::Logical(scalars.iter().map(|s| s.1).collect())),
-            2 => heap.alloc(RObject::Integer(scalars.iter().map(|s| s.1).collect())),
-            3 => heap.alloc(RObject::Real(scalars.iter().map(|s| s.2).collect())),
-            4 => {
-                let items: Vec<r_core::object::RComplex> = scalars
-                    .iter()
-                    .map(|s| r_core::object::RComplex { r: s.3.0, i: s.3.1 })
-                    .collect();
-                heap.alloc(RObject::Complex(items))
-            }
-            _ => {
-                let items: Vec<r_core::intern::InternedStr> = scalars
-                    .iter()
-                    .map(|s| interner.intern_string(&s.4))
-                    .collect();
-                heap.alloc(RObject::String(items))
-            }
+            f64::from(i)
         }
     };
-    // dimnames: one character vector per dimension, the list itself
-    // named by the index list's names exactly as GNU.
-    let dn_inners: Vec<ValueId> = col_levels
-        .iter()
-        .map(|levels| {
-            if levels.is_empty() {
-                ValueId::NIL
-            } else {
-                let interned: Vec<r_core::intern::InternedStr> =
-                    levels.iter().map(|s| interner.intern_string(s)).collect();
-                heap.alloc(RObject::String(interned))
-            }
-        })
-        .collect();
-    let dn_list = heap.alloc(RObject::List(dn_inners));
-    let dn_list = if !index_names.is_empty() {
-        let nm: Vec<r_core::intern::InternedStr> = index_names
-            .iter()
-            .map(|s| interner.intern_string(s))
-            .collect();
-        let names_obj = heap.alloc(RObject::String(nm));
-        copy_with_attrib(heap, interner, dn_list, "names", names_obj).map_err(RSignal::from)?
-    } else {
-        dn_list
-    };
-    let dim_vec = heap.alloc(RObject::Integer(dims.iter().map(|&d| d as i32).collect()));
-    // GNU tapply returns an unclassed dimensioned vector: class() answers
-    // the implicit "array" class through dim alone, and a one-dimensional
-    // result reads names through dimnames[[1]]. Neither class nor names is
-    // materialized in the attribute chain.
-    let with_dim =
-        copy_with_attrib(heap, interner, values, "dim", dim_vec).map_err(RSignal::from)?;
-    copy_with_attrib(heap, interner, with_dim, "dimnames", dn_list).map_err(RSignal::from)
+    let complex = |r| RComplex { r, i: 0.0 };
+    match (out, value) {
+        (RObject::Logical(dst), Some(RObject::Logical(src)))
+        | (RObject::Integer(dst), Some(RObject::Logical(src) | RObject::Integer(src))) => {
+            dst.extend_from_slice(src)
+        }
+        (RObject::Real(dst), Some(RObject::Real(src))) => dst.extend_from_slice(src),
+        (RObject::Real(dst), Some(RObject::Logical(src) | RObject::Integer(src))) => {
+            dst.extend(src.iter().map(real))
+        }
+        (RObject::Complex(dst), Some(RObject::Complex(src))) => dst.extend_from_slice(src),
+        (RObject::Complex(dst), Some(RObject::Real(src))) => {
+            dst.extend(src.iter().copied().map(complex))
+        }
+        (RObject::Complex(dst), Some(RObject::Logical(src) | RObject::Integer(src))) => {
+            dst.extend(src.iter().map(real).map(complex))
+        }
+        (RObject::String(dst), Some(RObject::String(src))) => dst.extend_from_slice(src),
+        (RObject::Raw(dst), Some(RObject::Raw(src))) => dst.extend_from_slice(src),
+        (RObject::List(dst), Some(RObject::List(src))) => dst.extend_from_slice(src),
+        _ => return false,
+    }
+    true
 }
 
 pub(super) fn vapply_builtin(
@@ -2308,7 +1647,12 @@ pub(super) fn vapply_builtin(
     let template = force(heap, interner, template, "FUN.VALUE")?;
     let use_names = if names.is_some() {
         let value = force(heap, interner, names, "USE.NAMES")?;
-        !matches!(heap.object(value), Some(RObject::Logical(vals)) if vals.first() == Some(&0))
+        match coercion::scalar_as_logical(heap, interner, value) {
+            r_core::object::NA_INTEGER => {
+                return Err(EvalError::TypeError("invalid 'USE.NAMES' value").into());
+            }
+            i => i != 0,
+        }
     } else {
         true
     };
@@ -2324,111 +1668,107 @@ pub(super) fn vapply_builtin(
         cursor = cdr;
     }
     let (mut plan, count) = r_core::apply::ApplyElements::prepare(heap, interner, x, &roots)?;
-    let mut results: Vec<ValueId> = Vec::with_capacity(count);
-    let template_len = vector_length(heap, template).unwrap_or(1);
+    let template_len = heap
+        .object(template)
+        .and_then(r_core::altrep::vector_len)
+        .ok_or(EvalError::TypeError("'FUN.VALUE' must be a vector"))?;
+    let length = template_len
+        .checked_mul(count)
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    let mut output = vapply_buffer(heap, template, length)?;
+    let dimensions =
+        get_attrib(heap, interner, template, "dim").and_then(|id| match heap.object(id) {
+            Some(RObject::Integer(d)) if !d.is_empty() => Some(d.clone()),
+            _ => None,
+        });
+    let rows_attr = if dimensions.is_some() {
+        "dimnames"
+    } else {
+        "names"
+    };
+    let mut rows = if use_names {
+        get_attrib(heap, interner, template, rows_attr)
+    } else {
+        None
+    };
     for pos in 0..count {
         let element = plan.extract(heap, interner, pos)?;
         let result = roots.protect(apply_fun_to_extra(
             heap, interner, fun, element, &extras, caller_env,
         )?);
-        results.push(result);
-        let len = vector_length(heap, result).unwrap_or(1);
+        let len = match heap.object(result) {
+            Some(RObject::Nil) => 0,
+            Some(RObject::Pairlist { .. }) => raw_args(heap, result).len(),
+            _ if result == ValueId::NIL => 0,
+            _ => vector_length(heap, result).unwrap_or(1),
+        };
         if len != template_len {
             return Err(EvalError::Condition(format!(
-                "values must be length {template_len}, but FUN(X[[{}]]) result is length {len}",
+                "values must be length {template_len},\n but FUN(X[[{}]]) result is length {len}",
                 pos + 1
             ))
             .into());
         }
+        let value = materialize_operand(heap, result)?;
+        if !vapply_append(&mut output, heap.object(value)) {
+            return Err(EvalError::Condition(format!(
+                "values must be type '{}',\n but FUN(X[[{}]]) result is type '{}'",
+                types::type_name(heap, template),
+                pos + 1,
+                types::type_name(heap, value)
+            ))
+            .into());
+        }
+        if pos == 0 && use_names && rows.is_none() {
+            rows = get_attrib(heap, interner, value, rows_attr);
+        }
     }
-    let names = get_attrib(heap, interner, x, "names");
-    // simplify2array's column-major lattice exactly: every application
-    // contributes one column of template_len rows; a scalar template
-    // remains a plain vector while longer templates carry
-    // c(template length, length(X)) dimensions.
-    let mut combined: ValueId = match heap.object(template) {
-        Some(RObject::String(_)) => {
-            let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-            for &result in &results {
-                out.extend(strings_of_value(heap, interner, result).map_err(RSignal::from)?);
-            }
-            heap.alloc(RObject::String(out))
-        }
-        Some(RObject::Integer(_)) => {
-            let mut out: Vec<i32> = Vec::new();
-            for &result in &results {
-                match heap.object(result) {
-                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-                        out.extend(vals.iter().copied())
-                    }
-                    Some(RObject::Real(vals)) => out.extend(vals.iter().map(|v| {
-                        if v.is_nan() {
-                            r_core::object::NA_INTEGER
-                        } else {
-                            *v as i32
-                        }
-                    })),
-                    _ => out.extend(std::iter::repeat_n(
-                        r_core::object::NA_INTEGER,
-                        template_len,
-                    )),
-                }
-            }
-            heap.alloc(RObject::Integer(out))
-        }
-        Some(RObject::Logical(_)) => {
-            let mut out: Vec<i32> = Vec::new();
-            for &result in &results {
-                out.extend(logicals_of_value(heap, result).map_err(RSignal::from)?);
-            }
-            heap.alloc(RObject::Logical(out))
-        }
-        _ => {
-            let mut out: Vec<f64> = Vec::new();
-            for &result in &results {
-                out.extend(numeric_vector(heap, result));
-            }
-            heap.alloc(RObject::Real(out))
-        }
-    };
-    let x_len = results.len();
-    let matrix_shaped = template_len != 1 && (x_len > 0 || template_len > 1);
-    let col_names = if use_names {
-        let iter_names = iteration_names_impl(heap, interner, x, true);
-        if !iter_names.is_empty() && iter_names.len() == x_len {
-            let interned: Vec<_> = iter_names
-                .iter()
-                .map(|n| interner.intern_string(n))
-                .collect();
-            Some(heap.alloc(RObject::String(interned)))
-        } else {
-            names.filter(|&nm| vector_length(heap, nm).unwrap_or(0) == x_len)
-        }
+    let cols = if use_names {
+        get_attrib(heap, interner, x, "names")
+            .or_else(|| matches!(heap.object(x), Some(RObject::String(_))).then_some(x))
     } else {
         None
     };
-    if matrix_shaped {
-        let dim = heap.alloc(RObject::Integer(vec![template_len as i32, x_len as i32]));
-        combined = copy_with_attrib(heap, interner, combined, "dim", dim).map_err(RSignal::from)?;
-        let row_names = get_attrib(heap, interner, template, "names")
-            .or_else(|| {
-                results
-                    .iter()
-                    .find_map(|&r| get_attrib(heap, interner, r, "names"))
-            })
-            .filter(|&nm| vector_length(heap, nm).unwrap_or(0) == template_len);
-        if row_names.is_some() || col_names.is_some() {
-            let dn = heap.alloc(RObject::List(vec![
-                row_names.unwrap_or(ValueId::NIL),
-                col_names.unwrap_or(ValueId::NIL),
-            ]));
-            combined = copy_with_attrib(heap, interner, combined, "dimnames", dn)
-                .map_err(RSignal::from)?;
+    let mut attributes = Vec::new();
+    if template_len == 1 {
+        if let Some(names) = cols {
+            attributes.push(("names".to_string(), names));
         }
-        Ok(combined)
-    } else if let Some(nm) = col_names {
-        copy_with_attrib(heap, interner, combined, "names", nm).map_err(RSignal::from)
     } else {
-        Ok(combined)
+        let array = dimensions.is_some();
+        let mut dims = dimensions.unwrap_or_else(|| vec![template_len as i32]);
+        let rank = dims.len();
+        dims.push(count as i32);
+        attributes.push(("dim".to_string(), heap.alloc(RObject::Integer(dims))));
+        if cols.is_some() || rows.is_some() {
+            let mut labels = vec![ValueId::NIL; rank + 1];
+            if let Some(row) = rows {
+                if array {
+                    let Some(RObject::List(parts)) = heap
+                        .object(row)
+                        .filter(|obj| r_core::altrep::vector_len(obj) == Some(rank))
+                    else {
+                        return Err(EvalError::Condition(format!(
+                            "dimnames(<value>) is neither NULL nor list of length {rank}"
+                        ))
+                        .into());
+                    };
+                    labels[..rank].copy_from_slice(parts);
+                } else {
+                    labels[0] = row;
+                }
+            }
+            labels[rank] = cols.unwrap_or(ValueId::NIL);
+            attributes.push(("dimnames".to_string(), heap.alloc(RObject::List(labels))));
+        }
     }
+    let attrib = arithmetic::build_attribute_chain(heap, interner, &attributes);
+    heap.check_allocation(r_core::heap::payload_estimate(&output), 1)?;
+    let combined = heap.alloc(output);
+    if attrib != ValueId::NIL
+        && let Some(slot) = heap.get_mut(combined)
+    {
+        slot.attrib = attrib;
+    }
+    Ok(combined)
 }

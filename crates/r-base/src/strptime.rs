@@ -108,7 +108,7 @@ fn read_int(input: &[u8], pos: usize, max_digits: usize) -> Option<(i64, usize)>
 
 /// Scan one input string against the format exactly as glibc's directive
 /// loop arranges. None answers the all-NA row.
-fn scan(input: &str, format: &str) -> Option<Raw> {
+fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
     let inp = input.as_bytes();
     let fmt = format.as_bytes();
     let mut raw = Raw::default();
@@ -143,7 +143,12 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
                     ip += 1;
                 }
                 b'Y' => {
-                    let (v, n) = read_int(inp, ip, 8)?;
+                    // Rstrptime.h reads at most four year digits, including
+                    // in separator-free dates such as %Y%m%d.
+                    while inp.get(ip) == Some(&b' ') {
+                        ip += 1;
+                    }
+                    let (v, n) = read_int(inp, ip, 4)?;
                     raw.year = Some(v);
                     ip += n;
                 }
@@ -262,30 +267,28 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
                     }
                 }
                 b'z' => {
-                    // RFC-822/GNU forms exactly: ±HHMM, ±HH:MM, or a bare Z.
-                    if ip < inp.len() && (inp[ip] == b'Z' || inp[ip] == b'z') {
-                        raw.gmtoff = Some(0);
+                    // GNU Rstrptime.h accepts only signed RFC 822 offsets.
+                    while inp.get(ip) == Some(&b' ') {
                         ip += 1;
-                    } else if ip < inp.len() && (inp[ip] == b'+' || inp[ip] == b'-') {
-                        let sign = if inp[ip] == b'-' { -1i64 } else { 1i64 };
-                        ip += 1;
-                        let (hh, n1) = read_int(inp, ip, 2)?;
-                        ip += n1;
-                        let mm: i64;
-                        if ip < inp.len() && inp[ip] == b':' {
-                            ip += 1;
-                            let (m, n2) = read_int(inp, ip, 2)?;
-                            mm = m;
-                            ip += n2;
-                        } else {
-                            let (m, n2) = read_int(inp, ip, 2).unwrap_or((0, 0));
-                            mm = m;
-                            ip += n2;
-                        }
-                        raw.gmtoff = Some(sign * (hh * 3600 + mm * 60));
-                    } else {
+                    }
+                    let sign = match inp.get(ip)? {
+                        b'+' => 1,
+                        b'-' => -1,
+                        _ => return None,
+                    };
+                    let (hhmm, digits) = read_int(inp, ip + 1, 4)?;
+                    if digits != 4 || hhmm % 100 >= 60 {
                         return None;
                     }
+                    if hhmm > 1400 {
+                        warnings.push("values for %z outside +/-1400 are an error".to_string());
+                        return None;
+                    }
+                    // R truncates minutes to hundredths of an hour before
+                    // converting to seconds. For example, +0001 means 36s.
+                    let hundredths = (hhmm / 100) * 100 + (hhmm % 100) * 50 / 30;
+                    raw.gmtoff = Some(sign * hundredths * 36);
+                    ip += 5;
                 }
                 b'n' | b't' => {
                     while ip < inp.len() && inp[ip].is_ascii_whitespace() {
@@ -745,10 +748,6 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     // the element's integer gmtoff, while a non-UTC target leaves the zone
     // component empty exactly as GNU's strptime lattice arranges.
     if let Some(off) = raw.gmtoff {
-        if off.abs() > 14 * 3600 {
-            warnings.push("values for %z outside +/-1400 are an error".to_string());
-            return invalid;
-        }
         if has_date {
             let days = r_core::civil::days_from_civil(
                 year.unwrap(),
@@ -1467,12 +1466,16 @@ pub fn strptime_rows_collect(
         .map(|d| d.as_secs_f64())
         .unwrap_or_default();
     let today = ((now + tz_offset_at(zone, now)) / 86400.).floor() as i64;
-    inputs
-        .iter()
-        .enumerate()
-        .map(|(i, text)| {
+    // GNU do_strptime recycles both operands. An empty input stays
+    // empty even when several formats are supplied.
+    if inputs.is_empty() || formats.is_empty() {
+        return Vec::new();
+    }
+    (0..inputs.len().max(formats.len()))
+        .map(|i| {
+            let text = &inputs[i % inputs.len()];
             let fmt = &formats[i % formats.len()];
-            match scan(text, fmt) {
+            match scan(text, fmt, warnings) {
                 Some(raw) => reconcile(&raw, today, warnings, zone),
                 None => reconcile(&Raw::default(), today, warnings, zone),
             }
@@ -1531,7 +1534,7 @@ mod tests {
 
     #[test]
     fn clock_only_uses_civil_day() {
-        let raw = scan("13:45:30", "%H:%M:%S").expect("clock scan");
+        let raw = scan("13:45:30", "%H:%M:%S", &mut Vec::new()).expect("clock scan");
         for (y, m, d) in [(2024, 12, 31), (2025, 1, 1)] {
             let today = r_core::civil::days_from_civil(y, m, d);
             let broken = reconcile(&raw, today, &mut Vec::new(), "UTC");
@@ -1599,7 +1602,12 @@ mod tests {
 
     #[test]
     fn percent_z_reconverts_into_the_target_zone() {
-        let raw = scan("2024-01-15 12:00:00 +0200", "%Y-%m-%d %H:%M:%S %z").expect("%z scan");
+        let raw = scan(
+            "2024-01-15 12:00:00 +0200",
+            "%Y-%m-%d %H:%M:%S %z",
+            &mut Vec::new(),
+        )
+        .expect("%z scan");
         let row = reconcile(&raw, 0, &mut Vec::new(), "America/New_York");
         assert_eq!((row.hour, row.min), (5, 0));
         assert_eq!(row.gmtoff, 7200.0);

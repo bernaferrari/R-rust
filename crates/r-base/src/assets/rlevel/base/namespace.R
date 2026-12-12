@@ -226,10 +226,46 @@ requireNamespace <- function (package, ..., quietly = FALSE)
     invisible(res)
 }
 
+getNamespaceUsers <- function(ns) {
+    nsname <- getNamespaceName(asNamespace(ns))
+    users <- character()
+    for (n in loadedNamespaces()) {
+        inames <- names(getNamespaceImports(n))
+        if (match(nsname, inames, 0L))
+            users <- c(n, users)
+    }
+    users
+}
+
 unloadNamespace <- function(ns) {
+    if (!is.character(ns) && !is.environment(ns)) return(invisible(NULL))
     name <- if (is.character(ns)) ns[1L] else getNamespaceName(ns)
+    if (!(name %in% loadedNamespaces())) return(invisible(NULL))
+    if (name == "base") stop("operation not allowed on base namespace")
+    ns <- asNamespace(ns)
     pos <- match(paste0("package:", name), search())
     if (!is.na(pos)) detach(pos = pos)
+    # A predecoded namespace has no fresh initializer. Only retire namespaces
+    # the session can rebuild, keeping the other packages' detach behavior.
+    if (!.Internal(rportCanUnloadNamespace(ns))) return(invisible(NULL))
+    users <- getNamespaceUsers(ns)
+    if (length(users))
+        stop(gettextf("namespace %s is imported by %s so cannot be unloaded",
+                      sQuote(name), paste(sQuote(users), collapse = ", ")),
+             domain = NA)
+    nspath <- .getNamespaceInfo(ns, "path")
+    for (fun in rev(getHook(packageEvent(name, "onUnload"))))
+        try(fun(name, nspath))
+    fun <- ns[[".onUnload"]]
+    if (!is.null(fun)) {
+        res <- tryCatch(fun(nspath), error = identity)
+        if (inherits(res, "error"))
+            warning(gettextf("%s failed in %s() for '%s', details:\n  call: %s\n  error: %s",
+                             ".onUnload", "unloadNamespace", name,
+                             deparse(conditionCall(res))[1L], conditionMessage(res)),
+                    call. = FALSE, domain = NA)
+    }
+    if (identical(ns, .getNamespace(name))) .Internal(unregisterNamespace(name))
     invisible(NULL)
 }
 

@@ -1643,6 +1643,7 @@ pub(crate) fn load_grid_namespace(
         .namespace_runtime
         .entry("grid".to_owned())
         .or_default();
+    runtime.rebuild_on_unload = true;
     runtime.namespace_env = Some(ns);
     runtime.exports_env = Some(exports);
     heap.register_loaded_namespace("grid", ns);

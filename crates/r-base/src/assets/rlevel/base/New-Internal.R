@@ -30,6 +30,7 @@ encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
 ## GNU verbatim from src/library/base/R/New-Internal.R — thin .Internal
 ## wrappers whose closures carry GNU's exact argument matching.
 atan2 <- function(y, x) .Internal(atan2(y, x))
+Cstack_info <- function() .Internal(Cstack_info())
 
 .row <- function(dim) {
     d <- as.integer(dim)

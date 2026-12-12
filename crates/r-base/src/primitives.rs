@@ -7,7 +7,7 @@ mod apply;
 pub use apply::{
     apply_family, apply_fun_multi, apply_fun_to, apply_fun_to_extra, apply_sequence_elements,
     asplit_impl, filter_primitive, map_primitive, mapply_primitive, negate_primitive,
-    negation_body, reduce_primitive, simplify_sapply,
+    negation_body, simplify_sapply,
 };
 
 mod arithmetic;
@@ -316,7 +316,7 @@ use primitive_ids::{
     ASPLIT, ASSIGN, ASSIGN_FN, AT_ASSIGN, AT_OP, ATAN, ATAN2, ATANH, ATTACH, ATTR, ATTR_ASSIGN,
     ATTRIBUTES, ATTRIBUTES_ASSIGN, AVE, AXIS_FN, BACKSOLVE, BARPLOT, BASEENV, BASENAME, BESSEL_I,
     BESSEL_J, BESSEL_K, BESSEL_Y, BETA, BINDING_IS_ACTIVE, BINDING_IS_LOCKED, BINDTEXTDOMAIN,
-    BODY_FN, BOX_FN, BOXPLOT, BOXPLOT_STATS, BRACE, BREAK, BROWSER_FN, BUILTINS, BY_FN, BZFILE,
+    BODY_FN, BOX_FN, BOXPLOT, BOXPLOT_STATS, BRACE, BREAK, BROWSER_FN, BUILTINS, BZFILE,
     C_PKG_DEP_SCAN, CACHE_CLASS, CALL_FN, CAPABILITIES, CAPTURE_OUTPUT, CAT, CBIND, CEILING,
     CHAR_TO_RAW, CHARACTER_CTOR, CHAREXPAND, CHARMATCH, CHARTR, CHOOSE, CLASS, CLASS_ASSIGN,
     CLOSE_FN, CM_COLORS, COL_FN, COLMEANS, COLNAMES, COLNAMES_ASSIGN, COLON, COLORS_FN, COLOURS_FN,
@@ -357,7 +357,7 @@ use primitive_ids::{
     MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS, NCHAR, NCOL, NCOL_FN, NE, NEGATE,
     NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT, NROW, NROW_FN,
     NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT, OPTIONS_FN,
-    OR, ORDER_FN, ORDERED_FN, OUTER, PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN, PARENT_ENV,
+    OR, ORDER_FN, ORDERED_FN, PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN, PARENT_ENV,
     PARENT_ENV_SET, PARENT_FRAME, PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY,
     PCHISQ, PCRE_CONFIG, PDF_FN, PEXP, PF, PGAMMA, PGEOM, PIE_FN, PIPE_FN, PLOT_FN, PLOT_NEW,
     PLOT_WINDOW, PMATCH, PMAX, PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN, POLYGON_FN, POLYROOT,
@@ -367,32 +367,31 @@ use primitive_ids::{
     QGAMMA, QGEOM, QNBINOM, QNORM, QPOIS, QR_APPLY, QR_FACTOR, QSORT, QT, QUANTILE, QUNIF, QUOTE,
     QWEIBULL, R_VERSION_FN, R2DTABLE, RADIXSORT, RAINBOW, RANGE_FN, RANK_FN, RASTER_IMAGE,
     RAW_CTOR, RAWCONNECTION, RAWCONNECTION_VALUE, RAWTOCHAR, RBETA, RBIND, RBINOM, RCAUCHY, RCHISQ,
-    RE_C, READ_RDS, READBIN, READCHAR, READLINES, RECT_FN, REDUCE_FN, REG_FINALIZER, REGEXEC,
-    REGEXPR, RELEVEL, REP, REP_INT, REP_LEN, REPEAT, REQUIRE, RESTART_DESCRIPTION, RETRACEMEM,
-    RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM, RHYPER, RLNORM, RLOGIS, RM,
-    RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET, ROWMEANS, ROWNAMES,
-    ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE, RPORT_ISNAMESPACELOADED,
-    RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION, RSMIRNOV, RT, RUG_FN,
-    RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN, SEARCHPATHS,
-    SEGMENTS_FN, SEQ, SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE, SET_SEED, SETCLASS,
-    SETDIFF, SETEQUAL, SETERRMESSAGE, SETNAMES, SETWD, SHORT_AND, SHORT_OR, SIGN, SIGNIF, SIN,
-    SINGLE, SINH, SINK, SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST,
-    SORTED_FPASS, SOURCE, SPLINE_EVAL, SPLINE_FIT, SPLIT, SPRINTF, SQRT, STANDARDGENERIC,
-    STARTSWITH, STDERR_CONN, STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP, STOPIFNOT, STORAGE_MODE,
-    STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRUCTURE, STRWRAP, SUB, SUB_FN, SUBSET,
-    SUBSET_ASSIGN, SUBSET2_ASSIGN, SUBSTITUTE_FN, SUBSTR, SUM, SUMMARY_FN, SUPERASSIGN,
-    SUPPRESS_MESSAGES, SUPPRESS_WARNINGS, SVD_FACTOR, SVG_FN, SWITCH, SYS_CALL, SYS_CHMOD,
-    SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE, SYS_GETPID, SYS_INFO,
-    SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK, SYS_SETENV, SYS_SETLOCALE, SYS_SOURCE,
-    SYS_TIME, SYS_UMASK, SYS_UNSETENV, SYS_WHICH, SYSTEM, SYSTEM_FILE, SYSTEM_TIME, SYSTEM2, TABLE,
-    TABULATE, TAIL_FN, TAILCALL, TAN, TANH_F, TANPI, TAPPLY, TCROSSPROD, TEMPDIR, TEMPFILE,
-    TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS, TOSTRING, TOUPPER, TRACEMEM,
-    TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART, TRYCATCH, TSP, TSP_ASSIGN,
-    TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST, UNLOCK_BINDING, UNNAME,
-    UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC, VALIDOBJECT, VALIDUTF8,
-    VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEIGHTED_MEAN, WHICH, WHICH_MAX, WHICH_MIN, WHILE,
-    WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE, WRAP_META, WRITEBIN, WRITECHAR,
-    WRITELINES, XTABS, XTFRM, XZFILE,
+    RE_C, READ_RDS, READBIN, READCHAR, READLINES, RECT_FN, REG_FINALIZER, REGEXEC, REGEXPR,
+    RELEVEL, REP, REP_INT, REP_LEN, REPEAT, REQUIRE, RESTART_DESCRIPTION, RETRACEMEM, RETURN, REV,
+    REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM, RHYPER, RLNORM, RLOGIS, RM, RNBINOM, RNGKIND,
+    RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET, ROWMEANS, ROWNAMES, ROWNAMES_ASSIGN, ROWSUMS,
+    RPOIS, RPORT_ATTACHNAMESPACE, RPORT_ISNAMESPACELOADED, RPORT_LOADEDNAMESPACES,
+    RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION, RSMIRNOV, RT, RUG_FN, RUNIF, RWEIBULL, SAMPLE,
+    SAMPLE_INT, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN, SEARCHPATHS, SEGMENTS_FN, SEQ, SEQ_ALONG,
+    SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE, SET_SEED, SETCLASS, SETDIFF, SETEQUAL, SETERRMESSAGE,
+    SETNAMES, SETWD, SHORT_AND, SHORT_OR, SIGN, SIGNIF, SIN, SINGLE, SINH, SINK, SINK_NUMBER,
+    SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST, SORTED_FPASS, SOURCE, SPLINE_EVAL,
+    SPLINE_FIT, SPLIT, SPRINTF, SQRT, STANDARDGENERIC, STARTSWITH, STDERR_CONN, STDIN_CONN,
+    STDOUT_CONN, STEM, STL_FIT, STOP, STOPIFNOT, STORAGE_MODE, STORAGE_MODE_ASSIGN, STRIPCHART,
+    STRPTIME, STRSPLIT, STRUCTURE, STRWRAP, SUB, SUB_FN, SUBSET, SUBSET_ASSIGN, SUBSET2_ASSIGN,
+    SUBSTITUTE_FN, SUBSTR, SUM, SUMMARY_FN, SUPERASSIGN, SUPPRESS_MESSAGES, SUPPRESS_WARNINGS,
+    SVD_FACTOR, SVG_FN, SWITCH, SYS_CALL, SYS_CHMOD, SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV,
+    SYS_GETLOCALE, SYS_GETPID, SYS_INFO, SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK,
+    SYS_SETENV, SYS_SETLOCALE, SYS_SOURCE, SYS_TIME, SYS_UMASK, SYS_UNSETENV, SYS_WHICH, SYSTEM,
+    SYSTEM_FILE, SYSTEM_TIME, SYSTEM2, TABLE, TABULATE, TAIL_FN, TAILCALL, TAN, TANH_F, TANPI,
+    TCROSSPROD, TEMPDIR, TEMPFILE, TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS,
+    TOSTRING, TOUPPER, TRACEMEM, TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART,
+    TRYCATCH, TSP, TSP_ASSIGN, TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST,
+    UNLOCK_BINDING, UNNAME, UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC,
+    VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEIGHTED_MEAN, WHICH,
+    WHICH_MAX, WHICH_MIN, WHILE, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE,
+    WRAP_META, WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM, XZFILE,
 };
 use primitive_ids::{
     BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX,
@@ -1294,7 +1293,6 @@ fn call_delegated_primitive(
         RUNIF => runif_primitive(heap, interner, args, caller_env),
         RNORM => rnorm_primitive(heap, interner, args, caller_env),
         FILTER_FN => filter_primitive(heap, interner, args, caller_env),
-        REDUCE_FN => reduce_primitive(heap, interner, args, caller_env),
         MAPPLY => mapply_primitive(heap, interner, args, caller_env),
         VAR_COV => cov_primitive(heap, interner, args, caller_env),
         COR_FN => cor_primitive(heap, interner, args, caller_env),
@@ -2273,6 +2271,23 @@ fn call_primitive_cold(
                                         interner.intern_string(name.as_deref().unwrap_or("\0NA"));
                                     return Ok(heap.alloc(RObject::String(vec![name])));
                                 }
+                                "rportCanUnloadNamespace" => {
+                                    let ns =
+                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
+                                    let supported =
+                                        heap.packages.namespace_runtime.values().any(|runtime| {
+                                            runtime.rebuild_on_unload
+                                                && runtime.namespace_env == Some(ns)
+                                        });
+                                    return Ok(
+                                        heap.alloc(RObject::Logical(vec![i32::from(supported)]))
+                                    );
+                                }
+                                "unregisterNamespace" => {
+                                    return packages::unregister_namespace(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "getRegisteredNamespace" => {
                                     let value =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
@@ -3035,7 +3050,6 @@ fn call_primitive_cold(
         }
         PAIRLIST_CTOR => evaluation::pairlist_ctor_builtin(heap, interner, args, caller_env),
         AS_PAIRLIST => evaluation::as_pairlist_builtin(heap, interner, args, caller_env),
-        OUTER => matrix::outer_builtin(heap, interner, args, caller_env),
         ON_EXIT => evaluation::on_exit_builtin(heap, interner, args, caller_env),
         PrimitiveId::REFCNT => evaluation::refcnt_builtin(heap, interner, args, caller_env),
         PrimitiveId::ADDRESS => evaluation::address_builtin(heap, interner, args, caller_env),
@@ -3163,7 +3177,7 @@ fn call_primitive_cold(
             ];
             named_list(heap, interner, entries)
         }
-        CSTACK_INFO => evaluation::cstack_info_builtin(heap, interner),
+        CSTACK_INFO => evaluation::cstack_info_builtin(heap, interner, args, caller_env),
         EXTSOFTVERSION => system::extsoftversion_builtin(heap, interner),
         GCTORTURE | GCTORTURE2 => {
             options::gctorture_builtin(heap, interner, args, caller_env, id == GCTORTURE2)
@@ -3204,7 +3218,6 @@ fn call_primitive_cold(
         CUT => factor::cut_builtin(heap, interner, args, caller_env),
         DATE_FN => datetime::date_builtin(heap, interner),
         CAPABILITIES => system::capabilities_builtin(heap, interner, args, caller_env),
-        BY_FN => apply::by_builtin(heap, interner, args, caller_env),
         BROWSER_FN => {
             // Headless browser(): validate formal argument names like GNU's
             // do_browser matchArgs, then act as a no-op without a tty.
@@ -3419,7 +3432,6 @@ fn call_primitive_cold(
         CAPTURE_OUTPUT => connections::capture_output_builtin(heap, interner, args, caller_env),
         ROW_NAMES => dataframe::row_names_builtin(heap, interner, args, caller_env),
         ROW_NAMES_SET => dataframe::row_names_set_builtin(heap, interner, args, caller_env),
-        TAPPLY => apply::tapply_builtin(heap, interner, args, caller_env),
         VAPPLY => apply::vapply_builtin(heap, interner, args, caller_env),
         AS_POSIXCT => datetime::as_posixct_builtin(heap, interner, args, caller_env),
         PROC_TIME => system::proc_time_builtin(heap, interner),
@@ -3450,7 +3462,6 @@ fn call_primitive_cold(
         RUNIF => runif_primitive(heap, interner, args, caller_env),
         RNORM => rnorm_primitive(heap, interner, args, caller_env),
         FILTER_FN => filter_primitive(heap, interner, args, caller_env),
-        REDUCE_FN => reduce_primitive(heap, interner, args, caller_env),
         MAPPLY => mapply_primitive(heap, interner, args, caller_env),
         VAR_COV => cov_primitive(heap, interner, args, caller_env),
         COR_FN => cor_primitive(heap, interner, args, caller_env),
@@ -3758,6 +3769,7 @@ fn call_primitive_cold(
                     }
                     ("stats", "ARIMA_CSS") => arima_css_native_adapter(heap, interner, &values),
                     ("stats", "TSconv") => tsconv_native_adapter(heap, interner, &values),
+                    ("stats", "SWilk") => htest_native::swilk(heap, interner, &values, caller_env),
                     ("stats", "pKendall") => htest_native::p_kendall(heap, &values),
                     ("stats", "d2x2xk") => htest_native::d2x2xk(heap, &values),
                     ("stats", "pRho") => htest_native::p_rho(heap, &values),

@@ -9,6 +9,23 @@ use super::rendering::render_scene_to_png;
 use super::types::PureSession;
 
 impl PureSession {
+    fn begin_capture(&mut self) -> HostDeviceSuspension {
+        let suspended = suspend_file_device(&mut self.session.heap);
+        r_base::primitives::sync_device_bindings(
+            &mut self.session.heap,
+            &mut self.session.interner,
+        );
+        suspended
+    }
+
+    fn end_capture(&mut self, suspended: HostDeviceSuspension) {
+        reconcile_host_file_device(&mut self.session.heap, suspended);
+        r_base::primitives::sync_device_bindings(
+            &mut self.session.heap,
+            &mut self.session.interner,
+        );
+    }
+
     /// Install the device raster geometry exactly as an embedder's
     /// surface resize does — the layout cascade and the scene both
     /// recompute against the new page.
@@ -78,8 +95,8 @@ impl PureSession {
             ));
         }
         let canvas_cap = self.canvas_payload_cap(width, height)?;
+        let suspended = self.begin_capture();
         let heap = &mut self.session.heap;
-        let suspended = suspend_file_device(heap);
         if suspended.file_device().is_some()
             || heap.graphics.scene().dimensions() != (width, height)
         {
@@ -104,7 +121,7 @@ impl PureSession {
         // returns exactly as the old world's event dispatch revalidated
         // the device after every callback — the embedder's surface
         // replacement must not strand the user's open device.
-        reconcile_host_file_device(&mut self.session.heap, suspended);
+        self.end_capture(suspended);
         // The facade's interactive contract exactly: evaluation that
         // errors after producing output or drawing answers the
         // error-with-output shape, never a silent fold — graphics may
@@ -147,7 +164,7 @@ impl PureSession {
             ));
         }
         let canvas_cap = self.canvas_payload_cap(width, height)?;
-        let suspended = suspend_file_device(&mut self.session.heap);
+        let suspended = self.begin_capture();
         self.session
             .heap
             .graphics
@@ -171,7 +188,7 @@ impl PureSession {
                     )
                 }),
         };
-        reconcile_host_file_device(&mut self.session.heap, suspended);
+        self.end_capture(suspended);
         outcome
     }
 
@@ -191,7 +208,7 @@ impl PureSession {
         if u64::from(width) * u64::from(height) > 16_777_216 {
             return Err("plot exceeds 16M-pixel limit".to_string());
         }
-        let suspended = suspend_file_device(&mut self.session.heap);
+        let suspended = self.begin_capture();
         self.session
             .heap
             .graphics
@@ -205,7 +222,7 @@ impl PureSession {
             Ok(_) if scene.operations().len() > before => Ok(scene.clone()),
             Ok(_) => Err("evaluation drew no plot".to_string()),
         };
-        reconcile_host_file_device(&mut self.session.heap, suspended);
+        self.end_capture(suspended);
         outcome
     }
 
@@ -226,8 +243,7 @@ impl PureSession {
         // finalizer transcript is drained and discarded here — finalizer
         // side effects are the observable contract.
         let _ = self.session.run_exit_finalizers();
-        let suspended = suspend_file_device(&mut self.session.heap);
-        if let Some(device) = suspended.file_device() {
+        if let Some(device) = r_core::graphics::state::take_file_device(&mut self.session.heap) {
             // Teardown has no error channel exactly as process exit does
             // not: the close contract is to make the same best-effort
             // close-then-write attempt dev.off() would have made.

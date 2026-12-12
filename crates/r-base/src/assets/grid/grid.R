@@ -173,3 +173,19 @@ grid.pretty <- function(range, n = 5) {
     ap <- grDevices:::.axisPars(range, FALSE, n)
     seq.int(ap$axp[1L], ap$axp[2L], length.out = ap$n + 1L)
 }
+
+# This embedded namespace has no package directory or dynamic library.
+.__NAMESPACE__. <- new.env(parent = emptyenv())
+.__NAMESPACE__.$spec <- c(name = "grid", version = as.character(getRversion()))
+.__NAMESPACE__.$path <- ""
+.__NAMESPACE__.$imports <- list(base = TRUE,
+    grDevices = c(graphics.off = "graphics.off", .axisPars = ".axisPars"))
+
+.onUnload <- function(libpath) {
+    # GNU grid/R/zzz.R checks even closed device slots. Their saved
+    # display lists must not be replayed against a new grid namespace.
+    if (length(.Devices) > 1L)
+        warning("shutting down all devices when unloading 'grid' namespace",
+                call. = FALSE)
+    grDevices::graphics.off()
+}

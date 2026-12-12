@@ -69,14 +69,15 @@ summary.default <- function (object, ..., digits, quantile.type = 7,
     }
     else if (is.recursive(object) && !is.language(object) && (n <- length(object))) {
         sumry <- array("", c(n, 3L), list(names(object), c("Length", "Class", "Mode")))
-        same.mode <- identical(object, eval.parent(object))
+        ll <- numeric(n)
         for (i in 1L:n) {
             ii <- object[[i]]
-            iclass <- class(ii)
-            sumry[i, 1L] <- length(ii)
+            iclass <- oldClass(ii)
+            ll[i] <- length(ii)
             sumry[i, 2L] <- if (length(iclass)) iclass[1L] else "-none-"
             sumry[i, 3L] <- mode(ii)
         }
+        sumry[, 1L] <- format(as.integer(ll))
         sumry
     }
     else c(Length = length(object), Class = class(object)[1L], Mode = mode(object))

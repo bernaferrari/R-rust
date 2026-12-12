@@ -2303,93 +2303,60 @@ pub fn strsplit_primitive(
     Ok(heap.alloc(RObject::List(elements)))
 }
 
-/// make.names(x) — GNU's syntactic-name construction exactly: invalid
-/// characters map to dots, leading digits or leading-dot-digit gain an
-/// X prefix, reserved words gain a trailing dot.
+/// The .Internal receives the already-dispatched character vector and
+/// allow_ flag. The R wrapper handles ordering and calls make.unique.
 pub fn make_names_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let inputs = match heap.object(operands[0]) {
-        Some(RObject::String(values)) => values.clone(),
-        _ => Vec::new(),
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
+    let Some(RObject::String(inputs)) = heap.object(operands[0]) else {
+        return Err(EvalError::TypeError("non-character names").into());
     };
-    let unique = has_true_tag(heap, interner, args, caller_env, "unique");
-    // GNU's allow_ lattice exactly — underscore invalid when the flag
-    // clears exactly as do_makenames arranges.
-    let allow_underscore = !args_has_false_tag(heap, interner, args, caller_env, "allow_");
-    let originals: Vec<String> = inputs
-        .iter()
-        .map(|v| interner.string_text(*v).to_string())
-        .collect();
-    let transformed = make_names_texts(&originals, unique, allow_underscore);
-    let out: Vec<r_core::intern::InternedStr> = transformed
-        .iter()
-        .map(|t| interner.intern_string(t))
-        .collect();
+    let len = inputs.len();
+    let allow = super::coercion::scalar_as_logical(heap, interner, operands[1]);
+    if allow == r_core::object::NA_INTEGER {
+        return Err(EvalError::TypeError("invalid 'allow_' value").into());
+    }
+    let (mut out, reservation) = super::coercion::label_buffer(heap, len)?;
+    for i in 0..len {
+        if i.is_multiple_of(16384) {
+            heap.check_numerical_limits()?;
+        }
+        let Some(RObject::String(inputs)) = heap.object(operands[0]) else {
+            return Err(EvalError::TypeError("non-character names").into());
+        };
+        let text = interner.string_text(inputs[i]);
+        heap.check_allocation(text.len().saturating_add(2), 1)?;
+        let name = make_one_name_allow(text, allow != 0);
+        out.push(interner.intern_owned_text(heap, name)?);
+    }
+    drop(reservation);
     Ok(heap.alloc(RObject::String(out)))
 }
 
-/// GNU's make.names transformation over already-decoded strings. The
-/// primitive wrapper and data.frame's constructor share this lattice so
-/// synthesized column names receive the same syntactic mapping, collision
-/// avoidance, and make.unique suffixing as explicit make.names calls.
+/// Data-frame construction has already decoded its column names. Follow
+/// the same stable ordering as order(names != names2), putting NA last.
 pub fn make_names_texts(originals: &[String], unique: bool, allow_underscore: bool) -> Vec<String> {
     let mut transformed: Vec<String> = originals
         .iter()
         .map(|t| make_one_name_allow(t, allow_underscore))
         .collect();
     if unique {
-        // GNU's synthesis lattice exactly — an X-prefixed transformation
-        // colliding with any original input renaming in place exactly as
-        // do_makenames arranges, the dedup pass following exactly as
-        // make.unique arranges.
-        for i in 0..transformed.len() {
-            if originals[i] != transformed[i] {
-                let candidate = transformed[i].clone();
-                if originals
-                    .iter()
-                    .enumerate()
-                    .any(|(j, o)| j != i && *o == candidate)
-                {
-                    let mut k = 1usize;
-                    loop {
-                        let attempt = format!("{}.{}", candidate, k);
-                        let clash = originals
-                            .iter()
-                            .enumerate()
-                            .any(|(j, o)| j != i && *o == attempt)
-                            || transformed
-                                .iter()
-                                .enumerate()
-                                .any(|(j, t)| j != i && *t == attempt);
-                        if !clash {
-                            transformed[i] = attempt;
-                            break;
-                        }
-                        k += 1;
-                    }
-                }
-            }
-        }
-        let mut seen: Vec<String> = Vec::new();
-        for i in 0..transformed.len() {
-            let base = transformed[i].clone();
-            if seen.contains(&base) {
-                let mut k = 1usize;
-                loop {
-                    let attempt = format!("{}.{}", base, k);
-                    if !seen.contains(&attempt) && !transformed[..i].contains(&attempt) {
-                        transformed[i] = attempt;
-                        break;
-                    }
-                    k += 1;
-                }
-            }
-            seen.push(transformed[i].clone());
+        let mut order: Vec<_> = (0..originals.len()).collect();
+        order.sort_by_key(|&i| (originals[i] == "\0NA", originals[i] != transformed[i]));
+        let sorted: Vec<_> = order
+            .iter()
+            .map(|&i| std::mem::take(&mut transformed[i]))
+            .collect();
+        for (i, name) in order
+            .into_iter()
+            .zip(super::subset::make_unique_names(&sorted))
+        {
+            transformed[i] = name;
         }
     }
     transformed
@@ -2400,26 +2367,27 @@ pub fn make_one_name(input: &str) -> String {
 }
 
 pub fn make_one_name_allow(input: &str, allow_underscore: bool) -> String {
-    let mut chars: Vec<char> = Vec::new();
-    for (index, c) in input.chars().enumerate() {
-        let valid = c.is_alphanumeric() || c == '.' || (c == '_' && allow_underscore);
-        let mapped = if valid { c } else { '.' };
-        // Leading digit or dot-then-digit needs the X prefix; a bare
-        // leading dot followed by a non-digit is already syntactic.
-        chars.push(mapped);
-        let _ = index;
+    // GNU tests the original first character before mapping punctuation
+    // to dots. translateChar(NA_STRING) yields the literal "NA".
+    let input = if input == "\0NA" { "NA" } else { input };
+    let mut chars = input.chars();
+    let prefix = match chars.next() {
+        Some('.') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        Some(first) => !first.is_alphabetic(),
+        None => true,
+    };
+    let mut name = String::with_capacity(input.len().saturating_add(2));
+    if prefix {
+        name.push('X');
     }
-    let mut name: String = chars.into_iter().collect();
-    if name.is_empty() {
-        return "X".to_string();
-    }
-    let first = name.chars().next().unwrap_or('X');
-    let second = name.chars().nth(1);
-    let needs_prefix = first.is_ascii_digit()
-        || (first == '.' && second.map(|c| c.is_ascii_digit()).unwrap_or(false))
-        || first == '_';
-    if needs_prefix {
-        name = format!("X{}", name);
+    for c in input.chars() {
+        name.push(
+            if c.is_alphanumeric() || c == '.' || (c == '_' && allow_underscore) {
+                c
+            } else {
+                '.'
+            },
+        );
     }
     // GNU's reserved words gain a trailing dot exactly.
     const RESERVED: &[&str] = &[

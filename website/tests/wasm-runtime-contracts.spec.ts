@@ -294,3 +294,34 @@ test("named virtual file constructors avoid host process assumptions", async ({
   expect(result.anonymous).toBe("[1] TRUE\n")
   expect(result.recovery).toBe("[1] 2\n")
 })
+
+test("closing grid releases the interactive device and the worker can draw again", async ({
+  page,
+}) => {
+  await page.goto("/console/")
+  const result = await page.evaluate(async () => {
+    const { RRuntime } = await import("/src/runtime/r-runtime.ts")
+    const runtime = new RRuntime()
+    try {
+      const closed = await runtime.run(
+        `library(grid)
+         stopifnot(identical(dev.cur(), dev.list()))
+         suppressWarnings(unloadNamespace("grid"))
+         graphics.off()
+         graphics.off()
+         cat(isNamespaceLoaded("grid"), dev.cur(), is.null(dev.list()))`,
+        "interactive"
+      )
+      const next = await runtime.run(
+        `library(grid)
+         grid.newpage()
+         grid.rect(gp = gpar(fill = "red"))`,
+        "interactive"
+      )
+      return { status: closed.output.trim(), drew: !!next.png }
+    } finally {
+      runtime.dispose()
+    }
+  })
+  expect(result).toEqual({ status: "FALSE 1 TRUE", drew: true })
+})

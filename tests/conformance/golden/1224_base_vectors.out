@@ -1,0 +1,136 @@
+case 1
+c(1L, NA, 3L)
+case 1
+c(1L, NA, 3L)
+case 2
+structure(c(3L, 1L, 2L, 3L, 1L, 2L, 3L, 2L, 3L, 3L, 3L, 4L, 4L,
+4L), dim = c(7L, 2L), dimnames = list(c("c", "a", "b", "c", "a",
+"b", "c"), c("row", "col")))
+case 6
+structure(list(C = 8:9, A = 2:3), row.names = c("b", "c"), class = "data.frame")
+case 7
+simpleError error condition values must be type 'integer',
+ but FUN(X[[2]]) result is type 'double'
+case 7
+c(NA, 2)
+case 8
+c(6, -5, 7, -4, 8)
+case 8
+-2
+case 10
+c(`1` = 0.857143, `2` = NA, `3` = 3.428571, `4` = 4.714286)
+case 10
+c(`1` = 0.142857, `2` = NA, `3` = -0.428571, `4` = 0.285714)
+case 11
+structure(list(`1` = 3L, `2` = 7L), dim = 2L, dimnames = list(
+    c("1", "2")))
+case 12
+simpleError error condition arguments must have same length
+case 13
+c("NA.", "X", "a", "a.2", "a.1", "X0", "X_", "if.", "...")
+case 13
+c("X1", "X2", "X3", "X4")
+case 13
+simpleError error condition 'names' must be a character vector
+case 13
+c(NA, "", "NA", "NA.1", "NA.2", ".1", "a", "a.2", "a.1")
+case 14
+c("a", "z")
+case 14
+no non-missing arguments, returning NA
+NA_character_
+case 14
+no non-missing arguments, returning NA
+NA_character_
+case 14
+no non-missing arguments, returning NA
+no non-missing arguments, returning NA
+c(NA_character_, NA_character_)
+case 15
+NAs introduced by coercion
+integer(0)
+case 15
+NAs introduced by coercion
+2L
+case 16
+NAs introduced by coercion
+c(1, 3, NA)
+case 16
+NAs introduced by coercion
+c(1, 2, NA)
+case 18
+structure(c(9L, 27L, 45L, 63L, 12L, 30L, 48L, 66L), dim = c(4L,
+2L))
+case 18
+structure(c(1L, 19L, 3L, 21L, 5L, 23L, 2L, 20L, 4L, 22L, 6L,
+24L), dim = c(2L, 3L, 2L))
+c(1, 2, 2, 1): 1
+[1] 5
+------------------------------------------------------------
+c(1, 2, 2, 1): 2
+[1] 5
+  Length Class  Mode
+  2      -none- numeric
+a 1      -none- character
+f 1      factor numeric
+case 21
+"double"
+case 22
+c(b = 2L)
+case 22
+c(a = 1L)
+case 23
+structure(numeric(0), names = character(0))
+case 24
+structure(list(1L, 2, 2L, 3, 3L, 4), dim = 2:3, dimnames = list(
+    c("a", "b"), NULL))
+case 25
+simpleError error condition non-numeric argument to mathematical function
+case 25
+simpleError error condition non-numeric argument to mathematical function
+case 25
+simpleError error condition non-numeric argument to mathematical function
+case 25
+simpleError error condition non-numeric argument to mathematical function
+case 25
+simpleError error condition invalid 'type' (character) of argument
+case 26
+simpleError error condition dims [product 6] do not match the length of object [1]
+case 26
+objectNotFoundError error condition object 'nonexistent' of mode 'function' was not found
+c("NA.", "X", "a", "a.2", "a.1", "X0", "X_", "if.", "...")
+c("a.b.4", "a.b", "a.b.1", "a.b.5", "a.b.3", "a.b.2")
+c("X.", "X..1", "X.2", ".a", "X.a", "a.b", "TRUE.", "NA.", "NA..1"
+)
+c("NA..3", "NA..2", "NA.", "NA..1", "NA..4")
+c("X1", "X2", "X3", "X4")
+c("a.b", "if.")
+c("X1", "X2.3")
+c("if.", "a.b")
+c(NA, "", "NA", "NA.1", "NA.2", ".1", "a", "a.2", "a.1")
+"'names' must be a character vector"
+"invalid 'allow_' value"
+c(1, 2, 2, 1): 1
+[1] 5
+------------------------------------------------------------
+c(1, 2, 2, 1): 2
+[1] 5
+g: 1
+[1] 3
+------------------------------------------------------------
+g: 2
+[1] 7
+group: 1
+[1] 3
+------------------------------------------------------------
+group: 2
+[1] 7
+  Length Class  Mode
+  2      -none- numeric
+a 1      -none- character
+f 1      factor numeric
+      Length Class  Mode
+long  100    -none- numeric
+short   1    -none- numeric
+n       0    -none- NULL
+m       4    -none- numeric

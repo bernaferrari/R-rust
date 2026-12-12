@@ -119,6 +119,9 @@ pub(crate) fn ensure_page_device(
         return Ok(());
     }
     let Some(&(_, value)) = heap.eval.options.iter().find(|(name, _)| name == "device") else {
+        if heap.graphics.reopen_host_device() {
+            sync_device_bindings(heap, interner);
+        }
         return Ok(());
     };
     let invalid =
@@ -1052,18 +1055,7 @@ pub fn dev_cur_primitive(
     _args: ValueId,
     _caller_env: ValueId,
 ) -> EvalResult {
-    let current = heap.graphics.current_device_number();
-    // The embedder-owned surface is a temporary capture device while a
-    // host render boundary is active. It does not persist in the numbered
-    // file-device table, but device 1 is still GNU's null device; exposing
-    // the surface as device 2 is what lets the public dev.control(),
-    // recordPlot(), and replayPlot() lattice treat host capture as a real
-    // active device during the evaluation.
-    let number = if current == 1 && heap.graphics.has_active_device() {
-        2
-    } else {
-        current
-    };
+    let number = heap.graphics.current_device_number();
     heap.eval.visible = true;
     device_number_value(heap, interner, number)
 }

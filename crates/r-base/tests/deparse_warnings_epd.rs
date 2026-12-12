@@ -46,3 +46,19 @@ cat("ok\n")
         "Warning message:\nIn deparse(y ~ f(x), control = \"all\") : deparse may be incomplete\nok\n"
     );
 }
+
+#[test]
+fn named_integer_sequences_render_attribute_names_explicitly() {
+    Session::new().eval_script(r#"
+seq1 <- structure(2:1,dim=2L,dimnames=list(g=c("x","y")))
+named <- structure(1:2,names=c("x","y"),info=list(g="x"))
+plain <- structure(1:2,info=list(g="x"))
+unnamed <- structure(1:2,dim=2L,dimnames=list(g=NULL))
+stopifnot(identical(deparse1(seq1,width.cutoff=500L),
+                    'structure(2:1, dim = 2L, dimnames = structure(list(c("x", "y")), names = "g"))'),
+          identical(deparse1(named,width.cutoff=500L),
+                    'structure(1:2, names = c("x", "y"), info = structure(list("x"), names = "g"))'),
+          identical(deparse1(plain), 'structure(1:2, info = list(g = "x"))'),
+          identical(deparse1(unnamed), 'structure(1:2, dim = 2L, dimnames = list(g = NULL))'))
+"#).unwrap();
+}

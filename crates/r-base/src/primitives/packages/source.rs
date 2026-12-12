@@ -1277,6 +1277,7 @@ fn load(
 
     if let Some(directives) = &directives {
         let requirements = dependencies(fields.get("Imports"));
+        let mut providers = vec![("base", saved.protect(heap.alloc(RObject::Logical(vec![1]))))];
         for (provider, selection) in &directives.imports {
             let requirement = requirements
                 .iter()
@@ -1302,7 +1303,16 @@ fn load(
                     namespace_member(heap, interner, provider.clone(), name.clone(), false)?;
                 install_import(heap, interner, imports, imported, name, value)?;
             }
+            // getNamespaceUsers consults the declared provider names before
+            // unload. Retain only the imported names, not another namespace root.
+            let items = names.iter().map(|n| interner.intern_string(n)).collect();
+            let items = saved.protect(heap.alloc(RObject::String(items)));
+            let selected = saved.protect(copy_with_attrib(heap, interner, items, "names", items)?);
+            providers.push((provider.as_str(), selected));
         }
+        let declared = saved.protect(r_core::prim::named_list(heap, interner, providers)?);
+        env::define(heap, metadata, interner.intern_symbol("imports"), declared)
+            .map_err(|_| EvalError::TypeError("cannot define namespace imports"))?;
     }
     // methods::getPackageName uses this binding when it creates local
     // classes and method tables during source evaluation.

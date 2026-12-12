@@ -4,6 +4,9 @@
 //! `pkolmogorov_two_limit`, `psmirnov_exact`, `Smirnov_sim`), transcribed
 //! routine for routine so the htest R code reaches the same numbers.
 
+mod swilk;
+pub(super) use swilk::swilk;
+
 use super::*;
 use r_core::object::NA_INTEGER;
 

@@ -3341,3 +3341,54 @@ fn bounded_gc_uncaught_dispatch_error_restores_state() {
     assert_eq!(heap.eval.eval_roots.frame_depth(), 0);
     assert_eq!(session.eval("switch('yes', yes=42)").value, 42.0);
 }
+
+#[test]
+#[cfg(feature = "renderplot-device")]
+fn interactive_capture_closes_and_reopens_on_drawing() {
+    let mut session = PureSession::new();
+    session.enable_browser_files();
+    let closed = session
+        .eval_interactive(
+            r#"stopifnot(dev.cur() == 2L, identical(dev.cur(), dev.list()),
+                    identical(names(dev.cur()), .Device), identical(.Devices[[2L]], .Device))
+           invisible(dev.off())
+           stopifnot(dev.cur() == 1L, is.null(dev.list()))
+           graphics.off()
+           graphics.off()
+           stopifnot(dev.cur() == 1L)"#,
+            320,
+            240,
+        )
+        .expect("closing the last capture leaves the null device selected");
+    assert!(closed.png.is_none());
+    session
+        .eval_output("stopifnot(dev.cur() == 1L, is.null(dev.list()))")
+        .unwrap();
+    let scene = session
+        .record_scene(
+            r#"graphics.off()
+           plot(1:3)
+           stopifnot(dev.cur() == 2L)
+           invisible(recordPlot())
+           svg("other.svg")
+           plot(4:6)
+           graphics.off()
+           stopifnot(dev.cur() == 1L, is.null(dev.list()))"#,
+            320,
+            240,
+        )
+        .expect("drawing resumes capture and closing all devices retains the host scene");
+    assert_eq!(scene.dimensions(), (320, 240));
+    assert!(session.export_file("other.svg").is_ok());
+
+    session
+        .eval_output("svg('suspended.svg'); plot(1:3)")
+        .unwrap();
+    session
+        .eval_interactive("graphics.off(); stopifnot(dev.cur() == 1L)", 320, 240)
+        .unwrap();
+    session
+        .eval_output("stopifnot(names(dev.cur()) == 'svg'); dev.off()")
+        .unwrap();
+    assert!(session.export_file("suspended.svg").is_ok());
+}

@@ -201,3 +201,32 @@ check(base::as.POSIXct(x), quote(as.POSIXct.POSIXlt(x)))
         )
         .unwrap();
 }
+
+#[test]
+fn strptime_compact_dates_rfc822_offsets_and_recycled_names() {
+    Session::new()
+        .eval_script(
+            r#"
+offset <- function(z) strptime(paste0("20220101",z),"%Y%m%d%z",tz="UTC")
+valid <- c("+0000","+0230"," +0100","-1259","+0001","+1400","-1400","+0230extra")
+stopifnot(identical(format(offset(valid),"%Y-%m-%d %H:%M:%S"),
+    c("2022-01-01 00:00:00", "2021-12-31 21:30:00", "2021-12-31 23:00:00",
+      "2022-01-01 12:58:48", "2021-12-31 23:59:24", "2021-12-31 10:00:00",
+      "2022-01-01 14:00:00", "2021-12-31 21:30:00")))
+invalid <- c("+1","+01","+130","+01:30","+1:30","+1260","+0199","Z","z","UTC","0800","-00","+110a")
+stopifnot(all(is.na(offset(invalid))))
+seen <- character()
+bad <- withCallingHandlers(offset(c("+1401","-1459","+1560")),
+    warning=function(w) {
+        seen <<- c(seen,conditionMessage(w))
+        invokeRestart("muffleWarning")
+    })
+stopifnot(all(is.na(bad)),identical(seen,rep("values for %z outside +/-1400 are an error",2)))
+x <- c(foo="2022-01-01",bar="2022-10-03")
+z <- strptime(x,rep("%Y-%m-%d",5),tz="UTC")
+stopifnot(identical(format(z,"%Y-%m-%d"),rep(x,length.out=5)),
+          length(strptime(character(),rep("%Y-%m-%d",5),tz="UTC"))==0L)
+"#,
+        )
+        .unwrap();
+}

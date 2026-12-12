@@ -4,7 +4,7 @@
 use crate::eval::EvalError;
 use crate::heap::Heap;
 use crate::id::ValueId;
-use crate::intern::SymbolInterner;
+use crate::intern::{InternedStr, SymbolInterner};
 use crate::object::RObject;
 use std::cell::Cell;
 
@@ -851,7 +851,7 @@ pub fn deparse_name(text: &str) -> String {
 /// tokens accumulate until the line passes the cutoff — default 60
 /// exactly as deparse's width.cutoff — then the next comma boundary
 /// emits its space and breaks. Continuation lines carry no indent.
-fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
+fn deparse_wrap_cutoff(heap: &Heap, flat: String, cutoff: usize) -> Result<String, EvalError> {
     let has_markers = flat.contains([
         LAYOUT_INC,
         LAYOUT_DEC,
@@ -864,13 +864,12 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
         LAYOUT_FIRST_ELEMENT,
     ]);
     if flat.len() <= cutoff && !has_markers {
-        return flat.to_string();
+        return Ok(flat);
     }
-    let mut out = String::with_capacity(flat.len() + 8);
+
     let mut width = 0usize;
     let mut in_string = false;
-    let chars: Vec<char> = flat.chars().collect();
-    let mut i = 0usize;
+    let mut chars = flat.chars().peekable();
     // GNU's indentation state machine exactly as deparse.c arranges —
     // printtab2buff's four-space levels through the fourth, two spaces
     // per level beyond. The structural markers drive the same indent
@@ -898,6 +897,38 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
     // only at the first operator width break, contributing one indent level
     // until the frame closes without altering the expression's first line.
     let mut binary_stack: Vec<bool> = Vec::new();
+    // The input, both layout stacks, and the growing output coexist.
+    // Count structural tokens to reserve the stacks once. Iterate the
+    // original UTF-8 directly, without a second Vec<char> of the input.
+    let parens = flat.matches('(').count();
+    let binaries = flat.matches(LAYOUT_BIN_INC).count();
+    let fixed = flat
+        .capacity()
+        .saturating_add(parens.saturating_mul(size_of::<(Frame, bool)>()))
+        .saturating_add(binaries.saturating_mul(size_of::<bool>()));
+    heap.check_allocation(fixed.saturating_add(flat.len()), 1)?;
+    let too_large = |_| EvalError::TypeError("allocation is too large");
+    paren_stack.try_reserve_exact(parens).map_err(too_large)?;
+    binary_stack
+        .try_reserve_exact(binaries)
+        .map_err(too_large)?;
+    let mut out = String::new();
+    out.try_reserve_exact(flat.len()).map_err(too_large)?;
+    let reserve = |out: &mut String, more: usize| -> Result<(), EvalError> {
+        let needed = out.len().saturating_add(more);
+        if needed > out.capacity() {
+            let available = heap
+                .limits
+                .memory_cap_bytes
+                .unwrap_or(isize::MAX as usize)
+                .saturating_sub(heap.payload_bytes())
+                .saturating_sub(fixed);
+            let next = needed.max(out.capacity().saturating_mul(2).min(available));
+            heap.check_allocation(fixed.saturating_add(next), 1)?;
+            out.try_reserve_exact(next - out.len()).map_err(too_large)?;
+        }
+        Ok(())
+    };
     let mut binary_extra = 0usize;
     // GNU's lazy indentation exactly as printtab2buff arranges: writeline
     // ends the line but the indentation prints only when the next text
@@ -906,33 +937,30 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
     let mut pending_indent = false;
     let mut atomic_c_next = false;
     let mut no_break_next = false;
-    while i < chars.len() {
-        let c = chars[i];
+    while let Some(c) = chars.next() {
         if !in_string && c == LAYOUT_FIRST_ELEMENT {
             // If indentation alone fills the line, another newline cannot
             // fit any content. Avoid quadratic output on deep list spines.
             if width > cutoff
                 && indent_width(indent_level + binary_extra) < cutoff
-                && chars.get(i + 1) != Some(&')')
+                && chars.peek() != Some(&')')
                 && let Some((Frame::Inc, broken)) = paren_stack.last_mut()
             {
                 *broken = true;
                 indent_level += 1;
+                reserve(&mut out, 1)?;
                 out.push('\n');
                 width = 0;
                 pending_indent = true;
             }
-            i += 1;
             continue;
         }
         if !in_string && c == LAYOUT_ATOMIC_C {
             atomic_c_next = true;
-            i += 1;
             continue;
         }
         if !in_string && c == LAYOUT_NO_BREAK {
             no_break_next = true;
-            i += 1;
             continue;
         }
         if !in_string && c == LAYOUT_BIN_OP {
@@ -947,51 +975,45 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                     *broken = true;
                     binary_extra += 1;
                 }
+                reserve(&mut out, 1)?;
                 out.push(' ');
-                if chars.get(i + 1) == Some(&' ') {
-                    i += 1;
-                }
+                chars.next_if_eq(&' ');
+                reserve(&mut out, 1)?;
                 out.push('\n');
                 width = 0;
                 pending_indent = true;
             }
-            i += 1;
             continue;
         }
         if !in_string && c == LAYOUT_INC {
             indent_level += 1;
-            i += 1;
             continue;
         }
         if !in_string && c == LAYOUT_DEC {
             indent_level = indent_level.saturating_sub(1);
-            i += 1;
             continue;
         }
         if !in_string && c == LAYOUT_BIN_INC {
             binary_stack.push(false);
-            i += 1;
             continue;
         }
         if !in_string && c == LAYOUT_BIN_DEC {
             if binary_stack.pop().unwrap_or(false) {
                 binary_extra = binary_extra.saturating_sub(1);
             }
-            i += 1;
             continue;
         }
         if !in_string && (c == LAYOUT_NL || c == '\n') {
+            reserve(&mut out, 1)?;
             out.push('\n');
             width = 0;
             pending_indent = true;
-            i += 1;
             continue;
         }
         if pending_indent {
             let padding = indent_width(indent_level + binary_extra);
-            for _ in 0..padding {
-                out.push(' ');
-            }
+            reserve(&mut out, padding)?;
+            out.extend(std::iter::repeat_n(' ', padding));
             width = padding;
             pending_indent = false;
         }
@@ -999,15 +1021,12 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             in_string = !in_string;
         }
         if !in_string && c == '(' {
-            let before: String = out
-                .chars()
-                .rev()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '.' || *ch == '_')
-                .collect();
-            let before: String = before.chars().rev().collect();
+            let structure = out.strip_suffix("structure").is_some_and(|prefix| {
+                !prefix.ends_with(|ch: char| ch.is_alphanumeric() || ch == '.' || ch == '_')
+            });
             let frame = if atomic_c_next {
                 Frame::CVec
-            } else if no_break_next || before == "structure" {
+            } else if no_break_next || structure {
                 Frame::Structure
             } else {
                 Frame::Inc
@@ -1027,6 +1046,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                     .last()
                     .is_some_and(|(frame, _)| *frame == Frame::CVec)
             {
+                reserve(&mut out, 1)?;
                 out.push('\n');
                 width = 0;
                 pending_indent = true;
@@ -1038,20 +1058,20 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                 indent_level = indent_level.saturating_sub(1);
             }
         }
+        reserve(&mut out, c.len_utf8())?;
         out.push(c);
         // GNU compares the encoded byte count against width.cutoff.
         width += c.len_utf8();
         if !in_string && c == ',' && width >= cutoff {
             let innermost = paren_stack.last().copied();
             if innermost.is_some_and(|(frame, _)| frame == Frame::Structure) {
-                i += 1;
                 continue;
             }
             // The comma's trailing space writes before the break exactly
             // as GNU — the golden lines end in that space.
-            if i + 1 < chars.len() && chars[i + 1] == ' ' {
+            if chars.next_if_eq(&' ').is_some() {
+                reserve(&mut out, 1)?;
                 out.push(' ');
-                i += 1;
             }
             if let Some((frame, broken)) = paren_stack.last_mut() {
                 // GNU's linebreak exactly: the first break in a vec2buff
@@ -1063,13 +1083,13 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                     indent_level += 1;
                 }
             }
+            reserve(&mut out, 1)?;
             out.push('\n');
             width = 0;
             pending_indent = true;
         }
-        i += 1;
     }
-    out
+    Ok(out)
 }
 
 /// GNU's deparse discipline for attributed objects: names alone inline
@@ -1100,7 +1120,7 @@ pub fn try_deparse_with_control(
 ) -> Result<String, EvalError> {
     let failure = Cell::new(None);
     let retained = Cell::new(0);
-    let mut flat = deparse_attributed(
+    let mut flat = deparse_at_depth(
         DeparseCtx::new(control, &failure, &retained),
         heap,
         interner,
@@ -1120,10 +1140,14 @@ pub fn try_deparse_with_control(
             _ => false,
         };
         if should_quote {
+            heap.check_allocation(
+                flat.capacity().saturating_add(flat.len()).saturating_add(7),
+                1,
+            )?;
             flat = format!("quote({flat})");
         }
     }
-    Ok(deparse_wrap_cutoff(&flat, 60))
+    deparse_wrap_cutoff(heap, flat, 60)
 }
 
 /// GNU's `d->sourceable` flag from deparse.c — false whenever deparsing
@@ -1374,11 +1398,11 @@ pub fn try_deparse_with_width_control(
         backtick,
         ..DeparseCtx::new(control, &failure, &retained)
     };
-    let flat = deparse_attributed(ctx, heap, interner, value, 0);
+    let flat = deparse_at_depth(ctx, heap, interner, value, 0);
     if let Some(reason) = failure.get() {
         return Err(EvalError::TypeError(reason));
     }
-    Ok(deparse_wrap_cutoff(&flat, cutoff))
+    deparse_wrap_cutoff(heap, flat, cutoff)
 }
 
 /// Reserve space for one segment between walk entries, including
@@ -1387,21 +1411,6 @@ pub fn try_deparse_with_width_control(
 const DEPARSE_STACK_RESERVE: usize = 192 * 1024;
 #[cfg(not(debug_assertions))]
 const DEPARSE_STACK_RESERVE: usize = 24 * 1024;
-
-fn deparse_at_depth(
-    ctx: DeparseCtx<'_>,
-    heap: &Heap,
-    interner: &SymbolInterner,
-    value: ValueId,
-    depth: u32,
-) -> String {
-    let flat = deparse_attributed(ctx, heap, interner, value, depth);
-    if depth == 0 {
-        deparse_wrap_cutoff(&flat, 60)
-    } else {
-        flat
-    }
-}
 
 fn deparse_base_ignoring_names(
     ctx: DeparseCtx<'_>,
@@ -1433,7 +1442,7 @@ fn deparse_base_ignoring_names(
     deparse_base(ctx, heap, interner, value, depth)
 }
 
-fn deparse_attributed(
+fn deparse_at_depth(
     ctx: DeparseCtx<'_>,
     heap: &Heap,
     interner: &SymbolInterner,
@@ -1449,11 +1458,40 @@ fn deparse_attributed(
         ..ctx
     };
     let previous = ctx.retained.get();
-    // The parts vectors survive all recursive visits. Constant-space
-    // compact ranges and singleton lists have already been folded away.
-    if let Some(RObject::List(items) | RObject::Expression(items)) = heap.object(value)
-        && !ctx.hold(heap, items.len().saturating_mul(size_of::<String>()))
-    {
+    // Admit the element table before collecting it. Dense vectors use
+    // the same formatting path as a materialized provider. Consecutive
+    // integers and plain singleton lists can bypass the table entirely.
+    let parts = match heap.object(value) {
+        Some(RObject::List(items) | RObject::Expression(items)) => items.len(),
+        Some(RObject::Integer(v)) if v.len() > 1 && !is_integer_sequence(v) => v.len(),
+        Some(RObject::Logical(v)) if v.len() > 1 => v.len(),
+        Some(RObject::Raw(v)) if v.len() > 1 => v.len(),
+        Some(RObject::Real(v)) if v.len() > 1 => v.len(),
+        Some(RObject::Complex(v)) if v.len() > 1 => v.len(),
+        Some(RObject::String(v)) => {
+            // Strings also retain a table of borrowed slices. Repeated
+            // interned values still produce independent escaped strings.
+            let slices = if v.len() > 1 {
+                v.len().saturating_mul(size_of::<&str>())
+            } else {
+                0
+            };
+            let bytes = v.iter().fold(slices, |total, id| {
+                let text = interner.string_text(*id);
+                let escapes = text.matches(['\\', '"', '\n', '\t', '\r']).count();
+                total
+                    .saturating_add(text.len())
+                    .saturating_add(escapes)
+                    .saturating_add(2)
+            });
+            if !ctx.hold(heap, bytes) {
+                return String::new();
+            }
+            v.len()
+        }
+        _ => 0,
+    };
+    if parts > 0 && !ctx.hold(heap, parts.saturating_mul(size_of::<String>())) {
         return String::new();
     }
     let mut result = deparse_inner(ctx, heap, interner, value, depth + u32::from(wrappers != 0));
@@ -1554,16 +1592,18 @@ fn deparse_inner(
     if entries.is_empty() {
         return deparse_base(ctx, heap, interner, value, depth);
     }
-    let names_of = |names_id: crate::id::ValueId| -> Vec<String> {
+    // Borrow labels, including repeated large names, without cloning
+    // the vector or its interned text.
+    let names_of = |names_id: ValueId| -> &[InternedStr] {
         match heap.object(names_id) {
-            Some(RObject::String(vals)) => vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect(),
-            _ => Vec::new(),
+            Some(RObject::String(vals)) => vals.as_slice(),
+            _ => &[],
         }
     };
-    let inline_named = |names: Vec<String>| -> Option<String> {
+    let inline_named = |names: &[InternedStr]| -> Option<String> {
+        if names.is_empty() || names.iter().any(|&id| interner.string_text(id) == "\0NA") {
+            return None;
+        }
         let elems = if let Some(RObject::List(items)) = heap.object(value) {
             items
                 .iter()
@@ -1579,30 +1619,29 @@ fn deparse_inner(
         } else {
             deparse_elements(ctx, heap, interner, value)
         };
-        if elems.is_empty() || elems.len() != names.len() || names.iter().any(|n| n == "\0NA") {
+        if elems.len() != names.len() {
             return None;
         }
-        let parts: Vec<String> = elems
-            .iter()
-            .zip(names.iter())
-            .map(|(v, n)| {
-                if n == "NA" || n.is_empty() {
-                    v.clone()
-                } else if n
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '.' || c == '_')
-                    && !n
-                        .chars()
-                        .next()
-                        .map(|c| c.is_ascii_digit())
-                        .unwrap_or(false)
-                {
-                    format!("{n} = {v}")
-                } else {
-                    format!("`{n}` = {v}")
-                }
-            })
-            .collect();
+        let mut parts = elems;
+        for (v, &id) in parts.iter_mut().zip(names) {
+            let n = interner.string_text(id);
+            if n == "NA" || n.is_empty() {
+                continue;
+            }
+            let bare = n
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '.' || c == '_')
+                && !n.starts_with(|c: char| c.is_ascii_digit());
+            let extra = n.len().saturating_add(if bare { 3 } else { 5 });
+            if !ctx.hold(heap, extra) || !ctx.fits(heap, v.len()) {
+                return None;
+            }
+            *v = if bare {
+                format!("{n} = {v}")
+            } else {
+                format!("`{n}` = {v}")
+            };
+        }
         if matches!(heap.object(value), Some(RObject::List(_))) {
             Some(format!("list({LAYOUT_FIRST_ELEMENT}{})", parts.join(", ")))
         } else if matches!(heap.object(value), Some(RObject::Expression(_))) {
@@ -1661,17 +1700,18 @@ fn deparse_inner(
     // GNU's usable_nice_names exactly — no missing names, never the
     // c() keywords recursive/use.names on atomic vectors, and never an
     // entirely empty name vector.
-    let usable_names = |names: &[String]| -> bool {
-        if names.is_empty() || names.iter().all(|n| n.is_empty()) {
+    let usable_names = |names: &[InternedStr]| -> bool {
+        if names.is_empty() || names.iter().all(|&id| interner.string_text(id).is_empty()) {
             return false;
         }
         let is_atomic = !matches!(
             heap.object(value),
             Some(RObject::List(_)) | Some(RObject::Expression(_))
         );
-        names
-            .iter()
-            .all(|n| n != "\0NA" && (!is_atomic || (n != "recursive" && n != "use.names")))
+        names.iter().all(|&id| {
+            let n = interner.string_text(id);
+            n != "\0NA" && (!is_atomic || (n != "recursive" && n != "use.names"))
+        })
     };
     // Names-only chains inline into their c()/list() construction exactly
     // as GNU when every name is representable there. A missing name cannot
@@ -1681,7 +1721,7 @@ fn deparse_inner(
     let only_names = entries.iter().all(|(n, _)| n == "names");
     if only_names && nice_names && !forced_structure_names {
         let names = names_of(entries[0].1);
-        if usable_names(&names)
+        if usable_names(names)
             && let Some(inline) = inline_named(names)
         {
             return inline;
@@ -1698,7 +1738,7 @@ fn deparse_inner(
         && let Some(names_id) = inline_names_id()
     {
         let names = names_of(names_id);
-        if usable_names(&names)
+        if usable_names(names)
             && let Some(inline) = inline_named(names)
         {
             names_absorbed = true;
@@ -1712,12 +1752,25 @@ fn deparse_inner(
         // arranges, so the base construction itself ignores them.
         deparse_base_ignoring_names(ctx, heap, interner, value, depth)
     };
+    // GNU vector2buff clears NICE_NAMES while emitting the attributes
+    // of named integer sequences and empty atomic vectors. For a 1D
+    // array, names come from its first dimnames component.
+    let mut attr_ctx = ctx;
+    if forced_structure_names
+        && !matches!(
+            heap.object(value),
+            Some(RObject::List(_) | RObject::Expression(_))
+        )
+        && inline_names_id().is_some_and(|id| id != ValueId::NIL)
+    {
+        attr_ctx.control &= !NICE_NAMES;
+    }
     let mut parts: Vec<String> = vec![base];
     for (name, attr_value) in &entries {
         if name == "names" && names_absorbed {
             continue;
         }
-        let rendered = deparse_at_depth(ctx, heap, interner, *attr_value, depth + 1);
+        let rendered = deparse_at_depth(attr_ctx, heap, interner, *attr_value, depth + 1);
         // Attribute tags use string literals for non-syntactic names,
         // even when ordinary symbols are printed with backticks.
         if is_syntactic_name(name) {
@@ -2885,6 +2938,9 @@ mod tests {
 
     #[test]
     fn data_constructor_width_uses_bytes_and_respects_the_exact_cutoff() {
+        let heap = Heap::new();
+        let deparse_wrap_cutoff =
+            |text: &str, width| super::deparse_wrap_cutoff(&heap, text.to_string(), width).unwrap();
         let list = format!("list(é = list({LAYOUT_FIRST_ELEMENT}1))");
         assert_eq!(deparse_wrap_cutoff(&list, 15), "list(é = list(1))");
         assert_eq!(deparse_wrap_cutoff(&list, 14), "list(é = list(\n    1))");
@@ -2977,6 +3033,39 @@ mod tests {
         ));
         assert_eq!(deparse(&heap, &interner, root), "...");
         assert_eq!(deparse(&heap, &interner, shallow), "list(1L, 1L)");
+    }
+
+    #[test]
+    fn dense_element_tables_obey_the_owner_limit_but_compact_ranges_do_not_need_one() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let dense = heap.alloc(RObject::Integer(vec![1; 1024]));
+        let range = heap.alloc(RObject::Integer((1..=1024).collect()));
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before + 8192);
+        let render = |id| try_deparse_with_width_control(&heap, &interner, id, true, 500, 0);
+        assert_eq!(
+            render(dense),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        assert_eq!(render(range).unwrap(), "1:1024");
+        assert_eq!(heap.payload_bytes(), before);
+    }
+
+    #[test]
+    fn layout_growth_obeys_the_owner_limit() {
+        let mut heap = Heap::new();
+        let flat = format!("{}x{}", "f(x, ".repeat(160), ")".repeat(160));
+        let before = heap.payload_bytes();
+        // Both flat and the initial output fit. Indentation does not.
+        heap.limits.memory_cap_bytes = Some(before + 4096);
+        assert_eq!(
+            deparse_wrap_cutoff(&heap, flat.clone(), 1),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        );
+        heap.limits.memory_cap_bytes = None;
+        assert!(deparse_wrap_cutoff(&heap, flat, 1).unwrap().len() > 4096);
+        assert_eq!(heap.payload_bytes(), before);
     }
 
     #[test]

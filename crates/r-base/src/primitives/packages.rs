@@ -81,6 +81,34 @@ pub(super) fn is_namespace(
         || namespace_spec(heap, interner, env)?.is_some())
 }
 
+pub(super) fn unregister_namespace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let value = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let name =
+        string_operand(heap, interner, value).ok_or(EvalError::TypeError("bad namespace name"))?;
+    let packages = &mut heap.packages;
+    let Some(&ns) = packages.package_registry.get(&name) else {
+        return Err(EvalError::TypeError("namespace not registered").into());
+    };
+    if !packages
+        .namespace_runtime
+        .get(&name)
+        .is_some_and(|runtime| runtime.rebuild_on_unload && runtime.namespace_env == Some(ns))
+    {
+        return Err(EvalError::TypeError("namespace does not support unloading").into());
+    }
+    packages.package_registry.remove(&name);
+    packages
+        .loaded_namespace_order
+        .retain(|entry| entry != &name);
+    packages.namespace_runtime.remove(&name);
+    Ok(ValueId::NIL)
+}
+
 pub(super) fn namespace_exports_env(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

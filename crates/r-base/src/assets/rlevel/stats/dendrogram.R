@@ -455,31 +455,3 @@ merge.dendrogram <- function(x, y, ..., height,
     class(r) <- "dendrogram"
     midcache.dendrogram(r, quiet = TRUE)
 }
-
-# GNU's heatmap driver for the default contract.
-heatmap <- function(x, Rowv = NULL, Colv = NULL, distfun = dist,
-                    hclustfun = hclust, reorderfun = function(d, w) reorder(d, w),
-                    na.rm = TRUE, ...) {
-    if (!is.matrix(x)) x <- as.matrix(x)
-    nr <- nrow(x)
-    nc <- ncol(x)
-    if (isTRUE(Rowv) || is.null(Rowv)) Rowv <- rowMeans(x, na.rm = na.rm)
-    if (is.numeric(Rowv)) {
-        hcr <- hclustfun(distfun(x))
-        ddr <- as.dendrogram(hcr)
-        ddr <- reorderfun(ddr, Rowv)
-        rowInd <- order.dendrogram(ddr)
-    } else {
-        rowInd <- 1:nr
-    }
-    if (isTRUE(Colv) || is.null(Colv)) Colv <- colMeans(x, na.rm = na.rm)
-    if (is.numeric(Colv)) {
-        hcc <- hclustfun(distfun(t(x)))
-        ddc <- as.dendrogram(hcc)
-        ddc <- reorderfun(ddc, Colv)
-        colInd <- order.dendrogram(ddc)
-    } else {
-        colInd <- 1:nc
-    }
-    invisible(list(rowInd = rowInd, colInd = colInd))
-}

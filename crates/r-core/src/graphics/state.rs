@@ -218,6 +218,8 @@ struct DeviceStateSnapshot {
 /// as though the host surface never touched it.
 #[derive(Debug)]
 pub struct SuspendedFileDevice {
+    null_slot: DeviceSlot,
+    number: usize,
     state: DeviceStateSnapshot,
 }
 
@@ -243,10 +245,6 @@ impl SuspendedFileDevice {
     pub fn file_pages(&self) -> &[Scene] {
         &self.state.file_pages
     }
-
-    fn into_state(self) -> DeviceStateSnapshot {
-        self.state
-    }
 }
 
 /// Token for one host-surface boundary. It is intentionally not `Copy`:
@@ -264,12 +262,25 @@ impl HostDeviceSuspension {
     }
 }
 
-/// The host surface banked at the moment R code switches to a file device.
-/// Keeping the whole context (not only the scene) lets `dev.off()` return
-/// evaluation to the host surface with its pre-switch par/layout state.
+/// A capture is a numbered device for one host evaluation. Keep its
+/// finished scene if R closes it while a different device remains open.
 #[derive(Debug, Default)]
 struct HostBoundaryState {
-    host_device: Option<DeviceStateSnapshot>,
+    number: Option<usize>,
+    closed: Option<(u32, Scene)>,
+}
+
+/// Detach the current output for host suspension or session teardown.
+pub fn take_file_device(heap: &mut Heap) -> Option<SuspendedFileDevice> {
+    let graphics = &mut heap.graphics;
+    graphics.device_file.as_ref()?;
+    let state = graphics.device_state_snapshot();
+    graphics.device_file = None;
+    Some(SuspendedFileDevice {
+        null_slot: std::mem::replace(&mut graphics.device_slots[0], DeviceSlot::Free),
+        number: graphics.current_device,
+        state,
+    })
 }
 
 /// Suspend the active file device before crossing into embedder-owned host
@@ -278,14 +289,18 @@ struct HostBoundaryState {
 /// host resizing cannot rewrite its geometry. Reconciliation consumes the
 /// returned token and either restores the device or reports it as superseded.
 pub fn suspend_file_device(heap: &mut Heap) -> HostDeviceSuspension {
-    let file_device = if heap.graphics.device_file.is_some() {
-        let state = heap.graphics.device_state_snapshot();
-        heap.graphics.device_file = None;
-        Some(SuspendedFileDevice { state })
-    } else {
-        None
-    };
-    heap.graphics.host_boundary = Some(HostBoundaryState::default());
+    let file_device = take_file_device(heap);
+    let graphics = &mut heap.graphics;
+    // A suspended file lends its slot to the capture. Otherwise take
+    // a free slot just as a newly opened file device would.
+    if graphics.current_device == 1 {
+        graphics.device_slots[0] = DeviceSlot::Free;
+        graphics.activate_free_slot();
+    }
+    graphics.host_boundary = Some(HostBoundaryState {
+        number: Some(graphics.current_device),
+        closed: None,
+    });
     HostDeviceSuspension { file_device }
 }
 
@@ -299,12 +314,27 @@ pub fn reconcile_file_device(
     heap: &mut Heap,
     suspension: HostDeviceSuspension,
 ) -> Option<SuspendedFileDevice> {
-    heap.graphics.host_boundary = None;
-    let file_device = suspension.file_device?;
-    if heap.graphics.device_file.is_some() {
+    let graphics = &mut heap.graphics;
+    if let Some(number) = graphics.host_boundary.take().and_then(|b| b.number) {
+        let slot = std::mem::replace(&mut graphics.device_slots[number - 1], DeviceSlot::Free);
+        if number == graphics.current_device {
+            graphics.current_device = 1;
+            graphics.device_slots[0] = DeviceSlot::Current;
+        } else if graphics.device_file.is_some() && suspension.file_device.is_none() {
+            // A newly opened file outlives the boundary. Return its
+            // displaced canvas to the null slot for the later close.
+            graphics.device_slots[0] = slot;
+        }
+    }
+    let mut file_device = suspension.file_device?;
+    if graphics.device_file.is_some() || graphics.device_number_open(file_device.number) {
+        std::mem::swap(&mut graphics.device_slots[0], &mut file_device.null_slot);
         Some(file_device)
     } else {
-        heap.graphics.restore_device_state(file_device.into_state());
+        graphics.current_device = file_device.number;
+        graphics.device_slots[0] = file_device.null_slot;
+        graphics.device_slots[file_device.number - 1] = DeviceSlot::Current;
+        graphics.restore_device_state(file_device.state);
         None
     }
 }
@@ -358,7 +388,7 @@ impl GraphicsParState {
 
     /// A file or host capture can receive graphics during this evaluation.
     pub fn has_active_device(&self) -> bool {
-        self.device_file.is_some() || self.host_boundary.is_some()
+        self.current_device != 1
     }
 
     pub fn file_pages(&self) -> &[Scene] {
@@ -471,32 +501,13 @@ impl GraphicsParState {
         height: f64,
         kind: DeviceKind,
     ) {
-        let should_bank_host = self
-            .host_boundary
-            .as_ref()
-            .is_some_and(|boundary| boundary.host_device.is_none());
-        // GNU's GEaddDevice deactivates the current device whole — the
-        // portable world banks its complete context into the numbered
-        // slot so switching back restores exactly what was interrupted.
-        // Inside a host boundary the first switch additionally banks the
-        // embedder surface into the boundary token exactly as the legacy
-        // handoff arranged; the slot copy keeps the numbered table
-        // consistent either way.
+        // A host capture banks its rendering context in the numbered
+        // table exactly as a file device does.
         let current_index = self.current_device - 1;
         while self.device_slots.len() <= current_index {
             self.device_slots.push(DeviceSlot::Free);
         }
-        let mut banked = self.device_state_snapshot();
-        if should_bank_host {
-            // The banked context is the embedder surface, never a file
-            // device. Suspension removes a pre-existing file identity before
-            // arming the boundary; clearing it here keeps that invariant
-            // explicit even if a future caller arms the boundary differently.
-            banked.device_file = None;
-            if let Some(boundary) = self.host_boundary.as_mut() {
-                boundary.host_device = Some(banked.clone());
-            }
-        }
+        let banked = self.device_state_snapshot();
         self.device_slots[current_index] = DeviceSlot::Banked(Box::new(banked));
         // A new device starts from GInit's parameter set exactly as GNU's
         // baseCallback(GE_InitState) arranges — nothing leaks from the
@@ -519,6 +530,30 @@ impl GraphicsParState {
         self.file_pages.clear();
         self.recording_start = None;
         self.frame_started = false;
+        self.activate_free_slot();
+    }
+
+    /// Drawing after graphics.off() starts another capture in the same
+    /// boundary. Queries alone must leave the null device selected.
+    pub fn reopen_host_device(&mut self) -> bool {
+        if self.current_device != 1
+            || self
+                .host_boundary
+                .as_ref()
+                .is_none_or(|b| b.number.is_some())
+        {
+            return false;
+        }
+        self.device_slots[0] = DeviceSlot::Free;
+        self.activate_free_slot();
+        self.host_boundary = Some(HostBoundaryState {
+            number: Some(self.current_device),
+            closed: None,
+        });
+        true
+    }
+
+    fn activate_free_slot(&mut self) {
         // GNU's slot allocation exactly as devices.c GEaddDevice arranges:
         // the new device takes the lowest free slot at or above device
         // number 2, extending the table when every slot is occupied.
@@ -564,11 +599,7 @@ impl GraphicsParState {
 
     /// The current device's driver name — "null device" for device 1.
     pub fn current_device_name(&self) -> &'static str {
-        if self.current_device == 1 {
-            "null device"
-        } else {
-            Self::device_kind_name(&self.device_kind)
-        }
+        self.device_number_name(self.current_device)
     }
 
     /// True while one device number is open — device 1 (the null device)
@@ -629,6 +660,9 @@ impl GraphicsParState {
         if number == 1 {
             return "null device";
         }
+        if self.host_boundary.as_ref().and_then(|b| b.number) == Some(number) {
+            return "rport";
+        }
         match self.device_slots.get(number - 1) {
             Some(DeviceSlot::Current) => Self::device_kind_name(&self.device_kind),
             Some(DeviceSlot::Banked(state)) => Self::device_kind_name(&state.device_kind),
@@ -678,11 +712,32 @@ impl GraphicsParState {
             // GNU's killDevice silently ignores invalid or idle numbers.
             return self.current_device;
         }
-        self.device_slots[which - 1] = DeviceSlot::Free;
+        let closing = std::mem::replace(&mut self.device_slots[which - 1], DeviceSlot::Free);
+        let next = self.scan_next_device(which);
+        if let Some(boundary) = &mut self.host_boundary
+            && boundary.number == Some(which)
+        {
+            boundary.number = None;
+            match closing {
+                DeviceSlot::Banked(state) => {
+                    boundary.closed = Some((state.page_count, state.scene))
+                }
+                DeviceSlot::Current if next == 1 => {
+                    // Preserve the scene for rasterization even after an
+                    // explicit close. Queries now see the null device.
+                    self.current_device = 1;
+                    self.device_slots[0] = DeviceSlot::Current;
+                    return 1;
+                }
+                DeviceSlot::Current => {
+                    boundary.closed = Some((self.page_count, self.scene.clone()))
+                }
+                DeviceSlot::Free => unreachable!(),
+            }
+        }
         if which != self.current_device {
             return self.current_device;
         }
-        let next = self.scan_next_device(which);
         if next != 1 {
             let state = std::mem::replace(&mut self.device_slots[next - 1], DeviceSlot::Current);
             if let DeviceSlot::Banked(state) = state {
@@ -691,17 +746,7 @@ impl GraphicsParState {
             self.current_device = next;
             return next;
         }
-        // Returning to the null device. Inside a host boundary the
-        // embedder surface resumes exactly as the legacy handoff
-        // arranged; otherwise the null device's own banked context
-        // restores exactly as GNU's ever-open null device persists.
-        let host = self
-            .host_boundary
-            .as_mut()
-            .and_then(|boundary| boundary.host_device.take());
-        if let Some(host) = host {
-            self.restore_device_state(host);
-        } else if matches!(self.device_slots.first(), Some(DeviceSlot::Banked(_))) {
+        if matches!(self.device_slots.first(), Some(DeviceSlot::Banked(_))) {
             let state = std::mem::replace(&mut self.device_slots[0], DeviceSlot::Current);
             if let DeviceSlot::Banked(state) = state {
                 self.restore_device_state(*state);
@@ -755,26 +800,28 @@ impl GraphicsParState {
         self.select_device(next)
     }
 
-    /// The scene owned by the embedder surface while a host boundary is
-    /// active. When R code never switched devices this is simply the active
-    /// scene; after a switch it is the banked pre-switch host scene, still
-    /// at the host-installed geometry.
-    pub fn host_surface_scene(&self) -> &Scene {
-        self.host_boundary
-            .as_ref()
-            .and_then(|boundary| boundary.host_device.as_ref())
-            .map_or(&self.scene, |host| &host.scene)
+    /// A capture may be current, banked behind a file, or explicitly
+    /// closed. Never return the file's scene as an interactive result.
+    fn capture(&self) -> (u32, &Scene) {
+        if let Some(boundary) = &self.host_boundary {
+            if let Some((page, scene)) = &boundary.closed {
+                return (*page, scene);
+            }
+            let number = boundary.number.unwrap_or(1);
+            if let Some(DeviceSlot::Banked(state)) = self.device_slots.get(number - 1) {
+                return (state.page_count, &state.scene);
+            }
+        }
+        (self.page_count, &self.scene)
     }
 
-    /// Page number and display-list length of the host surface, including
-    /// the host page saved while a file device is active.
+    pub fn host_surface_scene(&self) -> &Scene {
+        self.capture().1
+    }
+
     pub fn host_surface_progress(&self) -> (u32, usize) {
-        let page = self
-            .host_boundary
-            .as_ref()
-            .and_then(|b| b.host_device.as_ref())
-            .map_or(self.page_count, |host| host.page_count);
-        (page, self.host_surface_scene().operations().len())
+        let (page, scene) = self.capture();
+        (page, scene.operations().len())
     }
 
     /// Map user coordinates onto device raster units exactly as GNU's

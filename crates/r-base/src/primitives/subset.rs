@@ -1403,7 +1403,7 @@ fn is_compact_row_names(names: &[i32]) -> bool {
 /// GNU make.unique for row names materialized through NA selection:
 /// duplicates number from one in order of occurrence, avoiding both the
 /// already emitted names and the original vector exactly as make.unique.
-fn make_unique_names(names: &[String]) -> Vec<String> {
+pub(super) fn make_unique_names(names: &[String]) -> Vec<String> {
     // The fixed dot separator makes suffixes unambiguous: generated
     // labels with different bases cannot collide. Remember the next
     // suffix per base and reserve every original, including later labels.
