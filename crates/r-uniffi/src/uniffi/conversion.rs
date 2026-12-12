@@ -332,3 +332,43 @@ pub(crate) fn validate_package_name(package: &str) -> Result<(), RError> {
     }
     Ok(())
 }
+
+impl RValue {
+    /// Heap storage owned beyond the inline record. Include spare capacity and
+    /// nested metadata because both stay live until the host takes the result.
+    pub(super) fn owned_bytes(&self) -> usize {
+        fn bytes<T>(vec: &Vec<T>) -> usize {
+            vec.capacity() * size_of::<T>()
+        }
+        fn strings(vec: &Vec<Option<String>>) -> usize {
+            bytes(vec) + vec.iter().flatten().map(String::capacity).sum::<usize>()
+        }
+        let metadata = &self.metadata;
+        bytes(&self.logical_values)
+            + bytes(&self.integer_values)
+            + bytes(&self.real_values)
+            + strings(&self.string_values)
+            + bytes(&self.raw_values)
+            + bytes(&self.complex_values)
+            + bytes(&self.list_values)
+            + self
+                .list_values
+                .iter()
+                .map(Self::owned_bytes)
+                .sum::<usize>()
+            + self.type_name.capacity()
+            + self.error.capacity()
+            + metadata.dim.as_ref().map_or(0, bytes)
+            + [&metadata.names, &metadata.class, &metadata.levels]
+                .into_iter()
+                .flatten()
+                .map(strings)
+                .sum::<usize>()
+            + bytes(&metadata.attributes)
+            + metadata
+                .attributes
+                .iter()
+                .map(|entry| entry.name.capacity() + entry.value.owned_bytes())
+                .sum::<usize>()
+    }
+}

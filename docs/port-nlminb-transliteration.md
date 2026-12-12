@@ -1,8 +1,17 @@
 # nlminb PORT transliteration map
 
-This is the resumption map for the `nlminb` PORT epic. The implementation
-must remain a statement-order transliteration of `r-source/src/library/stats/src/portsrc.f`;
-no algebraically equivalent cleanup is acceptable without a fresh oracle.
+The R wrapper in `crates/r-base/src/assets/rlevel/stats/nlminb.R` calls
+`port_ivset` and `port_nlminb`. The adapter in
+`crates/r-base/src/primitives/port_native.rs` binds a fresh parameter vector
+for each evaluation. The numerical driver in `crates/r-stats/src/port/`
+keeps the iteration state across calls. Preserve the order of operations
+from `r-source/src/library/stats/src/portsrc.f` and check numerical changes
+against the pinned GNU R oracle.
+
+Case `1242_nlminb_drivers` checks all six combinations of bounds and
+derivatives, including saved callback arguments, counters, convergence,
+malformed derivatives and iteration limits. Case `656_nlminb` checks the
+one-dimensional finite-difference path.
 
 ## Reverse-communication contract
 
@@ -136,8 +145,7 @@ At every step capture the pinned GNU result and the Rust result for:
 - bounded and unbounded runs;
 - finite-difference, analytic-gradient, and analytic-Hessian runs.
 
-The working-tree focused probe uses case 656 plus temporary probes. The
-required commit gate is exactly:
+Run the full cross-world sweep on a clean export of the candidate:
 
 ```sh
 tmp=$(mktemp -d)

@@ -163,6 +163,33 @@ pub(crate) fn make_native_symbol_object(
     make_symbol_for_dll(heap, interner, registration, dll)
 }
 
+/// Source packages use the same provider lifetime as the baked inventory.
+/// Every address has a distinct declaration, but all routines registered
+/// together must return the same DLL handle and DLLInfoReference.
+pub(crate) fn install_source_native_symbols(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    registrations: &[NativeRoutineRegistration],
+) -> Result<(), r_core::eval::EvalError> {
+    let Some(first) = registrations.first() else {
+        return Ok(());
+    };
+    let roots = heap.eval.eval_roots.frame();
+    let dll = roots.protect(native_dll_info(heap, interner, first.package));
+    for registration in registrations {
+        let symbol = make_symbol_for_dll(heap, interner, registration, dll);
+        env::define(
+            heap,
+            namespace,
+            interner.intern_symbol(registration.binding),
+            symbol,
+        )
+        .map_err(|_| r_core::eval::EvalError::TypeError("cannot define package native routine"))?;
+    }
+    Ok(())
+}
+
 fn make_symbol_for_dll(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

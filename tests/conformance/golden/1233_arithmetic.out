@@ -179,7 +179,7 @@ c("b", "a", "A", "A", NA)
 CAS 27
 c(4L, 2L, 3L, 1L)
 CAS 6
-error negative length vectors are not allowed
+TRUE
 CAS 6
 error cannot allocate vector of length 1152921504606846977
 CAS 19

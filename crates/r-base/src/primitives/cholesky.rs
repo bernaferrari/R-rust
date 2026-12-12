@@ -1,4 +1,4 @@
-//! Real LAPACK operations for base/R/chol.R and base/R/det.R.
+//! Real LAPACK operations for Cholesky factors, determinants and eigenvalues.
 //! Matrices use R's column-major storage throughout.
 use super::*;
 use r_core::object::{NA_INTEGER, NA_REAL_BITS};
@@ -18,6 +18,7 @@ pub(super) fn internal(
     // .Internal evaluates even surplus arguments before checking arity.
     let values = eval_args_rooted(heap, interner, args, caller, count, &roots)?;
     let answer = match (name, values.as_slice()) {
+        ("La_rs", &[a, flag]) => eigen_symmetric(heap, interner, caller, a, flag),
         ("det_ge_real", &[a, flag]) => det_ge_real(heap, interner, caller, a, flag),
         ("La_chol", &[a, pivot, tol]) => chol(heap, interner, caller, a, pivot, tol),
         ("La_chol2inv", &[a, size]) => chol2inv(heap, interner, caller, a, size),
@@ -180,8 +181,8 @@ fn real_data(
     Ok(data)
 }
 
-// Lapack.c reads only the first element of the logarithm argument.
-fn log_flag(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<bool> {
+// Lapack.c reads only the first element of the logical flag.
+fn logical_flag(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<bool> {
     match heap.object(value)? {
         RObject::String(x) => match interner.string_text(*x.first()?) {
             "TRUE" | "True" | "T" | "true" => Some(true),
@@ -199,6 +200,51 @@ fn log_flag(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<bo
     }
 }
 
+fn eigen_symmetric(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    a: ValueId,
+    flag: ValueId,
+) -> EvalResult {
+    let bad = || EvalError::TypeError("'x' must be a square numeric matrix");
+    let (rows, n) = dimensions(heap, interner, a).map_err(|_| bad())?;
+    if rows != n || n == 0 {
+        return Err(bad().into());
+    }
+    let only_values = logical_flag(heap, interner, flag)
+        .ok_or(EvalError::TypeError("invalid 'only.values' argument"))?;
+    let len = n * n;
+    // dimensions() verified the square and input length. Charge the
+    // private copy, optional basis and all three linear work vectors
+    // before allocating. The basis is moved to the heap without a clone.
+    let elements = len
+        .saturating_mul(if only_values { 1 } else { 2 })
+        .saturating_add(n.saturating_mul(3));
+    heap.check_allocation(elements, size_of::<f64>())?;
+    let mut matrix = real_data(heap, interner, caller, a)?;
+    let workspace = heap.reserve_diagnostic(elements.saturating_mul(size_of::<f64>()))?;
+    let mut vectors = (!only_values).then(|| vec![0.0; len]);
+    let values = r_stats::symmetric_eigen(&mut matrix, n, vectors.as_deref_mut(), || {
+        heap.check_numerical_limits()
+    })?
+    .ok_or(EvalError::TypeError("symmetric eigen decomposition failed"))?;
+    drop(matrix);
+    drop(workspace);
+    let frame = heap.eval.eval_roots.frame();
+    let values = frame.protect(heap.alloc(RObject::Real(values)));
+    let mut fields = vec![("values", values)];
+    if let Some(data) = vectors {
+        let dim = frame.protect(heap.alloc(RObject::Integer(vec![n as i32, n as i32])));
+        let empty = frame.protect(heap.alloc(RObject::Real(Vec::new())));
+        let attrs = frame.protect(copy_with_attrib(heap, interner, empty, "dim", dim)?);
+        let out = frame.protect(heap.alloc(RObject::Real(data)));
+        copy_shallow_attributes(heap, attrs, out);
+        fields.push(("vectors", out));
+    }
+    named_list(heap, interner, fields)
+}
+
 fn det_ge_real(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -207,7 +253,7 @@ fn det_ge_real(
     logarithm: ValueId,
 ) -> EvalResult {
     let (m, n) = dimensions(heap, interner, a)?;
-    let use_log = log_flag(heap, interner, logarithm)
+    let use_log = logical_flag(heap, interner, logarithm)
         .ok_or_else(|| EvalError::Condition("argument 'logarithm' must be logical".into()))?;
     let mut lu = real_data(heap, interner, caller, a)?;
     if m != n {

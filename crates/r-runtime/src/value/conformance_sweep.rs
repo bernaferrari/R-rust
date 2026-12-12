@@ -14,24 +14,23 @@ use std::collections::BTreeMap;
 mod oracle;
 use oracle::{normalize, read_golden};
 
-fn classify_error(error: &crate::value::session::SessionError) -> String {
-    let error = format!("{error:?}");
-    let inner = error
-        .strip_prefix("Eval(")
-        .unwrap_or(&error)
-        .trim_end_matches(')');
-    let variant = inner
-        .split('(')
-        .next()
-        .unwrap_or("unknown")
-        .trim()
-        .to_string();
-    let detail = inner
-        .split('"')
-        .nth(1)
-        .map(|s| format!(":{s}"))
-        .unwrap_or_default();
-    format!("{variant}{detail}")
+// Rscript and the release runner redirect both streams into one file.
+// Keep diagnostics in emission order and reject lossy UTF-8 projection.
+fn transcript(source: &str) -> Result<String, String> {
+    let mut session = crate::value::session::Session::new();
+    session.enable_host_process_capabilities();
+    let full = session.eval_full(source);
+    if let Some(error) = full.error {
+        return Err(error);
+    }
+    String::from_utf8(full.output_bytes).map_err(|error| error.to_string())
+}
+
+#[test]
+fn ordered_transcript_preserves_diagnostics_and_reports_errors() {
+    let actual = transcript("cat('one\\n'); message('two'); cat('three\\n')").unwrap();
+    assert_eq!(actual, "one\ntwo\nthree\n");
+    assert!(transcript("cat('one'); stop('two')").is_err());
 }
 
 #[test]
@@ -71,7 +70,6 @@ fn conformance_sweep_cross_world() {
     let mut pass = 0usize;
     let mut output_mismatch = 0usize;
     let mut no_golden = 0usize;
-    let mut parse_errors = 0usize;
     let mut eval_errors = 0usize;
     let mut mismatch_cases: Vec<String> = Vec::new();
     let mut pass_cases: Vec<String> = Vec::new();
@@ -95,25 +93,21 @@ fn conformance_sweep_cross_world() {
         };
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("cannot read {name}: {error}"));
-        let mut session = crate::value::session::Session::new();
-        session.enable_host_process_capabilities();
-        match session.eval_script(&source) {
+        match transcript(&source) {
             Ok(output) => {
                 if normalize(&output) == normalize(&golden) {
                     pass += 1;
                     pass_cases.push(name.clone());
                 } else {
                     output_mismatch += 1;
+                    eprintln!("output mismatch: {name}");
                     mismatch_cases.push(name.clone());
                 }
             }
             Err(error) => {
-                match &error {
-                    crate::value::session::SessionError::Parse(_) => parse_errors += 1,
-                    crate::value::session::SessionError::Eval(_) => eval_errors += 1,
-                }
+                eval_errors += 1;
                 failure_reasons
-                    .entry(classify_error(&error))
+                    .entry(error.chars().take(120).collect())
                     .or_default()
                     .push(name.clone());
             }
@@ -129,7 +123,7 @@ fn conformance_sweep_cross_world() {
     }
     println!("=== conformance sweep (golden comparison) ===");
     println!(
-        "pass: {pass}  output-mismatch: {output_mismatch}  no-golden: {no_golden}  parse-skip: {parse_errors}  eval-error: {eval_errors}"
+        "pass: {pass}  output-mismatch: {output_mismatch}  no-golden: {no_golden}  script-error: {eval_errors}"
     );
     println!("failure reasons by frequency:");
     let mut reasons: Vec<_> = failure_reasons.iter().collect();
@@ -182,9 +176,7 @@ fn sweep_case_diff_probe() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/cases");
     let source = std::fs::read_to_string(cases_dir.join(&name)).expect("case source");
     let golden = read_golden(cases_dir.parent().unwrap(), stem).expect("golden");
-    let mut session = crate::value::session::Session::new();
-    session.enable_host_process_capabilities();
-    match session.eval_script(&source) {
+    match transcript(&source) {
         Ok(output) => {
             println!("=== golden ===\n{golden}\n=== pure ===\n{output}\n=== end ===");
         }

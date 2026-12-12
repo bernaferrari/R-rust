@@ -1,6 +1,6 @@
 //! Retained-value and opaque typed-handle ownership across host evaluations.
 
-use super::super::value_snapshot::snapshot_value;
+use super::super::value_snapshot::bounded_snapshot;
 use super::super::values::RValue;
 use super::types::{PureSession, PureValueHandle};
 
@@ -25,11 +25,12 @@ impl PureSession {
     pub fn retained_snapshot(&self, handle: u64) -> Result<RValue, String> {
         let token = crate::value::roots::RootToken::from_bits(handle);
         match self.session.heap.arena.retained_roots.get(token) {
-            Some(value) => Ok(snapshot_value(
+            Some(value) => bounded_snapshot(
                 &self.session.heap,
                 &self.session.interner,
                 value,
-            )),
+                self.result_limit,
+            ),
             None => Err("stale or unknown retained handle".to_string()),
         }
     }
@@ -47,15 +48,20 @@ impl PureSession {
             return Err("stale or unknown retained handle".to_string());
         }
         let token = crate::value::roots::RootToken::from_bits(handle);
-        self.session.heap.arena.retained_roots.release(token);
+        // Keep the previous value rooted while the replacement evaluates.
+        // A failed evaluation must leave the original token usable.
         self.begin_evaluation();
         let full = self.session.eval_full(code);
         match (full.error, full.value) {
             (Some(message), _) => Err(message),
-            (None, Some(value)) => {
-                self.session.heap.arena.retained_roots.register(value);
-                Ok(())
-            }
+            (None, Some(value)) => self
+                .session
+                .heap
+                .arena
+                .retained_roots
+                .replace(token, value)
+                .then_some(())
+                .ok_or_else(|| "stale or unknown retained handle".to_owned()),
             (None, None) => Err("evaluation produced no value".to_string()),
         }
     }
@@ -111,11 +117,12 @@ impl PureSession {
             .retained_roots
             .get(token)
             .expect("validated");
-        Ok(snapshot_value(
+        bounded_snapshot(
             &self.session.heap,
             &self.session.interner,
             value,
-        ))
+            self.result_limit,
+        )
     }
 
     /// Replace the slot's value with the result of evaluating `expr` in

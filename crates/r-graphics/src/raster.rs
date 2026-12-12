@@ -6,7 +6,7 @@ use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::{NA_INTEGER, RObject};
 use r_core::prim::{eval_matched_args_dots, reals_of_value, vector_length};
-use r_graphics_engine::{DrawOperation, RasterImage};
+use r_graphics_engine::{DrawTarget, RasterImage};
 
 pub fn raster_image_primitive(
     heap: &mut Heap,
@@ -89,11 +89,14 @@ pub fn raster_image_primitive(
     }
     heap.graphics.begin_drawing();
     for (index, transform) in transforms.into_iter().enumerate() {
-        heap.graphics.scene_mut().push(DrawOperation::DrawImage {
-            image: image.clone(),
+        heap.graphics.scene_mut().draw_image(
+            &image,
             transform,
-            interpolate: interpolate[index % interpolate.len()] != 0.0,
-        });
+            interpolate[index % interpolate.len()] != 0.0,
+        );
+        if heap.graphics.scene().overflowed() {
+            break;
+        }
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)

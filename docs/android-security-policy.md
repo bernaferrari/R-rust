@@ -38,14 +38,16 @@ runtime core.
 - Byte-compiled/lazyload package code databases under `R/*.rdb` or `R/*.rdx`
   are rejected with policy errors. Android-facing packages must ship source
   `R/*.R` files for now.
-- Native package loading is intentionally rejected. A `useDynLib()` directive
-  returns a clear error because Android app package loading needs an explicit
-  host-owned native-library policy, not implicit `dlopen` behavior.
-- Unregistered native entrypoints are rejected: `.Call()`, `.C()`, `.Fortran()`,
-  `.External()`, `dyn.load()`, `dyn.unload()`, and `library.dynam()` report
-  policy errors instead of silently returning `NULL` or loading a host library.
-  A symbol registered as an in-tree Rust port runs as that port, including the
-  `.Fortran` routines `hclust` and `dtrco`.
+- Package declarations can select registered Rust adapters such as those
+  for `splines` and `nnet`. A `useDynLib()` directive cannot open a host library.
+  Registered addresses carry a private identity and an owned declaration.
+  Dispatch checks the current provider, interface and fixed argument count
+  before invoking the adapter. GNU's `-1` declaration permits variable arity.
+  Editing R metadata and serializing an external pointer grant no authority.
+- Dynamic host registration and unloading are unsupported. Any future host
+  loader would need an explicitly unsafe ABI, trusted signatures and a
+  provider lifetime extending through the last callback. An unregistered
+  address alone cannot establish a Rust function signature.
 
 ## Processes And Shell
 

@@ -27,3 +27,10 @@ recordGraphics <- function(expr, list, env) {
     if (!is.environment(env)) stop("invalid 'env' argument")
     eval(substitute(expr), list, env)
 }
+
+
+# A new standalone device must work without filesystem access. Automatic
+# drawing can use the session's existing host surface at its own geometry.
+.rportDefaultDevice <- function(file = NULL, width = 7, height = 7, ...)
+    pdf(file = file, width = width, height = height, ...)
+options(device = .rportDefaultDevice)

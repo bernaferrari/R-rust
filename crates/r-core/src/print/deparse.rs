@@ -1149,8 +1149,11 @@ fn deparse_wrap_cutoff(heap: &Heap, flat: String, cutoff: usize) -> Result<Strin
             {
                 reserve(&mut out, 1)?;
                 out.push('\n');
-                width = 0;
-                pending_indent = true;
+                // The closing paren itself is the first character on
+                // the new line, so emit its padding before writing it.
+                width = indent_width(indent_level + binary_extra);
+                reserve(&mut out, width)?;
+                out.extend(std::iter::repeat_n(' ', width));
             }
             if let Some((frame, broken)) = paren_stack.pop()
                 && frame == Frame::Inc

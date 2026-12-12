@@ -76,6 +76,52 @@ fn pre_cancelled_token_aborts_immediately() {
 }
 
 #[test]
+fn console_listener_can_cancel_before_the_next_expression_and_does_not_leak() {
+    use std::sync::{Arc, Mutex};
+    let mut session = PureSession::new();
+    let token = crate::host::facade::HostCancellationToken::new();
+    let flag = token.shared_flag();
+    let fragments = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&fragments);
+    let success = session
+        .eval_streaming(
+            "invisible(capture.output(cat('private'))); cat('ready'); cat('late')",
+            &token,
+            move |message, bytes| {
+                observed.lock().unwrap().extend_from_slice(bytes);
+                if !message {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(!success);
+    assert_eq!(session.eval("1 + 1").stdout, "[1] 2\n");
+    let joined = String::from_utf8(fragments.lock().unwrap().clone()).unwrap();
+    assert!(
+        joined.starts_with("ready") && joined.contains("operation cancelled"),
+        "{joined}"
+    );
+    assert!(!joined.contains("late") && !joined.contains("[1]"));
+}
+
+#[test]
+fn console_listener_observes_deferred_diagnostics_and_propagates_write_failure() {
+    let mut session = PureSession::new();
+    let token = crate::host::facade::HostCancellationToken::new();
+    let error = session
+        .eval_streaming("warning('selected')", &token, |diagnostic, bytes| {
+            assert!(diagnostic);
+            assert!(String::from_utf8_lossy(bytes).contains("selected"));
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(session.eval("42").stdout, "[1] 42\n");
+}
+
+#[test]
 fn cancellation_mid_loop_unwinds_evaluation() {
     let mut session = PureSession::new();
     let token = crate::host::facade::HostCancellationToken::new();
@@ -1293,13 +1339,70 @@ fn released_handles_go_stale() {
 #[test]
 fn set_retained_replaces_the_value() {
     let mut session = PureSession::new();
-    let handle = session.define_retained("1").expect("define");
-    session.set_retained(handle, "'text'").expect("set");
-    // The original handle releases on replacement; the value updates
-    // exactly as the facade's update path documents.
-    // (The fresh value registers under a new root — the old handle is
-    // stale afterwards, matching the facade's update semantics.)
-    assert!(session.define_retained("2").is_ok());
+    let roots = |s: &PureSession| s.session.heap.arena.retained_roots.live_count();
+    let before = roots(&session);
+    let handle = session.define_retained("1").unwrap();
+    session.set_retained(handle, "gc(); 42L").unwrap();
+    assert_eq!(
+        session.retained_snapshot(handle).unwrap(),
+        RValue::Integer(Some(42))
+    );
+    assert!(
+        session
+            .set_retained(handle, "gc(); stop('failed')")
+            .is_err()
+    );
+    assert_eq!(
+        session.retained_snapshot(handle).unwrap(),
+        RValue::Integer(Some(42))
+    );
+    assert_eq!(roots(&session), before + 1);
+    session.remove_retained(handle);
+    assert!(!session.validate_retained(handle));
+    assert_eq!(roots(&session), before);
+    assert!(session.set_retained(handle, "x <- 1").is_err());
+}
+
+#[test]
+fn result_budget_checks_metadata_shared_values_and_handles_before_export() {
+    let mut session = PureSession::new();
+    session.set_result_limit(Some(1024));
+    for source in [
+        "strrep('a',2048)",
+        "structure(1,names=strrep('b',2048))",
+        "structure(1,label=strrep('c',2048))",
+        "local({x<-strrep('a',600);list(x,x)})",
+    ] {
+        let result = session.eval(source);
+        assert!(
+            matches!(result.typed,RValue::Error(ref text) if text.contains("export budget")),
+            "{source}"
+        );
+    }
+    assert_eq!(session.eval("x <- 1:1000").typed, RValue::Null);
+    assert_eq!(session.eval("length(x)").typed, RValue::Integer(Some(1000)));
+    let token = session.define_retained("x").unwrap();
+    let handle = session.define_handle("x").unwrap();
+    assert!(session.retained_snapshot(token).is_err());
+    assert!(session.read_handle(&handle).is_err());
+    session.set_result_limit(None);
+    assert!(session.retained_snapshot(token).is_ok());
+    session.remove_retained(token);
+    session.remove_handle(&handle).unwrap();
+}
+
+#[test]
+fn result_budget_covers_diagnostics_and_raw_stdout() {
+    let mut session = PureSession::new();
+    session.set_result_limit(Some(256));
+    let result = session.eval("cat(strrep('x',512)); message(strrep('y',512))");
+    assert_eq!(result.stdout_bytes.len(), 256);
+    assert!(result.stderr.starts_with(&"y".repeat(256)));
+    assert!(
+        result
+            .stderr
+            .ends_with("[result output truncated by runtime limit]")
+    );
 }
 
 fn register_synthetic_package(session: &mut PureSession) {
@@ -1490,6 +1593,42 @@ fn arena_stats_report_live_occupancy() {
     assert!(
         after.retained_bytes > before.retained_bytes,
         "allocation grows occupancy: {before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn host_and_r_share_session_paths_and_interaction_mode() {
+    let mut session = PureSession::new();
+    let dir = session.runtime_info().temp_dir;
+    assert_eq!(
+        session.eval("tempdir()").typed,
+        RValue::StringVector(vec![Some(dir.clone())])
+    );
+    assert_eq!(
+        session.eval("Sys.getenv('R_SESSION_TMPDIR')").typed,
+        RValue::StringVector(vec![Some(dir)])
+    );
+    session.enable_browser_files();
+    assert_eq!(session.runtime_info().temp_dir, "/tmp");
+    assert_eq!(
+        session.eval("Sys.getenv('R_SESSION_TMPDIR')").typed,
+        RValue::StringVector(vec![Some("/tmp".to_owned())])
+    );
+    assert_eq!(
+        session.eval("interactive()").typed,
+        RValue::Logical(Some(false))
+    );
+    session.set_interactive(true);
+    assert_eq!(
+        session.eval("interactive()").typed,
+        RValue::Logical(Some(true))
+    );
+    assert!(session.eval_output("system('false')").is_err());
+    assert_eq!(
+        session
+            .eval("any(capabilities(c('http/ftp','sockets','libcurl','fifo','ICU')))")
+            .typed,
+        RValue::Logical(Some(false))
     );
 }
 

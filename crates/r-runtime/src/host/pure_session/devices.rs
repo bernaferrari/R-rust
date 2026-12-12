@@ -112,7 +112,7 @@ impl PureSession {
         self.session.heap.limits.memory_cap_bytes = saved_cap;
         let drew = self.session.heap.graphics.host_surface_progress() != before;
         let scene = self.session.heap.graphics.host_surface_scene();
-        let png = if drew {
+        let png = if drew && !scene.operations().is_empty() {
             render_scene_to_png(scene)
         } else {
             None

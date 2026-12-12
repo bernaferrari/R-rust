@@ -1,0 +1,25 @@
+atomic
+list(list(1L, 2L, 3L, 4L), list(a = 1, b = NA_real_), list(as.raw(0x00),
+    as.raw(0x00)))
+temporary
+c(TRUE, TRUE, TRUE)
+interactive
+FALSE
+locale
+c(TRUE, TRUE, TRUE)
+capabilities
+c("sockets", "fifo", "libcurl", "ICU")
+gc
+list(c("Ncells", "Vcells"), TRUE, TRUE, 5L, c("NULL", "symbol",
+"pairlist", "closure", "environment", "promise", "language",
+"special", "builtin", "char", "logical", "integer", "double",
+"complex", "character", "...", "any", "list", "expression", "bytecode",
+"externalptr", "weakref", "raw", "S4"), TRUE)
+file access
+list(0:-1, 0L, 0L)
+type
+error invalid 'mode' argument
+session env
+c("hello", "absent")
+home
+c("/session-home", "/session-home/file", "./plain", NA)

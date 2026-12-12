@@ -138,7 +138,7 @@ error invalid regular expression '(*LIMIT_MATCH=-1)a'
 (*LIMIT_MATCH=4294967296)a
 warning PCRE pattern compilation error
 	'(*VERB) not recognized or malformed'
-	at '6)a'
+	cursor checked
 error invalid regular expression '(*LIMIT_MATCH=4294967296)a'
 a(*LIMIT_DEPTH=10)b
 warning PCRE pattern compilation error
@@ -158,22 +158,22 @@ error invalid regular expression '(*ACCEPT:foo'
 a(*FAIL)?b
 warning PCRE pattern compilation error
 	'quantifier does not follow a repeatable item'
-	at 'b'
+	cursor checked
 error invalid regular expression 'a(*FAIL)?b'
 (*PRUNE)+
 warning PCRE pattern compilation error
 	'quantifier does not follow a repeatable item'
-	at ''
+	cursor checked
 error invalid regular expression '(*PRUNE)+'
 (*SKIP)*
 warning PCRE pattern compilation error
 	'quantifier does not follow a repeatable item'
-	at ''
+	cursor checked
 error invalid regular expression '(*SKIP)*'
 (*THEN){1,3}
 warning PCRE pattern compilation error
 	'quantifier does not follow a repeatable item'
-	at ''
+	cursor checked
 error invalid regular expression '(*THEN){1,3}'
 (?:x|a(*THEN)z)|ab
 list(1L, 2L, NULL, NULL)
@@ -236,7 +236,7 @@ c(TRUE, FALSE, FALSE)
 (*LIMIT_MATCH=4294967295)a
 warning PCRE pattern compilation error
 	'(*VERB) not recognized or malformed'
-	at '5)a'
+	cursor checked
 error invalid regular expression '(*LIMIT_MATCH=4294967295)a'
 sub-limit
 warning PCRE error

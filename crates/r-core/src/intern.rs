@@ -135,6 +135,10 @@ impl SymbolInterner {
         id
     }
 
+    pub(crate) fn shared_symbol_name(&self, id: SymId) -> Rc<str> {
+        Rc::clone(&self.symbols[id.0 as usize])
+    }
+
     pub fn symbol_name(&self, id: SymId) -> &str {
         &self.symbols[id.0 as usize]
     }
@@ -350,6 +354,10 @@ impl SymbolInterner {
             StoredStr::Valid(text) => text,
             StoredStr::Invalid(_, lossy) => lossy,
         }
+    }
+
+    pub fn string_count(&self) -> usize {
+        self.strings.len()
     }
 
     pub fn symbol_count(&self) -> usize {

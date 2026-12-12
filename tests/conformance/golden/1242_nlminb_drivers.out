@@ -1,0 +1,37 @@
+c(first = 1, second = 2)
+0
+list(convergence = 0L, iterations = 6L, evaluations = c(`function` = 8L,
+gradient = 14L), message = "X-convergence (3)")
+list(first = c(first = 5, second = 7), calls = 23L)
+c(first = 1, second = 2)
+0
+list(convergence = 0L, iterations = 3L, evaluations = c(`function` = 5L,
+gradient = 3L), message = "X-convergence (3)")
+list(first = c(first = 5, second = 7), calls = 6L)
+c(first = 1, second = 2)
+0
+list(convergence = 0L, iterations = 3L, evaluations = structure(5:4, names = c("function",
+"gradient")), message = "X-convergence (3)")
+list(first = c(first = 5, second = 7), calls = 6L)
+c(first = 2, second = 2.0000003)
+1
+list(convergence = 0L, iterations = 5L, evaluations = c(`function` = 7L,
+gradient = 10L), message = "relative convergence (4)")
+list(first = c(first = 5, second = 7), calls = 18L)
+c(first = 2, second = 2)
+1
+list(convergence = 0L, iterations = 5L, evaluations = structure(6:5, names = c("function",
+"gradient")), message = "both X-convergence and relative convergence (5)")
+list(first = c(first = 5, second = 7), calls = 7L)
+c(first = 2, second = 2)
+1
+list(convergence = 0L, iterations = 3L, evaluations = structure(4:3, names = c("function",
+"gradient")), message = "both X-convergence and relative convergence (5)")
+list(first = c(first = 5, second = 7), calls = 5L)
+"gradient function must return a numeric vector of length 2"
+"NA/NaN gradient evaluation"
+"Hessian function must return a square numeric matrix of order 2"
+"NA/NaN Hessian evaluation"
+list(par = c(3, 2), objective = 1.57772181044202e-29, convergence = 1L,
+    iterations = 1L, evaluations = c(`function` = 4L, gradient = 2L
+    ), message = "iteration limit reached without convergence (10)")

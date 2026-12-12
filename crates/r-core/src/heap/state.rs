@@ -413,8 +413,37 @@ pub struct OutputDiversion {
     pub split: bool,
 }
 
+type ConsoleListener = dyn FnMut(bool, &[u8]) -> std::io::Result<()>;
+
+#[derive(Default)]
+pub(super) struct ConsoleStream {
+    listener: Option<Box<ConsoleListener>>,
+    error: Option<std::io::Error>,
+}
+
+impl std::fmt::Debug for ConsoleStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsoleStream")
+            .field("active", &self.listener.is_some())
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+impl ConsoleStream {
+    fn send(&mut self, diagnostic: bool, bytes: &[u8]) {
+        if !bytes.is_empty()
+            && self.error.is_none()
+            && let Some(listener) = &mut self.listener
+        {
+            self.error = listener(diagnostic, bytes).err();
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct IoState {
+    pub(super) console_stream: ConsoleStream,
     /// The process umask shadow GNU's Sys.umask mutates — applied
     /// explicitly at file/dir creation since the test harness shares the
     /// real process mask.
@@ -426,6 +455,9 @@ pub struct IoState {
     /// this map, along with the session's initial locale settings. None
     /// marks an explicit unset. See environment_value for fallback policy.
     pub env_vars: std::collections::HashMap<String, Option<String>>,
+    /// Cached independently on the first defaulted save and serialization.
+    pub save_version: Option<u32>,
+    pub serialize_version: Option<u32>,
     /// gram.y latches pipe binding after its first successful feature check.
     pub pipebind_enabled: bool,
     /// GNU coerce.c caches this setting on the first same-mode list or expression conversion.
@@ -434,6 +466,8 @@ pub struct IoState {
     /// output state lives with the runtime state for the migration slice;
     /// the console/connection subsystem migration owns the final shape.
     pub output: String,
+    /// True only for a host running a live R prompt.
+    pub interactive: bool,
     /// Byte-exact stdout capture parallel to `output`. Rprintf-style native
     /// output is a byte stream in GNU and can be invalid UTF-8; the String
     /// lane remains the embedder-facing Unicode projection, while native
@@ -490,6 +524,9 @@ pub struct IoState {
     pub runtime_resource_keys: std::collections::HashSet<String>,
     pub browser_directories: std::collections::HashSet<String>,
     pub browser_cwd: String,
+    /// Arguments explicitly supplied by the embedder. Never inherit the
+    /// hosting application's argv in confined or embedded sessions.
+    pub command_args: Vec<String>,
     /// Lazily created for standalone native sessions. Dropping the session
     /// cleans up only this directory, never an embedder-supplied path.
     #[cfg(not(target_arch = "wasm32"))]
@@ -649,14 +686,63 @@ impl IoState {
         if let Some(value) = self.env_vars.get(name) {
             return value.clone();
         }
+        if name == "R_SESSION_TMPDIR" {
+            return self.temporary_directory().ok();
+        }
         if !self.host_process_allowed() || name.is_empty() || name.contains(['=', '\0']) {
             return None;
         }
         std::env::var(name).ok()
     }
 
+    /// Session-owned tempdir, shared by R, child processes and the embedder.
+    /// Browser and application directories never require a host temp lookup.
+    pub fn temporary_directory(&self) -> std::io::Result<String> {
+        if self.browser_files_enabled {
+            return Ok("/tmp".to_owned());
+        }
+        if let Some(temp) = &self.temp_dir {
+            return Ok(temp.clone());
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok("/tmp".to_owned())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.session_temp_path()?
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+        }
+    }
+
     pub fn enable_host_process_capabilities(&mut self) {
         self.host_process_enabled = true;
+    }
+
+    /// One synchronous observer, installed only for the evaluation that
+    /// owns it. A failed writer sees no more fragments.
+    pub fn start_console_stream(
+        &mut self,
+        listener: impl FnMut(bool, &[u8]) -> std::io::Result<()> + 'static,
+    ) {
+        self.console_stream = ConsoleStream {
+            listener: Some(Box::new(listener)),
+            error: None,
+        };
+    }
+
+    pub fn finish_console_stream(&mut self) -> std::io::Result<()> {
+        std::mem::take(&mut self.console_stream)
+            .error
+            .map_or(Ok(()), Err)
+    }
+
+    /// Post-evaluation diagnostic and truncation fragments have already
+    /// been admitted by the session; do not charge or divert them twice.
+    pub fn stream_fragment(&mut self, diagnostic: bool, bytes: &[u8]) {
+        self.console_stream.send(diagnostic, bytes);
     }
 
     /// Emit output bytes: diverted to the sink file while one is active,
@@ -684,6 +770,7 @@ impl IoState {
             }
             self.output_bytes_emitted += end;
             let bytes = &bytes[..end];
+            self.console_stream.send(false, bytes);
             self.output_bytes.extend_from_slice(bytes);
             self.transcript_bytes.extend_from_slice(bytes);
             let projected = String::from_utf8_lossy(bytes);
@@ -717,7 +804,8 @@ impl IoState {
             } else {
                 let before = self.message_output.len();
                 append(&mut self.message_output);
-                let added = self.message_output[before..].to_string();
+                let added = &self.message_output[before..];
+                self.console_stream.send(true, added.as_bytes());
                 if !added.is_empty()
                     && let Some(ranges) = &mut self.message_ranges
                 {
@@ -730,7 +818,7 @@ impl IoState {
                     }
                 }
                 self.transcript_bytes.extend_from_slice(added.as_bytes());
-                self.transcript.push_str(&added);
+                self.transcript.push_str(added);
             }
             return;
         }
@@ -743,6 +831,7 @@ impl IoState {
         let before = self.output.len();
         append(&mut self.output);
         let added = &self.output.as_bytes()[before..];
+        self.console_stream.send(false, added);
         self.output_bytes.extend_from_slice(added);
         self.transcript_bytes.extend_from_slice(added);
         self.transcript.push_str(&self.output[before..]);

@@ -33,7 +33,7 @@ fn daxpy(da: f64, dx: &[f64], dy: &mut [f64]) {
     }
 }
 
-fn ddot(dx: &[f64], dy: &[f64]) -> f64 {
+pub(crate) fn ddot(dx: &[f64], dy: &[f64]) -> f64 {
     let mut sum = 0.0f64;
     for (&x, &y) in dx.iter().zip(dy.iter()) {
         sum = blas_madd(x, y, sum);
@@ -50,7 +50,7 @@ fn dscal(da: f64, dx: &mut [f64]) {
     }
 }
 
-fn dnrm2(x: &[f64]) -> f64 {
+pub(crate) fn dnrm2(x: &[f64]) -> f64 {
     // Reference BLAS 3.9+ safe-scaled Euclidean norm exactly as the
     // oracle's bundled BLAS arranges. Ordinary magnitudes accumulate the
     // raw squares in order in `amed`; the tiny/huge accumulators only

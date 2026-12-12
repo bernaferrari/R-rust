@@ -181,7 +181,7 @@ pub fn grconvert_external(
     let graphics = &heap.graphics;
     let log = graphics.logical_override(if horizontal { "xlog" } else { "ylog" });
     let y_down = matches!(graphics.device_kind, DeviceKind::Png)
-        || (matches!(graphics.device_kind, DeviceKind::Svg) && graphics.has_active_device());
+        || (matches!(graphics.device_kind, DeviceKind::Svg) && graphics.uses_screen_coordinates());
     graphics
         .layout
         .convert_locations(&mut converted, from, to, horizontal, log, y_down)

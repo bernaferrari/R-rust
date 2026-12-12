@@ -10,6 +10,152 @@ const INVALID_ADDRESS: &str = "NULL value passed as symbol address";
 const INVALID_SYMBOL: &str =
     "first argument must be a string (of length 1) or native symbol reference";
 
+// GNU dotcode.c bounds .Call, .C and .Fortran independently of the
+// registered arity. .External receives a pairlist without this bound.
+const MAX_ARGS: usize = 65;
+
+fn empty_argument(position: usize) -> RSignal {
+    EvalError::Condition(format!("argument {position} is empty")).into()
+}
+
+fn check_registration(
+    heap: &Heap,
+    address: ValueId,
+    interface: &str,
+    actual: usize,
+) -> Result<(), RSignal> {
+    let Some(reg) = native_registration_of(heap, address) else {
+        let message = if matches!(heap.object(address), Some(RObject::External(_))) {
+            INVALID_ADDRESS
+        } else {
+            INVALID_SYMBOL
+        };
+        return Err(EvalError::TypeError(message).into());
+    };
+    if reg.interface != interface || reg.arity < -1 {
+        return Err(EvalError::TypeError(INVALID_ADDRESS).into());
+    }
+    if interface != "External" && actual > MAX_ARGS {
+        return Err(EvalError::TypeError("too many arguments in foreign function call").into());
+    }
+    if let Ok(n) = usize::try_from(reg.arity)
+        && n != actual
+    {
+        return Err(incorrect_foreign_count(reg.symbol, actual, n));
+    }
+    Ok(()) // GNU uses -1 for variable arity.
+}
+
+type Actual = (ValueId, ValueId, ValueId);
+
+// pkgtrim examines the next node and advances once after unlinking it.
+// Consecutive PACKAGE tags can leave an ordinary positional argument.
+// A trailing skipped PACKAGE is GNU's singleton case, returning nil.
+fn trim_package(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: &mut Vec<Actual>,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    let mut used = 0;
+    let mut skip = false;
+    let mut keep = 0;
+    for i in 0..args.len() {
+        let (_, tag, value) = args[i];
+        let last = i + 1 == args.len();
+        if (skip && !last) || pairlist_tag_text(heap, interner, tag) != "PACKAGE" {
+            args[keep] = args[i];
+            keep += 1;
+            skip = false;
+            continue;
+        }
+        used += 1;
+        if used == 2 {
+            conditions::signal_warning(
+                heap,
+                interner,
+                "'PACKAGE' used more than once",
+                caller_env,
+            )?;
+        }
+        if !matches!(heap.object(value), Some(RObject::String(names)) if names.len() == 1) {
+            return Err(
+                EvalError::TypeError("PACKAGE argument must be a single character string").into(),
+            );
+        }
+        if skip && last {
+            keep = 0;
+        }
+        skip = true;
+    }
+    args.truncate(keep);
+    Ok(())
+}
+
+// naokfind consumes all PACKAGE and DUP controls. Only the final NAOK
+// affects validation and the adapter's missing-value checks.
+fn trim_buffers(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: &mut Vec<Actual>,
+    caller_env: ValueId,
+) -> Result<usize, RSignal> {
+    let mut packages = 0;
+    let mut naoks = 0;
+    let mut dups = 0;
+    let mut naok = None;
+    let mut keep = 0;
+    for i in 0..args.len() {
+        let (_, tag, value) = args[i];
+        let duplicate = match pairlist_tag_text(heap, interner, tag).as_str() {
+            "PACKAGE" => {
+                match heap.object(value) {
+                    Some(RObject::String(names)) if !names.is_empty() => (),
+                    Some(RObject::String(_)) => {
+                        return Err(EvalError::TypeError(
+                            "'Rf_translateChar' must be called on a CHARSXP, but got 'NULL'",
+                        )
+                        .into());
+                    }
+                    _ => {
+                        return Err(EvalError::Condition(format!(
+                            "incorrect type ({}) of PACKAGE argument\n",
+                            types::type_name(heap, value),
+                        ))
+                        .into());
+                    }
+                }
+                packages += 1;
+                (packages > 2).then_some("'PACKAGE' used more than once")
+            }
+            "DUP" => {
+                dups += 1;
+                (dups == 2).then_some("'DUP' used more than once")
+            }
+            "NAOK" => {
+                naok = Some(args[i]);
+                naoks += 1;
+                (naoks == 2).then_some("'NAOK' used more than once")
+            }
+            "ENCODING" => Some("ENCODING is defunct and will be ignored"),
+            _ => {
+                args[keep] = args[i];
+                keep += 1;
+                None
+            }
+        };
+        if let Some(message) = duplicate {
+            conditions::signal_warning(heap, interner, message, caller_env)?;
+        }
+    }
+    args.truncate(keep);
+    if let Some(control) = naok {
+        dotcode_naok_value(heap, control.2)?;
+        args.push(control);
+    }
+    Ok(keep)
+}
+
 // Resolve the first expression exactly once. Pass the authenticated address
 // itself to adapters, never the list that user code can mutate while forcing
 // a later argument.
@@ -22,13 +168,28 @@ pub(super) fn invoke(
     dispatch: impl FnOnce(&mut Heap, &mut SymbolInterner, ValueId) -> EvalResult,
 ) -> EvalResult {
     let Some((expr, rest, tag)) = pairlist_parts(heap, args) else {
-        return dispatch(heap, interner, args);
+        return Err(EvalError::TypeError("'.NAME' is missing").into());
     };
+    if expr == ValueId::MISSING {
+        return Err(empty_argument(1));
+    }
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
     roots.protect(caller_env);
     let first = eval(heap, interner, expr, caller_env)?;
     let first = roots.protect(force_if_promise(heap, interner, first)?);
+    let tagged = raw_args_tagged(heap, rest);
+    if tag != ValueId::NIL || tagged.iter().any(|(expr, _)| *expr == ValueId::MISSING) {
+        // GNU evaluates actuals from left to right before check1arg2.
+        for (index, (expr, _)) in tagged.iter().enumerate() {
+            if *expr == ValueId::MISSING {
+                return Err(empty_argument(index + 2));
+            }
+            let v = eval(heap, interner, *expr, caller_env)?;
+            roots.protect(force_if_promise(heap, interner, v)?);
+        }
+        return Err(EvalError::TypeError("the first argument should not be named").into());
+    }
     let address = match heap.object(first) {
         Some(RObject::List(items)) => items.get(1).copied().unwrap_or(ValueId::NIL),
         Some(RObject::External(_)) => first,
@@ -57,83 +218,40 @@ pub(super) fn invoke(
         _ => return Err(EvalError::TypeError(INVALID_SYMBOL).into()),
     };
     let buffers = matches!(primitive, DOT_C | DOT_FORTRAN);
-    let tagged = raw_args_tagged(heap, rest);
-    let mut actual = 0;
-    let mut has_controls = false;
-    for &(_, tag) in &tagged {
+    let has_controls = tagged.iter().any(|&(_, tag)| {
+        if tag == ValueId::NIL {
+            return false;
+        }
         match pairlist_tag_text(heap, interner, tag).as_str() {
-            "PACKAGE" => has_controls = true,
-            "DUP" | "NAOK" | "ENCODING" if buffers => has_controls = true,
-            _ => actual += 1,
+            "PACKAGE" => true,
+            "DUP" | "NAOK" | "ENCODING" => buffers,
+            _ => false,
         }
-    }
-    let admission = match native_registration_of(heap, address) {
-        None if !matches!(heap.object(address), Some(RObject::External(_))) => {
-            Err(EvalError::TypeError(INVALID_SYMBOL).into())
-        }
-        Some(reg) if reg.interface == interface && reg.arity >= -1 => {
-            match usize::try_from(reg.arity) {
-                Ok(n) if n != actual => Err(incorrect_foreign_count(reg.symbol, actual, n)),
-                _ => Ok(()), // GNU uses -1 for variable arity.
-            }
-        }
-        _ => Err(EvalError::TypeError(INVALID_ADDRESS).into()),
-    };
-    // GNU eagerly evaluates all arguments before rejecting a declaration.
-    // For the common admitted path the adapter itself does that work.
+    });
     let mut rest = rest;
-    if admission.is_err() || has_controls {
+    // On the common admitted path the adapter evaluates its own arguments.
+    // Controls and errors must follow eager evaluation, even on arity failure.
+    if has_controls || check_registration(heap, address, interface, tagged.len()).is_err() {
         let mut evaluated = Vec::with_capacity(tagged.len());
         for (expr, tag) in tagged {
             let value = eval(heap, interner, expr, caller_env)?;
             let value = roots.protect(force_if_promise(heap, interner, value)?);
             evaluated.push((expr, tag, value));
         }
-        // Control diagnostics follow evaluation, even on arity errors.
-        let mut forwarded = Vec::new();
-        for (expr, tag, value) in evaluated {
-            if pairlist_tag_text(heap, interner, tag) == "PACKAGE" {
-                if buffers {
-                    match heap.object(value) {
-                        Some(RObject::String(names)) if !names.is_empty() => (),
-                        Some(RObject::String(_)) => {
-                            return Err(EvalError::TypeError(
-                                "'Rf_translateChar' must be called on a CHARSXP, but got 'NULL'",
-                            )
-                            .into());
-                        }
-                        _ => {
-                            return Err(EvalError::Condition(format!(
-                                "incorrect type ({}) of PACKAGE argument\n",
-                                types::type_name(heap, value),
-                            ))
-                            .into());
-                        }
-                    }
-                } else if !matches!(heap.object(value), Some(RObject::String(names)) if names.len() == 1)
-                {
-                    return Err(EvalError::TypeError(
-                        "PACKAGE argument must be a single character string",
-                    )
-                    .into());
-                }
-            } else if admission.is_ok() || buffers {
-                // Forward an already forced argument without evaluating a
-                // language object returned by the original expression.
-                let cached = roots.protect(heap.alloc(RObject::Promise {
-                    expr,
-                    env: caller_env,
-                    value,
-                }));
-                forwarded.push((cached, tag));
-            }
-        }
-        if buffers && admission.is_err() && has_controls {
-            strip_dotcode_controls(heap, interner, &forwarded, caller_env)?;
-        }
-        admission?;
+        let actual = if buffers {
+            trim_buffers(heap, interner, &mut evaluated, caller_env)?
+        } else {
+            trim_package(heap, interner, &mut evaluated, caller_env)?;
+            evaluated.len()
+        };
+        check_registration(heap, address, interface, actual)?;
         rest = ValueId::NIL;
-        for (car, tag) in forwarded.into_iter().rev() {
+        for (expr, tag, value) in evaluated.into_iter().rev() {
+            let car = heap.alloc(RObject::Promise {
+                expr,
+                env: caller_env,
+                value,
+            });
             rest = heap.alloc(RObject::Pairlist {
                 car,
                 cdr: rest,
@@ -187,6 +305,16 @@ mod tests {
             let value = heap.alloc(RObject::Integer(vec![1]));
             let args = value_pairlist(&mut heap, &[symbol, value]);
             let before = calls;
+            let missing = value_pairlist(&mut heap, &[symbol, ValueId::MISSING]);
+            let rejected = invoke(
+                &mut heap,
+                &mut interner,
+                DOT_CALL,
+                missing,
+                ValueId::EMPTY_ENV,
+                |_, _, _| panic!("empty argument reached the callback"),
+            );
+            assert!(rejected.is_err());
             let result = invoke(
                 &mut heap,
                 &mut interner,
@@ -197,6 +325,12 @@ mod tests {
                     calls += 1;
                     let (address, _, _) = pairlist_parts(heap, checked).unwrap();
                     let declaration = native_registration_of(heap, address).unwrap();
+                    // A callback can retire its provider. The in-flight owned
+                    // declaration survives but no future dispatch may use it.
+                    heap.packages.package_registry.remove(declaration.package);
+                    assert!(native_registration_of(heap, address).is_none());
+                    assert_eq!(declaration.symbol, "counter");
+                    assert_eq!(declaration.interface, "Call");
                     assert_eq!(declaration.arity, arity);
                     Ok(value)
                 },

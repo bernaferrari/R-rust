@@ -85,3 +85,24 @@ fn only_the_supported_package_and_library_can_register() {
         .unwrap();
     }
 }
+
+#[test]
+fn package_local_routines_share_a_single_dll() {
+    let mut s = session("7.3-21", "nnet");
+    s.eval_script(
+        r#"
+library(nnet)
+dll <- getLoadedDLLs()[["nnet"]]
+regs <- getDLLRegisteredRoutines(dll)$.C
+stopifnot(identical(names(regs), c("VR_dfunc", "VR_dovm", "VR_nnHessian", "VR_nntest",
+                                    "VR_set_net", "VR_summ2", "VR_unset_net")),
+          identical(unname(vapply(regs, function(x) x$numParameters, integer(1L))),
+                    c(3L, 12L, 5L, 4L, 8L, 5L, 0L)))
+for (routine in regs) {
+    stopifnot(identical(routine$dll[["info"]], dll[["info"]]),
+              identical(routine$dll[["handle"]], dll[["handle"]]))
+}
+"#,
+    )
+    .unwrap();
+}

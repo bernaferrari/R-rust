@@ -712,29 +712,6 @@ fn directives(
     Ok(result)
 }
 
-fn install_dynlib_registrations(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    package: &str,
-    namespace: ValueId,
-    directives: Option<&Directives>,
-) -> Result<(), RSignal> {
-    if !directives.is_some_and(|directives| directives.dynlibs.iter().any(|lib| lib.registration)) {
-        return Ok(());
-    }
-    for registration in crate::native_inventory::native_inventory_for_package(package) {
-        let symbol = crate::packages::make_native_symbol_object(heap, interner, registration);
-        env::define(
-            heap,
-            namespace,
-            interner.intern_symbol(registration.binding),
-            symbol,
-        )
-        .map_err(|_| EvalError::TypeError("cannot define package native routine"))?;
-    }
-    Ok(())
-}
-
 /// Register source-package S3 methods using the same decisive object GNU's
 /// registerS3method uses: the closure environment of the generic as resolved
 /// from the loading namespace. Foreign-generic methods consequently land in
@@ -1206,16 +1183,15 @@ fn load(
     let mut exports = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(exports);
 
-    if nnet
-        && !directives.as_ref().is_some_and(|d| {
-            d.dynlibs
-                .iter()
-                .any(|lib| lib.registration && lib.name.as_deref() == Some(package))
-        })
-    {
+    let registered = directives.as_ref().is_some_and(|d| {
+        d.dynlibs
+            .iter()
+            .any(|lib| lib.registration && lib.name.as_deref() == Some(package))
+    });
+    if nnet && !registered {
         return Err(EvalError::TypeError("nnet requires registered routines").into());
     }
-    let extra = if nnet {
+    let registrations = if nnet {
         super::super::foreign::nnet::ROUTINES
     } else if kernsmooth {
         &[crate::native_inventory::NativeRoutineRegistration {
@@ -1225,19 +1201,12 @@ fn load(
             interface: "Fortran",
             arity: 7,
         }][..]
+    } else if registered {
+        crate::native_inventory::native_inventory_for_package(package)
     } else {
         &[]
     };
-    for registration in extra {
-        let binding = crate::packages::make_native_symbol_object(heap, interner, registration);
-        env::define(
-            heap,
-            namespace,
-            interner.intern_symbol(registration.binding),
-            binding,
-        )
-        .map_err(|_| EvalError::TypeError("cannot define package native routine"))?;
-    }
+    crate::packages::install_source_native_symbols(heap, interner, namespace, registrations)?;
 
     let spec = heap.alloc(RObject::String(vec![
         interner.intern_string(package),
@@ -1259,8 +1228,6 @@ fn load(
         env::define(heap, frame, interner.intern_symbol(name), value)
             .map_err(|_| EvalError::TypeError("cannot define namespace metadata"))?;
     }
-
-    install_dynlib_registrations(heap, interner, package, namespace, directives.as_ref())?;
 
     let use_lazy_database = crate::lazyload::has_code_database(heap, dir, package);
     if use_lazy_database {

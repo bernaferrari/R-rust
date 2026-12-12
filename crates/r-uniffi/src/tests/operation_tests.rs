@@ -7,9 +7,12 @@ use crate::uniffi::operation::{
 };
 
 fn eval_outcome(output: &str) -> OpOutcome {
-    OpOutcome::Succeeded(OperationResult::Eval {
-        result: null_eval_result(output),
-    })
+    OpOutcome::Succeeded(
+        OperationResult::Eval {
+            result: null_eval_result(output),
+        }
+        .into(),
+    )
 }
 
 #[test]

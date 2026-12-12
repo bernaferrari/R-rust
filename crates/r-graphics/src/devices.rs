@@ -108,8 +108,8 @@ pub fn device_capabilities(
     Ok(heap.alloc(RObject::List(fields)))
 }
 
-/// Invoke an explicitly configured default device only when no device
-/// is open. Without a device option the portable host owns the scene.
+/// Activate the session surface for the portable default. Explicit
+/// device options retain their own startup and failure semantics.
 pub(crate) fn ensure_page_device(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -118,10 +118,24 @@ pub(crate) fn ensure_page_device(
     if heap.graphics.current_device_number() != 1 {
         return Ok(());
     }
-    let Some(&(_, value)) = heap.eval.options.iter().find(|(name, _)| name == "device") else {
-        if heap.graphics.reopen_host_device() {
-            sync_device_bindings(heap, interner);
-        }
+    let value = heap
+        .eval
+        .options
+        .iter()
+        .find(|(name, _)| name == "device")
+        .map(|(_, value)| *value);
+    let portable = heap
+        .packages
+        .package_registry
+        .get("grDevices")
+        .and_then(|&ns| {
+            r_core::env::lookup_in_frame(heap, ns, interner.intern_symbol(".rportDefaultDevice"))
+        })
+        .map(|binding| binding.value);
+    let Some(value) = value.filter(|value| Some(*value) != portable) else {
+        check_device_binding(heap, interner)?;
+        heap.graphics.activate_default_surface();
+        sync_device_bindings(heap, interner);
         return Ok(());
     };
     let invalid =

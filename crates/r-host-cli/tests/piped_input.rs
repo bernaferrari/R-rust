@@ -146,3 +146,55 @@ fn evaluation_and_restart_diagnostics_match_rscript() {
         assert_eq!(output.stderr, stderr.as_bytes(), "{code}");
     }
 }
+
+#[test]
+fn expressions_and_trailing_arguments_are_distinct() {
+    let result = Command::new(env!("CARGO_BIN_EXE_r-host-cli"))
+        .args([
+            "--vanilla",
+            "-e",
+            "x <- 41",
+            "-e",
+            "print(x+1); print(interactive()); cat(commandArgs(TRUE),sep='|')",
+            "--args",
+            "one two",
+            "';stop('bad')",
+            "-e",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(
+        result.stdout,
+        b"[1] 42\n[1] FALSE\none two|';stop('bad')|-e"
+    );
+}
+
+#[test]
+fn file_and_version_options_do_not_read_the_prompt() {
+    let exe = env!("CARGO_BIN_EXE_r-host-cli");
+    let version = Command::new(exe).arg("--version").output().unwrap();
+    assert!(version.status.success());
+    assert!(version.stdout.starts_with(b"rport "));
+    let path = std::env::temp_dir().join(format!("rport-cli-{}.R", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    writeln!(file, "cat(commandArgs(TRUE), sep=':')").unwrap();
+    drop(file);
+    let result = Command::new(exe)
+        .arg("-f")
+        .arg(&path)
+        .args(["a", "b"])
+        .output();
+    std::fs::remove_file(path).unwrap();
+    let result = result.unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(result.stdout, b"a:b");
+    assert!(
+        !Command::new(exe)
+            .arg("-e")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

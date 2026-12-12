@@ -252,6 +252,7 @@ impl SuspendedFileDevice {
 /// after the host has read or rasterized its own scene.
 #[derive(Debug)]
 pub struct HostDeviceSuspension {
+    existing_surface: bool,
     file_device: Option<SuspendedFileDevice>,
 }
 
@@ -289,6 +290,7 @@ pub fn take_file_device(heap: &mut Heap) -> Option<SuspendedFileDevice> {
 /// host resizing cannot rewrite its geometry. Reconciliation consumes the
 /// returned token and either restores the device or reports it as superseded.
 pub fn suspend_file_device(heap: &mut Heap) -> HostDeviceSuspension {
+    let existing_surface = heap.graphics.current_device != 1 && heap.graphics.device_file.is_none();
     let file_device = take_file_device(heap);
     let graphics = &mut heap.graphics;
     // A suspended file lends its slot to the capture. Otherwise take
@@ -301,7 +303,10 @@ pub fn suspend_file_device(heap: &mut Heap) -> HostDeviceSuspension {
         number: Some(graphics.current_device),
         closed: None,
     });
-    HostDeviceSuspension { file_device }
+    HostDeviceSuspension {
+        file_device,
+        existing_surface,
+    }
 }
 
 /// Restore the device ownership arrangement after host rendering. A file
@@ -316,6 +321,10 @@ pub fn reconcile_file_device(
 ) -> Option<SuspendedFileDevice> {
     let graphics = &mut heap.graphics;
     if let Some(number) = graphics.host_boundary.take().and_then(|b| b.number) {
+        // A surface already open before capture remains an ordinary device.
+        if suspension.existing_surface {
+            return None;
+        }
         let slot = std::mem::replace(&mut graphics.device_slots[number - 1], DeviceSlot::Free);
         if number == graphics.current_device {
             graphics.current_device = 1;
@@ -346,6 +355,8 @@ pub struct PlotFigureTransition {
     pending_mfg_before_first_plot: bool,
 }
 
+const SCENE_BYTE_LIMIT: usize = 16 * 1024 * 1024;
+
 impl Default for GraphicsParState {
     fn default() -> Self {
         Self::new()
@@ -361,7 +372,7 @@ impl GraphicsParState {
             frame_started: false,
             device_width: 504.0,
             device_height: 504.0,
-            scene: Scene::new(504, 504),
+            scene: Scene::with_byte_limit(504, 504, SCENE_BYTE_LIMIT),
             file_pages: Vec::new(),
             recording_start: Some(0),
             grid: GridState::default(),
@@ -386,9 +397,27 @@ impl GraphicsParState {
         &mut self.scene
     }
 
+    /// Never expose a truncated page, even through a caught drawing error.
+    pub fn discard_overflowed_page(&mut self) -> bool {
+        if !self.scene.overflowed() {
+            return false;
+        }
+        self.scene.reset();
+        self.recording_start = self.recording_start.map(|_| 0);
+        self.grid = GridState::default();
+        self.frame_started = false;
+        true
+    }
+
     /// A file or host capture can receive graphics during this evaluation.
     pub fn has_active_device(&self) -> bool {
         self.current_device != 1
+    }
+
+    /// A standalone surface uses GNU's default upward y axis. The file
+    /// SVG and explicit host capture use downward screen coordinates.
+    pub fn uses_screen_coordinates(&self) -> bool {
+        self.has_active_device() && (self.device_file.is_some() || self.host_boundary.is_some())
     }
 
     pub fn file_pages(&self) -> &[Scene] {
@@ -429,9 +458,15 @@ impl GraphicsParState {
             && !self.scene.operations().is_empty()
         {
             let (width, height) = self.scene.dimensions();
+            // Banked pages remain resident until file device close. Charge
+            // their storage to the same device, without rescanning old pages.
+            let remaining = self
+                .scene
+                .remaining_bytes()
+                .saturating_sub(size_of::<Scene>());
             self.file_pages.push(std::mem::replace(
                 &mut self.scene,
-                Scene::new(width, height),
+                Scene::with_byte_limit(width, height, remaining),
             ));
         } else {
             self.scene.reset();
@@ -530,6 +565,16 @@ impl GraphicsParState {
         self.file_pages.clear();
         self.recording_start = None;
         self.frame_started = false;
+        self.activate_free_slot();
+    }
+
+    /// Assign the existing scene a device number without discarding any
+    /// pending geometry, layout or par() settings installed before plotting.
+    pub fn activate_default_surface(&mut self) {
+        if self.current_device != 1 || self.reopen_host_device() {
+            return;
+        }
+        self.device_slots[0] = DeviceSlot::Banked(Box::new(Self::new().device_state_snapshot()));
         self.activate_free_slot();
     }
 
@@ -664,6 +709,8 @@ impl GraphicsParState {
             return "rport";
         }
         match self.device_slots.get(number - 1) {
+            Some(DeviceSlot::Current) if self.device_file.is_none() => "rport",
+            Some(DeviceSlot::Banked(state)) if state.device_file.is_none() => "rport",
             Some(DeviceSlot::Current) => Self::device_kind_name(&self.device_kind),
             Some(DeviceSlot::Banked(state)) => Self::device_kind_name(&state.device_kind),
             _ => "null device",
@@ -864,9 +911,10 @@ impl GraphicsParState {
         self.device_height = height;
         self.layout.set_device_size(width, height);
         self.layout.refresh(self.cexbase(), self.mex(), 1.0);
-        self.scene = Scene::new(
+        self.scene = Scene::with_byte_limit(
             width.round().max(1.0) as u32,
             height.round().max(1.0) as u32,
+            SCENE_BYTE_LIMIT,
         );
         self.recording_start = self.recording_start.map(|_| 0);
         self.grid = GridState::default();

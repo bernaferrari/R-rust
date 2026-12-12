@@ -23,12 +23,47 @@ pub enum DrawOperation {
     },
 }
 
+fn path_storage(path: &Path) -> usize {
+    path.commands.capacity() * size_of::<PathCommand>()
+        + path
+            .stroke
+            .dash_pattern
+            .as_ref()
+            .map_or(0, |dash| dash.intervals.capacity() * size_of::<f32>())
+}
+
+impl DrawOperation {
+    fn storage(&self) -> usize {
+        match self {
+            Self::Clear(_) | Self::Clip(_) => 0,
+            Self::Path(path) => path_storage(path),
+            Self::Text { text, .. } => text.capacity(),
+            Self::DrawImage { image, .. } => image.pixels.capacity(),
+        }
+    }
+}
+
 /// An owned, backend-neutral sequence of drawing operations.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "DisplayListWire")]
 pub struct DisplayList {
     dimensions: (u32, u32),
     operations: Vec<DrawOperation>,
+    #[serde(skip)]
+    byte_limit: usize,
+    #[serde(skip)]
+    payload: usize,
+    #[serde(skip)]
+    overflowed: bool,
+}
+
+// Admission state is local to the recording device, outside the wire format.
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &Self) -> bool {
+        self.dimensions == other.dimensions
+            && self.operations == other.operations
+            && self.overflowed == other.overflowed
+    }
 }
 
 /// A scene is an owned display list.
@@ -44,10 +79,7 @@ impl TryFrom<DisplayListWire> for DisplayList {
     type Error = &'static str;
 
     fn try_from(value: DisplayListWire) -> Result<Self, Self::Error> {
-        let scene = Self {
-            dimensions: value.dimensions,
-            operations: value.operations,
-        };
+        let scene = Self::from_operations(value.dimensions, value.operations);
         scene.validate()?;
         Ok(scene)
     }
@@ -56,10 +88,31 @@ impl TryFrom<DisplayListWire> for DisplayList {
 impl DisplayList {
     /// Create an empty recording for a device of `width` by `height` pixels.
     pub fn new(width: u32, height: u32) -> Self {
+        Self::with_byte_limit(width, height, usize::MAX)
+    }
+
+    /// Limit owned command storage while recording. Standalone engine users
+    /// can still construct unrestricted scenes with new or from_operations.
+    pub fn with_byte_limit(width: u32, height: u32, byte_limit: usize) -> Self {
         Self {
             dimensions: (width, height),
             operations: Vec::new(),
+            byte_limit,
+            payload: 0,
+            overflowed: false,
         }
+    }
+
+    pub fn remaining_bytes(&self) -> usize {
+        self.byte_limit
+            .saturating_sub(self.operations.capacity() * size_of::<DrawOperation>())
+            .saturating_sub(self.payload)
+    }
+
+    /// DrawTarget is infallible. The owning device checks this sticky status
+    /// at primitive return and discards an incomplete page before replay.
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
     }
 
     /// Create an empty recording with the dimensions reported by a target.
@@ -72,7 +125,10 @@ impl DisplayList {
     pub fn from_operations(dimensions: (u32, u32), operations: Vec<DrawOperation>) -> Self {
         Self {
             dimensions,
+            payload: operations.iter().map(DrawOperation::storage).sum(),
             operations,
+            byte_limit: usize::MAX,
+            overflowed: false,
         }
     }
 
@@ -93,7 +149,32 @@ impl DisplayList {
 
     /// Append an already-owned operation.
     pub fn push(&mut self, operation: DrawOperation) {
-        self.operations.push(operation);
+        self.record(operation.storage(), || operation);
+    }
+
+    fn record(&mut self, bytes: usize, make: impl FnOnce() -> DrawOperation) {
+        if self.overflowed {
+            return;
+        }
+        let free = self.remaining_bytes();
+        if bytes > free {
+            self.overflowed = true;
+            return;
+        }
+        if self.operations.len() == self.operations.capacity() {
+            let slots = (free - bytes) / size_of::<DrawOperation>();
+            let grow = self.operations.len().max(4).min(slots);
+            if grow == 0
+                || self.operations.try_reserve_exact(grow).is_err()
+                || self.remaining_bytes() < bytes
+            {
+                self.overflowed = true;
+                return;
+            }
+        }
+        let op = make();
+        self.payload += op.storage();
+        self.operations.push(op);
     }
 
     /// Discard all commands recorded for the current page.
@@ -101,6 +182,8 @@ impl DisplayList {
         // A new page releases its previous backing, not just its elements.
         // Hosts can therefore release the old page's memory reservation.
         self.operations = Vec::new();
+        self.overflowed = false;
+        self.payload = 0;
     }
 
     /// Replay in the original device coordinate space.
@@ -168,6 +251,9 @@ impl DisplayList {
 
     /// Check dimensions and all numeric drawing parameters before rendering.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.overflowed {
+            return Err("retained graphics scene exceeds byte limit");
+        }
         Self::validate_operations(self.dimensions, &self.operations)
     }
 
@@ -229,11 +315,11 @@ impl DrawTarget for DisplayList {
     }
 
     fn draw_path(&mut self, path: &Path) {
-        self.push(DrawOperation::Path(path.clone()));
+        self.record(path_storage(path), || DrawOperation::Path(path.clone()));
     }
 
     fn draw_text(&mut self, text: &str, position: Point, params: &PlotParameters) {
-        self.push(DrawOperation::Text {
+        self.record(text.len(), || DrawOperation::Text {
             text: text.to_owned(),
             position,
             params: params.clone(),
@@ -241,12 +327,29 @@ impl DrawTarget for DisplayList {
     }
 
     fn draw_image(&mut self, image: &RasterImage, transform: [f64; 6], interpolate: bool) {
-        self.push(DrawOperation::DrawImage {
+        self.record(image.pixels.len(), || DrawOperation::DrawImage {
             image: image.clone(),
             transform,
             interpolate,
         });
     }
+}
+
+#[test]
+fn bounded_recording_rejects_before_copy_and_recovers_on_reset() {
+    let mut scene = DisplayList::with_byte_limit(100, 100, size_of::<DrawOperation>() + 2);
+    scene.record(3, || panic!("must reject before cloning"));
+    assert!(scene.overflowed());
+    assert!(scene.encode().is_err());
+    scene.reset();
+    scene.draw_text("ok", Point::default(), &PlotParameters::default());
+    assert_eq!(scene.remaining_bytes(), 0);
+    assert_eq!(scene.operations().len(), 1);
+    scene.set_clip(None);
+    assert!(scene.overflowed());
+    scene.reset();
+    scene.clear(Color::WHITE);
+    assert!(scene.encode().is_ok());
 }
 
 fn validation_error(message: &'static str) -> serde_json::Error {

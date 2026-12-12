@@ -1,4 +1,7 @@
-//! Non-symmetric real and complex eigendecomposition through the pure-Rust Schur lattice.
+//! Symmetric tridiagonal and general Schur eigenvalue solvers.
+
+mod symmetric;
+pub use symmetric::solve as symmetric_eigen;
 
 use r_core::attrib::get_attrib;
 use r_core::eval::{EvalError, EvalResult, RSignal, force_if_promise};

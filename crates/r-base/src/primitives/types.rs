@@ -93,7 +93,7 @@ pub fn interactive_primitive(
         ))
         .into());
     }
-    Ok(heap.alloc(RObject::Logical(vec![0])))
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(heap.io.interactive)])))
 }
 
 /// Arena handles are not addresses and do not establish copy provenance.
@@ -352,8 +352,17 @@ fn compare_identical(
                 && a.len() == b.len()
                 && b.iter().enumerate().all(|(i, &v)| a.elt_int(i) == Some(v))
         }
+        (Some(RObject::Altrep(a)), Some(RObject::Real(b)))
+        | (Some(RObject::Real(b)), Some(RObject::Altrep(a))) => {
+            a.logical_type() == r_core::object::AltrepLogicalType::Real
+                && a.len() == b.len()
+                && b.iter()
+                    .enumerate()
+                    .all(|(i, &v)| a.elt_real(i).is_some_and(|x| number_same(x, v)))
+        }
         (Some(RObject::Altrep(a)), Some(RObject::Altrep(b))) => {
             std::rc::Rc::ptr_eq(a, b)
+                || matches!((a.compact_real_sequence(),b.compact_real_sequence()),(Some(left),Some(right)) if left==right)
                 || matches!((a.compact_integer_sequence(), b.compact_integer_sequence()), (Some(left), Some(right)) if left == right)
         }
         (Some(RObject::Complex(a)), Some(RObject::Complex(b))) => {

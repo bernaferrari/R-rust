@@ -100,6 +100,26 @@ fn validate_upload_path(path: &str) -> Result<(), JsError> {
     Ok(())
 }
 
+/// Keep earlier output on a failed evaluation without duplicating the
+/// diagnostic already rendered into the combined transcript. Always leave
+/// room for the failure reason when the console capture is full.
+fn evaluation_failure(mut output: String, message: &str) -> String {
+    let limit = WASM_OUTPUT_LIMIT_BYTES.saturating_sub(message.len().saturating_add(8));
+    if output.len() > limit {
+        let mut end = limit;
+        while !output.is_char_boundary(end) {
+            end -= 1;
+        }
+        output.truncate(end);
+    }
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push_str("Error: ");
+    output.push_str(message);
+    output
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WasmRSession {
     #[cfg(not(target_arch = "wasm32"))]
@@ -209,7 +229,9 @@ impl WasmRSession {
         self.with_session(|session| {
             let result = session.eval(code);
             Ok(match result.typed {
-                r_runtime::embed::RValue::Error(message) => format!("Error: {message}"),
+                r_runtime::embed::RValue::Error(message) => {
+                    evaluation_failure(result.emission_output, &message)
+                }
                 _ => result.output,
             })
         })
@@ -225,9 +247,10 @@ impl WasmRSession {
         self.with_session(|session| {
             let result = session.eval(code);
             match result.typed {
-                r_runtime::embed::RValue::Error(message) => {
-                    Err(JsError::new(&format!("Error: {message}")))
-                }
+                r_runtime::embed::RValue::Error(message) => Err(JsError::new(&evaluation_failure(
+                    result.emission_output,
+                    &message,
+                ))),
                 _ => Ok(result.emission_output),
             }
         })
@@ -646,6 +669,19 @@ mod tests {
             "done\n"
         );
         session.close();
+    }
+
+    #[test]
+    fn both_eval_paths_preserve_user_emissions_before_failure() {
+        let mut session = WasmRSession::new().unwrap();
+        let code = "cat('before\\n'); message('between'); stop('boom')";
+        let expected = "before\nbetween\nError: boom";
+        assert_eq!(session.eval(code), expected);
+        assert_eq!(
+            session.eval_checked(code).unwrap_err().to_string(),
+            expected
+        );
+        assert_eq!(session.eval_checked("1+1").unwrap(), "[1] 2\n");
     }
 
     #[test]

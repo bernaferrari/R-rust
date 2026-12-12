@@ -116,6 +116,47 @@ fn gnu_installed_package_lazyloads_code_sysdata_data_and_cyclic_environments() {
 }
 
 #[test]
+fn gnu_lazyload_unevaluated_namespace_promise_survives_workspace_round_trip() {
+    let root = unique_root("gnu-lazyload-workspace");
+    let library = write_host_fixture(&root);
+    let mut session = PureSession::new();
+    let output = session
+        .eval_output(&format!(
+            r#"
+.libPaths("{}")
+library(tinygnu)
+# Preserve unevaluated promises, even when the package uses a private fetch primitive.
+ns <- asNamespace("tinygnu")
+call <- substitute(make_pair, ns)
+stopifnot(is.call(call))
+out <- rawConnection(raw(), "wb")
+save(list = "make_pair", envir = ns, eval.promises = FALSE, file = out)
+input <- rawConnection(rawConnectionValue(out), "rb")
+close(out)
+restored <- new.env(parent = emptyenv())
+stopifnot(identical(load(input, envir = restored), "make_pair"))
+close(input)
+stopifnot(restored$make_pair(2) == 42, identical(eval(unserialize(serialize(call, NULL))), make_pair))
+for (name in c("internal_secret", "public_data")) {{
+    src <- if (name == "internal_secret") ns else getNamespaceInfo("tinygnu", "lazydata")
+    out <- rawConnection(raw(), "wb")
+    save(list = name, envir = src, eval.promises = FALSE, file = out)
+    input <- rawConnection(rawConnectionValue(out), "rb")
+    close(out)
+    stopifnot(identical(load(input, envir = restored), name))
+    close(input)
+    stopifnot(identical(restored[[name]], src[[name]]))
+}}
+cat("workspace-ok")
+"#,
+            library.to_string_lossy()
+        ))
+        .expect("GNU workspace retains the original namespace promise");
+    assert!(output.ends_with("workspace-ok"), "{output}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn gnu_lazyload_records_stay_on_disk_until_first_force() {
     let root = unique_root("gnu-lazyload-force");
     let library = write_host_fixture(&root);

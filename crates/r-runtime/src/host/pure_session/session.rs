@@ -3,54 +3,9 @@
 
 use crate::value::session::Session;
 
-use super::super::value_snapshot::snapshot_value;
+use super::super::value_snapshot::bounded_snapshot;
 use super::super::values::{RResult, RValue};
 use super::types::{PureArenaStats, PureResourceLimits, PureRuntimeInfo, PureSession};
-
-// A host session whose evaluation runs entirely on the new-world heap —
-/// no SEXP, no slab allocator, no panic-based control flow.
-/// Admission check over the owned snapshot — the facade's cost model
-/// exactly: per-element formatting overhead, depth-capped, occurrences
-/// counted rather than unique objects since export expands sharing.
-fn admit_rvalue(value: &RValue, limit: usize) -> Result<(), String> {
-    fn cost_of(value: &RValue) -> (usize, Vec<&RValue>) {
-        let (len, children): (usize, Vec<&RValue>) = match value {
-            RValue::List(items) => (items.len().max(1), items.iter().collect()),
-            RValue::StringVector(items) => (items.len().max(1), Vec::new()),
-            RValue::IntegerVector(items) => (items.len().max(1), Vec::new()),
-            RValue::RealVector(items) => (items.len().max(1), Vec::new()),
-            RValue::LogicalVector(items) => (items.len().max(1), Vec::new()),
-            RValue::RawVector(items) => (items.len().max(1), Vec::new()),
-            RValue::ComplexVector(items) => (items.len().max(1), Vec::new()),
-            RValue::Attributed {
-                value: base,
-                metadata,
-            } => {
-                let mut children: Vec<&RValue> =
-                    metadata.attributes.iter().map(|attr| &attr.value).collect();
-                children.push(base);
-                (2, children)
-            }
-            _ => (1, Vec::new()),
-        };
-        (len.saturating_mul(64).saturating_add(128), children)
-    }
-    let mut remaining = limit;
-    let mut pending: Vec<(&RValue, usize)> = vec![(value, 0)];
-    while let Some((value, depth)) = pending.pop() {
-        if depth > 64 {
-            return Err("result nesting exceeds export limit (64)".to_string());
-        }
-        let (cost, children) = cost_of(value);
-        remaining = remaining
-            .checked_sub(cost)
-            .ok_or_else(|| "result exceeds export budget".to_string())?;
-        for child in children {
-            pending.push((child, depth + 1));
-        }
-    }
-    Ok(())
-}
 
 static NEXT_PURE_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -70,6 +25,7 @@ fn limit_result_output(mut output: String, limit: Option<usize>) -> String {
         }
         output.truncate(boundary);
         output.push_str("\n[result output truncated by runtime limit]");
+        output.shrink_to_fit();
     }
     output
 }
@@ -131,27 +87,28 @@ impl PureSession {
         self.begin_evaluation();
         let full = self.session.eval_full(code);
         let typed = match (full.error, full.value) {
-            (Some(message), _) => RValue::Error(message),
-            (None, Some(value)) => {
-                let snapshot = snapshot_value(&self.session.heap, &self.session.interner, value);
-                // The export budget admits visible results exactly as the
-                // facade's admission check — an invisible value (the
-                // assignment's own answer, say) crosses as nothing the
-                // host inspects, so its size never enters the budget.
-                if !full.visible {
-                    snapshot
-                } else {
-                    match self.result_limit {
-                        Some(limit) => match admit_rvalue(&snapshot, limit) {
-                            Ok(()) => snapshot,
-                            Err(message) => RValue::Error(message),
-                        },
-                        None => snapshot,
-                    }
-                }
-            }
+            (Some(message), _) => RValue::Error(limit_result_output(message, self.result_limit)),
+            (None, Some(value)) => match bounded_snapshot(
+                &self.session.heap,
+                &self.session.interner,
+                value,
+                self.result_limit,
+            ) {
+                Ok(snapshot) => snapshot,
+                // Invisible assignments can succeed without exporting an
+                // oversized host copy. Their bindings remain accessible.
+                Err(_) if !full.visible => RValue::Null,
+                Err(message) => RValue::Error(message),
+            },
             (None, None) => RValue::Null,
         };
+        let mut stdout_bytes = full.stdout_bytes;
+        if let Some(limit) = self.result_limit
+            && stdout_bytes.len() > limit
+        {
+            stdout_bytes.truncate(limit);
+            stdout_bytes.shrink_to_fit();
+        }
         let value = typed.numeric_scalar_value();
         RResult {
             value,
@@ -159,8 +116,8 @@ impl PureSession {
             output: limit_result_output(full.output, self.result_limit),
             stdout: limit_result_output(full.stdout, self.result_limit),
             emission_output: limit_result_output(full.emission_output, self.result_limit),
-            stdout_bytes: full.stdout_bytes,
-            stderr: full.stderr,
+            stdout_bytes,
+            stderr: limit_result_output(full.stderr, self.result_limit),
         }
     }
 
@@ -214,6 +171,30 @@ impl PureSession {
         cancellation: &super::facade::HostCancellationToken,
     ) -> Result<super::facade::EvalOutput, super::facade::RSessionError> {
         Self::into_eval_output(self.eval_cancellable(code, cancellation))
+    }
+
+    /// Forward console fragments synchronously as evaluation emits them.
+    /// The listener receives (is_stderr, native_bytes) after sink diversion
+    /// and output admission. It must not re-enter this session. R errors
+    /// return false and writer errors are reported once cleanup completes.
+    pub fn eval_streaming(
+        &mut self,
+        code: &str,
+        cancellation: &super::facade::HostCancellationToken,
+        listener: impl FnMut(bool, &[u8]) -> std::io::Result<()> + 'static,
+    ) -> std::io::Result<bool> {
+        self.begin_evaluation();
+        self.session.heap.limits.cancellation = Some(cancellation.shared_flag());
+        self.session.heap.io.start_console_stream(listener);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.session.eval_full(code).error.is_none()
+        }));
+        self.session.heap.limits.cancellation = None;
+        let written = self.session.heap.io.finish_console_stream();
+        match outcome {
+            Ok(success) => written.map(|()| success),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     /// Evaluate a native script with ordered stdout and diagnostic writes.
@@ -348,7 +329,7 @@ impl PureSession {
         PureRuntimeInfo {
             is_active: true,
             library_paths: self.session.heap.packages.lib_paths.clone(),
-            temp_dir: self.runtime_paths.temp_dir(),
+            temp_dir: self.temp_dir(),
         }
     }
 
@@ -444,6 +425,11 @@ impl PureSession {
         }
     }
 
+    /// Set the R-visible interaction mode independently of host permissions.
+    pub fn set_interactive(&mut self, interactive: bool) {
+        self.session.heap.io.interactive = interactive;
+    }
+
     /// Allow trusted native scripts to launch processes and change the host
     /// working directory. Confined, Android and Wasm sessions always refuse.
     pub fn enable_host_process_capabilities(&mut self) {
@@ -457,7 +443,13 @@ impl PureSession {
     /// application directories.
     pub fn configure_runtime_paths(&mut self, paths: super::facade::RuntimePaths) {
         self.session.heap.packages.lib_paths = paths.library_paths();
+        self.session.heap.io.temp_dir = Some(paths.temp_dir());
         self.runtime_paths = paths;
+    }
+
+    /// Publish argument data without parsing any argument as R source.
+    pub fn set_command_args(&mut self, args: Vec<String>) {
+        self.session.heap.io.command_args = args;
     }
 
     /// The user-writable package library location exactly as the facade
@@ -468,7 +460,11 @@ impl PureSession {
 
     /// The session temp directory exactly as the facade computes it.
     pub fn temp_dir(&self) -> String {
-        self.runtime_paths.temp_dir()
+        self.session
+            .heap
+            .io
+            .temporary_directory()
+            .unwrap_or_default()
     }
 
     /// Library search paths exactly as the facade orders them — user
@@ -485,7 +481,6 @@ impl PureSession {
         let mut policy = crate::value::path_policy::PathPolicy::new(roots, &paths.app_files_dir);
         policy.read_only_root = paths.bundled_library_dir.clone();
         self.session.heap.io.path_policy = Some(policy);
-        self.session.heap.io.temp_dir = Some(paths.temp_dir());
         self.configure_runtime_paths(paths.clone());
     }
 }

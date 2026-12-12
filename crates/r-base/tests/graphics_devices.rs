@@ -141,3 +141,25 @@ stopifnot(identical(msg,"Incorrect number of arguments (1), expecting 0 for 'C_p
         )
         .expect("frame advances panels and preserves the palette");
 }
+
+#[test]
+fn scene_overflow_is_recoverable_without_a_truncated_page() {
+    use r_graphics_engine::Scene;
+    let mut session = Session::new();
+    session
+        .eval_script("pdf(NULL); plot.new(); plot.window(0:1,0:1)")
+        .unwrap();
+    *session.heap.graphics.scene_mut() = Scene::with_byte_limit(504, 504, 1);
+    let failure = session.eval_script("points(0.5,0.5)").unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("retained graphics scene exceeds byte limit"),
+        "{failure}"
+    );
+    assert!(session.heap.graphics.scene().operations().is_empty());
+    session
+        .eval_script("dev.off(); pdf(NULL); plot.new(); plot.window(0:1,0:1); points(0.5,0.5)")
+        .unwrap();
+    assert!(!session.heap.graphics.scene().operations().is_empty());
+}

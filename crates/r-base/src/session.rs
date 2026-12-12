@@ -402,10 +402,10 @@ impl Session {
         append_capture_to_full(full, self.take_output_capture());
         for error in drain.errors {
             let line = format!("Error in finalizer: {error}\n");
-            full.append_diagnostic(&line);
+            full.append_diagnostic(&line, &mut self.heap.io);
         }
         if let Some(warnings) = drain.warnings {
-            full.append_diagnostic(&warnings);
+            full.append_diagnostic(&warnings, &mut self.heap.io);
         }
     }
 
@@ -934,6 +934,8 @@ impl Session {
                     return Err(SessionError::Eval(signal));
                 }
             };
+            // Printing and finalizers can change visibility. Keep the result of eval.
+            let visible = self.heap.eval.visible;
             if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
@@ -946,9 +948,7 @@ impl Session {
             // Primitive writes (cat/print/writeLines) and auto-printed
             // values interleave in evaluation order exactly as GNU's
             // stdout does — both append to the one output buffer.
-            if self.heap.eval.visible
-                && let Err(signal) = self.auto_print_value(value)
-            {
+            if visible && let Err(signal) = self.auto_print_value(value) {
                 let (signal, _source) = self.hold_uncaught(signal);
                 self.compose_uncaught_error(&signal);
                 let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
@@ -987,7 +987,6 @@ impl Session {
             // completed. Any warnings or contained errors they produce are
             // drained inside this helper rather than left for a later task.
             self.drain_finalizers_into_output();
-            let visible = self.heap.eval.visible;
             self.run_task_callbacks(expr, value, true, visible);
         }
         Ok(self.take_output_capture().stdout)
@@ -1067,15 +1066,15 @@ impl Session {
         let _ = self.boundary_maintenance(ValueId::NIL, pending);
         append_capture_to_full(full, self.take_output_capture());
         self.drain_finalizers_into_full(full);
-        full.append_diagnostic(&composed.text);
+        full.append_diagnostic(&composed.text, &mut self.heap.io);
         if !self.heap.conditions.pending_warnings.is_empty() {
             let warnings = std::mem::take(&mut self.heap.conditions.pending_warnings);
             save_last_warning(&mut self.heap, &mut self.interner, &warnings);
             if !matches!(signal, RSignal::Abort) {
-                full.append_diagnostic("In addition: ");
+                full.append_diagnostic("In addition: ", &mut self.heap.io);
             }
             let block = format_warning_block(&warnings, self.heap.warning_limit());
-            full.append_diagnostic(&block);
+            full.append_diagnostic(&block, &mut self.heap.io);
         }
         composed.text.into_owned()
     }
@@ -1095,7 +1094,7 @@ impl Session {
         let mut script = match Script::new(self, source) {
             Ok(expressions) => expressions,
             Err(error) => {
-                full.append_diagnostic(&self.render_parse_error(&error).text);
+                full.append_diagnostic(&self.render_parse_error(&error).text, &mut self.heap.io);
                 full.error = Some(error.0);
                 return full;
             }
@@ -1104,7 +1103,10 @@ impl Session {
             let expr = match script.expression(self, expr_index) {
                 Ok(id) => id,
                 Err(error) => {
-                    full.append_diagnostic(&self.render_parse_error(&error).text);
+                    full.append_diagnostic(
+                        &self.render_parse_error(&error).text,
+                        &mut self.heap.io,
+                    );
                     full.error = Some(error.0);
                     return full;
                 }
@@ -1127,11 +1129,13 @@ impl Session {
             }
             match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => {
+                    // Printing and finalizers can change visibility. Keep the result of eval.
+                    let visible = self.heap.eval.visible;
                     if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                         append_capture_to_full(&mut full, self.take_output_capture());
                         self.drain_finalizers_into_full(&mut full);
                         let line = format!("Error: {text}\n");
-                        full.append_diagnostic(&line);
+                        full.append_diagnostic(&line, &mut self.heap.io);
                         full.error = Some(text);
                         return full;
                     }
@@ -1139,7 +1143,7 @@ impl Session {
                     // Primitive writes accumulate in the output buffer; the
                     // auto-printed value joins them before the chunk is
                     // lifted — the interleave is evaluation order exactly.
-                    let print_signal = if self.heap.eval.visible {
+                    let print_signal = if visible {
                         self.auto_print_value(value).err()
                     } else {
                         None
@@ -1159,14 +1163,13 @@ impl Session {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         save_last_warning(&mut self.heap, &mut self.interner, &pending);
                         let block = format_warning_block(&pending, self.heap.warning_limit());
-                        full.append_diagnostic(&block);
+                        full.append_diagnostic(&block, &mut self.heap.io);
                     }
                     // The statement's output and deferred-warning task are
                     // complete before finalizer cleanup runs. Its stdout and
                     // nonfatal diagnostics join the streams after those
                     // effects rather than rewriting their ordering.
                     self.drain_finalizers_into_full(&mut full);
-                    let visible = self.heap.eval.visible;
                     self.run_task_callbacks(expr, value, true, visible);
                     append_capture_to_full(&mut full, self.take_output_capture());
                     full.value = Some(value);
@@ -1201,6 +1204,7 @@ impl Session {
             // exactly as the facade appends it — output the runtime dropped
             // on the embedder's behalf is announced, never silent.
             let marker = "\n[captured console output truncated by runtime limit]";
+            self.heap.io.stream_fragment(false, marker.as_bytes());
             full.stdout.push_str(marker);
             full.stdout_bytes.extend_from_slice(marker.as_bytes());
             full.output.push_str(marker);
@@ -1240,7 +1244,27 @@ fn append_capture_to_full(full: &mut FullEval, capture: OutputCapture) {
 }
 
 impl FullEval {
-    fn append_diagnostic(&mut self, text: &str) {
+    fn append_diagnostic(&mut self, text: &str, io: &mut r_core::heap::IoState) {
+        // Deferred warnings, finalizer diagnostics and uncaught errors
+        // bypass emit_message. Charge them to the same capture ceiling
+        // before copying them into the three diagnostic lanes.
+        let mut end = text.len();
+        if let Some(cap) = io.output_byte_cap {
+            let remaining = cap.saturating_sub(io.output_bytes_emitted);
+            if end > remaining {
+                io.output_capture_truncated = true;
+                end = remaining;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+            }
+        }
+        if end == 0 {
+            return;
+        }
+        io.output_bytes_emitted = io.output_bytes_emitted.saturating_add(end);
+        let text = &text[..end];
+        io.stream_fragment(true, text.as_bytes());
         let start = self.output_bytes.len();
         self.stderr.push_str(text);
         self.output.push_str(text);
@@ -2849,10 +2873,17 @@ err <- tryCatch(serialize(1, raw()), error = function(e) conditionMessage(e))
 stopifnot(err == "'connection' must be a connection")
 err <- tryCatch(serialize(obj, NULL, version = 1), error = function(e) conditionMessage(e))
 stopifnot(err == 'version 1 not supported')
-err <- tryCatch(serialize(obj, NULL, refhook = function(x) x), error = function(e) conditionMessage(e))
-stopifnot(err == 'RBG1 does not support reference hooks')
-err <- tryCatch(unserialize(s, refhook = 1), error = function(e) conditionMessage(e))
-stopifnot(err == 'RBG1 does not support reference hooks')
+# GNU only invokes a hook when a persistent reference is encountered.
+stopifnot(identical(serialize(obj, NULL, refhook = function(x) x), s))
+stopifnot(identical(unserialize(s, refhook = 1), obj))
+e <- new.env(parent = emptyenv())
+wire <- serialize(list(e, e), NULL, refhook = function(value) "env-key")
+restored <- new.env(parent = emptyenv())
+pair <- unserialize(wire, refhook = function(key) {
+    stopifnot(identical(key, "env-key"))
+    restored
+})
+stopifnot(identical(pair[[1]], restored), identical(pair[[2]], restored))
 # sequential frames through raw writer/reader connections
 serialize(7L, w)
 serialize(9L, w)
@@ -2984,7 +3015,7 @@ withCallingHandlers(saveRDS(x, w, compress = TRUE),
 stopifnot(warned)
 saveRDS(x, w)
 close(w)
-## empty paths refuse exactly as GNU; ascii and refhook stay diagnosed.
+## Empty paths fail. ASCII and reference hooks round-trip through files.
 err <- tryCatch(saveRDS(x, ''), error = function(e) conditionMessage(e))
 stopifnot(err == "'file' must be a non-empty character string")
 saveRDS(x, tf, ascii = TRUE, compress = FALSE)
@@ -2995,10 +3026,14 @@ close(con)
 stopifnot(identical(ascii_bytes[1:2], charToRaw('A\n')))
 err <- tryCatch(saveRDS(x, tf, version = 1), error = function(e) conditionMessage(e))
 stopifnot(err == 'version 1 not supported')
-err <- tryCatch(saveRDS(x, tf, refhook = function(x) x), error = function(e) conditionMessage(e))
-stopifnot(err == 'RBG1 does not support reference hooks')
-err <- tryCatch(readRDS(tf, refhook = 1), error = function(e) conditionMessage(e))
-stopifnot(err == 'RBG1 does not support reference hooks')
+saveRDS(x, tf, refhook = function(value) value)
+stopifnot(identical(readRDS(tf, refhook = 1), x))
+saveRDS(e, tf, refhook = function(value) "saved-env")
+stopifnot(identical(readRDS(tf, refhook = function(key) {
+    stopifnot(identical(key, "saved-env"))
+    restored
+}), restored))
+unlink(tf)
 "#;
         session
             .eval_script(script)
@@ -5981,6 +6016,19 @@ stopifnot(identical(t[1], -0.4), identical(t[8], 1))
             "Warning message:\nIn psigamma(c(-3, 1), 0) : NaNs produced\n"
         );
         assert!(full.error.is_none());
+    }
+
+    #[test]
+    fn deferred_diagnostics_share_the_console_byte_limit() {
+        let mut session = Session::new();
+        session.heap.io.output_byte_cap = Some(32);
+        let full = session.eval_full("cat('before'); warning(strrep('x', 128)); warning('second')");
+        assert_eq!(full.stderr.len(), 32 - "before".len());
+        assert!(full.output.contains("truncated by runtime limit"));
+        let full = session.eval_full("stop(strrep('x', 128))");
+        assert!(full.error.is_some());
+        assert_eq!(full.stderr.len(), 32);
+        assert_eq!(session.eval_full("1+1").stdout, "[1] 2\n");
     }
 
     #[test]

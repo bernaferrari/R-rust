@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::altrep::{CompactSeq, int_elt, vector_len};
-use crate::object::{AltrepLogicalType, NA_INTEGER};
+use crate::object::{AltrepLogicalType, AltrepProvider, NA_INTEGER};
 use std::rc::Rc;
 
 fn cell(heap: &Heap, id: ValueId) -> Option<(ValueId, ValueId)> {
@@ -19,7 +19,38 @@ fn symbol<'a>(heap: &Heap, interner: &'a SymbolInterner, id: ValueId) -> Option<
     }
 }
 
-fn compact_sequence(heap: &Heap, state: ValueId) -> Option<RObject> {
+// A compact_realseq has the same three-number state as compact_intseq.
+// Keep it lazy on input. A small record must not cause a dense allocation.
+#[derive(Debug)]
+struct RealSequence(CompactSeq);
+
+impl AltrepProvider for RealSequence {
+    fn compact_real_sequence(&self) -> Option<&CompactSeq> {
+        Some(&self.0)
+    }
+    fn len(&self) -> usize {
+        self.0.length()
+    }
+    fn logical_type(&self) -> AltrepLogicalType {
+        AltrepLogicalType::Real
+    }
+    fn elt_real(&self, index: usize) -> Option<f64> {
+        self.0.elt_int(index).map(f64::from)
+    }
+    fn materialize(&self) -> Option<RObject> {
+        if self.len() > (1 << 30) / size_of::<f64>() {
+            return None;
+        }
+        let mut values = Vec::new();
+        values.try_reserve_exact(self.len()).ok()?;
+        for i in 0..self.len() {
+            values.push(self.elt_real(i)?);
+        }
+        Some(RObject::Real(values))
+    }
+}
+
+fn compact_sequence(heap: &Heap, state: ValueId, real: bool) -> Option<RObject> {
     let RObject::Real(values) = heap.object(state)? else {
         return None;
     };
@@ -34,7 +65,11 @@ fn compact_sequence(heap: &Heap, state: ValueId) -> Option<RObject> {
         return None;
     }
     let seq = CompactSeq::new(len as usize, first as i32, step as i32)?;
-    Some(RObject::Altrep(Rc::new(seq)))
+    if real {
+        Some(RObject::Altrep(Rc::new(RealSequence(seq))))
+    } else {
+        Some(RObject::Altrep(Rc::new(seq)))
+    }
 }
 
 fn integer_strings(
@@ -89,14 +124,15 @@ pub(super) fn read(
         return None;
     };
     let compact = match (symbol(heap, interner, class)?, kind.as_slice()) {
-        ("compact_intseq", [13]) => true,
-        ("deferred_string", [16]) => false,
+        ("compact_intseq", [13]) => Some(false),
+        ("compact_realseq", [14]) => Some(true),
+        ("deferred_string", [16]) => None,
         _ => return None,
     };
     let state = read_object_item(heap, interner, reader, env, prim)?;
     let attrib = read_attrib(heap, interner, reader, env, prim)?;
-    let body = if compact {
-        compact_sequence(heap, state)?
+    let body = if let Some(real) = compact {
+        compact_sequence(heap, state, real)?
     } else {
         integer_strings(heap, interner, reader, state)?
     };

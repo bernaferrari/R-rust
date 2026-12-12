@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -16,7 +17,7 @@ use super::conversion::{
     ResourceLimits, RuntimeInfo, null_eval_result,
 };
 use super::error::RError;
-use super::operation::{OpOutcome, OperationResult, OperationTable};
+use super::operation::{OpOutcome, OperationResult, OperationTable, RETAINED_BYTES};
 use super::plot::PlotResult;
 
 /// Capacity of the bounded command queue between API callers and the
@@ -67,7 +68,8 @@ pub trait SessionCallback: Send + Sync + 'static {
 ///   runtime checks.
 /// * Delivery is ordered (single queue, single dispatcher thread) and
 ///   asynchronous: events may arrive shortly after the corresponding request
-///   already returned.
+///   already returned. At capacity, notifications are dropped rather than
+///   blocking a reentrant callback. Hosts can poll and take retained results.
 #[derive(Clone)]
 pub(crate) struct CallbackDispatcher {
     inner: Arc<DispatcherInner>,
@@ -75,17 +77,50 @@ pub(crate) struct CallbackDispatcher {
 
 struct DispatcherInner {
     callback: Arc<Mutex<Option<Arc<dyn SessionCallback>>>>,
-    tx: Mutex<Option<Sender<SessionEvent>>>,
+    tx: Mutex<Option<SyncSender<(SessionEvent, EventReservation)>>>,
+    queued_bytes: Arc<AtomicUsize>,
     exited: Mutex<Option<Receiver<()>>>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
-/// Small event queued from the worker thread to the callback dispatcher.
-#[allow(clippy::large_enum_variant)]
+/// A permit stays charged through callback delivery, including unwind or
+/// channel teardown. Only the byte total is shared with the producer.
+struct EventReservation {
+    total: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl EventReservation {
+    fn reserve(total: &Arc<AtomicUsize>, bytes: usize) -> Option<Self> {
+        total
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes).filter(|n| *n <= RETAINED_BYTES)
+            })
+            .ok()?;
+        Some(Self {
+            total: Arc::clone(total),
+            bytes,
+        })
+    }
+}
+
+impl Drop for EventReservation {
+    fn drop(&mut self) {
+        self.total.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn callback_budget_releases_on_drop() {
+    let bytes = Arc::new(AtomicUsize::new(0));
+    let permit = EventReservation::reserve(&bytes, RETAINED_BYTES).unwrap();
+    assert!(EventReservation::reserve(&bytes, 1).is_none());
+    drop(permit);
+    assert!(EventReservation::reserve(&bytes, 1).is_some());
+}
+
 pub(crate) enum SessionEvent {
     Progress(u64, ProgressUpdate),
-    Output(u64, String),
-    PlotReady(u64, PlotResult),
-    EvalComplete(u64, EvalResult),
+    Completed(u64, Arc<OperationResult>),
     Error(u64, String),
 }
 
@@ -95,13 +130,15 @@ impl SessionEvent {
             SessionEvent::Progress(operation_id, update) => {
                 callback.on_progress(operation_id, update)
             }
-            SessionEvent::Output(operation_id, line) => callback.on_output(operation_id, line),
-            SessionEvent::PlotReady(operation_id, plot) => {
-                callback.on_plot_ready(operation_id, plot)
-            }
-            SessionEvent::EvalComplete(operation_id, result) => {
-                callback.on_eval_complete(operation_id, result)
-            }
+            SessionEvent::Completed(id, result) => match Arc::unwrap_or_clone(result) {
+                OperationResult::Eval { result } => {
+                    for line in result.output.lines() {
+                        callback.on_output(id, line.to_owned());
+                    }
+                    callback.on_eval_complete(id, result);
+                }
+                OperationResult::Render { result } => callback.on_plot_ready(id, result),
+            },
             SessionEvent::Error(operation_id, message) => callback.on_error(operation_id, message),
         }
     }
@@ -110,11 +147,12 @@ impl SessionEvent {
 impl CallbackDispatcher {
     pub(crate) fn new() -> Self {
         let callback: Arc<Mutex<Option<Arc<dyn SessionCallback>>>> = Arc::default();
-        let (tx, rx) = channel::<SessionEvent>();
+        let (tx, rx) =
+            std::sync::mpsc::sync_channel::<(SessionEvent, EventReservation)>(QUEUE_CAPACITY);
         let (exited_tx, exited_rx) = channel::<()>();
         let thread_callback = Arc::clone(&callback);
         let join = std::thread::spawn(move || {
-            for event in rx {
+            for (event, _reservation) in rx {
                 let callback = thread_callback
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -129,6 +167,7 @@ impl CallbackDispatcher {
             inner: Arc::new(DispatcherInner {
                 callback,
                 tx: Mutex::new(Some(tx)),
+                queued_bytes: Arc::default(),
                 exited: Mutex::new(Some(exited_rx)),
                 join: Mutex::new(Some(join)),
             }),
@@ -145,9 +184,24 @@ impl CallbackDispatcher {
 
     /// Enqueue an event for asynchronous delivery; never blocks the caller.
     pub(crate) fn dispatch(&self, event: SessionEvent) {
+        if self
+            .inner
+            .callback
+            .try_lock()
+            .is_ok_and(|callback| callback.is_none())
+        {
+            return;
+        }
         let tx = self.inner.tx.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = tx.as_ref() {
-            let _ = tx.send(event);
+            let bytes = match &event {
+                SessionEvent::Error(_, message) => message.capacity(),
+                SessionEvent::Completed(_, result) => result.retained_bytes(),
+                SessionEvent::Progress(_, update) => update.message.capacity(),
+            };
+            if let Some(permit) = EventReservation::reserve(&self.inner.queued_bytes, bytes) {
+                let _ = tx.try_send((event, permit));
+            }
         }
     }
 
@@ -490,41 +544,50 @@ fn execute_operation(
             let result = run_guarded(|| {
                 session
                     .eval_result_cancellable(&code, &op.token)
-                    .map(|output| EvalResult {
-                        // The embedding contract strips the final newline
-                        // GNU's print emission appends — the facade-shaped
-                        // consumers compare against newline-free output.
-                        output: output
-                            .output
-                            .strip_suffix('\n')
-                            .unwrap_or(&output.output)
-                            .to_string(),
-                        value: RValue::from(output.value),
+                    .map(|output| {
+                        let mut text = output.output;
+                        if text.ends_with('\n') {
+                            text.pop();
+                        }
+                        EvalResult {
+                            output: text,
+                            value: RValue::from(output.value),
+                        }
                     })
                     .map_err(map_eval_error)
             });
             match result {
                 Ok(eval_result) => {
+                    let payload = Arc::new(OperationResult::Eval {
+                        result: eval_result,
+                    });
+                    if reply.is_none() && payload.retained_bytes() > RETAINED_BYTES {
+                        settle_error(
+                            op,
+                            RError::InvalidInput(
+                                "asynchronous result exceeds retention limit".into(),
+                            ),
+                            table,
+                            dispatcher,
+                            reply,
+                        );
+                        return;
+                    }
+                    // Publish before the terminal callback so a reentrant host can take it.
+                    lock(table).complete(op.id, OpOutcome::Succeeded(Arc::clone(&payload)));
                     dispatcher.dispatch(SessionEvent::Progress(
                         op.id,
                         ProgressUpdate {
                             progress: 1.0,
-                            message: "Complete".to_string(),
+                            message: "Complete".into(),
                         },
                     ));
-                    for line in eval_result.output.lines() {
-                        dispatcher.dispatch(SessionEvent::Output(op.id, line.to_string()));
+                    dispatcher.dispatch(SessionEvent::Completed(op.id, Arc::clone(&payload)));
+                    if let Some(reply) = reply
+                        && let OperationResult::Eval { result } = Arc::unwrap_or_clone(payload)
+                    {
+                        let _ = reply.send(Ok(result));
                     }
-                    lock(table).complete(
-                        op.id,
-                        OpOutcome::Succeeded(OperationResult::Eval {
-                            result: eval_result.clone(),
-                        }),
-                    );
-                    // Publish the retained result before the terminal callback
-                    // so a re-entrant callback can take it immediately.
-                    dispatcher.dispatch(SessionEvent::EvalComplete(op.id, eval_result.clone()));
-                    fire_reply(reply, Ok(eval_result));
                 }
                 Err(err) => settle_error(op, err, table, dispatcher, reply),
             }
@@ -569,9 +632,12 @@ fn execute_operation(
                 Ok(page) => {
                     lock(table).complete(
                         op.id,
-                        OpOutcome::Succeeded(OperationResult::Eval {
-                            result: null_eval_result(""),
-                        }),
+                        OpOutcome::Succeeded(
+                            OperationResult::Eval {
+                                result: null_eval_result(""),
+                            }
+                            .into(),
+                        ),
                     );
                     fire_reply(reply, Ok(page));
                 }
@@ -618,23 +684,34 @@ fn execute_operation(
             };
             match result {
                 Ok(plot) => {
+                    let payload = Arc::new(OperationResult::Render { result: plot });
+                    if reply.is_none() && payload.retained_bytes() > RETAINED_BYTES {
+                        settle_error(
+                            op,
+                            RError::InvalidInput(
+                                "asynchronous result exceeds retention limit".into(),
+                            ),
+                            table,
+                            dispatcher,
+                            reply,
+                        );
+                        return;
+                    }
+                    // Publish before the terminal callback so a reentrant host can take it.
+                    lock(table).complete(op.id, OpOutcome::Succeeded(Arc::clone(&payload)));
                     dispatcher.dispatch(SessionEvent::Progress(
                         op.id,
                         ProgressUpdate {
                             progress: 1.0,
-                            message: "Complete".to_string(),
+                            message: "Complete".into(),
                         },
                     ));
-                    lock(table).complete(
-                        op.id,
-                        OpOutcome::Succeeded(OperationResult::Render {
-                            result: plot.clone(),
-                        }),
-                    );
-                    // Publish the retained result before the terminal callback
-                    // so a re-entrant callback can take it immediately.
-                    dispatcher.dispatch(SessionEvent::PlotReady(op.id, plot.clone()));
-                    fire_reply(reply, Ok(plot));
+                    dispatcher.dispatch(SessionEvent::Completed(op.id, Arc::clone(&payload)));
+                    if let Some(reply) = reply
+                        && let OperationResult::Render { result } = Arc::unwrap_or_clone(payload)
+                    {
+                        let _ = reply.send(Ok(result));
+                    }
                 }
                 Err(err) => settle_error(op, err, table, dispatcher, reply),
             }
@@ -686,9 +763,12 @@ fn settle<T>(
         Ok(value) => {
             lock(table).complete(
                 op.id,
-                OpOutcome::Succeeded(OperationResult::Eval {
-                    result: success_payload,
-                }),
+                OpOutcome::Succeeded(
+                    OperationResult::Eval {
+                        result: success_payload,
+                    }
+                    .into(),
+                ),
             );
             fire_reply(reply, Ok(value));
         }

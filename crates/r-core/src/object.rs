@@ -643,6 +643,10 @@ pub trait AltrepProvider: std::fmt::Debug {
     fn compact_integer_sequence(&self) -> Option<&crate::altrep::CompactSeq> {
         None
     }
+    /// A real-valued widening of a validated integer sequence.
+    fn compact_real_sequence(&self) -> Option<&crate::altrep::CompactSeq> {
+        None
+    }
     /// Read one i32 element. Integer providers implement this directly;
     /// logical providers use the same accessor because LGLSXP and INTSXP share
     /// GNU's element width and NA sentinel.
@@ -817,6 +821,8 @@ pub struct ObjectFlags {
     pub s4: bool,
     pub active_binding: bool,
     pub locked_binding: bool,
+    /// GNU gp field for a decoded frame cell before binding installation.
+    pub omitted_binding: bool,
     /// PRSEEN == 2 for promises that unwound before obtaining a value.
     pub promise_interrupted: bool,
     /// Environment lock — GNU's `LOCKED_ENVIRONMENT` header bit. Meaningful
@@ -827,7 +833,7 @@ pub struct ObjectFlags {
 /// One heap slot: generation, object flags, attribute edge, and payload.
 #[derive(Debug)]
 pub struct Slot {
-    /// Set only for untouched GNU compact integer ranges. An ordinary
+    /// Set only for untouched GNU compact integer ranges or their exact widening. An ordinary
     /// vector with the same elements has a different serialization.
     pub(crate) compact_integer_sequence: bool,
     pub generation: u32,

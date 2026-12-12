@@ -25,6 +25,9 @@ pub(super) fn child_command(
 ) -> Result<std::process::Command, EvalError> {
     require_host_process(heap)?;
     let mut command = std::process::Command::new(program);
+    if let Some(temp) = heap.io.environment_value("R_SESSION_TMPDIR") {
+        command.env("R_SESSION_TMPDIR", temp);
+    }
     for (name, value) in &heap.io.env_vars {
         if name.is_empty() || name.contains(['=', '\0']) {
             continue;
@@ -129,24 +132,7 @@ pub(super) fn process_id() -> u32 {
 }
 
 pub(super) fn temporary_directory(heap: &Heap) -> std::io::Result<String> {
-    if heap.io.browser_files_enabled {
-        return Ok("/tmp".to_owned());
-    }
-    if let Some(temp) = &heap.io.temp_dir {
-        return Ok(temp.clone());
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        Ok("/tmp".to_owned())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        heap.io
-            .session_temp_path()?
-            .to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
-    }
+    heap.io.temporary_directory()
 }
 
 /// GNU's `R_getProcTime` snapshot: process CPU usage from the host and
@@ -1870,7 +1856,7 @@ pub(super) fn capabilities_builtin(
 ) -> EvalResult {
     // GNU's 19-capability vector in canonical order — support
     // values reflecting this runtime honestly: Unicode string
-    // handling and sockets yes, X11/aqua/Tcl no.
+    // handling is available. Host libraries and network transports are not.
     let entries: [(&str, bool); 19] = [
         ("jpeg", false),
         ("png", false),
@@ -1878,19 +1864,19 @@ pub(super) fn capabilities_builtin(
         ("tcltk", false),
         ("X11", false),
         ("aqua", false),
-        ("http/ftp", true),
-        ("sockets", true),
-        ("libxml", true),
-        ("fifo", true),
+        ("http/ftp", false),
+        ("sockets", false),
+        ("libxml", false),
+        ("fifo", false),
         ("cledit", false),
         ("iconv", true),
-        ("NLS", true),
+        ("NLS", false),
         ("Rprof", false),
         ("profmem", false),
         ("cairo", false),
-        ("ICU", true),
+        ("ICU", false),
         ("long.double", r_core::support::extended::USE_EXTENDED),
-        ("libcurl", true),
+        ("libcurl", false),
     ];
     let what = eval_args_up_to(heap, interner, args, caller_env, 1)?
         .first()

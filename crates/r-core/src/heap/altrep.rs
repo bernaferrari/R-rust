@@ -72,7 +72,8 @@ impl Heap {
         slot.body = body;
         // Read-only expansion preserves GNU's compact wire representation.
         // A subsequent mutable borrow drops this provenance in slot_mut.
-        slot.compact_integer_sequence = provider.compact_integer_sequence().is_some();
+        slot.compact_integer_sequence = provider.compact_integer_sequence().is_some()
+            || provider.compact_real_sequence().is_some();
         if new_payload >= old_payload {
             self.admit_payload(new_payload - old_payload);
         } else {

@@ -86,6 +86,31 @@ Run `python3 scripts/generate_iconv_tables.py --check` to verify them, or
 omit `--check` to regenerate them. Case `1234_strings_parity` compares
 representative conversions with the pinned GNU R oracle.
 
+### Portable runtime boundaries
+
+Cases `1240_serialization_packages` and `1241_runtime` exercise persistence,
+host capabilities, locale and session state. The following limits also apply.
+
+- Browser imports and anonymous temporary files have a 1 MiB limit. The
+  browser's named file store admits 128 user files and 8 MiB in aggregate.
+- Each graphics device budgets 16 MiB for recorded commands across its
+  retained pages. A page that exceeded the budget cannot be exported as a
+  partial image. The default headless device avoids implicit filesystem
+  writes. Use an explicit file device to produce a file.
+- UniFFI retains at most 100 completed asynchronous results within 16 MiB.
+  Its notification queue has a separate 16 MiB budget and 64 slots. A slow
+  listener can miss events. Poll and take results promptly, before eviction.
+- Native `PureSession::eval_streaming` delivers admitted output synchronously.
+  The listener cannot re-enter the session. Cancellation is cooperative.
+  Web and mobile clients receive output across the worker boundary.
+- Session environment changes affect R lookups and supported child processes.
+  They cannot change the parent process environment or redirect trusted
+  helper lookup. Home expansion uses the session home directory and avoids
+  enumerating other system accounts.
+- `memory.profile()` describes objects retained by the Rust arena.
+  `gc.time()` tracks elapsed time. The collector uses mark and sweep.
+  These counters do not measure process-wide resident memory.
+
 ## Commands
 
 Run parity only:

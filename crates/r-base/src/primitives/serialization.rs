@@ -9,7 +9,7 @@ fn gnu_encode_save(
     bindings: &[(String, ValueId)],
     ascii: bool,
     version: u32,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, RSignal> {
     // Build the binding chain in reverse so the first name heads it.
     let mut chain = ValueId::NIL;
     for (name, value) in bindings.iter().rev() {
@@ -30,271 +30,243 @@ fn gnu_encode_save(
     } else {
         ("RDX", r_core::gnuser::WireFormat::Xdr)
     };
-    let mut bytes = format!("{}{}\n", magic, version.min(3)).into_bytes();
-    bytes.extend(r_core::gnuser::encode_rds(
+    let mut bytes = format!("{magic}{version}\n").into_bytes();
+    bytes.extend(r_core::gnuser::encode_public(
         heap,
         interner,
         chain,
         format,
         version,
         &gnu_prim_name,
-    ));
-    bytes
+        ValueId::NIL,
+    )?);
+    Ok(bytes)
 }
 
-/// GNU's load arrangement exactly — compression sniffs away first, the
-/// magic line selects nothing the serialization header doesn't already
-/// say, and the binding pairlist walks names off the tags.
-fn gnu_decode_save(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    bytes: &[u8],
-) -> Option<Vec<(String, ValueId)>> {
-    let bytes = decode_container(heap, bytes.to_vec()).ok()?;
-    // The magic line — RDA/RDX followed by a generation digit and the
-    // newline — precedes the serialization stream exactly as GNU's
-    // RestoreInitialAlloc arrangement reads it. A stream without it is
-    // foreign but tolerable: the decode sniffs its own header.
-    let stream = if bytes.len() > 5
-        && (&bytes[..3] == b"RDA" || &bytes[..3] == b"RDX")
-        && bytes[3].is_ascii_digit()
-        && bytes[4] == b'\n'
-    {
-        &bytes[5..]
+/// GNU reads the defaults once on first use. Keep that cache per R session,
+/// including changes made with Sys.setenv before the first save.
+fn default_version(heap: &mut Heap, workspace: bool) -> u32 {
+    let (key, cached) = if workspace {
+        ("R_DEFAULT_SAVE_VERSION", heap.io.save_version)
     } else {
-        &bytes[..]
+        ("R_DEFAULT_SERIALIZE_VERSION", heap.io.serialize_version)
     };
-    let (chain, _consumed) = r_core::gnuser::decode_rds(
-        heap,
-        interner,
-        stream,
-        heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV),
-        &gnu_prim_lookup,
-    )?;
-    let mut bindings = Vec::new();
-    let mut cursor = chain;
-    for _ in 0..(1 << 20) {
-        if cursor == ValueId::NIL || cursor.is_sentinel() {
-            break;
-        }
-        let (car, cdr, tag) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
-            _ => break,
-        };
-        let name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => break,
-        };
-        bindings.push((name, car));
-        cursor = cdr;
+    if let Some(v) = cached {
+        return v;
     }
-    Some(bindings)
+    let version = match heap.io.environment_value(key).as_deref().map(str::trim) {
+        Some("2") => 2,
+        _ => 3,
+    };
+    if workspace {
+        heap.io.save_version = Some(version)
+    } else {
+        heap.io.serialize_version = Some(version)
+    }
+    version
 }
 
-/// `save(..., file, envir)` — variadic bare symbols or list= character
-/// names resolved in envir, encoded as GNU's save-image format exactly:
-/// the format magic line, the binding pairlist, gzip as negotiated.
+/// Both .Internal(save()) and .Internal(saveToConn()) take six evaluated
+/// arguments. The stock R wrapper owns the NSE, defaults, precheck and codec.
 pub fn save_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Tagged walk: file/envir/list by name, bare symbols positional.
-    let mut file_path: Option<String> = None;
-    let mut envir = caller_env;
-    let mut names: Vec<String> = Vec::new();
-    let mut save_ascii: Option<bool> = None;
-    let mut save_compress = None;
-    let mut compression_level = None;
-    let mut save_version: u32 = 3;
-    // Positional-mode detection: any non-symbol untagged argument means
-    // the call follows .Internal's positional ordering — names vector,
-    // file, ascii, version, envir — rather than the user-facing bare
-    // symbol capture.
-    let mut positional_mode = false;
-    {
-        let mut scan = args;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, scan) {
-            let untagged = !matches!(heap.object(tag), Some(RObject::Symbol { .. }));
-            if untagged && !matches!(heap.object(car), Some(RObject::Symbol { .. })) {
-                positional_mode = true;
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            scan = cdr;
-        }
+    let roots = heap.eval.eval_roots.frame();
+    let values = eval_args_rooted(heap, interner, args, caller_env, 6, &roots)?;
+    let [list, file, ascii, version, envir, force] = values[..] else {
+        unreachable!()
+    };
+    if !matches!(heap.object(list), Some(RObject::String(_))) {
+        return Err(EvalError::TypeError("first argument must be a character vector").into());
     }
-    let mut positional_seen = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+    let ascii = coerce_logical_scalar(heap, ascii)?
+        .ok_or(EvalError::TypeError("NA in coercion to boolean"))?;
+    let version = if version == ValueId::NIL {
+        default_version(heap, true)
+    } else {
+        let parsed = match heap.object(version) {
+            Some(RObject::Integer(v)) => v.first().copied(),
+            Some(RObject::Real(v)) => v.first().map(|n| *n as i32),
             _ => None,
         };
-        match tag_name.as_deref() {
-            Some("file") => {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, evaluated)?;
-                file_path = string_operand(heap, interner, v);
+        match parsed {
+            Some(n @ (2 | 3)) => n as u32,
+            Some(n) if n > 0 => {
+                return Err(EvalError::Condition(format!("version {n} not supported")).into());
             }
-            Some("envir") => {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                envir = force_if_promise(heap, interner, evaluated)?;
-            }
-            Some("list") => {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, evaluated)?;
-                names.extend(string_vec(heap, interner, v));
-            }
-            Some("ascii") => {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, evaluated)?;
-                save_ascii = coerce_logical_scalar(heap, v).unwrap_or(Some(false));
-            }
-            Some("compress") => {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, evaluated)?;
-                save_compress = Some(parse_compress_argument(heap, interner, v)?);
-            }
-            Some("version") => {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, evaluated)?;
-                if let Some(RObject::Integer(n)) = heap.object(v)
-                    && n.len() == 1
-                    && (2..=3).contains(&n[0])
-                {
-                    save_version = n[0] as u32;
-                }
-                if let Some(RObject::Real(n)) = heap.object(v)
-                    && n.len() == 1
-                    && (2.0..=3.0).contains(&n[0])
-                {
-                    save_version = n[0] as u32;
-                }
-            }
-            Some("compression_level") => {
-                let value = eval(heap, interner, car, caller_env)?;
-                let value = force_if_promise(heap, interner, value)?;
-                compression_level = match heap.object(value) {
-                    Some(RObject::Integer(v)) => v.first().copied(),
-                    Some(RObject::Real(v)) => v.first().map(|&n| n as i32),
-                    _ => None,
-                };
-            }
-            Some("eval.promises") => {}
-            _ => {
-                if positional_mode {
-                    // .Internal ordering: position 1 names, 2 file, 5 envir.
-                    positional_seen += 1;
-                    let evaluated = eval(heap, interner, car, caller_env)?;
-                    let v = force_if_promise(heap, interner, evaluated)?;
-                    match positional_seen {
-                        1 => names.extend(string_vec(heap, interner, v)),
-                        2 => file_path = string_operand(heap, interner, v),
-                        5 => envir = v,
-                        _ => {}
-                    }
-                } else if let Some(RObject::Symbol { name, .. }) = heap.object(car) {
-                    // Bare symbol — the object name itself, GNU's
-                    // non-standard capture of unevaluated arguments.
-                    names.push(interner.symbol_name(*name).to_string());
-                }
-            }
+            _ => return Err(EvalError::TypeError("invalid 'version' argument").into()),
         }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    let path = file_path.ok_or(EvalError::TypeError("save requires file"))?;
-    let mut bindings: Vec<(String, ValueId)> = Vec::new();
-    for name in &names {
-        let sym = interner.intern_symbol(name);
-        let (_, binding) = r_core::env::lookup(heap, envir, sym)
-            .ok_or(EvalError::UnboundVariable(name.clone()))?;
-        bindings.push((name.clone(), binding.value));
-    }
-    let ascii = save_ascii.unwrap_or(false);
-    // GNU's compression default exactly — binary streams gzip unless
-    // told otherwise, ASCII streams write plain.
-    let method = save_compress.unwrap_or(if ascii {
-        RdsCompression::None
-    } else {
-        RdsCompression::Gzip
-    });
-    let mut bytes = gnu_encode_save(heap, interner, &bindings, ascii, save_version);
-    use super::connections::{CompressionCodec, compress_connection_bytes};
-    let codec = match method {
-        RdsCompression::None => None,
-        RdsCompression::Gzip => Some((CompressionCodec::Gzip, 6)),
-        RdsCompression::Bzip2 => Some((CompressionCodec::Bzip2, 9)),
-        RdsCompression::Xz => Some((CompressionCodec::Xz, 9)),
     };
-    if let Some((codec, default_level)) = codec {
-        bytes = compress_connection_bytes(
-            heap,
-            &bytes,
-            codec,
-            compression_level.unwrap_or(default_level),
-        )?;
+    let force = coerce_logical_scalar(heap, force)?
+        .ok_or(EvalError::TypeError("invalid 'eval.promises' argument"))?;
+    let names = string_vec(heap, interner, list);
+    let mut bindings = Vec::with_capacity(names.len());
+    for name in names {
+        let sym = interner.intern_symbol(&name);
+        let (_, binding) = r_core::env::lookup(heap, envir, sym)
+            .ok_or_else(|| EvalError::UnboundVariable(name.clone()))?;
+        let value = if force {
+            force_if_promise(heap, interner, binding.value)?
+        } else {
+            binding.value
+        };
+        roots.protect(value);
+        bindings.push((name, value));
     }
-    r_core::vfile::write_file(heap, &path, &bytes)
-        .map_err(|_| EvalError::TypeError("save write failed"))?;
+    let bytes = gnu_encode_save(heap, interner, &bindings, ascii, version)?;
+    connection_write(heap, interner, file, &bytes)?;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
-/// Load a GNU workspace into the specified environment and return its binding names.
+fn decode_workspace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    bytes: &[u8],
+    file: bool,
+) -> Result<r_core::gnuser::DecodedFrame, EvalError> {
+    if !matches!(
+        bytes,
+        [b'R', b'D', b'A' | b'X' | b'B', b'2' | b'3', b'\n', ..]
+    ) {
+        let msg = if file {
+            "bad restore file magic number (file may be corrupted) -- no data loaded"
+        } else if bytes.is_empty() {
+            "no input is available"
+        } else {
+            "the input does not start with a magic number compatible with loading from a connection"
+        };
+        return Err(EvalError::TypeError(msg));
+    }
+    let stream = &bytes[5..];
+    let mut frame = r_core::gnuser::decode_public(
+        heap,
+        interner,
+        stream,
+        heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV),
+        &gnu_prim_lookup,
+        None,
+        super::iconv::translate_stream_string,
+    )
+    .map_err(|why| {
+        why.map_or_else(
+            || decode_error(heap, "error reading from connection"),
+            EvalError::Condition,
+        )
+    })?;
+    let consumed = frame.consumed;
+    let ending = usize::from(stream.starts_with(b"A\n") && stream.get(consumed) == Some(&b'\n'));
+    frame.consumed = 5 + consumed + ending;
+    Ok(frame)
+}
+
+fn read_workspace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    file: ValueId,
+) -> Result<r_core::gnuser::DecodedFrame, EvalError> {
+    if let Some(path) = string_operand(heap, interner, file) {
+        let bytes = r_core::vfile::read_file(heap, &path)
+            .map_err(|_| EvalError::TypeError("load read failed"))?;
+        let plain = decode_container(heap, bytes)?;
+        return decode_workspace(heap, interner, &plain, true);
+    }
+    let cell = super::connections::connection_cell(heap, file)
+        .ok_or(EvalError::TypeError("invalid connection"))?;
+    let already_open = cell
+        .0
+        .try_borrow()
+        .map_err(|_| EvalError::TypeError("invalid connection"))?
+        .open;
+    super::connections::ensure_file_read_open(heap, file)?;
+    let mut state = cell
+        .0
+        .try_borrow_mut()
+        .map_err(|_| EvalError::TypeError("invalid connection"))?;
+    if !state.readable {
+        return Err(EvalError::TypeError("connection not open for reading"));
+    }
+    state.begin_read();
+    let start = state.cursor.min(state.read_buf.len());
+    let result = decode_workspace(heap, interner, &state.read_buf[start..], false);
+    if !already_open {
+        state.open = false;
+        state.read_buf = Vec::new();
+        state.cursor = 0;
+    }
+    let frame = result?;
+    if already_open {
+        state.cursor = start + frame.consumed;
+    }
+    Ok(frame)
+}
+
+/// RestoreToEnv accepts either a tagged pairlist or a list with names.
 pub fn load_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let mut file_path: Option<String> = None;
-    let mut envir = caller_env;
-    let mut cursor = args;
-    let mut positional = 0usize;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        match tag_name.as_deref() {
-            Some("envir") => envir = v,
-            Some("file") => file_path = string_operand(heap, interner, v),
-            _ => {
-                if positional == 1 {
-                    file_path = string_operand(heap, interner, v);
-                } else if positional == 2 {
-                    envir = v;
-                }
+    let roots = heap.eval.eval_roots.frame();
+    let count = raw_args(heap, args).len();
+    if !matches!(count, 2 | 3) {
+        return Err(EvalError::TypeError("invalid load arguments").into());
+    }
+    let values = eval_args_rooted(heap, interner, args, caller_env, count, &roots)?;
+    let envir = values[1];
+    let verbose = count == 3 && coerce_logical_scalar(heap, values[2])? == Some(true);
+    if envir == ValueId::NIL {
+        return Err(EvalError::TypeError("use of NULL environment is defunct").into());
+    }
+    if !matches!(heap.object(envir), Some(RObject::Environment { .. })) {
+        return Err(EvalError::TypeError("invalid 'envir' argument").into());
+    }
+    let frame = read_workspace(heap, interner, values[0])?;
+    let object = finish_frame(heap, interner, frame, caller_env)?;
+    roots.protect(object);
+    if let Some(RObject::List(items)) = heap.object(object) {
+        let len = items.len();
+        let names = get_attrib(heap, interner, object, "names")
+            .filter(|names| matches!(heap.object(*names),Some(RObject::String(s)) if s.len()==len))
+            .ok_or(EvalError::TypeError("not a valid named list"))?;
+        for (index, name) in string_vec(heap, interner, names).into_iter().enumerate() {
+            if verbose {
+                heap.emit(&format!("  [{}]\n", index + 1));
             }
+            let sym = interner.intern_symbol(&name);
+            let Some(RObject::List(items)) = heap.object(object) else {
+                unreachable!()
+            };
+            let item = items[index];
+            r_core::env::define(heap, envir, sym, item)
+                .map_err(|_| EvalError::TypeError("cannot add binding"))?;
         }
-        if cdr == ValueId::NIL {
-            break;
+        heap.eval.visible = false;
+        return Ok(names);
+    }
+    let mut names = Vec::new();
+    let mut cursor = object;
+    while cursor != ValueId::NIL {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            return Err(EvalError::TypeError("loaded data is not in pair list form").into());
+        };
+        let Some(RObject::Symbol { name, .. }) = heap.object(tag) else {
+            return Err(EvalError::TypeError("not a valid named list").into());
+        };
+        let sym = *name;
+        let name = interner.symbol_name(sym).to_string();
+        if verbose {
+            heap.emit(&format!("  {name}\n"));
         }
+        names.push(interner.intern_string(&name));
+        r_core::env::define(heap, envir, sym, car)
+            .map_err(|_| EvalError::TypeError("cannot add binding"))?;
         cursor = cdr;
     }
-    let path = file_path.ok_or(EvalError::TypeError("load requires file"))?;
-    let bytes = r_core::vfile::read_file(heap, &path)
-        .map_err(|_| EvalError::TypeError("load read failed"))?;
-    let bindings =
-        gnu_decode_save(heap, interner, &bytes).ok_or(EvalError::TypeError("bad save file"))?;
-    let mut names: Vec<r_core::intern::InternedStr> = Vec::new();
-    for (name, value) in bindings {
-        let sym = interner.intern_symbol(&name);
-        names.push(interner.intern_string(&name));
-        r_core::env::define(heap, envir, sym, value)
-            .map_err(|_| RSignal::Error(EvalError::TypeError("cannot add binding")))?;
-    }
-    // GNU's load answers the created object names invisibly exactly as
-    // the serialization lattice arranges — the value rides the return
-    // for assignment while top-level evaluation prints nothing.
     heap.eval.visible = false;
     Ok(heap.alloc(RObject::String(names)))
 }
@@ -917,8 +889,8 @@ pub fn save_rds_primitive(
             }
         }
     }
-    let mut rds_version = 3u32;
-    if let Some(version) = bound[3] {
+    let rds_version;
+    if let Some(version) = bound[3].filter(|v| *v != ValueId::NIL) {
         let v = force_if_promise(heap, interner, version)?;
         let parsed: Option<i64> = match heap.object(v) {
             Some(RObject::Integer(n)) if n.len() == 1 && n[0] != i32::MIN => Some(n[0] as i64),
@@ -935,21 +907,24 @@ pub fn save_rds_primitive(
             }
             None => return Err(EvalError::Condition("bad version value".to_string()).into()),
         }
+    } else {
+        rds_version = default_version(heap, false);
     }
-    if let Some(hook) = bound[5]
-        && hook != ValueId::NIL
-    {
-        return Err(
-            EvalError::Condition("RBG1 does not support reference hooks".to_string()).into(),
-        );
-    }
+    let hook = bound[5].unwrap_or(ValueId::NIL);
     let format = if rds_ascii {
         r_core::gnuser::WireFormat::Ascii
     } else {
         r_core::gnuser::WireFormat::Xdr
     };
-    let frame =
-        r_core::gnuser::encode_rds(heap, interner, object, format, rds_version, &gnu_prim_name);
+    let frame = r_core::gnuser::encode_public(
+        heap,
+        interner,
+        object,
+        format,
+        rds_version,
+        &gnu_prim_name,
+        hook,
+    )?;
     // GNU's connection lattice exactly — a connection target writes the
     // raw frame, compression already arranged (or not) by the connection
     // itself, so the compress argument never applies.
@@ -1013,15 +988,132 @@ fn decode_error(heap: &Heap, malformed: &'static str) -> EvalError {
     }
 }
 
-/// This path has no reference hooks or persistent resolver. During the
-/// decode no R code can observe the raw input, which remains charged to its
-/// original heap slot. Restore it on malformed streams and unwind as well.
+fn public_frame(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    bytes: &[u8],
+    caller_env: ValueId,
+    malformed: &'static str,
+    hook: ValueId,
+) -> Result<r_core::gnuser::DecodedFrame, RSignal> {
+    let failure = std::cell::Cell::<Option<RSignal>>::new(None);
+    // During hook evaluation the decoder's reference table, vectors under
+    // construction, and bytecode operands are Rust-local temporary roots.
+    let _decoding = heap.enter_opaque_primitive();
+    let restore = |heap: &mut Heap, interner: &mut SymbolInterner, key: ValueId| {
+        match r_core::gnuser::call_reference_hook(heap, interner, hook, key) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                failure.set(Some(error));
+                None
+            }
+        }
+    };
+    let resolver =
+        (hook != ValueId::NIL).then_some(r_core::gnuser::PersistentRestore::Hook(&restore));
+    let decoded = r_core::gnuser::decode_public(
+        heap,
+        interner,
+        bytes,
+        caller_env,
+        &gnu_prim_lookup,
+        resolver,
+        super::iconv::translate_stream_string,
+    );
+    if let Some(signal) = failure.take() {
+        return Err(signal);
+    }
+    decoded.map_err(|why| {
+        why.map_or_else(|| decode_error(heap, malformed), EvalError::Condition)
+            .into()
+    })
+}
+
+// Warning handlers can re-enter R. No input buffer or connection may still
+// be borrowed, and the fresh object must remain rooted throughout.
+fn finish_frame(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    frame: r_core::gnuser::DecodedFrame,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(frame.value);
+    for warning in frame.warnings {
+        signal_warning(heap, interner, &warning, caller_env)?;
+    }
+    Ok(frame.value)
+}
+
+pub(super) fn info_from_connection(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let file = eval_args_rooted(heap, interner, args, caller_env, 1, &roots)?[0];
+    let cell = super::connections::connection_cell(heap, file)
+        .ok_or(EvalError::TypeError("invalid connection"))?;
+    let mut state = cell
+        .0
+        .try_borrow_mut()
+        .map_err(|_| EvalError::TypeError("invalid connection"))?;
+    if !state.open || !state.readable {
+        return Err(EvalError::TypeError("connection not open for reading").into());
+    }
+    state.begin_read();
+    let start = state.cursor.min(state.read_buf.len());
+    let (header, consumed) = r_core::gnuser::stream_header(heap, &state.read_buf[start..])
+        .ok_or(EvalError::TypeError("error reading from connection"))?;
+    state.cursor = start + consumed;
+    drop(state);
+    let version = heap.alloc(RObject::Integer(vec![header.version]));
+    let mut text = |s: &str| heap.alloc(RObject::String(vec![interner.intern_string(s)]));
+    let mut fields = vec![
+        ("version", version),
+        ("writer_version", text(&header.writer)),
+        (
+            "min_reader_version",
+            text(header.minimum.as_deref().unwrap_or("\0NA")),
+        ),
+        ("format", text(header.format)),
+    ];
+    if let Some(encoding) = header.encoding {
+        fields.push(("native_encoding", text(&encoding)));
+    }
+    named_list(heap, interner, fields)
+}
+
+/// Callback-free raw data stays charged to its original heap slot. A user
+/// hook can inspect its argument recursively, so retain the original and
+/// reserve a separate bounded snapshot only in that case.
 fn read_raw_frame(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     source: ValueId,
     caller_env: ValueId,
+    hook: ValueId,
 ) -> EvalResult {
+    if hook != ValueId::NIL {
+        let Some(RObject::Raw(raw)) = heap.object(source) else {
+            return Err(EvalError::TypeError("invalid raw input").into());
+        };
+        let _charge = heap.reserve_diagnostic(raw.len())?;
+        let Some(RObject::Raw(raw)) = heap.object(source) else {
+            unreachable!()
+        };
+        let bytes = raw.clone();
+        let frame = public_frame(
+            heap,
+            interner,
+            &bytes,
+            caller_env,
+            "malformed serialization stream",
+            hook,
+        )?;
+        return finish_frame(heap, interner, frame, caller_env);
+    }
     struct BorrowedRaw<'a> {
         heap: &'a mut Heap,
         source: ValueId,
@@ -1044,15 +1136,16 @@ fn read_raw_frame(
         heap,
         source,
     };
-    r_core::gnuser::decode_rds(
+    let frame = public_frame(
         input.heap,
         interner,
         &input.bytes,
         caller_env,
-        &gnu_prim_lookup,
-    )
-    .map(|(value, _)| value)
-    .ok_or_else(|| decode_error(input.heap, "malformed serialization stream").into())
+        "malformed serialization stream",
+        ValueId::NIL,
+    )?;
+    drop(input);
+    finish_frame(heap, interner, frame, caller_env)
 }
 
 /// Borrow the connection buffer directly. The cell has its own owner, so
@@ -1062,6 +1155,7 @@ fn read_frame_from_connection(
     interner: &mut SymbolInterner,
     connection: ValueId,
     caller_env: ValueId,
+    hook: ValueId,
 ) -> EvalResult {
     let cell = super::connections::connection_cell(heap, connection)
         .ok_or(EvalError::TypeError("invalid connection"))?;
@@ -1084,21 +1178,54 @@ fn read_frame_from_connection(
     // The connection layer owns decompression. In particular a raw or
     // binary file connection must consume source bytes, never an inflated
     // length from a second, implicit decompression step.
-    let (value, consumed) =
-        r_core::gnuser::decode_rds(heap, interner, bytes, caller_env, &gnu_prim_lookup)
-            .ok_or_else(|| decode_error(heap, "malformed serialization stream"))?;
+    let frame = if hook == ValueId::NIL {
+        public_frame(
+            heap,
+            interner,
+            bytes,
+            caller_env,
+            "malformed serialization stream",
+            hook,
+        )?
+    } else {
+        // No connection borrow may span an R callback. The callback is
+        // allowed to inspect the connection but must not move its cursor.
+        let _charge = heap.reserve_diagnostic(bytes.len())?;
+        let snapshot = bytes.to_vec();
+        drop(state);
+        let result = public_frame(
+            heap,
+            interner,
+            &snapshot,
+            caller_env,
+            "malformed serialization stream",
+            hook,
+        )?;
+        state = cell
+            .0
+            .try_borrow_mut()
+            .map_err(|_| EvalError::TypeError("invalid connection"))?;
+        if !state.open
+            || state.cursor != start
+            || state.read_buf.get(start..) != Some(snapshot.as_slice())
+        {
+            return Err(EvalError::TypeError("connection changed during restore hook").into());
+        }
+        result
+    };
+    let consumed = frame.consumed;
+    let bytes = &state.read_buf[start..];
     let advance =
         consumed + usize::from(bytes.starts_with(b"A\n") && bytes.get(consumed) == Some(&b'\n'));
     state.cursor = start + advance;
-    Ok(value)
+    drop(state);
+    finish_frame(heap, interner, frame, caller_env)
 }
 
 /// readRDS(file, refhook) — GNU's serialize.R arrangement exactly: a
 /// character path reads through the transparent compression detection
 /// gzfile arranges, the gzip/bzip2/xz magic sniffed and inflated before
-/// the RBG1 frame decode; a connection consumes exactly one frame from
-/// its cursor. Reference hooks are diagnosed as unsupported rather than
-/// silently ignored.
+/// the GNU frame decode. A connection consumes one frame from its cursor.
 pub fn read_rds_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1106,18 +1233,12 @@ pub fn read_rds_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let bound = bind_formals(heap, interner, args, caller_env, &["file", "refhook"])?;
-    if let Some(hook) = bound[1]
-        && hook != ValueId::NIL
-    {
-        return Err(
-            EvalError::Condition("RBG1 does not support reference hooks".to_string()).into(),
-        );
-    }
+    let hook = bound[1].unwrap_or(ValueId::NIL);
     let file = bound[0]
         .ok_or(EvalError::TypeError("bad 'file' argument"))
         .map_err(RSignal::from)?;
     if is_connection(heap, file) {
-        return read_frame_from_connection(heap, interner, file, caller_env);
+        return read_frame_from_connection(heap, interner, file, caller_env, hook);
     }
     match string_operand(heap, interner, file) {
         Some(path) => {
@@ -1125,9 +1246,15 @@ pub fn read_rds_primitive(
                 RSignal::from(EvalError::Condition(format!("cannot read file: {e}")))
             })?;
             let plain = decode_container(heap, bytes)?;
-            r_core::gnuser::decode_rds(heap, interner, &plain, caller_env, &gnu_prim_lookup)
-                .map(|(value, _)| value)
-                .ok_or_else(|| decode_error(heap, "malformed RDS stream").into())
+            let frame = public_frame(
+                heap,
+                interner,
+                &plain,
+                caller_env,
+                "malformed RDS stream",
+                hook,
+            )?;
+            finish_frame(heap, interner, frame, caller_env)
         }
         None => Err(EvalError::TypeError("bad 'file' argument").into()),
     }
@@ -1224,7 +1351,7 @@ pub fn serialize_primitive(
     // name their stream generation exactly as GNU arranges, anything
     // else a version the stream refuses.
     let version = force_arg(heap, interner, version_expr, caller_env)?;
-    let mut version_num = 3u32;
+    let version_num;
     if version != ValueId::NIL {
         let parsed: Option<i64> = match heap.object(version) {
             Some(RObject::Integer(v)) if v.len() == 1 && v[0] != i32::MIN => Some(v[0] as i64),
@@ -1241,27 +1368,26 @@ pub fn serialize_primitive(
             }
             None => return Err(EvalError::Condition("bad version value".to_string()).into()),
         }
+    } else {
+        version_num = default_version(heap, false);
     }
-    // refhook — reference hooks are a GNU-wire feature the RBG1 graph
-    // format does not implement; diagnose rather than silently ignore.
     let refhook = force_arg(heap, interner, hook_expr, caller_env)?;
-    if refhook != ValueId::NIL {
-        return Err(
-            EvalError::Condition("RBG1 does not support reference hooks".to_string()).into(),
-        );
-    }
-    // Only the destination must survive across the object expression.
-    // No connection borrow spans this evaluation, and format options are
-    // plain Rust values. The evaluator guards the call and argument list.
     let roots = heap.eval.eval_roots.frame();
     roots.protect(connection);
+    roots.protect(refhook);
     drop(validation);
     // The object exactly once — after every option validated.
     let object = force_arg(heap, interner, obj_expr, caller_env)?;
-    let _encoding = heap.enter_opaque_primitive();
     let format = gnu_wire_format(ascii, xdr);
-    let bytes =
-        r_core::gnuser::encode_rds(heap, interner, object, format, version_num, &gnu_prim_name);
+    let bytes = r_core::gnuser::encode_public(
+        heap,
+        interner,
+        object,
+        format,
+        version_num,
+        &gnu_prim_name,
+        refhook,
+    )?;
     if null_connection {
         heap.eval.visible = true;
         return Ok(heap.alloc(RObject::Raw(bytes)));
@@ -1293,18 +1419,14 @@ pub fn unserialize_primitive(
     let roots = heap.eval.eval_roots.frame();
     roots.protect(connection);
     let refhook = force_arg(heap, interner, hook_expr, caller_env)?;
-    if refhook != ValueId::NIL {
-        return Err(
-            EvalError::Condition("RBG1 does not support reference hooks".to_string()).into(),
-        );
-    }
+    roots.protect(refhook);
     if matches!(heap.object(connection), Some(RObject::Raw(_))) {
-        return read_raw_frame(heap, interner, connection, caller_env);
+        return read_raw_frame(heap, interner, connection, caller_env, refhook);
     }
     if !class_contains(heap, interner, connection, "connection") {
         return Err(EvalError::TypeError("'connection' must be a connection").into());
     }
-    read_frame_from_connection(heap, interner, connection, caller_env)
+    read_frame_from_connection(heap, interner, connection, caller_env, refhook)
 }
 
 pub(super) fn dput_builtin(
@@ -1555,12 +1677,13 @@ mod bounded_container_tests {
         heap.limits.memory_cap_bytes = Some(base + 4);
         heap.limits.node_cap = Some(heap.live_count());
         assert!(matches!(
-            read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL),
+            read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL,ValueId::NIL),
             Err(RSignal::Error(EvalError::Condition(message))) if message == "arena node limit exceeded"
         ));
         heap.limits.node_cap = None;
         heap.arena.gctorture_wait = 1;
-        let result = read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL).unwrap();
+        let result =
+            read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL, ValueId::NIL).unwrap();
         assert!(heap.arena.gc_requested);
         assert!(matches!(heap.object(result), Some(RObject::Integer(v)) if v == &[42]));
         assert!(
@@ -1571,7 +1694,9 @@ mod bounded_container_tests {
             unreachable!()
         };
         raw[0] = b'?';
-        assert!(read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL).is_err());
+        assert!(
+            read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL, ValueId::NIL).is_err()
+        );
         assert!(
             matches!(heap.object(source), Some(RObject::Raw(v)) if v.as_ptr() == ptr && v[0] == b'?')
         );

@@ -29,6 +29,14 @@ encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
 
 ## GNU verbatim from src/library/base/R/New-Internal.R — thin .Internal
 ## wrappers whose closures carry GNU's exact argument matching.
+commandArgs <- function(trailingOnly = FALSE) {
+    args <- .Internal(commandArgs())
+    if(trailingOnly) {
+        m <- match("--args", args, 0L)
+        if(m) args[-seq_len(m)] else character()
+    } else args
+}
+
 atan2 <- function(y, x) .Internal(atan2(y, x))
 Cstack_info <- function() .Internal(Cstack_info())
 

@@ -21,6 +21,7 @@
 //! soon as they complete and never enter the retention window.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use r_runtime::embed::CancellationToken;
 
@@ -51,7 +52,7 @@ pub enum OperationStatus {
     },
     Cancelled,
     /// The operation completed but its result is no longer retained:
-    /// it was FIFO-evicted after [`RETAINED_COMPLETED`] newer completions,
+    /// it was FIFO-evicted at the completion count or byte limit,
     /// or already consumed by `take_result`.
     Expired,
     /// No operation with this id was ever registered.
@@ -70,14 +71,25 @@ pub enum OperationResult {
     Render { result: PlotResult },
 }
 
+/// Independent byte ceilings on the retained result table and callback backlog.
+pub(super) const RETAINED_BYTES: usize = 16 * 1024 * 1024;
+
+impl OperationResult {
+    pub(super) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Eval { result } => result.output.capacity() + result.value.owned_bytes(),
+                Self::Render { result } => result.png_bytes.capacity(),
+            }
+    }
+}
+
 /// Terminal outcome recorded by the worker.
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum OpOutcome {
-    Succeeded(OperationResult),
+    Succeeded(Arc<OperationResult>),
     Failed(String),
     Cancelled,
 }
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum OpState {
     Queued,
     Running,
@@ -97,7 +109,9 @@ struct Operation {
 /// Shared, mutex-guarded registry of all live and retained operations.
 pub(crate) struct OperationTable {
     entries: HashMap<u64, Operation>,
-    completed_fifo: VecDeque<u64>,
+    completed_fifo: VecDeque<(u64, usize)>,
+    retained_bytes: usize,
+    byte_limit: usize,
     expired: VecDeque<u64>,
     expired_set: HashSet<u64>,
     retention: usize,
@@ -108,6 +122,8 @@ impl OperationTable {
         Self {
             entries: HashMap::new(),
             completed_fifo: VecDeque::new(),
+            retained_bytes: 0,
+            byte_limit: RETAINED_BYTES,
             expired: VecDeque::new(),
             expired_set: HashSet::new(),
             retention,
@@ -145,16 +161,24 @@ impl OperationTable {
         let Some(operation) = self.entries.get_mut(&id) else {
             return;
         };
-        operation.state = OpState::Done(outcome);
+
         if !operation.retained {
             self.entries.remove(&id);
             return;
         }
-        self.completed_fifo.push_back(id);
-        while self.completed_fifo.len() > self.retention {
-            let Some(evicted) = self.completed_fifo.pop_front() else {
+        let bytes = match &outcome {
+            OpOutcome::Succeeded(result) => result.retained_bytes(),
+            OpOutcome::Failed(message) => message.capacity(),
+            OpOutcome::Cancelled => 0,
+        };
+        operation.state = OpState::Done(outcome);
+        self.completed_fifo.push_back((id, bytes));
+        self.retained_bytes += bytes;
+        while self.completed_fifo.len() > self.retention || self.retained_bytes > self.byte_limit {
+            let Some((evicted, bytes)) = self.completed_fifo.pop_front() else {
                 break;
             };
+            self.retained_bytes -= bytes;
             self.entries.remove(&evicted);
             self.tombstone(evicted);
         }
@@ -186,7 +210,12 @@ impl OperationTable {
         }
 
         let operation = self.entries.remove(&id).expect("entry checked above");
-        self.completed_fifo.retain(|completed| *completed != id);
+        self.completed_fifo.retain(|&(completed, bytes)| {
+            if completed == id {
+                self.retained_bytes -= bytes;
+            }
+            completed != id
+        });
         self.tombstone(id);
         match operation.state {
             OpState::Done(outcome) => status_from_outcome(outcome),
@@ -267,7 +296,7 @@ fn state_status(state: &OpState) -> OperationStatus {
         OpState::Running => OperationStatus::Running,
         OpState::Cancelling => OperationStatus::Cancelling,
         OpState::Done(OpOutcome::Succeeded(result)) => OperationStatus::Succeeded {
-            result: result.clone(),
+            result: result.as_ref().clone(),
         },
         OpState::Done(OpOutcome::Failed(error)) => OperationStatus::Failed {
             error: error.clone(),
@@ -278,8 +307,26 @@ fn state_status(state: &OpState) -> OperationStatus {
 
 fn status_from_outcome(outcome: OpOutcome) -> OperationStatus {
     match outcome {
-        OpOutcome::Succeeded(result) => OperationStatus::Succeeded { result },
+        OpOutcome::Succeeded(result) => OperationStatus::Succeeded {
+            result: Arc::unwrap_or_clone(result),
+        },
         OpOutcome::Failed(error) => OperationStatus::Failed { error },
         OpOutcome::Cancelled => OperationStatus::Cancelled,
     }
+}
+
+#[test]
+fn retained_byte_limit_applies_before_count_limit_and_take_releases_bytes() {
+    let mut table = OperationTable::new(100);
+    table.byte_limit = 7;
+    for id in 1..=2 {
+        table.register(id, super::cancellation::new_token(), true);
+        table.complete(id, OpOutcome::Failed("four".into()));
+    }
+    assert!(matches!(table.status(1), OperationStatus::Expired));
+    assert!(matches!(
+        table.take_result(2),
+        OperationStatus::Failed { .. }
+    ));
+    assert_eq!(table.retained_bytes, 0);
 }

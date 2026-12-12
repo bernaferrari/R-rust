@@ -1253,15 +1253,27 @@ fn scalar_items(heap: &mut Heap, source: ValueId, named: bool) -> Result<Vec<Val
         return Err(EvalError::Condition("arena node limit exceeded".into()).into());
     }
     if let Some(body) = heap.object(source) {
-        let scalars = r_core::heap::payload_estimate(body);
+        let scalars = match body {
+            // extract_element_at reads compact integer providers directly.
+            RObject::Altrep(_) => len.saturating_mul(size_of::<i32>()),
+            _ => r_core::heap::payload_estimate(body),
+        };
         let handles = len
             .saturating_mul(size_of::<ValueId>())
             .saturating_mul(if named { 2 } else { 1 });
         heap.check_allocation(scalars.saturating_add(handles), 1)?;
     }
-    (0..len)
-        .map(|i| subset::extract_element_at(heap, source, i))
-        .collect()
+    heap.check_numerical_limits()?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    for index in 0..len {
+        if index % 1024 == 1023 {
+            heap.check_numerical_limits()?;
+        }
+        out.push(subset::extract_element_at(heap, source, index)?);
+    }
+    Ok(out)
 }
 
 pub(super) fn as_list_builtin(
@@ -1386,7 +1398,7 @@ fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> 
     if matches!(heap.object(v), Some(RObject::Symbol { .. })) {
         return Ok(heap.alloc(RObject::List(vec![v])));
     }
-    if let Some(RObject::Primitive(builtin)) = heap.object(v).cloned() {
+    if let Some(&RObject::Primitive(builtin)) = heap.object(v) {
         // GNU's generic materialization exactly — primitives that
         // are genuine closure generics in GNU decompose into their
         // formals plus the UseMethod body exactly as the closure
@@ -1716,6 +1728,24 @@ pub(super) fn coerce_symbol(
 mod list_character_tests {
     use super::*;
     use r_core::intern::EncMark;
+
+    #[test]
+    fn scalar_expansion_checks_both_caps_before_allocating_elements() {
+        let mut heap = Heap::new();
+        let compact = r_core::altrep::CompactSeq::int_range(1, 4).unwrap();
+        let source = heap.alloc(RObject::Altrep(std::rc::Rc::new(compact)));
+        let baseline = heap.live_count();
+        heap.limits.node_cap = Some(baseline + 4);
+        assert!(scalar_items(&mut heap, source, false).is_err());
+        assert_eq!(heap.live_count(), baseline);
+        heap.limits.node_cap = Some(baseline + 5);
+        let required = heap.payload_bytes() + 4 * (size_of::<i32>() + size_of::<ValueId>());
+        heap.limits.memory_cap_bytes = Some(required - 1);
+        assert!(scalar_items(&mut heap, source, false).is_err());
+        assert_eq!(heap.live_count(), baseline);
+        heap.limits.memory_cap_bytes = Some(required);
+        assert_eq!(scalar_items(&mut heap, source, false).unwrap().len(), 4);
+    }
 
     #[test]
     fn scalar_strings_reuse_their_exact_handles_with_only_output_space() {

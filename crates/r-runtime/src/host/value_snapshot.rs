@@ -12,7 +12,6 @@ use crate::value::heap::Heap;
 use crate::value::id::ValueId;
 use crate::value::intern::SymbolInterner;
 use crate::value::object::{NA_INTEGER, NA_REAL_BITS, RObject};
-use crate::value::primitives::get_attrib_public;
 
 use super::values::{RAttribute, RComplexValue, RMetadata, RValue};
 
@@ -23,6 +22,73 @@ const MAX_SNAPSHOT_DEPTH: usize = 128;
 /// Convert the heap object behind `id` into an owned `RValue` tree.
 pub fn snapshot_value(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> RValue {
     snapshot_at(heap, interner, id, 0)
+}
+
+/// Check every occurrence before expanding a shared graph into owned values.
+/// No ALTREP materialization, string copies or pending-child vectors are
+/// needed to reject an over-budget export.
+pub(super) fn bounded_snapshot(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    id: ValueId,
+    limit: Option<usize>,
+) -> Result<RValue, String> {
+    if let Some(mut remaining) = limit {
+        admit_node(heap, interner, id, 0, &mut remaining)?;
+    }
+    Ok(snapshot_value(heap, interner, id))
+}
+
+fn admit_node(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    id: ValueId,
+    depth: usize,
+    remaining: &mut usize,
+) -> Result<(), &'static str> {
+    const TOO_LARGE: &str = "result exceeds export budget";
+    fn charge(remaining: &mut usize, n: usize, bytes: usize) -> Result<(), &'static str> {
+        *remaining = remaining
+            .checked_sub(n.checked_mul(bytes).ok_or(TOO_LARGE)?)
+            .ok_or(TOO_LARGE)?;
+        Ok(())
+    }
+    if depth > 64 {
+        return Err("result nesting exceeds export limit (64)");
+    }
+    charge(remaining, 1, size_of::<RValue>())?;
+    // Preserve the facade's per-element allowance for FFI conversion and
+    // dense ALTREP temporaries in addition to the actual string bytes.
+    let len = match heap.object(id) {
+        Some(RObject::Logical(v) | RObject::Integer(v)) => v.len(),
+        Some(RObject::Real(v)) => v.len(),
+        Some(RObject::Complex(v)) => v.len(),
+        Some(RObject::Raw(v)) => v.len(),
+        Some(RObject::String(v)) => v.len(),
+        Some(RObject::Altrep(provider)) => provider.len(),
+        Some(RObject::List(v)) => v.len(),
+        _ => 1,
+    };
+    charge(remaining, len.max(1), 64)?;
+    match heap.object(id) {
+        Some(RObject::String(v)) => {
+            for &text in v {
+                charge(remaining, 1, interner.string_text(text).len())?;
+            }
+        }
+        Some(RObject::List(v)) => {
+            for &child in v {
+                admit_node(heap, interner, child, depth + 1, remaining)?;
+            }
+        }
+        _ => {}
+    }
+    for (name, child) in attributes(heap, interner, id) {
+        charge(remaining, 1, size_of::<RAttribute>())?;
+        charge(remaining, 1, name.len())?;
+        admit_node(heap, interner, child, depth + 1, remaining)?;
+    }
+    Ok(())
 }
 
 fn snapshot_at(heap: &Heap, interner: &SymbolInterner, id: ValueId, depth: usize) -> RValue {
@@ -181,16 +247,9 @@ fn attach_metadata(
     base: RValue,
     depth: usize,
 ) -> RValue {
-    let names = attribute_names_present(heap, interner, id);
-    if names.is_empty() {
-        return base;
-    }
     let mut metadata = RMetadata::default();
-    for name in &names {
-        let Some(attr_id) = get_attrib_public(heap, interner, id, name) else {
-            continue;
-        };
-        match name.as_str() {
+    for (name, attr_id) in attributes(heap, interner, id) {
+        match name {
             "names" => {
                 metadata.names = string_vector_parts(heap, interner, attr_id);
             }
@@ -229,29 +288,26 @@ fn attach_metadata(
     }
 }
 
-/// Enumerate the attribute names the object carries — the pairlist chain's
-/// tag symbols in chain order exactly as GNU's ATTRIB walk.
-fn attribute_names_present(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> Vec<String> {
-    let mut out = Vec::new();
-    let Some(slot) = heap.get(id) else {
-        return out;
-    };
-    let mut cursor = slot.attrib;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        match heap.object(cursor) {
-            Some(RObject::Pairlist { cdr, tag, .. }) => {
-                if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
-                    out.push(interner.symbol_name(*name).to_string());
-                }
-                cursor = *cdr;
-            }
-            _ => break,
-        }
-    }
-    out
+/// Admission and export visit exactly the same attribute cells in the
+/// same order. Reading the CAR directly also avoids a lookup per name.
+fn attributes<'a>(
+    heap: &'a Heap,
+    interner: &'a SymbolInterner,
+    id: ValueId,
+) -> impl Iterator<Item = (&'a str, ValueId)> {
+    let mut cursor = heap.get(id).map_or(ValueId::NIL, |s| s.attrib);
+    (0..100_000)
+        .map_while(move |_| {
+            let RObject::Pairlist { car, cdr, tag } = heap.object(cursor)? else {
+                return None;
+            };
+            cursor = *cdr;
+            Some(match heap.object(*tag) {
+                Some(RObject::Symbol { name, .. }) => Some((interner.symbol_name(*name), *car)),
+                _ => None,
+            })
+        })
+        .flatten()
 }
 
 /// Read a string vector as owned optional strings — the shared shape of

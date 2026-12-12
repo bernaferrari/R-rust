@@ -93,7 +93,13 @@ probe(20, f[1:3,drop=TRUE])
 probe(20, f[c(NA_integer_,2L),drop=TRUE])
 probe(27, sort(c("b","A","a","A", NA),na.last=TRUE,decreasing=TRUE,method="radix"))
 probe(27, order(c("b","A","a","A"),c(1,4,3,2),method="radix"))
-probe(6, { x <- 1:3; x[[Inf]] <- 7; x })
+# GNU converts an infinite index differently on arm64 and x86_64.
+# Both reject replacement before extending or coercing the vector.
+x <- 1:3
+invalidIndex <- tryCatch({ x[[Inf]] <- 7; NULL }, error=conditionMessage)
+stopifnot(identical(invalidIndex, "negative length vectors are not allowed") ||
+          identical(invalidIndex, "[[ ]] subscript out of bounds"))
+probe(6, identical(x, 1:3))
 probe(6, { x <- list(1); x[[2^60]] <- 7; x })
 probe(19, duplicated(c(NA,NA,"NA","NA"),incomparables=NA))
 probe(19, anyDuplicated(c("1","1","2","2"),incomparables=1L))

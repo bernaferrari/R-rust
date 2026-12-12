@@ -4394,15 +4394,17 @@ pub(super) fn complete_cases_builtin(
     // else measures elements; row counts must all conform.
     let arity = raw_args(heap, args).len();
     let operands = eval_args(heap, interner, args, caller_env, arity)?;
-    if operands.is_empty() {
-        return Err(EvalError::TypeError("complete.cases requires arguments").into());
-    }
     struct Measure {
         row_count: usize,
         columns: Vec<(ValueId, usize)>,
     }
     let mut measures = Vec::new();
     for operand in &operands {
+        // NULL represents absent optional columns (e.g. weights in lsfit).
+        // It contributes no case count, unlike a zero-length atomic vector.
+        if *operand == ValueId::NIL {
+            continue;
+        }
         let dims: Option<Vec<usize>> = match get_attrib(heap, interner, *operand, "dim") {
             Some(d) => match heap.object(d) {
                 Some(RObject::Integer(dv)) if dv.len() == 2 => {
@@ -4462,12 +4464,6 @@ pub(super) fn complete_cases_builtin(
                     columns: flat,
                 });
             }
-            Some(RObject::Nil) => {
-                measures.push(Measure {
-                    row_count: 0,
-                    columns: Vec::new(),
-                });
-            }
             Some(RObject::Real(_))
             | Some(RObject::Integer(_))
             | Some(RObject::Logical(_))
@@ -4487,7 +4483,12 @@ pub(super) fn complete_cases_builtin(
             }
         }
     }
-    let len = measures[0].row_count;
+    let len = measures
+        .first()
+        .ok_or(EvalError::TypeError(
+            "no input has determined the number of cases",
+        ))?
+        .row_count;
     for m in &measures[1..] {
         if m.row_count != len {
             return Err(
@@ -4495,6 +4496,7 @@ pub(super) fn complete_cases_builtin(
             );
         }
     }
+    heap.check_allocation(len, size_of::<i32>())?;
     let mut out = vec![1i32; len];
     for m in &measures {
         for &(col_id, ncols) in &m.columns {

@@ -1,0 +1,95 @@
+"bad restore file magic number (file may be corrupted) -- no data loaded"
+c(31L, 139L, 8L)
+c(66L, 90L, 104L)
+c(253L, 55L, 122L)
+"NA in coercion to boolean"
+"RDX2\nX\n"
+0L
+1L
+"RDX3\n"
+Loading objects:
+  x
+  y
+c("x", "y")
+list(1.25, 2L)
+c("A", "3")
+"version 4 not supported"
+"a"
+1L
+"not a valid named list"
+NULL
+"loaded data is not in pair list form"
+NULL
+c(TRUE, TRUE, FALSE)
+c(TRUE, TRUE, FALSE)
+TRUE
+TRUE
+c("a", "b")
+c("version", "2")
+c("writer_version", "4.7.0")
+c("min_reader_version", "2.3.0")
+c("format", "xdr")
+c("version", "2")
+c("writer_version", "4.7.0")
+c("min_reader_version", "2.3.0")
+c("format", "ascii")
+c("version", "3")
+c("writer_version", "4.7.0")
+c("min_reader_version", "3.5.0")
+c("format", "ascii")
+c("native_encoding", "UTF-8")
+"cannot read workspace version 4 written by R 4.7.0; need R 3.5.0 or newer"
+"cannot read unreleased workspace version 4 written by experimental R 4.7.0"
+"unrecognized internal function name \"zzz\""
+NULL
+"cannot return a promise (PROMSXP) object"
+list("UTF-8", c(195L, 169L))
+list("UTF-8", c(195L, 169L))
+list("UTF-8", c(195L, 169L))
+c(TRUE, FALSE)
+5
+"function is not compiled"
+"'package:stats' may not be available when loading"
+TRUE
+TRUE
+4L
+c(TRUE, TRUE, TRUE, TRUE)
+"no restore method available"
+"restore error"
+"write error"
+TRUE
+TRUE
+TRUE
+c("target", "object")
+c("target", "object")
+c("target", "object")
+c("target", "object")
+c(103L, 1L, 1L)
+c(103L, 1L, 1L)
+c(103L, 1L, 1L)
+c(32L, 1L, 1L)
+c(24L, 1L, 1L)
+c(80L, 1L, 1L)
+7
+c("libraryIQR", "Package", "LibPath", "Title")
+TRUE
+TRUE
+"sd"
+TRUE
+FALSE
+c(TRUE, TRUE, TRUE)
+c("packageIQR", "Package", "LibPath", "Item", "Title")
+TRUE
+c("median", "sd")
+3L
+TRUE
+TRUE
+FALSE
+c(TRUE, TRUE)
+102L
+"unrecognized internal function name \"zzz\""
+c("x", "y")
+list(NULL, 2L)
+"'package:stats' may not be available when loading"
+"e"
+TRUE

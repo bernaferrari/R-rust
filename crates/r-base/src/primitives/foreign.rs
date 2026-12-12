@@ -934,7 +934,14 @@ fn holtwinters_c_native_adapter(
     let trend = foreign_scalar_integer(heap, values, 8, SYMBOL)? == 1;
     let seasonal = foreign_scalar_integer(heap, values, 9, SYMBOL)? == 1;
     let initial_level = foreign_scalar_real(heap, values, 10, SYMBOL)?;
-    let initial_trend = foreign_scalar_real(heap, values, 11, SYMBOL)?;
+    // With beta = FALSE, the stock R wrapper passes as.double(NULL).
+    // HoltWinters.c reads *b only when dotrend is set.
+    let initial_trend = if trend {
+        foreign_scalar_real(heap, values, 11, SYMBOL)?
+    } else {
+        foreign_real_arg(heap, values, 11, SYMBOL)?;
+        0.0
+    };
     let seed = foreign_real_arg(heap, values, 12, SYMBOL)?;
     let mut sse_values = foreign_real_arg(heap, values, 13, SYMBOL)?;
     require_foreign_length(SYMBOL, 13, sse_values.len(), 1)?;

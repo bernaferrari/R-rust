@@ -29,7 +29,17 @@ impl CliSession {
     }
     fn eval_cancellable(&mut self, code: &str, token: &CancellationToken) -> io::Result<bool> {
         self.session
-            .eval_to_streams(code, token, &mut io::stdout(), &mut io::stderr())
+            .eval_streaming(code, token, |diagnostic, bytes| {
+                if diagnostic {
+                    let mut out = io::stderr().lock();
+                    out.write_all(bytes)?;
+                    out.flush()
+                } else {
+                    let mut out = io::stdout().lock();
+                    out.write_all(bytes)?;
+                    out.flush()
+                }
+            })
     }
     fn close(&mut self) {
         self.session.close();
@@ -472,8 +482,91 @@ fn r_string_literal(s: &str) -> String {
     out
 }
 
+struct Invocation {
+    argv: Vec<String>,
+    input: Option<Box<dyn BufRead>>,
+}
+
+fn invocation() -> Result<Option<Invocation>> {
+    let mut argv = std::env::args_os()
+        .map(|s| {
+            s.into_string()
+                .map_err(|_| anyhow::anyhow!("command-line argument is not UTF-8"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut expressions = Vec::new();
+    let mut file = None;
+    let mut i = 1;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if arg == "--args" {
+            break;
+        }
+        if file.is_some() {
+            argv.insert(i, "--args".to_owned());
+            break;
+        }
+        match arg {
+            "--version" | "-V" => {
+                println!("rport {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "--help" | "-h" => {
+                println!(
+                    "Usage: r-host-cli [--vanilla] [-e EXPR ... | -f FILE | FILE] [--args ARG ...]\nUse - for standard input. Without arguments, read stdin or start a terminal prompt."
+                );
+                return Ok(None);
+            }
+            "--vanilla" | "--quiet" | "-q" | "--no-save" | "--no-restore" | "--no-echo"
+            | "--silent" => {}
+            "-e" => {
+                i += 1;
+                let expression = argv
+                    .get(i)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("option '-e' requires a nonempty argument"))?;
+                expressions.push(expression.clone());
+            }
+            "-f" | "--file" => {
+                i += 1;
+                file = Some(
+                    argv.get(i)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("option '-f' requires a filename"))?
+                        .clone(),
+                );
+            }
+            _ if arg.starts_with("--file=") => {
+                anyhow::ensure!(arg.len() > 7, "option '--file' requires a filename");
+                file = Some(arg[7..].to_owned());
+            }
+            "-" => file = Some("-".to_owned()),
+            _ if arg.starts_with('-') => anyhow::bail!("unknown option '{arg}'"),
+            _ => file = Some(arg.to_owned()),
+        }
+        i += 1;
+    }
+    anyhow::ensure!(
+        file.is_none() || expressions.is_empty(),
+        "cannot use both a file and '-e'"
+    );
+    let input: Option<Box<dyn BufRead>> = match file {
+        Some(path) if path == "-" => Some(Box::new(io::BufReader::new(io::stdin()))),
+        Some(path) => Some(Box::new(io::BufReader::new(
+            std::fs::File::open(&path)
+                .map_err(|err| anyhow::anyhow!("cannot open file '{path}': {err}"))?,
+        ))),
+        None if !expressions.is_empty() => Some(Box::new(io::Cursor::new(expressions.join("\n")))),
+        None => None,
+    };
+    Ok(Some(Invocation { argv, input }))
+}
+
 fn main() -> Result<()> {
-    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let Some(Invocation { argv, mut input }) = invocation()? else {
+        return Ok(());
+    };
+    let interactive = input.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
     if interactive {
         println!("rport R interpreter (desktop host)");
         println!("Type R expressions. Enter 'q()' or Ctrl-D to quit.");
@@ -483,6 +576,9 @@ fn main() -> Result<()> {
     let interrupts = Interrupts::install(interactive)?;
 
     let mut session = CliSession::new().map_err(|e| anyhow::anyhow!(e))?;
+
+    session.session.set_interactive(interactive);
+    session.session.set_command_args(argv);
 
     // Backing store for `history()`: the Rust-side list is authoritative and
     // mirrored into the session after every executed command.
@@ -508,12 +604,22 @@ fn main() -> Result<()> {
             io::stdout().flush()?;
         }
 
-        let line = match read_input(interactive, &prompt, &pending, &mut |prefix: &str| {
-            // The CLI degrades to static completions on error.
-            let mut pool = session.global_binding_names();
-            pool.extend(STATIC_COMPLETIONS.iter().map(|s| s.to_string()));
-            filter_completions(prefix, &pool)
-        })? {
+        let next = if let Some(reader) = input.as_mut() {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                Input::Eof
+            } else {
+                Input::Line(line)
+            }
+        } else {
+            read_input(interactive, &prompt, &pending, &mut |prefix: &str| {
+                // The CLI degrades to static completions on error.
+                let mut pool = session.global_binding_names();
+                pool.extend(STATIC_COMPLETIONS.iter().map(|s| s.to_string()));
+                filter_completions(prefix, &pool)
+            })?
+        };
+        let line = match next {
             Input::Eof => {
                 if !pending.is_empty() {
                     anyhow::bail!("unexpected end of input");
@@ -579,6 +685,10 @@ fn main() -> Result<()> {
             std::process::exit(1);
         }
 
+        // Batch scripts do not need an ever-growing R copy of their source.
+        if !interactive && input.is_some() {
+            continue;
+        }
         history.push(command);
         let update = format!(
             ".rport.history <- c(.rport.history, {})",

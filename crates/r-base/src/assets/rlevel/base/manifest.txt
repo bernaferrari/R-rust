@@ -86,11 +86,9 @@ eigen.part01.R
 kappa.R
 backsolve.R
 sweep.R
-eigen.part02.R
 kappa.part03.R
 svd.R
 LAPACK.R
-eigen.part03.R
 eigen.R
 qr.part02.R
 scale.R
@@ -163,6 +161,7 @@ grepraw.R
 vector-helpers.R
 gregexec.R
 sequence.R
+load.R
 save.image.R
 rm.R
 eapply.R

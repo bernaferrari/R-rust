@@ -211,6 +211,7 @@ mod splines_native;
 use splines_native::{spline_basis_native_adapter, spline_value_native_adapter};
 
 mod htest_native;
+mod port_native;
 mod stats_native;
 use stats_native::{
     approx_native_adapter, approx_test_native_adapter, arima_css_native_adapter,
@@ -515,6 +516,9 @@ pub fn call_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let mut result = call_primitive_inner(heap, interner, id, args, caller_env);
+    if heap.graphics.discard_overflowed_page() {
+        result = Err(EvalError::TypeError("retained graphics scene exceeds byte limit").into());
+    }
     // Mathlib warnings collect in the session-owned MathState during
     // evaluation; drain and re-signal each through GNU's warning machinery
     // while the dynamic extent still holds the caller's condition handlers.
@@ -2075,6 +2079,20 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "commandArgs" => {
+                                    eval_args(heap, interner, inner_args, caller_env, 0)?;
+                                    heap.check_allocation(
+                                        heap.io.command_args.len(),
+                                        size_of::<r_core::intern::InternedStr>(),
+                                    )?;
+                                    let strings = heap
+                                        .io
+                                        .command_args
+                                        .iter()
+                                        .map(|arg| interner.intern_string(arg))
+                                        .collect();
+                                    return Ok(heap.alloc(RObject::String(strings)));
+                                }
                                 "getLoadedDLLs" => {
                                     return crate::packages::lookup::loaded(heap, interner);
                                 }
@@ -2383,7 +2401,7 @@ fn call_primitive_cold(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
-                                "La_chol" | "La_chol2inv" | "det_ge_real" => {
+                                "La_chol" | "La_chol2inv" | "det_ge_real" | "La_rs" => {
                                     return cholesky::internal(
                                         heap, interner, &head, inner_args, caller_env,
                                     );
@@ -2459,6 +2477,11 @@ fn call_primitive_cold(
                                         heap.eval.debugged.insert(ops[0]);
                                     }
                                     return Ok(ValueId::NIL);
+                                }
+                                "serializeInfoFromConn" => {
+                                    return serialization::info_from_connection(
+                                        heap, interner, inner_args, caller_env,
+                                    );
                                 }
                                 "delayedAssign" => {
                                     // delayedAssign(name, expr, eval.env,
@@ -3686,6 +3709,10 @@ fn call_primitive_cold(
                     }
                     ("methods", "R_getGeneric") if values.len() == 4 => {
                         s4::get_generic(heap, interner, &values)
+                    }
+                    ("stats", "port_ivset") => port_native::ivset(heap, &values),
+                    ("stats", "port_nlminb") => {
+                        port_native::minimize(heap, interner, &values, caller_env)
                     }
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "fft") if values.len() == 2 => {

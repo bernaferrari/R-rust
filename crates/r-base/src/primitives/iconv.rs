@@ -57,6 +57,26 @@ fn normalize_codec(name: &str, native: NativeEncoding) -> Option<Codec> {
     }
 }
 
+/// Unmarked strings in a version-3 serialization use the declared source
+/// encoding. Explicit string marks and native UTF-8 bytes bypass conversion.
+pub(super) fn translate_stream_string(heap: &Heap, encoding: &str, bytes: &[u8]) -> Option<String> {
+    if encoding.is_empty() || encoding.eq_ignore_ascii_case("UTF-8") {
+        return None;
+    }
+    let codec = normalize_codec(encoding, heap.io.native_encoding)?;
+    if !matches!(codec, Codec::Latin1 | Codec::SingleByte(_)) {
+        return None;
+    }
+    let capacity = bytes.len().checked_mul(4)?;
+    heap.check_allocation(capacity, 1).ok()?;
+    let mut text = String::new();
+    text.try_reserve_exact(capacity).ok()?;
+    for index in 0..bytes.len() {
+        text.push(char::from_u32(decode_unit(codec, bytes, index)?.0)?);
+    }
+    Some(text)
+}
+
 /// GNU's input unit sizes exactly — the substitution loop consumes this
 /// many bytes per error round.
 fn input_unit_size(codec: Codec) -> usize {

@@ -92,3 +92,63 @@ stopifnot(identical(warningsSeen,"ENCODING is defunct and will be ignored"),
           identical(result,"Incorrect number of arguments (1), expecting 10 for 'multi_yw'"))
 "#).unwrap();
 }
+
+#[test]
+fn source_routines_share_one_provider_without_sharing_declarations() {
+    Session::new()
+        .eval_script(
+            r#"
+library(splines)
+dll <- getLoadedDLLs()[["splines"]]
+regs <- getDLLRegisteredRoutines(dll)$.Call
+stopifnot(identical(names(regs), c("spline_basis", "spline_value")),
+          identical(unname(vapply(regs, function(x) x$numParameters, integer(1L))), 4:5))
+for (routine in regs) {
+    stopifnot(identical(routine$dll[["info"]], dll[["info"]]),
+              identical(routine$dll[["handle"]], dll[["handle"]]))
+}
+invisible(gc())
+s <- getNativeSymbolInfo("spline_value", PACKAGE=regs$spline_basis$dll, withRegistrationInfo=TRUE)
+stopifnot(identical(s$numParameters, 5L),
+          identical(tryCatch(.Call(s, 1L), error=conditionMessage),
+                    "Incorrect number of arguments (1), expecting 5 for 'spline_value'"))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn empty_arguments_and_control_tags_are_checked_before_invocation() {
+    Session::new().eval_script(r#"
+s <- methods:::C_R_identC
+msg <- function(x) tryCatch({force(x); "unexpected success"}, error=conditionMessage)
+stopifnot(identical(msg(.Call()), "'.NAME' is missing"),
+          identical(msg(.Call(, "x", "x")), "argument 1 is empty"),
+          identical(msg(.Call(s, "x", )), "argument 3 is empty"),
+          identical(msg(.Call(s, , stop("later"))), "argument 2 is empty"),
+          identical(msg(.Call(s, stop("first"), )), "first"),
+          identical(msg(.Call(.NAME=s, "x", "x")), "the first argument should not be named"),
+          identical(msg(.Call(.NAME=s, stop("side"))), "side"),
+          identical(msg(.Fortran(.F_dtrco, )), "argument 2 is empty"),
+          identical(msg(.External(stats:::C_optim, )), "argument 2 is empty"),
+          identical(msg(.C(stats:::C_multi_yw, )), "argument 2 is empty"),
+          identical(msg(do.call(.Call, c(list(s), as.list(1:66)))),
+                    "too many arguments in foreign function call"),
+          identical(msg(.Call(s, PACKAGE="a", PACKAGE="b", "x", "x")),
+                    "Incorrect number of arguments (3), expecting 2 for 'R_identC'"))
+warned <- character()
+withCallingHandlers({
+    stopifnot(identical(msg(.Call(s, "x", "x", PACKAGE="a", PACKAGE="b")),
+                        "Incorrect number of arguments (0), expecting 2 for 'R_identC'"),
+              .Call(s, PACKAGE="a", "x", PACKAGE="b", "x"),
+              identical(msg(.C(stats:::C_multi_yw, NAOK=NA, NAOK=TRUE)),
+                        "Incorrect number of arguments (0), expecting 10 for 'multi_yw'"),
+              identical(msg(.Fortran(.F_dtrco, DUP=TRUE, DUP=TRUE)),
+                        "Incorrect number of arguments (0), expecting 6 for 'dtrco'"))
+}, warning=function(w) {
+    warned <<- c(warned, conditionMessage(w))
+    invokeRestart("muffleWarning")
+})
+stopifnot(identical(warned, paste0("'", c("PACKAGE","PACKAGE","NAOK","DUP"), "' used more than once")))
+"#).unwrap();
+}

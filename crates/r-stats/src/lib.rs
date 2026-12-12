@@ -36,6 +36,7 @@ pub mod optimcg;
 pub mod optimlbfgsb;
 pub mod optimnm;
 pub mod optimsann;
+pub mod port;
 pub mod ppr_predict;
 pub mod qr;
 pub mod smart;
@@ -76,7 +77,7 @@ pub use dpq::{
     bessel_i_primitive, bessel_j_primitive, bessel_k_primitive, bessel_y_primitive, dpq_primitive,
     ptukey_primitive,
 };
-pub use eigen::eigen_general_primitive;
+pub use eigen::{eigen_general_primitive, symmetric_eigen};
 pub use loess::{loess_core_fit, loess_primitive, predict_primitive};
 pub use random::{
     import_random_seed, r_zoo, rank_random, rbeta_primitive, rbinom_primitive, rcauchy_primitive,

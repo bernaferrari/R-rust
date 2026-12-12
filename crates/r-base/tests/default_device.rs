@@ -31,3 +31,25 @@ fn page_creation_validates_default_device_and_recovers() {
         )
         .unwrap();
 }
+
+#[test]
+fn portable_default_opens_without_writing_files_and_retains_layout() {
+    let mut session = Session::new();
+    r_core::vfile::enable_browser_files(&mut session.heap);
+    session
+        .eval_script(
+            r#"
+        stopifnot(is.function(getOption("device")), dev.cur()==1L)
+        par(mfrow=c(2L,1L))
+        plot(1:3)
+        stopifnot(dev.cur()==2L, identical(dev.cur(), dev.list()), identical(par("mfrow"),c(2L,1L)))
+        dev.new(width=5,height=6)
+        stopifnot(dev.cur()==3L,all(par("din")==c(5,6)))
+        invisible(dev.off())
+        stopifnot(dev.cur()==2L)
+        graphics.off()
+        stopifnot(dev.cur()==1L, is.null(dev.list()), !file.exists("Rplots.pdf"))
+    "#,
+        )
+        .unwrap();
+}

@@ -392,7 +392,7 @@ pub(super) fn memory_profile_builtin(heap: &mut Heap, interner: &mut SymbolInter
         "char",
         "logical",
         "integer",
-        "real",
+        "double",
         "complex",
         "character",
         "...",
@@ -405,7 +405,48 @@ pub(super) fn memory_profile_builtin(heap: &mut Heap, interner: &mut SymbolInter
         "raw",
         "S4",
     ];
-    let result = heap.alloc(RObject::Integer(vec![0; 24]));
+    // Count objects actually resident in this session. NULL and the
+    // interned string table live outside the arena. Inspect ALTREP through
+    // its declared logical type, without allocating its dense backing.
+    let mut counts = vec![0i32; type_names.len()];
+    counts[0] = 1;
+    counts[9] = i32::try_from(interner.string_count()).unwrap_or(i32::MAX);
+    for (i, object) in heap.live_objects().enumerate() {
+        if i.is_multiple_of(16384) {
+            heap.check_numerical_limits()?;
+        }
+        let index = match object {
+            RObject::Nil => 0,
+            RObject::Symbol { .. } => 1,
+            RObject::Pairlist { .. } => 2,
+            RObject::Closure { .. } => 3,
+            RObject::Environment { .. } => 4,
+            RObject::Promise { .. } => 5,
+            RObject::Language { .. } => 6,
+            RObject::Primitive(id) if id.is_special() => 7,
+            RObject::Primitive(_) => 8,
+            RObject::Logical(_) => 10,
+            RObject::Integer(_) => 11,
+            RObject::Real(_) => 12,
+            RObject::Complex(_) => 13,
+            RObject::String(_) => 14,
+            RObject::List(_) => 17,
+            RObject::Expression(_) => 18,
+            RObject::Bytecode(_) => 19,
+            RObject::External(_) => 20,
+            RObject::WeakRef { .. } => 21,
+            RObject::Raw(_) => 22,
+            RObject::S4Object => 23,
+            RObject::Altrep(provider) => match provider.logical_type() {
+                r_core::object::AltrepLogicalType::Logical => 10,
+                r_core::object::AltrepLogicalType::Integer => 11,
+                r_core::object::AltrepLogicalType::Real => 12,
+                r_core::object::AltrepLogicalType::Unknown => 16,
+            },
+        };
+        counts[index] = counts[index].saturating_add(1);
+    }
+    let result = heap.alloc(RObject::Integer(counts));
     let names: Vec<_> = type_names
         .iter()
         .map(|n| interner.intern_string(n))

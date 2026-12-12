@@ -151,10 +151,11 @@ impl Heap {
         &mut self,
         source: ValueId,
     ) -> Result<Option<ValueId>, crate::eval::EvalError> {
-        let (Some(sum), Some(body)) = (self.sequence_sum(source), self.object(source)) else {
+        let Some(slot) = self.get(source).filter(|s| s.compact_integer_sequence) else {
             return Ok(None);
         };
-        let values = match body {
+        let sum = self.sequence_sum(source);
+        let values = match &slot.body {
             RObject::Integer(values) => {
                 self.check_allocation(values.len(), size_of::<f64>())?;
                 values.iter().map(|&v| f64::from(v)).collect()
@@ -165,8 +166,10 @@ impl Heap {
             }
             _ => return Ok(None),
         };
-        let id = self.alloc(RObject::Real(values));
-        self.arena.sequence_sums.insert(id, sum);
+        let id = self.alloc_body(RObject::Real(values), true);
+        if let Some(sum) = sum {
+            self.arena.sequence_sums.insert(id, sum);
+        }
         Ok(Some(id))
     }
 
@@ -212,6 +215,14 @@ impl Heap {
     /// Live object count for stats reporting exactly as gc() surfaces.
     pub fn live_object_count(&self) -> usize {
         self.arena.live_count
+    }
+
+    /// Borrow each occupied body once without cloning payloads or expanding ALTREP.
+    pub fn live_objects(&self) -> impl Iterator<Item = &RObject> {
+        self.arena.slots.iter().filter_map(|slot| match slot {
+            SlotState::Occupied(slot) => Some(&slot.body),
+            SlotState::Free { .. } => None,
+        })
     }
 
     pub fn live_count(&self) -> usize {

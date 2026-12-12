@@ -1,9 +1,34 @@
+# PCRE releases point to opposite sides of the offending byte. Require
+# the complete diagnostic, including the cursor, for either known family.
+# The portable engine follows the same family as the macOS reference.
+cursorPatterns <- c("(*LIMIT_MATCH=4294967296)a", "(*LIMIT_MATCH=4294967295)a",
+                    "a(*FAIL)?b", "(*PRUNE)+", "(*SKIP)*", "(*THEN){1,3}")
+cursorAfter <- c("6)a", "5)a", "b", "", "", "")
+cursorBefore <- c(")a", ")a", "?b", "+", "*", "}")
+cursorFamily <- NULL
+reportWarning <- function(p, text) {
+    i <- match(p, cursorPatterns)
+    if (is.na(i)) {
+        cat("warning ", text, "\n", sep="")
+        return(invisible(NULL))
+    }
+    reason <- if (i <= 2L) "(*VERB) not recognized or malformed" else
+        "quantifier does not follow a repeatable item"
+    prefix <- paste0("PCRE pattern compilation error\n\t'", reason, "'\n\tat '")
+    if (is.null(cursorFamily)) {
+        cursorFamily <<- if (identical(text, paste0(prefix, cursorAfter[i], "'")))
+            cursorAfter else cursorBefore
+    }
+    stopifnot(identical(text, paste0(prefix, cursorFamily[i], "'")))
+    cat("warning PCRE pattern compilation error\n\t'", reason,
+        "'\n\tcursor checked\n", sep="")
+}
 observe <- function(p, expr) {
     cat(p, "\n",sep="")
     withCallingHandlers(tryCatch(dput(expr), error=function(e) {
         cat("error ",conditionMessage(e),"\n",sep="")
     }),warning=function(w) {
-        cat("warning ",conditionMessage(w),"\n",sep="")
+        reportWarning(p, conditionMessage(w))
         invokeRestart("muffleWarning")
     })
 }
