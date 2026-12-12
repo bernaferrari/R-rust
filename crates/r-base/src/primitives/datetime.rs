@@ -934,38 +934,13 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 pub(super) fn olsonnames_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
-    // The IANA timezone database relative paths sorted exactly as
-    // GNU's OlsonNames — zoneinfo walks excluding metadata files.
-    let mut zones: Vec<String> = Vec::new();
-    let root = std::path::Path::new("/usr/share/zoneinfo");
-    let mut stack: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') || name == "+VERSION" || name == "posix" || name == "right"
-                {
-                    continue;
-                }
-                if path.is_dir() {
-                    stack.push(path);
-                } else if let Ok(rel) = path.strip_prefix(root) {
-                    let rel_text = rel.to_string_lossy().to_string();
-                    if !rel_text.contains(".tab") && !rel_text.starts_with("zone.") {
-                        zones.push(rel_text);
-                    }
-                }
-            }
-        }
-    }
-    if zones.is_empty() {
-        zones.extend(crate::strptime::portable_zone_names());
-    }
-    zones.sort();
-    zones.dedup();
-    let interned: Vec<_> = zones.iter().map(|z| interner.intern_string(z)).collect();
-    Ok(heap.alloc(RObject::String(interned)))
+    // Enumerate only rules actually available to the evaluator, including on Wasm.
+    let names = crate::strptime::portable_zone_names()
+        .map(|z| interner.intern_string(z))
+        .collect();
+    let value = heap.alloc(RObject::String(names));
+    let version = heap.alloc(RObject::String(vec![interner.intern_string("2026c")]));
+    copy_with_attrib(heap, interner, value, "Version", version).map_err(RSignal::from)
 }
 
 pub(super) fn date_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {

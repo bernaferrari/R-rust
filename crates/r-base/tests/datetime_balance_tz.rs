@@ -60,3 +60,26 @@ cat("OK\n")
         .expect("datetime balance/tz/seq regression suite");
     assert_eq!(output, "OK\n");
 }
+
+#[test]
+fn olson_names_and_non_hour_transitions_use_the_pinned_zone_database() {
+    Session::new()
+        .eval_script(
+            r#"
+        zones <- OlsonNames()
+        stopifnot(length(zones) == 597L, identical(attr(zones, "Version"), "2026c"),
+                  all(c("Australia/Lord_Howe","Asia/Kathmandu","Pacific/Chatham",
+                        "America/Sao_Paulo","US/Eastern") %in% zones))
+        dates <- as.POSIXct(c("2001-03-20","2001-04-03","2026-01-01","2026-07-01",
+                             "2050-01-01","2050-07-01"), tz="UTC")
+        clock <- function(tz) format(dates, format="%H:%M %Z", tz=tz)
+        ny <- clock("America/New_York")
+        stopifnot(identical(ny, clock("US/Eastern")),
+                  identical(ny[1:2],c("19:00 EST","20:00 EDT")),
+                  identical(clock("Australia/Lord_Howe"),
+                            rep(c("11:00 +11","10:30 +1030"),3)),
+                  identical(clock("Asia/Kathmandu"),rep("05:45 +0545",6)))
+    "#,
+        )
+        .unwrap();
+}

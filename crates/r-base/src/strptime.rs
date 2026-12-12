@@ -845,95 +845,25 @@ fn last_weekday_of_month(year: i64, month: u32, weekday: i64) -> i64 {
     last - (last_wd - weekday).rem_euclid(7)
 }
 
-const EASTERN_ZONES: &[&str] = &["America/Montreal", "America/New_York", "US/Eastern"];
-const CENTRAL_EUROPEAN_ZONES: &[&str] = &["Europe/Amsterdam"];
+struct TzEra {
+    start: i64,
+    offset: i32,
+    abbrev: &'static str,
+    isdst: bool,
+}
 
-const TABLE_ZONE_NAMES: &[&str] = &[
-    "Africa/Cairo",
-    "Africa/Conakry",
-    "Africa/Monrovia",
-    "America/Jamaica",
-    "America/Toronto",
-    "Asia/Calcutta",
-    "Asia/Hebron",
-    "Asia/Kolkata",
-    "Asia/Seoul",
-    "Asia/Shanghai",
-    "Asia/Singapore",
-    "Asia/Tokyo",
-    "Australia/Adelaide",
-    "Australia/Melbourne",
-    "Australia/Sydney",
-    "CET",
-    "Canada/Mountain",
-    "Canada/Newfoundland",
-    "EST",
-    "EST5EDT",
-    "Europe/Berlin",
-    "Europe/Brussels",
-    "Europe/Copenhagen",
-    "Europe/Dublin",
-    "Europe/Kyiv",
-    "Europe/London",
-    "Europe/Madrid",
-    "Europe/Moscow",
-    "Europe/Paris",
-    "Europe/Rome",
-    "Europe/Stockholm",
-    "Europe/Vienna",
-    "Europe/Zurich",
-    "NZ",
-    "Navajo",
-    "Pacific/Auckland",
-    "Pacific/Fiji",
-    "Pacific/Kiritimati",
-    "US/Central",
-];
+#[path = "tztables.rs"]
+mod tables;
 
-/// The table-driven zones exactly as the pinned oracle's tz lattice
-/// arranges — historical transition tables extracted directly from the
-/// pinned GNU oracle's zoneinfo database.
-fn zone_eras(zone: &str) -> Option<&'static [crate::tztables::TzEra]> {
-    Some(match zone {
-        "Europe/London" => crate::tztables::LONDON,
-        "Europe/Paris" => crate::tztables::PARIS,
-        "Europe/Rome" => crate::tztables::ROME,
-        "EST5EDT" => crate::tztables::EST5EDT,
-        "Australia/Adelaide" => crate::tztables::ADELAIDE,
-        "Australia/Melbourne" => crate::tztables::MELBOURNE,
-        "Europe/Vienna" => crate::tztables::VIENNA,
-        "Africa/Monrovia" => crate::tztables::MONROVIA,
-        "Pacific/Fiji" => crate::tztables::FIJI,
-        "Pacific/Kiritimati" => crate::tztables::KIRITIMATI,
-        "Pacific/Auckland" | "NZ" => crate::tztables::AUCKLAND,
-        "Africa/Cairo" => crate::tztables::CAIRO,
-        "Africa/Conakry" => crate::tztables::CONAKRY,
-        "America/Jamaica" => crate::tztables::JAMAICA,
-        "America/Toronto" => crate::tztables::TORONTO,
-        "Asia/Kolkata" | "Asia/Calcutta" => crate::tztables::KOLKATA,
-        "Asia/Hebron" => crate::tztables::HEBRON,
-        "Asia/Seoul" => crate::tztables::SEOUL,
-        "Asia/Shanghai" => crate::tztables::SHANGHAI,
-        "Asia/Singapore" => crate::tztables::SINGAPORE,
-        "Asia/Tokyo" => crate::tztables::TOKYO,
-        "Australia/Sydney" => crate::tztables::SYDNEY,
-        "CET" => crate::tztables::CET,
-        "EST" => crate::tztables::EST,
-        "Europe/Berlin" => crate::tztables::BERLIN,
-        "Europe/Brussels" => crate::tztables::BRUSSELS,
-        "Europe/Copenhagen" => crate::tztables::COPENHAGEN,
-        "Europe/Dublin" => crate::tztables::DUBLIN,
-        "Europe/Kyiv" => crate::tztables::KYIV,
-        "Europe/Madrid" => crate::tztables::MADRID,
-        "Europe/Moscow" => crate::tztables::MOSCOW,
-        "Europe/Stockholm" => crate::tztables::STOCKHOLM,
-        "Europe/Zurich" => crate::tztables::ZURICH,
-        "Canada/Newfoundland" => crate::tztables::NEWFOUNDLAND,
-        "Canada/Mountain" => crate::tztables::CANADA_MOUNTAIN,
-        "Navajo" => crate::tztables::NAVAJO,
-        "US/Central" => crate::tztables::US_CENTRAL,
-        _ => return None,
-    })
+fn zone_table(zone: &str) -> Option<&'static (&'static [TzEra], Tail)> {
+    let index = tables::NAMES
+        .binary_search_by_key(&zone, |&(name, _)| name)
+        .ok()?;
+    tables::TABLES.get(tables::NAMES[index].1)
+}
+
+fn zone_eras(zone: &str) -> Option<&'static [TzEra]> {
+    zone_table(zone).map(|row| row.0)
 }
 
 /// A POSIX `M<month>.<week>.<weekday>/<time_secs>` transition specification.
@@ -970,6 +900,7 @@ impl PosixRule {
 
 /// The POSIX tail rule a table zone extrapolates past its final extracted
 /// transition exactly as the tzif footer arranges.
+#[derive(Clone, Copy)]
 enum Tail {
     Seasonal {
         std: i32,
@@ -986,167 +917,9 @@ enum Tail {
 }
 
 fn zone_tail(zone: &str) -> Option<Tail> {
-    const US_START: PosixRule = PosixRule::new(3, 2, 0, 7200);
-    const US_END: PosixRule = PosixRule::new(11, 1, 0, 7200);
-    const AU_START: PosixRule = PosixRule::new(10, 1, 0, 7200);
-    const AU_END: PosixRule = PosixRule::new(4, 1, 0, 10800);
-    const NZ_START: PosixRule = PosixRule::new(9, 5, 0, 7200);
-    const NZ_END: PosixRule = PosixRule::new(4, 1, 0, 10800);
-    Some(match zone {
-        "Europe/London" => Tail::Seasonal {
-            std: 0,
-            dst: 3600,
-            std_ab: "GMT",
-            dst_ab: "BST",
-            start: PosixRule::new(3, 5, 0, 3600),
-            end: PosixRule::new(10, 5, 0, 7200),
-        },
-        "Europe/Dublin" => Tail::Seasonal {
-            std: 0,
-            dst: 3600,
-            std_ab: "GMT",
-            dst_ab: "IST",
-            start: PosixRule::new(3, 5, 0, 3600),
-            end: PosixRule::new(10, 5, 0, 7200),
-        },
-        "Europe/Paris" | "Europe/Rome" | "Europe/Vienna" | "CET" | "Europe/Berlin"
-        | "Europe/Brussels" | "Europe/Copenhagen" | "Europe/Madrid" | "Europe/Stockholm"
-        | "Europe/Zurich" => Tail::Seasonal {
-            std: 3600,
-            dst: 7200,
-            std_ab: "CET",
-            dst_ab: "CEST",
-            start: PosixRule::new(3, 5, 0, 7200),
-            end: PosixRule::new(10, 5, 0, 10800),
-        },
-        "Europe/Kyiv" => Tail::Seasonal {
-            std: 7200,
-            dst: 10800,
-            std_ab: "EET",
-            dst_ab: "EEST",
-            start: PosixRule::new(3, 5, 0, 10800),
-            end: PosixRule::new(10, 5, 0, 14400),
-        },
-        "EST5EDT" | "America/Toronto" => Tail::Seasonal {
-            std: -18000,
-            dst: -14400,
-            std_ab: "EST",
-            dst_ab: "EDT",
-            start: US_START,
-            end: US_END,
-        },
-        "US/Central" => Tail::Seasonal {
-            std: -21600,
-            dst: -18000,
-            std_ab: "CST",
-            dst_ab: "CDT",
-            start: US_START,
-            end: US_END,
-        },
-        "Navajo" => Tail::Seasonal {
-            std: -25200,
-            dst: -21600,
-            std_ab: "MST",
-            dst_ab: "MDT",
-            start: US_START,
-            end: US_END,
-        },
-        "Canada/Newfoundland" => Tail::Seasonal {
-            std: -12600,
-            dst: -9000,
-            std_ab: "NST",
-            dst_ab: "NDT",
-            start: US_START,
-            end: US_END,
-        },
-        "Australia/Adelaide" => Tail::Seasonal {
-            std: 34200,
-            dst: 37800,
-            std_ab: "ACST",
-            dst_ab: "ACDT",
-            start: AU_START,
-            end: AU_END,
-        },
-        "Australia/Melbourne" | "Australia/Sydney" => Tail::Seasonal {
-            std: 36000,
-            dst: 39600,
-            std_ab: "AEST",
-            dst_ab: "AEDT",
-            start: AU_START,
-            end: AU_END,
-        },
-        "Pacific/Auckland" | "NZ" => Tail::Seasonal {
-            std: 43200,
-            dst: 46800,
-            std_ab: "NZST",
-            dst_ab: "NZDT",
-            start: NZ_START,
-            end: NZ_END,
-        },
-        "Africa/Cairo" => Tail::Seasonal {
-            std: 7200,
-            dst: 10800,
-            std_ab: "EET",
-            dst_ab: "EEST",
-            start: PosixRule::new(4, 5, 5, 0),
-            end: PosixRule::new(10, 5, 4, 86400),
-        },
-        "Asia/Hebron" => Tail::Seasonal {
-            std: 7200,
-            dst: 10800,
-            std_ab: "EET",
-            dst_ab: "EEST",
-            start: PosixRule::new(3, 4, 4, 180000),
-            end: PosixRule::new(10, 4, 4, 180000),
-        },
-        "Africa/Monrovia" | "Africa/Conakry" => Tail::Fixed { off: 0, ab: "GMT" },
-        "Pacific/Fiji" => Tail::Fixed {
-            off: 43200,
-            ab: "+12",
-        },
-        "Pacific/Kiritimati" => Tail::Fixed {
-            off: 50400,
-            ab: "+14",
-        },
-        "America/Jamaica" | "EST" => Tail::Fixed {
-            off: -18000,
-            ab: "EST",
-        },
-        "Asia/Kolkata" | "Asia/Calcutta" => Tail::Fixed {
-            off: 19800,
-            ab: "IST",
-        },
-        "Asia/Seoul" => Tail::Fixed {
-            off: 32400,
-            ab: "KST",
-        },
-        "Asia/Shanghai" => Tail::Fixed {
-            off: 28800,
-            ab: "CST",
-        },
-        "Asia/Singapore" => Tail::Fixed {
-            off: 28800,
-            ab: "+08",
-        },
-        "Asia/Tokyo" => Tail::Fixed {
-            off: 32400,
-            ab: "JST",
-        },
-        "Europe/Moscow" => Tail::Fixed {
-            off: 10800,
-            ab: "MSK",
-        },
-        "Canada/Mountain" => Tail::Fixed {
-            off: -21600,
-            ab: "CST",
-        },
-        _ => return None,
-    })
+    zone_table(zone).map(|row| row.1)
 }
 
-/// The tail-rule era at a post-table instant exactly as the tzcode
-/// extrapolation arranges — the seasonal rule lattice applied forward
-/// without a final transition.
 fn tail_era_at(tail: &Tail, epoch: f64) -> (i32, &'static str, bool) {
     match tail {
         Tail::Fixed { off, ab } => (*off, ab, false),
@@ -1176,10 +949,8 @@ fn tail_era_at(tail: &Tail, epoch: f64) -> (i32, &'static str, bool) {
     }
 }
 
-/// The table zone's era at the instant exactly as the extracted tz
-/// lattice arranges — binary search through the transition table for
-/// in-table instants, the POSIX tail rule past the final transition, the
-/// initial era extended backward exactly as tzcode arranges.
+/// Use the initial era before the first transition and the POSIX rule
+/// after the last recorded transition.
 fn table_era_at(zone: &str, epoch: f64) -> Option<(i32, &'static str, bool)> {
     let eras = zone_eras(zone)?;
     if !epoch.is_finite() {
@@ -1192,113 +963,24 @@ fn table_era_at(zone: &str, epoch: f64) -> Option<(i32, &'static str, bool)> {
         return Some(tail_era_at(&tail, epoch));
     }
     let key = epoch.floor() as i64;
-    // Binary search for the final era whose start does not exceed the key.
-    let mut lo = 0usize;
-    let mut hi = eras.len();
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2;
-        if eras[mid].start <= key {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let era = &eras[lo];
+    let end = eras.partition_point(|era| era.start <= key);
+    let era = &eras[end.saturating_sub(1)];
     Some((era.offset, era.abbrev, era.isdst))
 }
 
-/// GNU's era-aware zone abbreviation at the instant exactly as the
-/// tzname lattice arranges — table zones reading their extracted
-/// abbreviations, the rule lattice answering its standard/daylight pair.
 pub(crate) fn zone_abbrev_at(zone: &str, epoch: f64) -> Option<String> {
-    if let Some((_, abbrev, _)) = table_era_at(zone, epoch) {
-        return Some(abbrev.to_string());
-    }
-    if exact_scalar_zero_zone(zone) {
-        return Some(zone.to_string());
-    }
-    if let Some((standard, daylight)) = zone_abbrev_pair(zone) {
-        let isdst = zone_isdst_at(zone, epoch);
-        if isdst && !daylight.trim().is_empty() {
-            return Some(daylight);
-        }
-        return Some(standard);
-    }
-    None
+    table_era_at(zone, epoch).map(|(_, abbrev, _)| abbrev.to_owned())
 }
 
-pub(crate) fn portable_zone_names() -> impl Iterator<Item = String> {
-    TABLE_ZONE_NAMES
-        .iter()
-        .chain(EASTERN_ZONES)
-        .chain(CENTRAL_EUROPEAN_ZONES)
-        .chain(&[
-            "Etc/GMT",
-            "Etc/UTC",
-            "Etc/Universal",
-            "Etc/Zulu",
-            "GMT",
-            "UCT",
-            "UTC",
-            "Universal",
-            "Zulu",
-        ])
-        .map(|zone| (*zone).to_owned())
-        .chain((1..=12).map(|hour| format!("Etc/GMT+{hour}")))
-        .chain((1..=14).map(|hour| format!("Etc/GMT-{hour}")))
+pub(crate) fn portable_zone_names() -> impl Iterator<Item = &'static str> {
+    tables::NAMES.iter().map(|&(name, _)| name)
 }
 
-/// GNU's zone offset at the instant exactly as the tz database arranges —
-/// the fixed Etc zones carrying their POSIX inversion, the named zones
-/// reading their DST rules: US zones spring forward the second Sunday of
-/// March at 07:00 UTC and fall back the first Sunday of November at
-/// 06:00 UTC exactly as the post-2007 rules arrange; Europe/Berlin reads
-/// the EU lattice — the last Sundays of March and October at 01:00 UTC.
 pub fn tz_offset_at(zone: &str, epoch: f64) -> f64 {
-    match zone {
-        _ if zone_eras(zone).is_some() => {
-            // The extracted era lattice exactly — in-table instants reading
-            // their recorded offset, post-table instants extrapolating the
-            // POSIX tail rule exactly as tzcode arranges.
-            match table_era_at(zone, epoch) {
-                Some((offset, _, _)) => offset as f64,
-                None => 0.0,
-            }
-        }
-        _ if EASTERN_ZONES.contains(&zone) => {
-            if !epoch.is_finite() {
-                return -18000.0;
-            }
-            let days = (epoch / 86400.0).floor() as i64;
-            let (y, _, _) = r_core::civil::civil_from_days(days);
-            let mar = nth_weekday_of_month(y, 3, 0, 2);
-            let nov = nth_weekday_of_month(y, 11, 0, 1);
-            let start = mar as f64 * 86400.0 + 7.0 * 3600.0;
-            let end = nov as f64 * 86400.0 + 6.0 * 3600.0;
-            if epoch >= start && epoch < end {
-                -14400.0
-            } else {
-                -18000.0
-            }
-        }
-        _ if CENTRAL_EUROPEAN_ZONES.contains(&zone) => {
-            if !epoch.is_finite() {
-                return 3600.0;
-            }
-            let days = (epoch / 86400.0).floor() as i64;
-            let (y, _, _) = r_core::civil::civil_from_days(days);
-            let mar = last_weekday_of_month(y, 3, 0);
-            let oct = last_weekday_of_month(y, 10, 0);
-            let start = mar as f64 * 86400.0 + 3600.0;
-            let end = oct as f64 * 86400.0 + 3600.0;
-            if epoch >= start && epoch < end {
-                7200.0
-            } else {
-                3600.0
-            }
-        }
-        _ => tz_offset_seconds(zone),
-    }
+    table_era_at(zone, epoch).map_or_else(
+        || tz_offset_seconds(zone),
+        |(offset, _, _)| f64::from(offset),
+    )
 }
 
 pub fn tz_offset_seconds(zone: &str) -> f64 {
@@ -1333,15 +1015,6 @@ fn exact_scalar_zero_zone(zone: &str) -> bool {
     matches!(zone, "UTC" | "GMT")
 }
 
-fn fixed_hour_abbrev(offset_seconds: f64) -> String {
-    let hours = (offset_seconds / 3600.0).round() as i64;
-    let sign = if hours < 0 { '-' } else { '+' };
-    format!("{}{:02}", sign, hours.abs())
-}
-
-/// GNU's standard/DST abbreviation pair for the portable tz lattice. Zones
-/// without summer time carry three spaces in the DST slot exactly as the
-/// tzname arrangement surfaces the absent second abbreviation.
 fn zone_abbrev_pair(zone: &str) -> Option<(String, String)> {
     // The table zones' abbreviation pair matches tzcode's tzname[0..1]:
     // seasonal tails use their std/dst spellings; fixed tails retain the
@@ -1357,30 +1030,6 @@ fn zone_abbrev_pair(zone: &str) -> Option<(String, String)> {
             }
         });
     }
-    if EASTERN_ZONES.contains(&zone) {
-        return Some(("EST".to_string(), "EDT".to_string()));
-    }
-    if CENTRAL_EUROPEAN_ZONES.contains(&zone) {
-        return Some(("CET".to_string(), "CEST".to_string()));
-    }
-    if matches!(
-        zone,
-        "UCT" | "Etc/UTC" | "Etc/Universal" | "Etc/Zulu" | "Universal" | "Zulu"
-    ) {
-        return Some(("UTC".to_string(), "   ".to_string()));
-    }
-    if zone == "Etc/GMT" {
-        return Some(("GMT".to_string(), "   ".to_string()));
-    }
-    if let Some(rest) = zone.strip_prefix("Etc/GMT")
-        && (rest.starts_with('-') || rest.starts_with('+'))
-        && rest[1..].parse::<i64>().is_ok()
-    {
-        return Some((
-            fixed_hour_abbrev(tz_offset_seconds(zone)),
-            "   ".to_string(),
-        ));
-    }
     None
 }
 
@@ -1390,24 +1039,13 @@ fn standard_offset(zone: &str) -> f64 {
             Tail::Seasonal { std, .. } => std as f64,
             Tail::Fixed { off, .. } => off as f64,
         }
-    } else if EASTERN_ZONES.contains(&zone) {
-        -18000.0
-    } else if CENTRAL_EUROPEAN_ZONES.contains(&zone) {
-        3600.0
     } else {
         tz_offset_seconds(zone)
     }
 }
 
-/// Whether the instant rides the zone's daylight-saving rule exactly as the
-/// portable post-2007 US and EU rule lattice arranges — the table zones
-/// reading their extracted era flags, wartime double-summer and all.
 pub(crate) fn zone_isdst_at(zone: &str, epoch: f64) -> bool {
-    if zone_eras(zone).is_some() {
-        return matches!(table_era_at(zone, epoch), Some((_, _, true)));
-    }
-    (EASTERN_ZONES.contains(&zone) || CENTRAL_EUROPEAN_ZONES.contains(&zone))
-        && tz_offset_at(zone, epoch) != standard_offset(zone)
+    matches!(table_era_at(zone, epoch), Some((_, _, true)))
 }
 
 /// Resolve the UTC offset governing a local civil reading. Treating the
@@ -1435,13 +1073,10 @@ pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64
         return Some(tz_offset_at(zone, local_epoch));
     }
     let standard = standard_offset(zone);
-    let mut seasonal = EASTERN_ZONES.contains(&zone) || CENTRAL_EUROPEAN_ZONES.contains(&zone);
-    let mut offsets: Vec<f64> = if seasonal {
-        vec![standard + 3600.0, standard]
-    } else {
-        vec![standard]
-    };
-    if zone_eras(zone).is_some() {
+    if zone_eras(zone).is_none() {
+        return Some(standard);
+    }
+    let offsets = {
         // The table lattice gathers the offsets whose eras overlap the
         // reading's neighbourhood exactly as mktime's candidate walk
         // arranges — single-offset eras answering themselves, seasonal
@@ -1462,12 +1097,8 @@ pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64
         // Daylight sorts first exactly as the seasonal candidate lattice
         // arranges — the larger east offset reading the summer side.
         gathered.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-        offsets = gathered;
-        seasonal = offsets.len() > 1;
-        if offsets.is_empty() {
-            offsets = vec![standard];
-        }
-    }
+        gathered
+    };
     let valid: Vec<f64> = offsets
         .iter()
         .copied()
@@ -1479,19 +1110,12 @@ pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64
     if valid.len() == 1 {
         return Some(valid[0]);
     }
-    if seasonal && isdst > 0 {
-        if zone_eras(zone).is_some() {
-            // The daylight-first candidate exactly as the sorted table
-            // lattice arranges — wartime double-summer offsets included.
-            return Some(valid[0]);
-        }
-        return Some(standard + 3600.0);
-    }
-    if seasonal && isdst == 0 {
-        if zone_eras(zone).is_some() {
-            return Some(*valid.last().unwrap_or(&valid[0]));
-        }
-        return Some(standard);
+    if isdst >= 0
+        && let Some(&matched) = valid
+            .iter()
+            .find(|&&offset| zone_isdst_at(zone, local_epoch - offset) == (isdst > 0))
+    {
+        return Some(matched);
     }
     Some(valid[0])
 }
