@@ -1,0 +1,30 @@
+use r_base::session::Session;
+
+#[test]
+fn nested_handler_warning_uses_its_own_call_after_collection() {
+    let mut session = Session::new();
+    session.eval_script(r#"
+        options(warn=2)
+        original <- tryCatch(warning(simpleWarning("boom", call=quote(origin(1)))), error=identity)
+        blank <- tryCatch(warning(simpleWarning("boom", call=NULL)), error=identity)
+        stopifnot(identical(conditionCall(original), quote(origin(1))), is.null(conditionCall(blank)))
+        options(warn=0)
+        g <- function() warning("nested")
+        seen <- character()
+        invisible(withCallingHandlers(withCallingHandlers(sqrt(-1), warning=function(w) {
+            seen <<- c(seen, deparse(conditionCall(w)))
+            invisible(gc())
+            g()
+            invokeRestart("muffleWarning")
+        }), warning=function(w) {
+            seen <<- c(seen, deparse(conditionCall(w)))
+            invokeRestart("muffleWarning")
+        }))
+        stopifnot(identical(seen, c("sqrt(-1)", "g()")))
+        invisible(tryCatch(withCallingHandlers(sqrt(-1), warning=function(w) stop("exit")), error=identity))
+        withCallingHandlers(g(), warning=function(w) {
+            stopifnot(identical(conditionCall(w), quote(g())))
+            invokeRestart("muffleWarning")
+        })
+    "#).unwrap();
+}

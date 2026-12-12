@@ -362,10 +362,6 @@ pub struct ConditionState {
     pub error_traceback: Vec<String>,
     /// Inner-to-outer `(call, srcref)` pairs captured on error for `.Traceback`.
     pub error_traceback_calls: Vec<(ValueId, ValueId)>,
-    /// The explicit warning-attribution override while a mathlib warning
-    /// signals — NIL outside the mathlib drain exactly as the ordinary
-    /// path's context-scanning attribution arranges.
-    pub warning_call_override: crate::id::ValueId,
     /// The dynamic restart registry — withRestarts frames push entries,
     /// invokeRestart unwinds to them. Innermost last exactly as GNU.
     pub restart_stack: Vec<RestartEntry>,

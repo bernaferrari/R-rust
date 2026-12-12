@@ -264,12 +264,8 @@ pub fn signal_warning(
     signal_warning_conditional_newline(heap, interner, text, caller_env, false)
 }
 
-/// The mathlib drain's explicit-attribution variant exactly as GNU's
-/// findCall arranges for primitive warnings — the condition's call and
-/// the deferred print attribution read the primitive's own invocation
-/// rather than the innermost context frame. The override scopes to the
-/// signal's duration and never distorts the context stack, so
-/// sys.parent and frame accounting observe nothing.
+/// Attribute this warning to its primitive invocation. A handler may
+/// emit its own warnings, each with an independent call.
 pub fn signal_warning_with_call(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -277,11 +273,22 @@ pub fn signal_warning_with_call(
     caller_env: ValueId,
     call: ValueId,
 ) -> Result<(), RSignal> {
-    let saved = heap.conditions.warning_call_override;
-    heap.conditions.warning_call_override = call;
-    let result = signal_warning_conditional_newline(heap, interner, text, caller_env, false);
-    heap.conditions.warning_call_override = saved;
-    result
+    signal_warning_control(
+        heap,
+        interner,
+        text,
+        caller_env,
+        WarningControls {
+            condition_newline: false,
+            immediate: false,
+            no_break: false,
+            call: if call == ValueId::NIL {
+                WarningCall::Context
+            } else {
+                WarningCall::Explicit(call)
+            },
+        },
+    )
 }
 
 /// The newline-flagged variant exactly as GNU's two-level lattice arranges —
@@ -303,7 +310,7 @@ pub fn signal_warning_conditional_newline(
             condition_newline,
             immediate: false,
             no_break: false,
-            call_enabled: true,
+            call: WarningCall::Context,
         },
     )
 }
@@ -324,9 +331,16 @@ pub(super) fn signal_warning_without_call(
             condition_newline: false,
             immediate: false,
             no_break: false,
-            call_enabled: false,
+            call: WarningCall::Suppressed,
         },
     )
+}
+
+#[derive(Clone, Copy)]
+enum WarningCall {
+    Context,
+    Explicit(ValueId),
+    Suppressed,
 }
 
 /// warning()'s complete default-action controls exactly as GNU's
@@ -338,7 +352,7 @@ struct WarningControls {
     condition_newline: bool,
     immediate: bool,
     no_break: bool,
-    call_enabled: bool,
+    call: WarningCall,
 }
 
 fn signal_warning_control(
@@ -432,13 +446,13 @@ fn warning_with_condition(
     // warning(call.=FALSE) deliberately carries NULL, and otherwise the
     // innermost function frame (or the transparent handler form's GNU
     // implementation frame) answers.
-    let call = if heap.conditions.warning_call_override != ValueId::NIL {
-        heap.conditions.warning_call_override
-    } else if controls.call_enabled {
-        r_core::apply::condition_call(heap, interner)
-    } else {
-        ValueId::NIL
+    let call = match controls.call {
+        WarningCall::Context => r_core::apply::condition_call(heap, interner),
+        WarningCall::Explicit(call) => call,
+        WarningCall::Suppressed => ValueId::NIL,
     };
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(call);
     if r_core::apply::has_condition_handlers(heap) {
         let condition = match original {
             Some(condition) => condition,
@@ -532,10 +546,8 @@ pub fn signal_deprecated_warning(
     caller_env: ValueId,
 ) -> Result<(), RSignal> {
     let warning_call = deprecated_condition_call(heap);
-    let saved_call_override = heap.conditions.warning_call_override;
-    if warning_call != ValueId::NIL {
-        heap.conditions.warning_call_override = warning_call;
-    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(warning_call);
     let id = heap.conditions.next_restart_id.max(1);
     heap.conditions.next_restart_id = id + 1;
     let object = build_restart_object(heap, interner, "muffleWarning", ValueId::NIL);
@@ -547,15 +559,16 @@ pub fn signal_deprecated_warning(
             handler: ValueId::NIL,
             object,
         });
-    let fired = fire_calling_handlers_classes(
+    let fired = signal_classes_at(
         heap,
         interner,
         &["deprecatedWarning", "warning", "condition"],
         text,
         caller_env,
+        false,
+        warning_call,
     );
     heap.conditions.restart_stack.truncate(depth);
-    heap.conditions.warning_call_override = saved_call_override;
     match fired {
         Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => return Ok(()),
         Err(other) => return Err(other),
@@ -637,13 +650,33 @@ pub fn fire_calling_handlers_classes_nl(
     caller_env: ValueId,
     condition_newline: bool,
 ) -> Result<(), RSignal> {
+    signal_classes_at(
+        heap,
+        interner,
+        classes,
+        text,
+        caller_env,
+        condition_newline,
+        ValueId::NIL,
+    )
+}
+
+fn signal_classes_at(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    classes: &[&str],
+    text: &str,
+    caller_env: ValueId,
+    condition_newline: bool,
+    call: ValueId,
+) -> Result<(), RSignal> {
     if !r_core::apply::has_condition_handlers(heap) {
         return Ok(());
     }
-    let call = if heap.conditions.warning_call_override != ValueId::NIL {
-        heap.conditions.warning_call_override
-    } else {
+    let call = if call == ValueId::NIL {
         r_core::apply::condition_call(heap, interner)
+    } else {
+        call
     };
     let message = if condition_newline {
         format!("{text}\n")
@@ -940,6 +973,9 @@ pub(super) fn warning_builtin(
         let v = force_if_promise(heap, interner, evaluated)?;
         if raw.len() == 1 && is_condition(heap, interner, v) {
             let message = condition_text(heap, interner, v);
+            // Re-signalled conditions keep their own call, including NULL.
+            let call =
+                stats_native::named_list_element(heap, interner, v, "call").unwrap_or(ValueId::NIL);
             warning_with_condition(
                 heap,
                 interner,
@@ -949,7 +985,7 @@ pub(super) fn warning_builtin(
                     condition_newline: false,
                     immediate: false,
                     no_break: false,
-                    call_enabled: true,
+                    call: WarningCall::Explicit(call),
                 },
                 Some(v),
             )?;
@@ -1018,7 +1054,11 @@ pub(super) fn warning_builtin(
             condition_newline: false,
             immediate,
             no_break,
-            call_enabled,
+            call: if call_enabled {
+                WarningCall::Context
+            } else {
+                WarningCall::Suppressed
+            },
         },
     )?;
     heap.eval.visible = false;
@@ -1406,4 +1446,37 @@ pub(super) fn global_handlers(
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)
+}
+
+#[cfg(test)]
+mod attribution_tests {
+    use super::*;
+    use r_core::gc::{RootSet, collect};
+    use r_core::roots::{RootStack, RootTable};
+
+    #[test]
+    fn warning_snapshot_is_owned_and_releases_call() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let call = r_core::parser::parse_native_expressions("sqrt(-1)", &mut heap, &mut interner)
+            .unwrap()[0];
+        let depth = heap.eval.eval_roots.frame_depth();
+        signal_warning_with_call(&mut heap, &mut interner, "domain", ValueId::NIL, call).unwrap();
+        assert_eq!(heap.eval.eval_roots.frame_depth(), depth);
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &RootStack::new(),
+                table: &RootTable::new(),
+                extra: &[],
+            },
+        );
+        assert!(heap.object(call).is_none());
+        assert_eq!(
+            heap.conditions.pending_warnings,
+            [("domain".to_owned(), Some("sqrt(-1)".to_owned()))]
+        );
+        let other = Heap::new();
+        assert!(other.conditions.pending_warnings.is_empty());
+    }
 }

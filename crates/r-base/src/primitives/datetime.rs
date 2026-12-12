@@ -526,19 +526,9 @@ pub fn strptime_primitive(
             cdr: node,
             tag: ValueId::NIL,
         });
-        let saved_override = heap.conditions.warning_call_override;
-        heap.conditions.warning_call_override = call;
-        let mut warn_res = Ok(());
         for text in scan_warnings {
-            if let Err(err) =
-                signal_warning_conditional_newline(heap, interner, &text, caller_env, false)
-            {
-                warn_res = Err(err);
-                break;
-            }
+            signal_warning_with_call(heap, interner, &text, caller_env, call)?;
         }
-        heap.conditions.warning_call_override = saved_override;
-        warn_res?;
     }
     let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
     Ok(posixlt_carry_names_recycled(

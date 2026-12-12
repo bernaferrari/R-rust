@@ -87,7 +87,6 @@ impl EvalState {
 impl ConditionState {
     fn extend_roots(&self, out: &mut Vec<ValueId>) {
         out.push(self.error_call);
-        out.push(self.warning_call_override);
         for &(call, srcref) in &self.error_traceback_calls {
             out.push(call);
             out.push(srcref);
