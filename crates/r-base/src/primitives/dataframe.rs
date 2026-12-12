@@ -4409,19 +4409,29 @@ pub(super) fn row_names_set_builtin(
 ) -> EvalResult {
     // Replacement form through the general desugar: row.names<-(x, value).
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let is_frame = data_frame_shape(heap, interner, operands[0]).is_some();
+    set_row_names(heap, interner, operands[0], operands[1], caller_env)
+}
+
+pub(super) fn set_row_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    labels: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let is_frame = data_frame_shape(heap, interner, object).is_some();
     // GNU's automatic-reset exactly — a NULL value on a data frame
     // restores the compact automatic row names c(NA, -n) rather
     // than stripping the attribute, exactly as row.names<-.data.frame
     // arranges: rownames() then answers the integer sequence.
-    if (operands[1] == ValueId::NIL || matches!(heap.object(operands[1]), Some(RObject::Nil)))
-        && let Some((nrow, _)) = data_frame_shape(heap, interner, operands[0])
+    if (labels == ValueId::NIL || matches!(heap.object(labels), Some(RObject::Nil)))
+        && let Some((nrow, _)) = data_frame_shape(heap, interner, object)
     {
         let compact = heap.alloc(RObject::Integer(vec![
             r_core::object::NA_INTEGER,
             -(nrow as i32),
         ]));
-        return copy_with_attrib(heap, interner, operands[0], "row.names", compact)
+        return copy_with_attrib(heap, interner, object, "row.names", compact)
             .map_err(RSignal::from);
     }
     // GNU's .rowNamesDF<- coercion exactly: on a data frame anything that
@@ -4429,17 +4439,50 @@ pub(super) fn row_names_set_builtin(
     // sequence never lands in the row.names attribute (where the
     // zero-column subset path would then fail to read it back).
     let value = if is_frame {
-        match heap.object(operands[1]) {
-            Some(RObject::String(_)) | Some(RObject::Nil) => operands[1],
-            Some(RObject::Integer(_))
-                if get_attrib(heap, interner, operands[1], "class").is_none() =>
-            {
-                operands[1]
+        match heap.object(labels) {
+            Some(RObject::String(_)) | Some(RObject::Nil) => labels,
+            Some(RObject::Integer(_)) if get_attrib(heap, interner, labels, "class").is_none() => {
+                labels
             }
-            _ => coercion::coerce_character(heap, interner, operands[1])?,
+            _ => coercion::coerce_character(heap, interner, labels)?,
         }
     } else {
-        operands[1]
+        labels
     };
-    copy_with_attrib(heap, interner, operands[0], "row.names", value).map_err(RSignal::from)
+    if let Some((nrow, _)) = data_frame_shape(heap, interner, object) {
+        if vector_length(heap, value) != Some(nrow) {
+            return Err(EvalError::TypeError("invalid 'row.names' length").into());
+        }
+        let chars = coercion::coerce_character(heap, interner, value)?;
+        let mut duplicates = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut missing = false;
+        if let Some(RObject::String(names)) = heap.object(chars) {
+            for &name in names {
+                let text = interner.string_text(name);
+                missing |= text == "\0NA";
+                if !seen.insert(text) {
+                    duplicates.insert(text);
+                }
+            }
+        }
+        if !duplicates.is_empty() {
+            let labels: Vec<_> = duplicates
+                .into_iter()
+                .filter(|&text| text != "\0NA")
+                .map(str::to_owned)
+                .collect();
+            let noun = if labels.len() == 1 { "value" } else { "values" };
+            let rendered = attributes::squote_joined(heap, interner, &labels);
+            let message = format!("non-unique {noun} when setting 'row.names': {rendered}");
+            conditions::signal_warning_without_call(heap, interner, &message, caller_env)?;
+            return Err(EvalError::TypeError("duplicate 'row.names' are not allowed").into());
+        }
+        if missing {
+            return Err(
+                EvalError::TypeError("missing values in 'row.names' are not allowed").into(),
+            );
+        }
+    }
+    copy_with_attrib(heap, interner, object, "row.names", value).map_err(RSignal::from)
 }

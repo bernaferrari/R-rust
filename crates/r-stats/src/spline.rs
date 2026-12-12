@@ -24,10 +24,32 @@ macro_rules! trace_eprint {
 }
 // The macros resolve through textual scope — no import needed.
 
+// Match the contraction policy of the reference stats and BLAS builds.
+// With a flat GCV objective, one rounding difference can change which
+// interval the minimizer searches next. See scripts/numerical_oracle.R.
+trait SplineArithmetic {
+    fn spline_madd(self, factor: f64, addend: f64) -> f64;
+}
+
+impl SplineArithmetic for f64 {
+    #[inline]
+    fn spline_madd(self, factor: f64, addend: f64) -> f64 {
+        if cfg!(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) {
+            self * factor + addend
+        } else {
+            self.mul_add(factor, addend)
+        }
+    }
+}
+
 fn ddot(dx: &[f64], dy: &[f64]) -> f64 {
     let mut sum = 0.0f64;
     for (&x, &y) in dx.iter().zip(dy.iter()) {
-        sum = x.mul_add(y, sum);
+        sum = x.spline_madd(y, sum);
     }
     sum
 }
@@ -42,7 +64,7 @@ fn daxpy(da: f64, dx: &[f64], dy: &mut [f64]) {
         return;
     }
     for (y, &x) in dy.iter_mut().zip(dx.iter()) {
-        *y = da.mul_add(x, *y);
+        *y = da.spline_madd(x, *y);
     }
 }
 
@@ -85,7 +107,7 @@ pub fn dpbfa(abd: &mut [f64], lda: c_int, n: c_int, m: c_int) -> c_int {
                     );
                 let t = t / abd[m + (jk - 1) * lda];
                 abd[k - 1 + (j - 1) * lda] = t;
-                s = t.mul_add(t, s);
+                s = t.spline_madd(t, s);
                 ik -= 1;
                 jk += 1;
                 k += 1;
@@ -402,7 +424,7 @@ pub(crate) fn bsplvb(
         for i in 0..j_u {
             let denom = state.deltar[i] + state.deltal[j_u - 1 - i];
             let term = if denom == 0.0 { 0.0 } else { biatx[i] / denom };
-            biatx[i] = state.deltar[i].mul_add(term, saved);
+            biatx[i] = state.deltar[i].spline_madd(term, saved);
             saved = state.deltal[j_u - 1 - i] * term;
         }
         biatx[j_u] = saved;
@@ -524,7 +546,8 @@ pub fn bsplvd(
             let jlow = if i > m as usize { i } else { m as usize };
             let mut j = jlow;
             while j <= k_u {
-                sum = a[j - 1 + (i - 1) * k_u].mul_add(dbiatx[j - 1 + (m as usize - 1) * k_u], sum);
+                sum = a[j - 1 + (i - 1) * k_u]
+                    .spline_madd(dbiatx[j - 1 + (m as usize - 1) * k_u], sum);
                 j += 1;
             }
             dbiatx[i - 1 + (m as usize - 1) * k_u] = sum;
@@ -647,7 +670,7 @@ pub fn bvalue(t: &[f64], bcoef: &[f64], k: c_int, x: f64, jderiv: c_int) -> f64 
             let kmj = k - j;
             let mut ilo = kmj;
             for jj in 1..=kmj {
-                aj[jj - 1] = aj[jj].mul_add(dm[ilo - 1], aj[jj - 1] * dp[jj - 1])
+                aj[jj - 1] = aj[jj].spline_madd(dm[ilo - 1], aj[jj - 1] * dp[jj - 1])
                     / (dm[ilo - 1] + dp[jj - 1]);
                 if ilo == 0 {
                     break;
@@ -726,21 +749,21 @@ pub fn sinerp(
         // The oracle's contraction exactly as stats.so arranges it — the
         // second term of every sum fully rounded, the first product fused
         // into the addition, later terms' final multiplies fusing onward.
-        let mut ip1 = c1.mul_add(wjm3[0], c2 * wjm3[1]);
-        ip1 = c3.mul_add(wjm3[2], ip1);
+        let mut ip1 = c1.spline_madd(wjm3[0], c2 * wjm3[1]);
+        ip1 = c3.spline_madd(wjm3[2], ip1);
         p1ip[0 + j0 * ld4] = -ip1;
-        let mut ip2 = c1.mul_add(wjm3[1], c2 * wjm2[0]);
-        ip2 = c3.mul_add(wjm2[1], ip2);
+        let mut ip2 = c1.spline_madd(wjm3[1], c2 * wjm2[0]);
+        ip2 = c3.spline_madd(wjm2[1], ip2);
         p1ip[1 + j0 * ld4] = -ip2;
-        let mut ip3 = c1.mul_add(wjm3[2], c2 * wjm2[1]);
-        ip3 = c3.mul_add(wjm1[0], ip3);
+        let mut ip3 = c1.spline_madd(wjm3[2], c2 * wjm2[1]);
+        ip3 = c3.spline_madd(wjm1[0], ip3);
         p1ip[2 + j0 * ld4] = -ip3;
-        let mut ip4 = c0.mul_add(c0, (c1 * c1) * wjm3[0]);
-        ip4 = ((2.0 * c1) * c2).mul_add(wjm3[1], ip4);
-        ip4 = ((2.0 * c1) * c3).mul_add(wjm3[2], ip4);
-        ip4 = (c2 * c2).mul_add(wjm2[0], ip4);
-        ip4 = ((2.0 * c2) * c3).mul_add(wjm2[1], ip4);
-        ip4 = (c3 * c3).mul_add(wjm1[0], ip4);
+        let mut ip4 = c0.spline_madd(c0, (c1 * c1) * wjm3[0]);
+        ip4 = ((2.0 * c1) * c2).spline_madd(wjm3[1], ip4);
+        ip4 = ((2.0 * c1) * c3).spline_madd(wjm3[2], ip4);
+        ip4 = (c2 * c2).spline_madd(wjm2[0], ip4);
+        ip4 = ((2.0 * c2) * c3).spline_madd(wjm2[1], ip4);
+        ip4 = (c3 * c3).spline_madd(wjm1[0], ip4);
         p1ip[3 + j0 * ld4] = ip4;
 
         wjm3[0] = wjm2[0];
@@ -845,7 +868,7 @@ fn SSPLINE_COMP(
         if spar_is_lambda {
             *lspar = spar;
         } else {
-            *lspar = ratio * 16.0_f64.powf(spar.mul_add(6.0, -2.0));
+            *lspar = ratio * 16.0_f64.powf(spar.spline_madd(6.0, -2.0));
         }
         sslvrg(
             penalt, dofoff, xs, ys, ws, ssw, n, knot, nk, coef, sz, lev, crit, icrit, lspar, xwy,
@@ -874,9 +897,9 @@ fn sgram_contrib(
     right_delta: f64,
     acc: f64,
 ) -> f64 {
-    let cross = right_start.mul_add(left_delta, right_delta * left_start);
-    let base = right_start.mul_add(left_start, 0.5 * cross);
-    width.mul_add((right_delta * left_delta).mul_add(0.3330, base), acc)
+    let cross = right_start.spline_madd(left_delta, right_delta * left_start);
+    let base = right_start.spline_madd(left_start, 0.5 * cross);
+    width.spline_madd((right_delta * left_delta).spline_madd(0.3330, base), acc)
 }
 
 fn sgram(
@@ -1117,8 +1140,8 @@ fn stxwx(
                     break;
                 }
                 let v = vnikx[b]; // vnikx(b+1, 1) = B-spline value
-                xwy[j] = (w2 * ys[i]).mul_add(v, xwy[j]);
-                hs0[j] = w2.mul_add(v * v, hs0[j]);
+                xwy[j] = (w2 * ys[i]).spline_madd(v, xwy[j]);
+                hs0[j] = w2.spline_madd(v * v, hs0[j]);
                 for bb in (b + 1)..4 {
                     let jb = j_base + bb;
                     if jb >= nk {
@@ -1127,13 +1150,13 @@ fn stxwx(
                     let vb = vnikx[bb];
                     match bb - b {
                         1 => {
-                            hs1[j] = (w2 * v).mul_add(vb, hs1[j]);
+                            hs1[j] = (w2 * v).spline_madd(vb, hs1[j]);
                         }
                         2 => {
-                            hs2[j] = (w2 * v).mul_add(vb, hs2[j]);
+                            hs2[j] = (w2 * v).spline_madd(vb, hs2[j]);
                         }
                         3 => {
-                            hs3[j] = (w2 * v).mul_add(vb, hs3[j]);
+                            hs3[j] = (w2 * v).spline_madd(vb, hs3[j]);
                         }
                         _ => {} // intentionally unhandled: derivative order not requested
                     }
@@ -1198,19 +1221,19 @@ fn sslvrg(
         for i in 0..nk {
             coef[i] = xwy[i];
             // abd(4, j) = hs0(j) + lambda * sg0(j)  [1-based: row 4 = 0-based row 3]
-            abd[3 + i * ld4] = lambda.mul_add(sg0[i], hs0[i]);
+            abd[3 + i * ld4] = lambda.spline_madd(sg0[i], hs0[i]);
         }
         for i in 0..(nk - 1) {
             // abd(3, j+1) = hs1(j) + lambda * sg1(j)  [0-based row 2]
-            abd[2 + (i + 1) * ld4] = lambda.mul_add(sg1[i], hs1[i]);
+            abd[2 + (i + 1) * ld4] = lambda.spline_madd(sg1[i], hs1[i]);
         }
         for i in 0..(nk - 2) {
             // abd(2, j+2) = hs2(j) + lambda * sg2(j)  [0-based row 1]
-            abd[1 + (i + 2) * ld4] = lambda.mul_add(sg2[i], hs2[i]);
+            abd[1 + (i + 2) * ld4] = lambda.spline_madd(sg2[i], hs2[i]);
         }
         for i in 0..(nk - 3) {
             // abd(1, j+3) = hs3(j) + lambda * sg3(j)  [0-based row 0]
-            abd[0 + (i + 3) * ld4] = lambda.mul_add(sg3[i], hs3[i]);
+            abd[0 + (i + 3) * ld4] = lambda.spline_madd(sg3[i], hs3[i]);
         }
 
         // Factorize banded matrix abd
@@ -1286,15 +1309,15 @@ fn sslvrg(
                 // into the first addition, every later term's final multiply
                 // fusing into the running accumulator.
                 let t2 = ((2.0 * p30) * b0) * b1;
-                let mut acc = p40.mul_add(b0 * b0, t2);
-                acc = ((2.0 * p20) * b0).mul_add(b2, acc);
-                acc = ((2.0 * p10) * b0).mul_add(b3, acc);
-                acc = p41.mul_add(b1 * b1, acc);
-                acc = ((2.0 * p31) * b1).mul_add(b2, acc);
-                acc = ((2.0 * p21) * b1).mul_add(b3, acc);
-                acc = p42.mul_add(b2 * b2, acc);
-                acc = ((2.0 * p32) * b2).mul_add(b3, acc);
-                acc = p43.mul_add(b3 * b3, acc);
+                let mut acc = p40.spline_madd(b0 * b0, t2);
+                acc = ((2.0 * p20) * b0).spline_madd(b2, acc);
+                acc = ((2.0 * p10) * b0).spline_madd(b3, acc);
+                acc = p41.spline_madd(b1 * b1, acc);
+                acc = ((2.0 * p31) * b1).spline_madd(b2, acc);
+                acc = ((2.0 * p21) * b1).spline_madd(b3, acc);
+                acc = p42.spline_madd(b2 * b2, acc);
+                acc = ((2.0 * p32) * b2).spline_madd(b3, acc);
+                acc = p43.spline_madd(b3 * b3, acc);
                 lev[i] = acc * (ws[i] * ws[i]);
             }
             // Evaluate criterion
@@ -1305,11 +1328,11 @@ fn sslvrg(
                 let mut sumw = 0.0;
                 for i in 0..n {
                     let t = (ys[i] - sz[i]) * ws[i];
-                    rss = t.mul_add(t, rss);
+                    rss = t.spline_madd(t, rss);
                     df += lev[i];
-                    sumw = ws[i].mul_add(ws[i], sumw);
+                    sumw = ws[i].spline_madd(ws[i], sumw);
                 }
-                let scaled = penalt.mul_add(df, *dofoff) / sumw;
+                let scaled = penalt.spline_madd(df, *dofoff) / sumw;
                 let rem = 1.0 - scaled;
                 *crit = (rss / sumw) / (rem * rem);
             } else if *icrit == 2 {
@@ -1317,7 +1340,7 @@ fn sslvrg(
                 let mut c = 0.0;
                 for i in 0..n {
                     let t = ((ys[i] - sz[i]) * ws[i]) / (1.0 - lev[i]);
-                    c = t.mul_add(t, c);
+                    c = t.spline_madd(t, c);
                 }
                 *crit = c / n as f64;
             } else {
@@ -1517,7 +1540,7 @@ pub(crate) fn sbart_(
         *iter = 0;
         a = ax;
         b = bx;
-        v = c_Gold.mul_add(b - a, a);
+        v = c_Gold.spline_madd(b - a, a);
         w = v;
         x = v;
         e = 0.0;
@@ -1563,7 +1586,7 @@ pub(crate) fn sbart_(
         // Main loop (equivalent to C's while(*ier == 0) / L20:)
         while *ier == 0 {
             xm = (a + b) * 0.5;
-            tol1 = eps.mul_add(x.abs(), *tol / 3.0);
+            tol1 = eps.spline_madd(x.abs(), *tol / 3.0);
             tol2 = tol1 * 2.0;
             *iter += 1;
 
@@ -1642,7 +1665,7 @@ pub(crate) fn sbart_(
 
                     r = (x - w) * (fx - fv);
                     q = (x - v) * (fx - fw);
-                    p = (x - v).mul_add(q, -((x - w) * r));
+                    p = (x - v).spline_madd(q, -((x - w) * r));
                     q = (q - r) * 2.0;
                     if q > 0.0 {
                         p = -p;

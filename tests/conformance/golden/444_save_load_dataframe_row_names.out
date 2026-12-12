@@ -4,3 +4,16 @@ a|b
 1|2
 1|2
 x|y
+c("a", "b")
+c("a", "b")
+c("2", "1")
+2:1
+c("2", "4")
+c("2", "4")
+c("1", "2")
+1:2
+error invalid 'row.names' length
+error missing values in 'row.names' are not allowed
+error missing values in 'row.names' are not allowed
+warning non-unique value when setting 'row.names': 'a'
+error duplicate 'row.names' are not allowed

@@ -33,94 +33,53 @@ pub fn names_primitive(
             .collect();
         return Ok(heap.alloc(RObject::String(names)));
     }
-    // Language objects carry names as node tags exactly as GNU. Ordinary
-    // parsed calls leave the head untagged, but subsetting can promote an
-    // argument into the head position with its tag intact; `names<-` can
-    // tag the head directly as well. When every tag is empty the names
-    // attribute is absent rather than a vector of empty strings.
-    if let Some(RObject::Language { cdr, tag, .. }) = heap.object(operands[0]).cloned() {
-        let mut texts: Vec<String> = Vec::new();
-        let head_text = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        texts.push(head_text);
-        let mut cursor = cdr;
-        for _ in 0..100_000 {
-            if cursor == ValueId::NIL {
+    raw_names(heap, interner, operands[0])
+}
+
+fn one_dimensional(heap: &Heap, interner: &mut SymbolInterner, obj: ValueId) -> bool {
+    get_attrib(heap, interner, obj, "dim").is_some_and(
+        |dim| matches!(heap.object(dim), Some(RObject::Integer(dims)) if dims.len() == 1),
+    )
+}
+
+fn raw_names(heap: &mut Heap, interner: &mut SymbolInterner, obj: ValueId) -> EvalResult {
+    if matches!(
+        heap.object(obj),
+        Some(RObject::Language { .. } | RObject::Pairlist { .. })
+    ) {
+        let mut cursor = obj;
+        let mut labels = Vec::new();
+        let empty = interner.intern_string("");
+        for _ in 0..names_target_length(heap, obj) {
+            let Some(RObject::Language { tag, cdr, .. } | RObject::Pairlist { tag, cdr, .. }) =
+                heap.object(cursor)
+            else {
                 break;
-            }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { tag, cdr: next, .. }) => {
-                    let text = match heap.object(*tag) {
-                        Some(RObject::Symbol { name, .. }) => {
-                            interner.symbol_name(*name).to_string()
-                        }
-                        _ => String::new(),
-                    };
-                    texts.push(text);
-                    cursor = *next;
-                }
-                _ => break,
-            }
-        }
-        if texts.iter().all(|text| text.is_empty()) {
-            return Ok(ValueId::NIL);
-        }
-        let out: Vec<r_core::intern::InternedStr> = texts
-            .iter()
-            .map(|text| interner.intern_string(text))
-            .collect();
-        return Ok(heap.alloc(RObject::String(out)));
-    }
-    // Pairlists carry their names as node tags rather than an attribute
-    // exactly as GNU's dotted-pair shape.
-    if matches!(heap.object(operands[0]), Some(RObject::Pairlist { .. })) {
-        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-        let mut cursor = operands[0];
-        for _ in 0..100_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { tag, cdr, .. }) => {
-                    let text = match heap.object(*tag) {
-                        Some(RObject::Symbol { name, .. }) => {
-                            interner.symbol_name(*name).to_string()
-                        }
-                        _ => String::new(),
-                    };
-                    out.push(interner.intern_string(&text));
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
-        return Ok(heap.alloc(RObject::String(out)));
-    }
-    match get_attrib(heap, interner, operands[0], "names") {
-        Some(names) => Ok(names),
-        None => {
-            // GNU's one-dimensional array discipline exactly as attrib.c:
-            // absent a names attribute, a vector carrying a single dim
-            // reads its dimnames' first component as the names.
-            let one_dim = match get_attrib(heap, interner, operands[0], "dim") {
-                Some(dim_id) => match heap.object(dim_id) {
-                    Some(RObject::Integer(dims)) => dims.len() == 1,
-                    _ => false,
-                },
-                None => false,
             };
-            if one_dim
-                && let Some(dn) = get_attrib(heap, interner, operands[0], "dimnames")
-                && let Some(RObject::List(items)) = heap.object(dn)
-                && let Some(first) = items.first()
-            {
-                return Ok(*first);
-            }
-            Ok(ValueId::NIL)
+            let label = match heap.object(*tag) {
+                Some(RObject::Symbol { name, .. }) => {
+                    let text = interner.symbol_name(*name).to_owned();
+                    interner.intern_string(&text)
+                }
+                _ => empty,
+            };
+            labels.push(label);
+            cursor = *cdr;
         }
+        return Ok(if labels.iter().all(|&v| v == empty) {
+            ValueId::NIL
+        } else {
+            heap.alloc(RObject::String(labels))
+        });
     }
+    if one_dimensional(heap, interner, obj)
+        && let Some(dn) = get_attrib(heap, interner, obj, "dimnames")
+        && let Some(RObject::List(items)) = heap.object(dn)
+        && let Some(&first) = items.first()
+    {
+        return Ok(first);
+    }
+    Ok(get_attrib(heap, interner, obj, "names").unwrap_or(ValueId::NIL))
 }
 
 fn names_target_length(heap: &Heap, obj: ValueId) -> usize {
@@ -274,72 +233,85 @@ pub fn names_assign_core(
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
     let value = normalize_names_value(heap, interner, obj, value, false)?;
-    // GNU's language-object names exactly: the call's node tags carry the
-    // names — assignment rewrites the pairlist tags in place, including the
-    // head node's tag. The head tag has no rendering effect in a normal
-    // call, but it is observable through names() and survives subsetting.
-    if value != ValueId::NIL
-        && let Some(RObject::Language { car, cdr, .. }) = heap.object(obj).cloned()
-    {
-        let names_vec: Vec<String> = match heap.object(value) {
-            Some(RObject::String(vals)) => vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect(),
-            _ => Vec::new(),
+    install_names(heap, interner, obj, value)
+}
+
+fn install_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    value: ValueId,
+) -> Result<ValueId, EvalError> {
+    if one_dimensional(heap, interner, obj) {
+        let labels = if value == ValueId::NIL {
+            value
+        } else {
+            heap.alloc(RObject::List(vec![value]))
         };
-        if !names_vec.is_empty() {
-            // Collect the argument cells in order.
-            let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
-            let mut cursor = cdr;
-            for _ in 0..10_000 {
-                if cursor == ValueId::NIL {
-                    break;
-                }
-                match heap.object(cursor) {
-                    Some(RObject::Pairlist { car, cdr: next, .. }) => {
-                        cells.push((*car, *next));
-                        cursor = *next;
-                    }
-                    _ => break,
-                }
-            }
-            // Rebuild the chain with tags assigned positionally exactly as
-            // GNU — names[1] tags the head node and argument positions read
-            // names shifted by one. Missing or NA entries are untagged.
-            let tag_for = |heap: &mut Heap, interner: &mut SymbolInterner, position: usize| {
-                let name = names_vec.get(position).map_or("", String::as_str);
-                if name.is_empty() || name == "\0NA" {
-                    ValueId::NIL
-                } else {
-                    let sym = interner.intern_symbol(name);
-                    heap.alloc(RObject::Symbol {
-                        name: sym,
-                        value: ValueId::UNBOUND,
-                        internal: ValueId::NIL,
-                    })
-                }
-            };
-            let mut chain = ValueId::NIL;
-            for (pos, (cell_car, cell_next)) in cells.iter().enumerate().rev() {
-                let _ = cell_next;
-                let cell_tag = tag_for(heap, interner, pos + 1);
-                chain = heap.alloc(RObject::Pairlist {
-                    car: *cell_car,
-                    cdr: chain,
-                    tag: cell_tag,
-                });
-            }
-            let head_tag = tag_for(heap, interner, 0);
-            let rebuilt = heap.alloc(RObject::Language {
-                car,
-                cdr: chain,
-                tag: head_tag,
-            });
-            return Ok(rebuilt);
+        return copy_with_attrib(heap, interner, obj, "dimnames", labels);
+    }
+    if !matches!(
+        heap.object(obj),
+        Some(RObject::Language { .. } | RObject::Pairlist { .. })
+    ) {
+        return copy_with_attrib(heap, interner, obj, "names", value);
+    }
+    // Tags belong to the cons cells. Rebuild the spine so aliases retain
+    // their original tags, including the operator tag on a call.
+    let mut cursor = obj;
+    let mut cells = Vec::new();
+    for _ in 0..names_target_length(heap, obj) {
+        let Some(RObject::Language { cdr, .. } | RObject::Pairlist { cdr, .. }) =
+            heap.object(cursor)
+        else {
+            break;
+        };
+        cells.push(cursor);
+        cursor = *cdr;
+    }
+    for (index, cell) in cells.into_iter().enumerate().rev() {
+        let text = match heap.object(value) {
+            Some(RObject::String(labels)) => labels
+                .get(index)
+                .map(|&v| interner.string_text(v))
+                .unwrap_or(""),
+            _ => "",
+        };
+        let tag = if text.is_empty() || text == "\0NA" {
+            ValueId::NIL
+        } else {
+            let text = text.to_owned();
+            let name = interner.intern_symbol(&text);
+            heap.alloc(RObject::Symbol {
+                name,
+                value: ValueId::UNBOUND,
+                internal: ValueId::NIL,
+            })
+        };
+        let mut body = heap
+            .object(cell)
+            .cloned()
+            .ok_or(EvalError::TypeError("invalid names target"))?;
+        if let RObject::Language {
+            cdr, tag: label, ..
+        }
+        | RObject::Pairlist {
+            cdr, tag: label, ..
+        } = &mut body
+        {
+            *cdr = cursor;
+            *label = tag;
+        }
+        let attrs = heap
+            .get(cell)
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL);
+        cursor = heap.alloc(body);
+        if let Some(slot) = heap.get_mut(cursor) {
+            slot.attrib = attrs;
         }
     }
-    copy_with_attrib(heap, interner, obj, "names", value)
+    Ok(cursor)
 }
 
 /// attr(x, "names") <- value follows GNU's lower-level namesgets path:
@@ -352,7 +324,7 @@ pub fn names_attr_assign_core(
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
     let value = normalize_names_value(heap, interner, obj, value, true)?;
-    copy_with_attrib(heap, interner, obj, "names", value)
+    install_names(heap, interner, obj, value)
 }
 
 /// `` `names<-` `` as a primitive: positional object and value.
@@ -411,7 +383,11 @@ pub(crate) fn squote_marks(heap: &Heap, interner: &mut SymbolInterner) -> (Strin
     (before, after)
 }
 
-fn squote_joined(heap: &Heap, interner: &mut SymbolInterner, names: &[String]) -> String {
+pub(super) fn squote_joined(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    names: &[String],
+) -> String {
     let (before, after) = squote_marks(heap, interner);
     names
         .iter()
@@ -597,71 +573,6 @@ pub fn attrib_replacement(
         return copy_with_attrib(heap, interner, operands[0], attr, ValueId::NIL)
             .map_err(RSignal::from);
     }
-    // GNU's array dimnames replacement exactly: the value is a list whose
-    // length may be short — missing tail elements pad as NULL — but never
-    // longer than dim; each non-NULL element coerces as.character, a
-    // zero-length element settling as NULL exactly as character(0) does.
-    if attr == "dimnames"
-        && operands[1] != ValueId::NIL
-        && let Some(dim_id) = get_attrib(heap, interner, operands[0], "dim")
-        && let Some(RObject::Integer(dims)) = heap.object(dim_id).cloned()
-    {
-        let Some(RObject::List(items)) = heap.object(operands[1]).cloned() else {
-            return Err(EvalError::Condition("'dimnames' must be a list".to_string()).into());
-        };
-        if items.len() > dims.len() {
-            return Err(EvalError::Condition(format!(
-                "length of 'dimnames' [{}] must match that of 'dims' [{}]",
-                items.len(),
-                dims.len()
-            ))
-            .into());
-        }
-        let mut padded = Vec::with_capacity(dims.len());
-        for (index, &extent) in dims.iter().enumerate() {
-            let mut element = items.get(index).copied().unwrap_or(ValueId::NIL);
-            if element != ValueId::NIL {
-                if !matches!(heap.object(element), Some(RObject::String(_))) {
-                    let texts = strings_of_value(heap, interner, element).map_err(RSignal::from)?;
-                    element = heap.alloc(RObject::String(texts));
-                }
-                let len = vector_length(heap, element).unwrap_or(0);
-                if len == 0 {
-                    element = ValueId::NIL;
-                } else if len != extent.max(0) as usize {
-                    return Err(EvalError::Condition(format!(
-                        "length of 'dimnames' [{}] not equal to array extent",
-                        index + 1
-                    ))
-                    .into());
-                }
-            }
-            padded.push(element);
-        }
-        let mut value = heap.alloc(RObject::List(padded));
-        // The dimnames list is itself a list object in GNU: its own
-        // attribute chain — notably names(dimnames(x)) used by array
-        // dimnames labels — survives validation and padding unchanged.
-        let mut cursor = heap
-            .get(operands[1])
-            .map_or(ValueId::NIL, |slot| slot.attrib);
-        for _ in 0..10_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
-            let parts = match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
-                _ => break,
-            };
-            if let Some(RObject::Symbol { name, .. }) = heap.object(parts.2) {
-                let attr_name = interner.symbol_name(*name).to_string();
-                value = copy_with_attrib(heap, interner, value, &attr_name, parts.0)
-                    .map_err(RSignal::from)?;
-            }
-            cursor = parts.1;
-        }
-        return copy_with_attrib(heap, interner, operands[0], attr, value).map_err(RSignal::from);
-    }
     // GNU's dimnames<-.data.frame discipline exactly — the frame never
     // carries the dimnames attribute; the assignment decomposes into
     // row.names and names, each element coerced as.character first.
@@ -706,7 +617,75 @@ pub fn attrib_replacement(
         return copy_with_attrib(heap, interner, with_rows, "names", cols_value)
             .map_err(RSignal::from);
     }
+    if attr == "dimnames" {
+        return set_dimnames(heap, interner, operands[0], operands[1]);
+    }
     copy_with_attrib(heap, interner, operands[0], attr, operands[1]).map_err(RSignal::from)
+}
+
+fn set_dimnames(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    value: ValueId,
+) -> EvalResult {
+    // GNU's array dimnames replacement exactly: the value is a list whose
+    // length may be short — missing tail elements pad as NULL — but never
+    // longer than dim; each non-NULL element coerces as.character, a
+    // zero-length element settling as NULL exactly as character(0) does.
+    if value != ValueId::NIL
+        && let Some(dim_id) = get_attrib(heap, interner, object, "dim")
+        && let Some(RObject::Integer(dims)) = heap.object(dim_id).cloned()
+    {
+        let Some(RObject::List(items)) = heap.object(value).cloned() else {
+            return Err(EvalError::Condition("'dimnames' must be a list".to_string()).into());
+        };
+        if items.is_empty() {
+            return copy_with_attrib(heap, interner, object, "dimnames", ValueId::NIL)
+                .map_err(RSignal::from);
+        }
+        if items.len() > dims.len() {
+            return Err(EvalError::Condition(format!(
+                "length of 'dimnames' [{}] must match that of 'dims' [{}]",
+                items.len(),
+                dims.len()
+            ))
+            .into());
+        }
+        let mut padded = Vec::with_capacity(dims.len());
+        for (index, &extent) in dims.iter().enumerate() {
+            let mut element = items.get(index).copied().unwrap_or(ValueId::NIL);
+            if element != ValueId::NIL {
+                if !matches!(heap.object(element), Some(RObject::String(_))) {
+                    let texts = strings_of_value(heap, interner, element).map_err(RSignal::from)?;
+                    element = heap.alloc(RObject::String(texts));
+                }
+                let len = vector_length(heap, element).unwrap_or(0);
+                if len == 0 {
+                    element = ValueId::NIL;
+                } else if len != extent.max(0) as usize {
+                    return Err(EvalError::Condition(format!(
+                        "length of 'dimnames' [{}] not equal to array extent",
+                        index + 1
+                    ))
+                    .into());
+                }
+            }
+            padded.push(element);
+        }
+        // Preserve labels on the dimension list, including unnamed margins.
+        let attrs = heap.get(value).map_or(ValueId::NIL, |slot| slot.attrib);
+        let validated = heap.alloc(RObject::List(padded));
+        if let Some(slot) = heap.get_mut(validated) {
+            slot.attrib = attrs;
+        }
+        return copy_with_attrib(heap, interner, object, "dimnames", validated)
+            .map_err(RSignal::from);
+    }
+    if value != ValueId::NIL {
+        return Err(EvalError::TypeError("'dimnames' applied to non-array").into());
+    }
+    copy_with_attrib(heap, interner, object, "dimnames", value).map_err(RSignal::from)
 }
 
 /// `class(x)`: the class attribute when present, otherwise GNU's implicit
@@ -885,20 +864,8 @@ pub fn rowcolnames_assign(
     rows: bool,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    // rownames<- on a data.frame writes the row.names attribute rather
-    // than manufacturing dimnames; GNU stores character labels here.
     if rows && data_frame_shape(heap, interner, operands[0]).is_some() {
-        let value = if matches!(
-            heap.object(operands[1]),
-            Some(RObject::String(_)) | Some(RObject::Nil)
-        ) {
-            operands[1]
-        } else {
-            let texts = strings_of_value(heap, interner, operands[1]).map_err(RSignal::from)?;
-            heap.alloc(RObject::String(texts))
-        };
-        return copy_with_attrib(heap, interner, operands[0], "row.names", value)
-            .map_err(RSignal::from);
+        return dataframe::set_row_names(heap, interner, operands[0], operands[1], caller_env);
     }
     // colnames<- on a data.frame writes the names attribute exactly as
     // GNU's synchronization discipline arranges — the frame's column
@@ -982,6 +949,9 @@ pub fn attr_primitive(
     let name = string_operand(heap, interner, which)
         .ok_or(EvalError::TypeError("attr name must be character"))?;
     let exact = matched[2].is_some_and(|v| logical_scalar(heap, v));
+    if name == "names" {
+        return raw_names(heap, interner, x);
+    }
     if let Some(v) = get_attrib(heap, interner, x, &name) {
         if name == "row.names"
             && let Some(materialized) = materialize_compact_row_names_attribute(heap, v)?
@@ -993,6 +963,12 @@ pub fn attr_primitive(
     if !exact && !name.is_empty() {
         let mut cursor = heap.get(x).map(|s| s.attrib).unwrap_or(ValueId::NIL);
         let mut matched_attr: Option<(String, ValueId)> = None;
+        if "names".starts_with(&name) && get_attrib(heap, interner, x, "names").is_none() {
+            let names = raw_names(heap, interner, x)?;
+            if names != ValueId::NIL {
+                matched_attr = Some(("names".to_owned(), names));
+            }
+        }
         let mut ambiguous = false;
         while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
             if let Some(RObject::Symbol { name: sym, .. }) = heap.object(tag) {
@@ -1008,6 +984,9 @@ pub fn attr_primitive(
             cursor = cdr;
         }
         if !ambiguous && let Some((matched_name, v)) = matched_attr {
+            if matched_name == "names" {
+                return raw_names(heap, interner, x);
+            }
             if matched_name == "row.names"
                 && let Some(materialized) = materialize_compact_row_names_attribute(heap, v)?
             {
@@ -1069,6 +1048,9 @@ pub fn attr_assign_primitive(
     if name == "names" {
         return names_attr_assign_core(heap, interner, x, value).map_err(RSignal::from);
     }
+    if name == "dimnames" {
+        return set_dimnames(heap, interner, x, value);
+    }
     // attr(x, "dim")<- is the same validated integer-coercing reshape as
     // dim<- in GNU, not a raw attribute write.
     if name == "dim" {
@@ -1096,6 +1078,13 @@ pub fn attributes_primitive(
         .unwrap_or(ValueId::NIL);
     let mut values: Vec<ValueId> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    if matches!(heap.object(operands[0]), Some(RObject::Pairlist { .. })) {
+        let tags = raw_names(heap, interner, operands[0])?;
+        if tags != ValueId::NIL {
+            names.push("names".to_string());
+            values.push(tags);
+        }
+    }
     let mut cursor = chain;
     for _ in 0..100_000 {
         if cursor == ValueId::NIL {
@@ -1108,7 +1097,9 @@ pub fn attributes_primitive(
         let (raw_value, next, tag) = parts;
         if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
             let text = interner.symbol_name(*name).to_string();
-            let value = if text == "row.names" {
+            let value = if text == "names" {
+                raw_names(heap, interner, operands[0])?
+            } else if text == "row.names" {
                 materialize_compact_row_names_attribute(heap, raw_value)?.unwrap_or(raw_value)
             } else {
                 raw_value

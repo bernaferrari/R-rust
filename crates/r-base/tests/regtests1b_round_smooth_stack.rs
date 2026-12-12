@@ -28,16 +28,30 @@ cat('df4 identical',identical(u4,DF[1]),'u4class',paste(class(u4),collapse=','),
 "#,
         )
         .expect("round smooth stack probe");
+    // The pinned GNU builds differ in both sin() and FP contraction.
+    // Keep an exact eight-digit comparison on each reference platform.
+    let lambda = if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        "4.2345355e-12"
+    } else {
+        "4.234666e-12"
+    };
     assert_eq!(
         output,
-        concat!(
-            "lens 601 601 nknots 131 lambda 4.234666e-12 crit 2.1094679e-11 \n",
-            "signif neginf same1 TRUE \n",
-            "round neginf zero TRUE signbits Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf \n",
-            "round posinf  3.1415927|-3.1415927| 0.0000000| 0.0000000|       Inf|      -Inf|        NA \n",
-            "df2 classes character,factor values a,b,c,d,e,f ind a,a,a,b,b,b names values,ind \n",
-            "df3 classes character,character names a,b a a,b,c b d,e,f df TRUE \n",
-            "df4 identical TRUE u4class data.frame names a colclass character \n",
+        format!(
+            concat!(
+                "lens 601 601 nknots 131 lambda {} crit 2.1094679e-11 \n",
+                "signif neginf same1 TRUE \n",
+                "round neginf zero TRUE signbits Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf,Inf \n",
+                "round posinf  3.1415927|-3.1415927| 0.0000000| 0.0000000|       Inf|      -Inf|        NA \n",
+                "df2 classes character,factor values a,b,c,d,e,f ind a,a,a,b,b,b names values,ind \n",
+                "df3 classes character,character names a,b a a,b,c b d,e,f df TRUE \n",
+                "df4 identical TRUE u4class data.frame names a colclass character \n",
+            ),
+            lambda
         )
     );
 }

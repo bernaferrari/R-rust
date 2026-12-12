@@ -308,6 +308,27 @@ pub fn signal_warning_conditional_newline(
     )
 }
 
+/// R helpers which explicitly request warning(..., call. = FALSE).
+pub(super) fn signal_warning_without_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &str,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    signal_warning_control(
+        heap,
+        interner,
+        text,
+        caller_env,
+        WarningControls {
+            condition_newline: false,
+            immediate: false,
+            no_break: false,
+            call_enabled: false,
+        },
+    )
+}
+
 /// warning()'s complete default-action controls exactly as GNU's
 /// call./immediate./noBreaks. lattice arranges. Internally generated
 /// warnings use immediate.=FALSE and call.=TRUE; the R-level primitive

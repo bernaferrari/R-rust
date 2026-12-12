@@ -1,3 +1,17 @@
    c1 c2
 r1  1  3
 r2  2  4
+list(names = c("a", "b"), dim = 2L)
+list(dim = 2L)
+list(dim = 2L, dimnames = list(c("x", "y")))
+c("x", "y")
+list(dim = 2L)
+'dimnames' applied to non-array
+c("", "a", "b")
+c("", "a", "b")
+pairlist(X = 1, 2)
+list(names = c("X", ""))
+1
+pairlist(a = 1, b = 2)
+NULL
+pairlist(1, 2)
