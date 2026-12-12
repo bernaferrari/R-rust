@@ -1,3 +1,6 @@
+as.character.default <- function(x,...) .Internal(as.vector(x, "character"))
+as.character.factor <- function(x,...) .Internal(asCharacterFactor(x))
+
 ## GNU verbatim from src/library/base/R/character.R — the substring
 ## closures own coercion, NULL-stop dropping, and recycling shape.
 substr <- function(x, start, stop)

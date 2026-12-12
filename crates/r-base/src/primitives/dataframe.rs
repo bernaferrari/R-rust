@@ -1,5 +1,56 @@
 use super::*;
 
+/// Unlike attr<-, copyDFattr mutates its output. Clone the pairlist spine
+/// but share its values, preserving compact row names and reference objects.
+pub(super) fn copy_df_attr(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    let actuals = raw_args(heap, args);
+    let mut operands = Vec::with_capacity(actuals.len());
+    for expr in actuals {
+        let value = eval(heap, interner, expr, caller_env)?;
+        operands.push(roots.protect(force_if_promise(heap, interner, value)?));
+    }
+    let &[source, dest] = operands.as_slice() else {
+        let n = operands.len();
+        let suffix = if n == 1 { "" } else { "s" };
+        return Err(EvalError::Condition(format!(
+            "{n} argument{suffix} passed to .Internal(copyDFattr) which requires 2"
+        ))
+        .into());
+    };
+    let (mut cursor, s4) = heap
+        .get(source)
+        .map_or((ValueId::NIL, false), |slot| (slot.attrib, slot.flags.s4));
+    let mut entries = Vec::new();
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        if entries.len() == heap.live_object_count() {
+            return Err(EvalError::TypeError("cyclic attribute list").into());
+        }
+        entries.push((car, tag));
+        cursor = cdr;
+    }
+    let mut attrib = ValueId::NIL;
+    for (car, tag) in entries.into_iter().rev() {
+        attrib = roots.protect(heap.alloc(RObject::Pairlist {
+            car,
+            cdr: attrib,
+            tag,
+        }));
+    }
+    if let Some(slot) = heap.get_mut(dest) {
+        // is.object derives the OBJECT bit from the class attribute.
+        slot.attrib = attrib;
+        slot.flags.s4 = s4;
+    }
+    Ok(dest)
+}
+
 /// GNU's `$<-.data.frame` row-count discipline exactly — exact lengths
 /// ride unchanged, divisor lengths recycle through the shared extraction,
 /// everything else rejecting with GNU's row-count error.
@@ -185,6 +236,52 @@ fn row_names_as_strings(
         }
         _ => None,
     }
+}
+
+/// With no column arguments the supplied labels determine the number
+/// of rows. This is data.frame's fixRN branch, not a replacement of
+/// existing labels, so it has its own length and duplicate diagnostics.
+fn empty_frame_labels(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    labels: ValueId,
+) -> EvalResult {
+    let labels = materialize_operand(heap, labels)?;
+    let integer = get_attrib(heap, interner, labels, "class").is_none()
+        && matches!(heap.object(labels), Some(RObject::Integer(_)));
+    if integer
+        && let Some(RObject::Integer(v)) = heap.object(labels)
+        && v.len() > 2
+        && v.iter().copied().eq(1..=v.len() as i32)
+    {
+        return Ok(heap.alloc(RObject::Integer(vec![
+            r_core::object::NA_INTEGER,
+            v.len() as i32,
+        ])));
+    }
+    let text = coerce_character(heap, interner, labels)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut reported = std::collections::HashSet::new();
+    let mut duplicates = Vec::new();
+    if let Some(RObject::String(names)) = heap.object(text) {
+        for &name in names {
+            let name = interner.string_text(name);
+            if name == "\0NA" {
+                return Err(EvalError::TypeError("row names contain missing values").into());
+            }
+            if !seen.insert(name) && reported.insert(name) {
+                duplicates.push(name);
+            }
+        }
+    }
+    if !duplicates.is_empty() {
+        return Err(EvalError::Condition(format!(
+            "duplicate row.names: {}",
+            duplicates.join(", ")
+        ))
+        .into());
+    }
+    Ok(if integer { labels } else { text })
 }
 
 fn duplicate_string_label(values: &[String]) -> bool {
@@ -619,12 +716,18 @@ pub fn data_frame_primitive(
         let names_obj = heap.alloc(RObject::String(Vec::new()));
         let with_names =
             copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)?;
-        let rows_vec: Vec<i32> = if row_hint == 0 {
-            Vec::new()
+        let rows_obj = if argument_index == 0
+            && let Some(labels) = row_names_arg
+        {
+            empty_frame_labels(heap, interner, labels)?
+        } else if row_hint == 0 {
+            heap.alloc(RObject::Integer(Vec::new()))
         } else {
-            vec![r_core::object::NA_INTEGER, -(row_hint as i32)]
+            heap.alloc(RObject::Integer(vec![
+                r_core::object::NA_INTEGER,
+                -(row_hint as i32),
+            ]))
         };
-        let rows_obj = heap.alloc(RObject::Integer(rows_vec));
         let with_rows = copy_with_attrib(heap, interner, with_names, "row.names", rows_obj)
             .map_err(RSignal::from)?;
         let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("data.frame")]));

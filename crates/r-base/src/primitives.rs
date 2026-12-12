@@ -32,6 +32,7 @@ pub use attributes::{
 };
 
 mod bytecode;
+mod cholesky;
 mod rd;
 
 mod coercion;
@@ -62,8 +63,8 @@ pub use connections::{
     file_primitive, file_remove_primitive, file_rename_primitive, gzcon_primitive, is_connection,
     isopen_primitive, mem_compress_primitive, mem_decompress_primitive, open_file_connection,
     pipe_primitive, rawconnection_primitive, rawconnectionvalue_primitive, read_dcf_primitive,
-    read_fwf_primitive, readbin_primitive, readchar_primitive, readlines_primitive, scalar_usize,
-    scan_primitive, sink_primitive, standard_connection_primitive, with_conn, writebin_primitive,
+    readbin_primitive, readchar_primitive, readlines_primitive, scalar_usize, scan_primitive,
+    sink_primitive, standard_connection_primitive, with_conn, writebin_primitive,
     writechar_primitive, writelines_primitive,
 };
 
@@ -330,9 +331,9 @@ use primitive_ids::{
     FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK, FILTER_FN, FIND_FN,
     FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL, FORMALS,
     FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO, GCTORTURE,
-    GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD, GETTEXT,
-    GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREPRAW, GREY_FN,
-    GRID_FN, GSUB, GT, GZCON, GZFILE, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL,
+    GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETTEXT, GETWD, GL,
+    GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREPRAW, GREY_FN, GRID_FN,
+    GSUB, GT, GZCON, GZFILE, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL,
     IDENTITY_FN, IDIV, IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE,
     INTERNAL, INTERRUPTS_SUSPENDED, INTERSECT, INTTOUTF8, INVISIBLE, INVOKE_RESTART, IQR_FN,
     IS_ARRAY, IS_ATOMIC, IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN,
@@ -361,11 +362,11 @@ use primitive_ids::{
     QCAUCHY, QCHISQ, QEXP, QF, QGAMMA, QGEOM, QHYPER, QNBINOM, QNORM, QPOIS, QR_APPLY, QR_FACTOR,
     QSORT, QT, QUANTILE, QUNIF, QUOTE, QWEIBULL, R_VERSION_FN, R2DTABLE, RADIXSORT, RAINBOW,
     RANGE_FN, RANK_FN, RASTER_IMAGE, RAW_CTOR, RAWCONNECTION, RAWCONNECTION_VALUE, RAWTOCHAR,
-    RBETA, RBIND, RBINOM, RCAUCHY, RCHISQ, RE_C, READ_FWF, READ_RDS, READBIN, READCHAR, READLINES,
-    RECT_FN, REDUCE_FN, REG_FINALIZER, REGEXEC, REGEXPR, RELEVEL, REP, REP_INT, REP_LEN, REPEAT,
-    REQUIRE, RESTART_DESCRIPTION, RETRACEMEM, RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV,
-    RGEOM, RHYPER, RLNORM, RLOGIS, RM, RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES,
-    ROW_NAMES_SET, ROWMEANS, ROWNAMES, ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE,
+    RBETA, RBIND, RBINOM, RCAUCHY, RCHISQ, RE_C, READ_RDS, READBIN, READCHAR, READLINES, RECT_FN,
+    REDUCE_FN, REG_FINALIZER, REGEXEC, REGEXPR, RELEVEL, REP, REP_INT, REP_LEN, REPEAT, REQUIRE,
+    RESTART_DESCRIPTION, RETRACEMEM, RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM,
+    RHYPER, RLNORM, RLOGIS, RM, RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET,
+    ROWMEANS, ROWNAMES, ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE,
     RPORT_ISNAMESPACELOADED, RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION,
     RSMIRNOV, RT, RUG_FN, RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAPPLY, SAVE, SAVE_RDS, SCAN, SD,
     SEARCH_FN, SEARCHPATHS, SEGMENTS_FN, SEQ, SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE,
@@ -1294,7 +1295,6 @@ fn call_delegated_primitive(
         CHAREXPAND => charexpand_primitive(heap, interner, args, caller_env),
         DATAMATRIX => datamatrix_primitive(heap, interner, args, caller_env),
         ALIST => alist_primitive(heap, interner, args, caller_env),
-        READ_FWF => read_fwf_primitive(heap, interner, args, caller_env),
         TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id, args, caller_env),
         CHARTR => chartr_primitive(heap, interner, args, caller_env),
         TRIMWS => trimws_primitive(heap, interner, args, caller_env),
@@ -1957,6 +1957,11 @@ fn call_primitive_cold(
                                         heap, interner, op, inner_args, caller_env,
                                     );
                                 }
+                                "asCharacterFactor" => {
+                                    return coercion::as_character_factor_internal(
+                                        heap, interner, *expr, inner_args, caller_env,
+                                    );
+                                }
                                 "readDCF" => {
                                     return read_dcf_primitive(
                                         heap, interner, inner_args, caller_env,
@@ -2131,6 +2136,11 @@ fn call_primitive_cold(
                                         heap, interner, con, false,
                                     )?);
                                 }
+                                "copyDFattr" => {
+                                    return dataframe::copy_df_attr(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "shortRowNames" => {
                                     let v = eval_args(heap, interner, inner_args, caller_env, 2)?;
                                     let rn = get_attrib(heap, interner, v[0], "row.names")
@@ -2279,6 +2289,11 @@ fn call_primitive_cold(
                                 "rportGrid" => {
                                     return r_graphics::grid_device(
                                         heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "La_chol" | "La_chol2inv" => {
+                                    return cholesky::internal(
+                                        heap, interner, &head, inner_args, caller_env,
                                     );
                                 }
                                 "La_dgecon" => {
@@ -3164,51 +3179,6 @@ fn call_primitive_cold(
         STORAGE_MODE_ASSIGN => types::storage_mode_assign_builtin(heap, interner, args, caller_env),
         USEMETHOD => usemethod_primitive(heap, interner, args, caller_env),
         NEXTMETHOD => nextmethod_primitive(heap, interner, args, caller_env),
-        GETS3METHOD => {
-            let slots = bind_formals(
-                heap,
-                interner,
-                args,
-                caller_env,
-                &["f", "class", "optional", "envir"],
-            )?;
-            let generic = slots[0]
-                .and_then(|v| string_operand(heap, interner, v))
-                .ok_or(EvalError::TypeError("invalid generic name"))?;
-            let class = slots[1]
-                .and_then(|v| string_operand(heap, interner, v))
-                .ok_or(EvalError::TypeError("invalid class name"))?;
-            let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-            if let Some((_, binding)) =
-                r_core::env::lookup(heap, slots[3].unwrap_or(caller_env), sym)
-            {
-                return force_if_promise(heap, interner, binding.value);
-            }
-            // GNU's namespace-era lookup consults the generic-home package's
-            // registered S3 methods table as well as the ordinary lexical
-            // search path. Registered methods are commonly non-exported, so
-            // they are correctly absent from package:<pkg> while remaining
-            // available through getS3method. The baked namespace initializer
-            // populates these tables before fragments overwrite them and the
-            // post-bootstrap refresh copies the rehomed implementation.
-            let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
-            let namespaces: Vec<ValueId> =
-                heap.packages.package_registry.values().copied().collect();
-            for namespace in namespaces {
-                let Some(table_binding) = r_core::env::lookup_in_frame(heap, namespace, table_sym)
-                else {
-                    continue;
-                };
-                let table = force_if_promise(heap, interner, table_binding.value)?;
-                if let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym) {
-                    return force_if_promise(heap, interner, binding.value);
-                }
-            }
-            if slots[2].is_some_and(|v| logical_scalar(heap, v)) {
-                return Ok(ValueId::NIL);
-            }
-            Err(EvalError::Condition(format!("S3 method '{generic}.{class}' not found")).into())
-        }
         ORDER_FN => order_internal_primitive(heap, interner, args, caller_env),
         SORTED_FPASS => sorted_fpass_primitive(heap, interner, args, caller_env),
         QSORT => qsort_internal_primitive(heap, interner, args, caller_env),
@@ -3345,21 +3315,18 @@ fn call_primitive_cold(
         RM => environment::rm_builtin(heap, interner, args, caller_env),
         AS_VECTOR => coercion::as_vector_builtin(heap, interner, args, caller_env),
         AS_CHARACTER => {
-            let probe = dispatch_or_eval_probe(heap, interner, "as.character", args, caller_env)?;
+            let probe = dispatch::probe_primitive_methods(
+                heap,
+                interner,
+                "as.character",
+                args,
+                caller_env,
+                Some(AS_CHARACTER),
+            )?;
             if let Some(dispatched) = probe.dispatched {
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
-            if let Some(dispatched) = s4::dispatch_primitive(
-                heap,
-                interner,
-                AS_CHARACTER,
-                operands[0],
-                probe.promised_args,
-                caller_env,
-            )? {
-                return Ok(dispatched);
-            }
             if let Some(dispatched) =
                 coerce_s3_method(heap, interner, "as.character", operands[0], caller_env)
             {
@@ -3999,7 +3966,6 @@ fn call_primitive_cold(
         ALIST => alist_primitive(heap, interner, args, caller_env),
         SAVE_RDS => save_rds_primitive(heap, interner, args, caller_env),
         READ_RDS => read_rds_primitive(heap, interner, args, caller_env),
-        READ_FWF => read_fwf_primitive(heap, interner, args, caller_env),
         TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id, args, caller_env),
         CHARTR => chartr_primitive(heap, interner, args, caller_env),
         TRIMWS => trimws_primitive(heap, interner, args, caller_env),

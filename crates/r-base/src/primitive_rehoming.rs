@@ -102,16 +102,7 @@ pub const STATS: &[&str] = &[
     "xtabs",
 ];
 
-pub const UTILS: &[&str] = &[
-    "capture.output",
-    "data",
-    "find",
-    "getS3method",
-    "head",
-    "methods",
-    "read.fwf",
-    "tail",
-];
+pub const UTILS: &[&str] = &["capture.output", "data", "find", "head", "methods", "tail"];
 
 pub const GRAPHICS: &[&str] = &[
     "abline",

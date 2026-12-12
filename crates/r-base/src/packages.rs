@@ -1246,9 +1246,22 @@ fn populate_base_rlevel_s3_methods(heap: &mut Heap, interner: &mut SymbolInterne
     let home = heap.packages.base_namespace_id.unwrap_or(base);
     let table = ensure_base_s3_table(heap, interner, home);
     for method in [
+        "anyDuplicated.array",
+        "anyDuplicated.data.frame",
+        "anyDuplicated.default",
+        "anyDuplicated.matrix",
+        "duplicated.array",
+        "duplicated.data.frame",
+        "duplicated.default",
+        "duplicated.matrix",
+        "unique.data.frame",
+        "unique.default",
         "conditionCall.condition",
         "conditionMessage.condition",
         "as.character.condition",
+        "as.character.default",
+        "as.character.factor",
+        "summary.default",
         "as.character.error",
         "print.condition",
         "pretty.default",

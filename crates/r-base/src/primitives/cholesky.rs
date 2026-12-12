@@ -1,0 +1,466 @@
+//! Pure Rust implementations of the real upper-triangle LAPACK operations
+//! used by base/R/chol.R. Matrices use R's column-major storage throughout.
+use super::*;
+use r_core::object::{NA_INTEGER, NA_REAL_BITS};
+use r_core::prim::{eval_args_rooted, vector_length};
+
+pub(super) fn internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let args = splice_internal_dots(heap, interner, args, caller);
+    roots.protect(args);
+    let count = raw_args(heap, args).len();
+    // .Internal evaluates even surplus arguments before checking arity.
+    let values = eval_args_rooted(heap, interner, args, caller, count, &roots)?;
+    let answer = match (name, values.as_slice()) {
+        ("La_chol", &[a, pivot, tol]) => chol(heap, interner, caller, a, pivot, tol),
+        ("La_chol2inv", &[a, size]) => chol2inv(heap, interner, caller, a, size),
+        _ => {
+            let noun = if count == 1 { "argument" } else { "arguments" };
+            let expected = if name == "La_chol" { 3 } else { 2 };
+            Err(EvalError::Condition(format!(
+                "{count} {noun} passed to .Internal({name}) which requires {expected}"
+            ))
+            .into())
+        }
+    };
+    if matches!(answer, Err(RSignal::Error(_))) && heap.conditions.error_call == ValueId::NIL {
+        let call = r_core::apply::condition_call(heap, interner);
+        r_core::eval::set_error_call(heap, interner, call);
+    }
+    if answer.is_ok() {
+        heap.eval.visible = true;
+    }
+    answer
+}
+
+fn invalid_matrix() -> RSignal {
+    EvalError::Condition("'a' must be a numeric matrix".into()).into()
+}
+
+fn dimensions(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    a: ValueId,
+) -> Result<(usize, usize), RSignal> {
+    let dim = get_attrib(heap, interner, a, "dim").ok_or_else(invalid_matrix)?;
+    let Some(RObject::Integer(dims)) = heap.object(dim) else {
+        return Err(EvalError::Condition("non-integer dims".into()).into());
+    };
+    let &[rows, cols] = dims.as_slice() else {
+        return Err(invalid_matrix());
+    };
+    let rows = usize::try_from(rows).map_err(|_| invalid_matrix())?;
+    let cols = usize::try_from(cols).map_err(|_| invalid_matrix())?;
+    let len = rows.checked_mul(cols).ok_or_else(invalid_matrix)?;
+    if vector_length(heap, a) != Some(len) {
+        return Err(invalid_matrix());
+    }
+    Ok((rows, cols))
+}
+
+#[derive(Default)]
+struct Coercion {
+    invalid: bool,
+    imaginary: bool,
+    range: bool,
+}
+
+impl Coercion {
+    // Lapack.c uses asReal/asInteger, which read only the first element.
+    fn read(&mut self, heap: &Heap, interner: &SymbolInterner, value: ValueId, i: usize) -> f64 {
+        let na = f64::from_bits(NA_REAL_BITS);
+        match heap.object(value) {
+            Some(RObject::Real(x)) => x.get(i).copied().unwrap_or(na),
+            Some(RObject::Integer(x) | RObject::Logical(x)) => match x.get(i) {
+                Some(&v) if v != NA_INTEGER => f64::from(v),
+                _ => na,
+            },
+            Some(RObject::Raw(x)) => x.get(i).map_or(na, |&v| f64::from(v)),
+            Some(RObject::Complex(x)) => match x.get(i) {
+                Some(z) if !z.r.is_nan() && !z.i.is_nan() => {
+                    self.imaginary |= z.i != 0.0;
+                    z.r
+                }
+                _ => na,
+            },
+            Some(RObject::String(x)) => {
+                let Some(&v) = x.get(i) else {
+                    return na;
+                };
+                let text = interner.string_text(v);
+                if text == "\0NA" || text.trim().is_empty() {
+                    return na;
+                }
+                parse_gnu_double(text).unwrap_or_else(|| {
+                    self.invalid = true;
+                    na
+                })
+            }
+            _ => na,
+        }
+    }
+
+    fn warn(
+        self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        caller: ValueId,
+    ) -> Result<(), RSignal> {
+        for (present, message) in [
+            (self.invalid, "NAs introduced by coercion"),
+            (self.range, "NAs introduced by coercion to integer range"),
+            (self.imaginary, "imaginary parts discarded in coercion"),
+        ] {
+            if present {
+                signal_warning(heap, interner, message, caller)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn integer(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    value: ValueId,
+) -> Result<i32, RSignal> {
+    let mut coercion = Coercion::default();
+    let x = coercion.read(heap, interner, value, 0);
+    let out = if x.is_nan() {
+        NA_INTEGER
+    } else if x <= f64::from(i32::MIN) || x >= 2147483648.0 {
+        coercion.range = true;
+        NA_INTEGER
+    } else {
+        x as i32
+    };
+    coercion.warn(heap, interner, caller)?;
+    Ok(out)
+}
+
+fn real_data(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    a: ValueId,
+) -> Result<Vec<f64>, RSignal> {
+    let len = vector_length(heap, a).ok_or_else(invalid_matrix)?;
+    heap.check_allocation(len, size_of::<f64>())?;
+    let mut coercion = Coercion::default();
+    let data = match heap.object(a) {
+        Some(RObject::Real(data)) => data.clone(),
+        Some(RObject::List(items)) => {
+            let mut data = Vec::with_capacity(len);
+            for &item in items {
+                if vector_length(heap, item).unwrap_or(0) > 1
+                    || matches!(heap.object(item), Some(RObject::List(_)))
+                {
+                    return Err(EvalError::Condition(
+                        "'list' object cannot be coerced to type 'double'".into(),
+                    )
+                    .into());
+                }
+                data.push(coercion.read(heap, interner, item, 0));
+            }
+            data
+        }
+        _ => (0..len)
+            .map(|i| coercion.read(heap, interner, a, i))
+            .collect(),
+    };
+    coercion.warn(heap, interner, caller)?;
+    Ok(data)
+}
+
+// DPOTRF2: factor the leading block, solve U11' U12 = A12, then
+// subtract U12' U12 before factoring the trailing block. The failing
+// minor is reported in the original matrix's one-based coordinates.
+fn factor(heap: &Heap, a: &mut [f64], n: usize, start: usize, end: usize) -> Result<(), RSignal> {
+    if end - start == 1 {
+        let d = &mut a[start * (n + 1)];
+        if *d <= 0.0 || d.is_nan() {
+            return Err(EvalError::Condition(format!(
+                "the leading minor of order {} is not positive",
+                start + 1
+            ))
+            .into());
+        }
+        *d = d.sqrt();
+        return Ok(());
+    }
+    let mid = start + (end - start) / 2;
+    factor(heap, a, n, start, mid)?;
+    for j in mid..end {
+        heap.check_numerical_limits()?;
+        for i in start..mid {
+            let mut x = a[i + j * n];
+            for k in start..i {
+                x -= a[k + i * n] * a[k + j * n];
+            }
+            a[i + j * n] = x / a[i + i * n];
+        }
+    }
+    for j in mid..end {
+        heap.check_numerical_limits()?;
+        for i in mid..=j {
+            let dot = (start..mid)
+                .map(|k| a[k + i * n] * a[k + j * n])
+                .sum::<f64>();
+            a[i + j * n] -= dot;
+        }
+    }
+    factor(heap, a, n, mid, end)
+}
+
+// DPSTF2 swaps only the referenced upper triangle, including previously
+// computed rows. A nonsymmetric lower triangle must never enter a pivot.
+fn pivoted(heap: &Heap, a: &mut [f64], n: usize, tol: f64) -> Result<(Vec<i32>, usize), RSignal> {
+    // Account for the factor's owned buffer along with both work vectors.
+    heap.check_allocation(n, (n + 1) * size_of::<f64>() + size_of::<i32>())?;
+    let mut order: Vec<_> = (1..=n as i32).collect();
+    let mut sums = vec![0.0; n];
+    let mut stop = tol;
+    for j in 0..n {
+        heap.check_numerical_limits()?;
+        let mut best = j;
+        let mut diag = f64::NAN;
+        for i in j..n {
+            if j > 0 {
+                let x = a[j - 1 + i * n];
+                sums[i] += x * x;
+            }
+            let d = a[i + i * n] - sums[i];
+            if i == j || d > diag || (j > 0 && diag.is_nan() && !d.is_nan()) {
+                diag = d;
+                best = i;
+            }
+        }
+        // The first pivot is tested against zero, even for user tolerance.
+        let threshold = if j == 0 { 0.0 } else { stop };
+        if diag.is_nan() || diag <= threshold {
+            for col in j..n {
+                a[col * n + j..=col * n + col].fill(0.0);
+            }
+            return Ok((order, j));
+        }
+        if j == 0 && tol < 0.0 {
+            stop = n as f64 * (f64::EPSILON / 2.0) * diag;
+        }
+        if best != j {
+            a[best + best * n] = a[j + j * n];
+            for i in 0..j {
+                a.swap(i + j * n, i + best * n);
+            }
+            for i in j + 1..best {
+                a.swap(j + i * n, i + best * n);
+            }
+            for i in best + 1..n {
+                a.swap(j + i * n, best + i * n);
+            }
+            sums.swap(j, best);
+            order.swap(j, best);
+        }
+        let root = diag.sqrt();
+        a[j + j * n] = root;
+        for i in j + 1..n {
+            let dot = (0..j).map(|k| a[k + j * n] * a[k + i * n]).sum::<f64>();
+            a[j + i * n] = (a[j + i * n] - dot) * root.recip();
+        }
+    }
+    Ok((order, n))
+}
+
+fn permute_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    attrs: ValueId,
+    order: &[i32],
+) -> EvalResult {
+    let Some(names) = get_attrib(heap, interner, attrs, "dimnames") else {
+        return Ok(attrs);
+    };
+    let Some(RObject::List(dn)) = heap.object(names) else {
+        return Ok(attrs);
+    };
+    let Some(&cols) = dn.get(1) else {
+        return Ok(attrs);
+    };
+    let Some(RObject::String(labels)) = heap.object(cols) else {
+        return Ok(attrs);
+    };
+    if labels.len() != order.len() {
+        return Err(invalid_matrix());
+    }
+    let labels = order.iter().map(|&i| labels[i as usize - 1]).collect();
+    let mut dn = dn.clone();
+    let replacement = heap.alloc(RObject::String(labels));
+    copy_shallow_attributes(heap, cols, replacement);
+    dn[1] = replacement;
+    let new_names = heap.alloc(RObject::List(dn));
+    copy_shallow_attributes(heap, names, new_names);
+    Ok(copy_with_attrib(
+        heap, interner, attrs, "dimnames", new_names,
+    )?)
+}
+
+fn chol(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    a: ValueId,
+    pivot: ValueId,
+    tol: ValueId,
+) -> EvalResult {
+    let (m, n) = dimensions(heap, interner, a)?;
+    let mut data = real_data(heap, interner, caller, a)?;
+    if m != n {
+        return Err(EvalError::Condition("'a' must be a square matrix".into()).into());
+    }
+    if n == 0 {
+        return Err(EvalError::Condition("'a' must have dims > 0".into()).into());
+    }
+    for col in 0..n {
+        data[col * n + col + 1..(col + 1) * n].fill(0.0);
+    }
+    // Build metadata separately so adding each attribute does not clone
+    // the entire factor. List-to-real coercion drops the input attributes.
+    let mut attrs = heap.alloc(RObject::Real(Vec::new()));
+    if !matches!(heap.object(a), Some(RObject::List(_))) {
+        copy_shallow_attributes(heap, a, attrs);
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(attrs);
+    match integer(heap, interner, caller, pivot)? {
+        0 => factor(heap, &mut data, n, 0, n)?,
+        1 => {
+            let mut coercion = Coercion::default();
+            let tol = coercion.read(heap, interner, tol, 0);
+            coercion.warn(heap, interner, caller)?;
+            let (order, rank) = pivoted(heap, &mut data, n, tol)?;
+            if rank < n {
+                signal_warning(
+                    heap,
+                    interner,
+                    "the matrix is either rank-deficient or not positive definite",
+                    caller,
+                )?;
+            }
+            attrs = permute_names(heap, interner, attrs, &order)?;
+            let piv = heap.alloc(RObject::Integer(order));
+            attrs = copy_with_attrib(heap, interner, attrs, "pivot", piv)?;
+            let rank = heap.alloc(RObject::Integer(vec![rank as i32]));
+            attrs = copy_with_attrib(heap, interner, attrs, "rank", rank)?;
+        }
+        _ => return Err(EvalError::Condition("invalid 'pivot' value".into()).into()),
+    }
+    let result = heap.alloc(RObject::Real(data));
+    copy_shallow_attributes(heap, attrs, result);
+    let s4 = heap.get(a).is_some_and(|slot| slot.flags.s4);
+    if let Some(slot) = heap.get_mut(result) {
+        slot.flags.s4 = s4;
+    }
+    Ok(result)
+}
+
+fn chol2inv(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    a: ValueId,
+    size: ValueId,
+) -> EvalResult {
+    let size = integer(heap, interner, caller, size)?;
+    if size < 1 {
+        return Err(
+            EvalError::Condition("'size' argument must be a positive integer".into()).into(),
+        );
+    }
+    let n = size as usize;
+    let scalar = n == 1
+        && matrix_rows_cols(heap, interner, a).is_none()
+        && matches!(heap.object(a), Some(RObject::Real(x)) if !x.is_empty());
+    let (rows, cols) = if scalar {
+        (1, 1)
+    } else {
+        dimensions(heap, interner, a)?
+    };
+    // Coercion warnings precede the size diagnostics, even when the
+    // requested leading block will ultimately be rejected.
+    let converted = if matches!(heap.object(a), Some(RObject::Real(_))) {
+        None
+    } else {
+        Some(real_data(heap, interner, caller, a)?)
+    };
+    if n > cols {
+        return Err(EvalError::Condition(format!("'size' cannot exceed ncol(x) = {cols}")).into());
+    }
+    if n > rows {
+        return Err(EvalError::Condition(format!("'size' cannot exceed nrow(x) = {rows}")).into());
+    }
+    // The checked matrix dimensions bound this square on 32-bit targets.
+    let work = (n * n)
+        .checked_add(converted.as_ref().map_or(0, Vec::len))
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(work, size_of::<f64>())?;
+    let mut data = vec![0.0; n * n];
+    let input = match (converted.as_ref(), heap.object(a)) {
+        (Some(x), _) | (None, Some(RObject::Real(x))) => x,
+        _ => return Err(invalid_matrix()),
+    };
+    for j in 0..n {
+        if input[j + j * rows] == 0.0 {
+            let i = j + 1;
+            return Err(EvalError::Condition(format!(
+                "element ({i}, {i}) is zero, so the inverse cannot be computed"
+            ))
+            .into());
+        }
+        data[j * n..=j * n + j].copy_from_slice(&input[j * rows..=j * rows + j]);
+    }
+    drop(converted);
+    invert(heap, &mut data, n)?;
+    let dim = heap.alloc(RObject::Integer(vec![size, size]));
+    let empty = heap.alloc(RObject::Real(Vec::new()));
+    let attrs = copy_with_attrib(heap, interner, empty, "dim", dim)?;
+    let out = heap.alloc(RObject::Real(data));
+    copy_shallow_attributes(heap, attrs, out);
+    Ok(out)
+}
+
+// DPOTRI first inverts U (DTRTI2), then forms U^-1 U^-T (DLAUU2).
+// Both operations overwrite the upper triangle in increasing column order.
+fn invert(heap: &Heap, a: &mut [f64], n: usize) -> Result<(), RSignal> {
+    for j in 0..n {
+        heap.check_numerical_limits()?;
+        let d = a[j + j * n].recip();
+        a[j + j * n] = d;
+        for k in 0..j {
+            let x = a[k + j * n];
+            if x != 0.0 {
+                for i in 0..k {
+                    a[i + j * n] += x * a[i + k * n];
+                }
+                a[k + j * n] *= a[k + k * n];
+            }
+        }
+        for i in 0..j {
+            a[i + j * n] *= -d;
+        }
+    }
+    for j in 0..n {
+        heap.check_numerical_limits()?;
+        for i in 0..=j {
+            let dot = (j..n).map(|k| a[i + k * n] * a[j + k * n]).sum::<f64>();
+            a[i + j * n] = dot;
+            a[j + i * n] = dot;
+        }
+    }
+    Ok(())
+}

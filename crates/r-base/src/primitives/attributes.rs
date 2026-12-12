@@ -204,22 +204,32 @@ fn normalize_names_value(
     interner: &mut SymbolInterner,
     obj: ValueId,
     value: ValueId,
-    attr_pairlist: bool,
+    via_attribute: bool,
 ) -> Result<ValueId, EvalError> {
     if value == ValueId::NIL {
         return Ok(value);
     }
     let target_len = names_target_length(heap, obj);
-    let value = if attr_pairlist && matches!(heap.object(value), Some(RObject::Pairlist { .. })) {
-        attr_pairlist_names_value(heap, interner, value, target_len)?
-    } else if !matches!(heap.object(value), Some(RObject::String(_))) {
-        match coerce_character(heap, interner, value) {
+    let value = match heap.object(value) {
+        Some(RObject::Pairlist { .. }) if via_attribute => {
+            attr_pairlist_names_value(heap, interner, value, target_len)?
+        }
+        // names<- uses as.character, which drops attributes on the labels.
+        // attr(x, "names") <- value retains them. Never change the RHS alias.
+        Some(RObject::String(labels))
+            if !via_attribute
+                && heap
+                    .get(value)
+                    .is_some_and(|slot| slot.attrib != ValueId::NIL) =>
+        {
+            heap.alloc(RObject::String(labels.clone()))
+        }
+        Some(RObject::String(_)) => value,
+        _ => match coerce_character(heap, interner, value) {
             Ok(value) => value,
             Err(RSignal::Error(error)) => return Err(error),
             Err(_) => return Err(EvalError::TypeError("invalid names")),
-        }
-    } else {
-        value
+        },
     };
     pad_or_check_names(heap, interner, value, target_len)
 }
@@ -1034,6 +1044,17 @@ pub fn attr_assign_primitive(
     }
     let value = if name == "class" {
         validate_class_value(heap, interner, x, value, false)?
+    } else if name == "row.names"
+        && let Some(RObject::Integer(rows)) = heap.object(value)
+        && rows.len() > 2
+        && rows.iter().copied().eq(1..=rows.len() as i32)
+    {
+        // Explicit 1:n row names use a positive compact length. Keep
+        // automatic (negative) encodings and one- or two-row values intact.
+        heap.alloc(RObject::Integer(vec![
+            r_core::object::NA_INTEGER,
+            rows.len() as i32,
+        ]))
     } else {
         value
     };

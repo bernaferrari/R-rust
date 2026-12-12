@@ -472,7 +472,6 @@ pub fn primitive_names() -> &'static [&'static str] {
         "find",
         "UseMethod",
         "NextMethod",
-        "getS3method",
         "emptyenv",
         "as.integer",
         "as.numeric",
@@ -788,7 +787,6 @@ pub fn primitive_names() -> &'static [&'static str] {
         "system2",
         "with",
         "lengths",
-        "read.fwf",
         "saveRDS",
         "readRDS",
         "gc",
@@ -1226,7 +1224,6 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "system2" => Some(SYSTEM2),
         "with" => Some(WITH),
         "lengths" => Some(LENGTHS),
-        "read.fwf" => Some(READ_FWF),
         "gc" => Some(GC_FN),
         ".rbg_serialize" => Some(SERIALIZE),
         ".rbg_unserialize" => Some(UNSERIALIZE),
@@ -1674,7 +1671,6 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "find" => Some(FIND_FN),
         "UseMethod" => Some(USEMETHOD),
         "NextMethod" => Some(NEXTMETHOD),
-        "getS3method" => Some(GETS3METHOD),
         "emptyenv" => Some(EMPTYENV),
         "as.integer" => Some(AS_INTEGER),
         "as.numeric" => Some(AS_NUMERIC),
@@ -2348,6 +2344,7 @@ pub fn builtins_primitive(
     /// itself among them — disjoint from the primitive arithmetic surface.
     const INTERNALS: &[&str] = &[
         "builtins",
+        "copyDFattr",
         "eval",
         "substitute",
         "sys.calls",
@@ -2356,6 +2353,7 @@ pub fn builtins_primitive(
         "sys.parent",
         "browser",
         "traceback",
+        "asCharacterFactor",
         "gc",
     ];
     let names: Vec<String> = if internal_only {

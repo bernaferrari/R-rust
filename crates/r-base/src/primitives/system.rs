@@ -1750,7 +1750,7 @@ pub(super) fn file_access_builtin(
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
-fn virtual_dir_exists(heap: &Heap, path: &str) -> bool {
+pub(super) fn virtual_dir_exists(heap: &Heap, path: &str) -> bool {
     if r_core::vfile::browser_dir_exists(heap, path) {
         return true;
     }

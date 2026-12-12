@@ -2,7 +2,8 @@
 # and as.is factor conversion.
 type.convert <- function(x, ...) UseMethod("type.convert")
 type.convert.default <- function(x, na.strings = "NA", as.is = FALSE, dec = ".",
-                                 numerals = c("allow.loss", "warn.loss", "no.loss"), ...) {
+                                 numerals = c("allow.loss", "warn.loss", "no.loss"),
+                                 tryLogical = TRUE, ...) {
     if (!is.character(x)) return(x)
     numerals <- match.arg(numerals)
     loss_detected <- FALSE
@@ -28,12 +29,15 @@ type.convert.default <- function(x, na.strings = "NA", as.is = FALSE, dec = ".",
     convert_one <- function(v) {
         if (is.na(v) || v %in% na.strings) return(list(val = NA, kind = "logical"))
         t <- trimws(v)
-        if (t %in% c("T", "TRUE", "True", "true")) return(list(val = TRUE, kind = "logical"))
-        if (t %in% c("F", "FALSE", "False", "false")) return(list(val = FALSE, kind = "logical"))
+        if (!nzchar(t)) return(list(val = NA, kind = "logical"))
+        if (tryLogical && v %in% c("T", "TRUE")) return(list(val = TRUE, kind = "logical"))
+        if (tryLogical && v %in% c("F", "FALSE")) return(list(val = FALSE, kind = "logical"))
+        if (t %in% c("Inf", "+Inf", "-Inf", "NaN"))
+            return(list(val = as.numeric(t), kind = "double"))
         if (dec != ".") t <- gsub(dec, ".", t, fixed = TRUE)
         if (grepl("^[-+]?[0-9]+$", t)) {
             iv <- suppressWarnings(as.integer(t))
-            if (!is.na(iv) && t == v) return(list(val = iv, kind = "integer"))
+            if (!is.na(iv) && endsWith(v, t)) return(list(val = iv, kind = "integer"))
             dv <- suppressWarnings(as.numeric(t))
             if (!is.na(dv)) {
                 if (numerals != "allow.loss" && has_loss(t, dv)) {
@@ -90,7 +94,11 @@ type.convert.default <- function(x, na.strings = "NA", as.is = FALSE, dec = ".",
     for (k in kinds) {
         if (match(k, priority) < match(final, priority)) final <- k
     }
+    # A logical token cannot be coerced alongside numeric tokens.
+    if (final %in% c("integer", "double") && any(x %in% c("T", "TRUE", "F", "FALSE")))
+        final <- "character"
     if (final == "character") {
+        x[x %in% na.strings] <- NA_character_
         if (isTRUE(as.is)) return(x)
         return(factor(x))
     }

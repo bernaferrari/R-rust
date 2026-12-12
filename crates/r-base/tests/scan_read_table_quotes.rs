@@ -37,3 +37,46 @@ cat('scan',paste(scan(f,''),collapse='|'),'\n')
         )
     );
 }
+
+#[test]
+fn fixed_width_records_preserve_fields_and_forward_table_options() {
+    Session::new()
+        .eval_script(
+            r##"
+        f <- tempfile()
+        writeLines(c("123ABC123", "123#3 123", "123XYZ123"), f)
+        x <- read.fwf(f, c(3,3,3), comment.char = "")
+        stopifnot(identical(x$V2, c("ABC", "#3 ", "XYZ")))
+        writeLines(c("ignore", '10x "A" ', "20x B   ", "30x C   "), f)
+        for (strip in c(FALSE, TRUE)) {
+            x <- read.fwf(f, c(2,-1,5), skip = 1, n = 2, strip.white = strip,
+                          col.names = c("id", "my name"))
+            stopifnot(identical(x$id, c(10L, 20L)),
+                      identical(x$my.name, if (strip) c('"A"', "B") else c(' "A" ', " B   ")))
+        }
+        writeLines(c(" 1ab", " 2cd", " 3ef", " 4gh"), f)
+        x <- read.fwf(f, list(c(2, 2), c(2, 2)), buffersize = 2)
+        stopifnot(identical(x$V1, c(1L, 3L)), identical(x$V4, c("cd", "gh")))
+        writeLines(c("12a#x", "34b  "), f)
+        x <- read.fwf(f, c(2, 0, 3))
+        stopifnot(identical(x$V2, c(NA, NA)), identical(x$V3, c("a", "b  ")))
+        unlink(f)
+    "##,
+        )
+        .unwrap();
+}
+
+#[test]
+fn delimited_reader_respects_quotes_and_comment_boundaries() {
+    Session::new()
+        .eval_script(
+            r##"
+        x <- read.table(text = c("# skip", "id,label", '1," a # b "', "2, c # comment"),
+                        sep = ",", header = TRUE, strip.white = TRUE, row.names = "id")
+        stopifnot(identical(x$label, c(" a # b ", "c")))
+        x <- read.csv(text = c("id,label", '1,"a,b"', "2,#still data"))
+        stopifnot(identical(x$label, c("a,b", "#still data")))
+    "##,
+        )
+        .unwrap();
+}

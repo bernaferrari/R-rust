@@ -1,245 +1,174 @@
-# GNU's read.table lattice exactly — the delimited arrangement with the
-# type-inference lattice exactly as utils arranges: columns infer integer
-# then double then character, na.strings receding to missing exactly as
-# the scan lattice arranges.
-.read.table.splitline <- function(line, sep) {
-    if (sep != "") {
-        # GNU's field lattice exactly — quoted fields carry the separator
-        # verbatim exactly as the scan lattice arranges, the quotes
-        # themselves stripping from the value.
-        chars <- strsplit(line, "", fixed = TRUE)[[1]]
-        fields <- character()
-        current <- ""
-        in_quotes <- FALSE
-        was_quoted <- FALSE
-        for (ch in chars) {
-            if (ch == '"') {
-                in_quotes <- !in_quotes
-                was_quoted <- TRUE
-            } else if (ch == sep && !in_quotes) {
-                fields <- c(fields, current)
-                current <- ""
-                was_quoted <- FALSE
-            } else {
-                current <- paste0(current, ch)
-            }
-        }
-        fields <- c(fields, current)
-        return(fields)
+# Adapted from GNU R src/library/utils/R/readtable.R, R Core Team (GPL-2.0-or-later).
+# The native scanner reads input in one pass, without C_readtablehead or
+# pushBack. Probe the same records with count.fields before scanning them.
+read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = ".",
+    numerals = c("allow.loss", "warn.loss", "no.loss"), row.names,
+    col.names, as.is = !stringsAsFactors, tryLogical = TRUE,
+    na.strings = "NA", colClasses = NA, nrows = -1, skip = 0,
+    check.names = TRUE, fill = !blank.lines.skip, strip.white = FALSE,
+    blank.lines.skip = TRUE, comment.char = "#", allowEscapes = FALSE,
+    flush = FALSE, stringsAsFactors = FALSE, fileEncoding = "",
+    encoding = "unknown", text, skipNul = FALSE)
+{
+    if (missing(file) && !missing(text)) {
+        file <- textConnection(text, encoding = "UTF-8")
+        on.exit(close(file))
     }
-    # GNU scan's whitespace lattice is quote-aware only at field starts:
-    # whitespace inside a quoted field is data, an apostrophe inside an
-    # ordinary word is literal, and a closing quote terminates its field
-    # immediately even when ordinary text follows without whitespace.
-    chars <- strsplit(line, "", fixed = TRUE)[[1]]
-    fields <- character()
-    current <- ""
-    quote <- ""
-    active <- FALSE
-    field_start <- TRUE
-    i <- 1L
-    while (i <= length(chars)) {
-        ch <- chars[[i]]
-        if (nzchar(quote)) {
-            if (ch == "\\" && i < length(chars) && chars[[i + 1L]] == quote) {
-                current <- paste0(current, quote)
-                i <- i + 2L
-                next
-            }
-            if (ch == quote) {
-                quote <- ""
-                fields <- c(fields, current)
-                current <- ""
-                active <- FALSE
-                field_start <- TRUE
-            } else {
-                current <- paste0(current, ch)
-            }
-        } else if (grepl("[[:space:]]", ch)) {
-            if (active) {
-                fields <- c(fields, current)
-                current <- ""
-                active <- FALSE
-            }
-            field_start <- TRUE
-        } else if (field_start && ch %in% c('"', "'")) {
-            quote <- ch
-            active <- TRUE
-            field_start <- FALSE
-        } else {
-            current <- paste0(current, ch)
-            active <- TRUE
-            field_start <- FALSE
-        }
-        i <- i + 1L
-    }
-    if (active) fields <- c(fields, current)
-    fields
-}
-
-# scan logical records rather than physical lines: an unclosed quote admits
-# embedded newlines into the same field exactly as GNU's scan lattice arranges.
-# Quote recognition uses the same field-start rule as tokenization so literal
-# apostrophes inside words do not accidentally join unrelated records.
-.read.table.logical_lines <- function(lines) {
-    out <- character()
-    pending <- ""
-    quote <- ""
-    field_start <- TRUE
-    for (line in lines) {
-        line <- if (nzchar(pending) || nzchar(quote)) paste0(pending, "\n", line) else line
-        chars <- strsplit(line, "", fixed = TRUE)[[1]]
-        i <- 1L
-        while (i <= length(chars)) {
-            ch <- chars[[i]]
-            if (nzchar(quote)) {
-                if (ch == "\\" && i < length(chars) && chars[[i + 1L]] == quote) {
-                    i <- i + 2L
-                    next
-                }
-                if (ch == quote) {
-                    quote <- ""
-                    field_start <- TRUE
-                }
-            } else if (grepl("[[:space:]]", ch)) {
-                field_start <- TRUE
-            } else if (field_start && ch %in% c('"', "'")) {
-                quote <- ch
-                field_start <- FALSE
-            } else {
-                field_start <- FALSE
-            }
-            i <- i + 1L
-        }
-        if (nzchar(quote)) {
-            pending <- line
-        } else {
-            out <- c(out, line)
-            pending <- ""
-            field_start <- TRUE
-        }
-    }
-    if (nzchar(pending) || nzchar(quote)) out <- c(out, pending)
-    out
-}
-
-read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "NA",
-                       colClasses = NA, stringsAsFactors = FALSE, row.names, text, ...) {
-    # GNU's text arrangement exactly — the string input splits into lines
-    # exactly as readLines on a textConnection arranges.
-    lines <- if (!missing(text)) strsplit(text, "\n", fixed = TRUE)[[1]] else readLines(file)
-    lines <- .read.table.logical_lines(lines)
-    lines <- lines[nzchar(lines)]
-    if (length(lines) == 0) stop("no lines available in input")
-    first <- .read.table.splitline(lines[1], sep)
-    ncols <- length(first)
-    col_names <- NULL
-    data_lines <- lines
-    row_name_offset <- 0L
-    # GNU's missing-header inference exactly: when the first line carries
-    # one fewer field than the second, it is a header and its missing first
-    # field is the row-name column. This is the shape of the installed
-    # datasets/*.tab files such as morley.tab.
-    if (!header && length(lines) >= 2L) {
-        second <- .read.table.splitline(lines[2], sep)
-        if (length(first) == length(second) - 1L) {
-            header <- TRUE
-            row_name_offset <- 1L
-            ncols <- length(second) - 1L
-        }
-    }
-    if (header) {
-        col_names <- make.names(first, unique = TRUE)
-        data_lines <- lines[-1]
-    }
-    rows <- lapply(data_lines, .read.table.splitline, sep = sep)
-    nrows <- length(rows)
-    columns <- vector("list", ncols)
-    row_labels <- NULL
-    if (row_name_offset == 1L) {
-        row_labels <- vapply(rows, function(r) if (length(r) >= 1L) r[1] else "", character(1))
-    }
-    if (!is.null(names(colClasses))) {
-        cc <- rep(NA_character_, ncols)
-        m <- match(names(colClasses), col_names)
-        ok <- !is.na(m)
-        # GNU's warning lattice exactly as utils' readtable arranges —
-        # any named class without a column answers the warning once.
-        if (any(!ok))
-            warning("not all columns named in 'colClasses' exist")
-        cc[m[ok]] <- colClasses[ok]
-        colClasses <- cc
-    } else if (length(colClasses) > 0L) {
-        colClasses <- rep_len(colClasses, ncols)
-    }
-    for (j in seq_len(ncols)) {
-        raw <- vapply(rows, function(r) {
-            k <- j + row_name_offset
-            if (length(r) >= k) r[k] else ""
-        }, character(1))
-        missing_mask <- raw %in% na.strings | !nzchar(raw)
-        # GNU's colClasses lattice exactly — the declared class coerces
-        # directly, inference receding exactly as utils arranges.
-        declared <- if (length(colClasses) >= j && !is.na(colClasses[j])) colClasses[j] else NA
-        if (!is.na(declared)) {
-            col <- switch(declared,
-                integer = { v <- rep(NA_integer_, nrows); v[!missing_mask] <- as.integer(raw[!missing_mask]); v },
-                numeric = { v <- rep(NA_real_, nrows); v[!missing_mask] <- as.numeric(raw[!missing_mask]); v },
-                double = { v <- rep(NA_real_, nrows); v[!missing_mask] <- as.numeric(raw[!missing_mask]); v },
-                logical = { v <- rep(NA, nrows); v[!missing_mask] <- as.logical(raw[!missing_mask]); v },
-                character = { v <- raw; v[missing_mask] <- NA_character_; v },
-                factor = { v <- raw; v[missing_mask] <- NA_character_; factor(v) },
-                raw)
-            columns[[j]] <- col
-            next
-        }
-        # Try logical columns before numeric and character columns.
-        present <- raw[!missing_mask]
-        if (all(present %in% c("T", "F", "TRUE", "FALSE"))) {
-            col <- rep(NA, nrows)
-            col[!missing_mask] <- present %in% c("T", "TRUE")
-            columns[[j]] <- col
-            next
-        }
-        ints <- suppressWarnings(as.integer(raw[!missing_mask]))
-        numd <- suppressWarnings(as.numeric(raw[!missing_mask]))
-        is_int <- all(!is.na(ints)) && all(grepl("^[-+]?[0-9]+$", raw[!missing_mask]))
-        is_num <- all(!is.na(numd))
-        if (is_int && any(!missing_mask)) {
-            col <- rep(NA_integer_, nrows)
-            col[!missing_mask] <- as.integer(raw[!missing_mask])
-        } else if (is_num && any(!missing_mask)) {
-            col <- rep(NA_real_, nrows)
-            col[!missing_mask] <- as.numeric(raw[!missing_mask])
-        } else {
-            col <- raw
-            col[missing_mask] <- NA_character_
-        }
-        columns[[j]] <- col
-    }
-    if (is.null(col_names)) col_names <- paste0("V", seq_len(ncols))
-    df <- as.data.frame(columns, col.names = col_names, stringsAsFactors = stringsAsFactors)
-    names(df) <- col_names
-    # GNU data frames carry automatic row names in compact c(NA, -n)
-    # form. Round-tripping through write.csv/read.csv preserves object
-    # identity only if the reader uses that canonical representation too.
-    if (is.null(row_labels)) {
-        row.names(df) <- NULL
+    numerals <- match.arg(numerals)
+    lines <- readLines(file, skipNul = skipNul)
+    if (skip > 0L) lines <- lines[-seq_len(min(skip, length(lines)))]
+    # count.fields records NA for physical lines continued in quoted fields.
+    # Keep their line numbers so removing a header never splits a record.
+    probe <- textConnection(lines)
+    counts <- tryCatch(count.fields(probe, sep = sep, quote = quote,
+        blank.lines.skip = FALSE, comment.char = comment.char),
+        finally = close(probe))
+    records <- which(!is.na(counts) & (counts > 0L | !blank.lines.skip))
+    if (!length(records)) {
+        if (missing(col.names)) stop("no lines available in input")
+        rlabp <- FALSE
+        cols <- length(col.names)
     } else {
-        row.names(df) <- row_labels
+        nprobe <- if (nrows < 0L) 5L else min(5L, max(1L, header + nrows))
+        widths <- counts[head(records, nprobe)]
+        if (length(widths) > 1L && length(strip.white) != 1L)
+            stop("invalid 'strip.white' length")
+        col1 <- if (missing(col.names)) widths[1L] else length(col.names)
+        cols <- max(col1, widths[-1L])
+        rlabp <- (cols - col1) == 1L
+        if (rlabp && missing(header)) header <- TRUE
+        if (!header) rlabp <- FALSE
+        if (header) {
+            start <- seq_len(records[1L])
+            first <- scan(text = lines[start], what = "", sep = sep, quote = quote,
+                quiet = TRUE, strip.white = TRUE, na.strings = character(),
+                comment.char = comment.char, allowEscapes = allowEscapes)
+            lines <- lines[-start]
+            if (missing(col.names)) col.names <- first
+            else if (length(first) != length(col.names))
+                warning("header and 'col.names' are of different lengths")
+        } else if (missing(col.names)) col.names <- paste0("V", seq_len(cols))
+        if (length(col.names) + rlabp < cols) stop("more columns than column names")
+        if (cols == 0L) stop("first five rows are empty: giving up")
     }
-    df
+    if (check.names)
+        col.names <- make.names(col.names, unique = TRUE)
+    if (rlabp)
+        col.names <- c("row.names", col.names)
+    nmColClasses <- names(colClasses)
+    if (is.null(nmColClasses)) {
+        if (length(colClasses) < cols)
+            colClasses <- rep_len(colClasses, cols)
+    }
+    else {
+        tmp <- rep_len(NA_character_, cols)
+        names(tmp) <- col.names
+        i <- match(nmColClasses, col.names, 0L)
+        if (any(i <= 0L))
+            warning("not all columns named in 'colClasses' exist")
+        tmp[i[i > 0L]] <- colClasses[i > 0L]
+        colClasses <- tmp
+    }
+    what <- rep.int(list(""), cols)
+    names(what) <- col.names
+    colClasses[colClasses %in% c("real", "double")] <- "numeric"
+    known <- colClasses %in% c("logical", "integer", "numeric",
+        "complex", "character", "raw")
+    what[known] <- lapply(colClasses[known], do.call, list(0))
+    what[colClasses %in% "NULL"] <- list(NULL)
+    keep <- !vapply(what, is.null, NA)
+    data <- scan(text = lines, what = what, sep = sep, quote = quote,
+        dec = dec, nmax = nrows, skip = 0, na.strings = na.strings,
+        quiet = TRUE, fill = fill, strip.white = strip.white,
+        blank.lines.skip = blank.lines.skip, multi.line = FALSE,
+        comment.char = comment.char, allowEscapes = allowEscapes,
+        flush = flush, encoding = encoding, skipNul = skipNul)
+    nlines <- length(data[[which.max(keep)]])
+    if (cols != length(data)) {
+        warning("cols = ", cols, " != length(data) = ", length(data),
+            domain = NA)
+        cols <- length(data)
+    }
+    if (is.logical(as.is)) {
+        as.is <- rep_len(as.is, cols)
+    }
+    else if (is.numeric(as.is)) {
+        if (any(as.is < 1 | as.is > cols))
+            stop("invalid numeric 'as.is' expression")
+        i <- rep.int(FALSE, cols)
+        i[as.is] <- TRUE
+        as.is <- i
+    }
+    else if (is.character(as.is)) {
+        i <- match(as.is, col.names, 0L)
+        if (any(i <= 0L))
+            warning("not all columns named in 'as.is' exist")
+        i <- i[i > 0L]
+        as.is <- rep.int(FALSE, cols)
+        as.is[i] <- TRUE
+    }
+    else if (length(as.is) != cols)
+        stop(gettextf("'as.is' has the wrong length %d  != cols = %d",
+            length(as.is), cols), domain = NA)
+    do <- keep & !known
+    if (rlabp)
+        do[1L] <- FALSE
+    for (i in (1L:cols)[do]) {
+        data[[i]] <- if (is.na(colClasses[i]))
+            type.convert(data[[i]], as.is = as.is[i], dec = dec,
+                numerals = numerals, na.strings = character(0L),
+                tryLogical = tryLogical)
+        else if (colClasses[i] == "factor")
+            as.factor(data[[i]])
+        else if (colClasses[i] == "Date")
+            as.Date(data[[i]])
+        else if (colClasses[i] == "POSIXct")
+            as.POSIXct(data[[i]])
+        else methods::as(data[[i]], colClasses[i])
+    }
+    compactRN <- TRUE
+    if (missing(row.names)) {
+        if (rlabp) {
+            row.names <- data[[1L]]
+            data <- data[-1L]
+            keep <- keep[-1L]
+            compactRN <- FALSE
+        }
+        else row.names <- .set_row_names(as.integer(nlines))
+    }
+    else if (is.null(row.names)) {
+        row.names <- .set_row_names(as.integer(nlines))
+    }
+    else if (is.character(row.names)) {
+        compactRN <- FALSE
+        if (length(row.names) == 1L) {
+            rowvar <- (1L:cols)[match(col.names, row.names, 0L) ==
+                1L]
+            row.names <- data[[rowvar]]
+            data <- data[-rowvar]
+            keep <- keep[-rowvar]
+        }
+    }
+    else if (is.numeric(row.names) && length(row.names) == 1L) {
+        compactRN <- FALSE
+        rlabp <- row.names
+        row.names <- data[[rlabp]]
+        data <- data[-rlabp]
+        keep <- keep[-rlabp]
+    }
+    else stop("invalid 'row.names' specification")
+    data <- data[keep]
+    if (is.object(row.names) || !(is.integer(row.names)))
+        row.names <- as.character(row.names)
+    if (!compactRN) {
+        if (length(row.names) != nlines)
+            stop("invalid 'row.names' length")
+        if (anyDuplicated(row.names))
+            stop("duplicate 'row.names' are not allowed")
+        if (anyNA(row.names))
+            stop("missing values in 'row.names' are not allowed")
+    }
+    class(data) <- "data.frame"
+    attr(data, "row.names") <- row.names
+    data
 }
-
-read.csv <- function(file, header = TRUE, sep = ",", ...) {
-    read.table(file, header = header, sep = sep, ...)
-}
-
-read.csv2 <- function(file, header = TRUE, sep = ";", dec = ",", ...) {
-    read.table(file, header = header, sep = sep, dec = dec, ...)
-}
-
-read.delim <- function(file, header = TRUE, sep = "\t", ...) {
-    read.table(file, header = header, sep = sep, ...)
-}
-

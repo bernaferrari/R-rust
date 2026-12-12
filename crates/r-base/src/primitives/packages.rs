@@ -327,6 +327,82 @@ fn attach_namespace_env(
     caller_env: ValueId,
     pos: usize,
 ) -> Result<ValueId, RSignal> {
+    attach_selected_namespace(
+        heap,
+        interner,
+        namespace,
+        caller_env,
+        pos,
+        &AttachNames::default(),
+    )
+}
+
+#[derive(Default)]
+struct AttachNames {
+    include: Option<Vec<String>>,
+    exclude: Vec<String>,
+}
+
+impl AttachNames {
+    fn apply(
+        &self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        package: &str,
+        attached: ValueId,
+        caller_env: ValueId,
+    ) -> Result<(), RSignal> {
+        // Only the fresh search-path frame is filtered. Do not force
+        // bindings while checking for requested exports or lazy data.
+        if let Some(include) = &self.include {
+            let mut keep = std::collections::BTreeSet::new();
+            let missing: Vec<_> = include
+                .iter()
+                .filter(|name| {
+                    keep.insert(name.as_str())
+                        && r_core::env::lookup_in_frame(
+                            heap,
+                            attached,
+                            interner.intern_symbol(name),
+                        )
+                        .is_none()
+                })
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                return Err(EvalError::Condition(format!("package or namespace load failed for ‘{package}’:\n not found in namespace ‘{package}’: \n\n    {}\n", missing.join(", "))).into());
+            }
+            for symbol in r_core::env::frame_symbols(heap, attached) {
+                if !keep.contains(interner.symbol_name(symbol)) {
+                    r_core::env::remove(heap, attached, symbol)
+                        .map_err(|_| EvalError::TypeError("cannot filter attached package"))?;
+                }
+            }
+        }
+        for name in &self.exclude {
+            let removed = r_core::env::remove(heap, attached, interner.intern_symbol(name))
+                .map_err(|_| EvalError::TypeError("cannot filter attached package"))?;
+            if !removed {
+                signal_warning(
+                    heap,
+                    interner,
+                    &format!("object '{name}' not found"),
+                    caller_env,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn attach_selected_namespace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    caller_env: ValueId,
+    pos: usize,
+    names: &AttachNames,
+) -> Result<ValueId, RSignal> {
     let mut pkg_name = get_attrib(heap, interner, namespace, "name")
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_default();
@@ -363,12 +439,31 @@ fn attach_namespace_env(
         _ => ValueId::EMPTY_ENV,
     };
     let attached = build_namespace_attachment(heap, interner, &pkg_name, namespace, first_enclos);
-    // GNU seals every attached package environment after copying exports.
-    // The namespace and imports lattice is sealed at load time; this fresh
-    // search-path copy receives the same environment+binding lock matrix.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(attached);
+    splice_attached_environment(heap, genv, attached, pos);
+    let result = (|| {
+        if let Some(library) = heap
+            .packages
+            .namespace_runtime
+            .get(&pkg_name)
+            .and_then(|runtime| runtime.source_library.clone())
+        {
+            source::run_hook(heap, interner, namespace, &pkg_name, &library, ".onAttach")?;
+        }
+        names.apply(heap, interner, &pkg_name, attached, caller_env)
+    })();
+    if let Err(error) = result {
+        // A callback can attach other packages or move this one. Find this
+        // exact frame again, leaving all other search path changes intact.
+        let chain = enclosure_chain(heap, genv);
+        if let Some(pair) = chain.windows(2).find(|pair| pair[1] == attached) {
+            super::environment::unlink_environment(heap, pair[0], attached);
+        }
+        return Err(error);
+    }
     let _ = r_core::env::lock_all_bindings(heap, attached);
     let _ = r_core::env::lock_environment(heap, attached);
-    splice_attached_environment(heap, genv, attached, pos);
     heap.eval.visible = false;
     Ok(attached)
 }
@@ -561,6 +656,14 @@ pub fn library_primitive(
     let lib = option(1)?;
     let pos = option(2)?;
     let quiet = option(3)?;
+    let attach_required = option(4)?;
+    let include = option(5)?;
+    let exclude = option(6)?;
+    let names = AttachNames {
+        include: (include != ValueId::NIL && !matches!(heap.object(include), Some(RObject::Nil)))
+            .then(|| string_vec(heap, interner, include)),
+        exclude: string_vec(heap, interner, exclude),
+    };
     let roots = if lib == ValueId::NIL {
         heap.packages.lib_paths.clone()
     } else {
@@ -568,24 +671,26 @@ pub fn library_primitive(
     };
     let pos = first_as_integer(heap, pos).max(2) as usize;
     let quietly = first_as_logical(heap, quiet) == Some(1);
-    let namespace = (|| {
-        source::attach_dependencies(heap, interner, &pkg_name, &roots, caller_env)?;
-        source::load_checked(heap, interner, &pkg_name, &roots, None)
-    })();
-    let namespace = match namespace {
-        Ok(namespace) => namespace,
-        Err(_) if require_form => {
-            heap.eval.visible = false;
-            return Ok(heap.alloc(RObject::Logical(vec![0])));
-        }
-        Err(error) => return Err(error),
-    };
     let genv = heap.packages.global_env_id.unwrap_or(caller_env);
     let already = search_path_names(heap, interner, genv)
         .iter()
         .any(|name| name == &format!("package:{pkg_name}"));
     if !already {
-        attach_namespace_env(heap, interner, namespace, caller_env, pos)?;
+        let namespace = (|| {
+            if raw.len() < 5 || gnu_boolean_scalar(heap, interner, attach_required)? {
+                source::attach_dependencies(heap, interner, &pkg_name, &roots, caller_env)?;
+            }
+            source::load_checked(heap, interner, &pkg_name, &roots, None)
+        })();
+        let namespace = match namespace {
+            Ok(namespace) => namespace,
+            Err(_) if require_form => {
+                heap.eval.visible = false;
+                return Ok(heap.alloc(RObject::Logical(vec![0])));
+            }
+            Err(error) => return Err(error),
+        };
+        attach_selected_namespace(heap, interner, namespace, caller_env, pos, &names)?;
         if require_form && !quietly {
             heap.io
                 .emit_message(&format!("Loading required package: {pkg_name}\n"));
@@ -1287,28 +1392,29 @@ pub(super) fn lib_paths_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's library path state: the empty form reads, the argument
-    // form prepends the new root and reports invisibly.
-    let raw = raw_args(heap, args);
-    if raw.is_empty() {
-        let out: Vec<r_core::intern::InternedStr> = heap
-            .packages
-            .lib_paths
-            .iter()
-            .map(|p| interner.intern_string(p))
-            .collect();
-        return Ok(heap.alloc(RObject::String(out)));
+    let count = raw_args(heap, args).len();
+    if count != 0 {
+        let operands = eval_args(heap, interner, args, caller_env, count)?;
+        // Only the virtual store accepts roots declared before file upload.
+        // Native sessions must never start searching an absent host path.
+        let requested = if heap.io.browser_files_enabled && count == 2 {
+            operands[1]
+        } else {
+            operands[0]
+        };
+        let mut paths = string_vec(heap, interner, requested);
+        let mut seen = std::collections::HashSet::new();
+        paths.retain(|path| !path.is_empty() && path != "\0NA" && seen.insert(path.clone()));
+        heap.packages.lib_paths = paths;
+        heap.eval.visible = false;
     }
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let mut paths = string_vec(heap, interner, operands[0]);
-    let mut seen = std::collections::HashSet::new();
-    paths.retain(|path| !path.is_empty() && path != "\0NA" && seen.insert(path.clone()));
-    heap.packages.lib_paths = paths;
-    heap.eval.visible = false;
     let out: Vec<r_core::intern::InternedStr> = heap
         .packages
         .lib_paths
         .iter()
+        .filter(|path| {
+            !heap.io.browser_files_enabled || super::system::virtual_dir_exists(heap, path)
+        })
         .map(|p| interner.intern_string(p))
         .collect();
     Ok(heap.alloc(RObject::String(out)))

@@ -25,6 +25,19 @@ pub fn dispatch_or_eval_probe(
     args: ValueId,
     caller_env: ValueId,
 ) -> Result<DispatchOrEvalProbe, RSignal> {
+    probe_primitive_methods(heap, interner, generic, args, caller_env, None)
+}
+
+/// A primitive with formal methods must try S4 before a registered S3
+/// default can consume the object. Both probes share one forced promise.
+pub(super) fn probe_primitive_methods(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    caller_env: ValueId,
+    primitive: Option<PrimitiveId>,
+) -> Result<DispatchOrEvalProbe, RSignal> {
     let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -65,6 +78,8 @@ pub fn dispatch_or_eval_probe(
         });
     }
 
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(promised_args);
     let first_cell = promised_cells[0].0;
     let object = if first_cell == ValueId::MISSING {
         first_cell
@@ -76,6 +91,13 @@ pub fn dispatch_or_eval_probe(
         promised_args,
         object,
     };
+
+    if let Some(id) = primitive
+        && let Some(result) =
+            s4::dispatch_primitive(heap, interner, id, object, promised_args, caller_env)?
+    {
+        return Ok(finish(Some(result)));
+    }
 
     let Some(class_attr) = get_attrib(heap, interner, object, "class") else {
         return Ok(finish(None));
@@ -100,14 +122,25 @@ pub fn dispatch_or_eval_probe(
         heap.eval
             .s3_dispatch
             .push((generic.to_string(), object, remaining));
-        let result = s3_apply_args_named(
-            heap,
-            interner,
-            method,
-            promised_args,
-            caller_env,
-            Some(method_sym),
-        );
+        let result = if primitive.is_some() {
+            apply_primitive_method(
+                heap,
+                interner,
+                method,
+                promised_args,
+                caller_env,
+                method_sym,
+            )
+        } else {
+            s3_apply_args_named(
+                heap,
+                interner,
+                method,
+                promised_args,
+                caller_env,
+                Some(method_sym),
+            )
+        };
         heap.eval.s3_dispatch.pop();
         result
     };
@@ -1499,16 +1532,7 @@ fn nextmethod_primitive_extraction(
     // replacement walk keeps the object whole and answers the default
     // lattice directly rather than re-entering the dispatching entry.
     let replacement = matches!(generic, "[<-" | "[[<-" | "$<-");
-    // A native method still participates in the remaining S3 walk.
-    // Preserve its data-frame shape when a subclass delegates to it.
-    let frame_method = generic == "["
-        && heap
-            .eval
-            .s3_dispatch
-            .last()
-            .is_some_and(|(_, _, remaining)| remaining.iter().any(|class| class == "data.frame"))
-        && data_frame_shape(heap, interner, first).is_some();
-    let stripped = if replacement || frame_method {
+    let stripped = if replacement {
         first
     } else {
         copy_with_attrib(heap, interner, first, "class", ValueId::NIL).map_err(RSignal::from)?
@@ -1532,16 +1556,13 @@ fn nextmethod_primitive_extraction(
     }
     roots.protect(rebuilt);
     let result = match generic {
-        "[" if frame_method => {
-            let saved = heap.eval.primitive_call;
-            let roots = heap.eval.eval_roots.frame();
-            roots.protect(saved);
-            heap.eval.primitive_call = method_call;
-            let result = subset_primitive(heap, interner, rebuilt, caller_env, false);
-            heap.eval.primitive_call = saved;
-            result?
-        }
-        "[" => subset_primitive(heap, interner, rebuilt, caller_env, false)?,
+        "[" => subset_primitive(heap, interner, rebuilt, caller_env, false).inspect_err(|_| {
+            if heap.conditions.error_call == ValueId::NIL {
+                let call =
+                    r_core::eval::rewrite_call_head(heap, interner, method_call, "[.default");
+                r_core::eval::set_error_call(heap, interner, call);
+            }
+        })?,
         "[[" => extract_primitive(heap, interner, rebuilt, caller_env)?,
         "$" => dollar_primitive(heap, interner, rebuilt, caller_env)?,
         "[<-" => {
@@ -2482,9 +2503,9 @@ pub fn nextmethod_primitive(
                 .iter()
                 .rev()
                 .find(|ctx| ctx.frame == method_env)
-                .map(|ctx| (ctx.supplied, ctx.closure, ctx.callenv));
+                .map(|ctx| (ctx.supplied, ctx.closure, ctx.callenv, ctx.call));
             let result = match method_context {
-                Some((arg_node, closure, fallback_callenv)) => {
+                Some((arg_node, closure, fallback_callenv, method_call)) => {
                     let formals = match heap.object(closure) {
                         Some(RObject::Closure { formals, .. }) => Some(*formals),
                         _ => None,
@@ -2542,7 +2563,9 @@ pub fn nextmethod_primitive(
                         forwarded,
                         method_env,
                         Some(sym),
-                        None,
+                        // Preserve the active method's arguments in sys.call()
+                        // and conditionCall() across NextMethod().
+                        Some(method_call),
                         generic_callenv,
                     )
                 }

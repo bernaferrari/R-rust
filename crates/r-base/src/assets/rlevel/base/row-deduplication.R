@@ -5,21 +5,51 @@ unique.default <- function(x, incomparables = FALSE, fromLast = FALSE, ...) {
 }
 
 unique.data.frame <- function(x, incomparables = FALSE, fromLast = FALSE, ...) {
-    if (!isFALSE(incomparables)) stop("incomparables != FALSE is not supported for data frames")
-    x[!duplicated.data.frame(x, fromLast = fromLast, ...), , drop = FALSE]
+    if (!isFALSE(incomparables)) .NotYetUsed("incomparables != FALSE")
+    x[!duplicated(x, fromLast = fromLast, ...), , drop = FALSE]
 }
 
-duplicated.data.frame <- function(x, incomparables = FALSE, fromLast = FALSE, ...) {
-    if (!isFALSE(incomparables)) stop("incomparables != FALSE is not supported for data frames")
-    rows <- lapply(seq_len(nrow(x)), function(i) {
+# Compare typed cells directly. Formatting would merge neighboring doubles
+# and ambiguous delimiters, and can lose the offset of repeated local times.
+.dataFrameRows <- function(x) {
+    lapply(seq_len(nrow(x)), function(i) {
         lapply(x, function(column) {
             if (is.matrix(column)) unname(column[i, , drop = FALSE])
             else if (is.list(column)) column[[i]]
             else unname(column[i])
         })
     })
-    .Internal(duplicated(rows, fromLast = fromLast))
 }
+
+duplicated.data.frame <- function(x, incomparables = FALSE, fromLast = FALSE, ...) {
+    if (!isFALSE(incomparables)) .NotYetUsed("incomparables != FALSE")
+    if (!length(x)) return(duplicated(logical(nrow(x))))
+    .Internal(duplicated(.dataFrameRows(x), fromLast = fromLast))
+}
+
+anyDuplicated <- function(x, incomparables = FALSE, ...) UseMethod("anyDuplicated")
+
+anyDuplicated.default <- function(x, incomparables = FALSE, fromLast = FALSE, ...) {
+    .Internal(anyDuplicated(x, incomparables = incomparables, fromLast = fromLast))
+}
+
+anyDuplicated.data.frame <- function(x, incomparables = FALSE, fromLast = FALSE, ...) {
+    if (!isFALSE(incomparables)) .NotYetUsed("incomparables != FALSE")
+    if (!length(x)) return(0L)
+    .Internal(anyDuplicated(.dataFrameRows(x), fromLast = fromLast))
+}
+
+anyDuplicated.matrix <- anyDuplicated.array <-
+    function(x, incomparables = FALSE, MARGIN = 1L, fromLast = FALSE, ...) {
+        if (!isFALSE(incomparables)) .NotYetUsed("incomparables != FALSE")
+        dx <- dim(x)
+        if (any(MARGIN > length(dx)))
+            stop(sprintf("MARGIN = %s is invalid for dim = %s",
+                         paste(MARGIN, collapse = ","), paste(dx, collapse = ",")))
+        if (length(dx) > 1L && prod(dx[-MARGIN]) > 1L)
+            x <- asplit(x, MARGIN, TRUE)
+        anyDuplicated.default(x, fromLast = fromLast)
+    }
 
 duplicated <- function(x, incomparables = FALSE, ...) UseMethod("duplicated")
 

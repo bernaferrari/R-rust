@@ -1,5 +1,60 @@
 use super::*;
 
+pub(super) fn as_character_factor_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    call: ValueId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_internal_args(heap, interner, args, caller_env)?;
+    let &[value] = operands.as_slice() else {
+        return Err(EvalError::Condition(format!(
+            "{} arguments passed to .Internal(asCharacterFactor) which requires 1",
+            operands.len()
+        ))
+        .into());
+    };
+    if let Err(error) = check_primitive_arg_names(heap, interner, AS_CHARACTER, args) {
+        r_core::eval::set_error_call(heap, interner, call);
+        return Err(error);
+    }
+    if !is_factor(heap, interner, value) {
+        return Err(EvalError::TypeError("attempting to coerce non-factor").into());
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    let value = materialize_operand(heap, value)?;
+    factor_labels(heap, interner, value)
+}
+
+// Both direct factor calls and native coercions reject invalid level
+// codes. The output has no dimensions, names or factor attributes.
+fn factor_labels(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> EvalResult {
+    let malformed = || EvalError::TypeError("malformed factor");
+    let Some(RObject::String(levels)) =
+        get_attrib(heap, interner, value, "levels").and_then(|id| heap.object(id))
+    else {
+        return Err(malformed().into());
+    };
+    let Some(RObject::Integer(codes)) = heap.object(value) else {
+        return Err(malformed().into());
+    };
+    let na = interner.intern_string("\0NA");
+    let mut labels = Vec::with_capacity(codes.len());
+    for &code in codes {
+        labels.push(if code == r_core::object::NA_INTEGER {
+            na
+        } else {
+            if code < 1 {
+                return Err(malformed().into());
+            }
+            *levels.get(code as usize - 1).ok_or_else(malformed)?
+        });
+    }
+    Ok(heap.alloc(RObject::String(labels)))
+}
+
 pub(super) fn copy_shallow_attributes(heap: &mut Heap, source: ValueId, target: ValueId) {
     let attrib = heap
         .get(source)
@@ -315,32 +370,8 @@ pub fn coerce_character(
             .collect();
         return Ok(heap.alloc(RObject::String(out)));
     }
-    // axis() can return a double vector with the original factor attributes.
-    // Validate the representation when labels are requested, as GNU's
-    // asCharacterFactor does, without rejecting the axis itself.
     if is_factor(heap, interner, value) {
-        let malformed = || EvalError::TypeError("malformed factor");
-        let Some(RObject::String(levels)) =
-            get_attrib(heap, interner, value, "levels").and_then(|id| heap.object(id))
-        else {
-            return Err(malformed().into());
-        };
-        let Some(RObject::Integer(codes)) = heap.object(value) else {
-            return Err(malformed().into());
-        };
-        let na = interner.intern_string("\0NA");
-        let mut labels = Vec::with_capacity(codes.len());
-        for &code in codes {
-            labels.push(if code == r_core::object::NA_INTEGER {
-                na
-            } else {
-                if code < 1 {
-                    return Err(malformed().into());
-                }
-                *levels.get(code as usize - 1).ok_or_else(malformed)?
-            });
-        }
-        return Ok(heap.alloc(RObject::String(labels)));
+        return factor_labels(heap, interner, value);
     }
     // Symbols coerce to their print name exactly as as.character of a
     // name object does in GNU.
@@ -374,38 +405,6 @@ pub fn coerce_character(
                     interner.intern_string("\0NA")
                 } else {
                     interner.intern_string(&r_core::civil::format_iso(d as i64))
-                }
-            })
-            .collect();
-        return Ok(heap.alloc(RObject::String(out)));
-    }
-    // factor input decodes through its levels first — as.character(factor)
-    // yields the labels exactly as GNU.
-    let factor_classed = get_attrib(heap, interner, value, "class")
-        .and_then(|id| match heap.object(id) {
-            Some(RObject::String(vals)) => {
-                Some(vals.iter().any(|v| interner.string_text(*v) == "factor"))
-            }
-            _ => None,
-        })
-        .unwrap_or(false);
-    if factor_classed && let Some(RObject::Integer(codes)) = heap.object(value) {
-        let levels = get_attrib(heap, interner, value, "levels")
-            .and_then(|id| match heap.object(id) {
-                Some(RObject::String(vals)) => Some(vals.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let out: Vec<r_core::intern::InternedStr> = codes
-            .iter()
-            .map(|&code| {
-                if code == r_core::object::NA_INTEGER {
-                    interner.intern_string("\0NA")
-                } else {
-                    levels
-                        .get((code - 1).max(0) as usize)
-                        .copied()
-                        .unwrap_or_else(|| interner.intern_string(""))
                 }
             })
             .collect();

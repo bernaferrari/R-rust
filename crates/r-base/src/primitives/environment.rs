@@ -1787,6 +1787,12 @@ pub(super) fn detach_builtin(
     }
     let target = chain[index];
     let pred = chain[index - 1];
+    unlink_environment(heap, pred, target);
+    heap.eval.visible = false;
+    Ok(target)
+}
+
+pub(super) fn unlink_environment(heap: &mut Heap, pred: ValueId, target: ValueId) {
     let next_enclos = match heap.object(target) {
         Some(RObject::Environment { enclos, .. }) => *enclos,
         _ => ValueId::EMPTY_ENV,
@@ -1794,8 +1800,6 @@ pub(super) fn detach_builtin(
     if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(pred) {
         *enclos = next_enclos;
     }
-    heap.eval.visible = false;
-    Ok(target)
 }
 
 pub(super) fn pos_to_env_builtin(

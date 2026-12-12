@@ -2,7 +2,7 @@
 
 use super::*;
 use r_core::{env, heap::NamespaceS3Method, vfile};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Dependency {
     package: String,
@@ -213,9 +213,344 @@ pub(super) fn check_version(
 #[derive(Default)]
 struct Directives {
     exports: Vec<String>,
-    imports: Vec<(String, Vec<String>)>,
+    patterns: Vec<String>,
+    classes: Vec<String>,
+    class_patterns: Vec<String>,
+    methods: Vec<String>,
+    imports: Vec<(String, Import)>,
     dynlibs: Vec<DynlibDirective>,
     s3methods: Vec<NamespaceS3Method>,
+}
+
+// Use the session's grep implementation for POSIX classes, locale,
+// invalid patterns and workspace checks. Names are passed as data.
+fn matching_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    names: &[String],
+    patterns: &[String],
+) -> Result<Vec<String>, RSignal> {
+    let mut matches = Vec::new();
+    if patterns.is_empty() {
+        return Ok(matches);
+    }
+    let roots = heap.eval.eval_roots.frame();
+    let names = heap.alloc(RObject::String(
+        names
+            .iter()
+            .map(|name| interner.intern_string(name))
+            .collect(),
+    ));
+    roots.protect(names);
+    let no = heap.alloc(RObject::Logical(vec![0]));
+    roots.protect(no);
+    let yes = heap.alloc(RObject::Logical(vec![1]));
+    roots.protect(yes);
+    for pattern in patterns {
+        let work = heap.eval.eval_roots.frame();
+        let pattern = heap.alloc(RObject::String(vec![interner.intern_string(pattern)]));
+        work.protect(pattern);
+        let args = promise_args(heap, &[pattern, names, no, yes, no, no, no, no], namespace);
+        work.protect(args);
+        let found = grep_primitive(heap, interner, args, namespace, false)?;
+        matches.extend(string_vec(heap, interner, found));
+    }
+    Ok(matches)
+}
+
+fn frame_names(heap: &Heap, interner: &SymbolInterner, frame: ValueId) -> Vec<String> {
+    env::frame_symbols(heap, frame)
+        .into_iter()
+        .map(|symbol| interner.symbol_name(symbol).to_owned())
+        .collect()
+}
+
+// Method tables are named for the generic's defining package. A package
+// extending an imported generic need not own the generic itself.
+fn table_generic(name: &str) -> Option<&str> {
+    name.strip_prefix(".__T__")?
+        .rsplit_once(':')
+        .map(|(generic, _)| generic)
+}
+
+fn namespace_exports(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    package: &str,
+    namespace: ValueId,
+    imports: ValueId,
+    directives: &Directives,
+) -> Result<BTreeSet<String>, RSignal> {
+    let local = frame_names(heap, interner, namespace);
+    let mut exports: BTreeSet<_> = directives.exports.iter().cloned().collect();
+    exports.extend(matching_names(
+        heap,
+        interner,
+        namespace,
+        &local,
+        &directives.patterns,
+    )?);
+    if package != "methods"
+        && local.iter().any(|name| {
+            [".__C__", ".__T__", ".__A__"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })
+    {
+        add_s4_exports(
+            heap,
+            interner,
+            package,
+            namespace,
+            imports,
+            directives,
+            &mut exports,
+        )?;
+    }
+    // GNU loadNamespace excludes these implementation bindings even for
+    // an explicit export or an all-matching regular expression.
+    for name in [
+        ".__NAMESPACE__.",
+        ".__S3MethodsTable__.",
+        ".packageName",
+        ".First.lib",
+        ".onLoad",
+        ".onAttach",
+        ".conflicts.OK",
+        ".noGenerics",
+        ".__global__",
+        ".__suppressForeign__",
+    ] {
+        exports.remove(name);
+    }
+    Ok(exports)
+}
+
+fn add_s4_exports(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    package: &str,
+    namespace: ValueId,
+    imports: ValueId,
+    directives: &Directives,
+    exports: &mut BTreeSet<String>,
+) -> Result<(), RSignal> {
+    let local = frame_names(heap, interner, namespace);
+    let (left, right) = attributes::squote_marks(heap, interner);
+    let mut missing = Vec::new();
+    let classes: Vec<_> = local
+        .iter()
+        .filter_map(|name| name.strip_prefix(".__C__").map(str::to_owned))
+        .collect();
+    let patterns = if directives.class_patterns.is_empty() {
+        &directives.patterns
+    } else {
+        &directives.class_patterns
+    };
+    let matches = matching_names(heap, interner, namespace, &classes, patterns)?;
+    for class in directives.classes.iter().chain(&matches) {
+        let key = format!(".__C__{class}");
+        if env::lookup(heap, namespace, interner.intern_symbol(&key)).is_none() {
+            missing.push(class.as_str());
+        }
+        exports.insert(key);
+    }
+    if !missing.is_empty() {
+        return Err(EvalError::Condition(format!("in package {left}{package}{right} classes {} were specified for export but not defined",missing.join(", "))).into());
+    }
+    let imported = frame_names(heap, interner, imports);
+    let tables: Vec<_> = local
+        .iter()
+        .chain(&imported)
+        .filter_map(|name| table_generic(name).map(|generic| (generic, name)))
+        .collect();
+    let mut absent = BTreeSet::new();
+    let mut missing_methods = Vec::new();
+    for method in &directives.methods {
+        if !tables.iter().any(|(generic, _)| *generic == method) {
+            missing_methods.push(method.as_str());
+        }
+        if !exports.contains(method) {
+            if let Some((_, binding)) = env::lookup(heap, namespace, interner.intern_symbol(method))
+            {
+                let value = force_if_promise(heap, interner, binding.value)?;
+                if !matches!(heap.object(value), Some(RObject::Primitive(_))) {
+                    exports.insert(method.clone());
+                }
+            } else {
+                absent.insert(format!("{left}{method}{right}"));
+            }
+        }
+    }
+    if !absent.is_empty() {
+        let names = absent.into_iter().collect::<Vec<_>>().join(", ");
+        signal_warning(
+            heap,
+            interner,
+            &format!(
+                "no function found corresponding to methods exports from {left}{package}{right} for: {names}"
+            ),
+            namespace,
+        )?;
+    }
+    if !missing_methods.is_empty() {
+        let names = missing_methods.join(", ");
+        let text = if tables.is_empty() {
+            format!(
+                "in package {left}{package}{right} methods {names} were specified for export but not defined"
+            )
+        } else {
+            format!("in {left}{package}{right} methods for export not found: {names}")
+        };
+        return Err(EvalError::Condition(text).into());
+    }
+    for (generic, table) in tables {
+        let primitive = env::lookup(heap, namespace, interner.intern_symbol(generic)).is_some_and(
+            |(_, binding)| matches!(heap.object(binding.value), Some(RObject::Primitive(_))),
+        );
+        if primitive
+            || exports.contains(generic)
+            || directives.methods.iter().any(|method| method == generic)
+        {
+            exports.insert(table.clone());
+        }
+    }
+    Ok(())
+}
+
+enum Import {
+    All,
+    Names(Vec<String>),
+    Classes(Vec<String>),
+    Methods(Vec<String>),
+}
+
+impl Import {
+    fn names(
+        &self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        provider: &str,
+        package: &str,
+        namespace: ValueId,
+        exports: ValueId,
+    ) -> Result<Vec<String>, RSignal> {
+        match self {
+            Self::Names(names) => Ok(names.clone()),
+            Self::All => Ok(frame_names(heap, interner, exports)),
+            Self::Classes(classes) => {
+                let mut missing = Vec::new();
+                let mut names = Vec::new();
+                for class in classes {
+                    let key = format!(".__C__{class}");
+                    if env::lookup_in_frame(heap, exports, interner.intern_symbol(&key)).is_none() {
+                        missing.push(format!("\"{class}\""));
+                    }
+                    names.push(key);
+                }
+                if !missing.is_empty() {
+                    let (noun, verb) = if missing.len() == 1 {
+                        ("class", "is")
+                    } else {
+                        ("classes", "are")
+                    };
+                    return Err(EvalError::Condition(format!(
+                        "{noun} {} {verb} not exported by 'namespace:{provider}'",
+                        missing.join(", ")
+                    ))
+                    .into());
+                }
+                Ok(names)
+            }
+            Self::Methods(methods) => {
+                let mut names = BTreeSet::new();
+                let mut found = BTreeSet::new();
+                for name in frame_names(heap, interner, exports) {
+                    if let Some(generic) = table_generic(&name)
+                        && methods.iter().any(|method| method == generic)
+                    {
+                        found.insert(generic.to_owned());
+                        if env::lookup_in_frame(heap, exports, interner.intern_symbol(generic))
+                            .is_some()
+                        {
+                            names.insert(generic.to_owned());
+                        }
+                        names.insert(name);
+                    }
+                }
+                let (left, right) = attributes::squote_marks(heap, interner);
+                let missing: Vec<_> = methods
+                    .iter()
+                    .filter(|method| !found.contains(*method))
+                    .map(|method| format!("{left}{method}{right}"))
+                    .collect();
+                if !missing.is_empty() {
+                    let noun = if missing.len() == 1 {
+                        "request"
+                    } else {
+                        "requests"
+                    };
+                    let text = format!(
+                        "No methods found in package {left}{provider}{right} for {noun}: {} when loading {left}{package}{right}",
+                        missing.join(", ")
+                    );
+                    let frame = heap.eval.eval_roots.frame();
+                    let message = heap.alloc(RObject::String(vec![interner.intern_string(&text)]));
+                    frame.protect(message);
+                    let args = promise_args(heap, &[message], namespace);
+                    frame.protect(args);
+                    conditions::message_builtin(heap, interner, args, namespace)?;
+                }
+                Ok(names.into_iter().collect())
+            }
+        }
+    }
+}
+
+// As in base:::.mergeImportMethods, preserve the first table's identity and
+// delegate signature reconciliation to the installed methods package.
+fn install_import(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    imports: ValueId,
+    provider: ValueId,
+    name: &str,
+    value: ValueId,
+) -> Result<(), RSignal> {
+    let symbol = interner.intern_symbol(name);
+    if table_generic(name).is_some()
+        && let Some(previous) = env::lookup_in_frame(heap, imports, symbol)
+    {
+        let frame = heap.eval.eval_roots.frame();
+        frame.protect(value);
+        let table = force_if_promise(heap, interner, previous.value)?;
+        if table == value {
+            return Ok(());
+        }
+        frame.protect(table);
+        let merge = namespace_member(
+            heap,
+            interner,
+            "methods".to_owned(),
+            ".mergeMethodsTable2".to_owned(),
+            true,
+        )?;
+        frame.protect(merge);
+        let key = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
+        frame.protect(key);
+        apply_closure_value(
+            heap,
+            interner,
+            merge,
+            &[table, value, provider, key],
+            imports,
+        )?;
+        return Ok(());
+    }
+    env::define(heap, imports, symbol, value)
+        .map_err(|_| EvalError::TypeError("cannot define namespace import"))?;
+    Ok(())
 }
 
 struct DynlibDirective {
@@ -278,9 +613,27 @@ fn directives(
             result.dynlibs.push(DynlibDirective { name, registration });
             continue;
         }
+        if directive == "exportClassPatterns" {
+            return Err(EvalError::Condition(format!(
+                "unknown namespace directive: {}",
+                r_core::print::deparse(heap, interner, call)
+            ))
+            .into());
+        }
         if !matches!(
             directive.as_str(),
-            "export" | "import" | "importFrom" | "S3method"
+            "export"
+                | "exportPattern"
+                | "exportClass"
+                | "exportClasses"
+                | "exportClassPattern"
+                | "exportMethods"
+                | "import"
+                | "importFrom"
+                | "importClassFrom"
+                | "importClassesFrom"
+                | "importMethodsFrom"
+                | "S3method"
         ) {
             continue;
         }
@@ -318,9 +671,13 @@ fn directives(
         }
         match directive.as_str() {
             "export" => result.exports.extend(names),
+            "exportPattern" => result.patterns.extend(names),
+            "exportClass" | "exportClasses" => result.classes.extend(names),
+            "exportClassPattern" => result.class_patterns.extend(names),
+            "exportMethods" => result.methods.extend(names),
             "import" => result
                 .imports
-                .extend(names.into_iter().map(|name| (name, Vec::new()))),
+                .extend(names.into_iter().map(|name| (name, Import::All))),
             "S3method" => {
                 if names.len() >= 2 {
                     result.s3methods.push(NamespaceS3Method {
@@ -334,11 +691,24 @@ fn directives(
             _ => {
                 let mut names = names.into_iter();
                 if let Some(package) = names.next() {
-                    result.imports.push((package, names.collect()));
+                    let selection = match directive.as_str() {
+                        "importClassFrom" | "importClassesFrom" => Import::Classes(names.collect()),
+                        "importMethodsFrom" => Import::Methods(names.collect()),
+                        _ => Import::Names(names.collect()),
+                    };
+                    result.imports.push((package, selection));
                 }
             }
         }
     }
+    // loadNamespace processes ordinary imports, then classes, then methods.
+    result
+        .imports
+        .sort_by_key(|(_, selection)| match selection {
+            Import::All | Import::Names(_) => 0,
+            Import::Classes(_) => 1,
+            Import::Methods(_) => 2,
+        });
     Ok(result)
 }
 
@@ -620,6 +990,56 @@ pub(in crate::primitives) fn eval_source_file(
     Ok(())
 }
 
+/// Run a namespace-local hook with the library that supplied this package.
+/// The library can differ from .libPaths()[1] and must survive later changes
+/// to .libPaths(). Never inherit a hook from imports or from the search path.
+pub(super) fn run_hook(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    package: &str,
+    lib: &str,
+    hook: &str,
+) -> Result<(), RSignal> {
+    let key = interner.intern_symbol(hook);
+    let Some(binding) = env::lookup_in_frame(heap, namespace, key) else {
+        return Ok(());
+    };
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(namespace);
+    let fun = read_binding(heap, interner, binding, namespace)?;
+    if fun == ValueId::NIL || matches!(heap.object(fun), Some(RObject::Nil)) {
+        return Ok(());
+    }
+    roots.protect(fun);
+    let mut args = ValueId::NIL;
+    for text in [package, lib] {
+        let value = heap.alloc(RObject::String(vec![interner.intern_string(text)]));
+        roots.protect(value);
+        args = heap.alloc(RObject::Pairlist {
+            car: value,
+            cdr: args,
+            tag: ValueId::NIL,
+        });
+        roots.protect(args);
+    }
+    let call = heap.alloc(RObject::Language {
+        car: fun,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    roots.protect(call);
+    // Mirror GNU's namespace-load marker in the session overlay only.
+    // Clear it before propagating a failing hook to the loader.
+    let marker = "_R_NS_LOAD_".to_owned();
+    heap.io
+        .env_vars
+        .insert(marker.clone(), Some(package.to_owned()));
+    let result = eval(heap, interner, call, namespace);
+    heap.io.env_vars.insert(marker, None);
+    result.map(|_| ())
+}
+
 fn load(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -765,52 +1185,57 @@ fn load(
 
     if let Some(directives) = &directives {
         let requirements = dependencies(fields.get("Imports"));
-        for (provider, names) in &directives.imports {
+        for (provider, selection) in &directives.imports {
             let requirement = requirements
                 .iter()
                 .find(|entry| entry.package == *provider)
                 .and_then(|entry| entry.requirement.as_ref());
             let imported = load_checked(heap, interner, provider, roots, requirement)?;
-            let all_names;
-            let names = if names.is_empty() {
-                let provider_exports = heap
-                    .packages
-                    .namespace_runtime
-                    .get(provider)
-                    .and_then(|runtime| runtime.exports_env)
-                    .unwrap_or(imported);
-                all_names = env::frame_symbols(heap, provider_exports)
-                    .iter()
-                    .map(|symbol| interner.symbol_name(*symbol).to_owned())
-                    .collect::<Vec<_>>();
-                &all_names
-            } else {
-                names
-            };
-            for name in names {
+            let provider_exports = heap
+                .packages
+                .namespace_runtime
+                .get(provider)
+                .and_then(|runtime| runtime.exports_env)
+                .unwrap_or(imported);
+            let names = selection.names(
+                heap,
+                interner,
+                provider,
+                package,
+                namespace,
+                provider_exports,
+            )?;
+            for name in &names {
                 let value =
                     namespace_member(heap, interner, provider.clone(), name.clone(), false)?;
-                env::define(heap, imports, interner.intern_symbol(name), value)
-                    .map_err(|_| EvalError::TypeError("cannot define namespace import"))?;
+                install_import(heap, interner, imports, imported, name, value)?;
             }
         }
+    }
+    // methods::getPackageName uses this binding when it creates local
+    // classes and method tables during source evaluation.
+    if !use_lazy_database && directives.is_some() {
+        let name = heap.alloc(RObject::String(vec![interner.intern_string(package)]));
+        env::define(
+            heap,
+            namespace,
+            interner.intern_symbol(".packageName"),
+            name,
+        )
+        .map_err(|_| EvalError::TypeError("cannot define package name"))?;
     }
     for file in files.iter().filter(|_| !use_lazy_database) {
         eval_source_file(heap, interner, &r_dir, file, namespace)?;
     }
+    // Make the namespace visible during .onLoad while its frame is mutable.
+    // load_checked removes this registration on any hook or export failure.
+    let library = dir
+        .rsplit_once('/')
+        .map_or(".", |(path, _)| if path.is_empty() { "/" } else { path });
+    heap.register_loaded_namespace(package, namespace);
+    // A hook can dispatch its own methods or load a qualified generic's
+    // provider. Publish both eager and deferred declarations first.
     if let Some(directives) = &directives {
-        for name in &directives.exports {
-            let symbol = interner.intern_symbol(name);
-            if env::lookup(heap, namespace, symbol).is_none() {
-                return Err(EvalError::Condition(format!(
-                    "missing export '{name}' in package '{package}'"
-                ))
-                .into());
-            }
-            let target = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
-            env::define(heap, exports, symbol, target)
-                .map_err(|_| EvalError::TypeError("cannot define namespace export"))?;
-        }
         register_s3_directives(heap, interner, namespace, base, &directives.s3methods)?;
         let deferred = directives
             .s3methods
@@ -822,11 +1247,29 @@ fn load(
             })
             .cloned()
             .collect();
-        heap.packages
+        let runtime = heap
+            .packages
             .namespace_runtime
             .entry(package.to_owned())
-            .or_default()
-            .deferred_s3_methods = deferred;
+            .or_default();
+        runtime.namespace_env = Some(namespace);
+        runtime.deferred_s3_methods = deferred;
+    }
+    run_hook(heap, interner, namespace, package, library, ".onLoad")?;
+    if let Some(directives) = &directives {
+        let public = namespace_exports(heap, interner, package, namespace, imports, directives)?;
+        for name in &public {
+            let symbol = interner.intern_symbol(name);
+            if env::lookup(heap, namespace, symbol).is_none() {
+                return Err(EvalError::Condition(format!(
+                    "missing export '{name}' in package '{package}'"
+                ))
+                .into());
+            }
+            let target = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
+            env::define(heap, exports, symbol, target)
+                .map_err(|_| EvalError::TypeError("cannot define namespace export"))?;
+        }
     }
     // Once sealed, a namespace cannot acquire a methods-table binding.
     // Late registrations write to the table, leaving the binding locked.
@@ -847,11 +1290,11 @@ fn load(
         .namespace_runtime
         .entry(package.to_owned())
         .or_default();
+    runtime.source_library = Some(library.to_owned());
     runtime.namespace_env = Some(namespace);
     runtime.imports_env = Some(imports);
     runtime.exports_env = directives.is_some().then_some(exports);
     runtime.s3methods_env = own_s3_table;
-    heap.register_loaded_namespace(package, namespace);
     register_deferred_methods(heap, interner, package)?;
     Ok(namespace)
 }
@@ -869,6 +1312,8 @@ pub(in crate::primitives) fn register_deferred_methods(
         return Ok(());
     };
     // Resolve declarations in load order, just like namespace load hooks.
+    let matches = |row: &NamespaceS3Method| row.provider.as_deref() == Some(provider);
+    let mut resolved = Vec::new();
     for owner in heap.packages.loaded_namespace_order.clone() {
         let Some(runtime) = heap.packages.namespace_runtime.get(&owner) else {
             continue;
@@ -876,7 +1321,6 @@ pub(in crate::primitives) fn register_deferred_methods(
         let Some(namespace) = runtime.namespace_env else {
             continue;
         };
-        let matches = |row: &NamespaceS3Method| row.provider.as_deref() == Some(provider);
         let pending: Vec<_> = runtime
             .deferred_s3_methods
             .iter()
@@ -887,6 +1331,11 @@ pub(in crate::primitives) fn register_deferred_methods(
             continue;
         }
         register_s3_directives(heap, interner, namespace, base, &pending)?;
+        resolved.push(owner);
+    }
+    // Failure discards the provider and its table. Keep every owner's
+    // declarations pending until the whole registration pass succeeds.
+    for owner in resolved {
         if let Some(runtime) = heap.packages.namespace_runtime.get_mut(&owner) {
             runtime.deferred_s3_methods.retain(|row| !matches(row));
         }

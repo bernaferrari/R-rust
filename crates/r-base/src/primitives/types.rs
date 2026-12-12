@@ -498,43 +498,34 @@ fn compare_identical(
             .all(|(&(tag_a, value_a), &(tag_b, value_b))| {
                 tag_a == tag_b
                     && (same(value_a, value_b)
-                        || row_names_equivalent(heap, interner, tag_a, value_a, value_b, &same))
+                        || row_names_equivalent(heap, interner, tag_a, value_a, value_b))
             })
 }
 
-/// GNU's row.names representation equivalence exactly — the compact
-/// c(NA_integer_, -n) form and the explicit integer expansion answer the
-/// same sequence, so a frame built through expansion compares identical
-/// to one carrying the compact arrangement.
+/// GNU compares row.names as their public sequence. Both signs of
+/// c(NA_integer_, n) encode 1:abs(n). Never allocate that sequence:
+/// a zero-column data frame can represent billions of rows in two words.
 fn row_names_equivalent(
     heap: &Heap,
     interner: &SymbolInterner,
     tag: r_core::intern::SymId,
     a: ValueId,
     b: ValueId,
-    _same: &dyn Fn(ValueId, ValueId) -> bool,
 ) -> bool {
     if interner.symbol_name(tag) != "row.names" {
         return false;
     }
-    let expand = |v: ValueId| -> Option<Vec<i64>> {
-        match heap.object(v) {
-            Some(RObject::Integer(vals)) => {
-                if vals.len() == 2 && vals[0] == r_core::object::NA_INTEGER && vals[1] < 0 {
-                    let n = (-vals[1]) as i64;
-                    Some((1..=n).collect())
-                } else {
-                    Some(vals.iter().map(|&x| x as i64).collect())
-                }
-            }
-            Some(RObject::Real(vals)) => Some(vals.iter().map(|&x| x as i64).collect()),
+    let sequence_len = |value| {
+        let Some(RObject::Integer(rows)) = heap.object(value) else {
+            return None;
+        };
+        match rows.as_slice() {
+            [r_core::object::NA_INTEGER, n] => n.checked_abs().map(|n| n as usize),
+            _ if rows.iter().copied().eq(1..=rows.len() as i32) => Some(rows.len()),
             _ => None,
         }
     };
-    match (expand(a), expand(b)) {
-        (Some(ea), Some(eb)) => ea == eb,
-        _ => false,
-    }
+    sequence_len(a).is_some_and(|len| sequence_len(b) == Some(len))
 }
 
 /// Class-membership probe for the is.numeric lattice — true when the

@@ -100,3 +100,24 @@ fn next_method_preserves_empty_matrix_margins_and_rebound_indices() {
         )
         .unwrap();
 }
+
+#[test]
+fn method_lookup_resolves_the_actual_generic_before_searching_for_methods() {
+    Session::new()
+        .eval_script(
+            r#"
+        m <- getS3method("as.dendrogram","hclust")
+        stopifnot(identical(environment(m), asNamespace("stats")),
+                  identical(m, get("as.dendrogram.hclust", asNamespace("stats"))),
+                  is.null(getS3method("as","dendrogram.hclust",optional=TRUE)),
+                  identical(getAnywhere(as.dendrogram.hclust)$where,
+                    c("registered S3 method for as.dendrogram from namespace stats",
+                      "namespace:stats")))
+        g <- function(x) UseMethod("g")
+        g.default <- function(x) x
+        alias <- function(x) UseMethod("g")
+        stopifnot(identical(getS3method("alias","default"),g.default))
+    "#,
+        )
+        .unwrap();
+}

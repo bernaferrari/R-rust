@@ -1527,7 +1527,7 @@ fn sync_base_namespace_to_baseenv(heap: &mut Heap) {
 fn install_internal_wrappers(heap: &mut Heap, interner: &mut SymbolInterner) {
     use r_core::eval::eval;
     use r_core::parser::parse_native_expressions;
-    const WRAPPERS: &str = "rep_len <- function(x, length.out) .Internal(rep_len(x, length.out))
+    const WRAPPERS: &str = concat!("rep_len <- function(x, length.out) .Internal(rep_len(x, length.out))
 rep.int <- function(x, times) .Internal(rep.int(x, times))
 identical <- function(x, y, num.eq = TRUE, single.NA = TRUE, attrib.as.set = TRUE, ignore.bytecode = TRUE, ignore.environment = FALSE, ignore.srcref = TRUE, extptr.as.ref = FALSE)
     .Internal(identical(x, y, num.eq, single.NA, attrib.as.set, ignore.bytecode, ignore.environment, ignore.srcref, extptr.as.ref))
@@ -1558,26 +1558,7 @@ attachNamespace <- function(ns, pos = 2L, ...) {
 }
 loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
 isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
-library <- function(package, help, pos = 2L, lib.loc = NULL, character.only = FALSE, logical.return = FALSE, warn.conflicts, quietly = FALSE, ...) {
-    pkg <- if (character.only) package else substitute(package)
-    res <- if (logical.return) .Internal(require(identity(pkg), lib.loc, pos, TRUE)) else .Internal(library(identity(pkg), lib.loc, pos, quietly))
-    pkg_name <- if (is.symbol(pkg)) as.character(pkg) else if (is.character(pkg) && length(pkg) == 1L) pkg else \"\"
-    if (nzchar(pkg_name) && isNamespaceLoaded(\"methods\") && !identical(pkg_name, \"methods\") && paste0(\"package:\", pkg_name) %in% search()) {
-        env <- as.environment(paste0(\"package:\", pkg_name))
-        tryCatch(methods::cacheMetaData(env, TRUE, searchWhere = env), error = function(e) NULL)
-    }
-    invisible(res)
-}
-require <- function(package, lib.loc = NULL, quietly = FALSE, warn.conflicts, character.only = FALSE, ...) {
-    pkg <- if (character.only) package else substitute(package)
-    res <- .Internal(require(identity(pkg), lib.loc, 2L, quietly))
-    pkg_name <- if (is.symbol(pkg)) as.character(pkg) else if (is.character(pkg) && length(pkg) == 1L) pkg else \"\"
-    if (isTRUE(res) && nzchar(pkg_name) && isNamespaceLoaded(\"methods\") && !identical(pkg_name, \"methods\") && paste0(\"package:\", pkg_name) %in% search()) {
-        env <- as.environment(paste0(\"package:\", pkg_name))
-        tryCatch(methods::cacheMetaData(env, TRUE, searchWhere = env), error = function(e) NULL)
-    }
-    invisible(res)
-}
+", include_str!("assets/library.R"), "
 identity <- function(x) x
 cbind <- function(..., deparse.level = 1) .Internal(cbind(deparse.level, ...))
 rbind <- function(..., deparse.level = 1) .Internal(rbind(deparse.level, ...))
@@ -1625,7 +1606,7 @@ bindingIsLocked <- function(sym, env) .Internal(bindingIsLocked(sym, env))
 makeActiveBinding <- function(sym, fun, env) .Internal(makeActiveBinding(sym, fun, env))
 bindingIsActive <- function(sym, env) .Internal(bindingIsActive(sym, env))
 reg.finalizer <- function(e, f, onexit = FALSE) .Internal(reg.finalizer(e, f, onexit))
-";
+");
     let Some(base) = heap
         .packages
         .base_namespace_id

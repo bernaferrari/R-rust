@@ -192,6 +192,15 @@ pub fn subset_primitive(
         return Ok(dispatched);
     }
 
+    // .subset bypasses the data.frame method and indexes the underlying
+    // list. Unknown columns are NULL with NA names, which the method uses
+    // to diagnose the original call or to drop a single column.
+    let prepared_source =
+        if !dispatch && data_frame_shape(heap, interner, prepared_source).is_some() {
+            copy_with_attrib(heap, interner, prepared_source, "class", ValueId::NIL)?
+        } else {
+            prepared_source
+        };
     let prepared = prepare_subset_call(heap, interner, args, caller_env)?;
     if prepared.subscripts.len() >= 2 {
         return multi_subscript_subset(
@@ -1959,6 +1968,15 @@ pub fn subset_impl(
                 .iter()
                 .any(|v| *v < 0 && *v != r_core::object::NA_INTEGER)
             {
+                if values
+                    .iter()
+                    .any(|&v| v > 0 || v == r_core::object::NA_INTEGER)
+                {
+                    return Err(EvalError::Condition(
+                        "only 0's may be mixed with negative subscripts".to_string(),
+                    )
+                    .into());
+                }
                 Selection::Excluding(
                     values
                         .iter()

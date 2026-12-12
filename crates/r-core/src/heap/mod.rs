@@ -134,6 +134,8 @@ pub struct NamespaceS3Method {
 /// user-visible bindings.
 #[derive(Debug, Default)]
 pub struct NamespaceRuntime {
+    /// Library supplied to the source package hooks, retained across detach.
+    pub source_library: Option<String>,
     pub deferred_s3_methods: Vec<NamespaceS3Method>,
     /// The namespace environment itself. Dormant baked namespaces are not
     /// in the user-visible loaded registry until loadNamespace, but their
