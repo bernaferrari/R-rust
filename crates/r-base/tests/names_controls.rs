@@ -128,3 +128,26 @@ fn invalid_names_targets_are_rejected_before_length_checks() {
                   identical(tryCatch(structure(NULL), error=conditionMessage), expected))
     "#).unwrap();
 }
+
+#[test]
+fn symbol_attributes_follow_setter_order_without_mutating_the_symbol() {
+    Session::new()
+        .eval_script(
+            r#"
+            check <- function(v) {
+                x <- quote(s)
+                tryCatch({ attributes(x) <- v; attributes(x) }, error=conditionMessage)
+            }
+            stopifnot(
+                is.null(check(list(names=NULL))),
+                identical(check(list(names=1, other=1)), "names() applied to a non-vector"),
+                identical(check(list(other=1, names=1)), "cannot set an attribute on a 'symbol'"),
+                identical(check(list(names=1, dim=1)), "invalid first argument, must be vector (list or atomic)"),
+                identical(check(list(dimnames=list("foo"))), "'dimnames' applied to non-array"),
+                identical(check(list(class=1)), "attempt to set invalid 'class' attribute"),
+                is.null(attributes(quote(s)))
+            )
+        "#,
+        )
+        .unwrap();
+}

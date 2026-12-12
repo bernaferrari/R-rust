@@ -446,8 +446,9 @@ pub fn coerce_character(
     // Symbols coerce to their print name exactly as as.character of a
     // name object does in GNU.
     if let Some(RObject::Symbol { name, .. }) = heap.object(value) {
-        let text = interner.symbol_name(*name).to_string();
-        return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
+        heap.check_allocation(1, 8)?;
+        let label = interner.symbol_print_name(*name);
+        return Ok(heap.alloc(RObject::String(vec![label])));
     }
     // POSIXct-classed input renders the datetime exactly as
     // as.character.POSIXct — no timezone suffix.
@@ -1187,7 +1188,11 @@ pub fn unify_slice_elements(
 
 /// Admit the entire expansion before allocating the first scalar. Heap::alloc
 /// records pressure, but the evaluator cannot check it inside this loop.
-fn scalar_items(heap: &mut Heap, source: ValueId, named: bool) -> Result<Vec<ValueId>, RSignal> {
+pub(super) fn scalar_items(
+    heap: &mut Heap,
+    source: ValueId,
+    named: bool,
+) -> Result<Vec<ValueId>, RSignal> {
     let len = vector_length(heap, source).unwrap_or(0);
     // copy_with_attrib creates a symbol, an attribute cell and a second list.
     let nodes = len.saturating_add(if named { 4 } else { 1 });
@@ -1242,8 +1247,21 @@ fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> 
     // names carried from the tags exactly as GNU's as.list; lists
     // pass through and atomic vectors become element lists.
     let mut items: Vec<ValueId> = Vec::new();
-    let mut names: Vec<String> = Vec::new();
+    let mut names = Vec::new();
     let mut is_chain = false;
+    if matches!(
+        heap.object(v),
+        Some(RObject::Pairlist { .. } | RObject::Language { .. })
+    ) {
+        let len = attributes::names_target_length(heap, v)?;
+        heap.check_allocation(len, 24)?;
+        items
+            .try_reserve_exact(len)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        names
+            .try_reserve_exact(len)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    }
     let mut cursor = v;
     loop {
         let triple = match heap.object(cursor) {
@@ -1270,9 +1288,9 @@ fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> 
                 };
                 items.push(car);
                 if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
-                    names.push(interner.symbol_name(*name).to_string());
+                    names.push(interner.symbol_print_name(*name));
                 } else {
-                    names.push(String::new());
+                    names.push(interner.intern_string(""));
                 }
                 if cdr == ValueId::NIL {
                     break;
@@ -1284,10 +1302,11 @@ fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> 
     }
     if is_chain {
         let result = heap.alloc(RObject::List(items));
-        let all_empty = names.iter().all(|n| n.is_empty());
-        if !all_empty {
-            let interned: Vec<_> = names.iter().map(|n| interner.intern_string(n)).collect();
-            let names_obj = heap.alloc(RObject::String(interned));
+        if names
+            .iter()
+            .any(|&name| !interner.string_bytes(name).is_empty())
+        {
+            let names_obj = heap.alloc(RObject::String(names));
             return copy_with_attrib(heap, interner, result, "names", names_obj)
                 .map_err(Into::into);
         }
@@ -1405,6 +1424,97 @@ fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> 
     }
 }
 
+/// GNU do_asatomic/do_asvector reuse unadorned vectors. An attributed
+/// value needs one admitted copy; never clear metadata on the input.
+pub(super) fn same_atomic(heap: &mut Heap, value: ValueId, mode: &str) -> Option<EvalResult> {
+    let kind = types::type_name(heap, value);
+    if !matches!(
+        kind,
+        "integer" | "double" | "logical" | "complex" | "raw" | "character"
+    ) || !(mode == "any" || kind == mode || (mode == "numeric" && kind == "double"))
+    {
+        return None;
+    }
+    let slot = heap.get(value)?;
+    if slot.attrib == ValueId::NIL && !slot.flags.s4 {
+        return Some(Ok(value));
+    }
+    if let Err(err) = heap.check_allocation(r_core::heap::payload_estimate(&slot.body), 1) {
+        return Some(Err(err.into()));
+    }
+    Some(Ok(strip_all_attributes(heap, value)))
+}
+
+fn vector_function(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    env: ValueId,
+) -> EvalResult {
+    if matches!(
+        heap.object(value),
+        Some(RObject::Closure { .. } | RObject::Primitive(_))
+    ) {
+        return Ok(value);
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    let mut formals = ValueId::NIL;
+    let mut tail = ValueId::NIL;
+    let mut body = value;
+    if matches!(heap.object(value), Some(RObject::Pairlist { .. })) {
+        let n = attributes::names_target_length(heap, value)?;
+        for _ in 1..n {
+            let (arg, next, tag) =
+                pairlist_parts(heap, body).ok_or(EvalError::TypeError("invalid pairlist"))?;
+            let (car, tag) = if tag == ValueId::NIL {
+                let tag = match heap.object(arg) {
+                    Some(RObject::Nil | RObject::Symbol { .. }) | None => arg,
+                    _ => {
+                        let name = match heap.object(arg) {
+                            Some(RObject::String(vals))
+                                if vals
+                                    .first()
+                                    .is_some_and(|&id| !interner.string_bytes(id).is_empty()) =>
+                            {
+                                vals[0]
+                            }
+                            _ => {
+                                let text = r_core::print::try_deparse_with_control(
+                                    heap, interner, arg, 0,
+                                )?;
+                                interner.intern_owned_text(heap, text)?
+                            }
+                        };
+                        let sym = attributes::install_tag(heap, interner, name, env)?;
+                        heap.install_symbol_object(sym, ValueId::UNBOUND, ValueId::NIL)
+                    }
+                };
+                (ValueId::MISSING, tag)
+            } else {
+                (arg, tag)
+            };
+            let node = heap.alloc(RObject::Pairlist {
+                car,
+                cdr: ValueId::NIL,
+                tag,
+            });
+            if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
+                *cdr = node;
+            } else {
+                formals = roots.protect(node);
+            }
+            tail = node;
+            body = next;
+        }
+        body = pairlist_parts(heap, body)
+            .ok_or(EvalError::TypeError("invalid pairlist"))?
+            .0;
+    }
+    let env = heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV);
+    Ok(heap.alloc(RObject::Closure { formals, body, env }))
+}
+
 pub(super) fn as_vector_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1420,50 +1530,103 @@ pub(super) fn as_vector_builtin(
     }
     let roots = heap.eval.eval_roots.frame();
     roots.protect(probe.promised_args);
+    let first = roots.protect(probe.object);
     let raw = raw_args(heap, probe.promised_args);
-    let expr = raw.first().copied().ok_or(EvalError::TypeError(
-        "argument \"x\" is missing, with no default",
-    ))?;
-    let first = roots.protect(force_arg(heap, interner, expr, caller_env)?);
-    let mode = if let Some(mode_expr) = raw.get(1).copied() {
-        let evaluated = eval(heap, interner, mode_expr, caller_env)?;
-        let mode_v = force_if_promise(heap, interner, evaluated)?;
-        string_operand(heap, interner, mode_v)
-    } else {
-        None
+    let [_, mode] = raw.as_slice() else {
+        return Err(EvalError::TypeError("invalid 'mode' argument").into());
     };
-    if matches!(
-        mode.as_deref(),
-        Some("list" | "expression" | "double" | "numeric" | "integer" | "complex")
-    ) && let Some(RObject::Altrep(provider)) = heap.object(first)
-    {
-        // Budget dense expansion before asking the provider for storage.
-        let width = match provider.logical_type() {
-            r_core::object::AltrepLogicalType::Real => 8,
-            _ => 4,
-        };
-        heap.check_allocation(provider.len(), width)?;
-        materialize_operand(heap, first)?;
+    let mode = force_if_promise(heap, interner, *mode)?;
+    let Some(RObject::String(mode)) = heap.object(mode) else {
+        return Err(EvalError::TypeError("invalid 'mode' argument").into());
+    };
+    let [mode] = mode.as_slice() else {
+        return Err(EvalError::TypeError("invalid 'mode' argument").into());
+    };
+    // Restrict matching to known spellings before any allocation based on
+    // user text. str2type aliases name/symbol and numeric/double.
+    let mode = match interner.string_text(*mode) {
+        "integer" => "integer",
+        "numeric" | "double" => "double",
+        "logical" => "logical",
+        "complex" => "complex",
+        "character" => "character",
+        "raw" => "raw",
+        "list" => "list",
+        "expression" => "expression",
+        "symbol" | "name" => "symbol",
+        "function" | "closure" => "closure",
+        "pairlist" => "pairlist",
+        "any" => "any",
+        _ => return Err(EvalError::TypeError("invalid 'mode' argument").into()),
+    };
+    let first = if matches!(heap.object(first), Some(RObject::S4Object)) {
+        roots.protect(
+            get_attrib(heap, interner, first, ".Data")
+                .or_else(|| get_attrib(heap, interner, first, ".xData"))
+                .filter(|&id| id != ValueId::NIL)
+                .ok_or(EvalError::TypeError(
+                    "no method for coercing this S4 class to a vector",
+                ))?,
+        )
+    } else {
+        first
+    };
+    if let Some(result) = same_atomic(heap, first, mode) {
+        return result;
     }
-    match mode.as_deref() {
-        Some("double" | "numeric") => {
-            return coerce_double(heap, interner, first, Some(caller_env));
+    if mode == "symbol" {
+        return coerce_symbol(heap, interner, first, caller_env);
+    }
+    if mode == "closure" {
+        return vector_function(heap, interner, first, caller_env);
+    }
+    let source = types::type_name(heap, first);
+    if matches!(
+        source,
+        "closure" | "builtin" | "environment" | "externalptr" | "weakref"
+    ) || (source == "symbol" && !matches!(mode, "character" | "expression" | "list"))
+    {
+        return Err(EvalError::Condition(format!(
+            "cannot coerce type '{source}' to vector of type '{mode}'"
+        ))
+        .into());
+    }
+    if mode == "any" && matches!(source, "NULL" | "language" | "pairlist") {
+        return Ok(first);
+    }
+    materialize_operand(heap, first)?;
+    match mode {
+        "double" => return coerce_double(heap, interner, first, Some(caller_env)),
+        "raw" => return coerce_raw(heap, interner, first, caller_env),
+        "integer" => return coerce_integer(heap, interner, first, caller_env),
+        "complex" => return coerce_complex(heap, interner, first, caller_env),
+        "logical" => return coerce_logical(heap, interner, first),
+        "character" => {
+            if heap
+                .object(first)
+                .and_then(r_core::altrep::vector_len)
+                .is_some()
+            {
+                return coerce_character_storage(heap, interner, first);
+            }
+            return coerce_character(heap, interner, first);
         }
-        Some("raw") => return coerce_raw(heap, interner, first, caller_env),
-        Some("integer") => return coerce_integer(heap, interner, first, caller_env),
-        Some("complex") => return coerce_complex(heap, interner, first, caller_env),
+        "pairlist" if source == "language" => {
+            return Err(EvalError::TypeError(
+                "'language' object cannot be coerced to type 'pairlist'",
+            )
+            .into());
+        }
+        "pairlist" => return evaluation::as_pairlist_value(heap, interner, first),
         _ => {}
     }
     // GNU do_asvector keeps list/expression attributes when no storage
     // conversion is requested. The optional experiment drops all but names
     // for non-object vectors, without changing the original object.
     if matches!(
-        (heap.object(first), mode.as_deref()),
-        (Some(RObject::List(_)), None | Some("any" | "list"))
-            | (
-                Some(RObject::Expression(_)),
-                None | Some("any" | "expression")
-            )
+        (heap.object(first), mode),
+        (Some(RObject::List(_)), "any" | "list")
+            | (Some(RObject::Expression(_)), "any" | "expression")
     ) {
         let experiment = match heap.io.as_vector_experiments {
             Some(flag) => flag,
@@ -1489,22 +1652,10 @@ pub(super) fn as_vector_builtin(
             Ok(bare)
         };
     }
-    if mode.as_deref() == Some("list") {
-        let type_name = match heap.object(first) {
-            Some(RObject::Closure { .. }) => Some("closure"),
-            Some(RObject::Primitive(_)) => Some("builtin"),
-            Some(RObject::Environment { .. }) => Some("environment"),
-            _ => None,
-        };
-        if let Some(type_name) = type_name {
-            return Err(EvalError::Condition(format!(
-                "cannot coerce type '{type_name}' to vector of type 'list'"
-            ))
-            .into());
-        }
+    if mode == "list" {
         return as_list_value(heap, interner, first);
     }
-    if mode.as_deref() == Some("expression") {
+    if mode == "expression" {
         let items = match heap.object(first) {
             Some(RObject::Expression(items) | RObject::List(items)) => {
                 heap.check_allocation(items.len(), size_of::<ValueId>())?;
@@ -1518,7 +1669,6 @@ pub(super) fn as_vector_builtin(
                 | RObject::String(_)
                 | RObject::Raw(_),
             ) => scalar_items(heap, first, false)?,
-            Some(RObject::Nil) | None => Vec::new(),
             _ => vec![first],
         };
         let result = heap.alloc(RObject::Expression(items));
@@ -1527,19 +1677,7 @@ pub(super) fn as_vector_builtin(
         }
         return Ok(result);
     }
-    let stripped = match heap.object(first) {
-        Some(RObject::Nil) | None => ValueId::NIL,
-        Some(object) => heap.alloc(object.clone()),
-    };
-    if let Some(mode) = mode {
-        if mode == "logical" {
-            return coerce_logical(heap, interner, stripped);
-        }
-        if mode == "character" {
-            return coerce_character(heap, interner, stripped);
-        }
-    }
-    Ok(stripped)
+    Err(EvalError::TypeError("invalid 'mode' argument").into())
 }
 
 pub(super) fn as_raw_builtin(
@@ -1565,6 +1703,9 @@ pub(super) fn as_raw_builtin(
             probe.argc
         ))
         .into());
+    }
+    if let Some(result) = same_atomic(heap, probe.object, "raw") {
+        return result;
     }
     coerce_raw(heap, interner, probe.object, caller_env)
 }
@@ -1618,11 +1759,39 @@ pub(super) fn coerce_symbol(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
     let mode = types::type_name(heap, value);
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
     let text = match heap.object(value) {
         Some(RObject::Symbol { .. }) => return Ok(value),
         Some(RObject::String(_)) => value,
+        Some(RObject::Altrep(provider)) => {
+            let provider = std::rc::Rc::clone(provider);
+            heap.check_allocation(1, 16)?;
+            if provider.is_empty() {
+                return Err(EvalError::Condition(format!(
+                    "invalid data of mode '{mode}' (too short)"
+                ))
+                .into());
+            }
+            let invalid = EvalError::TypeError("invalid ALTREP representation");
+            let scalar = match provider.logical_type() {
+                r_core::object::AltrepLogicalType::Integer => {
+                    RObject::Integer(vec![provider.elt_int(0).ok_or(invalid)?])
+                }
+                r_core::object::AltrepLogicalType::Logical => {
+                    RObject::Logical(vec![provider.elt_int(0).ok_or(invalid)?])
+                }
+                r_core::object::AltrepLogicalType::Real => {
+                    RObject::Real(vec![provider.elt_real(0).ok_or(invalid)?])
+                }
+                _ => return Err(invalid.into()),
+            };
+            let scalar = heap.alloc(scalar);
+            coerce_character_storage(heap, interner, scalar)?
+        }
         Some(
             RObject::Logical(_)
             | RObject::Integer(_)
@@ -1636,11 +1805,22 @@ pub(super) fn coerce_symbol(
                 ))
                 .into());
             }
+            let width = match mode {
+                "complex" => 16,
+                "double" => 8,
+                "raw" => 1,
+                _ => 4,
+            };
+            heap.check_allocation(1, width + 8)?;
             let first = subset::extract_element_at(heap, value, 0)?;
             coerce_character(heap, interner, first)?
         }
         None | Some(RObject::Nil | RObject::List(_) | RObject::Pairlist { .. }) => {
-            let n = vector_length(heap, value).unwrap_or(0);
+            let n = if mode == "pairlist" {
+                attributes::names_target_length(heap, value)?
+            } else {
+                vector_length(heap, value).unwrap_or(0)
+            };
             return Err(EvalError::Condition(format!(
                 "invalid type/length (symbol/{n}) in vector allocation"
             ))
@@ -1660,13 +1840,18 @@ pub(super) fn coerce_symbol(
             .into());
         }
     };
-    let name = string_operand(heap, interner, text).ok_or(EvalError::TypeError(
+    roots.protect(text);
+    let Some(RObject::String(values)) = heap.object(text) else {
+        return Err(EvalError::TypeError("invalid data of mode 'character' (too short)").into());
+    };
+    let &name = values.first().ok_or(EvalError::TypeError(
         "invalid data of mode 'character' (too short)",
     ))?;
-    if name.is_empty() {
-        return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
-    }
-    let symbol = interner.intern_symbol(if name == "\0NA" { "NA" } else { &name });
+    let symbol = match interner.string_bytes(name) {
+        b"" => return Err(EvalError::TypeError("attempt to use zero-length variable name").into()),
+        b"\0NA" => interner.intern_symbol("NA"),
+        _ => attributes::install_tag(heap, interner, name, caller_env)?,
+    };
     Ok(heap.install_symbol_object(symbol, ValueId::NIL, ValueId::NIL))
 }
 
@@ -1674,6 +1859,31 @@ pub(super) fn coerce_symbol(
 mod list_character_tests {
     use super::*;
     use r_core::intern::EncMark;
+
+    #[test]
+    fn same_atomic_reuses_unadorned_storage_and_checks_alias_copies() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let value = heap.alloc(RObject::Integer(vec![3, 5]));
+        let marker = heap.alloc(RObject::Logical(vec![1]));
+        let tagged = copy_with_attrib(&mut heap, &mut names, value, "marker", marker).unwrap();
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before);
+        assert_eq!(same_atomic(&mut heap, value, "integer"), Some(Ok(value)));
+        assert!(matches!(
+            same_atomic(&mut heap, tagged, "any"),
+            Some(Err(RSignal::Error(EvalError::TypeError(
+                "memory limit exceeded"
+            ))))
+        ));
+        assert_eq!(heap.payload_bytes(), before);
+        heap.limits.memory_cap_bytes = Some(before + 8);
+        let copy = same_atomic(&mut heap, tagged, "integer").unwrap().unwrap();
+        assert_ne!(copy, tagged);
+        assert_eq!(heap.payload_bytes(), before + 8);
+        assert_eq!(get_attrib(&heap, &names, tagged, "marker"), Some(marker));
+        assert_eq!(get_attrib(&heap, &names, copy, "marker"), None);
+    }
 
     #[test]
     fn scalar_expansion_checks_both_caps_before_allocating_elements() {

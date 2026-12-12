@@ -297,63 +297,17 @@ fn error_warning_length(heap: &Heap) -> usize {
         .clamp(100, 8170) as usize
 }
 
-/// errors.c formats through a byte-limited buffer and then refuses to end
-/// the prefix inside a multibyte sequence. Invalid bytes already inside
-/// the prefix remain verbatim; only the truncation boundary retreats.
-fn byte_error_prefix_len(bytes: &[u8], limit: usize) -> usize {
-    let mut end = bytes.len().min(limit);
-    while end > 0 {
-        let last = bytes[end - 1];
-        if last.is_ascii() {
-            return end;
-        }
-        let mut start = end - 1;
-        while start > 0 && (bytes[start] & 0xc0) == 0x80 {
-            start -= 1;
-        }
-        let lead = bytes[start];
-        let needed = match lead {
-            0x00..=0x7f => 1,
-            0xc2..=0xdf => 2,
-            0xe0..=0xef => 3,
-            0xf0..=0xf4 => 4,
-            _ => 0,
-        };
-        let width = end - start;
-        if needed > 1
-            && width >= needed
-            && std::str::from_utf8(&bytes[start..start + needed]).is_ok()
-        {
-            return start + needed;
-        }
-        if needed == 1 && width > 1 {
-            // Stray continuation bytes after a complete ASCII byte are
-            // invalid at the boundary and drop away one byte at a time.
-            end = start + 1;
-        } else {
-            // Either a partial multibyte sequence or an invalid leading
-            // byte is the final sequence fragment: retreat before it.
-            end = start;
-        }
-    }
-    0
-}
-
 fn truncate_byte_error<'a>(heap: &Heap, bytes: &'a [u8]) -> &'a [u8] {
-    let budget = error_warning_length(heap).saturating_sub(1);
-    let end = if bytes.len() > budget {
-        byte_error_prefix_len(bytes, budget)
-    } else {
-        bytes.len()
-    };
-    &bytes[..end]
+    heap.io
+        .native_encoding
+        .printf_prefix(bytes, error_warning_length(heap))
 }
 
-/// The backing errbuf stores bytes, including invalid bytes in the middle
-/// of a message. Its public setter trims incomplete trailing UTF-8.
+/// The explicit errbuf setter checks the trailing sequence even when the
+/// entire string fits. Interior invalid bytes stay visible to handlers.
 pub fn set_error_message_bytes(heap: &mut Heap, bytes: &[u8]) -> Result<(), EvalError> {
-    let end = byte_error_prefix_len(bytes, 8191);
-    heap.retain_error_message(&bytes[..end])
+    let bounded = &bytes[..bytes.len().min(8191)];
+    heap.retain_error_message(heap.io.native_encoding.diagnostic_tail(bounded))
 }
 
 pub(crate) fn signal_eval_error(

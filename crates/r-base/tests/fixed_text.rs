@@ -79,3 +79,50 @@ fn fixed_width_padding_obeys_memory_limits_before_allocation() {
     assert!(!session.heap.limits.memory_cap_tripped);
     assert_eq!(session.eval_script("1L").unwrap(), "[1] 1\n");
 }
+
+#[test]
+fn readchar_text_warning_precedes_input_and_survives_reentry() {
+    let output = session().eval_script(r#"
+p <- tempfile()
+cat("Hello World",file=p)
+con <- file(p, "r")
+zz <- readChar(con,100)
+stopifnot(identical(zz,"Hello World"))
+close(con)
+con <- file(p, "rt")
+seen <- list()
+read1 <- function() withCallingHandlers(readChar(con, 2L, useBytes=TRUE), warning=function(w) {
+    invisible(gc())
+    seen[[length(seen)+1L]] <<- list(conditionMessage(w),conditionCall(w))
+    invokeRestart("muffleWarning")
+})
+escape <- tryCatch(withCallingHandlers(readChar(con, 1L), warning=function(w) stop("escaped")), error=conditionMessage)
+stopifnot(identical(escape,"escaped"), identical(read1(),"He"), identical(read1(),"ll"),
+          length(seen)==2L, identical(seen[[1L]],seen[[2L]]),
+          identical(seen[[1L]],list("text connection used with readChar(), results may be incorrect",
+                                    quote(readChar(con, 2L, useBytes = TRUE)))))
+close(con)
+options(warn=2)
+for (con in list(file(p,"rb"), file(p), rawConnection(charToRaw("Hello")))) {
+    stopifnot(identical(readChar(con,2L),"He"))
+    close(con)
+}
+err <- function(x) tryCatch(x,error=conditionMessage)
+con <- textConnection("xyz")
+stopifnot(identical(readChar(con,integer()), character()), identical(err(readChar(con,1,useBytes=NA)),"invalid 'useBytes' argument"),
+    identical(suppressWarnings(err(readChar(con,2L))),"'read' not enabled for this connection"),
+    identical(suppressWarnings(err(readChar(con,0L,useBytes=TRUE))),"'read' not enabled for this connection"),
+    identical(suppressWarnings(readChar(con,0L)),""))
+close(con)
+stopifnot(identical(err(readChar(con,integer())),"invalid connection"))
+con <- file(p,"w")
+stopifnot(identical(err(readChar(con,integer())),"cannot read from this connection"))
+close(con)
+unlink(p)
+cat("ok\n")
+"#).unwrap();
+    assert_eq!(
+        output,
+        "Warning message:\nIn readChar(con, 100) :\n  text connection used with readChar(), results may be incorrect\nok\n"
+    );
+}

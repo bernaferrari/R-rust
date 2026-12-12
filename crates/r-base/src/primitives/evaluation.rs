@@ -1997,6 +1997,14 @@ pub(super) fn as_pairlist_builtin(
     // node tags exactly as GNU.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let obj = operands[0];
+    as_pairlist_value(heap, interner, obj)
+}
+
+pub(super) fn as_pairlist_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+) -> EvalResult {
     if heap.is_dots(obj) {
         return Err(
             EvalError::TypeError("cannot coerce type '...' to vector of type 'pairlist'").into(),
@@ -2008,38 +2016,35 @@ pub(super) fn as_pairlist_builtin(
     if matches!(heap.object(obj), Some(RObject::Pairlist { .. })) {
         return Ok(obj);
     }
-    if let Some(RObject::Language { car, cdr, tag }) = heap.object(obj).cloned() {
+    if let Some(&RObject::Language { car, cdr, tag }) = heap.object(obj) {
         return Ok(heap.alloc(RObject::Pairlist { car, cdr, tag }));
     }
-    let items: Vec<ValueId> = match heap.object(obj).cloned() {
-        Some(RObject::List(vals)) | Some(RObject::Expression(vals)) => vals,
-        Some(RObject::Logical(vals)) => vals
-            .into_iter()
-            .map(|v| heap.alloc(RObject::Logical(vec![v])))
-            .collect(),
-        Some(RObject::Integer(vals)) => vals
-            .into_iter()
-            .map(|v| heap.alloc(RObject::Integer(vec![v])))
-            .collect(),
-        Some(RObject::Real(vals)) => vals
-            .into_iter()
-            .map(|v| heap.alloc(RObject::Real(vec![v])))
-            .collect(),
-        Some(RObject::Complex(vals)) => vals
-            .into_iter()
-            .map(|v| heap.alloc(RObject::Complex(vec![v])))
-            .collect(),
-        Some(RObject::String(vals)) => vals
-            .into_iter()
-            .map(|v| heap.alloc(RObject::String(vec![v])))
-            .collect(),
-        Some(RObject::Raw(vals)) => vals
-            .into_iter()
-            .map(|v| heap.alloc(RObject::Raw(vec![v])))
-            .collect(),
+    let list = matches!(
+        heap.object(obj),
+        Some(RObject::List(_) | RObject::Expression(_))
+    );
+    let len = vector_length(heap, obj).unwrap_or(0);
+    if heap.limits.node_cap.is_some_and(|cap| {
+        len.saturating_mul(if list { 1 } else { 2 }) > cap.saturating_sub(heap.live_count())
+    }) {
+        return Err(EvalError::Condition("arena node limit exceeded".into()).into());
+    }
+    let items = match heap.object(obj) {
+        Some(RObject::List(vals) | RObject::Expression(vals)) => {
+            heap.check_allocation(len, size_of::<ValueId>())?;
+            vals.clone()
+        }
+        Some(body) if r_core::altrep::vector_len(body).is_some() => {
+            coercion::scalar_items(heap, obj, false)?
+        }
         _ => return Err(EvalError::TypeError("as.pairlist requires a list").into()),
     };
-    Ok(named_vector_to_pairlist(heap, interner, obj, items))
+    let chain = named_vector_to_pairlist(heap, interner, obj, items);
+    if list && chain != ValueId::NIL {
+        copy_shallow_attributes(heap, obj, chain);
+        return copy_with_attrib(heap, interner, chain, "names", ValueId::NIL).map_err(Into::into);
+    }
+    Ok(chain)
 }
 
 fn named_vector_to_pairlist(

@@ -261,7 +261,7 @@ impl Session {
         let mut heap = Heap::new();
         // The dispatch inversion exactly as the DAG requires: eval in
         // r-core applies primitives without a static reference upward.
-        heap.eval.primitive_dispatcher = Some(crate::primitives::call_primitive);
+        r_core::eval::jit::install_base_dispatch(&mut heap, crate::primitives::call_primitive);
         heap.eval.warning_dispatcher = Some(crate::primitives::signal_warning_with_call);
         heap.eval.primitive_lookup = Some(crate::primitives::primitive_id_for_name);
         let mut interner = SymbolInterner::new();
@@ -677,7 +677,11 @@ impl Session {
         let msg_len = warning_length.min(8192) + 1;
         let head_len = if bare { 7 } else { 9 };
         let size = msg_len.saturating_sub(head_len);
-        let message = r_core::diagnostic::vsnprintf_prefix(&message_bytes, size);
+        let message = self
+            .heap
+            .io
+            .native_encoding
+            .printf_prefix(&message_bytes, size);
         let deparsed = if bare {
             String::new()
         } else {
@@ -1228,8 +1232,7 @@ impl Session {
             if !matches!(signal, RSignal::Abort) {
                 full.append_diagnostic("In addition: ", &mut self.heap.io);
             }
-            let block = format_warning_block(&warnings, self.heap.warning_limit());
-            full.append_diagnostic(&block, &mut self.heap.io);
+            full.append_warnings(&warnings, self.heap.warning_limit(), &mut self.heap.io);
         }
         composed
     }
@@ -1317,8 +1320,11 @@ impl Session {
                     if !self.heap.conditions.pending_warnings.is_empty() {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         save_last_warning(&mut self.heap, &mut self.interner, &pending);
-                        let block = format_warning_block(&pending, self.heap.warning_limit());
-                        full.append_diagnostic(&block, &mut self.heap.io);
+                        full.append_warnings(
+                            &pending,
+                            self.heap.warning_limit(),
+                            &mut self.heap.io,
+                        );
                     }
                     // The statement's output and deferred-warning task are
                     // complete before finalizer cleanup runs. Its stdout and
@@ -1396,7 +1402,34 @@ fn append_capture_to_full(full: &mut FullEval, capture: OutputCapture) {
 }
 
 impl FullEval {
+    fn append_warnings(
+        &mut self,
+        pending: &[(Vec<u8>, Option<String>)],
+        limit: usize,
+        io: &mut r_core::heap::IoState,
+    ) {
+        // Keep one listener event and one diagnostic range per warning
+        // block. Render into the capped transcript itself so a listener
+        // never sees an isolated header and we need no second raw buffer.
+        let start = self.output_bytes.len();
+        let mut clipped = false;
+        visit_warning_block(pending, limit, |piece| {
+            if !clipped {
+                let before = self.output_bytes.len();
+                self.capture_diagnostic_bytes(piece, io);
+                clipped = self.output_bytes.len() - before != piece.len();
+            }
+        });
+        self.publish_diagnostic(start, io);
+    }
+
     fn append_diagnostic(&mut self, text: &str, io: &mut r_core::heap::IoState) {
+        let start = self.output_bytes.len();
+        self.capture_diagnostic_bytes(text.as_bytes(), io);
+        self.publish_diagnostic(start, io);
+    }
+
+    fn capture_diagnostic_bytes(&mut self, text: &[u8], io: &mut r_core::heap::IoState) {
         // Deferred warnings, finalizer diagnostics and uncaught errors
         // bypass emit_message. Charge them to the same capture ceiling
         // before copying them into the three diagnostic lanes.
@@ -1406,8 +1439,8 @@ impl FullEval {
             if end > remaining {
                 io.output_capture_truncated = true;
                 end = remaining;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
+                if let Ok(valid) = std::str::from_utf8(text) {
+                    end = valid.floor_char_boundary(end);
                 }
             }
         }
@@ -1415,12 +1448,18 @@ impl FullEval {
             return;
         }
         io.output_bytes_emitted = io.output_bytes_emitted.saturating_add(end);
-        let text = &text[..end];
-        io.stream_fragment(true, text.as_bytes());
-        let start = self.output_bytes.len();
-        self.stderr.push_str(text);
-        self.output.push_str(text);
-        self.output_bytes.extend_from_slice(text.as_bytes());
+        self.output_bytes.extend_from_slice(&text[..end]);
+    }
+
+    fn publish_diagnostic(&mut self, start: usize, io: &mut r_core::heap::IoState) {
+        let text = &self.output_bytes[start..];
+        if text.is_empty() {
+            return;
+        }
+        io.stream_fragment(true, text);
+        let display = String::from_utf8_lossy(text);
+        self.stderr.push_str(&display);
+        self.output.push_str(&display);
         if let Some(ranges) = &mut self.stderr_ranges {
             ranges.push(start..self.output_bytes.len());
         }
@@ -1468,7 +1507,7 @@ pub struct FullEval {
 pub(crate) fn save_last_warning(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    pending: &[(String, Option<String>)],
+    pending: &[(Vec<u8>, Option<String>)],
 ) {
     let Some(base_env) = heap.packages.base_env_id else {
         return;
@@ -1485,7 +1524,7 @@ pub(crate) fn save_last_warning(
             })
             .unwrap_or(ValueId::NIL);
         calls.push(call_val);
-        msg_names.push(interner.intern_string(msg));
+        msg_names.push(interner.intern_bytes_marked(msg, r_core::intern::EncMark::Unknown));
     }
     let list_val = heap.alloc(RObject::List(calls));
     let names_val = heap.alloc(RObject::String(msg_names));
@@ -1507,65 +1546,60 @@ pub(crate) fn save_last_warning(
     let _ = r_core::env::define_unlocked_internal(heap, base_env, lw_sym, list_val);
 }
 
-/// GNU's end-of-task warning block exactly as the session renderers shape
-/// it — singular and plural headers with optional call attribution.
-pub(crate) fn format_warning_block(pending: &[(String, Option<String>)], limit: usize) -> String {
-    // GNU's PrintWarnings lattice exactly as errors.c arranges — the
-    // single warning rendering `In <call> : <msg>` on one line unless
-    // six plus the call width plus the message's first line exceeds
-    // LONGWARN 75, the overflow breaking to a fresh line with the
-    // two-space continuation indent exactly as REprintf arranges; the
-    // multi-warning lattice keying on ten instead.
-    const LONGWARN: usize = 75;
-    let first_line_width = |msg: &str| msg.find('\n').unwrap_or(msg.len());
+/// Pure text consumers use the same projection as the console. Native
+/// hosts consume the byte slices directly through FullEval.
+pub(crate) fn format_warning_block(pending: &[(Vec<u8>, Option<String>)], limit: usize) -> String {
     let mut block = String::new();
-    if pending.len() == 1 {
-        block.push_str("Warning message:\n");
-        match &pending[0].1 {
-            Some(call) => {
-                let msgline1 = first_line_width(&pending[0].0);
-                if 6 + call.len() + msgline1 > LONGWARN {
-                    block.push_str(&format!("In {} :\n  {}\n", call, pending[0].0));
-                } else {
-                    block.push_str(&format!("In {} : {}\n", call, pending[0].0));
-                }
-            }
-            None => {
-                // GNU prints the bare warning with a trailing blank before
-                // the newline exactly as PrintWarnings' `" %s\n"` shape arranges.
-                block.push_str(&pending[0].0);
-                block.push_str(" \n");
-            }
-        }
-    } else if pending.len() > 10 && pending.len() >= limit {
-        block.push_str(&format!(
-            "There were {limit} or more warnings (use warnings() to see the first {limit})\n"
-        ));
-    } else if pending.len() > 10 {
-        // GNU's PrintWarnings lattice exactly as errors.c arranges —
-        // eleven or more collected warnings collapse to the count line
-        // alone, the enumeration printing only for ten or fewer.
-        block.push_str(&format!(
-            "There were {} warnings (use warnings() to see them)\n",
-            pending.len()
-        ));
-    } else {
-        block.push_str("Warning messages:\n");
-        for (i, (text, call)) in pending.iter().enumerate() {
-            match call {
-                Some(c) => {
-                    let msgline1 = first_line_width(text);
-                    if 10 + c.len() + msgline1 > LONGWARN {
-                        block.push_str(&format!("{}: In {} :\n  {}\n", i + 1, c, text));
-                    } else {
-                        block.push_str(&format!("{}: In {} : {}\n", i + 1, c, text));
-                    }
-                }
-                None => block.push_str(&format!("{}: {} \n", i + 1, text)),
-            }
-        }
-    }
+    visit_warning_block(pending, limit, |bytes| {
+        block.push_str(&String::from_utf8_lossy(bytes))
+    });
     block
+}
+
+/// Render borrowed fragments without building a second message-sized buffer.
+fn visit_warning_block(
+    pending: &[(Vec<u8>, Option<String>)],
+    limit: usize,
+    mut emit: impl FnMut(&[u8]),
+) {
+    if pending.len() > 10 {
+        if pending.len() >= limit {
+            emit(format!("There were {limit} or more warnings (use warnings() to see the first {limit})\n").as_bytes());
+        } else {
+            emit(
+                format!(
+                    "There were {} warnings (use warnings() to see them)\n",
+                    pending.len()
+                )
+                .as_bytes(),
+            );
+        }
+        return;
+    }
+    let single = pending.len() == 1;
+    emit(if single {
+        b"Warning message:\n"
+    } else {
+        b"Warning messages:\n"
+    });
+    for (i, (text, call)) in pending.iter().enumerate() {
+        if !single {
+            emit(format!("{}: ", i + 1).as_bytes());
+        }
+        if let Some(call) = call {
+            let first_line = text.iter().position(|&b| b == b'\n').unwrap_or(text.len());
+            let overhead = if single { 6 } else { 10 };
+            emit(b"In ");
+            emit(call.as_bytes());
+            emit(if overhead + call.len() + first_line > 75 {
+                b" :\n  "
+            } else {
+                b" : "
+            });
+        }
+        emit(text);
+        emit(if call.is_some() { b"\n" } else { b" \n" });
+    }
 }
 
 /// GNU's error text for one evaluation failure — the message body without

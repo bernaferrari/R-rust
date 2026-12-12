@@ -168,20 +168,17 @@ enum Engine {
 }
 
 pub(super) struct PerlMatch<'t> {
-    text: &'t str,
+    text: &'t [u8],
     start: usize,
     end: usize,
 }
 
-impl<'t> PerlMatch<'t> {
+impl PerlMatch<'_> {
     pub(super) fn start(&self) -> usize {
         self.start
     }
     pub(super) fn end(&self) -> usize {
         self.end
-    }
-    fn as_str(&self) -> &'t str {
-        self.text
     }
 }
 
@@ -205,7 +202,7 @@ impl<'t> PerlCaptures<'t> {
                     caps.get(group)?
                 };
                 Some(PerlMatch {
-                    text: m.as_str(),
+                    text: m.as_str().as_bytes(),
                     start: m.start(),
                     end: m.end(),
                 })
@@ -213,7 +210,7 @@ impl<'t> PerlCaptures<'t> {
             Self::Control(text, spans) => {
                 let &(start, end) = spans.get(group)?;
                 Some(PerlMatch {
-                    text: text.get(start..end)?,
+                    text: text.as_bytes().get(start..end)?,
                     start,
                     end,
                 })
@@ -272,6 +269,75 @@ impl PerlRegex {
         }
     }
 
+    /// GNU starts each strsplit search on a fresh suffix. The VM keeps
+    /// the original valid string and uses a byte offset as its origin.
+    pub(super) fn split_code_units(
+        &self,
+        text: &str,
+        element: usize,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        env: ValueId,
+    ) -> Result<Option<Vec<r_core::intern::InternedStr>>, RSignal> {
+        let Engine::Control(program) = &self.0 else {
+            return Ok(None);
+        };
+        if !program.code_units {
+            return Ok(None);
+        }
+        let mut ids = Vec::new();
+        let mut cursor = 0;
+        while cursor < text.len() {
+            if ids.len().is_multiple_of(512) {
+                heap.check_numerical_limits()?
+            }
+            let found = match program.run_from(text, cursor, cursor) {
+                Ok(found) => found,
+                Err(err) => {
+                    signal_warning(
+                        heap,
+                        interner,
+                        &format!("PCRE error\n\t'{err}'\n\tfor element {}", element + 1),
+                        env,
+                    )?;
+                    None
+                }
+            };
+            let (stop, next) = match found.as_ref().and_then(|spans| spans.first()).copied() {
+                Some((_, end)) if end == cursor => {
+                    let end = text.ceil_char_boundary(cursor + 1);
+                    (end, end)
+                }
+                Some(pair) => pair,
+                None => (text.len(), text.len()),
+            };
+            let piece = text
+                .as_bytes()
+                .get(cursor..stop)
+                .ok_or(EvalError::TypeError("invalid match offsets"))?;
+            if next <= cursor || next > text.len() {
+                return Err(EvalError::TypeError("invalid match offsets").into());
+            }
+            if ids.len() == ids.capacity() {
+                let capacity = ids.len().saturating_mul(2).max(8);
+                heap.check_allocation(capacity, size_of::<r_core::intern::InternedStr>())?;
+                ids.try_reserve_exact(capacity - ids.len())
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            }
+            let workspace = ids
+                .capacity()
+                .saturating_mul(size_of::<r_core::intern::InternedStr>());
+            ids.push(interner.intern_bytes_marked_checked(
+                heap,
+                piece,
+                r_core::intern::EncMark::Utf8,
+                workspace,
+            )?);
+            cursor = next;
+        }
+        Ok(Some(ids))
+    }
+
     pub(super) fn find_delimiter<'t>(
         &self,
         text: &'t str,
@@ -308,12 +374,13 @@ pub(super) fn compile_perl_with_report(
     interner: &mut SymbolInterner,
     pattern: &str,
     ignore_case: bool,
+    use_bytes: bool,
     caller_env: ValueId,
 ) -> Result<PerlRegex, RSignal> {
     regex_workspace_guard(pattern)?;
     let diagnostic = {
         let _scan = perl_dialect::layout::reserve_scan(heap, pattern, false)?;
-        perl_dialect::diagnose(pattern)
+        perl_dialect::diagnose(pattern, !use_bytes)
     };
     if let Some((reason, offset)) = diagnostic {
         let at = pattern.get(offset..).unwrap_or("");
@@ -321,28 +388,38 @@ pub(super) fn compile_perl_with_report(
         signal_warning(heap, interner, &warning, caller_env)?;
         return Err(EvalError::Condition(format!("invalid regular expression '{pattern}'")).into());
     }
-    compile_perl(heap, pattern, ignore_case)
+    compile_perl(heap, pattern, ignore_case, use_bytes)
 }
 
 pub(super) fn compile_perl(
     heap: &mut Heap,
     pattern: &str,
     ignore_case: bool,
+    use_bytes: bool,
 ) -> Result<PerlRegex, RSignal> {
+    let mode = if !use_bytes {
+        perl_dialect::Mode::Unicode
+    } else if cfg!(target_os = "macos")
+        && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8
+    {
+        perl_dialect::Mode::DarwinBytes
+    } else {
+        perl_dialect::Mode::Bytes
+    };
     regex_workspace_guard(pattern)?;
     let invalid = || EvalError::Condition(format!("invalid regular expression '{pattern}'"));
     let rewritten = perl_dialect::rewrite_controls(pattern);
     if (rewritten.is_none() || pattern.contains("(*LIMIT_")) && perl_dialect::needs_program(pattern)
     {
-        let program =
-            perl_dialect::control::Program::compile(pattern, ignore_case).ok_or_else(invalid)?;
+        let program = perl_dialect::control::Program::compile(pattern, ignore_case, mode)
+            .ok_or_else(invalid)?;
         return Ok(PerlRegex(Engine::Control(Box::new(program))));
     }
     let rewritten_source = rewritten
         .as_ref()
         .map_or(pattern, |rewrite| rewrite.source.as_str());
     let prepare_source = |source: &str| {
-        perl_dialect::prepare(source, ignore_case).map_err(|msg| {
+        perl_dialect::prepare(source, ignore_case, mode).map_err(|msg| {
             if msg.contains("memory limit") {
                 EvalError::Condition(msg.into())
             } else {
@@ -441,13 +518,6 @@ fn regex_subject_ids(heap: &Heap, value: ValueId) -> &[r_core::intern::InternedS
         Some(RObject::String(ids)) => ids,
         _ => &[],
     }
-}
-
-fn regex_subjects(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
-    regex_subject_ids(heap, value)
-        .iter()
-        .map(|id| interner.utf8_text(*id).into_owned())
-        .collect()
 }
 
 pub(super) fn fixed_flags(
@@ -579,11 +649,17 @@ pub fn grep_primitive(
         .then(|| r_core::regex::SessionPattern::search_with_case(heap, &pattern, ignore_case))
         .transpose()?;
     let compiled = if perl && !fixed {
+        let pcre_bytes = use_bytes
+            || (pattern.is_ascii()
+                && subjects
+                    .iter()
+                    .all(|&id| interner.string_bytes(id).is_ascii()));
         Some(compile_perl_with_report(
             heap,
             interner,
             &pattern,
             ignore_case,
+            pcre_bytes,
             caller_env,
         )?)
     } else {
@@ -716,7 +792,7 @@ fn tre_wide_substitution(
     }
 }
 
-fn invalid_wide_input(
+pub(super) fn invalid_wide_input(
     heap: &mut Heap,
     names: &mut SymbolInterner,
     id: r_core::intern::InternedStr,
@@ -725,14 +801,70 @@ fn invalid_wide_input(
     let Some(substitute) = tre_wide_substitution(names, id, heap.io.native_encoding) else {
         return Ok(false);
     };
-    let shown = substitute.render(heap, names.string_bytes(id))?;
-    signal_warning(
-        heap,
-        names,
-        &format!("unable to translate '{shown}' to a wide string"),
-        env,
-    )?;
+    translation_warning(heap, names, id, substitute, "' to a wide string", env)?;
     Ok(true)
+}
+
+// sysutils.c uses a 256-byte diagnostic buffer. Never render the entire
+// failing subject just to display the prefix. The extra byte distinguishes
+// exactly 255 bytes from a truncated message.
+fn translation_warning(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    id: r_core::InternedStr,
+    substitute: WideSubstitution,
+    target: &str,
+    env: ValueId,
+) -> Result<(), RSignal> {
+    let raw = names.string_bytes(id);
+    let mut buffer = [0u8; 256];
+    let mut used = 0;
+    let mut emit = |chunk: &[u8]| {
+        let n = chunk.len().min(buffer.len() - used);
+        buffer[used..used + n].copy_from_slice(&chunk[..n]);
+        used += n;
+        used < buffer.len()
+    };
+    match substitute {
+        WideSubstitution::Ascii => strings::visit_ascii_as_utf8(raw, &mut emit),
+        WideSubstitution::Utf8 => {
+            for chunk in raw.utf8_chunks() {
+                if heap.io.native_encoding == r_core::locale::NativeEncoding::Ascii {
+                    // reEnc3 converts one unrepresentable wide code unit
+                    // to a dot per byte of the source wchar_t.
+                    for ch in chunk.valid().chars() {
+                        let keep = if ch.is_ascii() {
+                            emit(&[ch as u8])
+                        } else {
+                            emit(b"....")
+                        };
+                        if !keep {
+                            break;
+                        }
+                    }
+                } else if !emit(chunk.valid().as_bytes()) {
+                    break;
+                }
+                strings::visit_ascii_as_utf8(chunk.invalid(), &mut emit);
+                if !emit(&[]) {
+                    break;
+                }
+            }
+        }
+    }
+    let shown = if used == buffer.len() {
+        let n = r_core::diagnostic::mbcs_truncate_tail_len(&buffer[..252]);
+        buffer[n..n + 3].copy_from_slice(b"...");
+        &buffer[..n + 3]
+    } else {
+        &buffer[..used]
+    };
+    let shown = std::str::from_utf8(shown)
+        .map_err(|_| EvalError::TypeError("invalid translation diagnostic"))?;
+    let warning =
+        r_core::diagnostic::checked_message(heap, ["unable to translate '", shown, target])?;
+    let _message = heap.reserve_diagnostic(warning.capacity())?;
+    signal_warning(heap, names, &warning, env)
 }
 
 fn position_text(
@@ -1263,29 +1395,34 @@ pub fn gregexpr_primitive(
     match_positions(heap, interner, args, caller_env, true)
 }
 
-/// PCRE2's start bitmap only contains leading UTF-8 bytes. A pattern
-/// with a mandatory literal or simple class at the start of every
-/// alternative therefore skips a continuation byte, even when inside
-/// a positive lookahead. For nullable branches, unknown syntax and
-/// Unicode properties no such deduction is safe.
-fn has_start_bitmap(pattern: &str) -> bool {
+/// A positive literal must match its full encoded bytes, even without
+/// PCRE2 start optimizations. For simple classes PCRE2's start bitmap
+/// also rules out continuation bytes. Negated singletons compile as
+/// individual NOT instructions instead and can test an interior byte.
+fn requires_leading_byte(pattern: &str, re: &PerlRegex) -> bool {
     use fancy_regex::{Expr, LookAround};
 
-    fn known(expr: &Expr, depth: usize) -> bool {
+    fn known(expr: &Expr, depth: usize, optimize: bool) -> bool {
         if depth == 0 {
             return false;
         }
-        let child = |expr: &Expr| known(expr, depth - 1);
+        let child = |expr: &Expr| known(expr, depth - 1, optimize);
         match expr {
             Expr::Literal { val, .. } => !val.is_empty(),
             Expr::Delegate { inner, .. } => {
-                matches!(
-                    inner.as_str(),
-                    r"\w" | r"\W" | r"\s" | r"\S" | r"\d" | r"\D"
-                ) || (inner.starts_with('[')
-                    && !inner.starts_with("[^")
-                    && !inner.contains(r"\p")
-                    && !inner.contains(r"\P"))
+                if let Some(body) = inner.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    let negated = body.strip_prefix('^');
+                    let members = negated.unwrap_or(body);
+                    if members.chars().count() == 1 {
+                        return negated.is_none();
+                    }
+                    return optimize && !members.contains(r"\p") && !members.contains(r"\P");
+                }
+                optimize
+                    && matches!(
+                        inner.as_str(),
+                        r"\w" | r"\W" | r"\s" | r"\S" | r"\d" | r"\D"
+                    )
             }
             Expr::Concat(nodes) => nodes.first().is_some_and(child),
             Expr::Alt(nodes) => nodes.iter().all(child),
@@ -1298,10 +1435,71 @@ fn has_start_bitmap(pattern: &str) -> bool {
         }
     }
 
-    let pattern = pattern.strip_prefix("(*NO_JIT)").unwrap_or(pattern);
-    pattern.len() <= 32 * 1024
-        && !pattern.starts_with("(*")
-        && Expr::parse_tree(pattern).is_ok_and(|tree| known(&tree.expr, 32))
+    let Engine::Backend(backend) = &re.0 else {
+        return false;
+    };
+    let prepared = backend.regex.as_str();
+    let (body, optimize) = perl_dialect::initial_search(pattern);
+    // The prepared spelling resolves octal escapes and quoted literals.
+    // For ordinary syntax use the original class, whose negation and
+    // cardinality may be obscured by backend normalization.
+    let source = if pattern.contains(r"\Q")
+        || pattern
+            .as_bytes()
+            .windows(2)
+            .any(|p| p[0] == b'\\' && p[1].is_ascii_digit())
+    {
+        prepared
+    } else {
+        body
+    };
+    if source.len() > 32 * 1024 {
+        return false;
+    }
+    // fancy-regex parses \h and \H as hexadecimal classes. PCRE2's
+    // horizontal/vertical whitespace opcodes cannot supply that bitmap.
+    // Substitute a width-one wildcard only for this optimizer query.
+    let shadow;
+    let source = if source.contains(r"\H") || source.contains(r"\V") {
+        shadow = source.replace(r"\H", ".").replace(r"\V", ".");
+        &shadow
+    } else {
+        source
+    };
+    Expr::parse_tree(source).is_ok_and(|tree| known(&tree.expr, 32, optimize))
+}
+
+/// After an empty match GNU may resume on a UTF-8 continuation byte.
+/// Decide the strategy lazily and at most once per pattern. The bounded
+/// control VM can preserve individual byte spans and retry at the next
+/// true boundary. Keep the scalar view for unsupported backend features
+/// and physical capture layouts requiring a separate remapping.
+enum InteriorSearch {
+    LeadingByte,
+    Bytecode(PerlRegex),
+    View,
+}
+
+impl InteriorSearch {
+    fn new(pattern: &str, ignore: bool, re: &PerlRegex) -> Self {
+        if requires_leading_byte(pattern, re) {
+            return Self::LeadingByte;
+        }
+        if let Engine::Backend(backend) = &re.0
+            && backend.groups.is_none()
+            && backend.control.is_none()
+            && pattern.len() <= 32 * 1024
+            && let Some(vm) = perl_dialect::control::Program::compile(
+                pattern,
+                ignore,
+                perl_dialect::Mode::Unicode,
+            )
+            && vm.names.len() == backend.regex.captures_len()
+        {
+            return Self::Bytecode(PerlRegex(Engine::Control(Box::new(vm))));
+        }
+        Self::View
+    }
 }
 
 /// R_pcre2_gregexpr advances by *one byte* after an empty match, even
@@ -1384,7 +1582,12 @@ fn match_positions(
     )?;
     let compiled = if perl {
         Some(compile_perl_with_report(
-            heap, interner, &pattern, ignore, caller_env,
+            heap,
+            interner,
+            &pattern,
+            ignore,
+            bytes || label.is_some(),
+            caller_env,
         )?)
     } else {
         None
@@ -1403,7 +1606,7 @@ fn match_positions(
                 .map(|n| n.unwrap_or("").to_owned())
         })
         .collect();
-    let mut bitmap = None;
+    let mut interior = None;
     let keep_start = perl && global && pattern.contains(r"\G");
     let mut rows = MatchRows::default();
     if !global {
@@ -1474,19 +1677,26 @@ fn match_positions(
                         // substring independently. A partial leading scalar
                         // contributes one unit per remaining continuation byte.
                         if end > start && !text.is_char_boundary(start) {
-                            length += offsets[first] - start;
+                            length += offsets[first].min(end) - start;
                         }
                         (first as i32 + 1, length as i32)
                     };
                     let span = if let Some(re) = &compiled {
-                        let inside = !text.is_char_boundary(cursor);
-                        let at = if inside {
-                            offsets[position(cursor)]
+                        let (re, at, inside) = if !text.is_char_boundary(cursor)
+                            && matches!(&re.0, Engine::Backend(_))
+                        {
+                            match interior
+                                .get_or_insert_with(|| InteriorSearch::new(&pattern, ignore, re))
+                            {
+                                InteriorSearch::LeadingByte => {
+                                    (re, offsets[position(cursor)], false)
+                                }
+                                InteriorSearch::Bytecode(program) => (&*program, cursor, false),
+                                InteriorSearch::View => (re, offsets[position(cursor)], true),
+                            }
                         } else {
-                            cursor
+                            (re, cursor, false)
                         };
-                        let inside =
-                            inside && !*bitmap.get_or_insert_with(|| has_start_bitmap(&pattern));
                         let subject = if inside {
                             let view = match &mut continuation {
                                 Some(view) => view,
@@ -1857,6 +2067,12 @@ fn expand_tre_replacement_bytes(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ByteReplacement {
+    id: r_core::InternedStr,
+    mark: r_core::intern::EncMark,
+}
+
 /// Byte-oriented POSIX substitution. Mapping every native byte to the
 /// same-numbered scalar makes the pure-Rust POSIX engine's character
 /// positions coincide exactly with byte positions, so invalid native bytes
@@ -1867,14 +2083,14 @@ fn posix_bytes_substitute(
     interner: &mut SymbolInterner,
     pattern_bytes: &[u8],
     ignore_case: bool,
-    replacement_id: r_core::intern::InternedStr,
+    replacement_id: ByteReplacement,
     originals: &[r_core::intern::InternedStr],
     op: PrimitiveId,
 ) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
     let pattern_text = bytes_as_regex_text(pattern_bytes);
     let regex =
         r_core::regex::SessionPattern::captures_with_case(heap, &pattern_text, ignore_case)?;
-    let replacement = interner.string_bytes(replacement_id).to_vec();
+    let replacement = interner.string_bytes(replacement_id.id).to_vec();
     let replacement_missing = replacement == b"\0NA";
     let mut out = Vec::with_capacity(originals.len());
     for &original in originals {
@@ -1928,7 +2144,7 @@ fn posix_bytes_substitute(
         } else if last_end.is_none() {
             original
         } else {
-            interner.intern_bytes_marked(&result, r_core::intern::EncMark::Unknown)
+            interner.intern_bytes_marked(&result, replacement_id.mark)
         });
     }
     Ok(out)
@@ -1941,16 +2157,92 @@ enum BytesReplacementMode {
     Fixed,
 }
 
+/// Replacement can leave an incomplete original scalar on either side
+/// of a match. Retain the exact bytes until interning, checking growth
+/// before allocation even for repeated capture expansion.
+#[derive(Default)]
+struct PerlOutput(Vec<u8>);
+
+impl PerlOutput {
+    fn append(&mut self, heap: &Heap, bytes: &[u8]) -> Result<(), EvalError> {
+        let n = self.0.len().saturating_add(bytes.len());
+        if n > self.0.capacity() {
+            let target = n.max(self.0.capacity().saturating_mul(2)).max(8);
+            heap.check_allocation(target, 1)?;
+            self.0
+                .try_reserve_exact(target - self.0.len())
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn expand(
+        &mut self,
+        heap: &Heap,
+        replacement: &str,
+        caps: &PerlCaptures<'_>,
+    ) -> Result<(), EvalError> {
+        let mut mode = None;
+        let mut chars = replacement.chars();
+        while let Some(ch) = chars.next() {
+            let ch = if ch == '\\' {
+                match chars.next() {
+                    Some(c @ ('U' | 'L')) => {
+                        mode = Some(c);
+                        continue;
+                    }
+                    Some('E') => {
+                        mode = None;
+                        continue;
+                    }
+                    Some(d @ '1'..='9') => {
+                        if let Some(group) = caps.get(d as usize - '0' as usize) {
+                            if let Some(case) = mode {
+                                let Ok(text) = std::str::from_utf8(group.text) else {
+                                    return Err(EvalError::ByteCondition(
+                                        super::strings::casing_message(heap, group.text)?,
+                                    ));
+                                };
+                                for c in text.chars() {
+                                    let converted = if case == 'U' {
+                                        r_core::unicode_case::simple_uppercase(c)
+                                    } else {
+                                        r_core::unicode_case::simple_lowercase(c)
+                                    };
+                                    self.append(
+                                        heap,
+                                        converted.encode_utf8(&mut [0; 4]).as_bytes(),
+                                    )?;
+                                }
+                            } else {
+                                self.append(heap, group.text)?;
+                            }
+                        }
+                        continue;
+                    }
+                    Some(c) => c,
+                    None => break,
+                }
+            } else {
+                ch
+            };
+            self.append(heap, ch.encode_utf8(&mut [0; 4]).as_bytes())?;
+        }
+        Ok(())
+    }
+}
+
 fn regex_bytes_substitute(
     context: (&mut Heap, ValueId),
     interner: &mut SymbolInterner,
     re: &PerlRegex,
-    replacement_id: r_core::intern::InternedStr,
+    replacement_id: ByteReplacement,
     originals: &[r_core::intern::InternedStr],
     op: PrimitiveId,
     replacement_mode: BytesReplacementMode,
 ) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
-    let replacement = interner.string_bytes(replacement_id).to_vec();
+    let replacement = interner.string_bytes(replacement_id.id).to_vec();
     let replacement_missing = replacement == b"\0NA";
     let mut out = Vec::with_capacity(originals.len());
     for (element, &original) in originals.iter().enumerate() {
@@ -2036,9 +2328,7 @@ fn regex_bytes_substitute(
         } else if last_end.is_none() {
             original
         } else {
-            // useBytes substitution answers in the native/unknown byte
-            // encoding even when the result happens to be valid UTF-8.
-            interner.intern_bytes_marked(&result, r_core::intern::EncMark::Unknown)
+            interner.intern_bytes_marked(&result, replacement_id.mark)
         });
     }
     Ok(out)
@@ -2099,6 +2389,61 @@ fn translate_posix_classes(pattern: &str) -> String {
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubstitutionEncoding {
+    Bytes,
+    Native,
+    Utf8,
+    Wide,
+}
+
+enum SubstitutionInput {
+    Pattern,
+    Replacement,
+    Subject(usize),
+}
+
+impl SubstitutionEncoding {
+    // Unlike grep, a failed translation in sub/gsub aborts the operation.
+    // Pattern and replacement are checked before compilation. Subjects are
+    // checked in order only after the regular expression compiled.
+    fn validate(
+        self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        id: r_core::InternedStr,
+        input: SubstitutionInput,
+        env: ValueId,
+    ) -> Result<(), RSignal> {
+        if self == Self::Bytes {
+            return Ok(());
+        }
+        let Some(substitute) = tre_wide_substitution(names, id, heap.io.native_encoding) else {
+            return Ok(());
+        };
+        let reason = match self {
+            Self::Wide => {
+                translation_warning(heap, names, id, substitute, "' to a wide string", env)?;
+                "invalid"
+            }
+            Self::Utf8 => {
+                if matches!(substitute, WideSubstitution::Ascii) {
+                    translation_warning(heap, names, id, substitute, "' to UTF-8", env)?;
+                }
+                "invalid UTF-8"
+            }
+            Self::Native => "invalid in this locale",
+            Self::Bytes => return Ok(()),
+        };
+        let message = match input {
+            SubstitutionInput::Pattern => format!("'pattern' is {reason}"),
+            SubstitutionInput::Replacement => format!("'replacement' is {reason}"),
+            SubstitutionInput::Subject(i) => format!("input string {} is {reason}", i + 1),
+        };
+        Err(EvalError::Condition(message).into())
+    }
+}
+
 pub fn gsub_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2116,8 +2461,73 @@ pub fn gsub_primitive(
     let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
     let replacement_id =
         regex_scalar_operand_id(heap, interner, operands[1], "replacement", caller_env)?;
-    let pattern_raw = interner.utf8_text(pattern_id).into_owned();
-    let replacement = interner.utf8_text(replacement_id).into_owned();
+    use r_core::intern::{EncMark, InternedStr};
+    use r_core::locale::NativeEncoding;
+    let subjects = regex_subject_ids(heap, operands[2]);
+    heap.check_allocation(subjects.len(), size_of::<InternedStr>())?;
+    if interner.string_bytes(pattern_id) == b"\0NA" {
+        let value = heap.alloc(RObject::String(vec![pattern_id; subjects.len()]));
+        copy_shallow_attributes(heap, operands[2], value);
+        return Ok(value);
+    }
+    // GNU selects one encoding for pattern, replacement and all inputs.
+    // Explicit byte matching preserves unmatched originals. A changed
+    // result is marked as bytes only when some operand had that mark.
+    let native = heap.io.native_encoding;
+    let all = [pattern_id, replacement_id]
+        .into_iter()
+        .chain(subjects.iter().copied());
+    let marked = all
+        .clone()
+        .any(|id| interner.enc_mark(id) == EncMark::Bytes);
+    let ascii = all.clone().all(|id| interner.string_bytes(id).is_ascii());
+    let utf8 = !fixed && native == NativeEncoding::Utf8
+        || all.clone().any(|id| {
+            interner.enc_mark(id) == EncMark::Utf8
+                || (native != NativeEncoding::Latin1 && interner.enc_mark(id) == EncMark::Latin1)
+        });
+    let use_bytes = use_bytes || marked || (!ascii && !utf8 && native != NativeEncoding::Utf8);
+    let encoding = if use_bytes {
+        SubstitutionEncoding::Bytes
+    } else if !utf8 {
+        SubstitutionEncoding::Native
+    } else if fixed || perl {
+        SubstitutionEncoding::Utf8
+    } else {
+        SubstitutionEncoding::Wide
+    };
+    encoding.validate(
+        heap,
+        interner,
+        pattern_id,
+        SubstitutionInput::Pattern,
+        caller_env,
+    )?;
+    encoding.validate(
+        heap,
+        interner,
+        replacement_id,
+        SubstitutionInput::Replacement,
+        caller_env,
+    )?;
+    let subjects = regex_subject_ids(heap, operands[2]);
+    let originals = subjects.to_vec();
+    let _ids = heap.reserve_diagnostic(
+        originals
+            .capacity()
+            .saturating_mul(size_of::<InternedStr>()),
+    )?;
+    heap.check_allocation(originals.len(), size_of::<InternedStr>())?;
+    let byte_replacement = ByteReplacement {
+        id: replacement_id,
+        mark: if marked {
+            EncMark::Bytes
+        } else {
+            EncMark::Unknown
+        },
+    };
+    let pattern_raw = position_text(heap, interner, pattern_id, use_bytes)?;
+    let replacement = position_text(heap, interner, replacement_id, use_bytes)?;
     let pattern = if ignore_case && !perl {
         if use_bytes {
             pattern_raw.to_ascii_lowercase()
@@ -2129,17 +2539,6 @@ pub fn gsub_primitive(
     };
     if !fixed {
         regex_workspace_guard(&pattern)?;
-    }
-    let originals = regex_subject_ids(heap, operands[2]).to_vec();
-    let texts = regex_subjects(heap, interner, operands[2]);
-    if pattern_raw == "\0NA" {
-        let sentinel = interner.intern_string("\0NA");
-        let value = heap.alloc(RObject::String(vec![sentinel; texts.len()]));
-        // Even the early NA-pattern exit passes through GNU's exit_gsub
-        // attribute duplication, so names/dim/class metadata survive the
-        // all-missing answer.
-        copy_shallow_attributes(heap, operands[2], value);
-        return Ok(value);
     }
     // GNU validates an empty fixed pattern before allocating the answer,
     // so even character(0) input and an NA replacement raise the same
@@ -2163,7 +2562,7 @@ pub fn gsub_primitive(
             None
         };
         if let Some(regex_text) = literal_regex {
-            let re = compile_perl(heap, &regex_text, ignore_case)?;
+            let re = compile_perl(heap, &regex_text, ignore_case, true)?;
             let mode = if fixed {
                 BytesReplacementMode::Fixed
             } else {
@@ -2173,7 +2572,7 @@ pub fn gsub_primitive(
                 (heap, caller_env),
                 interner,
                 &re,
-                replacement_id,
+                byte_replacement,
                 &originals,
                 op,
                 mode,
@@ -2195,7 +2594,7 @@ pub fn gsub_primitive(
                     interner,
                     &pattern_bytes,
                     ignore_case,
-                    replacement_id,
+                    byte_replacement,
                     &originals,
                     op,
                 )?;
@@ -2209,13 +2608,19 @@ pub fn gsub_primitive(
         if use_bytes {
             let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
             let regex_text = bytes_as_regex_text(&pattern_bytes);
-            let re =
-                compile_perl_with_report(heap, interner, &regex_text, ignore_case, caller_env)?;
+            let re = compile_perl_with_report(
+                heap,
+                interner,
+                &regex_text,
+                ignore_case,
+                true,
+                caller_env,
+            )?;
             let out = regex_bytes_substitute(
                 (heap, caller_env),
                 interner,
                 &re,
-                replacement_id,
+                byte_replacement,
                 &originals,
                 op,
                 BytesReplacementMode::Perl,
@@ -2224,84 +2629,44 @@ pub fn gsub_primitive(
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
         }
-        let re = compile_perl_with_report(heap, interner, &pattern_raw, ignore_case, caller_env)?;
-        let mut out = Vec::with_capacity(texts.len());
-        for (element, (text, original)) in texts.iter().zip(&originals).enumerate() {
+        let re =
+            compile_perl_with_report(heap, interner, &pattern_raw, ignore_case, ascii, caller_env)?;
+        let mut out = Vec::with_capacity(originals.len());
+        for (element, original) in originals.iter().enumerate() {
+            encoding.validate(
+                heap,
+                interner,
+                *original,
+                SubstitutionInput::Subject(element),
+                caller_env,
+            )?;
+            let text = position_text(heap, interner, *original, false)?;
             if text == "\0NA" {
-                out.push(interner.intern_string(text));
+                out.push(*original);
                 continue;
             }
-            let mut result = String::new();
+            let mut result = PerlOutput::default();
             let mut copied = 0;
             let mut cursor = 0;
             let mut last_end = None;
             let mut missing = false;
             while cursor <= text.len() {
+                heap.check_numerical_limits()?;
                 let Some(caps) =
                     re.reported(text.as_str(), cursor, element, heap, interner, caller_env)?
                 else {
                     break;
                 };
-                let m = caps.get(0).unwrap();
+                let m = caps
+                    .get(0)
+                    .ok_or(EvalError::TypeError("invalid match offsets"))?;
                 if Some(m.end()) != last_end {
                     if replacement == "\0NA" {
                         missing = true;
                         break;
                     }
-                    result.push_str(&text[copied..m.start()]);
-                    let mut mode = None;
-                    let mut chars = replacement.chars();
-                    while let Some(c) = chars.next() {
-                        if c != '\\' {
-                            result.push(c);
-                            continue;
-                        }
-                        match chars.next() {
-                            Some(c @ ('U' | 'L')) => mode = Some(c),
-                            Some('E') => mode = None,
-                            Some(d @ '1'..='9') => {
-                                if let Some(group) = caps.get(d.to_digit(10).unwrap() as usize) {
-                                    match mode {
-                                        Some('U') => {
-                                            if use_bytes {
-                                                result.extend(
-                                                    group
-                                                        .as_str()
-                                                        .chars()
-                                                        .map(|c| c.to_ascii_uppercase()),
-                                                );
-                                            } else {
-                                                result.extend(
-                                                    group.as_str().chars().map(
-                                                        r_core::unicode_case::simple_uppercase,
-                                                    ),
-                                                );
-                                            }
-                                        }
-                                        Some('L') => {
-                                            if use_bytes {
-                                                result.extend(
-                                                    group
-                                                        .as_str()
-                                                        .chars()
-                                                        .map(|c| c.to_ascii_lowercase()),
-                                                );
-                                            } else {
-                                                result.extend(
-                                                    group.as_str().chars().map(
-                                                        r_core::unicode_case::simple_lowercase,
-                                                    ),
-                                                );
-                                            }
-                                        }
-                                        _ => result.push_str(group.as_str()),
-                                    }
-                                }
-                            }
-                            Some(c) => result.push(c),
-                            None => break,
-                        }
-                    }
+                    result.append(heap, &text.as_bytes()[copied..m.start()])?;
+                    result.expand(heap, &replacement, &caps)?;
                     copied = m.end();
                     last_end = Some(m.end());
                     if op == SUB_FN {
@@ -2310,19 +2675,24 @@ pub fn gsub_primitive(
                 }
                 if m.start() != m.end() {
                     cursor = m.end()
-                } else if let Some(ch) = text[m.end()..].chars().next() {
-                    cursor = m.end() + ch.len_utf8()
+                } else if m.end() < text.len() {
+                    cursor = text.ceil_char_boundary(m.end() + 1)
                 } else {
                     break;
                 }
             }
-            result.push_str(&text[copied..]);
+            result.append(heap, &text.as_bytes()[copied..])?;
             out.push(if missing {
                 interner.intern_string("\0NA")
             } else if last_end.is_none() {
                 *original
             } else {
-                interner.intern_string(&result)
+                interner.intern_bytes_marked_checked(
+                    heap,
+                    &result.0,
+                    r_core::intern::EncMark::Utf8,
+                    result.0.capacity(),
+                )?
             });
         }
         let value = heap.alloc(RObject::String(out));
@@ -2371,7 +2741,15 @@ pub fn gsub_primitive(
         })
         .transpose()?;
     let mut out = Vec::with_capacity(originals.len());
-    for (text, original) in texts.iter().zip(originals) {
+    for (element, original) in originals.into_iter().enumerate() {
+        encoding.validate(
+            heap,
+            interner,
+            original,
+            SubstitutionInput::Subject(element),
+            caller_env,
+        )?;
+        let text = position_text(heap, interner, original, use_bytes)?;
         if text == "\0NA" {
             out.push(original);
             continue;
@@ -2614,7 +2992,7 @@ pub(super) fn agrep_builtin(
     )
     .map_err(EvalError::Condition)?;
     let exact = if matcher.needs_exact_captures() {
-        Some(compile_perl(heap, &pattern, ignore_case)?)
+        Some(compile_perl(heap, &pattern, ignore_case, use_bytes)?)
     } else {
         None
     };

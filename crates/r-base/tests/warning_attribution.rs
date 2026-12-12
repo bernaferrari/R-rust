@@ -42,3 +42,60 @@ fn numeric_literal_warning_has_only_the_renderer_separator() {
         )
     );
 }
+
+#[test]
+fn warning_handler_and_default_action_use_separate_limits() {
+    Session::new().eval_script(r#"
+        options(warning.length=100L, warn=2L)
+        seen <- NULL
+        capture <- function(expr) withCallingHandlers(expr, warning=function(e) {
+            invisible(gc())
+            seen <<- conditionMessage(e)
+            invokeRestart("muffleWarning")
+        })
+        text <- capture(warning(NA_integer_, "x", NA_character_, "\n\n"))
+        stopifnot(identical(text, "NAxNA\n\n"), identical(seen, text))
+        text <- capture(warning(simpleWarning("test\n",call=quote(origin()))))
+        stopifnot(identical(text,"test\n"),identical(seen,text))
+        text <- strrep("x",8191L)
+        stopifnot(identical(capture(warning(text)),text),nchar(seen)==8190L)
+        msg <- tryCatch(warning(strrep("你",34L)), error=conditionMessage)
+        stopifnot(identical(msg,paste0("(converted from warning) ",strrep("你",33L)," [... truncated]")))
+        options(warning.length=8170L)
+        stopifnot(nchar(tryCatch(warning(text),error=conditionMessage))==8190L)
+    "#).unwrap();
+}
+
+#[test]
+fn native_warning_bytes_survive_handlers_escalation_and_deferred_output() {
+    let result = Session::new().eval_full(r#"
+        s <- rawToChar(as.raw(c(97,233,98)))
+        warning(s,call.=FALSE)
+        stopifnot(identical(charToRaw(names(warnings())),charToRaw(s)))
+        options(warn=1L)
+        warning(s,call.=FALSE)
+        options(warn=2L)
+        v <- withCallingHandlers(warning(s), warning=function(w) {
+            invisible(gc())
+            stopifnot(identical(charToRaw(conditionMessage(w)),charToRaw(s)))
+            invokeRestart("muffleWarning")
+        })
+        stopifnot(identical(v,s))
+        e <- tryCatch(warning(s),error=conditionMessage)
+        stopifnot(identical(charToRaw(e),c(charToRaw("(converted from warning) "),charToRaw(s))))
+        Encoding(s) <- "bytes"
+        explicit <- simpleWarning(s)
+        v <- withCallingHandlers(warning(explicit), warning=function(w){
+            invisible(gc())
+            stopifnot(identical(w,explicit))
+            invokeRestart("muffleWarning")
+        })
+        stopifnot(identical(v,s),identical(tryCatch(warning(explicit),error=conditionMessage),'translating strings with "bytes" encoding is not allowed'))
+        stopifnot(identical(tryCatch(warning(s),error=conditionMessage),'translating strings with "bytes" encoding is not allowed'))
+    "#);
+    assert!(result.error.is_none(), "{}", result.output);
+    assert_eq!(
+        result.output_bytes,
+        b"Warning message:\na\xe9b \nWarning: a\xe9b\n"
+    );
+}

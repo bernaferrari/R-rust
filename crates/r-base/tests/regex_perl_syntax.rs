@@ -91,3 +91,20 @@ fn subroutine_calls_restore_captures_while_relative_references_compare_text() {
         stopifnot(grepl("\\251","©",perl=TRUE),grepl("\\077","?",perl=TRUE),grepl("\\12","\n",perl=TRUE))
     "#).unwrap();
 }
+
+#[test]
+fn closed_subroutines_restore_nested_captures_and_reject_zero_references() {
+    Session::new().eval_script(r#"
+        for (p in c("((a|b))(?1)", "(?<outer>(?<inner>a|b))(?&outer)", "(?<outer>(?<inner>a|b))\\g<outer>")) {
+            m <- regexpr(p,c("aa","ab","ba","bb"),perl=TRUE)
+            stopifnot(all(m == 1L), all(attr(m,"match.length")==2L),
+                      identical(dim(attr(m,"capture.start")),c(4L,2L)),
+                      all(attr(m,"capture.start")==1L),all(attr(m,"capture.length")==1L))
+        }
+        stopifnot(identical(grepl("^((a|b))(?1)\\2$", c("aba","abb","baa","bab"),perl=TRUE),c(TRUE,FALSE,FALSE,TRUE)))
+        warn <- function(p) tryCatch(grepl(p,"a",perl=TRUE),warning=conditionMessage)
+        for(p in c("\\g0","(a)\\g{0}","\\g{00}"))
+            stopifnot(identical(warn(p),"PCRE pattern compilation error\n\t'reference to non-existent subpattern'\n\tat ''"))
+        stopifnot(identical(warn("\\g{-0}"),"PCRE pattern compilation error\n\t'a relative value of zero is not allowed'\n\tat '{-0}'"))
+    "#).unwrap();
+}

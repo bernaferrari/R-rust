@@ -313,3 +313,31 @@ stopifnot(identical(msg, "invalid byte code constant"), !touched)
         .eval_script("stopifnot(identical(f(2L, shadow), 2L), hits == 2L)")
         .unwrap();
 }
+
+#[test]
+fn methods_switch_joins_keep_the_pinned_gnu_stream_through_gc_and_serialization() {
+    let mut session = Session::new();
+    session.eval_script(r#"
+stopifnot(require(methods))
+e <- asNamespace("methods")
+for (name in c(".validDataPartClass", "asMethodDefinition", "getDataPart", "newBasic", "setMethod")) {
+    f <- get(name, e, inherits=FALSE)
+    invisible(gc())
+    code <- .Internal(bodyCode(f))
+    stopifnot(typeof(code) == "bytecode")
+    d <- .Internal(disassemble(code))
+    w <- d[[2L]]
+    pool <- d[[3L]]
+    pc <- c(.validDataPartClass=46L, asMethodDefinition=19L, getDataPart=202L, newBasic=18L, setMethod=782L)[[name]]
+    stopifnot(w[[1L]] == 12L, identical(pool[[1L]], body(f)),
+              identical(w[pc + c(-10L,-5L,-3L,-1L,1L)], c(102L,23L,34L,38L,17L)))
+    jumps <- pool[[w[[pc - 6L]] + 1L]]
+    stopifnot(any(jumps == pc - 6L), jumps[[length(jumps)]] == pc)
+    g <- unserialize(serialize(f,NULL))
+    invisible(gc())
+    stopifnot(identical(.Internal(disassemble(.Internal(bodyCode(g))))[[2L]], w),
+              identical(body(f),body(g)))
+    cat(name, length(w), length(pool), pc, sum(w), "\n")
+}
+"#).unwrap();
+}

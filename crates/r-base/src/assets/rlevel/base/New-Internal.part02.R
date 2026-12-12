@@ -13,7 +13,7 @@ try <- function(expr, silent = FALSE,
                 call <- sys.call(-4L)
             dcall <- deparse(call)[1L]
             prefix <- paste("Error in", dcall, ": ")
-            sm <- strsplit(message, "\n", useBytes = byteMessage)[[1L]]
+            sm <- strsplit(conditionMessage(e), "\n")[[1L]]
             w <- 14L + nchar(dcall, type = "w") +
                 nchar(sm[1L], type = if (byteMessage) "bytes" else "w")
             if (is.na(w))

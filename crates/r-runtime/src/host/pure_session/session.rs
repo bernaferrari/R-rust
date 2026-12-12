@@ -9,6 +9,16 @@ use super::types::{PureArenaStats, PureResourceLimits, PureRuntimeInfo, PureSess
 
 static NEXT_PURE_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+// A slot/generation pair is unique only within its original heap. Allocate
+// opaque session and numeric root identities from the same process serial.
+// No state is published through the counter, so relaxed ordering suffices.
+pub(super) fn next_host_id() -> Option<u64> {
+    use std::sync::atomic::Ordering;
+    NEXT_PURE_SESSION_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .ok()
+}
+
 impl Default for PureSession {
     fn default() -> Self {
         Self::new()
@@ -46,7 +56,8 @@ impl PureSession {
             session,
             max_execution_time_ms: 0,
             result_limit: None,
-            session_id: NEXT_PURE_SESSION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            session_id: next_host_id().expect("session identifier space exhausted"),
+            retained: Default::default(),
             runtime_paths,
         }
     }

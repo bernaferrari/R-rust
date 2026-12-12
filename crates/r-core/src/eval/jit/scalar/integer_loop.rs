@@ -12,6 +12,17 @@ use crate::intern::SymId;
 use crate::object::{NA_INTEGER, RObject};
 use crate::primitive_ids::{self as ids, PrimitiveId};
 
+pub(super) fn interrupt(heap: &Heap) -> Option<crate::eval::RSignal> {
+    let message = if eval_cancelled(heap) {
+        "operation cancelled"
+    } else if eval_deadline_exceeded(heap) {
+        "evaluation time limit exceeded"
+    } else {
+        return None;
+    };
+    Some(EvalError::Condition(message.to_owned()).into())
+}
+
 enum LoopExpression {
     Literal(Number),
     Counter,
@@ -73,15 +84,8 @@ pub(in crate::eval::jit) fn run(
     };
     let mut progress = IntegerLoopProgress::default();
     for &index in values {
-        let interrupt = if eval_cancelled(heap) {
-            Some("operation cancelled")
-        } else if eval_deadline_exceeded(heap) {
-            Some("evaluation time limit exceeded")
-        } else {
-            None
-        };
-        if let Some(message) = interrupt {
-            progress.interrupt = Some(EvalError::Condition(message.to_owned()).into());
+        if let Some(signal) = interrupt(heap) {
+            progress.interrupt = Some(signal);
             break;
         }
         let Some(value) = expression.evaluate(index, accumulator) else {

@@ -175,6 +175,7 @@ impl Groups {
 /// captures afterwards. Inlining a closed, non-recursive leaf as a
 /// non-capturing group preserves that distinction from a backreference.
 enum Edit {
+    Capture,
     Reset,
     Octal(u32),
     Reference(usize),
@@ -245,8 +246,8 @@ pub(in super::super) struct Mapped {
     _source_charge: DiagnosticCharge,
 }
 
-pub(super) fn check(source: &str) -> Result<(), Diagnostic> {
-    scan(source, None, false)
+pub(super) fn check(source: &str, utf8: bool) -> Result<(), Diagnostic> {
+    scan(source, None, false, utf8)
 }
 
 pub(in super::super) fn groups(
@@ -267,8 +268,13 @@ pub(in super::super) fn groups(
     let scan_charge = reserve_scan(heap, source, true)?;
     let mut layout = Layout::default();
     layout.groups.capture(0, None);
-    scan(source, Some(&mut layout), caseless).map_err(|_| invalid())?;
-    if layout.edits.is_empty() && !layout.duplicate {
+    scan(source, Some(&mut layout), caseless, false).map_err(|_| invalid())?;
+    if !layout.duplicate
+        && layout
+            .edits
+            .iter()
+            .all(|(_, _, edit)| matches!(edit, Edit::Capture))
+    {
         return Ok(None);
     }
     let mut len = 0usize;
@@ -297,6 +303,47 @@ pub(in super::super) fn groups(
     }))
 }
 
+/// A subroutine saves and restores its captures. For closed, nonrecursive
+/// bodies the same match can be emitted without any new capture slots.
+/// Use the scanner's opener spans so quoting, comments and classes remain
+/// intact. Calls that read captures inside the body need a real call frame.
+fn emit_body(
+    layout: &Layout,
+    source: &str,
+    a: usize,
+    b: usize,
+    push: &mut impl FnMut(&str),
+) -> Result<(), Diagnostic> {
+    let unsupported = || ("unsupported nested subroutine".into(), a);
+    let body = &source[a..b];
+    if body.contains(r"\g")
+        || body.contains(r"\k")
+        || body.contains("(?P=")
+        || body.contains("(?(")
+        || body
+            .as_bytes()
+            .windows(2)
+            .any(|p| p[0] == b'\\' && p[1].is_ascii_digit())
+    {
+        return Err(unsupported());
+    }
+    let first = layout.edits.partition_point(|(start, _, _)| *start < a);
+    let mut cursor = a;
+    for &(start, end, ref edit) in &layout.edits[first..] {
+        if start >= b {
+            break;
+        }
+        if end > b || !matches!(edit, Edit::Capture | Edit::Reset) {
+            return Err(unsupported());
+        }
+        push(&source[cursor..start]);
+        push("(?:");
+        cursor = end;
+    }
+    push(&source[cursor..b]);
+    Ok(())
+}
+
 // Measure the expanded source before allocating it. A short call or
 // backreference can refer to a large body or many physical captures.
 fn emit(layout: &Layout, source: &str, mut write: impl FnMut(&str)) -> Result<(), Diagnostic> {
@@ -309,18 +356,15 @@ fn emit(layout: &Layout, source: &str, mut write: impl FnMut(&str)) -> Result<()
         };
         push(&source[from..start]);
         match edit {
+            Edit::Capture => push(&source[start..end]),
             Edit::Reset => push("(?:"),
             Edit::Octal(value) => push(&format!(r"\x{{{value:x}}}")),
             Edit::Call(id) => {
                 let Some(&(a, b, flags)) = layout.bodies.get(id) else {
                     return Err((MISSING.to_string(), start));
                 };
-                let body = &source[a..b];
-                if body.contains(['(', ')']) || body.contains(r"\g") || body.contains(r"\k") {
-                    return Err(("unsupported nested subroutine".into(), start));
-                }
                 super::flags::flags_text(flags, true, &mut push);
-                push(body);
+                emit_body(layout, source, a, b, &mut push)?;
                 push(")");
             }
             Edit::Reference(id) => {
@@ -385,7 +429,12 @@ fn reference(rest: &str) -> Option<(usize, &str, bool)> {
     Some((stop + 1, token, call))
 }
 
-fn scan(source: &str, mut layout: Option<&mut Layout>, caseless: bool) -> Result<(), Diagnostic> {
+fn scan(
+    source: &str,
+    mut layout: Option<&mut Layout>,
+    caseless: bool,
+    utf8: bool,
+) -> Result<(), Diagnostic> {
     if source.len() > 128 * 1024 || !source.contains(['\\', '(']) {
         return Ok(());
     }
@@ -411,6 +460,16 @@ fn scan(source: &str, mut layout: Option<&mut Layout>, caseless: bool) -> Result
         if let Some((len, target, call)) = reference(rest) {
             let end = at + len;
             let id = if let Some(relative) = target.strip_prefix('-') {
+                if !relative.is_empty() && relative.bytes().all(|b| b == b'0') {
+                    let offset = if rest.starts_with("(?") {
+                        end - 1
+                    } else if rest.starts_with(r"\g-") {
+                        end
+                    } else {
+                        at + 2
+                    };
+                    return Err(("a relative value of zero is not allowed".into(), offset));
+                }
                 relative
                     .parse::<usize>()
                     .ok()
@@ -419,6 +478,9 @@ fn scan(source: &str, mut layout: Option<&mut Layout>, caseless: bool) -> Result
                     .ok_or_else(|| (MISSING.into(), at + 2))?
             } else if let Ok(n) = target.parse::<usize>() {
                 if n == 0 {
+                    if !call {
+                        return Err((MISSING.into(), end));
+                    }
                     return Ok(());
                 }
                 n
@@ -450,6 +512,11 @@ fn scan(source: &str, mut layout: Option<&mut Layout>, caseless: bool) -> Result
             b'\\' if rest.starts_with(r"\Q") => at = quote_end(source, at + 2).1,
             b'\\' if at + 1 < source.len() => {
                 let escaped = bytes[at + 1];
+                if layout.is_none()
+                    && let Some(err) = super::codepoint_error(bytes, at, utf8)
+                {
+                    return Err(err);
+                }
                 if let Some(error) = super::escape_error(escaped, at + 2) {
                     return Err(error);
                 }
@@ -492,6 +559,15 @@ fn scan(source: &str, mut layout: Option<&mut Layout>, caseless: bool) -> Result
                 }
                 if escaped == b'K' && scope.assertion {
                     return Err((r"\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)".into(),source.len()));
+                }
+                if utf8
+                    && escaped == b'C'
+                    && let Some(open) = scope.behind
+                {
+                    return Err((
+                        r"\C is not allowed in a lookbehind assertion in UTF-8 mode".into(),
+                        open,
+                    ));
                 }
                 if escaped == b'X'
                     && let Some(open) = scope.behind
@@ -564,6 +640,7 @@ fn scan(source: &str, mut layout: Option<&mut Layout>, caseless: bool) -> Result
                     let name = &source[start..end];
                     count += 1;
                     if let Some(layout) = &mut layout {
+                        layout.edits.push((at, end + 1, Edit::Capture));
                         layout.groups.capture(count, Some(name));
                         scope.body = Some((count, end + 1, scope.flags));
                         layout.duplicate |= scope.flags.duplicate_names;
@@ -600,6 +677,7 @@ fn scan(source: &str, mut layout: Option<&mut Layout>, caseless: bool) -> Result
                 } else {
                     count += 1;
                     if let Some(layout) = &mut layout {
+                        layout.edits.push((at, at + 1, Edit::Capture));
                         layout.groups.capture(count, None);
                         scope.body = Some((count, at + 1, scope.flags));
                     }

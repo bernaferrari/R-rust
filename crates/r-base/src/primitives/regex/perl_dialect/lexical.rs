@@ -46,16 +46,25 @@ pub(super) fn property_set(source: &str, at: usize) -> Option<(usize, Kind, bool
 /// be a regex metacharacter.
 pub(super) fn scalar_escape(source: &str, at: usize, emit: &mut impl FnMut(&str)) -> Option<usize> {
     let rest = &source[at..];
-    if let Some(digits) = rest.strip_prefix(r"\N{U+") {
+    if let Some((digits, named)) = rest
+        .strip_prefix(r"\N{U+")
+        .map(|d| (d, true))
+        .or_else(|| rest.strip_prefix(r"\x{").map(|d| (d, false)))
+    {
         let n = digits.find('}')?;
-        let hex = &digits[..n];
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let digits = &digits[..n];
+        let hex = if named {
+            digits.trim_end_matches([' ', '\t'])
+        } else {
+            digits.trim_matches([' ', '\t'])
+        };
+        if hex.is_empty() && !named || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         emit(r"\x{");
-        emit(hex);
+        emit(if hex.is_empty() { "0" } else { hex });
         emit("}");
-        return Some(at + 6 + n);
+        return Some(at + if named { 6 } else { 4 } + n);
     }
     if !rest.starts_with(r"\p{") && !rest.starts_with(r"\P{") {
         return None;

@@ -3,6 +3,7 @@ use super::*;
 mod ar;
 mod input;
 mod linpack;
+pub(super) mod random;
 mod registration;
 pub(super) use ar::{acf, ar2ma, burg};
 mod runmed;

@@ -3,8 +3,16 @@
 use super::super::value_snapshot::bounded_snapshot;
 use super::super::values::RValue;
 use super::types::{PureSession, PureValueHandle};
+use crate::value::id::ValueId;
+use crate::value::roots::RootToken;
 
 impl PureSession {
+    fn retained_entry(&self, handle: u64) -> Option<(RootToken, ValueId)> {
+        let token = *self.retained.get(&handle)?;
+        let value = self.session.heap.arena.retained_roots.get(token)?;
+        Some((token, value))
+    }
+
     /// Evaluate code and retain the result as a host-held handle — the
     /// facade's define_retained exactly: the value stays live across
     /// collections until the embedder releases it.
@@ -14,8 +22,14 @@ impl PureSession {
         match (full.error, full.value) {
             (Some(message), _) => Err(message),
             (None, Some(value)) => {
+                self.retained
+                    .try_reserve(1)
+                    .map_err(|_| "cannot reserve a retained handle")?;
+                let handle =
+                    super::session::next_host_id().ok_or("retained handle space exhausted")?;
                 let token = self.session.heap.arena.retained_roots.register(value);
-                Ok(token.to_bits())
+                self.retained.insert(handle, token);
+                Ok(handle)
             }
             (None, None) => Err("evaluation produced no value".to_string()),
         }
@@ -23,9 +37,8 @@ impl PureSession {
 
     /// Snapshot a retained value — the FFI boundary's read exactly.
     pub fn retained_snapshot(&self, handle: u64) -> Result<RValue, String> {
-        let token = crate::value::roots::RootToken::from_bits(handle);
-        match self.session.heap.arena.retained_roots.get(token) {
-            Some(value) => bounded_snapshot(
+        match self.retained_entry(handle) {
+            Some((_, value)) => bounded_snapshot(
                 &self.session.heap,
                 &self.session.interner,
                 value,
@@ -37,17 +50,15 @@ impl PureSession {
 
     /// Whether the handle still references a live retained value.
     pub fn validate_retained(&self, handle: u64) -> bool {
-        let token = crate::value::roots::RootToken::from_bits(handle);
-        self.session.heap.arena.retained_roots.get(token).is_some()
+        self.retained_entry(handle).is_some()
     }
 
     /// Replace a retained value with a fresh evaluation — the embedder's
     /// update path exactly as the facade's set_retained contract.
     pub fn set_retained(&mut self, handle: u64, code: &str) -> Result<(), String> {
-        if !self.validate_retained(handle) {
-            return Err("stale or unknown retained handle".to_string());
-        }
-        let token = crate::value::roots::RootToken::from_bits(handle);
+        let (token, _) = self
+            .retained_entry(handle)
+            .ok_or_else(|| "stale or unknown retained handle".to_string())?;
         // Keep the previous value rooted while the replacement evaluates.
         // A failed evaluation must leave the original token usable.
         self.begin_evaluation();
@@ -69,8 +80,9 @@ impl PureSession {
     /// Release a retained value — releasing twice is a harmless no-op
     /// exactly as the root table's generation discipline pins.
     pub fn remove_retained(&mut self, handle: u64) {
-        let token = crate::value::roots::RootToken::from_bits(handle);
-        self.session.heap.arena.retained_roots.release(token);
+        if let Some(token) = self.retained.remove(&handle) {
+            self.session.heap.arena.retained_roots.release(token);
+        }
     }
 
     /// Evaluate `expr` and retain the result under a private host root,

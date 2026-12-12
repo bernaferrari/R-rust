@@ -2330,7 +2330,8 @@ pub fn logic_not(
         ))
         .into());
     }
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 1, &roots)?;
     // GNU routes unary `!` through the same Ops dispatch gate as the
     // binary operators before falling back to logical coercion.
     if let Some(value) =
@@ -2338,11 +2339,20 @@ pub fn logic_not(
     {
         return Ok(value);
     }
-    let keep_all_attrs = matches!(
-        heap.object(operands[0]),
-        Some(RObject::Logical(_) | RObject::Raw(_))
-    );
-    let values = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let input = operands[0];
+    if let Some(RObject::Raw(bytes)) = heap.object(input) {
+        heap.check_allocation(bytes.len(), 1)?;
+        let inverted = bytes.iter().map(|&b| !b).collect();
+        let result = heap.alloc(RObject::Raw(inverted));
+        copy_shallow_attributes(heap, input, result);
+        return Ok(result);
+    }
+    if input == ValueId::NIL {
+        return Err(EvalError::TypeError("invalid argument type").into());
+    }
+    let keep_all_attrs = matches!(heap.object(input), Some(RObject::Logical(_)));
+    let values = logicals_of_value(heap, input)
+        .map_err(|_| EvalError::TypeError("invalid argument type"))?;
     let na = r_core::object::NA_INTEGER;
     let out: Vec<i32> = values
         .into_iter()
@@ -2371,9 +2381,8 @@ pub fn logic_not(
     }
 }
 
-/// `&&` and `||` — short-circuit operators over first elements only. The
-/// right operand evaluates only when the left doesn't decide the outcome —
-/// GNU's control-flow contract, which side effects observe.
+/// GNU logic.c checks each operand only when forced. Check type
+/// before length and reject long inputs without materializing ALTREP.
 pub fn logic_short_circuit(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2382,17 +2391,48 @@ pub fn logic_short_circuit(
     caller_env: ValueId,
 ) -> EvalResult {
     let parts = raw_args(heap, args);
+    let operator = if op == SHORT_AND { "&&" } else { "||" };
     if parts.len() != 2 {
-        return Err(EvalError::UnsupportedForm("short-circuit arity").into());
+        return Err(
+            EvalError::Condition(format!("'{operator}' operator requires 2 arguments")).into(),
+        );
     }
     let na = r_core::object::NA_INTEGER;
-    let first_of = |heap: &Heap, value: ValueId| -> Result<i32, EvalError> {
-        let values = logicals_of_value(heap, value)?;
-        Ok(values.first().copied().unwrap_or(na))
+    let scalar = |heap: &Heap,
+                  interner: &SymbolInterner,
+                  value: ValueId,
+                  side: char|
+     -> Result<i32, EvalError> {
+        let valid = match heap.object(value) {
+            Some(RObject::Logical(_) | RObject::Real(_) | RObject::Complex(_)) => true,
+            Some(RObject::Integer(_)) => !is_factor(heap, interner, value),
+            Some(RObject::Altrep(provider)) => match provider.logical_type() {
+                r_core::object::AltrepLogicalType::Unknown => false,
+                r_core::object::AltrepLogicalType::Integer => !is_factor(heap, interner, value),
+                _ => true,
+            },
+            _ => false,
+        };
+        if !valid {
+            return Err(EvalError::Condition(format!(
+                "invalid '{side}' type in 'x {operator} y'"
+            )));
+        }
+        let len = heap
+            .object(value)
+            .and_then(r_core::altrep::vector_len)
+            .unwrap_or(0);
+        match len {
+            0 => Ok(na),
+            1 => Ok(coercion::scalar_as_logical(heap, interner, value)),
+            n => Err(EvalError::Condition(format!(
+                "'length = {n}' in coercion to 'logical(1)'"
+            ))),
+        }
     };
     let left = eval(heap, interner, parts[0], caller_env)?;
     let left = force_if_promise(heap, interner, left)?;
-    let left_first = first_of(heap, left).map_err(RSignal::from)?;
+    let left_first = scalar(heap, interner, left, 'x')?;
 
     // Does the left operand decide the outcome without the right?
     let decided = if op == SHORT_AND {
@@ -2407,7 +2447,7 @@ pub fn logic_short_circuit(
 
     let right = eval(heap, interner, parts[1], caller_env)?;
     let right = force_if_promise(heap, interner, right)?;
-    let right_first = first_of(heap, right).map_err(RSignal::from)?;
+    let right_first = scalar(heap, interner, right, 'y')?;
 
     let result = if op == SHORT_AND {
         if right_first == 0 {
@@ -2641,7 +2681,15 @@ pub fn reduction(
         } else {
             concat_vectors(heap, &reduction_inputs)?
         };
-        reduction_fold(heap, interner, op, combined, na_rm, caller_env)?
+        reduction_fold(
+            heap,
+            interner,
+            op,
+            combined,
+            na_rm,
+            caller_env,
+            ReductionCall::Primitive,
+        )?
     };
     if let Some(source) = first_input {
         if matches!(op, MIN | MAX)
@@ -2832,6 +2880,52 @@ fn sum_arguments(heap: &Heap, inputs: &[ValueId], na_rm: bool) -> Result<RObject
     })
 }
 
+/// The range fast path performs the same two reductions as base::.rangeNum.
+/// Materialize their R calls only when a condition makes them observable.
+#[derive(Clone, Copy)]
+enum ReductionCall {
+    Primitive,
+    NumericRange,
+    OtherRange,
+}
+
+impl ReductionCall {
+    fn warning_call(self, heap: &mut Heap, names: &mut SymbolInterner, op: PrimitiveId) -> ValueId {
+        if matches!(self, Self::Primitive) {
+            return heap.eval.primitive_call;
+        }
+        let symbol =
+            |heap: &mut Heap, name| heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+        let head = symbol(
+            heap,
+            names.intern_symbol(if op == MIN { "min" } else { "max" }),
+        );
+        let x = symbol(heap, names.intern_symbol("x"));
+        // Numeric inputs have already been filtered. Logical, character
+        // and NULL inputs pass na.rm to both min and max explicitly.
+        let tail = if matches!(self, Self::OtherRange) {
+            let na_rm = symbol(heap, names.intern_symbol("na.rm"));
+            heap.alloc(RObject::Pairlist {
+                car: na_rm,
+                cdr: ValueId::NIL,
+                tag: na_rm,
+            })
+        } else {
+            ValueId::NIL
+        };
+        let args = heap.alloc(RObject::Pairlist {
+            car: x,
+            cdr: tail,
+            tag: ValueId::NIL,
+        });
+        heap.alloc(RObject::Language {
+            car: head,
+            cdr: args,
+            tag: ValueId::NIL,
+        })
+    }
+}
+
 fn reduction_fold(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2839,6 +2933,7 @@ fn reduction_fold(
     input: ValueId,
     na_rm: bool,
     caller_env: ValueId,
+    origin: ReductionCall,
 ) -> EvalResult {
     // GNU's character extreme lattice exactly as summary.c arranges — the
     // variadic combine already coerced every argument through the character
@@ -2880,7 +2975,7 @@ fn reduction_fold(
         // GNU's empty character extreme exactly as summary.c arranges: NA
         // with a warning whose message omits the min/max naming the real
         // lattice carries.
-        let call = heap.eval.primitive_call;
+        let call = origin.warning_call(heap, interner, op);
         super::conditions::signal_warning_with_call(
             heap,
             interner,
@@ -2940,7 +3035,7 @@ fn reduction_fold(
         // element answering the real infinity exactly as the arrangement
         // arranges, the warning riding the no-non-missing condition.
         if values.is_empty() && (op == MIN || op == MAX) {
-            warn_empty_extreme(heap, interner, op, caller_env)?;
+            warn_empty_extreme(heap, interner, op, caller_env, origin)?;
             let extreme = if op == MIN {
                 f64::INFINITY
             } else {
@@ -2974,7 +3069,7 @@ fn reduction_fold(
     };
     // GNU's empty-extreme warning exactly as the arrangement arranges.
     if empty_extreme {
-        warn_empty_extreme(heap, interner, op, caller_env)?;
+        warn_empty_extreme(heap, interner, op, caller_env, origin)?;
     }
     Ok(heap.alloc(RObject::Real(vec![result])))
 }
@@ -2984,13 +3079,14 @@ fn warn_empty_extreme(
     interner: &mut SymbolInterner,
     op: PrimitiveId,
     caller_env: ValueId,
+    origin: ReductionCall,
 ) -> Result<(), RSignal> {
     let message = if op == MIN {
         "no non-missing arguments to min; returning Inf"
     } else {
         "no non-missing arguments to max; returning -Inf"
     };
-    let call = heap.eval.primitive_call;
+    let call = origin.warning_call(heap, interner, op);
     super::conditions::signal_warning_with_call(heap, interner, message, caller_env, call)
 }
 
@@ -4541,6 +4637,17 @@ fn preserve_range_attributes(
     Ok(out)
 }
 
+fn empty_range(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    origin: ReductionCall,
+) -> EvalResult {
+    warn_empty_extreme(heap, interner, MIN, caller_env, origin)?;
+    warn_empty_extreme(heap, interner, MAX, caller_env, origin)?;
+    Ok(heap.alloc(RObject::Real(vec![f64::INFINITY, f64::NEG_INFINITY])))
+}
+
 /// range(...) — min and max of the concatenated inputs as a two-element
 /// vector, integer-typed for integer inputs exactly as GNU.
 pub fn range_primitive(
@@ -4599,9 +4706,7 @@ pub fn range_primitive(
         r_core::prim::materialize_operand(heap, input)?;
     }
     if inputs.is_empty() {
-        warn_empty_extreme(heap, interner, MIN, caller_env)?;
-        warn_empty_extreme(heap, interner, MAX, caller_env)?;
-        return Ok(heap.alloc(RObject::Real(vec![f64::INFINITY, f64::NEG_INFINITY])));
+        return empty_range(heap, interner, caller_env, ReductionCall::OtherRange);
     }
     let source = inputs[0];
     if class_contains(heap, interner, source, "factor")
@@ -4628,9 +4733,23 @@ pub fn range_primitive(
         }
         let combined = roots.protect(heap.alloc(RObject::String(text)));
         let min = roots.protect(reduction_fold(
-            heap, interner, MIN, combined, na_rm, caller_env,
+            heap,
+            interner,
+            MIN,
+            combined,
+            na_rm,
+            caller_env,
+            ReductionCall::OtherRange,
         )?);
-        let max = reduction_fold(heap, interner, MAX, combined, na_rm, caller_env)?;
+        let max = reduction_fold(
+            heap,
+            interner,
+            MAX,
+            combined,
+            na_rm,
+            caller_env,
+            ReductionCall::OtherRange,
+        )?;
         let (Some(RObject::String(lo)), Some(RObject::String(hi))) =
             (heap.object(min), heap.object(max))
         else {
@@ -4652,7 +4771,15 @@ pub fn range_primitive(
             values.retain(|v| *v != r_core::object::NA_INTEGER);
         }
         if values.is_empty() {
-            let result = heap.alloc(RObject::Real(vec![f64::INFINITY, f64::NEG_INFINITY]));
+            let origin = if inputs
+                .iter()
+                .all(|&v| matches!(heap.object(v), Some(RObject::Logical(_))))
+            {
+                ReductionCall::OtherRange
+            } else {
+                ReductionCall::NumericRange
+            };
+            let result = empty_range(heap, interner, caller_env, origin)?;
             return preserve_range_attributes(heap, interner, result, source);
         }
         let lo = values.iter().copied().fold(i32::MAX, i32::min);
@@ -4665,11 +4792,19 @@ pub fn range_primitive(
         values.retain(|v| v.is_finite());
     } else if values.iter().any(|v| v.is_nan()) {
         if !na_rm {
-            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-            let result = heap.alloc(RObject::Real(vec![na, na]));
+            let missing = if values.iter().copied().any(r_core::object::is_na_real) {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                f64::NAN
+            };
+            let result = heap.alloc(RObject::Real(vec![missing, missing]));
             return preserve_range_attributes(heap, interner, result, source);
         }
         values.retain(|v| !v.is_nan());
+    }
+    if values.is_empty() {
+        let result = empty_range(heap, interner, caller_env, ReductionCall::NumericRange)?;
+        return preserve_range_attributes(heap, interner, result, source);
     }
     let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);

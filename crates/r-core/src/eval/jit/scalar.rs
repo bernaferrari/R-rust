@@ -9,6 +9,7 @@ use crate::prim::pairlist_parts;
 use crate::primitive_ids::{self as ids, PrimitiveId};
 
 pub(super) mod integer_loop;
+pub(super) mod replacement;
 
 const MAX_DEPTH: usize = 4;
 

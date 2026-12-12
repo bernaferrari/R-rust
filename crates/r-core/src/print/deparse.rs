@@ -1667,7 +1667,7 @@ fn deparse_inner(
             _ => break,
         }
     }
-    let atomic = matches!(
+    let supports_attributes = matches!(
         heap.object(value),
         Some(RObject::Real(_))
             | Some(RObject::Integer(_))
@@ -1677,11 +1677,13 @@ fn deparse_inner(
             | Some(RObject::Raw(_))
             | Some(RObject::List(_))
             | Some(RObject::Expression(_))
+            | Some(RObject::Pairlist { .. })
+            | Some(RObject::Closure { .. })
     );
     // S4 objects own their rendering entirely — the new() construction
     // already accounts for class and slots, so the generic attribute
     // wrap never applies exactly as GNU's object-aware deparse arranges.
-    if !atomic
+    if !supports_attributes
         || entries.is_empty()
         || (!ctx.skip_s4 && s4_class_of(heap, interner, value).is_some())
     {
@@ -1705,6 +1707,16 @@ fn deparse_inner(
     }
     // srcref never surfaces in the construction exactly as attr2 arranges.
     entries.retain(|(name, _)| name != "srcref");
+    // Pairlist names live in tags. With showAttributes alone GNU opens
+    // structure() before filtering srcref from the attribute chain.
+    if entries.is_empty()
+        && show_attr
+        && !nice_names
+        && matches!(heap.object(value), Some(RObject::Pairlist { .. }))
+    {
+        let base = deparse_base(ctx, heap, interner, value, depth);
+        return format!("structure({base})");
+    }
     if entries.is_empty() {
         return deparse_base(ctx, heap, interner, value, depth);
     }
@@ -3543,6 +3555,46 @@ mod tests {
             value: ValueId::NIL,
             internal: ValueId::NIL,
         })
+    }
+
+    #[test]
+    fn pairlist_keeps_tags_and_only_shows_attributes_when_requested() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let tag = install_symbol(&mut heap, &mut names, "a");
+        let car = heap.alloc(RObject::Real(vec![1.0]));
+        let obj = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: ValueId::NIL,
+            tag,
+        });
+        let tag = install_symbol(&mut heap, &mut names, "m");
+        let car = heap.alloc(RObject::Real(vec![3.0]));
+        let attr = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: ValueId::NIL,
+            tag,
+        });
+        heap.get_mut(obj).unwrap().attrib = attr;
+        for opts in [0, NICE_NAMES] {
+            assert_eq!(
+                deparse_with_control(&heap, &names, obj, opts),
+                "pairlist(a = 1)"
+            );
+            assert_eq!(
+                deparse_with_control(&heap, &names, obj, opts | SHOWATTRIBUTES),
+                "structure(pairlist(a = 1), m = 3)"
+            );
+        }
+        let tag = install_symbol(&mut heap, &mut names, "srcref");
+        if let Some(RObject::Pairlist { tag: key, .. }) = heap.object_mut(attr) {
+            *key = tag;
+        }
+        assert_eq!(
+            deparse_with_control(&heap, &names, obj, SHOWATTRIBUTES),
+            "structure(pairlist(a = 1))"
+        );
+        assert_eq!(deparse(&heap, &names, obj), "pairlist(a = 1)");
     }
 
     #[test]

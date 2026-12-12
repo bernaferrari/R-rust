@@ -178,13 +178,26 @@ pub fn vsnprintf_sized_bytes(bytes: &[u8], size: usize) -> Vec<u8> {
 
 /// Borrow the same bounded message without allocating a temporary copy.
 pub fn vsnprintf_prefix(bytes: &[u8], size: usize) -> &[u8] {
-    if bytes.len() >= size {
-        let end = size.saturating_sub(1).min(bytes.len());
-        let truncated = &bytes[..end];
-        let stripped = mbcs_truncate_tail_len(truncated);
-        &truncated[..stripped]
-    } else {
-        bytes
+    crate::locale::NativeEncoding::Utf8.printf_prefix(bytes, size)
+}
+
+impl crate::locale::NativeEncoding {
+    /// Single-byte locales have no incomplete multibyte tail, even when
+    /// a diagnostic contains bytes outside the locale's character set.
+    pub fn diagnostic_tail(self, bytes: &[u8]) -> &[u8] {
+        match self {
+            Self::Utf8 => &bytes[..mbcs_truncate_tail_len(bytes)],
+            Self::Ascii | Self::Latin1 => bytes,
+        }
+    }
+
+    /// Only a genuine overflow of the buffer (including NUL) trims the tail.
+    pub fn printf_prefix(self, bytes: &[u8], size: usize) -> &[u8] {
+        if bytes.len() >= size {
+            self.diagnostic_tail(&bytes[..size.saturating_sub(1)])
+        } else {
+            bytes
+        }
     }
 }
 

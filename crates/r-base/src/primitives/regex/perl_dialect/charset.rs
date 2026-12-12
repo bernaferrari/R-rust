@@ -74,6 +74,27 @@ impl Kind {
             Self::Ascii => r"[\x00-\x7f]",
         }
     }
+    /// Delta from the ASCII tables used by PCRE2 in a Darwin UTF-8
+    /// locale. GNU R_pcre2_prepare installs pcre2_maketables() for byte
+    /// subjects only. These sets cover native bytes 0x80 through 0xff,
+    /// sampled against the pinned R oracle, independently of UCP.
+    fn darwin_extra(self, caseless: bool) -> &'static str {
+        const ALPHA: &str = r"\xaa\xb5\xba\xc0-\xd6\xd8-\xf6\xf8-\xff";
+        match self {
+            Self::Alpha | Self::Alnum | Self::Word => ALPHA,
+            Self::Lower | Self::Upper if caseless => ALPHA,
+            Self::Lower => r"\xb5\xdf-\xf6\xf8-\xff",
+            Self::Upper => r"\xc0-\xd6\xd8-\xde",
+            Self::Space | Self::Blank => r"\xa0",
+            Self::Control => r"\x80-\x9f\xad",
+            Self::Print => r"\xa0-\xac\xae-\xff",
+            Self::Graph => r"\xa1-\xac\xae-\xff",
+            Self::Punct => r"\xa1\xa7\xab\xb6\xb7\xbb\xbf",
+            Self::Ascii => r"\x80-\xff",
+            _ => "",
+        }
+    }
+
     fn unicode(self) -> &'static str {
         match self {
             Self::Word => r"[\p{L}\p{N}\p{Mn}\p{Pc}]",
@@ -122,6 +143,8 @@ pub(super) fn set(
     });
     if unicode {
         emit(tables::missing(kind));
+    } else if flags.darwin_bytes {
+        emit(kind.darwin_extra(flags.caseless()));
     }
     emit("]");
     if unicode && !tables::extra(kind).is_empty() {

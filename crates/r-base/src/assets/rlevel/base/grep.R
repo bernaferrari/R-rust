@@ -1,6 +1,10 @@
 ## GNU verbatim closure layer from src/library/base/R/grep.R. The
 ## factor fast paths, coercion, and internal positional ordering live here.
 
+strsplit <-
+function(x, split, fixed = FALSE, perl = FALSE, useBytes = FALSE)
+    .Internal(strsplit(x, as.character(split), fixed, perl, useBytes))
+
 grep <-
 function(pattern, x, ignore.case = FALSE, perl = FALSE,
          value = FALSE, fixed = FALSE, useBytes = FALSE, invert = FALSE)

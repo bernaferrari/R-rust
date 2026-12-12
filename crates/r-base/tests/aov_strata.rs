@@ -47,3 +47,21 @@ stopifnot(identical(levels(lm(y~x,DF)$model$x),c("A","B")))
     assert!(full.error.is_none(), "{}", full.output);
     assert_eq!(full.stderr, "");
 }
+
+#[test]
+fn empty_model_uses_terms_instead_of_deparsed_lines() {
+    Session::new()
+        .eval_script(
+            r#"
+            long <- response ~ firstLongName + secondLongName + thirdLongName +
+                fourthLongName + fifthLongName + sixthLongName + seventhLongName
+            terms.noTerms <- function(x, ...) terms(~0)
+            stopifnot(length(deparse(long[[3L]])) > 1L,
+                      identical(is.empty.model(long), FALSE),
+                      identical(is.empty.model(terms(long)), FALSE),
+                      is.empty.model(y ~ x - x - 1),
+                      is.empty.model(structure(list(), class="noTerms")))
+            "#,
+        )
+        .unwrap();
+}

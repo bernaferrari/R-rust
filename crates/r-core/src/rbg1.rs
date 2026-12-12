@@ -16,6 +16,8 @@
 //! index 0 is the canonical nil object. The root object is index 1 — the
 //! writer interns it first.
 
+mod bytecode;
+
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{InternedStr, SymbolInterner};
@@ -74,6 +76,71 @@ struct Parsed {
     refs: Vec<u32>,
     data: Vec<u8>,
     len: u32,
+}
+
+/// The bundled converter stored each GNU bytecode object as five
+/// references: decoded integer words, pool, stack hint, dialect and
+/// source. Fold the private containers into the bytecode before slot
+/// allocation. A shared vector or another dialect keeps the legacy
+/// source-only representation. Never infer a dialect from an opcode.
+fn unpack_bytecode(heap: &mut Heap, nodes: &mut [Parsed]) -> Option<()> {
+    if !nodes.iter().any(|node| node.tag == T_BCODE) {
+        return Some(());
+    }
+    let Ok(_uses_charge) = heap.reserve_workspace(nodes.len()) else {
+        return Some(());
+    };
+    let mut uses = vec![0u8; nodes.len()];
+    uses[1] = 1; // the root is also externally referenced
+    for node in nodes.iter() {
+        for &reference in &node.refs {
+            let count = uses.get_mut(reference as usize)?;
+            *count = count.saturating_add(1);
+        }
+    }
+    // Validate the entire record before moving any buffers. A nested
+    // source-only wrapper cannot appear in a retained GNU constant pool.
+    for node in nodes.iter() {
+        if node.tag != T_BCODE {
+            continue;
+        }
+        let &[_, words, pool, _, dialect, source] = node.refs.as_slice() else {
+            return Some(());
+        };
+        let (words, pool, dialect) = (words as usize, pool as usize, &nodes[dialect as usize]);
+        if dialect.tag != T_INT
+            || dialect.data != 0x4752_4e55_i32.to_le_bytes()
+            || uses[words] != 1
+            || uses[pool] != 1
+            || nodes[words].tag != T_INT
+            || nodes[pool].tag != T_VEC
+            || !nodes[words]
+                .data
+                .starts_with(&crate::gnuser::GNU_BC_VERSION.to_le_bytes())
+            || nodes[pool].refs.get(1) != Some(&source)
+            || bytecode::prove(heap, &nodes[words].data, &nodes[pool].refs[1..], nodes).is_none()
+        {
+            return Some(());
+        }
+    }
+    for index in 1..nodes.len() {
+        if nodes[index].tag != T_BCODE {
+            continue;
+        }
+        let attrib = nodes[index].refs[0];
+        let words = nodes[index].refs[1] as usize;
+        let pool = nodes[index].refs[2] as usize;
+        let code = std::mem::take(&mut nodes[words].data);
+        let mut constants = std::mem::take(&mut nodes[pool].refs);
+        constants[0] = attrib;
+        nodes[index].data = code;
+        nodes[index].len = nodes[pool].len;
+        nodes[index].refs = constants;
+        // No other edge points here. These records need no heap slot.
+        nodes[words].tag = 0;
+        nodes[pool].tag = 0;
+    }
+    Some(())
 }
 
 struct Cursor<'a> {
@@ -393,14 +460,17 @@ pub fn decode_payload_with_persistent_resolver(
         return None;
     }
 
+    unpack_bytecode(heap, &mut nodes)?;
+
     // Pass 2a: allocate every object with its final type. CHAR nodes never
     // become heap objects — they are string content, materializing into the
     // side table the string-vector fill consults. Singletons resolve to
     // their sentinels without allocation.
     let mut ids: Vec<ValueId> = vec![ValueId::NIL; node_count];
     let mut chars: Vec<Option<InternedStr>> = vec![None; node_count];
-    for (idx, node) in nodes.iter().enumerate().skip(1) {
+    for (idx, node) in nodes.iter_mut().enumerate().skip(1) {
         ids[idx] = match node.tag {
+            0 => continue,
             T_GLOBALENV => heap.packages.global_env_id.unwrap_or(default_env),
             T_BASEENV => heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
             T_BASENAMESPACE => heap.packages.base_namespace_id.unwrap_or(default_env),
@@ -487,7 +557,7 @@ pub fn decode_payload_with_persistent_resolver(
             T_EXPR => heap.alloc(RObject::Expression(vec![ValueId::NIL; node.len as usize])),
             T_BCODE => heap.alloc(RObject::Bytecode(std::rc::Rc::new(
                 crate::object::BytecodeChunk {
-                    code: Vec::new(),
+                    code: std::mem::take(&mut node.data),
                     constants: vec![ValueId::NIL; node.len as usize],
                 },
             ))),
@@ -659,10 +729,17 @@ pub fn decode_payload_with_persistent_resolver(
                     .get(node.refs[1] as usize)
                     .copied()
                     .unwrap_or(ValueId::NIL);
-                let body = ids
-                    .get(node.refs[2] as usize)
-                    .copied()
-                    .unwrap_or(ValueId::NIL);
+                let tail = node.refs[2] as usize;
+                let mut body = ids.get(tail).copied().unwrap_or(ValueId::NIL);
+                if let Some(RObject::Bytecode(chunk)) = heap.object(body)
+                    && !chunk.code.is_empty()
+                {
+                    // The pool may not have been linked yet. Its source
+                    // edge is already known from the normalized graph.
+                    let source = *ids.get(*nodes[tail].refs.get(1)? as usize)?;
+                    heap.register_compiled_body(id, body);
+                    body = source;
+                }
                 let attrib = ids
                     .get(node.refs[3] as usize)
                     .copied()

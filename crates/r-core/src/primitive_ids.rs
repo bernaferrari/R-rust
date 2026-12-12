@@ -105,7 +105,7 @@ pub enum PrimitiveId {
     CONDITION_MESSAGE = 105,
     /// Type introspection, structure manipulation, environment access.
     TYPEOF = 106,
-    STRUCTURE = 107,
+    // Former structure slot 107 is reserved. GNU defines it in base R.
     ASSIGN_FN = 108,
     GET = 109,
     CHARACTER_CTOR = 110,

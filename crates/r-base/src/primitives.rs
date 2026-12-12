@@ -28,7 +28,6 @@ pub use attributes::{
     attributes_assign_primitive, attributes_primitive, class_getter, dim_assign_primitive,
     length_assign_primitive, names_assign_core, names_assign_primitive, names_primitive,
     remove_attrib, resize_vector, rowcolnames, rowcolnames_assign, strip_attrib,
-    structure_primitive,
 };
 
 mod bytecode;
@@ -381,7 +380,7 @@ use primitive_ids::{
     SIN, SINGLE, SINH, SINK, SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST,
     SORTED_FPASS, SOURCE, SPLINE_EVAL, SPLINE_FIT, SPLIT, SPRINTF, SQRT, STANDARDGENERIC,
     STARTSWITH, STDERR_CONN, STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP, STOPIFNOT, STORAGE_MODE,
-    STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRUCTURE, STRWRAP, SUB, SUB_FN, SUBSET,
+    STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRWRAP, SUB, SUB_FN, SUBSET,
     SUBSET_ASSIGN, SUBSET2_ASSIGN, SUBSTITUTE_FN, SUBSTR, SUM, SUMMARY_FN, SUPERASSIGN,
     SUPPRESS_MESSAGES, SUPPRESS_WARNINGS, SVD_FACTOR, SVG_FN, SWITCH, SYS_CALL, SYS_CHMOD,
     SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE, SYS_GETPID, SYS_INFO,
@@ -572,11 +571,23 @@ pub fn call_primitive(
         } else {
             call
         };
-        for text in drained {
-            // Mathlib's newline is print-side only — the condition message
-            // carries no trailing newline exactly as GNU arranges.
-            let clean = text.trim_end_matches('\n').to_string();
-            signal_warning_with_call(heap, interner, &clean, caller_env, call)?;
+        // Nested handlers can drain their own warnings. Keep this batch's
+        // storage charged to its originating heap for the whole callback
+        // window, including early exits through errors or restarts.
+        let bytes = drained.iter().fold(
+            drained.capacity().saturating_mul(size_of::<String>()),
+            |bytes, text| bytes.saturating_add(text.capacity()),
+        );
+        let _batch = heap.reserve_diagnostic(bytes)?;
+        for text in &drained {
+            // Mathlib's newline is print-side only.
+            signal_warning_with_call(
+                heap,
+                interner,
+                text.trim_end_matches('\n'),
+                caller_env,
+                call,
+            )?;
         }
         heap.eval.visible = visible;
     }
@@ -955,7 +966,6 @@ fn call_delegated_primitive(
         ),
         DOLLAR_ASSIGN => dollar_assign_primitive(heap, interner, args, caller_env),
         TRYCATCH => trycatch_primitive(heap, interner, args, caller_env),
-        STRUCTURE => structure_primitive(heap, interner, args, caller_env),
         ASSIGN_FN => assign_primitive(heap, interner, args, caller_env),
         GET => {
             environment::lookup_variable(heap, interner, args, caller_env, environment::Lookup::Get)
@@ -1656,9 +1666,11 @@ fn call_primitive_cold(
             // errbuf byte-exactly, invalid UTF-8 included.
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
             let bytes = match heap.object(operands[0]) {
-                Some(RObject::String(vals)) if !vals.is_empty() => {
-                    r_core::diagnostic::vsnprintf_sized_bytes(interner.string_bytes(vals[0]), 8192)
-                }
+                Some(RObject::String(vals)) if !vals.is_empty() => heap
+                    .io
+                    .native_encoding
+                    .printf_prefix(interner.string_bytes(vals[0]), 8192)
+                    .to_vec(),
                 _ => Vec::new(),
             };
             heap.retain_error_message(&bytes)?;
@@ -1791,7 +1803,6 @@ fn call_primitive_cold(
         }
         TRYCATCH => trycatch_primitive(heap, interner, args, caller_env),
         TYPEOF => types::typeof_builtin(heap, interner, args, caller_env),
-        STRUCTURE => structure_primitive(heap, interner, args, caller_env),
         ASSIGN_FN => assign_primitive(heap, interner, args, caller_env),
         GET => {
             environment::lookup_variable(heap, interner, args, caller_env, environment::Lookup::Get)
@@ -1826,6 +1837,9 @@ fn call_primitive_cold(
                 caller_env,
             )? {
                 return Ok(dispatched);
+            }
+            if let Some(result) = coercion::same_atomic(heap, operands[0], "logical") {
+                return result;
             }
             coerce_logical(heap, interner, operands[0])
         }
@@ -2523,6 +2537,9 @@ fn call_primitive_cold(
             )? {
                 return Ok(dispatched);
             }
+            if let Some(result) = coercion::same_atomic(heap, operands[0], "integer") {
+                return result;
+            }
             coerce_integer(heap, interner, operands[0], caller_env)
         }
         AS_NUMERIC => {
@@ -2551,6 +2568,9 @@ fn call_primitive_cold(
                 coerce_s3_method(heap, interner, "as.double", operands[0], caller_env)
             {
                 return Ok(dispatched);
+            }
+            if let Some(result) = coercion::same_atomic(heap, operands[0], "double") {
+                return result;
             }
             coercion::coerce_double(heap, interner, operands[0], Some(caller_env))
         }
@@ -2925,7 +2945,7 @@ fn call_primitive_cold(
         MATCHCALL => matchcall_primitive(heap, interner, args, caller_env),
         AS_NAME => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            coercion::coerce_symbol(heap, interner, operands[0])
+            coercion::coerce_symbol(heap, interner, operands[0], caller_env)
         }
         PARENT_FRAME => evaluation::parent_frame_builtin(heap, interner, args, caller_env),
         IS_FUNCTION => {
@@ -3212,6 +3232,9 @@ fn call_primitive_cold(
             {
                 return Ok(dispatched);
             }
+            if let Some(result) = coercion::same_atomic(heap, operands[0], "character") {
+                return result;
+            }
             match heap.object(operands[0]) {
                 Some(RObject::Closure { .. }) => Err(EvalError::TypeError(
                     "cannot coerce type 'closure' to vector of type 'character'",
@@ -3356,6 +3379,17 @@ fn call_primitive_cold(
                     let forced = force_if_promise(heap, interner, v)?;
                     roots.protect(forced);
                     values.push(forced);
+                }
+                if registration.package == "stats"
+                    && let Some(result) = foreign::random::dispatch(
+                        heap,
+                        interner,
+                        registration.symbol,
+                        &values,
+                        caller_env,
+                    )
+                {
+                    return result;
                 }
                 return match (registration.package, registration.symbol) {
                     ("stats", symbol @ ("logit_link" | "logit_linkinv" | "logit_mu_eta")) => {
@@ -4083,6 +4117,9 @@ fn call_primitive_cold(
                 caller_env,
             )? {
                 return Ok(dispatched);
+            }
+            if let Some(result) = coercion::same_atomic(heap, operands[0], "complex") {
+                return result;
             }
             coercion::coerce_complex(heap, interner, operands[0], caller_env)
         }

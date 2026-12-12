@@ -1475,9 +1475,16 @@ pub fn strptime_rows_collect(
         .map(|i| {
             let text = &inputs[i % inputs.len()];
             let fmt = &formats[i % formats.len()];
-            match scan(text, fmt, warnings) {
+            let row = match scan(text, fmt, warnings) {
                 Some(raw) => reconcile(&raw, today, warnings, zone),
                 None => reconcile(&Raw::default(), today, warnings, zone),
+            };
+            // do_strptime fills the zone and offset even on invalid
+            // input for exact UTC/GMT. Other zones have no local era.
+            if !row.valid && exact_scalar_zero_zone(zone) {
+                local_from_epoch(row.sec, zone)
+            } else {
+                row
             }
         })
         .collect()

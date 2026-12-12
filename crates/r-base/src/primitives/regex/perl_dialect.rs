@@ -70,6 +70,13 @@ impl AlphaAssertion {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Unicode,
+    Bytes,
+    DarwinBytes,
+}
+
 #[derive(Clone, Copy)]
 struct Startup {
     end: usize,
@@ -79,6 +86,7 @@ struct Startup {
     not_empty: bool,
     not_empty_atstart: bool,
     no_start_opt: bool,
+    explicit_utf8: bool,
 }
 
 const LIMITS: [&str; 4] = [
@@ -140,6 +148,7 @@ fn startup_verb(rest: &str) -> Option<(usize, StartupVerb)> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ControlVerb {
+    CodeUnit,
     Fail,
     Accept,
     Commit,
@@ -210,11 +219,12 @@ fn startup_settings(source: &str) -> Startup {
         not_empty: false,
         not_empty_atstart: false,
         no_start_opt: false,
+        explicit_utf8: false,
     };
     while let Some((len, verb)) = startup_verb(&source[settings.end..]) {
         match verb {
             StartupVerb::Ucp => settings.ucp = true,
-            StartupVerb::Utf => {}
+            StartupVerb::Utf => settings.explicit_utf8 = true,
             StartupVerb::Newline(newline) => settings.newline = newline,
             StartupVerb::BackslashRAnyCrLf => settings.backslash_r_anycrlf = true,
             StartupVerb::BackslashRUnicode => settings.backslash_r_anycrlf = false,
@@ -226,6 +236,14 @@ fn startup_settings(source: &str) -> Startup {
         settings.end += len;
     }
     settings
+}
+
+pub(super) fn initial_search(pattern: &str) -> (&str, bool) {
+    let startup = startup_settings(pattern);
+    (
+        &pattern[startup.end..],
+        !startup.no_start_opt && !startup.ucp,
+    )
 }
 
 fn dot_atom(newline: Newline) -> &'static str {
@@ -285,7 +303,12 @@ const GRAPHEME: &str = concat!(
     r"[\p{gcb=Extend}\p{gcb=SpacingMark}\u{200d}]*)",
 );
 
-fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), &'static str> {
+fn walk(
+    source: &str,
+    caseless: bool,
+    mode: Mode,
+    mut emit: impl FnMut(&str),
+) -> Result<(), &'static str> {
     let mut flags = Flags::new(caseless);
     let mut stack = Vec::new();
     let mut depth = 0;
@@ -293,6 +316,7 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
     let mut at = startup.end;
     let track_groups = source[..at].contains("(*LIMIT_");
     let ucp = startup.ucp;
+    flags.darwin_bytes = mode == Mode::DarwinBytes && !ucp;
     let newline = startup.newline;
     while at < source.len() {
         let bytes = source.as_bytes();
@@ -444,14 +468,16 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
 /// It is deliberately conservative about exotic-but-valid PCRE syntax:
 /// unrecognized group forms are left for the dialect/compiler rather than
 /// rejected here.
-pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
+pub(super) fn diagnose(source: &str, utf8: bool) -> Option<(String, usize)> {
     let bytes = source.as_bytes();
     let len = bytes.len();
     // PCRE's leading start-up verbs are compile-time settings, not capture
     // groups or repeatable atoms. The dialect rewrite below consumes the same
     // prefix; the diagnostic scanner must do so as well, otherwise the `*` is
     // misread as a quantifier without a preceding item.
-    let mut i = startup_settings(source).end;
+    let startup = startup_settings(source);
+    let utf8 = utf8 || startup.explicit_utf8;
+    let mut i = startup.end;
     if let Some(Err(offset)) = parse_limit(&source[i..]) {
         return Some(("(*VERB) not recognized or malformed".into(), i + offset));
     }
@@ -484,54 +510,23 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                 {
                     backrefs.push((e - b'0') as usize);
                 }
-                // `\x{...}` consumes its whole braced scalar; malformed or
-                // unterminated forms have their own PCRE diagnostics, but
-                // treating unterminated input as a trailing construct would
-                // hide the structural errors this scanner is responsible for.
+                // Consume a complete scalar before scanning quantifiers. Use
+                // the same mode, spacing rules and offsets as in classes.
                 if e == b'x' && bytes.get(i + 2) == Some(&b'{') {
-                    let mut j = i + 3;
-                    let mut digits = 0usize;
-                    while j < len && bytes[j].is_ascii_hexdigit() {
-                        digits += 1;
-                        j += 1;
+                    if let Some(error) = codepoint_error(bytes, i, utf8) {
+                        return Some(error);
                     }
-                    if j < len && bytes[j] == b'}' {
-                        if digits == 0 {
-                            return Some((
-                                "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}".into(),
-                                len,
-                            ));
-                        }
-                        i = j + 1;
-                    } else {
-                        if j < len {
-                            let close = bytes[j..]
-                                .iter()
-                                .position(|b| *b == b'}')
-                                .map_or(len, |p| j + p);
-                            return Some((
-                                "non-hex character in \\x{} (closing brace missing?)".into(),
-                                close,
-                            ));
-                        }
-                        if digits == 0 {
-                            return Some((
-                                "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}".into(),
-                                len,
-                            ));
-                        }
-                        return Some((
-                            "non-hex character in \\x{} (closing brace missing?)".into(),
-                            len,
-                        ));
-                    }
+                    i = bytes[i + 3..]
+                        .iter()
+                        .position(|&b| b == b'}')
+                        .map_or(len, |n| i + 4 + n);
                 } else {
                     i += 2;
                 }
                 repeatable = true;
                 just_quantified = false;
             }
-            b'[' => match scan_class(bytes, i) {
+            b'[' => match scan_class_mode(bytes, i, Some(utf8)) {
                 Ok(end) => {
                     i = end;
                     repeatable = true;
@@ -766,7 +761,7 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
         }
     }
     if depth != 0 {
-        if let Err(err) = layout::check(source) {
+        if let Err(err) = layout::check(source, utf8) {
             return Some(err);
         }
         return Some(("missing closing parenthesis".into(), len));
@@ -775,7 +770,7 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
         let _ = bad;
         return Some(("reference to non-existent subpattern".into(), len));
     }
-    layout::check(source).err()
+    layout::check(source, utf8).err()
 }
 
 fn escape_error(byte: u8, offset: usize) -> Option<(String, usize)> {
@@ -819,7 +814,170 @@ fn parse_braced_quantifier(bytes: &[u8], start: usize) -> Option<(usize, u32, Op
     Some((i, min, max))
 }
 
+fn skip_hex_space(bytes: &[u8], mut at: usize) -> usize {
+    while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+        at += 1;
+    }
+    at
+}
+
+/// PCRE2 applies the active code-unit limit before the backend sees
+/// scalar escapes. Offsets in compile warnings refer to the original
+/// spelling, including the closing brace.
+fn codepoint_error(bytes: &[u8], at: usize, utf8: bool) -> Option<(String, usize)> {
+    let tail = &bytes[at..];
+    let named = tail.starts_with(br"\N{");
+    if !named && !tail.starts_with(br"\x{") {
+        return None;
+    }
+    if named && !tail.starts_with(br"\N{U+") {
+        if parse_braced_quantifier(bytes, at + 2).is_some() {
+            return None;
+        }
+        return Some((
+            r"PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u".into(),
+            at + 3,
+        ));
+    }
+    let mut digits = at + if named { 5 } else { 3 };
+    if !named {
+        digits = skip_hex_space(bytes, digits);
+    }
+    let mut stop = digits;
+    while bytes.get(stop).is_some_and(u8::is_ascii_hexdigit) {
+        stop += 1;
+    }
+    let end = stop;
+    stop = skip_hex_space(bytes, stop);
+    if named && !utf8 {
+        let offset = stop + usize::from(bytes.get(stop) == Some(&b'}'));
+        return Some((
+            r"\N{U+dddd} is supported only in Unicode (UTF) mode".into(),
+            offset,
+        ));
+    }
+    if end == digits && stop == bytes.len() {
+        return Some((
+            r"digits missing after \x or in \x{} or \o{} or \N{U+}".into(),
+            stop,
+        ));
+    }
+    if bytes.get(stop) != Some(&b'}') {
+        return Some((
+            r"non-hex character in \x{} (closing brace missing?)".into(),
+            (stop + 1).min(bytes.len()),
+        ));
+    }
+    if end == digits {
+        if named && stop > digits {
+            return None;
+        }
+        return Some((
+            r"digits missing after \x or in \x{} or \o{} or \N{U+}".into(),
+            stop,
+        ));
+    }
+    let hex = std::str::from_utf8(&bytes[digits..end]).ok()?;
+    let value = u32::from_str_radix(hex, 16).unwrap_or(u32::MAX);
+    if value > if utf8 { 0x10ffff } else { 255 } {
+        return Some((
+            r"character code point value in \x{} or \o{} is too large".into(),
+            stop,
+        ));
+    }
+    if (0xd800..=0xdfff).contains(&value) {
+        return Some((
+            "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)".into(),
+            stop,
+        ));
+    }
+    None
+}
+
+/// Decode one range endpoint, including its full original byte span.
+/// A character type like \d can occur in a class but cannot bound a range.
+/// Leave quoted runs, POSIX classes and compound escapes to their scanners.
+enum Endpoint {
+    Literal(char),
+    CharacterType,
+}
+
+fn endpoint(bytes: &[u8], start: usize) -> Option<(Endpoint, usize)> {
+    let byte = *bytes.get(start)?;
+    let mut at = start;
+    if byte == b'\\' {
+        let escape = *bytes.get(start + 1)?;
+        if matches!(escape, b'x' | b'N') {
+            let tail = &bytes[start + 2..];
+            let prefix = if escape == b'N' {
+                tail.starts_with(b"{U+").then_some(3)?
+            } else {
+                usize::from(tail.first() == Some(&b'{'))
+            };
+            let digits = if prefix == 1 {
+                skip_hex_space(tail, prefix)
+            } else {
+                prefix
+            };
+            let n = tail[digits..]
+                .iter()
+                .take(if prefix == 0 { 2 } else { usize::MAX })
+                .take_while(|c| c.is_ascii_hexdigit())
+                .count();
+            let digit_end = start + 2 + digits + n;
+            let end = if prefix != 0 {
+                skip_hex_space(bytes, digit_end)
+            } else {
+                digit_end
+            };
+            if prefix != 0 && bytes.get(end) != Some(&b'}') {
+                return None;
+            }
+            let value = u32::from_str_radix(
+                std::str::from_utf8(&bytes[start + 2 + digits..digit_end]).ok()?,
+                16,
+            )
+            .ok()?;
+            return Some((
+                Endpoint::Literal(char::from_u32(value)?),
+                end + usize::from(prefix != 0),
+            ));
+        }
+        if matches!(
+            escape,
+            b's' | b'S' | b'd' | b'D' | b'w' | b'W' | b'v' | b'V' | b'h' | b'H'
+        ) {
+            return Some((Endpoint::CharacterType, start + 2));
+        }
+        if escape.is_ascii_alphanumeric() {
+            return None;
+        }
+        at += 1;
+    } else if matches!(byte, b'[' | b']') {
+        return None;
+    }
+    let len = match bytes[at] {
+        0..=127 => 1,
+        192..=223 => 2,
+        224..=239 => 3,
+        _ => 4,
+    };
+    let end = at + len;
+    let value = std::str::from_utf8(bytes.get(at..end)?)
+        .ok()?
+        .chars()
+        .next()?;
+    Some((Endpoint::Literal(value), end))
+}
+
 fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
+    scan_class_mode(bytes, start, None)
+}
+fn scan_class_mode(
+    bytes: &[u8],
+    start: usize,
+    utf8: Option<bool>,
+) -> Result<usize, (String, usize)> {
     let len = bytes.len();
     let mut i = start + 1;
     if bytes.get(i) == Some(&b'^') {
@@ -829,8 +987,44 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
         i += 1;
     }
     while i < len {
+        if let Some((left, end)) = endpoint(bytes, i) {
+            if let Some(err) = utf8.and_then(|mode| codepoint_error(bytes, i, mode)) {
+                return Err(err);
+            }
+            if bytes.get(end) == Some(&b'-') && bytes.get(end + 1).is_some_and(|&c| c != b']') {
+                let Endpoint::Literal(low) = left else {
+                    return Err(("invalid range in character class".into(), end + 1));
+                };
+                if let Some(err) = utf8.and_then(|mode| codepoint_error(bytes, end + 1, mode)) {
+                    return Err(err);
+                }
+                if let Some((right, after)) = endpoint(bytes, end + 1) {
+                    let Endpoint::Literal(high) = right else {
+                        return Err(("invalid range in character class".into(), after));
+                    };
+                    if low > high {
+                        return Err(("range out of order in character class".into(), after));
+                    }
+                    // Consume the whole range. Any hyphen immediately after
+                    // its endpoint is literal in PCRE.
+                    i = after;
+                    continue;
+                }
+            }
+            i = end;
+            continue;
+        }
         match bytes[i] {
             b'\\' => {
+                if let Some(err) = utf8.and_then(|mode| codepoint_error(bytes, i, mode)) {
+                    return Err(err);
+                }
+                if bytes.get(i + 1) == Some(&b'C') {
+                    return Err((
+                        "escape sequence is invalid in character class".into(),
+                        i + 2,
+                    ));
+                }
                 if bytes.get(i + 1) == Some(&b'Q') {
                     i += 2;
                     while i + 1 < len && !bytes[i..].starts_with(br"\E") {
@@ -851,21 +1045,11 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
                 }
                 if end + 1 < len {
                     let name = &bytes[i + 2..end];
-                    let known = matches!(
-                        name,
-                        b"alnum"
-                            | b"alpha"
-                            | b"blank"
-                            | b"cntrl"
-                            | b"digit"
-                            | b"graph"
-                            | b"lower"
-                            | b"print"
-                            | b"punct"
-                            | b"space"
-                            | b"upper"
-                            | b"xdigit"
-                    ) || name.is_empty();
+                    let known = name.is_empty()
+                        || std::str::from_utf8(name.strip_prefix(b"^").unwrap_or(name))
+                            .ok()
+                            .and_then(Kind::posix)
+                            .is_some();
                     if !known {
                         let close = bytes[start + 1..]
                             .iter()
@@ -894,27 +1078,7 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
                     outer_close,
                 ));
             }
-            c => {
-                if i + 2 < len && bytes[i + 1] == b'-' && bytes[i + 2] != b']' {
-                    if bytes[i + 2] == b'-' && i + 3 < len && bytes[i + 3] != b']' {
-                        // `[a--b]` is a descending range whose reported PCRE
-                        // offset is the byte after the second hyphen.
-                        return Err(("range out of order in character class".into(), i + 3));
-                    }
-                    if c > bytes[i + 2] {
-                        let close = bytes[i + 2..]
-                            .iter()
-                            .position(|b| *b == b']')
-                            .map_or(len, |p| i + 2 + p);
-                        return Err(("range out of order in character class".into(), close));
-                    }
-                    // Consume the whole range. A hyphen following its end is
-                    // literal in PCRE (`[a-z-a]` is valid), unlike TRE.
-                    i += 3;
-                    continue;
-                }
-                i += 1;
-            }
+            _ => i += 1,
         }
     }
     Err(("missing terminating ] for character class".into(), len))
@@ -949,12 +1113,24 @@ fn scan_controls(source: &str) -> (Vec<ScannedControl>, bool, bool) {
     let mut tokens = Vec::new();
     let mut i = startup_settings(source).end;
     let mut depth = 0usize;
+    let mut flags = Flags::new(false);
+    let mut scopes = Vec::new();
     let mut top_level_alternation = false;
     let mut top_level_inline_flags = false;
     while i < bytes.len() {
         match bytes[i] {
+            b'#' if flags.extended() => i += source[i..].find('\n').unwrap_or(bytes.len() - i),
             b'\\' => {
-                if bytes.get(i + 1) == Some(&b'Q') {
+                if bytes.get(i + 1) == Some(&b'C') {
+                    tokens.push(ScannedControl {
+                        start: i,
+                        end: i + 2,
+                        kind: ControlVerb::CodeUnit,
+                        name: None,
+                        depth,
+                    });
+                    i += 2;
+                } else if bytes.get(i + 1) == Some(&b'Q') {
                     let (_, next) = quote_end(source, i + 2);
                     i = next;
                 } else {
@@ -982,16 +1158,25 @@ fn scan_controls(source: &str) -> (Vec<ScannedControl>, bool, bool) {
                     i += end;
                     continue;
                 }
-                if let Some((_, scoped, _)) = parse_flags(source, i, Flags::new(false))
-                    && !scoped
-                    && depth == 0
-                {
-                    top_level_inline_flags = true;
+                if let Some((next, scoped, updated)) = parse_flags(source, i, flags) {
+                    if scoped {
+                        scopes.push(flags);
+                        depth += 1;
+                    } else if depth == 0 {
+                        top_level_inline_flags = true;
+                    }
+                    flags = updated;
+                    i = next;
+                    continue;
                 }
+                scopes.push(flags);
                 depth += 1;
                 i += 1;
             }
             b')' => {
+                if let Some(previous) = scopes.pop() {
+                    flags = previous;
+                }
                 depth = depth.saturating_sub(1);
                 i += 1;
             }
@@ -1095,7 +1280,7 @@ fn rewrite_accept(source: &str, tokens: &[ScannedControl], first_accept: usize) 
 /// untouched rather than approximated.
 pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
     let (mut tokens, top_level_alternation, top_level_inline_flags) = scan_controls(source);
-    if tokens.is_empty() {
+    if tokens.is_empty() || tokens.iter().any(|t| t.kind == ControlVerb::CodeUnit) {
         return None;
     }
 
@@ -1240,16 +1425,16 @@ pub(super) fn not_empty_atstart(source: &str) -> bool {
     startup_settings(source).not_empty_atstart
 }
 
-pub(super) fn prepare(source: &str, caseless: bool) -> Result<String, &'static str> {
+pub(super) fn prepare(source: &str, caseless: bool, mode: Mode) -> Result<String, &'static str> {
     let mut length = 0usize;
-    walk(source, caseless, |text| {
+    walk(source, caseless, mode, |text| {
         length = length.saturating_add(text.len())
     })?;
     if length > 4 * 1024 * 1024 {
         return Err("regex workspace exceeds session memory limit");
     }
     let mut output = String::with_capacity(length);
-    walk(source, caseless, |text| output.push_str(text))?;
+    walk(source, caseless, mode, |text| output.push_str(text))?;
     normalize_assertion_repeats(output)
 }
 

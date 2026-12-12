@@ -301,6 +301,12 @@ impl Runtime {
 
     /// Limit retained warnings. Calling handlers still see every signal.
     pub fn defer_warning(&mut self, warning: (String, Option<String>)) {
+        self.defer_warning_bytes((warning.0.into_bytes(), warning.1));
+    }
+
+    /// Native messages can contain undecodable bytes. Keep them intact for
+    /// last.warning and the native output channel until the task boundary.
+    pub fn defer_warning_bytes(&mut self, warning: (Vec<u8>, Option<String>)) {
         if self.conditions.pending_warnings.len() < self.warning_limit() {
             self.conditions.pending_warnings.push(warning);
         }

@@ -738,7 +738,7 @@ fn parse_posix_character(
                     "-Inf" => f64::NEG_INFINITY,
                     _ => continue,
                 };
-                *row = crate::strptime::broken_from_epoch(seconds);
+                *row = crate::strptime::local_from_epoch(seconds, zone);
             }
             return Ok(rows);
         }

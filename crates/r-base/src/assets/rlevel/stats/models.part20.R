@@ -56,16 +56,12 @@ model.offset <- function(x) {
     ans
 }
 
-# GNU's is.empty.model exactly — the empty-rhs lattice exactly as the
-# terms arrangement arranges.
-is.empty.model <- function(x) {
-    if (length(x) == 2) {
-        rhs <- x[[2]]
-    } else {
-        rhs <- x[[3]]
-    }
-    txt <- deparse(rhs)
-    txt %in% c("0", "-1", "1 - 1") || identical(txt, "0")
+# As in stats/R/models.R, ask the terms method. Formula display may span
+# several lines and cannot tell whether terms cancel.
+is.empty.model <- function (x)
+{
+    tt <- terms(x)
+    (length(attr(tt, "factors")) == 0L) & (attr(tt, "intercept") == 0L)
 }
 
 # GNU's as.formula exactly — character input parses through the formula

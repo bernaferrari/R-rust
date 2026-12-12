@@ -138,12 +138,43 @@ pub fn readchar_primitive(
     let args = r_core::prim::eval_args_rooted(heap, interner, args, caller, 3, &roots)?;
     let con = args[0];
     let raw = matches!(heap.object(con), Some(RObject::Raw(_)));
+    // Check the direction even for a zero-length request. A lazy file
+    // connection opens temporarily for binary reading and stays silent.
+    let (unopened, text, can_read_bytes) = if raw {
+        (false, false, true)
+    } else {
+        if matches!(connection_index(heap, con), Some(1 | 2)) {
+            return Err(EvalError::TypeError("cannot read from this connection").into());
+        }
+        with_conn(heap, con, |s| {
+            if s.open && !s.readable {
+                return Err(EvalError::TypeError("cannot read from this connection"));
+            }
+            Ok((!s.open, s.open && !s.binary(), s.kind != ConnKind::Text))
+        })
+        .ok_or(EvalError::TypeError("invalid connection"))??
+    };
     if widths(heap, args[1])?.is_empty() {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
     let bytes = use_bytes(heap, interner, args[2])?;
     let utf8 = heap.io.native_encoding == NativeEncoding::Utf8 && !bytes;
-    let unopened = with_conn(heap, con, |s| !s.open).unwrap_or(false);
+    if text {
+        // Handlers can collect, read recursively, or close the connection.
+        // Never hold the RefCell borrow or follow a reused table index.
+        let original =
+            connection_external(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
+        roots.protect(original);
+        signal_warning(
+            heap,
+            interner,
+            "text connection used with readChar(), results may be incorrect",
+            caller,
+        )?;
+        if connection_external(heap, con) != Some(original) {
+            return Err(EvalError::TypeError("invalid connection").into());
+        }
+    }
     if unopened {
         ensure_file_read_open(heap, con)?;
     }
@@ -155,6 +186,13 @@ pub fn readchar_primitive(
             heap.check_numerical_limits()?;
             let n = usize::try_from(n)
                 .map_err(|_| EvalError::TypeError("invalid 'nchars' argument"))?;
+            // The multibyte decoder reads one character at a time. The byte
+            // decoder still invokes the connection for a zero-byte request.
+            if !can_read_bytes && (n != 0 || !utf8) {
+                return Err(EvalError::TypeError(
+                    "'read' not enabled for this connection",
+                ));
+            }
             let remaining = &input[(*cursor).min(input.len())..];
             if remaining.is_empty() && n != 0 {
                 break;

@@ -99,7 +99,9 @@ pub fn ml_warn_nonint_to(which: &str, value: f64, warnings: &mut WarningSink) {
         emit_warning(message.text(), warnings);
     } else {
         // The public API accepts an arbitrary caller-supplied name.
-        emit_warning(&format!("non-integer {which} = {value:.6}"), warnings);
+        warnings
+            .messages
+            .push(format!("non-integer {which} = {value:.6}"));
     }
 }
 
@@ -164,7 +166,7 @@ pub fn ml_warning_to(err_code: u32, func_name: &str, warnings: &mut WarningSink)
         emit_warning(message.text(), warnings);
     } else {
         // Preserve unbounded public names rather than truncating diagnostics.
-        emit_warning(&format!("{prefix}{func_name}'\n"), warnings);
+        warnings.messages.push(format!("{prefix}{func_name}'\n"));
     }
 }
 

@@ -2,8 +2,8 @@ as.single <- function(x,...) UseMethod("as.single")
 as.single.default <- function(x,...)
     structure(.Internal(as.vector(x,"double")), Csingle=TRUE)
 
-# GNU's symbol coercion exactly as the primitive's string-to-name conversion.
-as.symbol <- as.name
+as.symbol <- function(x) .Internal(as.vector(x, "symbol"))
+as.name <- as.symbol
 
 as.vector <- function(x, mode = "any") .Internal(as.vector(x, mode))
 

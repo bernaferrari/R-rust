@@ -100,14 +100,16 @@ pub fn latin1_bytes_text(bytes: &[u8]) -> String {
 /// stores a single S4 marker on the installed name for the session.
 #[derive(Debug)]
 struct SymbolEntry {
-    id: SymId,
+    text: Rc<str>,
+    print_name: Option<InternedStr>,
     s4: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct SymbolInterner {
-    symbols: Vec<Rc<str>>,
-    symbol_index: HashMap<Rc<str>, SymbolEntry>,
+    symbols: Vec<SymbolEntry>,
+    symbol_index: HashMap<Rc<str>, SymId>,
+    byte_symbols: HashMap<Rc<[u8]>, SymId>,
     strings: Vec<StoredStr>,
     string_index: HashMap<Rc<str>, InternedStr>,
     byte_index: HashMap<Rc<[u8]>, InternedStr>,
@@ -125,34 +127,72 @@ impl SymbolInterner {
     }
 
     pub fn intern_symbol(&mut self, name: &str) -> SymId {
-        if let Some(entry) = self.symbol_index.get(name) {
-            return entry.id;
+        if let Some(&id) = self.symbol_index.get(name) {
+            return id;
         }
-        let rc: Rc<str> = Rc::from(name);
+        self.insert_text_symbol(Rc::from(name), None)
+    }
+
+    fn insert_text_symbol(&mut self, text: Rc<str>, print_name: Option<InternedStr>) -> SymId {
         let id = SymId(self.symbols.len() as u32);
-        self.symbols.push(rc.clone());
-        self.symbol_index.insert(rc, SymbolEntry { id, s4: false });
+        self.symbol_index.insert(text.clone(), id);
+        self.symbols.push(SymbolEntry {
+            text,
+            print_name,
+            s4: false,
+        });
         id
     }
 
+    /// The first installation fixes PRINTNAME. Native bytes which are
+    /// not UTF-8 must stay distinct from each other and from U+FFFD.
+    pub fn intern_native_symbol(&mut self, name: InternedStr) -> SymId {
+        match self.strings[name.0 as usize].clone() {
+            StoredStr::Valid(text) => {
+                if let Some(&id) = self.symbol_index.get(&text) {
+                    return id;
+                }
+                self.insert_text_symbol(text, Some(name))
+            }
+            StoredStr::Invalid(bytes, text) => {
+                if let Some(&id) = self.byte_symbols.get(&bytes) {
+                    return id;
+                }
+                let id = SymId(self.symbols.len() as u32);
+                self.byte_symbols.insert(bytes, id);
+                self.symbols.push(SymbolEntry {
+                    text,
+                    print_name: Some(name),
+                    s4: false,
+                });
+                id
+            }
+        }
+    }
+
+    pub fn symbol_print_name(&mut self, id: SymId) -> InternedStr {
+        if let Some(name) = self.symbols[id.0 as usize].print_name {
+            return name;
+        }
+        let name = self.intern_string(&self.shared_symbol_name(id));
+        self.symbols[id.0 as usize].print_name = Some(name);
+        name
+    }
+
     pub(crate) fn shared_symbol_name(&self, id: SymId) -> Rc<str> {
-        Rc::clone(&self.symbols[id.0 as usize])
+        Rc::clone(&self.symbols[id.0 as usize].text)
     }
 
     pub fn symbol_name(&self, id: SymId) -> &str {
-        &self.symbols[id.0 as usize]
+        &self.symbols[id.0 as usize].text
     }
 
     pub fn symbol_is_s4(&self, id: SymId) -> bool {
-        self.symbol_index[self.symbol_name(id)].s4
+        self.symbols[id.0 as usize].s4
     }
 
     pub fn set_symbol_s4(&mut self, id: SymId, flag: bool) {
-        let name = &self.symbols[id.0 as usize];
-        self.symbol_index
-            .get_mut(name)
-            .expect("installed symbol")
-            .s4 = flag;
+        self.symbols[id.0 as usize].s4 = flag;
     }
 
     pub fn intern_string(&mut self, text: &str) -> InternedStr {
@@ -382,6 +422,29 @@ mod tests {
         let s = interner.intern_string("hello");
         assert_eq!(interner.intern_string("hello"), s);
         assert_eq!(interner.string_text(s), "hello");
+    }
+
+    #[test]
+    fn native_symbols_use_the_original_bytes_for_identity_and_printing() {
+        let mut names = SymbolInterner::new();
+        let a = names.intern_bytes(b"\xfe");
+        let b = names.intern_bytes(b"\xff");
+        let first = names.intern_native_symbol(a);
+        let second = names.intern_native_symbol(b);
+        let replacement = names.intern_symbol("�");
+        assert_ne!(first, second);
+        assert_ne!(second, replacement);
+        assert_eq!(first, names.intern_native_symbol(a));
+        assert_eq!(names.symbol_print_name(first), a);
+        assert_eq!(names.symbol_print_name(second), b);
+        names.set_symbol_s4(first, true);
+        assert!(names.symbol_is_s4(first));
+        assert!(!names.symbol_is_s4(second));
+        assert!(!names.symbol_is_s4(replacement));
+        let native = names.intern_string_marked("olé", EncMark::Unknown);
+        let symbol = names.intern_native_symbol(native);
+        assert_eq!(symbol, names.intern_symbol("olé"));
+        assert_eq!(names.symbol_print_name(symbol), native);
     }
 
     #[test]

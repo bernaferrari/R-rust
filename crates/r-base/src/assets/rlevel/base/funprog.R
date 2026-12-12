@@ -165,7 +165,11 @@ function(f, ...)
     }
 }
 
-# GNU's mtfrm generic and methods exactly as base/R/match.R defines them.
+# GNU base/R/match.R
+match <- function(x, table, nomatch = NA_integer_, incomparables = NULL)
+    .Internal(match(x, table, nomatch, incomparables))
+`%in%`    <- function(x, table) match(x, table, nomatch = 0L) > 0L
+
 mtfrm <- function(x)
     UseMethod("mtfrm")
 

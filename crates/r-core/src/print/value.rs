@@ -3163,7 +3163,8 @@ fn format_closure(
     closure: ValueId,
     env: ValueId,
 ) -> String {
-    let mut out = super::deparse::deparse(heap, interner, closure);
+    // PrintAttributes handles closure metadata once, after the body.
+    let mut out = deparse_with_control(heap, interner, closure, PRINT_LANGUAGE);
     if let Some(line) = closure_bytecode_line(heap, closure) {
         out.push('\n');
         out.push_str(&line);

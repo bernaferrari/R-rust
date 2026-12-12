@@ -47,35 +47,6 @@ pub(super) fn raw_names(
     interner: &mut SymbolInterner,
     obj: ValueId,
 ) -> EvalResult {
-    if matches!(
-        heap.object(obj),
-        Some(RObject::Language { .. } | RObject::Pairlist { .. })
-    ) {
-        let mut cursor = obj;
-        let mut labels = Vec::new();
-        let empty = interner.intern_string("");
-        for _ in 0..names_target_length(heap, obj)? {
-            let Some(RObject::Language { tag, cdr, .. } | RObject::Pairlist { tag, cdr, .. }) =
-                heap.object(cursor)
-            else {
-                break;
-            };
-            let label = match heap.object(*tag) {
-                Some(RObject::Symbol { name, .. }) => {
-                    let text = interner.symbol_name(*name).to_owned();
-                    interner.intern_string(&text)
-                }
-                _ => empty,
-            };
-            labels.push(label);
-            cursor = *cdr;
-        }
-        return Ok(if labels.iter().all(|&v| v == empty) {
-            ValueId::NIL
-        } else {
-            heap.alloc(RObject::String(labels))
-        });
-    }
     if one_dimensional(heap, interner, obj)
         && let Some(dn) = get_attrib(heap, interner, obj, "dimnames")
         && let Some(RObject::List(items)) = heap.object(dn)
@@ -83,12 +54,43 @@ pub(super) fn raw_names(
     {
         return Ok(first);
     }
+    if matches!(
+        heap.object(obj),
+        Some(RObject::Language { .. } | RObject::Pairlist { .. })
+    ) {
+        let mut cursor = obj;
+        let len = names_target_length(heap, obj)?;
+        let (mut labels, reservation) = super::coercion::label_buffer(heap, len)?;
+        let empty = interner.intern_string("");
+        for _ in 0..len {
+            let Some(RObject::Language { tag, cdr, .. } | RObject::Pairlist { tag, cdr, .. }) =
+                heap.object(cursor)
+            else {
+                break;
+            };
+            let label = match heap.object(*tag) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_print_name(*name),
+                _ => empty,
+            };
+            labels.push(label);
+            cursor = *cdr;
+        }
+        drop(reservation);
+        return Ok(if labels.iter().all(|&v| v == empty) {
+            ValueId::NIL
+        } else {
+            heap.alloc(RObject::String(labels))
+        });
+    }
     Ok(get_attrib(heap, interner, obj, "names").unwrap_or(ValueId::NIL))
 }
 
-fn names_target_length(heap: &Heap, obj: ValueId) -> Result<usize, EvalError> {
+pub(super) fn names_target_length(heap: &Heap, obj: ValueId) -> Result<usize, EvalError> {
     if let Some(length) = heap.object(obj).and_then(r_core::altrep::vector_len) {
         return Ok(length);
+    }
+    if matches!(heap.object(obj), Some(RObject::S4Object)) {
+        return Ok(1);
     }
     if obj == ValueId::NIL {
         return Err(EvalError::TypeError("attempt to set an attribute on NULL"));
@@ -182,7 +184,8 @@ fn attribute_names_character(
     match heap.object(value) {
         Some(RObject::String(_)) => Ok(value),
         Some(RObject::List(_) | RObject::Expression(_)) => {
-            let converted = coerce_character(heap, interner, value).map_err(names_error)?;
+            let converted = super::coercion::coerce_character_storage(heap, interner, value)
+                .map_err(names_error)?;
             if let Some(labels) = get_attrib(heap, interner, value, "names") {
                 return copy_with_attrib(heap, interner, converted, "names", labels);
             }
@@ -237,6 +240,24 @@ fn attr_pairlist_names_value(
             return Err(EvalError::TypeError("incompatible 'names' argument"));
         };
         cursor = next;
+        // Read only the retained cell, at its turn. Expanding a provider
+        // in place would freeze its value for aliases and subsequent
+        // assignments. Detach the handle before calling provider code.
+        let cell = if let Some(RObject::Altrep(provider)) = heap.object(cell) {
+            let provider = std::rc::Rc::clone(provider);
+            let len = provider.len();
+            if len > 1 {
+                return Err(EvalError::TypeError("incompatible 'names' argument"));
+            }
+            // One dense scalar (at most one double) and its character slot.
+            heap.check_allocation(len, 16)?;
+            let body = r_core::altrep::validated_materialization(provider.as_ref())
+                .filter(|body| r_core::altrep::vector_len(body) == Some(len))
+                .ok_or(EvalError::TypeError("invalid ALTREP representation"))?;
+            heap.alloc(body)
+        } else {
+            cell
+        };
         let coerced = attribute_names_character(heap, interner, cell)?;
         let first = match heap.object(coerced) {
             Some(RObject::String(values)) => values.first().copied(),
@@ -301,6 +322,13 @@ fn normalize_names_value(
         _ => coerce_character(heap, interner, value).map_err(names_error)?,
     };
     roots.protect(value);
+    // checkNames leaves non-vector S4 validation to methods. The
+    // pairlist resize and short-vector padding still happen first.
+    if matches!(heap.object(obj), Some(RObject::S4Object))
+        && vector_length(heap, value).is_some_and(|len| len >= target_len)
+    {
+        return Ok(value);
+    }
     pad_or_check_names(heap, interner, value, target_len)
 }
 
@@ -313,7 +341,8 @@ pub fn names_assign_core(
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
     let value = normalize_names_value(heap, interner, obj, value, false)?;
-    install_names(heap, interner, obj, value)
+    let env = heap.packages.global_env_id.unwrap_or(ValueId::EMPTY_ENV);
+    install_names(heap, interner, obj, value, env).map_err(names_error)
 }
 
 fn install_names(
@@ -321,7 +350,8 @@ fn install_names(
     interner: &mut SymbolInterner,
     obj: ValueId,
     value: ValueId,
-) -> Result<ValueId, EvalError> {
+    caller_env: ValueId,
+) -> EvalResult {
     let target_bytes = heap.object(obj).map_or(0, r_core::heap::payload_estimate);
     heap.check_allocation(target_bytes, 1)?;
     if one_dimensional(heap, interner, obj) {
@@ -331,55 +361,157 @@ fn install_names(
             let axis = if vector_length(heap, value) == Some(0) {
                 ValueId::NIL
             } else if is_factor(heap, interner, value) {
-                return Err(EvalError::TypeError("malformed factor"));
+                return Err(EvalError::TypeError("malformed factor").into());
             } else {
                 value
             };
             heap.check_allocation(target_bytes.saturating_add(8), 1)?;
             heap.alloc(RObject::List(vec![axis]))
         };
-        return copy_with_attrib(heap, interner, obj, "dimnames", labels);
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(labels);
+        let obj = if value != ValueId::NIL
+            && matches!(heap.object(obj), Some(RObject::Pairlist { .. }))
+        {
+            tagged_copy(heap, interner, obj, value, true, caller_env)?
+        } else {
+            obj
+        };
+        return copy_with_attrib(heap, interner, obj, "dimnames", labels).map_err(RSignal::from);
     }
     if !matches!(
         heap.object(obj),
         Some(RObject::Language { .. } | RObject::Pairlist { .. })
     ) {
-        return copy_with_attrib(heap, interner, obj, "names", value);
+        return copy_with_attrib(heap, interner, obj, "names", value).map_err(RSignal::from);
     }
+    tagged_copy(heap, interner, obj, value, false, caller_env)
+}
+
+/// GNU installTrChar compares native spellings and limits the translated
+/// name to MAXIDSIZE bytes. Do not allocate a copy of oversized input.
+pub(super) fn install_tag(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: r_core::InternedStr,
+    caller_env: ValueId,
+) -> Result<r_core::SymId, RSignal> {
+    use r_core::intern::EncMark;
+    use r_core::locale::{NativeEncoding, visit_native_bytes};
+    const LIMIT: usize = 10_000;
+    const TOO_LONG: EvalError = EvalError::TypeError("variable names are limited to 10000 bytes");
+    let bytes = interner.string_bytes(id);
+    let mark = interner.enc_mark(id);
+    let native = heap.io.native_encoding;
+    if mark == EncMark::Unknown
+        || (mark == EncMark::Utf8 && native == NativeEncoding::Utf8)
+        || (mark == EncMark::Latin1 && native == NativeEncoding::Latin1)
+    {
+        if bytes.len() > LIMIT {
+            return Err(TOO_LONG.into());
+        }
+        return Ok(interner.intern_native_symbol(id));
+    }
+    let mut len = 0usize;
+    let mut substituted = false;
+    visit_native_bytes(bytes, mark, native, |part| {
+        len = len.saturating_add(part.len());
+        substituted |= part.len() > 1 && part[0] == b'<';
+        len <= LIMIT
+    })
+    .map_err(EvalError::TypeError)?;
+    if len > LIMIT {
+        return Err(TOO_LONG.into());
+    }
+    let _workspace = heap.reserve_diagnostic(len)?;
+    let mut text = Vec::new();
+    text.try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    visit_native_bytes(bytes, mark, native, |part| {
+        text.extend_from_slice(part);
+        true
+    })
+    .map_err(EvalError::TypeError)?;
+    if substituted {
+        let _diagnostic = heap.reserve_diagnostic(len.saturating_mul(3).saturating_add(64))?;
+        let warning = format!(
+            "unable to translate '{}' to native encoding",
+            String::from_utf8_lossy(&text)
+        );
+        // applydefine exposes the source assignment to handlers, never
+        // its synthetic setter. An explicit setter uses the caller's frame.
+        let call = heap
+            .eval
+            .replacement_call
+            .filter(|&(setter, _)| setter == heap.eval.primitive_call)
+            .map_or(ValueId::NIL, |(_, assignment)| assignment);
+        signal_warning_with_call(heap, interner, &warning, caller_env, call)?;
+    }
+    let name = interner.intern_bytes_marked_checked(heap, &text, EncMark::Unknown, 0)?;
+    Ok(interner.intern_native_symbol(name))
+}
+
+fn tagged_copy(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    value: ValueId,
+    dimension: bool,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Translation warnings can run R handlers and collect between tags.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(obj);
+    roots.protect(value);
+    roots.protect(caller_env);
     // Tags belong to the cons cells. Rebuild the spine so aliases retain
     // their original tags, including the operator tag on a call.
     let mut cursor = obj;
     let count = names_target_length(heap, obj)?;
-    heap.check_allocation(count, size_of::<ValueId>())?;
-    let mut cells = Vec::with_capacity(count);
-    for _ in 0..count {
-        let Some(RObject::Language { cdr, .. } | RObject::Pairlist { cdr, .. }) =
+    type Cell = (ValueId, Option<r_core::SymId>);
+    let bytes = count
+        .checked_mul(size_of::<Cell>())
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    let _workspace = heap.reserve_diagnostic(bytes)?;
+    let mut cells = Vec::<Cell>::new();
+    cells
+        .try_reserve_exact(count)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    // Validate and translate in source order before constructing the copy.
+    for index in 0..count {
+        let Some(&RObject::Language { cdr, .. } | &RObject::Pairlist { cdr, .. }) =
             heap.object(cursor)
         else {
-            break;
+            return Err(EvalError::TypeError("invalid names target").into());
         };
-        cells.push(cursor);
-        cursor = *cdr;
+        let label = match heap.object(value) {
+            Some(RObject::String(labels)) => labels.get(index).copied(),
+            _ => None,
+        };
+        // dimnamesgets installs every label, including NA, as a symbol.
+        // namesgets instead removes tags for NA and the empty string.
+        let name = match label {
+            None => None,
+            Some(id) if interner.string_bytes(id) == b"\0NA" => {
+                dimension.then(|| interner.intern_symbol("NA"))
+            }
+            Some(id) if interner.string_bytes(id).is_empty() => {
+                if dimension {
+                    return Err(
+                        EvalError::TypeError("attempt to use zero-length variable name").into(),
+                    );
+                }
+                None
+            }
+            Some(id) => Some(install_tag(heap, interner, id, caller_env)?),
+        };
+        cells.push((cursor, name));
+        cursor = cdr;
     }
-    for (index, cell) in cells.into_iter().enumerate().rev() {
-        let text = match heap.object(value) {
-            Some(RObject::String(labels)) => labels
-                .get(index)
-                .map(|&v| interner.string_text(v))
-                .unwrap_or(""),
-            _ => "",
-        };
-        let tag = if text.is_empty() || text == "\0NA" {
-            ValueId::NIL
-        } else {
-            let text = text.to_owned();
-            let name = interner.intern_symbol(&text);
-            heap.alloc(RObject::Symbol {
-                name,
-                value: ValueId::UNBOUND,
-                internal: ValueId::NIL,
-            })
-        };
+    for (cell, name) in cells.into_iter().rev() {
+        let tag = name.map_or(ValueId::NIL, |name| {
+            heap.install_symbol_object(name, ValueId::UNBOUND, ValueId::NIL)
+        });
         let mut body = heap
             .object(cell)
             .cloned()
@@ -406,25 +538,36 @@ fn install_names(
     Ok(cursor)
 }
 
-/// attr(x, "names") <- value follows GNU's lower-level namesgets path:
-/// pairlists are consumed cellwise rather than through the direct
-/// names<- generic's whole-object as.character conversion.
-pub fn names_attr_assign_core(
+#[cfg(test)]
+fn names_attr_assign_core(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     obj: ValueId,
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
+    names_attr_assign(heap, interner, obj, value, ValueId::EMPTY_ENV).map_err(names_error)
+}
+
+/// attr(x, "names") <- value follows GNU's lower-level namesgets path:
+/// pairlists are consumed cellwise rather than through the direct
+/// names<- generic's whole-object as.character conversion.
+fn names_attr_assign(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    value: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
     if value == ValueId::NIL && one_dimensional(heap, interner, obj) {
         // Removing the physical attribute leaves existing dimnames intact.
         heap.check_allocation(
             heap.object(obj).map_or(0, r_core::heap::payload_estimate),
             1,
         )?;
-        return copy_with_attrib(heap, interner, obj, "names", value);
+        return copy_with_attrib(heap, interner, obj, "names", value).map_err(RSignal::from);
     }
     let value = normalize_names_value(heap, interner, obj, value, true)?;
-    install_names(heap, interner, obj, value)
+    install_names(heap, interner, obj, value, caller_env)
 }
 
 /// `` `names<-` `` as a primitive: positional object and value.
@@ -443,6 +586,17 @@ pub fn names_assign_primitive(
     let operands =
         r_core::prim::eval_args_rooted(heap, interner, probe.promised_args, caller_env, 2, &roots)?;
     let mut value = operands[1];
+    if matches!(heap.object(operands[0]), Some(RObject::S4Object)) {
+        if value == ValueId::NIL && get_attrib(heap, interner, operands[0], "names").is_none() {
+            return Ok(operands[0]);
+        }
+        let class = data_class(heap, interner, operands[0]);
+        let class = string_operand(heap, interner, class).unwrap_or_else(|| "S4".to_owned());
+        return Err(EvalError::Condition(format!(
+            "invalid to use names()<- on an S4 object of class '{class}'"
+        ))
+        .into());
+    }
     // do_namesgets bypasses as.character only for NULL and plain strings.
     // Evaluate the actual call in the caller so masks, methods and language
     // values all behave like R, including errors raised during coercion.
@@ -472,7 +626,7 @@ pub fn names_assign_primitive(
     // Preserve metadata a method returned and validate the result only
     // after dispatch. NULL removes dimnames for one-dimensional targets.
     let names = normalize_names_value(heap, interner, operands[0], value, true)?;
-    install_names(heap, interner, operands[0], names).map_err(RSignal::from)
+    install_names(heap, interner, operands[0], names, caller_env)
 }
 
 /// GNU base `sQuote` for the deprecation-message lattice: the default TRUE
@@ -527,140 +681,6 @@ pub(super) fn squote_joined(
         .map(|name| format!("{before}{name}{after}"))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// `structure(x, ...)`: every tagged argument attaches as the attribute of
-/// its name — GNU's attribute-attachment interface exactly. Copy-on-write
-/// discipline as with all attribute mutation.
-pub fn structure_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let roots = heap.eval.eval_roots.frame();
-    roots.protect(args);
-    // structure(.Data, ...) matches the data operand before evaluating
-    // any attributes. In particular .Data can follow class or names.
-    let mut operands = raw_args_tagged(heap, args)
-        .into_iter()
-        .map(|(expr, tag)| (expr, pairlist_tag_text(heap, interner, tag)))
-        .collect::<Vec<_>>();
-    let exact = operands.iter().any(|(_, name)| name == ".Data");
-    let mut named = operands
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, name))| {
-            if exact {
-                name == ".Data"
-            } else {
-                !name.is_empty() && ".Data".starts_with(name.as_str())
-            }
-        })
-        .map(|(i, _)| i);
-    let index = named
-        .next()
-        .or_else(|| operands.iter().position(|(_, name)| name.is_empty()));
-    if named.next().is_some() {
-        return Err(EvalError::TypeError(
-            "formal argument \".Data\" matched by multiple actual arguments",
-        )
-        .into());
-    }
-    let missing = EvalError::TypeError("argument \".Data\" is missing, with no default");
-    let Some(index) = index else {
-        return Err(missing.into());
-    };
-    let (expr, _) = operands.remove(index);
-    if expr == ValueId::MISSING {
-        return Err(missing.into());
-    }
-    let value = eval(heap, interner, expr, caller_env)?;
-    let mut object = roots.protect(force_if_promise(heap, interner, value)?);
-    if object == ValueId::NIL {
-        return Err(EvalError::TypeError("attempt to set an attribute on NULL").into());
-    }
-    let mut tagged = Vec::with_capacity(operands.len());
-    for (expr, name) in operands {
-        let value = eval(heap, interner, expr, caller_env)?;
-        tagged.push((
-            name,
-            roots.protect(force_if_promise(heap, interner, value)?),
-        ));
-    }
-    if tagged.iter().any(|(name, _)| name.is_empty()) {
-        let message = if tagged.iter().all(|(name, _)| name.is_empty()) {
-            "attributes must be named"
-        } else {
-            "attempt to use zero-length variable name"
-        };
-        return Err(EvalError::TypeError(message).into());
-    }
-    // GNU's special-name discipline exactly as structure.R: the dotted
-    // spellings map onto their attribute replacements with a deprecation
-    // warning classed deprecatedWarning.
-    let specials = [".Dim", ".Dimnames", ".Names", ".Tsp", ".Label"];
-    let replace = ["dim", "dimnames", "names", "tsp", "levels"];
-    let mut renamed: Vec<(String, ValueId)> = Vec::new();
-    let mut hit_specials: Vec<String> = Vec::new();
-    let mut hit_replacements: Vec<String> = Vec::new();
-    for (name, value) in tagged.into_iter() {
-        match specials.iter().position(|sp| *sp == name) {
-            Some(index) => {
-                hit_specials.push(name);
-                hit_replacements.push(replace[index].to_string());
-                renamed.push((replace[index].to_string(), value));
-            }
-            None => renamed.push((name, value)),
-        }
-    }
-    if !hit_specials.is_empty() {
-        let message = format!(
-            "Replacing special names {} is deprecated; use {} instead.",
-            squote_joined(heap, interner, &hit_specials),
-            squote_joined(heap, interner, &hit_replacements)
-        );
-        signal_deprecated_warning(heap, interner, &message, caller_env)?;
-    }
-    // Legacy factor representations may provide their integer codes as doubles.
-    let adds_factor = renamed
-        .iter()
-        .find(|(name, _)| name == "class")
-        .is_some_and(|(_, class)| {
-            string_vec(heap, interner, *class)
-                .iter()
-                .any(|name| name == "factor")
-        });
-    if adds_factor && types::type_name(heap, object) == "double" {
-        let original = object;
-        object = roots.protect(coerce_integer(heap, interner, original, caller_env)?);
-        let attributes = heap.get(original).map_or(ValueId::NIL, |slot| slot.attrib);
-        if let Some(slot) = heap.get_mut(object) {
-            slot.attrib = attributes;
-        }
-    }
-    // Like attributes<-, install dim before names and dimnames even
-    // when the caller supplied the arguments in the opposite order.
-    renamed.sort_by_key(|(name, _)| name != "dim");
-    for (name, value) in renamed {
-        object = match name.as_str() {
-            "names" => names_attr_assign_core(heap, interner, object, value)?,
-            "dim" => dim_assign_core(heap, interner, object, value, caller_env)?,
-            "dimnames" => set_dimnames(heap, interner, object, value)?,
-            "class" => {
-                let class = validate_class_value(heap, interner, object, value, false)?;
-                let class = if vector_length(heap, class) == Some(0) {
-                    ValueId::NIL
-                } else {
-                    class
-                };
-                copy_with_attrib(heap, interner, object, "class", class)?
-            }
-            _ => copy_with_attrib(heap, interner, object, &name, value)?,
-        };
-        roots.protect(object);
-    }
-    Ok(object)
 }
 
 /// Generic named-attribute getter: NULL when absent, exactly GNU.
@@ -955,7 +975,7 @@ pub fn attrib_replacement(
             .map_err(RSignal::from);
     }
     if attr == "dimnames" {
-        return set_dimnames(heap, interner, operands[0], operands[1]);
+        return set_dimnames(heap, interner, operands[0], operands[1], caller_env);
     }
     copy_with_attrib(heap, interner, operands[0], attr, operands[1]).map_err(RSignal::from)
 }
@@ -965,6 +985,7 @@ fn set_dimnames(
     interner: &mut SymbolInterner,
     object: ValueId,
     value: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
     // GNU's array dimnames replacement exactly: the value is a list whose
     // length may be short — missing tail elements pad as NULL — but never
@@ -1012,6 +1033,16 @@ fn set_dimnames(
         }
         // Preserve labels on the dimension list, including unnamed margins.
         let attrs = heap.get(value).map_or(ValueId::NIL, |slot| slot.attrib);
+        let object = if let [axis] = padded.as_slice()
+            && *axis != ValueId::NIL
+            && matches!(heap.object(object), Some(RObject::Pairlist { .. }))
+        {
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(value);
+            tagged_copy(heap, interner, object, *axis, true, caller_env)?
+        } else {
+            object
+        };
         let validated = heap.alloc(RObject::List(padded));
         if let Some(slot) = heap.get_mut(validated) {
             slot.attrib = attrs;
@@ -1251,7 +1282,7 @@ pub fn rowcolnames_assign(
     if let Some(names) = labels {
         list = copy_with_attrib(heap, interner, list, "names", names)?;
     }
-    set_dimnames(heap, interner, operands[0], list)
+    set_dimnames(heap, interner, operands[0], list, caller_env)
 }
 
 /// Materialize GNU's two-element row.names encoding for the public
@@ -1425,13 +1456,13 @@ pub fn attr_assign_primitive(
         return Err(EvalError::TypeError("attempt to set an attribute on NULL").into());
     }
     if name == "names" {
-        return names_attr_assign_core(heap, interner, x, value).map_err(RSignal::from);
+        return names_attr_assign(heap, interner, x, value, caller_env);
     }
     if name == "tsp" && value != ValueId::NIL {
         return assign_time_parameters(heap, interner, x, value);
     }
     if name == "dimnames" {
-        return set_dimnames(heap, interner, x, value);
+        return set_dimnames(heap, interner, x, value, caller_env);
     }
     // attr(x, "dim")<- is the same validated integer-coercing reshape as
     // dim<- in GNU, not a raw attribute write.
@@ -1511,29 +1542,34 @@ pub fn attributes_assign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
     let value = operands[1];
-    // GNU's do_attributesgets: the value must be a list (or pairlist) or
+    // GNU's do_attributesgets: the value must be a list or
     // NULL, every element named, "dim" installed before the rest, and each
     // attribute routed through its validating setter.
-    let items: Vec<ValueId> = match heap.object(value) {
-        _ if value == ValueId::NIL => Vec::new(),
-        Some(RObject::Nil) => Vec::new(),
-        Some(RObject::List(items)) => items.clone(),
+    let items: &[ValueId] = match heap.object(value) {
+        _ if value == ValueId::NIL => &[],
+        Some(RObject::Nil) => &[],
+        Some(RObject::List(items)) => items,
         _ => {
             return Err(
                 EvalError::Condition("attributes must be a list or NULL".to_string()).into(),
             );
         }
     };
-    let name_vec: Vec<String> = get_attrib(heap, interner, value, "names")
+    let mut name_vec: Vec<String> = get_attrib(heap, interner, value, "names")
         .map(|id| string_vec(heap, interner, id))
         .unwrap_or_default();
     if !items.is_empty() && name_vec.is_empty() {
         return Err(EvalError::Condition("attributes must be named".to_string()).into());
     }
-    for (index, name) in name_vec.iter().enumerate().take(items.len()) {
-        if name.is_empty() || name == "\0NA" {
+    // do_attributesgets validates names from the second element onward.
+    // The first empty name instead fails at symbol installation.
+    for (index, name) in name_vec.iter_mut().enumerate().take(items.len()) {
+        if name == "\0NA" {
+            *name = "NA".to_owned();
+        } else if index > 0 && name.is_empty() {
             return Err(EvalError::Condition(format!(
                 "all attributes must have names [{} does not]",
                 index + 1
@@ -1541,54 +1577,63 @@ pub fn attributes_assign_primitive(
             .into());
         }
     }
-    if let Some(RObject::Symbol { name, .. }) = heap.object(operands[0]) {
-        if items.is_empty() {
+    if name_vec.first().is_some_and(String::is_empty) {
+        return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
+    }
+    let nattrs = items.len();
+    // Symbols are interned. Never clear a shared slot in place. Nonempty
+    // replacements still go through the ordered validators below, which
+    // can reject a particular attribute before the generic symbol check.
+    let mut object = if let Some(RObject::Symbol { name, .. }) = heap.object(operands[0]) {
+        if nattrs == 0 {
             interner.set_symbol_s4(*name, false);
-        } else if items.iter().any(|&item| item != ValueId::NIL) {
-            return Err(EvalError::TypeError("cannot set an attribute on a 'symbol'").into());
         }
-        return Ok(operands[0]);
-    }
-    let mut object = copy_with_attrib(heap, interner, operands[0], "\0clearall", ValueId::NIL)
-        .map_err(RSignal::from)?;
-    let is_s4_only = matches!(heap.object(object), Some(RObject::S4Object));
-    if let Some(slot) = heap.get_mut(object) {
-        slot.attrib = ValueId::NIL;
-        if !is_s4_only {
-            slot.flags.s4 = false;
-        }
-    }
-    let order = name_vec
-        .iter()
-        .enumerate()
-        .take(items.len())
-        .filter(|(_, n)| n.as_str() == "dim")
-        .chain(
-            name_vec
-                .iter()
-                .enumerate()
-                .take(items.len())
-                .filter(|(_, n)| n.as_str() != "dim"),
-        )
-        .map(|(i, n)| (i, n.clone()))
-        .collect::<Vec<_>>();
-    for (index, name) in order {
-        let item = items[index];
-        object = match name.as_str() {
-            "names" => {
-                names_attr_assign_core(heap, interner, object, item).map_err(RSignal::from)?
+        operands[0]
+    } else {
+        let copy = copy_with_attrib(heap, interner, operands[0], "\0clearall", ValueId::NIL)?;
+        let is_s4_only = matches!(heap.object(copy), Some(RObject::S4Object));
+        if let Some(slot) = heap.get_mut(copy) {
+            slot.attrib = ValueId::NIL;
+            if !is_s4_only && nattrs == 0 {
+                slot.flags.s4 = false;
             }
+        }
+        copy
+    };
+    // Move the first dim entry ahead of all other attributes. Read each
+    // element from the rooted list after any prior handler has returned.
+    let dim = name_vec.iter().take(nattrs).position(|name| name == "dim");
+    for index in dim
+        .into_iter()
+        .chain((0..nattrs).filter(|&i| Some(i) != dim))
+    {
+        let Some(name) = name_vec.get(index) else {
+            return Err(EvalError::TypeError("attributes must be named").into());
+        };
+        let Some(RObject::List(items)) = heap.object(value) else {
+            return Err(EvalError::TypeError("attributes must be a list or NULL").into());
+        };
+        let item = *items
+            .get(index)
+            .ok_or(EvalError::TypeError("attribute value missing"))?;
+        let current = heap.eval.eval_roots.frame();
+        current.protect(object);
+        object = match name.as_str() {
+            "names" => names_attr_assign(heap, interner, object, item, caller_env)?,
             "dim" => dim_assign_core(heap, interner, object, item, caller_env)?,
+            "dimnames" => set_dimnames(heap, interner, object, item, caller_env)?,
             "class" => {
                 let item = validate_class_value(heap, interner, object, item, false)?;
-                if vector_length(heap, item) == Some(0) {
-                    object
+                // A previous class entry may already have been installed.
+                // A later empty value removes it, including in structure().
+                let class = if vector_length(heap, item) == Some(0) {
+                    ValueId::NIL
                 } else {
-                    copy_with_attrib(heap, interner, object, "class", item)
-                        .map_err(RSignal::from)?
-                }
+                    item
+                };
+                copy_with_attrib(heap, interner, object, "class", class)?
             }
-            _ => copy_with_attrib(heap, interner, object, &name, item).map_err(RSignal::from)?,
+            _ => copy_with_attrib(heap, interner, object, name, item).map_err(RSignal::from)?,
         };
     }
     Ok(object)
@@ -1886,6 +1931,17 @@ fn dim_assign_core(
             .map_err(RSignal::from)?;
         return Ok(stripped);
     }
+    if !matches!(heap.object(object), Some(RObject::Pairlist { .. }))
+        && heap
+            .object(object)
+            .and_then(r_core::altrep::vector_len)
+            .is_none()
+    {
+        return Err(EvalError::TypeError(
+            "invalid first argument, must be vector (list or atomic)",
+        )
+        .into());
+    }
     // dimgets requires an atomic vector. as.integer also accepts lists,
     // which are not valid replacements here.
     if !matches!(
@@ -1926,20 +1982,7 @@ fn dim_assign_core(
             })
             .ok_or(EvalError::TypeError("too many elements specified"))?
     };
-    let length = if matches!(heap.object(object), Some(RObject::Pairlist { .. })) {
-        let mut count = 0i64;
-        let mut cursor = object;
-        while let Some((_, next, _)) = pairlist_parts(heap, cursor) {
-            count += 1;
-            if next == ValueId::NIL {
-                break;
-            }
-            cursor = next;
-        }
-        count
-    } else {
-        vector_length(heap, object).unwrap_or(0) as i64
-    };
+    let length = names_target_length(heap, object)? as i64;
     if product != length {
         return Err(EvalError::Condition(format!(
             "dims [product {}] do not match the length of object [{}]",
@@ -2202,7 +2245,9 @@ mod cycle_tests {
                 return None;
             }
             if self.first {
-                self.later.set(Some(99));
+                if self.later.get().is_some() {
+                    self.later.set(Some(99));
+                }
                 Some(1)
             } else {
                 self.later.get()
@@ -2260,6 +2305,7 @@ mod cycle_tests {
         let result = names_attr_assign_core(&mut heap, &mut interner, target, pair).unwrap();
         let labels = get_attrib(&heap, &interner, result, "names").unwrap();
         assert_eq!(string_vec(&heap, &interner, labels), ["1", "99"]);
+        assert!(matches!(heap.object(first), Some(RObject::Altrep(_))));
         assert!(matches!(heap.object(second), Some(RObject::Altrep(_))));
 
         r_core::gc::collect(&mut heap, &roots);
@@ -2273,7 +2319,40 @@ mod cycle_tests {
         later.set(Some(7));
         let result = names_assign_core(&mut heap, &mut interner, target, pair).unwrap();
         let labels = get_attrib(&heap, &interner, result, "names").unwrap();
-        assert_eq!(string_vec(&heap, &interner, labels), ["1", "list(7)"]);
+        assert_eq!(string_vec(&heap, &interner, labels), ["1", "list(99)"]);
+    }
+
+    #[test]
+    fn pairlist_names_revisit_direct_providers_but_skip_trimmed_cells() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let later = std::rc::Rc::new(std::cell::Cell::new(Some(2)));
+        let mut pair = ValueId::NIL;
+        for first in [false, true] {
+            let car = heap.alloc(RObject::Altrep(std::rc::Rc::new(DeferredScalar {
+                first,
+                later: later.clone(),
+            })));
+            pair = heap.alloc(RObject::Pairlist {
+                car,
+                cdr: pair,
+                tag: ValueId::NIL,
+            });
+        }
+        let target = heap.alloc(RObject::Integer(vec![4, 5]));
+        let short = heap.alloc(RObject::Integer(vec![4]));
+        let result = names_attr_assign_core(&mut heap, &mut interner, target, pair).unwrap();
+        let labels = get_attrib(&heap, &interner, result, "names").unwrap();
+        assert_eq!(string_vec(&heap, &interner, labels), ["1", "99"]);
+        later.set(None);
+        assert!(matches!(
+            names_attr_assign_core(&mut heap, &mut interner, target, pair),
+            Err(EvalError::TypeError("invalid ALTREP representation"))
+        ));
+        assert!(get_attrib(&heap, &interner, target, "names").is_none());
+        let result = names_attr_assign_core(&mut heap, &mut interner, short, pair).unwrap();
+        let labels = get_attrib(&heap, &interner, result, "names").unwrap();
+        assert_eq!(string_vec(&heap, &interner, labels), ["1"]);
     }
 
     #[test]

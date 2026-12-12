@@ -540,15 +540,14 @@ fn decode_record_with_references(
     Some((root, encountered.into_inner()))
 }
 
-/// Replace bytecode wrapper nodes in decoded closure bodies by their final
-/// source-expression constant. The conversion's T_BCODE constants preserve
-/// the pre-compiled expression as the last constant pool entry; the tree
-/// evaluator executes that source form while retaining the decoded constant
-/// graph for every other value exactly as the conversion arranges.
+/// Only unrecognized legacy wrappers still need their final source edge.
+/// RBG1 links GNU bytecode closures, including nested ones, during decode.
 pub fn rewrite_bytecode_bodies(heap: &mut Heap, root: ValueId) {
     fn bytecode_source(heap: &Heap, value: ValueId) -> Option<ValueId> {
         match heap.object(value) {
-            Some(RObject::Bytecode(chunk)) => chunk.constants.last().copied(),
+            Some(RObject::Bytecode(chunk)) if chunk.code.is_empty() => {
+                chunk.constants.last().copied()
+            }
             _ => None,
         }
     }

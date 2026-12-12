@@ -336,7 +336,7 @@ fn signal_warning_control(
     caller_env: ValueId,
     controls: WarningControls,
 ) -> Result<(), RSignal> {
-    warning_with_condition(heap, interner, text, caller_env, controls, None)
+    signal_warning_bytes(heap, interner, text.as_bytes(), caller_env, controls)
 }
 
 fn signal_with_muffle(
@@ -366,12 +366,43 @@ fn signal_with_muffle(
     }
 }
 
-fn warning_deparse1s(heap: &Heap, interner: &SymbolInterner, call: ValueId) -> String {
-    r_core::print::deparse(heap, interner, call)
-        .split('\n')
-        .next()
-        .unwrap_or("")
-        .to_string()
+// GNU's signal and converted-error buffers hold at most BUFSIZE - 2 bytes.
+// warning.length is a separate limit, applied after calling handlers run.
+const WARNING_BUFFER: usize = 8190;
+
+fn warning_buffer(heap: &Heap, size: usize) -> Result<Vec<u8>, EvalError> {
+    heap.check_allocation(size, 1)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(size)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(out.capacity(), 1)?;
+    Ok(out)
+}
+
+fn warning_join(heap: &Heap, parts: &[&[u8]]) -> Result<Vec<u8>, EvalError> {
+    let size = parts.iter().fold(0usize, |n, s| n.saturating_add(s.len()));
+    let mut out = warning_buffer(heap, size)?;
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+    Ok(out)
+}
+
+fn warning_deparse1s(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    call: ValueId,
+) -> Result<String, EvalError> {
+    let mut text = r_core::print::try_deparse_with_control(
+        heap,
+        interner,
+        call,
+        r_core::print::DEFAULT_DEPARSE_OPTS,
+    )?;
+    if let Some(end) = text.find('\n') {
+        text.truncate(end);
+    }
+    Ok(text)
 }
 
 /// GNU vwarningcall_dflt's warn=1 rendering exactly: no call prints
@@ -381,39 +412,48 @@ fn warning_deparse1s(heap: &Heap, interner: &SymbolInterner, call: ValueId) -> S
 fn emit_immediate_warning(
     heap: &mut Heap,
     interner: &SymbolInterner,
-    text: &str,
+    text: &[u8],
     call: ValueId,
     no_break: bool,
-) {
+) -> Result<(), EvalError> {
     const LONGWARN: usize = 75;
-    let first_line_width = text.find('\n').unwrap_or(text.len());
-    if call == ValueId::NIL || matches!(heap.object(call), Some(RObject::Nil) | None) {
-        heap.io.emit_message(&format!("Warning: {text}\n"));
-        return;
+    let out = if call == ValueId::NIL || matches!(heap.object(call), Some(RObject::Nil) | None) {
+        warning_join(heap, &[b"Warning: ", text, b"\n"])?
+    } else {
+        let dcall = warning_deparse1s(heap, interner, call)?;
+        let _call = heap.reserve_diagnostic(dcall.capacity())?;
+        let first_line_width = text.iter().position(|&b| b == b'\n').unwrap_or(text.len());
+        let fits = 18
+            + r_core::diagnostic::gnu_diagnostic_width(dcall.as_bytes())
+            + r_core::diagnostic::gnu_diagnostic_width(&text[..first_line_width])
+            <= LONGWARN as i64;
+        let sep = if !no_break && !fits { " :\n  " } else { " : " };
+        warning_join(
+            heap,
+            &[
+                b"Warning in ",
+                dcall.as_bytes(),
+                sep.as_bytes(),
+                text,
+                b"\n",
+            ],
+        )?
+    };
+    let _render = heap.reserve_diagnostic(out.capacity())?;
+    if let Ok(valid) = std::str::from_utf8(&out) {
+        heap.io.emit_message(valid);
+    } else {
+        heap.io.emit_message_bytes(&out);
     }
-    let dcall = warning_deparse1s(heap, interner, call);
-    let mut out = format!("Warning in {dcall} :");
-    let fits = 18
-        + r_core::diagnostic::gnu_diagnostic_width(dcall.as_bytes())
-        + r_core::diagnostic::gnu_diagnostic_width(&text.as_bytes()[..first_line_width])
-        <= LONGWARN as i64;
-    if !no_break && !fits {
-        out.push('\n');
-        out.push(' ');
-    }
-    out.push(' ');
-    out.push_str(text);
-    out.push('\n');
-    heap.io.emit_message(&out);
+    Ok(())
 }
 
-fn warning_with_condition(
+fn signal_warning_bytes(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    text: &str,
+    text: &[u8],
     caller_env: ValueId,
     controls: WarningControls,
-    original: Option<ValueId>,
 ) -> Result<(), RSignal> {
     // The call is settled once at emission exactly as warningcall's `call`
     // argument: primitive/mathlib warnings carry their explicit invocation,
@@ -427,25 +467,28 @@ fn warning_with_condition(
     };
     let roots = heap.eval.eval_roots.frame();
     roots.protect(call);
+    let text = heap
+        .io
+        .native_encoding
+        .printf_prefix(text, WARNING_BUFFER + 1);
     if r_core::apply::has_condition_handlers(heap) {
-        let condition = match original {
-            Some(condition) => condition,
-            None => {
-                let message = if controls.condition_newline {
-                    format!("{text}\n")
-                } else {
-                    text.to_owned()
-                };
-                r_core::apply::make_condition(
-                    heap,
-                    interner,
-                    &message,
-                    call,
-                    &["simpleWarning", "warning", "condition"],
-                    None,
-                )?
-            }
+        let with_newline;
+        let _message;
+        let message = if controls.condition_newline {
+            with_newline = warning_join(heap, &[text, b"\n"])?;
+            _message = heap.reserve_diagnostic(with_newline.capacity())?;
+            with_newline.as_slice()
+        } else {
+            text
         };
+        let condition = r_core::apply::make_condition_bytes(
+            heap,
+            interner,
+            message,
+            call,
+            &["simpleWarning", "warning", "condition"],
+            None,
+        )?;
         if signal_with_muffle(heap, interner, condition, caller_env, "muffleWarning")? {
             return Ok(());
         }
@@ -453,6 +496,21 @@ fn warning_with_condition(
     if heap.conditions.warn_suppressed {
         return Ok(());
     }
+    warning_default(heap, interner, text, caller_env, controls, call)
+}
+
+// Both the simple and explicit condition paths settle and root the call
+// before user code runs. Translation happens only after an explicit
+// condition has had a chance to be muffled.
+fn warning_default(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &[u8],
+    caller_env: ValueId,
+    controls: WarningControls,
+    call: ValueId,
+) -> Result<(), RSignal> {
+    let roots = heap.eval.eval_roots.frame();
     // The hook replaces the default action after handlers have had an
     // opportunity to muffle. It can clear itself, collect, and signal a
     // nested warning with a new policy. Keep its expression alive throughout.
@@ -475,7 +533,40 @@ fn warning_with_condition(
     if warn_level <= 0.0 && controls.immediate {
         warn_level = 1.0;
     }
+    if warn_level < 0.0
+        || (warn_level == 0.0 && heap.conditions.pending_warnings.len() >= heap.warning_limit())
+    {
+        return Ok(());
+    }
+    let limit = lookup_option(heap, interner, "warning.length")
+        .and_then(|v| first_real(heap, v).ok())
+        .unwrap_or(1000.0) as usize;
+    let truncated;
+    let _truncated;
+    let text = if text.len() > limit {
+        truncated = warning_join(
+            heap,
+            &[
+                heap.io.native_encoding.printf_prefix(text, limit + 1),
+                b" [... truncated]",
+            ],
+        )?;
+        _truncated = heap.reserve_diagnostic(truncated.capacity())?;
+        truncated.as_slice()
+    } else {
+        text
+    };
     if warn_level >= 2.0 {
+        const PREFIX: &[u8] = b"(converted from warning) ";
+        let error = warning_join(
+            heap,
+            &[
+                PREFIX,
+                heap.io
+                    .native_encoding
+                    .diagnostic_tail(&text[..text.len().min(WARNING_BUFFER - PREFIX.len())]),
+            ],
+        )?;
         // GNU's escalation happens in the warning default action at emission
         // time. errorcall receives the warning's settled call, so a caught or
         // uncaught error is not re-attributed to the warning primitive that
@@ -486,18 +577,19 @@ fn warning_with_condition(
             } else {
                 call
             };
-        return Err(EvalError::Condition(format!("(converted from warning) {text}")).into());
+        return Err(stop_error_signal(error).into());
     }
     if warn_level >= 1.0 {
-        emit_immediate_warning(heap, interner, text, call, controls.no_break);
-    } else if warn_level >= 0.0 {
+        emit_immediate_warning(heap, interner, text, call, controls.no_break)?;
+    } else {
         let attribution =
             if call == ValueId::NIL || matches!(heap.object(call), Some(RObject::Nil) | None) {
                 None
             } else {
-                Some(warning_deparse1s(heap, interner, call))
+                Some(warning_deparse1s(heap, interner, call)?)
             };
-        heap.defer_warning((text.to_string(), attribution));
+        let _call = heap.reserve_diagnostic(attribution.as_ref().map_or(0, String::capacity))?;
+        heap.defer_warning_bytes((warning_join(heap, &[text])?, attribution));
     }
     Ok(())
 }
@@ -564,9 +656,10 @@ pub fn signal_deprecated_warning(
     let attribution = if warning_call == ValueId::NIL {
         None
     } else {
-        Some(warning_deparse1s(heap, interner, warning_call))
+        Some(warning_deparse1s(heap, interner, warning_call)?)
     };
-    heap.defer_warning((text.to_string(), attribution));
+    let _call = heap.reserve_diagnostic(attribution.as_ref().map_or(0, String::capacity))?;
+    heap.defer_warning_bytes((warning_join(heap, &[text.as_bytes()])?, attribution));
     Ok(())
 }
 
@@ -1005,16 +1098,108 @@ pub(super) fn suppress_warnings_builtin(
     result
 }
 
+// .makeMessage returns the full paste result, while do_warning translates
+// only the signal to native bytes. Character marks and undecodable native
+// bytes must survive both steps. Two passes avoid cloning each argument.
+fn warning_message(
+    heap: &Heap,
+    names: &SymbolInterner,
+    args: &[(ValueId, ValueId)],
+) -> Result<(Vec<u8>, r_core::intern::EncMark), EvalError> {
+    use r_core::intern::EncMark;
+    use r_core::locale::NativeEncoding;
+    let native = heap.io.native_encoding;
+    let pieces = || {
+        args.iter()
+            .filter_map(|&(v, _)| {
+                if v == ValueId::MISSING {
+                    return None;
+                }
+                match heap.object(v) {
+                    Some(RObject::String(items)) => Some(items.as_slice()),
+                    _ => None,
+                }
+            })
+            .flatten()
+            .copied()
+    };
+    let utf8 = pieces().any(|id| names.enc_mark(id) == EncMark::Utf8);
+    let known = utf8
+        || native == NativeEncoding::Utf8
+            && pieces().any(|id| names.enc_mark(id) == EncMark::Latin1);
+    let visit = |write: &mut dyn FnMut(&[u8])| -> Result<(), EvalError> {
+        for id in pieces() {
+            let bytes = names.string_bytes(id);
+            let mark = names.enc_mark(id);
+            if bytes == b"\0NA" {
+                write(b"NA");
+            } else if utf8 && mark == EncMark::Unknown && native == NativeEncoding::Ascii {
+                strings::visit_ascii_as_utf8(bytes, |chunk| {
+                    write(chunk);
+                    true
+                });
+            } else {
+                let (source, target) = match (utf8, native, mark) {
+                    (true, _, EncMark::Utf8) => (mark, NativeEncoding::Utf8),
+                    (true, NativeEncoding::Latin1, EncMark::Unknown) => {
+                        (EncMark::Latin1, NativeEncoding::Utf8)
+                    }
+                    _ => (mark, native),
+                };
+                r_core::locale::visit_native_bytes(bytes, source, target, |chunk| {
+                    write(chunk);
+                    true
+                })
+                .map_err(EvalError::TypeError)?;
+            }
+        }
+        Ok(())
+    };
+    let mut size = 0usize;
+    visit(&mut |piece| size = size.saturating_add(piece.len()))?;
+    if size > i32::MAX as usize {
+        return Err(EvalError::TypeError("result would exceed 2^31-1 bytes"));
+    }
+    let mut message = warning_buffer(heap, size)?;
+    visit(&mut |piece| message.extend_from_slice(piece))?;
+    let mark = if known && !message.is_ascii() {
+        EncMark::Utf8
+    } else {
+        EncMark::Unknown
+    };
+    Ok((message, mark))
+}
+
+// A C-locale translation can expand each UTF-8 scalar. Only the vsignalWarning
+// prefix plus one byte of overflow information can affect the condition.
+fn native_warning_prefix(
+    heap: &Heap,
+    bytes: &[u8],
+    mark: r_core::intern::EncMark,
+) -> Result<Vec<u8>, EvalError> {
+    let visit = |write: &mut dyn FnMut(&[u8])| {
+        let mut remaining = WARNING_BUFFER + 1;
+        r_core::locale::visit_native_bytes(bytes, mark, heap.io.native_encoding, |chunk| {
+            let take = chunk.len().min(remaining);
+            write(&chunk[..take]);
+            remaining -= take;
+            remaining != 0
+        })
+        .map_err(EvalError::TypeError)
+    };
+    let mut size = 0;
+    visit(&mut |chunk| size += chunk.len())?;
+    let mut out = warning_buffer(heap, size)?;
+    visit(&mut |chunk| out.extend_from_slice(chunk))?;
+    Ok(out)
+}
+
 pub(super) fn warning_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU defers warnings to end-of-task: collapse every argument
-    // paste0-style — vectors contribute every element, empties
-    // nothing — buffer the text, and return NULL invisibly. The
-    // harness drains the buffer into `Warning message:` blocks.
     // Transparent-extent rooting exactly as the core forms arrange:
     // dots splicing can rebuild the operand pairlist into nodes no
     // rooted expression reaches, and argument evaluation plus the
@@ -1022,34 +1207,55 @@ pub(super) fn warning_builtin(
     let warning_roots = heap.eval.eval_roots.frame();
     warning_roots.protect(args);
     warning_roots.protect(caller_env);
-    let raw = raw_args_tagged(heap, args);
-    let mut message = String::new();
+    let mut raw = raw_args_tagged(heap, args);
+    let single = raw.len() == 1;
     let mut call_enabled = true;
     let mut immediate = false;
     let mut no_break = false;
-    for (expr, tag_id) in &raw {
-        let evaluated = eval(heap, interner, *expr, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        if raw.len() == 1 && is_condition(heap, interner, v) {
-            let message = condition_text(heap, interner, v);
-            // Re-signalled conditions keep their own call, including NULL.
-            let call =
-                stats_native::named_list_element(heap, interner, v, "call").unwrap_or(ValueId::NIL);
-            warning_with_condition(
-                heap,
-                interner,
-                &message,
-                caller_env,
-                WarningControls {
-                    condition_newline: false,
-                    immediate: false,
-                    no_break: false,
-                    call: WarningCall::Explicit(call),
-                },
-                Some(v),
-            )?;
+    for (expr, tag_id) in &mut raw {
+        let evaluated = warning_roots.protect(eval(heap, interner, *expr, caller_env)?);
+        let v = warning_roots.protect(force_if_promise(heap, interner, evaluated)?);
+        *expr = ValueId::MISSING;
+        if single && is_condition(heap, interner, v) {
+            let result = stats_native::named_list_element(heap, interner, v, "message")
+                .unwrap_or(ValueId::NIL);
+            warning_roots.protect(result);
+            let call = warning_roots.protect(
+                stats_native::named_list_element(heap, interner, v, "call").unwrap_or(ValueId::NIL),
+            );
+            let muffled = r_core::apply::has_condition_handlers(heap)
+                && signal_with_muffle(heap, interner, v, caller_env, "muffleWarning")?;
+            if !muffled && !heap.conditions.warn_suppressed {
+                let (text, mark) = match heap.object(result) {
+                    Some(RObject::String(items)) if !items.is_empty() => {
+                        let id = items[0];
+                        (interner.string_bytes(id), interner.enc_mark(id))
+                    }
+                    _ => (&[][..], r_core::intern::EncMark::Unknown),
+                };
+                let text = if text == b"\0NA" {
+                    b"NA".as_slice()
+                } else {
+                    text
+                };
+                let message = native_warning_prefix(heap, text, mark)?;
+                let _message = heap.reserve_diagnostic(message.capacity())?;
+                warning_default(
+                    heap,
+                    interner,
+                    &message,
+                    caller_env,
+                    WarningControls {
+                        condition_newline: false,
+                        immediate: false,
+                        no_break: false,
+                        call: WarningCall::Explicit(call),
+                    },
+                    call,
+                )?;
+            }
             heap.eval.visible = false;
-            return Ok(v);
+            return Ok(result);
         }
         // warning is an ordinary R closure in GNU — call./immediate./noBreaks./domain
         // are formals, never message text — while every remaining dot concatenates
@@ -1070,44 +1276,31 @@ pub(super) fn warning_builtin(
         if tag == "domain" {
             continue;
         }
-        let pieces = string_vec(heap, interner, v);
-        if pieces.is_empty() {
-            // GNU's warning dots concatenate exactly as paste0 arranges —
-            // non-character atoms coerce elementwise through the same
-            // lattice as.character uses before joining the message.
-            if let Ok(coerced) = crate::primitives::coercion::coerce_character(heap, interner, v) {
-                for piece in string_vec(heap, interner, coerced) {
-                    if piece != "\0NA" {
-                        message.push_str(&piece);
-                    }
-                }
-            }
-        } else {
-            for piece in pieces {
-                if piece != "\0NA" {
-                    message.push_str(&piece);
-                }
-            }
-        }
-        if let Some(text) = string_operand(heap, interner, v)
-            && string_vec(heap, interner, v).is_empty()
-            && !matches!(
-                heap.object(v),
-                Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_))
-            )
-        {
-            message.push_str(&text);
+        if v != ValueId::NIL {
+            *expr = if matches!(heap.object(v), Some(RObject::String(_))) {
+                v
+            } else {
+                warning_roots.protect(coercion::coerce_character(heap, interner, v)?)
+            };
         }
     }
-    // warningcall strips trailing newlines before signaling; embedded newlines
-    // remain part of the condition exactly as multi-line stop messages do.
-    while message.ends_with('\n') {
-        message.pop();
-    }
-    signal_warning_control(
+    let (message, mark) = warning_message(heap, interner, &raw)?;
+    let _pending = heap.reserve_diagnostic(message.capacity())?;
+    let translated;
+    let _translation;
+    let native = if mark == r_core::intern::EncMark::Utf8
+        && heap.io.native_encoding != r_core::locale::NativeEncoding::Utf8
+    {
+        translated = native_warning_prefix(heap, &message, mark)?;
+        _translation = heap.reserve_diagnostic(translated.capacity())?;
+        translated.as_slice()
+    } else {
+        message.as_slice()
+    };
+    signal_warning_bytes(
         heap,
         interner,
-        &message,
+        native,
         caller_env,
         WarningControls {
             condition_newline: false,
@@ -1124,7 +1317,8 @@ pub(super) fn warning_builtin(
     // GNU's do_warning returns the message string itself — the
     // invisibility keeping it silent at top level exactly as
     // `v <- warning("w")` binding "w" arranges.
-    let interned = interner.intern_string(&message);
+    let interned = interner.intern_bytes_marked_checked(heap, &message, mark, 0)?;
+    heap.check_allocation(1, 8)?;
     Ok(heap.alloc(RObject::String(vec![interned])))
 }
 
@@ -1452,9 +1646,12 @@ pub(super) fn stop_builtin(
     heap.check_allocation(text_bytes.capacity(), 1)?;
     visit(&mut |bytes| text_bytes.extend_from_slice(bytes))?;
     if text_bytes.len() > 8190 {
-        text_bytes.truncate(r_core::diagnostic::mbcs_truncate_tail_len(
-            &text_bytes[..8190],
-        ));
+        text_bytes.truncate(
+            heap.io
+                .native_encoding
+                .diagnostic_tail(&text_bytes[..8190])
+                .len(),
+        );
     }
     let _pending = heap.reserve_diagnostic(text_bytes.capacity())?;
     heap.retain_error_message(&text_bytes)?;
@@ -1741,6 +1938,66 @@ mod attribution_tests {
     }
 
     #[test]
+    fn math_warning_batch_checks_workspace_and_drains_even_on_denial() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        for text in ["first\n", "second\n"] {
+            r_math::error::warn_message_to(text, &mut heap.math.warnings);
+        }
+        let before = heap.payload_bytes();
+        let depth = heap.eval.eval_roots.frame_depth();
+        heap.limits.memory_cap_bytes = Some(before + 12);
+        let result = call_primitive(&mut heap, &mut names, GLOBALENV, ValueId::NIL, ValueId::NIL);
+        assert!(matches!(
+            result,
+            Err(RSignal::Error(EvalError::TypeError(
+                "memory limit exceeded"
+            )))
+        ));
+        assert_eq!(heap.payload_bytes(), before);
+        assert_eq!(heap.eval.eval_roots.frame_depth(), depth);
+        assert!(heap.conditions.pending_warnings.is_empty());
+        heap.limits.memory_cap_bytes = None;
+        r_math::error::warn_message_to("fresh\n", &mut heap.math.warnings);
+        call_primitive(&mut heap, &mut names, GLOBALENV, ValueId::NIL, ValueId::NIL).unwrap();
+        assert_eq!(
+            heap.conditions.pending_warnings,
+            [(b"fresh".to_vec(), None)]
+        );
+        assert_eq!(heap.payload_bytes(), before);
+    }
+
+    #[test]
+    fn warning_render_denial_releases_workspace_and_skips_output() {
+        for level in [0, 1, 2] {
+            let mut heap = Heap::new();
+            let mut interner = SymbolInterner::new();
+            let warn = heap.alloc(RObject::Integer(vec![level]));
+            heap.eval.options.push(("warn".to_string(), warn));
+            let before = heap.payload_bytes();
+            let depth = heap.eval.eval_roots.frame_depth();
+            heap.limits.memory_cap_bytes = Some(before + 3);
+            let result = signal_warning_with_call(
+                &mut heap,
+                &mut interner,
+                "warning text",
+                ValueId::NIL,
+                ValueId::NIL,
+            );
+            assert!(matches!(
+                result,
+                Err(RSignal::Error(EvalError::TypeError(
+                    "memory limit exceeded"
+                )))
+            ));
+            assert_eq!(heap.payload_bytes(), before);
+            assert_eq!(heap.eval.eval_roots.frame_depth(), depth);
+            assert!(heap.conditions.pending_warnings.is_empty());
+            assert_eq!(heap.conditions.error_call, ValueId::NIL);
+        }
+    }
+
+    #[test]
     fn warning_snapshot_is_owned_and_releases_call() {
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
@@ -1760,7 +2017,7 @@ mod attribution_tests {
         assert!(heap.object(call).is_none());
         assert_eq!(
             heap.conditions.pending_warnings,
-            [("domain".to_owned(), Some("sqrt(-1)".to_owned()))]
+            [(b"domain".to_vec(), Some("sqrt(-1)".to_owned()))]
         );
         let other = Heap::new();
         assert!(other.conditions.pending_warnings.is_empty());

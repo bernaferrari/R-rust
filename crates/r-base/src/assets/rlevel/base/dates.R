@@ -93,6 +93,34 @@ cut.Date <-
 
 ## GNU's Date conversion methods exactly — epoch seconds flooring to
 ## days exactly as the arrangements arrange.
+as.Date.character <- function(x, format,
+                              tryFormats = c("%Y-%m-%d", "%Y/%m/%d"),
+                              optional = FALSE, ...)
+{
+    charToDate <- function(x) {
+        is.na(x) <- !nzchar(x) # PR#17909
+        xx <- x[1L]
+        if(is.na(xx)) {
+            j <- 1L
+            while(is.na(xx) && (j <- j+1L) <= length(x)) xx <- x[j]
+            if(is.na(xx)) f <- "%Y-%m-%d" # all NAs
+        }
+        if(is.na(xx))
+            strptime(x, f)
+        else {
+            for(ff in tryFormats)
+                if(!is.na(strptime(xx, ff, tz="GMT")))
+                    return(strptime(x, ff))
+            ## no success :
+            if(optional)
+                as.Date.character(rep.int(NA_character_, length(x)), "%Y-%m-%d")
+            else stop("character string is not in a standard unambiguous format")
+        }
+    }
+    res <- if(missing(format)) charToDate(x) else strptime(x, format, tz="GMT")
+    as.Date(res)
+}
+
 as.Date.POSIXct <- function(x, tz = "UTC", ...) {
     if (tz %in% c("UTC", "GMT", "Etc/UTC", "Etc/GMT", "UTC0", "UTC+0", "UTC-0", "GMT0", "GMT+0", "GMT-0")) {
         return(structure(floor(as.numeric(x) / 86400), class = "Date", names = names(x)))

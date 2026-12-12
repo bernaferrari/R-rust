@@ -134,3 +134,144 @@ impl PackageState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::eval::{RSignal, set_error_call};
+    use crate::gc::{RootSet, collect};
+    use crate::heap::{CallingHandlerEntry, ContextFrame, Heap, RestartEntry, TaskCallbackEntry};
+    use crate::id::ValueId;
+    use crate::intern::SymbolInterner;
+    use crate::object::RObject;
+    use crate::roots::{RootStack, RootTable};
+
+    fn collect_intrinsic(heap: &mut Heap) {
+        collect(
+            heap,
+            &RootSet {
+                stack: &RootStack::new(),
+                table: &RootTable::new(),
+                extra: &[],
+            },
+        );
+    }
+
+    #[test]
+    fn runtime_fields_retain_distinct_values_until_removed() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        // Each field is the only path to its value. A shared sentinel would mask
+        // missing edges in individual parts of the intrinsic trace.
+        let ids: [_; 16] = std::array::from_fn(|i| heap.alloc(RObject::Integer(vec![i as i32])));
+        let [
+            frame,
+            call,
+            closure,
+            callenv,
+            supplied,
+            srcref,
+            func,
+            data,
+            option,
+            local_call,
+            local_handler,
+            global_call,
+            global_handler,
+            handler,
+            object,
+            error,
+        ] = ids;
+        heap.eval.contexts.push(ContextFrame {
+            frame,
+            call,
+            closure,
+            callenv,
+            supplied,
+            srcref,
+            nargs: 0,
+        });
+        heap.eval.task_callbacks.push(TaskCallbackEntry {
+            id: 1,
+            name: "callback".into(),
+            func,
+            data: Some(data),
+        });
+        heap.eval.options.push(("nwarnings".into(), option));
+        let local = CallingHandlerEntry {
+            exit: None,
+            context_depth: 1,
+            call: local_call,
+            handler: local_handler,
+            class_name: names.intern_string("warning"),
+        };
+        heap.conditions.calling_handlers.push(local);
+        heap.conditions.global_handlers.push(CallingHandlerEntry {
+            call: global_call,
+            handler: global_handler,
+            ..local
+        });
+        heap.conditions.restart_stack.push(RestartEntry {
+            id: 1,
+            handler,
+            object,
+        });
+        heap.conditions.error_call = error;
+        collect_intrinsic(&mut heap);
+        for id in ids {
+            assert!(heap.is_live(id), "missing root {id:?}");
+        }
+        heap.eval = Default::default();
+        heap.conditions = Default::default();
+        collect_intrinsic(&mut heap);
+        for id in ids {
+            assert!(!heap.is_live(id), "leaked root {id:?}");
+        }
+    }
+
+    #[test]
+    fn nested_warning_unwind_keeps_traceback_on_original_heap() {
+        let mut owner = Heap::new();
+        let mut names = SymbolInterner::new();
+        let call = owner.alloc(RObject::Integer(vec![1]));
+        let srcref = owner.alloc(RObject::Integer(vec![2]));
+        let error = owner.alloc(RObject::Integer(vec![3]));
+        owner.eval.contexts.push(ContextFrame {
+            frame: ValueId::NIL,
+            call,
+            closure: ValueId::NIL,
+            callenv: ValueId::NIL,
+            supplied: ValueId::NIL,
+            srcref,
+            nargs: 0,
+        });
+        set_error_call(&mut owner, &names, error);
+        owner.eval.contexts.pop();
+        owner.eval.warning_dispatcher = Some(|heap, names, text, env, attribution| {
+            let guard = heap.eval.eval_roots.frame();
+            let temporary = guard.protect(heap.alloc(RObject::Integer(vec![4])));
+            heap.defer_warning((text.into(), None));
+            if text == "outer" {
+                return heap.evaluator_warning(names, "inner", env, attribution);
+            }
+            collect_intrinsic(heap);
+            assert!(heap.is_live(temporary));
+            assert!(heap.is_live(attribution));
+            assert_eq!(heap.eval.eval_roots.frame_depth(), 2);
+            Err(RSignal::Abort)
+        });
+        let mut moved = std::mem::take(&mut owner);
+        assert!(matches!(
+            moved.evaluator_warning(&mut names, "outer", ValueId::NIL, call),
+            Err(RSignal::Abort)
+        ));
+        assert!(owner.conditions.pending_warnings.is_empty());
+        assert_eq!(moved.conditions.pending_warnings.len(), 2);
+        assert_eq!(moved.eval.eval_roots.frame_depth(), 0);
+        collect_intrinsic(&mut moved);
+        assert_eq!(moved.live_count(), 3);
+        assert!(moved.is_live(error) && moved.is_live(call) && moved.is_live(srcref));
+        moved.conditions = Default::default();
+        collect_intrinsic(&mut moved);
+        assert_eq!(moved.live_count(), 0);
+    }
+}

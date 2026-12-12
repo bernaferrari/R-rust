@@ -56,7 +56,9 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             if (nzchar(nm) && make.names(nm) == nm) return(nm)
             return(paste0("`", gsub("`", "\\\\`", nm, fixed = TRUE), "`"))
         }
-        paste(deparse(expr), collapse = " ")
+        ## GNU deparse1line uses the maximum cutoff and retains line
+        ## breaks inside expressions that still span multiple lines.
+        deparse1(expr, collapse = "\n")
     }
 
     ## The framenames arrangement exactly as C_termsform: the data-frame
@@ -68,6 +70,10 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
         else stop("'data' argument is of the wrong type")
     }
     haveDot <- FALSE
+    ## The private extractors correspond to C helpers in GNU terms.formula.
+    ## Their diagnostics belong to the public method invocation.
+    termsCall <- sys.call()
+    modelError <- function(message) stop(simpleError(message, call = termsCall))
 
     ## CheckRHS — a dot expansion must not re-include the response when the
     ## response name is itself a frame column exactly as GNU arranges.
@@ -142,7 +148,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
         }
         if (!is.call(var) && !(is.numeric(var) && length(var) == 1L &&
             (var == 0 || var == 1)))
-            stop("invalid term in model formula")
+            modelError("invalid term in model formula")
         for (i in seq_along(varlist))
             if (is.na(varsym[i]) && matchVar(var, varlist[[i]])) return(i)
         idx <- length(varlist) + 1L
@@ -173,7 +179,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
         if (is.call(formula)) {
             op <- formula[[1L]]
             if (identical(op, as.name("~"))) {
-                if (response) stop("invalid model formula")
+                if (response) modelError("invalid model formula")
                 if (length(formula) == 2L) {
                     response <<- FALSE
                     extractVars(formula[[2L]])
@@ -216,7 +222,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
                 return(invisible(NULL))
             }
             if (identical(op, as.name("^"))) {
-                if (!is.numeric(formula[[3L]])) stop("invalid power in formula")
+                if (!is.numeric(formula[[3L]])) modelError("invalid power in formula")
                 extractVars(formula[[2L]])
                 return(invisible(NULL))
             }
@@ -236,7 +242,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             installVar(formula)
             return(invisible(NULL))
         }
-        stop("invalid model formula in ExtractVars")
+        modelError("invalid model formula in ExtractVars")
     }
 
     extractVars(x)
@@ -294,12 +300,11 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             if (identical(formula, as.name(".")) && !is.null(framenames)) {
                 out <- list()
                 if (!length(framenames)) return(out)
-                seen <- character(0)
+                duplicate <- anyDuplicated(framenames)
+                if (duplicate)
+                    modelError(gettextf("duplicated name '%s' in data frame using '.'",
+                                        framenames[[duplicate]]))
                 for (nm in framenames) {
-                    if (nm %in% seen)
-                        stop(gettextf("duplicated name '%s' in data frame using '.'", nm),
-                             domain = NA)
-                    seen <- c(seen, nm)
                     which <- installVar(as.name(nm))
                     term <- allocTerm()
                     term[which] <- TRUE
@@ -404,7 +409,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             }
             if (identical(op, as.name("^"))) {
                 ip <- as.integer(formula[[3L]])
-                if (is.na(ip) || ip <= 1L) stop("invalid power in formula")
+                if (is.na(ip) || ip <= 1L) modelError("invalid power in formula")
                 left <- encodeVars(formula[[2L]])
                 right <- left
                 term <- list()
@@ -441,7 +446,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             term[which] <- TRUE
             return(list(term))
         }
-        stop("invalid model formula in EncodeVars")
+        modelError("invalid model formula in EncodeVars")
     }
 
     formula_terms <- encodeVars(x)

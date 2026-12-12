@@ -71,11 +71,11 @@ pub(super) fn probe_primitive_methods(
         } else {
             r_core::eval::new_promise(heap, car, caller_env)
         };
-        // The builtins c and as.raw dispatch on evaluated arguments.
+        // c, as.raw and internal as.vector dispatch on evaluated arguments.
         // Only c compacts NULLs after the first argument.
         // Methods see values in substitute(...), but the original call
         // remains available to sys.call() and diagnostics.
-        let cell = if matches!(generic, "c" | "as.raw") {
+        let cell = if matches!(generic, "c" | "as.raw" | "as.vector") {
             if cell == ValueId::MISSING {
                 return Err(
                     EvalError::Condition(format!("argument {} is empty", index + 1)).into(),

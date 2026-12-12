@@ -107,6 +107,32 @@ fn console_listener_can_cancel_before_the_next_expression_and_does_not_leak() {
 }
 
 #[test]
+fn console_listener_receives_one_complete_warning_block() {
+    let mut session = PureSession::new();
+    let token = crate::host::facade::HostCancellationToken::new();
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let capture = events.clone();
+    session
+        .eval_streaming(
+            "{warning('first'); warning('second')}",
+            &token,
+            move |diagnostic, bytes| {
+                capture.borrow_mut().push((diagnostic, bytes.to_vec()));
+                Ok(())
+            },
+        )
+        .unwrap();
+    let events = events.borrow();
+    let [(true, block)] = events.as_slice() else {
+        panic!("expected a single diagnostic event: {events:?}");
+    };
+    let text = std::str::from_utf8(block).unwrap();
+    assert!(text.starts_with("Warning messages:\n"));
+    assert!(text.contains("first"));
+    assert!(text.contains("second"));
+}
+
+#[test]
 fn console_listener_observes_deferred_diagnostics_and_propagates_write_failure() {
     let mut session = PureSession::new();
     let token = crate::host::facade::HostCancellationToken::new();
@@ -1321,6 +1347,55 @@ fn retained_values_survive_across_evaluations() {
         }
         other => panic!("expected real vector, got {other:?}"),
     }
+}
+
+#[test]
+fn retained_handles_reject_foreign_live_and_dropped_sessions() {
+    let mut owner = PureSession::new();
+    let mut other = PureSession::new();
+    let foreign = owner.define_retained("11L").unwrap();
+    let local = other.define_retained("22L").unwrap();
+    assert_ne!(foreign, local);
+    assert!(!other.validate_retained(foreign));
+    assert!(other.retained_snapshot(foreign).is_err());
+    assert!(other.set_retained(foreign, "foreign_write <- 1").is_err());
+    assert_eq!(
+        other.eval("exists('foreign_write')").typed,
+        RValue::Logical(Some(false))
+    );
+    other.remove_retained(foreign);
+    assert_eq!(
+        owner.retained_snapshot(foreign).unwrap(),
+        RValue::Integer(Some(11))
+    );
+    drop(owner);
+    other.eval("gc()");
+    assert_eq!(
+        other.retained_snapshot(local).unwrap(),
+        RValue::Integer(Some(22))
+    );
+    other.remove_retained(local);
+    let replacement = other.define_retained("33L").unwrap();
+    for stale in [foreign, local] {
+        assert!(!other.validate_retained(stale));
+        other.remove_retained(stale);
+    }
+    assert_eq!(
+        other.retained_snapshot(replacement).unwrap(),
+        RValue::Integer(Some(33))
+    );
+}
+
+#[test]
+fn numeric_handles_cannot_release_a_typed_root_in_another_session() {
+    let mut owner = PureSession::new();
+    let mut other = PureSession::new();
+    let number = owner.define_retained("1L").unwrap();
+    let typed = other.define_handle("2L").unwrap();
+    assert!(other.retained_snapshot(number).is_err());
+    assert!(other.set_retained(number, "3L").is_err());
+    other.remove_retained(number);
+    assert_eq!(other.read_handle(&typed).unwrap(), RValue::Integer(Some(2)));
 }
 
 #[test]

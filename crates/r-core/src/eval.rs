@@ -1162,7 +1162,7 @@ pub fn for_form(
     }
     let code = jit::program(heap, interner, parts[2], parts[2], jit::Trigger::Loop);
     let mut progress = if let (Some(code), IterationValues::Integers(values)) = (&code, &elements) {
-        let progress = jit::run_integer_loop(code, heap, caller_env, sym, values);
+        let progress = jit::run_integer_loop(code, heap, interner, caller_env, sym, values);
         if progress.completed != 0 {
             maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
         }

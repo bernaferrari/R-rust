@@ -794,7 +794,7 @@ pub fn transform_strings(
 // A handler can see at most warning.length - 1 bytes. Keep the overflow
 // byte so the existing condition formatter still knows when to back up
 // over an incomplete final scalar. Avoid copying an unbounded input.
-fn casing_message(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
+pub(super) fn casing_message(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
     let parts: [&[u8]; 3] = [b"invalid input '", input, b"' in 'utf8towcs'"];
     let size = parts
         .iter()
@@ -2216,7 +2216,40 @@ pub fn strsplit_primitive(
         .iter()
         .chain(&delimiters)
         .any(|&id| interner.enc_mark(id) == EncMark::Bytes);
-    let use_bytes = use_bytes || have_bytes;
+    use r_core::locale::NativeEncoding;
+    let native = heap.io.native_encoding;
+    // GNU chooses one encoding for the entire call, including delimiters.
+    // A single-byte native locale must not decode unknown bytes as UTF-8.
+    let utf8 = (!fixed && native == NativeEncoding::Utf8)
+        || originals
+            .iter()
+            .chain(&delimiters)
+            .any(|&id| match interner.enc_mark(id) {
+                EncMark::Utf8 => true,
+                EncMark::Latin1 => native != NativeEncoding::Latin1,
+                _ => false,
+            });
+    let use_bytes = use_bytes || have_bytes || (!utf8 && native != NativeEncoding::Utf8);
+    let wide = !use_bytes && !fixed && !perl;
+    let mut warnings = 0;
+    if !use_bytes {
+        for (index, &id) in delimiters.iter().enumerate() {
+            if interner.enc_mark(id) == EncMark::Latin1 || interner.string_is_valid_utf8(id) {
+                continue;
+            }
+            let reason = if wide {
+                regex::invalid_wide_input(heap, interner, id, caller_env)?;
+                "invalid"
+            } else if utf8 {
+                "invalid UTF-8"
+            } else {
+                "invalid in this locale"
+            };
+            return Err(
+                EvalError::Condition(format!("'split' string {} is {reason}", index + 1)).into(),
+            );
+        }
+    }
     let decode = |&id| {
         if use_bytes {
             regex::bytes_as_regex_text(interner.string_bytes(id))
@@ -2239,6 +2272,7 @@ pub fn strsplit_primitive(
     if texts.is_empty() || splits.is_empty() {
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
+    let pcre_bytes = use_bytes || splits.iter().chain(&texts).all(|s| s.is_ascii());
     let regexes = if perl && !fixed {
         splits
             .iter()
@@ -2246,7 +2280,10 @@ pub fn strsplit_primitive(
                 if s == "\0NA" {
                     Ok(None)
                 } else {
-                    regex::compile_perl_with_report(heap, interner, s, false, caller_env).map(Some)
+                    regex::compile_perl_with_report(
+                        heap, interner, s, false, pcre_bytes, caller_env,
+                    )
+                    .map(Some)
                 }
             })
             .collect::<Result<Vec<_>, _>>()?
@@ -2260,9 +2297,38 @@ pub fn strsplit_primitive(
             elements.push(roots.protect(heap.alloc(RObject::String(vec![originals[i]]))));
             continue;
         }
+        if !use_bytes
+            && interner.enc_mark(originals[i]) != EncMark::Latin1
+            && !interner.string_is_valid_utf8(originals[i])
+        {
+            let reason = if wide && !split.is_empty() {
+                regex::invalid_wide_input(heap, interner, originals[i], caller_env)?;
+                "invalid"
+            } else if utf8 {
+                "invalid UTF-8"
+            } else {
+                "invalid in this locale"
+            };
+            if warnings < 5 {
+                signal_warning(
+                    heap,
+                    interner,
+                    &format!("input string {} is {reason}", i + 1),
+                    caller_env,
+                )?;
+                warnings += 1;
+            }
+            let missing = interner.intern_string("\0NA");
+            elements.push(roots.protect(heap.alloc(RObject::String(vec![missing]))));
+            continue;
+        }
         let pieces: Vec<String> = if split.is_empty() {
             text.chars().map(|c| c.to_string()).collect()
         } else if let Some(Some(re)) = regexes.get(i % splits.len()) {
+            if let Some(ids) = re.split_code_units(text, i, heap, interner, caller_env)? {
+                elements.push(roots.protect(heap.alloc(RObject::String(ids))));
+                continue;
+            }
             // GNU passes the remaining suffix as a fresh subject. A
             // lookbehind cannot inspect bytes consumed by a previous match.
             let mut out = Vec::new();
@@ -2328,7 +2394,14 @@ pub fn strsplit_primitive(
                     };
                     interner.intern_bytes_marked(&bytes, mark)
                 } else {
-                    interner.intern_string(s)
+                    interner.intern_string_marked(
+                        s,
+                        if utf8 {
+                            EncMark::Utf8
+                        } else {
+                            EncMark::Unknown
+                        },
+                    )
                 }
             })
             .collect();

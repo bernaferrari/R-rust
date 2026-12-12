@@ -87,6 +87,22 @@ original argument expressions for promise forcing and method dispatch.
 Each session owns its instruction cache. Executing serialized GNU bytecode
 is a separate compatibility milestone tracked in `rport-wszw`.
 
+### Ownership during integer replacement loops
+
+For a single plain integer replacement such as `for (i in indices) x[i] <- i`,
+the compiled loop copies the target once into a private Rust vector. Only that
+unpublished vector can be edited. The original heap slot stays unchanged even
+when another binding, closure, retained handle or the sequence itself points to
+it. The index and replacement can each be the counter or a fixed integer scalar.
+The evaluator checks the local destination, temporary binding, operators and
+base dispatcher before entering this callback-free path. Class dispatch,
+active bindings and arbitrary expressions use normal evaluation.
+
+The scan checks cancellation and deadlines every iteration. It publishes the
+completed prefix and its last counter together before any collection or resumed
+evaluation. An exceptional index resumes ordinary subassignment at that index
+so growth, negative and missing indices retain their usual behavior.
+
 ## The primitive registry and domain split
 
 `r_core::primitive_ids::PrimitiveId` identifies each primitive. Its explicit

@@ -193,7 +193,9 @@ pub(super) fn class(
         return Err("empty character class");
     }
     if negative {
-        emit("(?!");
+        // The exclusion and the consumed character are one atom.
+        // Repeating only the latter would check the first subject character once.
+        emit("(?:(?!");
     }
     emit("(?:");
     let mut count = 0;
@@ -217,7 +219,7 @@ pub(super) fn class(
     }
     emit(")");
     if negative {
-        emit(")(?s:.)");
+        emit(r")[\s\S])");
     }
     Ok(end + 1)
 }

@@ -38,6 +38,10 @@ as.list.POSIXct <- function(x, ...)
     y
 }
 
+# GNU base/R/datetime.R
+as.vector.POSIXlt <- function(x, mode = "any")
+    as.vector(as.list(x), mode)
+
 as.list.POSIXlt <- function(x, ...)
 {
     pieces <- unclass(unCfillPOSIXlt(x))

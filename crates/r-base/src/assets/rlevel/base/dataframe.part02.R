@@ -32,15 +32,15 @@ Ops.data.frame <- function(e1, e2 = NULL) {
     f <- if (unary) quote(FUN(left)) else quote(FUN(left, right))
     lscalar <- rscalar <- FALSE
     if (lclass && rclass) {
-        nr <- nrow(e1)
-        rn <- attr(e1, "row.names")
+        nr <- .row_names_info(e1, 2L)
+        if (.row_names_info(e1) > 0L) rn <- attr(e1, "row.names")
         cn <- names(e1)
         if (any(dim(e2) != dim(e1)))
             stop(gettextf("%s only defined for equally-sized data frames",
                           sQuote(.Generic)), domain = NA)
     } else if (lclass) {
-        nr <- nrow(e1)
-        rn <- attr(e1, "row.names")
+        nr <- .row_names_info(e1, 2L)
+        if (.row_names_info(e1) > 0L) rn <- attr(e1, "row.names")
         cn <- names(e1)
         rscalar <- length(e2) <= 1L
         if (is.list(e2)) {
@@ -55,8 +55,8 @@ Ops.data.frame <- function(e1, e2 = NULL) {
                                     rep.int(nrow(e1), ncol(e1))))
         }
     } else {
-        nr <- nrow(e2)
-        rn <- attr(e2, "row.names")
+        nr <- .row_names_info(e2, 2L)
+        if (.row_names_info(e2) > 0L) rn <- attr(e2, "row.names")
         cn <- names(e2)
         lscalar <- length(e1) <= 1L
         if (is.list(e1)) {
@@ -89,7 +89,7 @@ Ops.data.frame <- function(e1, e2 = NULL) {
         }
     } else {
         value <- unlist(value, recursive = FALSE, use.names = FALSE)
-        rn_dn <- if (is.character(rn)) rn else if (nr > 0L) as.character(seq_len(nr)) else NULL
+        rn_dn <- if (!is.null(rn)) as.character(rn) else NULL
         if (!length(value))
             matrix(logical(), nrow = nr, ncol = length(cn), dimnames = list(rn_dn, cn))
         else

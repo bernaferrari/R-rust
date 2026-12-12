@@ -8,7 +8,9 @@ pub fn membership_primitive(
     left: ValueId,
     right: ValueId,
 ) -> EvalResult {
-    let positions = match_operands(heap, interner, left, right, 0, None)?;
+    // Retained primitive IDs have no R wrapper frame.
+    let env = heap.packages.base_env_id.unwrap_or(ValueId::GLOBAL_ENV);
+    let positions = match_operands(heap, interner, env, left, right, 0, None)?;
     let out: Vec<i32> = positions.iter().map(|p| (*p > 0) as i32).collect();
     Ok(heap.alloc(RObject::Logical(out)))
 }
@@ -251,20 +253,21 @@ pub fn match_primitive(
             _ => None,
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        let v = materialize_operand(heap, v)?;
-        roots.protect(v);
+        let v = roots.protect(force_if_promise(heap, interner, evaluated)?);
+        // Delay materializing x and table until after the empty-input
+        // check and the methods that may replace either object.
+        let v = if tag_name
+            .as_deref()
+            .is_some_and(|tag| matches!(tag, "nomatch" | "incomparables"))
+            || positional.len() >= 2
+        {
+            roots.protect(materialize_operand(heap, v)?)
+        } else {
+            v
+        };
         match tag_name.as_deref() {
             Some("nomatch") => {
-                nomatch = match heap.object(v) {
-                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-                        vals.first().copied().unwrap_or(nomatch)
-                    }
-                    Some(RObject::Real(vals)) => {
-                        vals.first().copied().unwrap_or(nomatch as f64) as i32
-                    }
-                    _ => nomatch,
-                };
+                nomatch = coercion::first_as_integer(heap, v);
             }
             Some("incomparables") => {
                 incomparables_value = Some(v);
@@ -283,13 +286,7 @@ pub fn match_primitive(
     // the third and fourth positions when untagged exactly as the formals
     // arrange.
     if positional.len() > 2 && nomatch == r_core::object::NA_INTEGER {
-        nomatch = match heap.object(positional[2]) {
-            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-                vals.first().copied().unwrap_or(nomatch)
-            }
-            Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(nomatch as f64) as i32,
-            _ => nomatch,
-        };
+        nomatch = coercion::first_as_integer(heap, positional[2]);
     }
     if positional.len() > 3 && incomparables_value.is_none() {
         incomparables_value = Some(positional[3]);
@@ -297,6 +294,7 @@ pub fn match_primitive(
     let positions = match_operands(
         heap,
         interner,
+        caller_env,
         positional[0],
         positional[1],
         nomatch,
@@ -305,19 +303,73 @@ pub fn match_primitive(
     Ok(heap.alloc(RObject::Integer(positions)))
 }
 
-// unique.c::match5 handles empty inputs before match_transform replaces
-// factor codes with labels. Only then is the common matching type known.
+// unique.c::match_transform evaluates the generic in the .Internal
+// caller's environment. Keep data as values (a classed language object is
+// not a new expression to execute) and leave lookup and UseMethod to R.
+fn match_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+    name: &str,
+    values: &[ValueId],
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let head = roots.protect(heap.alloc(RObject::Symbol {
+        name: interner.intern_symbol(name),
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    }));
+    let args = roots.protect(promise_args(heap, values, env));
+    let call = roots.protect(heap.alloc(RObject::Language {
+        car: head,
+        cdr: args,
+        tag: ValueId::NIL,
+    }));
+    eval(heap, interner, call, env)
+}
+
+fn match_transform(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+    value: ValueId,
+) -> EvalResult {
+    if get_attrib(heap, interner, value, "class").is_none() {
+        return Ok(value);
+    }
+    if is_factor(heap, interner, value) {
+        let roots = heap.eval.eval_roots.frame();
+        let codes = roots.protect(materialize_operand(heap, value)?);
+        return coercion::factor_labels(heap, interner, codes);
+    }
+    match_call(heap, interner, env, "mtfrm", &[value])
+}
+
+// GNU match5 handles empty inputs using their storage lengths before
+// methods run. A transform may return a different number of match keys.
 fn match_operands(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
+    caller_env: ValueId,
     left: ValueId,
     right: ValueId,
     nomatch: i32,
     incomparables_value: Option<ValueId>,
 ) -> Result<Vec<i32>, RSignal> {
+    for value in [left, right] {
+        if value != ValueId::NIL
+            && heap
+                .object(value)
+                .and_then(r_core::altrep::vector_len)
+                .is_none()
+            && get_attrib(heap, interner, value, "class").is_none()
+        {
+            return Err(EvalError::TypeError("'match' requires vector arguments").into());
+        }
+    }
     let len = vector_length(heap, left).unwrap_or(0);
-    heap.check_allocation(len, size_of::<i32>())?;
     if len == 0 || vector_length(heap, right).unwrap_or(0) == 0 {
+        heap.check_allocation(len, size_of::<i32>())?;
         return Ok(vec![nomatch; len]);
     }
     let roots = heap.eval.eval_roots.frame();
@@ -327,14 +379,31 @@ fn match_operands(
         roots.protect(v);
     }
     let mut operands = [left, right];
-    for value in &mut operands {
-        if is_factor(heap, interner, *value) {
-            let codes = materialize_operand(heap, *value)?;
-            roots.protect(codes);
-            *value = coercion::factor_labels(heap, interner, codes)?;
-            roots.protect(*value);
-        }
+    // For Date/character, parse and transform the character side first.
+    // Comparing the decimal day count as text would match "17532" but
+    // miss "2018-01-01". The format is fixed even for invalid inputs.
+    let date_text = [1, 0].into_iter().find(|&i| {
+        matches!(heap.object(operands[i]), Some(RObject::String(_)))
+            && inherits_any_class(heap, interner, operands[1 - i], &["Date"])
+    });
+    if let Some(i) = date_text {
+        let format =
+            roots.protect(heap.alloc(RObject::String(vec![interner.intern_string("%Y-%m-%d")])));
+        operands[i] = roots.protect(match_call(
+            heap,
+            interner,
+            caller_env,
+            "as.Date.character",
+            &[operands[i], format],
+        )?);
     }
+    let first = date_text.unwrap_or(0);
+    for i in [first, 1 - first] {
+        let key = roots.protect(match_transform(heap, interner, caller_env, operands[i])?);
+        operands[i] = roots.protect(materialize_operand(heap, key)?);
+    }
+    let output_len = vector_length(heap, operands[0]).unwrap_or(0);
+    heap.check_allocation(output_len, size_of::<i32>())?;
     // GNU match5 promotes lists and expressions to character along
     // with the other operand. Use the same conversion as as.character
     // so real/complex precision and the active print options agree.
@@ -345,9 +414,10 @@ fn match_operands(
         )
     });
     let mut incomparable = incomparables_value.filter(|&v| {
-        !matches!(
-            heap.object(v), Some(RObject::Logical(values)) if values.as_slice() == [0]
-        )
+        v != ValueId::NIL
+            && !matches!(
+                heap.object(v), Some(RObject::Logical(values)) if values.as_slice() == [0]
+            )
     });
     if character_family {
         for v in operands.iter_mut().chain(incomparable.iter_mut()) {

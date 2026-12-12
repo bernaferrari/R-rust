@@ -242,6 +242,12 @@ pub fn payload_estimate(body: &RObject) -> usize {
         RObject::Raw(v) => v.len(),
         RObject::String(v) => v.len() * 8,
         RObject::List(v) | RObject::Expression(v) => v.len() * 8,
+        RObject::Bytecode(chunk) => chunk.code.capacity().saturating_add(
+            chunk
+                .constants
+                .capacity()
+                .saturating_mul(size_of::<ValueId>()),
+        ),
         _ => 0,
     }
 }

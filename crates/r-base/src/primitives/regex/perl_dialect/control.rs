@@ -21,9 +21,37 @@ enum Region {
     Negative,
 }
 
+/// On a continuation byte, an any-character opcode advances to the next
+/// UTF-8 boundary, while class and property opcodes consume a single byte.
+/// PCRE compiles a singleton positive class into a literal byte sequence.
+#[derive(Clone, Copy)]
+enum Interior {
+    Scalar,
+    Byte,
+    Literal,
+}
+impl Interior {
+    fn for_atom(expr: &Expr) -> Self {
+        match expr {
+            Expr::Any { .. } => Self::Scalar,
+            Expr::Delegate { inner, .. } if inner.eq_ignore_ascii_case(r"\p{Any}") => Self::Scalar,
+            Expr::Delegate { inner, .. } => {
+                if let Some(class) = inner.strip_prefix('[').and_then(|c| c.strip_suffix(']'))
+                    && let Some((super::Endpoint::Literal(_), end)) =
+                        super::endpoint(class.as_bytes(), 0)
+                    && end == class.len()
+                {
+                    return Self::Literal;
+                }
+                Self::Byte
+            }
+            _ => Self::Byte,
+        }
+    }
+}
 enum Op {
     Literal(String),
-    Atom(Box<Regex>),
+    Atom(Box<Regex>, Interior),
     Open(usize),
     Close(usize),
     Jump(usize),
@@ -51,6 +79,7 @@ enum Op {
 
 #[derive(Default)]
 pub(crate) struct Program {
+    pub(in super::super) code_units: bool,
     code: Vec<Op>,
     pub(crate) names: Vec<Option<String>>,
     repeats: usize,
@@ -82,7 +111,11 @@ enum Frame {
 }
 
 impl Program {
-    pub(crate) fn compile(pattern: &str, caseless: bool) -> Option<Self> {
+    pub(in super::super) fn compile(
+        pattern: &str,
+        caseless: bool,
+        mode: super::Mode,
+    ) -> Option<Self> {
         let startup = startup_settings(pattern);
         let mut program = Self {
             not_empty: startup.not_empty,
@@ -97,22 +130,26 @@ impl Program {
             }
             at += super::startup_verb(&pattern[at..])?.0;
         }
-        let (tokens, _, _) = scan_controls(pattern);
+        let (mut tokens, _, _) = scan_controls(pattern);
         let mut source = String::new();
         let mut from = 0;
         for t in &tokens {
             source.push_str(&pattern[from..t.start]);
             // The parser rejects quantified verbs. A zero-width assertion
             // keeps ACCEPT inside a repeatable concat without a capture.
-            source.push_str(if t.kind == Verb::Accept {
-                "(?:(?=)(*FAIL))"
-            } else {
-                "(*FAIL)"
-            });
+            source.push_str(
+                if t.kind == Verb::CodeUnit && mode != super::Mode::Unicode {
+                    "(?s:.)"
+                } else if matches!(t.kind, Verb::Accept | Verb::CodeUnit) {
+                    "(?:(?=)(*FAIL))"
+                } else {
+                    "(*FAIL)"
+                },
+            );
             from = t.end;
         }
         source.push_str(&pattern[from..]);
-        let mut source = super::prepare(&source, caseless).ok()?;
+        let mut source = super::prepare(&source, caseless, mode).ok()?;
         if caseless {
             source.insert_str(0, "(?i)");
         }
@@ -123,6 +160,10 @@ impl Program {
         if tree.contains_subroutines {
             return None;
         }
+        if mode != super::Mode::Unicode {
+            tokens.retain(|t| t.kind != Verb::CodeUnit);
+        }
+        program.code_units = tokens.iter().any(|t| t.kind == Verb::CodeUnit);
         let mut verbs = tokens.into_iter();
         program.names.push(None);
         program.emit(&tree.expr, &mut verbs, 0, 0)?;
@@ -188,7 +229,7 @@ impl Program {
                     }
                     return None;
                 }
-                Op::Literal(_) | Op::Atom(_) => return Some(i),
+                Op::Literal(_) | Op::Atom(..) => return Some(i),
                 _ => return None,
             }
         }
@@ -352,19 +393,55 @@ impl Program {
                     .delegate_dfa_size_limit(WORKSPACE / 64)
                     .build()
                     .ok()?;
-                self.code.push(Op::Atom(Box::new(regex)));
+                self.code
+                    .push(Op::Atom(Box::new(regex), Interior::for_atom(expr)));
             }
             _ => return None,
         }
         Some(())
     }
-    fn atom(op: &Op, text: &str, pos: usize) -> Result<Option<usize>> {
+    fn atom(op: &Op, text: &str, pos: usize, origin: usize) -> Result<Option<usize>> {
         match op {
-            Op::Literal(s) => Ok(text[pos..].starts_with(s).then_some(pos + s.len())),
-            Op::Atom(re) => re
-                .find_input(RegexInput::new(text).from_pos(pos).anchored(true))
-                .map(|m| m.map(|m| m.end()))
-                .map_err(|_| MATCH),
+            Op::Literal(s) => Ok(text.as_bytes()[pos..]
+                .starts_with(s.as_bytes())
+                .then_some(pos + s.len())),
+            Op::Atom(re, interior) => {
+                // The VM delegates only an individual scalar or an anchor.
+                // A dot/property following \C on a continuation tests the
+                // standalone byte with opcode-specific advancement. Use a
+                // bounded window to preserve start/end and newline context.
+                if !text.is_char_boundary(pos) {
+                    let end = match interior {
+                        Interior::Literal => return Ok(None),
+                        Interior::Byte => pos + 1,
+                        Interior::Scalar => text.ceil_char_boundary(pos),
+                    };
+                    let mut window = [0; 4];
+                    let before = usize::from(pos > origin);
+                    window[0] = b'x';
+                    let width = char::from(text.as_bytes()[pos])
+                        .encode_utf8(&mut window[before..])
+                        .len();
+                    let mut len = before + width;
+                    if let Some(&next) = text.as_bytes().get(end) {
+                        window[len] = if next == b'\n' { next } else { b'x' };
+                        len += 1;
+                    }
+                    let view = std::str::from_utf8(&window[..len]).map_err(|_| MATCH)?;
+                    let found = re
+                        .find_input(RegexInput::new(view).from_pos(before).anchored(true))
+                        .map_err(|_| MATCH)?;
+                    return Ok(found.map(|m| if m.end() == before { pos } else { end }));
+                }
+                let base = if pos == origin { origin } else { 0 };
+                re.find_input(
+                    RegexInput::new(&text[base..])
+                        .from_pos(pos - base)
+                        .anchored(true),
+                )
+                .map(|m| m.map(|m| base + m.end()))
+                .map_err(|_| MATCH)
+            }
             _ => Ok(None),
         }
     }
@@ -388,6 +465,19 @@ impl Program {
     }
 
     pub(crate) fn run(&self, text: &str, start: usize) -> Result<Option<Vec<Span>>> {
+        self.run_from(text, start, 0)
+    }
+    /// Keep absolute byte offsets even for a fresh suffix beginning in
+    /// the middle of a UTF-8 scalar. No invalid str slice is constructed.
+    pub(in super::super) fn run_from(
+        &self,
+        text: &str,
+        start: usize,
+        origin: usize,
+    ) -> Result<Option<Vec<Span>>> {
+        if start > text.len() || origin > start {
+            return Ok(None);
+        }
         if self.limits[2] == Some(0) {
             return Err(HEAP);
         }
@@ -400,23 +490,24 @@ impl Program {
         let max_frames = WORKSPACE / 2 / frame_bytes;
         let copy_cost = frame_bytes / 128;
         let last = if let Some(c) = self.last {
-            let Some(i) = text[start..].rfind(c) else {
+            let boundary = text.ceil_char_boundary(start);
+            let Some(i) = text[boundary..].rfind(c) else {
                 return Ok(None);
             };
-            start + i
+            boundary + i
         } else {
             text.len()
         };
         let mut at = start;
         'search: while at <= last && text.len() - at >= self.minimum {
-            let mut advance = text[at..]
-                .chars()
-                .next()
-                .map(|c| at + c.len_utf8())
-                .unwrap_or(text.len() + 1);
+            let mut advance = if at < text.len() {
+                text.ceil_char_boundary(at + 1)
+            } else {
+                text.len() + 1
+            };
             steps = steps.checked_sub(1).ok_or(MATCH)?;
             if let Some(i) = self.first
-                && Self::atom(&self.code[i], text, at)?.is_none()
+                && Self::atom(&self.code[i], text, at, origin)?.is_none()
             {
                 at = advance;
                 continue;
@@ -447,8 +538,8 @@ impl Program {
                 match self.code.get(pc) {
                     None => accept = true,
                     Some(op) => match op {
-                        Op::Literal(_) | Op::Atom(_) => {
-                            if let Some(end) = Self::atom(op, text, s.pos)? {
+                        Op::Literal(_) | Op::Atom(..) => {
+                            if let Some(end) = Self::atom(op, text, s.pos, origin)? {
                                 s.pos = end;
                             } else {
                                 fail = true;
@@ -456,7 +547,7 @@ impl Program {
                         }
                         Op::Keep => s.captures[0].0 = s.pos,
                         Op::Anchor => fail = s.pos != start,
-                        Op::FinalEnd => fail = !matches!(&text[s.pos..], "" | "\n"),
+                        Op::FinalEnd => fail = !matches!(&text.as_bytes()[s.pos..], b"" | b"\n"),
                         Op::Open(g) => {
                             self.charge(&mut s, &mut calls)?;
                             s.captures[*g] = (s.pos, UNSET);
@@ -483,7 +574,7 @@ impl Program {
                                 && a <= b
                             {
                                 steps = steps.checked_sub((b - a) / 64).ok_or(MATCH)?;
-                                if text[s.pos..].starts_with(&text[a..b]) {
+                                if text.as_bytes()[s.pos..].starts_with(&text.as_bytes()[a..b]) {
                                     s.pos += b - a;
                                 } else {
                                     fail = true;
@@ -501,8 +592,11 @@ impl Program {
                             self.charge(&mut s, &mut calls)?;
                             if *behind > 0 {
                                 steps = steps.checked_sub(*behind).ok_or(MATCH)?;
-                                if let Some((i, _)) =
-                                    text[..s.pos].char_indices().rev().nth(*behind - 1)
+                                if let Some((i, _)) = text[..text.ceil_char_boundary(s.pos)]
+                                    .char_indices()
+                                    .rev()
+                                    .nth(*behind - 1)
+                                    .filter(|(i, _)| *i >= origin)
                                 {
                                     s.pos = i;
                                 } else {
@@ -546,6 +640,13 @@ impl Program {
                             }
                         }
                         Op::Verb(kind, name, scope) => match kind {
+                            Verb::CodeUnit => {
+                                if s.pos < text.len() {
+                                    s.pos += 1
+                                } else {
+                                    fail = true
+                                }
+                            }
                             Verb::Fail => fail = true,
                             Verb::Accept => {
                                 // ACCEPT commits the innermost assertion, or
@@ -698,7 +799,7 @@ mod tests {
     use super::*;
 
     fn run(pattern: &str, text: &str) -> Result<Option<Vec<Span>>> {
-        Program::compile(pattern, false)
+        Program::compile(pattern, false, super::super::Mode::Unicode)
             .expect("valid control program")
             .run(text, 0)
     }
@@ -747,6 +848,6 @@ mod tests {
             Ok(Some(vec![(0, 1)]))
         );
         let deep = format!("{}a(*ACCEPT){}", "(".repeat(128), ")".repeat(128));
-        assert!(Program::compile(&deep, false).is_none());
+        assert!(Program::compile(&deep, false, super::super::Mode::Unicode).is_none());
     }
 }

@@ -357,7 +357,7 @@ pub struct ConditionState {
     pub warned_sequence_recycle: bool,
     /// Deferred warning texts — GNU's end-of-task warning queue. The harness
     /// drains this into `Warning message:` blocks after each top-level task.
-    pub pending_warnings: Vec<(String, Option<String>)>,
+    pub pending_warnings: Vec<(Vec<u8>, Option<String>)>,
     /// Parse-time literal warnings keyed by top-level expression index —
     /// GNU attaches each warning to the expression carrying the literal,
     /// flushing it at that expression's end-of-task exactly as the REPL.

@@ -32,6 +32,9 @@ pub struct PureSession {
     pub(super) session: Session,
     pub(super) result_limit: Option<usize>,
     pub(super) session_id: u64,
+    // Public u64 identities authorize access only to this session's numeric
+    // handles. The root table remains the sole owner of retained values.
+    pub(super) retained: std::collections::HashMap<u64, crate::value::roots::RootToken>,
     pub(super) runtime_paths: super::facade::RuntimePaths,
     pub(super) max_execution_time_ms: u64,
 }

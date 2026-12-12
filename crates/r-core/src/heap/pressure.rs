@@ -153,11 +153,7 @@ impl Heap {
     /// Non-slot diagnostics belong to this arena through collection and
     /// unwind. A later caught error must not overwrite shared storage.
     pub fn retain_error_message(&mut self, bytes: &[u8]) -> Result<(), EvalError> {
-        let bytes = if bytes.len() > 8191 {
-            &bytes[..crate::diagnostic::mbcs_truncate_tail_len(&bytes[..8191])]
-        } else {
-            bytes
-        };
+        let bytes = self.io.native_encoding.printf_prefix(bytes, 8192);
         if bytes == self.error_message_bytes() {
             return Ok(());
         }

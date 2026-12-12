@@ -4,6 +4,7 @@ use super::charset::Kind;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Flags {
     pub(super) duplicate_names: bool,
+    pub(super) darwin_bytes: bool,
     i: bool,
     m: bool,
     s: bool,

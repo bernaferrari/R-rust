@@ -27,9 +27,23 @@ pub struct Jit {
     cache: Vec<Option<Entry>>,
     explicit: HashMap<ValueId, Rc<Instruction>>,
     disable_bytecode: bool,
+    base_dispatch: Option<crate::heap::PrimitiveDispatcher>,
+}
+
+/// Install the base dispatcher at session creation. A host changing the active
+/// dispatcher afterwards must still observe every replacement call.
+pub fn install_base_dispatch(heap: &mut Heap, dispatch: crate::heap::PrimitiveDispatcher) {
+    heap.eval.primitive_dispatcher = Some(dispatch);
+    heap.eval.jit.base_dispatch = Some(dispatch);
 }
 
 impl Jit {
+    fn uses_base_dispatch(&self, heap: &Heap) -> bool {
+        self.base_dispatch
+            .zip(heap.eval.primitive_dispatcher)
+            .is_some_and(|(base, current)| std::ptr::fn_addr_eq(base, current))
+    }
+
     /// Explicit compiler output remains distinguishable from automatic JIT entries.
     pub(crate) fn explicitly_compiled(&self, closure: ValueId) -> bool {
         self.explicit.contains_key(&closure)
@@ -45,6 +59,7 @@ impl Default for Jit {
             .unwrap_or(3);
         Self {
             level,
+            base_dispatch: None,
             cache: Vec::new(),
             explicit: HashMap::new(),
             disable_bytecode: std::env::var("R_DISABLE_BYTECODE")
@@ -266,6 +281,7 @@ pub(super) struct IntegerLoopProgress {
 pub(super) fn run_integer_loop(
     instruction: &Instruction,
     heap: &mut Heap,
+    names: &mut SymbolInterner,
     env: ValueId,
     counter: SymId,
     values: &[i32],
@@ -289,6 +305,10 @@ pub(super) fn run_integer_loop(
             action: Action::Assign(assignment),
             ..
         } => scalar::integer_loop::run(assignment, heap, env, *name, brace, counter, values),
+        Op::Call {
+            action: Action::Dispatch,
+            ..
+        } => scalar::replacement::run(instruction, heap, names, env, brace, counter, values),
         _ => IntegerLoopProgress::default(),
     }
 }
@@ -639,7 +659,7 @@ mod tests {
 
         let counter = names.intern_symbol("i");
         let values = [29, 30, crate::object::NA_INTEGER, 31];
-        let progress = run_integer_loop(&code, &mut heap, frame, counter, &values);
+        let progress = run_integer_loop(&code, &mut heap, &mut names, frame, counter, &values);
         assert_eq!(progress.completed, 2);
         assert!(progress.interrupt.is_none());
         let counter_value = env::lookup_in_frame(&heap, frame, counter).unwrap().value;
@@ -649,13 +669,13 @@ mod tests {
 
         heap.limits.node_cap = Some(heap.live_count() + 2);
         assert_eq!(
-            run_integer_loop(&code, &mut heap, frame, counter, &values).completed,
+            run_integer_loop(&code, &mut heap, &mut names, frame, counter, &values).completed,
             0
         );
         heap.limits.node_cap = None;
         let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         heap.limits.cancellation = Some(cancellation.clone());
-        let progress = run_integer_loop(&code, &mut heap, frame, counter, &values);
+        let progress = run_integer_loop(&code, &mut heap, &mut names, frame, counter, &values);
         cancellation.store(false, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(progress.completed, 0);
         assert!(matches!(
