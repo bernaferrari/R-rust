@@ -184,6 +184,8 @@ impl Session {
         // behind — the channel belongs to the error in flight only.
         self.heap.conditions.error_call = r_core::id::ValueId::NIL;
         self.heap.conditions.error_traceback.clear();
+        self.heap.conditions.error_before_entry = false;
+        self.heap.conditions.error_traceback_calls.clear();
         let pressured = self.heap.gc_pressure() || self.heap.arena.gc_requested;
         self.heap.arena.gc_requested = false;
         let capped =
@@ -513,7 +515,10 @@ impl Session {
                     .unwrap_or("")
             });
             let mut traceback = self.heap.conditions.error_traceback.clone();
-            if !error_head.is_empty() && traceback.last().map(String::as_str) != Some(error_head) {
+            if !self.heap.conditions.error_before_entry
+                && !error_head.is_empty()
+                && traceback.last().map(String::as_str) != Some(error_head)
+            {
                 traceback.push(error_head.to_string());
             }
             if !traceback.is_empty() && !(traceback.len() == 1 && traceback[0] == error_head) {
@@ -4598,7 +4603,11 @@ DF <- data.frame(y = c(rnorm(10), rnorm(10, mean = 3), rnorm(10, mean = 6)),
                  x = factor(rep(c("A", "B", "C"), c(10, 10, 10))),
                  sub = factor(rep(1:10, 3)))
 junk <- summary(aov(y ~ x + Error(sub/x), data = DF, subset = (x != "C")))
-stopifnot(inherits(junk, "summary.aov"))
+stopifnot(identical(class(junk), "summary.aovlist"),
+          identical(names(junk), c("Error: sub", "Error: sub:x")),
+          all(vapply(junk, inherits, logical(1), "summary.aov")),
+          identical(junk[[1L]][[1L]]$Df, 9),
+          identical(junk[[2L]][[1L]]$Df, c(1, 9)))
 "#;
         session
             .eval_script(script)

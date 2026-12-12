@@ -96,10 +96,18 @@ pub fn latin1_bytes_text(bytes: &[u8]) -> String {
     out
 }
 
+/// Parsed and serialized symbols can have different payloads, but GNU
+/// stores a single S4 marker on the installed name for the session.
+#[derive(Debug)]
+struct SymbolEntry {
+    id: SymId,
+    s4: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct SymbolInterner {
     symbols: Vec<Rc<str>>,
-    symbol_index: HashMap<Rc<str>, SymId>,
+    symbol_index: HashMap<Rc<str>, SymbolEntry>,
     strings: Vec<StoredStr>,
     string_index: HashMap<Rc<str>, InternedStr>,
     byte_index: HashMap<Rc<[u8]>, InternedStr>,
@@ -116,18 +124,30 @@ impl SymbolInterner {
     }
 
     pub fn intern_symbol(&mut self, name: &str) -> SymId {
-        if let Some(id) = self.symbol_index.get(name) {
-            return *id;
+        if let Some(entry) = self.symbol_index.get(name) {
+            return entry.id;
         }
         let rc: Rc<str> = Rc::from(name);
         let id = SymId(self.symbols.len() as u32);
         self.symbols.push(rc.clone());
-        self.symbol_index.insert(rc, id);
+        self.symbol_index.insert(rc, SymbolEntry { id, s4: false });
         id
     }
 
     pub fn symbol_name(&self, id: SymId) -> &str {
         &self.symbols[id.0 as usize]
+    }
+
+    pub fn symbol_is_s4(&self, id: SymId) -> bool {
+        self.symbol_index[self.symbol_name(id)].s4
+    }
+
+    pub fn set_symbol_s4(&mut self, id: SymId, flag: bool) {
+        let name = &self.symbols[id.0 as usize];
+        self.symbol_index
+            .get_mut(name)
+            .expect("installed symbol")
+            .s4 = flag;
     }
 
     pub fn intern_string(&mut self, text: &str) -> InternedStr {

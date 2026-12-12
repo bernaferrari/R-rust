@@ -277,6 +277,10 @@ pub struct EvalState {
     /// S4 class registry — name → (ordered slots with types, contains
     /// parent) exactly as GNU's class table.
     pub s4_classes: S4ClassTable,
+    /// NULL and emptyenv() have no arena header. Their marker, like a
+    /// reference object's S4 bit, belongs to one interpreter session.
+    pub null_is_s4: bool,
+    pub empty_env_is_s4: bool,
     /// GNU `.cache_class` S4→S3 inheritance cache — S4 class name → full
     /// class vector (`extendsForS3`) consulted by `UseMethod` and `.class2`.
     pub s4_s3_extends: std::collections::HashMap<String, Vec<String>>,
@@ -365,6 +369,8 @@ pub struct ConditionState {
     /// stack to render the concise `Calls:` traceback. Strings are copied so
     /// unwinding and collection never invalidate the traceback.
     pub error_traceback: Vec<String>,
+    /// Failed argument matching attributes the call without entering its frame.
+    pub error_before_entry: bool,
     /// Inner-to-outer `(call, srcref)` pairs captured on error for `.Traceback`.
     pub error_traceback_calls: Vec<(ValueId, ValueId)>,
     /// The dynamic restart registry — withRestarts frames push entries,

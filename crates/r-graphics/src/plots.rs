@@ -2749,22 +2749,13 @@ pub fn plot_primitive(
         let ylab_value = slots[10]
             .filter(|v| *v != ValueId::NIL)
             .unwrap_or(coords.ylab);
-        let mut title_named: Vec<(&'static str, ValueId)> =
-            vec![("xlab", xlab_value), ("ylab", ylab_value)];
-        if let Some(main) = slots[7]
-            && main != ValueId::NIL
-        {
-            title_named.push(("main", main));
-        }
-        if let Some(sub) = slots[8]
-            && sub != ValueId::NIL
-        {
-            title_named.push(("sub", sub));
-        }
-        let named = local_named(title_named);
-        let title_args = call_args(heap, interner, &[], &named);
-        roots.protect(title_args);
-        title_primitive(heap, interner, title_args, caller_env)?;
+        // These formals have already been evaluated. A quoted label
+        // is mathematical data, never a second call to evaluate.
+        crate::drawing::draw_title_values(
+            heap,
+            interner,
+            [slots[7], slots[8], Some(xlab_value), Some(ylab_value)],
+        )?;
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)

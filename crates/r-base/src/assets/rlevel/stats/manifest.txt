@@ -4,7 +4,6 @@ hclust.R
 dendrogram.R
 loess.R
 nafns.part01.R
-ts.part01.R
 ARMAtheory.R
 identify.hclust.R
 qqnorm.R
@@ -30,7 +29,6 @@ power.R
 power.anova.test.R
 ksmooth.R
 smooth.R
-ts.part02.R
 mlm.part01.R
 stepfun.part01.R
 termplot.R
@@ -93,7 +91,6 @@ kmeans.R
 integrate.R
 nlm.part04.R
 nlminb.R
-acf.part03.R
 lag.R
 nafns.part03.R
 lm.part04.R
@@ -186,14 +183,12 @@ factanal.R
 cmdscale.R
 princomp.R
 models.part21.R
-ts.part05.R
 lm.influence.R
 TukeyHSD.R
 distn.part01.R
 cor.R
 ppoints.R
 diffinv.part02.R
-ts.part06.R
 mahalanobis.R
 contr.poly.part02.R
 qqnorm.part02.R
@@ -235,7 +230,6 @@ lm.influence.part07.R
 expand.model.frame.R
 vcov.R
 contr.poly.part03.R
-ts.part08.R
 aggregate.R
 smspline.part01.R
 smspline.R
@@ -250,7 +244,6 @@ family.R
 contrast.R
 C.R
 contrast.part04.R
-ts.part09.R
 add.R
 add.part04.R
 relevel.R

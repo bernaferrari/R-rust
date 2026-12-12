@@ -1511,6 +1511,7 @@ pub fn set_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueId)
         return;
     }
     heap.conditions.error_call = call;
+    heap.conditions.error_before_entry = false;
     // Capture the concise traceback while the closure contexts are still on
     // the stack. They pop as the error unwinds, but GNU's rendering reads
     // this same outer-to-inner function chain at the top level.
@@ -1836,8 +1837,18 @@ pub fn apply_closure_with_bindings(
     // they run in their own frame: the recursion descends through this
     // slim activation frame alone rather than through the matching
     // machinery's vectors on every level.
-    let (supplied, nargs) =
-        bind_closure_arguments(heap, interner, formals, args, caller_env, frame)?;
+    let (supplied, nargs) = bind_closure_arguments(
+        heap, interner, formals, args, caller_env, frame,
+    )
+    .inspect_err(|error| {
+        if matches!(error, RSignal::Error(_))
+            && heap.conditions.error_call == ValueId::NIL
+            && call_expr != ValueId::NIL
+        {
+            attribute_error_call(heap, interner, call_expr);
+            heap.conditions.error_before_entry = heap.conditions.error_call == call_expr;
+        }
+    })?;
     for &(symbol, value) in bindings {
         let _ = env::define(heap, frame, symbol, value);
     }

@@ -3,6 +3,10 @@
 //! and arrows. This is the Rust primitive counterpart of GNU R's `plot.c`
 //! and `engine.c` drawing machinery.
 
+mod contour;
+mod plotmath;
+pub use contour::ContourGrid;
+
 use crate::colors::resolve_named_color;
 use r_core::eval::{EvalError, EvalResult, RSignal};
 use r_core::heap::Heap;
@@ -1294,7 +1298,6 @@ pub fn title_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
     let (slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
@@ -1302,20 +1305,15 @@ pub fn title_primitive(
         caller_env,
         &["main", "sub", "xlab", "ylab"],
     )?;
-    // Extract every label upfront exactly as the other primitives
-    // precompute — the emission loop holds no borrow across scene
-    // mutation.
-    let texts: Vec<Option<String>> = (0..4)
-        .map(|slot| {
-            slots[slot].and_then(|v| match heap.object(v) {
-                Some(RObject::String(values)) => {
-                    values.first().map(|s| interner.string_text(*s).to_string())
-                }
-                _ => None,
-            })
-        })
-        .collect();
-    let text_of = |slot: usize| -> Option<String> { texts[slot].clone() };
+    draw_title_values(heap, interner, [slots[0], slots[1], slots[2], slots[3]])
+}
+
+pub(crate) fn draw_title_values(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    slots: [Option<ValueId>; 4],
+) -> EvalResult {
+    use r_graphics_engine::{Color, DisplayList, DrawOperation, PlotParameters, Point, TextAnchor};
     let plot = heap.graphics.layout.regions().plot;
     let center_x = (plot[0] + plot[2]) as f32 / 2.0;
     let center_y = (plot[1] + plot[3]) as f32 / 2.0;
@@ -1325,46 +1323,51 @@ pub fn title_primitive(
         _ => 1.0,
     };
     let font = (12.0 * cex) as f32;
-    let mut operations = Vec::new();
-    let mut emit = |text: String, x: f32, y: f32, angle: f32| {
-        operations.push(DrawOperation::Text {
-            text,
-            position: Point { x, y },
-            params: PlotParameters {
-                font_size: font,
-                text_color: Color::BLACK,
-                dpi: 72.0,
-                text_anchor: TextAnchor::Middle,
-                text_angle: angle,
-                ..Default::default()
-            },
-        });
-    };
-    // xlab centers below the bottom margin at two lines out exactly
-    // as mgp's axis-title line approximates; ylab mirrors beside the
-    // left margin; main sits in the top margin.
-    if let Some(xlab) = text_of(2)
-        && !xlab.is_empty()
-    {
-        emit(xlab, center_x, plot[3] as f32 + 2.5 * line, 0.0);
-    }
-    if let Some(ylab) = text_of(3)
-        && !ylab.is_empty()
-    {
-        emit(ylab, plot[0] as f32 - 2.5 * line, center_y, 90.0);
-    }
-    if let Some(main) = text_of(0)
-        && !main.is_empty()
-    {
-        emit(main, center_x, plot[1] as f32 - 1.0 * line, 0.0);
-    }
-    if let Some(sub) = text_of(1)
-        && !sub.is_empty()
-    {
-        emit(sub, center_x, plot[3] as f32 + 3.5 * line, 0.0);
+    let mut target = DisplayList::for_target(heap.graphics.scene());
+    for (slot, x, y, angle) in [
+        (2, center_x, plot[3] as f32 + 2.5 * line, 0.0),
+        (3, plot[0] as f32 - 2.5 * line, center_y, 90.0),
+        (0, center_x, plot[1] as f32 - line, 0.0),
+        (1, center_x, plot[3] as f32 + 3.5 * line, 0.0),
+    ] {
+        let Some(value) = slots[slot] else {
+            continue;
+        };
+        let position = Point { x, y };
+        let params = PlotParameters {
+            font_size: font,
+            text_color: Color::BLACK,
+            dpi: 72.,
+            text_anchor: TextAnchor::Middle,
+            text_angle: angle,
+            ..Default::default()
+        };
+        let expr = match heap.object(value) {
+            Some(RObject::String(values)) => {
+                if let Some(&first) = values.first() {
+                    let text = interner.string_text(first);
+                    if !text.is_empty() {
+                        target.push(DrawOperation::Text {
+                            text: text.to_owned(),
+                            position,
+                            params,
+                        });
+                    }
+                }
+                continue;
+            }
+            Some(RObject::Expression(items)) => items.first().copied(),
+            Some(RObject::Language { .. } | RObject::Symbol { .. }) => Some(value),
+            _ => None,
+        };
+        if let Some(expr) = expr {
+            plotmath::label(heap, interner, expr)?
+                .layout(&target, &params)
+                .draw(&mut target, position, &params);
+        }
     }
     heap.graphics.begin_drawing();
-    crate::draw_in_margins(heap, operations);
+    crate::draw_in_margins(heap, target.into_operations());
     Ok(ValueId::NIL)
 }
 

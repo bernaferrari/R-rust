@@ -742,8 +742,20 @@ pub fn coerce_integer(
     value: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    coerce_integer_at(heap, interner, value, caller_env, None)
+}
+
+/// Native implementations of R methods can supply the call that GNU
+/// would expose to warning handlers during integer coercion.
+pub(super) fn coerce_integer_at(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+    call: Option<ValueId>,
+) -> EvalResult {
     let value = atomic_source(heap, interner, value, "integer")?;
-    let values = integer_values(heap, interner, value, caller_env, "integer")?;
+    let values = integer_values(heap, interner, value, caller_env, "integer", call)?;
     Ok(heap.alloc(RObject::Integer(values)))
 }
 
@@ -753,6 +765,7 @@ fn integer_values(
     value: ValueId,
     caller_env: ValueId,
     target: &str,
+    call: Option<ValueId>,
 ) -> Result<Vec<i32>, RSignal> {
     const WARN_NA: u32 = 1;
     const WARN_INT_NA: u32 = 2;
@@ -761,24 +774,19 @@ fn integer_values(
         |heap: &mut Heap, interner: &mut SymbolInterner, warn: u32| -> Result<(), RSignal> {
             // CoercionWarning's emission order exactly: the plain coercion warning
             // first, integer-range second, imaginary parts last.
-            if warn & WARN_NA != 0 {
-                numeric_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
-            }
-            if warn & WARN_INT_NA != 0 {
-                numeric_warning(
-                    heap,
-                    interner,
-                    "NAs introduced by coercion to integer range",
-                    caller_env,
-                )?;
-            }
-            if warn & WARN_IMAG != 0 {
-                numeric_warning(
-                    heap,
-                    interner,
-                    "imaginary parts discarded in coercion",
-                    caller_env,
-                )?;
+            for (flag, text) in [
+                (WARN_NA, "NAs introduced by coercion"),
+                (WARN_INT_NA, "NAs introduced by coercion to integer range"),
+                (WARN_IMAG, "imaginary parts discarded in coercion"),
+            ] {
+                if warn & flag == 0 {
+                    continue;
+                }
+                if let Some(call) = call {
+                    signal_warning_with_call(heap, interner, text, caller_env, call)?;
+                } else {
+                    numeric_warning(heap, interner, text, caller_env)?;
+                }
             }
             Ok(())
         };
@@ -1440,7 +1448,7 @@ pub(super) fn coerce_raw(
         vector_length(heap, value).unwrap_or_default(),
         size_of::<i32>() + 1,
     )?;
-    let values = integer_values(heap, interner, value, caller_env, "raw")?;
+    let values = integer_values(heap, interner, value, caller_env, "raw", None)?;
     let mut invalid = false;
     let bytes = values
         .into_iter()
@@ -1516,9 +1524,6 @@ pub(super) fn coerce_symbol(
     if name.is_empty() {
         return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
     }
-    Ok(heap.alloc(RObject::Symbol {
-        name: interner.intern_symbol(if name == "\0NA" { "NA" } else { &name }),
-        value: ValueId::NIL,
-        internal: ValueId::NIL,
-    }))
+    let symbol = interner.intern_symbol(if name == "\0NA" { "NA" } else { &name });
+    Ok(heap.install_symbol_object(symbol, ValueId::NIL, ValueId::NIL))
 }

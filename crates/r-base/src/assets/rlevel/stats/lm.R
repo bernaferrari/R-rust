@@ -28,13 +28,13 @@
             else if (is.matrix(response)) rownames(response)
             else names(response)
     if (is.null(rows) || (!is.data.frame(data) && length(rows) != n)) rows <- seq_len(n)
-    variables <- setNames(list(response), paste(deparse(formula[[2L]]), collapse = " "))
+    variables <- setNames(list(response), deparse2(formula[[2L]]))
     offsets <- character()
     term_nodes <- list()
     if (length(tvars) > 2L) {
         for (i in seq.int(3L, length(tvars))) {
             node <- tvars[[i]]
-            term <- paste(deparse(node), collapse = " ")
+            term <- deparse2(node)
             value <- eval(node, fenv)
             if (NROW(value) != n) stop("variable lengths differ (found for '", term, "')")
             if (is.call(node) && identical(node[[1L]], quote(offset))) {
@@ -72,6 +72,7 @@
         if (!is.null(selected)) frame <- frame[selected, , drop = FALSE]
     }
     frame <- .lm.apply.na.action(frame, data, controls, fenv)
+    frame <- .drop_unused_frame_levels(frame)
     ## GNU's model.frame arrangement stamps post-na.action storage classes
     ## onto the terms object carried by the frame; drop1/update/predict all
     ## read that lattice rather than the original dot-containing call formula.

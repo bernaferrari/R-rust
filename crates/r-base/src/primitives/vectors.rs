@@ -67,6 +67,7 @@ pub fn concat_primitive_inner(
     // Variadic: evaluate and force every operand in the call, keeping each
     // operand's tag — tagged concatenation expands names across element
     // counts exactly as GNU.
+    let roots = heap.eval.eval_roots.frame();
     let mut operands = Vec::new();
     let mut tags: Vec<Option<String>> = Vec::new();
     let mut cursor = args;
@@ -82,7 +83,7 @@ pub fn concat_primitive_inner(
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
-        operands.push(materialize_operand(heap, forced)?);
+        operands.push(roots.protect(materialize_operand(heap, forced)?));
         tags.push(tag_name);
         if cdr == ValueId::NIL {
             break;
@@ -90,20 +91,6 @@ pub fn concat_primitive_inner(
         cursor = cdr;
     }
 
-    // GNU's object fallback: any S4-classed operand turns the
-    // concatenation into a list wrap — each operand rides as elements
-    // exactly as c() object preservation arranges.
-    let any_s4 = operands.iter().any(|v| {
-        get_attrib(heap, interner, *v, "class")
-            .map(|id| string_vec(heap, interner, id))
-            .unwrap_or_default()
-            .iter()
-            .any(|c| heap.eval.s4_classes.contains_key(c))
-    });
-    if any_s4 {
-        let wrapped = heap.alloc(RObject::List(operands.clone()));
-        return Ok(wrapped);
-    }
     // GNU's datetime concatenation: the first operand's class method
     // governs — c.Date coerces POSIXct siblings down to days, c.POSIXct
     // lifts Date siblings to midnight seconds — and the result carries
@@ -234,7 +221,15 @@ pub fn concat_primitive_inner(
         if *operand == ValueId::NIL {
             continue;
         }
+        // A formal class with vector storage contributes its elements.
+        // A slot-only object contributes one element, leaving neighboring
+        // operands (including named initialization arguments) intact.
         let flat = match heap.object(*operand) {
+            None if *operand == ValueId::EMPTY_ENV => {
+                rank = 6;
+                operand_lengths.push(1);
+                Flat::List(vec![*operand])
+            }
             Some(RObject::Nil) => continue,
             Some(RObject::Raw(values)) => {
                 operand_lengths.push(values.len());
@@ -296,6 +291,10 @@ pub fn concat_primitive_inner(
                 RObject::Language { .. }
                 | RObject::Symbol { .. }
                 | RObject::Closure { .. }
+                | RObject::S4Object
+                | RObject::Environment { .. }
+                | RObject::External(_)
+                | RObject::WeakRef { .. }
                 | RObject::Primitive(_),
             ) => {
                 rank = 6;

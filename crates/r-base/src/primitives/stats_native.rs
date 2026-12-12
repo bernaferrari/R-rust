@@ -1583,37 +1583,40 @@ pub(super) fn pacf1_native_adapter(
     if values.len() != 2 {
         return Err(EvalError::TypeError("pacf1 expects 2 arguments").into());
     }
-    let cor = reals_of_value(heap, values[0]).unwrap_or_default();
-    let lagmax = reals_of_value(heap, values[1])
-        .ok()
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0.0f64)
-        .max(0.0f64) as usize;
-    let mut p = vec![f64::NAN; lagmax];
-    if lagmax > 0 && cor.len() > 1 {
-        let mut w = vec![0.0; lagmax];
-        w[0] = cor[1];
-        p[0] = cor[1];
-        for ll in 1..lagmax {
-            let mut a = cor.get(ll + 1).copied().unwrap_or(f64::NAN);
-            let mut b = 1.0;
-            for (i, wi) in w.iter().enumerate().take(ll) {
-                a -= *wi * cor.get(ll - i).copied().unwrap_or(f64::NAN);
-                b -= *wi * cor.get(i + 1).copied().unwrap_or(f64::NAN);
-            }
-            let c = a / b;
-            p[ll] = c;
-            if ll + 1 == lagmax {
-                break;
-            }
-            w[ll] = c;
-            let mut v = vec![0.0; ll];
-            for i in 0..ll {
-                v[ll - i - 1] = w[i];
-            }
-            for i in 0..ll {
-                w[i] -= c * v[i];
-            }
+    let lag = first_real(heap, values[1])?.trunc();
+    if !(1.0..=f64::from(i32::MAX)).contains(&lag) {
+        return Err(EvalError::TypeError("invalid pacf1 lag").into());
+    }
+    let lagmax = lag as usize;
+    let cor = reals_of_value(heap, values[0])?;
+    if lagmax >= cor.len() {
+        return Err(EvalError::TypeError("pacf1 correlation vector is too short").into());
+    }
+    heap.check_allocation(lagmax, 3 * size_of::<f64>())?;
+    let mut p = vec![0.; lagmax];
+    let mut w = vec![0.; lagmax];
+    let mut v = vec![0.; lagmax];
+    w[0] = cor[1];
+    p[0] = cor[1];
+    // stats/src/pacf.c:uni_pacf, with the same multiply-add
+    // contractions as the native acf0 accumulator.
+    for ll in 1..lagmax {
+        heap.check_numerical_limits()?;
+        let mut a = cor[ll + 1];
+        let mut b = 1.;
+        for i in 0..ll {
+            a = (-w[i]).mul_add(cor[ll - i], a);
+            b = (-w[i]).mul_add(cor[i + 1], b);
+        }
+        let c = a / b;
+        p[ll] = c;
+        if ll + 1 == lagmax {
+            break;
+        }
+        w[ll] = c;
+        v[..ll].copy_from_slice(&w[..ll]);
+        for (wi, rev) in w[..ll].iter_mut().zip(v[..ll].iter().rev()) {
+            *wi = (-c).mul_add(*rev, *wi);
         }
     }
     let out = heap.alloc(RObject::Real(p));

@@ -546,29 +546,61 @@ pub fn structure_primitive(
 ) -> EvalResult {
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
-    let mut positional: Vec<ValueId> = Vec::new();
-    let mut tagged: Vec<(String, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
-        match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => {
-                tagged.push((interner.symbol_name(*name).to_string(), value));
+    // structure(.Data, ...) matches the data operand before evaluating
+    // any attributes. In particular .Data can follow class or names.
+    let mut operands = raw_args_tagged(heap, args)
+        .into_iter()
+        .map(|(expr, tag)| (expr, pairlist_tag_text(heap, interner, tag)))
+        .collect::<Vec<_>>();
+    let exact = operands.iter().any(|(_, name)| name == ".Data");
+    let mut named = operands
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, name))| {
+            if exact {
+                name == ".Data"
+            } else {
+                !name.is_empty() && ".Data".starts_with(name.as_str())
             }
-            _ => positional.push(value),
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+        })
+        .map(|(i, _)| i);
+    let index = named
+        .next()
+        .or_else(|| operands.iter().position(|(_, name)| name.is_empty()));
+    if named.next().is_some() {
+        return Err(EvalError::TypeError(
+            "formal argument \".Data\" matched by multiple actual arguments",
+        )
+        .into());
     }
-    let mut object = match positional.first() {
-        Some(v) => *v,
-        None => return Err(EvalError::TypeError("structure requires input").into()),
+    let missing = EvalError::TypeError("argument \".Data\" is missing, with no default");
+    let Some(index) = index else {
+        return Err(missing.into());
     };
+    let (expr, _) = operands.remove(index);
+    if expr == ValueId::MISSING {
+        return Err(missing.into());
+    }
+    let value = eval(heap, interner, expr, caller_env)?;
+    let mut object = roots.protect(force_if_promise(heap, interner, value)?);
     if object == ValueId::NIL {
         return Err(EvalError::TypeError("attempt to set an attribute on NULL").into());
+    }
+    let mut tagged = Vec::with_capacity(operands.len());
+    for (expr, name) in operands {
+        let value = eval(heap, interner, expr, caller_env)?;
+        tagged.push((
+            name,
+            roots.protect(force_if_promise(heap, interner, value)?),
+        ));
+    }
+    if tagged.iter().any(|(name, _)| name.is_empty()) {
+        let message = if tagged.iter().all(|(name, _)| name.is_empty()) {
+            "attributes must be named"
+        } else {
+            "attempt to use zero-length variable name"
+        };
+        return Err(EvalError::TypeError(message).into());
     }
     // GNU's special-name discipline exactly as structure.R: the dotted
     // spellings map onto their attribute replacements with a deprecation
@@ -849,6 +881,21 @@ pub fn attrib_replacement(
             operands[1],
             coerce_class,
         )?);
+        if let Some(RObject::Symbol { name, .. }) = heap.object(operands[0])
+            && (operands[1] == ValueId::NIL || vector_length(heap, operands[1]) == Some(0))
+        {
+            let name = *name;
+            if coerce_class && interner.symbol_is_s4(name) {
+                let warning = if operands[1] == ValueId::NIL {
+                    "Setting class(x) to NULL;   result will no longer be an S4 object"
+                } else {
+                    "Setting class(x) to \"NA\" sets attribute to NULL; result will no longer be an S4 object"
+                };
+                signal_warning(heap, interner, warning, caller_env)?;
+            }
+            interner.set_symbol_s4(name, false);
+            return Ok(operands[0]);
+        }
         if coerce_class
             && let Some(result) =
                 basic_class_assignment(heap, interner, operands[0], operands[1], caller_env)?
@@ -1366,6 +1413,9 @@ pub fn attr_assign_primitive(
     if name == "names" {
         return names_attr_assign_core(heap, interner, x, value).map_err(RSignal::from);
     }
+    if name == "tsp" && value != ValueId::NIL {
+        return assign_time_parameters(heap, interner, x, value);
+    }
     if name == "dimnames" {
         return set_dimnames(heap, interner, x, value);
     }
@@ -1474,6 +1524,14 @@ pub fn attributes_assign_primitive(
             ))
             .into());
         }
+    }
+    if let Some(RObject::Symbol { name, .. }) = heap.object(operands[0]) {
+        if items.is_empty() {
+            interner.set_symbol_s4(*name, false);
+        } else if items.iter().any(|&item| item != ValueId::NIL) {
+            return Err(EvalError::TypeError("cannot set an attribute on a 'symbol'").into());
+        }
+        return Ok(operands[0]);
     }
     let mut object = copy_with_attrib(heap, interner, operands[0], "\0clearall", ValueId::NIL)
         .map_err(RSignal::from)?;
@@ -1999,50 +2057,48 @@ pub(super) fn tsp_assign_builtin(
         }
         return Ok(out);
     }
-    // GNU validates the time series parameters: numeric of length
-    // three, and frequency and ordering sane — NA and NaN slip
-    // through exactly as the oracle documents because their
-    // comparisons are never definitively true.
-    let numeric_vals: Option<Vec<f64>> = match heap.object(operands[1]) {
-        Some(RObject::Real(vals)) => Some(vals.clone()),
-        Some(RObject::Integer(vals)) => Some(
-            vals.iter()
-                .map(|&v| {
-                    if v == r_core::object::NA_INTEGER {
-                        f64::from_bits(r_core::object::NA_REAL_BITS)
-                    } else {
-                        v as f64
-                    }
-                })
-                .collect(),
-        ),
-        _ => None,
+    assign_time_parameters(heap, interner, operands[0], operands[1])
+}
+
+/// GNU checks the duration in time units, not in observations. The
+/// frequency may be fractional and the first dimension counts matrix rows.
+fn assign_time_parameters(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    value: ValueId,
+) -> EvalResult {
+    let invalid = EvalError::TypeError("'tsp' attribute must be numeric of length three");
+    let params = match heap.object(value) {
+        Some(RObject::Real(v)) if v.len() == 3 => v.clone(),
+        Some(RObject::Integer(v)) if v.len() == 3 && !is_factor(heap, interner, value) => v
+            .iter()
+            .map(|&n| {
+                if n == r_core::object::NA_INTEGER {
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
+                } else {
+                    f64::from(n)
+                }
+            })
+            .collect(),
+        _ => return Err(invalid.into()),
     };
-    let vals = match numeric_vals {
-        Some(v) if v.len() == 3 => v,
-        _ => {
-            return Err(EvalError::Condition(
-                "'tsp' attribute must be numeric of length three".to_string(),
-            )
-            .into());
-        }
-    };
-    let freq = vals[2];
-    let invalid_order = vals[0] > vals[1];
-    let invalid_freq = freq < 1.0;
-    if invalid_order || invalid_freq {
-        let freq_text = if freq.fract() == 0.0 && !freq.is_nan() {
-            format!("{}", freq as i64)
-        } else {
-            r_core::print::format_real(freq)
-        };
-        return Err(EvalError::Condition(format!(
-            "invalid time series parameters specified ({freq_text})"
-        ))
-        .into());
+    let frequency = params[2];
+    if frequency <= 0.0 {
+        return Err(EvalError::TypeError("invalid time series parameters specified (0)").into());
     }
-    let coerced = heap.alloc(RObject::Real(vals));
-    copy_with_attrib(heap, interner, operands[0], "tsp", coerced).map_err(RSignal::from)
+    let rows = dataframe::data_frame_column_rows(heap, interner, target);
+    if rows == 0 {
+        return Err(EvalError::TypeError("cannot assign 'tsp' to zero-length vector").into());
+    }
+    let eps = lookup_option(heap, interner, "ts.eps")
+        .and_then(|id| first_real(heap, id).ok())
+        .unwrap_or(1e-5);
+    if (params[1] - params[0] - (rows - 1) as f64 / frequency).abs() > eps {
+        return Err(EvalError::TypeError("invalid time series parameters specified (1)").into());
+    }
+    let coerced = heap.alloc(RObject::Real(params));
+    copy_with_attrib(heap, interner, target, "tsp", coerced).map_err(RSignal::from)
 }
 
 pub(super) fn setnames_builtin(

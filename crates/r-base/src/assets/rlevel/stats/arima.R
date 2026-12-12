@@ -298,6 +298,8 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
                   fixed = NULL, init = NULL, method = c("CSS-ML", "ML", "CSS"),
                   n.cond, SSinit = c("Gardner1980", "Rossignol2011"),
                   optim.method = "BFGS", optim.control = list(), kappa = 1e6) {
+    series <- deparse1(substitute(x))
+    if (NCOL(x) > 1L) stop("only implemented for univariate time series")
     method <- match.arg(method, c("CSS-ML", "ML", "CSS"))
     SSinit <- match.arg(SSinit)
     SS.G <- SSinit == "Gardner1980"
@@ -306,7 +308,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         seasonal$period <- frequency(x)
     arma <- as.integer(c(order[-2], seasonal$order[-2], seasonal$period, order[2], seasonal$order[2]))
     narma <- sum(arma[1:4])
-    xtsp <- attr(x, "tsp")
+    xtsp <- tsp(as.ts(x))
     n <- length(x)
     # Delta lattice exactly as the convolution arranges
     Delta <- 1
@@ -392,7 +394,6 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         optim.control$parscale <- parscale[mask]
     }
     coef <- as.double(fixed)
-    series <- "x"
     if (method == "CSS") {
         armaCSS <- function(pp) {
             par <- as.double(fixed)
@@ -532,13 +533,11 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     if (arma[4] > 0) nm <- c(nm, paste0("sma", 1:arma[4]))
     if (ncxreg > 0) nm <- c(nm, colnames(xreg))
     names(coef) <- nm
-    if (!is.null(attr(x, "tsp"))) {
-        attr(resid, "tsp") <- attr(x, "tsp")
-        attr(resid, "class") <- "ts"
-    }
+    tsp(resid) <- xtsp
+    class(resid) <- "ts"
     structure(list(coef = coef, sigma2 = sigma2, var.coef = var, mask = mask,
                    loglik = -0.5 * value, aic = aic, arma = arma,
-                   residuals = resid, series = series,
+                   residuals = resid, call = match.call(), series = series,
                    code = res$convergence, n.cond = ncond, nobs = n.used,
                    model = mod),
               class = "Arima")

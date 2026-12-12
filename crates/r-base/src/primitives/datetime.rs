@@ -31,11 +31,45 @@ fn posixlt_to_epochs_in_zone(
     interner: &mut SymbolInterner,
     value: ValueId,
     zone_name: &str,
+    caller_env: Option<ValueId>,
 ) -> Result<Option<Vec<f64>>, RSignal> {
-    let fields = match heap.object(value) {
+    let mut fields = match heap.object(value) {
         Some(RObject::List(f)) => f.clone(),
         _ => return Ok(None),
     };
+    // valid_POSIXlt in datetime.c converts fields 2 through 9 to
+    // integer before mktime. Coercion may enter a warning handler.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    if let Some(env) = caller_env
+        && is_posixlt_classed(heap, interner, value)
+    {
+        for &field in &fields {
+            roots.protect(field);
+        }
+        let mut method_call = None;
+        for field in fields.iter_mut().take(9).skip(1) {
+            if let Some(RObject::Real(v)) = heap.object(*field) {
+                heap.check_allocation(v.len(), size_of::<i32>())?;
+                let call = *method_call.get_or_insert_with(|| {
+                    let current = heap.eval.primitive_call;
+                    roots.protect(r_core::eval::rewrite_call_head(
+                        heap,
+                        interner,
+                        current,
+                        "as.POSIXct.POSIXlt",
+                    ))
+                });
+                *field = roots.protect(coercion::coerce_integer_at(
+                    heap,
+                    interner,
+                    *field,
+                    env,
+                    Some(call),
+                )?);
+            }
+        }
+    }
     let names_attr = get_attrib(heap, interner, value, "names").unwrap_or(ValueId::NIL);
     let names: Vec<String> = match heap.object(names_attr) {
         Some(RObject::String(vals)) => vals
@@ -46,9 +80,10 @@ fn posixlt_to_epochs_in_zone(
     };
     let comp = |key: &str| -> Option<Vec<f64>> {
         let idx = names.iter().position(|n| n == key)?;
-        if let Some(RObject::Real(vals)) = heap.object(fields[idx]) {
+        let id = *fields.get(idx)?;
+        if let Some(RObject::Real(vals)) = heap.object(id) {
             Some(vals.clone())
-        } else if let Some(RObject::Integer(vals)) = heap.object(fields[idx]) {
+        } else if let Some(RObject::Integer(vals)) = heap.object(id) {
             Some(vals.iter().map(|&v| v as f64).collect())
         } else {
             None
@@ -99,29 +134,38 @@ fn posixlt_to_epochs_in_zone(
                 let mday = at(&mdays, i);
                 let hour = at(&hours, i);
                 let min = at(&mins, i);
-                let na_cast = r_core::object::NA_INTEGER as f64;
                 if !sec.is_finite() {
                     out.push(sec);
                     continue;
                 }
-                if !yr.is_finite()
-                    || !mon.is_finite()
-                    || !mday.is_finite()
-                    || !hour.is_finite()
-                    || !min.is_finite()
-                    || yr == na_cast
-                    || mon == na_cast
-                    || mday == na_cast
-                    || hour == na_cast
-                    || min == na_cast
+                // Arithmetic and sequence conversion can receive raw real
+                // components directly. Bound all fields before casting or
+                // normalizing months and days, including integer NA.
+                if ![yr, mon, mday, hour, min]
+                    .iter()
+                    .all(|x| x.abs() < 2147483648.0)
                 {
                     out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                     continue;
                 }
-                // GNU's internal tzcode mktime00 checks tm_year + 1900 against
-                // 32-bit INT_MIN..=INT_MAX (PR#19038) and returns NA on overflow.
+                // validate_tm limits day normalization after carrying the
+                // clock into the day field. A leap second does not carry.
+                let extra_minutes = if (0.0..61.0).contains(&sec) {
+                    0
+                } else {
+                    (sec.floor() as i64).div_euclid(60)
+                };
+                let extra_hours = (min as i64 + extra_minutes).div_euclid(60);
+                let adjusted_day = mday as i64 + (hour as i64 + extra_hours).div_euclid(24);
+                if !(-1_000_000..=1_000_000).contains(&adjusted_day) {
+                    out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                    continue;
+                }
+                // PR#19038: GNU's glibc path accepts an integer tm_year
+                // even when the civil year needs more than 32 bits.
+                // Internal tzcode also requires tm_year + 1900 to fit.
                 let year1900 = yr as i64;
-                if !(i32::MIN as i64..=i32::MAX as i64).contains(&(year1900 + 1900)) {
+                if !crate::strptime::GLIBC_TIME && year1900 + 1900 > i64::from(i32::MAX) {
                     out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                     continue;
                 }
@@ -171,7 +215,7 @@ pub fn posixlt_to_epochs(
         .and_then(|zones| zones.into_iter().next())
         .filter(|zone| !zone.is_empty())
         .unwrap_or_else(|| "UTC".to_string());
-    posixlt_to_epochs_in_zone(heap, interner, value, &zone_name)
+    posixlt_to_epochs_in_zone(heap, interner, value, &zone_name, None)
 }
 
 /// Whether the object carries POSIXlt in its class vector exactly as the
@@ -1234,7 +1278,7 @@ pub(super) fn as_posixct_builtin(
     // governs the seasonal reading.
     let posixlt_seconds: Option<Vec<f64>> = if matches!(heap.object(input), Some(RObject::List(_)))
     {
-        posixlt_to_epochs_in_zone(heap, interner, input, &conv_zone)?
+        posixlt_to_epochs_in_zone(heap, interner, input, &conv_zone, Some(caller_env))?
     } else {
         None
     };

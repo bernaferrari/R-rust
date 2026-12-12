@@ -10,4 +10,9 @@ fn machine_long_double_agrees_with_numerical_precision() {
         "stopifnot(identical(.Machine$sizeof.longdouble,8L), is.null(.Machine$longdouble.digits))"
     };
     session.eval_script(checks).unwrap();
+    session
+        .eval_script(
+            "stopifnot(unname(capabilities('long.double')) == !is.null(.Machine$longdouble.digits))",
+        )
+        .unwrap();
 }

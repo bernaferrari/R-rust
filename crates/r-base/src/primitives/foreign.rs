@@ -2360,12 +2360,28 @@ pub fn foreign_interface_stub(
         let first_value = eval(heap, interner, raw[0], caller_env)?;
         let first = force_if_promise(heap, interner, first_value)?;
         if let Some(registration) = native_registration_of(heap, first) {
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(first);
+            roots.protect(args);
+            roots.protect(caller_env);
             let mut values = Vec::new();
             for expr in &raw[1..] {
                 let value = eval(heap, interner, *expr, caller_env)?;
-                values.push(force_if_promise(heap, interner, value)?);
+                let value = force_if_promise(heap, interner, value)?;
+                roots.protect(value);
+                values.push(value);
             }
             return match (registration.package, registration.symbol) {
+                ("grDevices", "contourLines") => {
+                    if values.len() != 4 {
+                        return Err(incorrect_foreign_count(
+                            registration.symbol,
+                            values.len(),
+                            4,
+                        ));
+                    }
+                    super::contour_grid(heap, interner, &values, caller_env, false)
+                }
                 ("graphics", "C_plot_new") => {
                     if !values.is_empty() {
                         return Err(incorrect_foreign_count(

@@ -771,6 +771,16 @@ fn contour_external_graphics(
     if args.len() < 12 {
         return Err(EvalError::Condition("too few arguments".into()).into());
     }
+    contour_grid(heap, interner, &args, caller_env, true)
+}
+
+fn contour_grid(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: &[ValueId],
+    caller_env: ValueId,
+    draw: bool,
+) -> EvalResult {
     let mut numbers = |value| -> Result<Vec<f64>, RSignal> {
         if value == ValueId::NIL {
             return Ok(Vec::new());
@@ -780,49 +790,80 @@ fn contour_external_graphics(
     };
     let x = numbers(args[0])?;
     let y = numbers(args[1])?;
+    let z = numbers(args[2])?;
     let levels = numbers(args[3])?;
-    if !(1..=3).contains(&first_as_integer(heap, args[7])) {
-        return Err(EvalError::Condition("invalid 'method' value".into()).into());
-    }
-    if x.len() < 2 || y.len() < 2 {
-        return Err(EvalError::Condition("insufficient 'x' or 'y' values".into()).into());
-    }
-    let dim = get_attrib(heap, interner, args[2], "dim");
-    if !matches!(dim.and_then(|v| heap.object(v)), Some(RObject::Integer(d))
-        if d.len() == 2 && d[0] as usize == x.len() && d[1] as usize == y.len())
-    {
+    if x.len().checked_mul(y.len()) != Some(z.len()) {
         return Err(EvalError::Condition("dimension mismatch".into()).into());
     }
-    if levels.is_empty() {
-        return Err(EvalError::Condition("no 'levels'".into()).into());
-    }
-    for (axis, values) in [("x", x), ("y", y)] {
-        let mut previous = f64::NEG_INFINITY;
-        for value in values {
-            if !value.is_finite() {
-                return Err(EvalError::Condition(format!("missing '{axis}' values")).into());
+    if draw {
+        if !(1..=3).contains(&first_as_integer(heap, args[7])) {
+            return Err(EvalError::Condition("invalid 'method' value".into()).into());
+        }
+        if x.len() < 2 || y.len() < 2 {
+            return Err(EvalError::Condition("insufficient 'x' or 'y' values".into()).into());
+        }
+        let dim = get_attrib(heap, interner, args[2], "dim");
+        if !matches!(dim.and_then(|v| heap.object(v)), Some(RObject::Integer(d))
+        if d.len() == 2 && d[0] as usize == x.len() && d[1] as usize == y.len())
+        {
+            return Err(EvalError::Condition("dimension mismatch".into()).into());
+        }
+        if levels.is_empty() {
+            return Err(EvalError::Condition("no 'levels'".into()).into());
+        }
+        for (axis, values) in [("x", &x), ("y", &y)] {
+            let mut previous = f64::NEG_INFINITY;
+            for &value in values {
+                if !value.is_finite() {
+                    return Err(EvalError::Condition(format!("missing '{axis}' values")).into());
+                }
+                if value < previous {
+                    return Err(EvalError::Condition(format!(
+                        "increasing '{axis}' values expected"
+                    ))
+                    .into());
+                }
+                previous = value;
             }
-            if value < previous {
-                return Err(
-                    EvalError::Condition(format!("increasing '{axis}' values expected")).into(),
-                );
+        }
+        for (index, level) in levels.iter().enumerate() {
+            if !level.is_finite() {
+                let sign = if level.is_sign_negative() { "-" } else { "" };
+                let kind = if level.is_nan() { "nan" } else { "inf" };
+                return Err(EvalError::Condition(format!(
+                    "non-finite level values: levels[{}] = {sign}{kind}",
+                    index + 1
+                ))
+                .into());
             }
-            previous = value;
         }
     }
-    for (index, level) in levels.iter().enumerate() {
-        if !level.is_finite() {
-            let sign = if level.is_sign_negative() { "-" } else { "" };
-            let kind = if level.is_nan() { "nan" } else { "inf" };
-            return Err(EvalError::Condition(format!(
-                "non-finite level values: levels[{}] = {sign}{kind}",
-                index + 1
-            ))
-            .into());
+    let max_segments = lookup_option(heap, interner, "max.contour.segments")
+        .map(|v| first_as_integer(heap, v))
+        .filter(|&v| v > 0)
+        .unwrap_or(25000) as usize;
+    let grid = r_graphics::ContourGrid {
+        x,
+        y,
+        z,
+        levels,
+        max_segments,
+    };
+    let atom = match grid.check_range() {
+        Ok(atom) => atom,
+        Err(message) => {
+            conditions::signal_warning(heap, interner, message, caller_env)?;
+            return Ok(ValueId::NIL);
         }
+    };
+    let warn = |heap: &mut Heap, interner: &mut SymbolInterner, message: &str| {
+        conditions::signal_warning(heap, interner, message, caller_env)
+    };
+    if draw {
+        grid.draw(heap, interner, atom, args, warn)
+    } else {
+        grid.lines(heap, interner, atom, warn)
     }
-    heap.eval.visible = false;
-    Ok(ValueId::NIL)
 }
 
 fn persp_external_graphics(
@@ -2072,49 +2113,9 @@ fn call_primitive_cold(
                                     );
                                 }
                                 "setS4Object" => {
-                                    let v = eval_args(heap, interner, inner_args, caller_env, 3)?;
-                                    let flag = gnu_boolean_scalar(heap, interner, v[1])?;
-                                    if heap.get(v[0]).is_some_and(|s| s.flags.s4) == flag {
-                                        return Ok(v[0]);
-                                    }
-                                    let complete = first_real(heap, v[2])? as i32;
-                                    let mut result = v[0];
-                                    if !flag && complete != 0 {
-                                        if matches!(heap.object(result), Some(RObject::S4Object)) {
-                                            if let Some(data) =
-                                                get_attrib(heap, interner, result, ".Data").or_else(
-                                                    || get_attrib(heap, interner, result, ".xData"),
-                                                )
-                                            {
-                                                return Ok(data);
-                                            }
-                                            if complete == 1 {
-                                                return Err(EvalError::TypeError("object does not correspond to a valid S3 object").into());
-                                            }
-                                            return Ok(result);
-                                        }
-                                        let class = get_attrib(heap, interner, result, ".S3Class")
-                                            .unwrap_or(ValueId::NIL);
-                                        result = copy_with_attrib(
-                                            heap, interner, result, "class", class,
-                                        )?;
-                                        result = copy_with_attrib(
-                                            heap,
-                                            interner,
-                                            result,
-                                            ".S3Class",
-                                            ValueId::NIL,
-                                        )?;
-                                    } else {
-                                        let (body, attrib) = heap
-                                            .get(result)
-                                            .map(|s| (s.body.clone(), s.attrib))
-                                            .ok_or(EvalError::TypeError("invalid object"))?;
-                                        result = heap.alloc(body);
-                                        heap.get_mut(result).unwrap().attrib = attrib;
-                                    }
-                                    heap.get_mut(result).unwrap().flags.s4 = flag;
-                                    return Ok(result);
+                                    return s4::set_s4_object(
+                                        heap, interner, inner_args, caller_env,
+                                    );
                                 }
                                 "stop" => {
                                     return conditions::stop_builtin(
@@ -3063,7 +3064,7 @@ fn call_primitive_cold(
         IS_S4_TEST => {
             // GNU's isS4 reads only the object-level S4 bit (IS_S4_OBJECT).
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let is_s4 = heap.get(operands[0]).is_some_and(|s| s.flags.s4);
+            let is_s4 = s4::has_s4_marker(heap, interner, operands[0]);
             Ok(heap.alloc(RObject::Logical(vec![is_s4 as i32])))
         }
         NARGS => {

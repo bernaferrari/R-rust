@@ -934,35 +934,13 @@ enum Tail {
     },
 }
 
-const GLIBC_TIME: bool = cfg!(all(target_os = "linux", target_env = "gnu"));
+pub(crate) const GLIBC_TIME: bool = cfg!(all(target_os = "linux", target_env = "gnu"));
 
+// All targets use the same pinned TZif data. Negative DST rules keep
+// the standard/daylight assignments in the footer, including Dublin's
+// standard summer time and winter GMT.
 fn zone_tail(zone: &str) -> Option<Tail> {
-    let tail = zone_table(zone)?.1;
-    Some(if GLIBC_TIME { linux_tail(tail) } else { tail })
-}
-
-// The Linux oracle's rearguard data labels winter as standard time.
-// Swap both transitions and abbreviations for negative-DST rules so
-// localtime and mktime still agree on each instant.
-fn linux_tail(tail: Tail) -> Tail {
-    match tail {
-        Tail::Seasonal {
-            std,
-            dst,
-            std_ab,
-            dst_ab,
-            start,
-            end,
-        } if dst < std => Tail::Seasonal {
-            std: dst,
-            dst: std,
-            std_ab: dst_ab,
-            dst_ab: std_ab,
-            start: end,
-            end: start,
-        },
-        _ => tail,
-    }
+    zone_table(zone).map(|row| row.1)
 }
 
 fn tail_era_at(tail: &Tail, epoch: f64) -> (i32, &'static str, bool) {
@@ -998,8 +976,7 @@ fn tail_era_at(tail: &Tail, epoch: f64) -> (i32, &'static str, bool) {
 /// after the last recorded transition.
 fn table_era_at(zone: &str, epoch: f64) -> Option<(i32, &'static str, bool)> {
     let (eras, tail) = zone_table(zone)?;
-    let tail = if GLIBC_TIME { linux_tail(*tail) } else { *tail };
-    Some(era_at(eras, tail, epoch))
+    Some(era_at(eras, *tail, epoch))
 }
 
 fn era_at(eras: &[TzEra], tail: Tail, epoch: f64) -> (i32, &'static str, bool) {
@@ -1117,10 +1094,9 @@ fn glibc_offset_for_hint(zone: &str, instant: f64, offset: f64, isdst: i64) -> f
     if isdst < 0 || exact_scalar_zero_zone(zone) {
         return offset;
     }
-    let Some((eras, tail)) = zone_table(zone) else {
+    let Some(&(eras, tail)) = zone_table(zone) else {
         return offset;
     };
-    let tail = linux_tail(*tail);
     let daylight = isdst > 0;
     if era_at(eras, tail, instant).2 == daylight {
         return offset;
@@ -1514,8 +1490,8 @@ mod tests {
         // from the pinned upstream datetime3.R Linux run.
         for (zone, date, hint, observed, requested) in [
             ("Pacific/Auckland", (2000, 2, 29), 0, 46_800, 43_200),
-            ("Europe/Dublin", (2000, 2, 29), 0, 0, 0),
-            ("Europe/Dublin", (2001, 4, 1), 0, 3_600, 0),
+            ("Europe/Dublin", (2000, 2, 29), 0, 0, 3_600),
+            ("Europe/Dublin", (2001, 4, 1), 0, 3_600, 3_600),
             ("Europe/Vienna", (2001, 4, 1), 0, 7_200, 3_600),
             ("Europe/Kyiv", (2001, 4, 1), 0, 10_800, 7_200),
             ("Europe/Moscow", (2001, 4, 1), 0, 14_400, 10_800),

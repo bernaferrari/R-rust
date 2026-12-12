@@ -8,6 +8,18 @@ fn balance_posixlt_tz_tables_seq_and_strptime_match_gnu() {
     let output = session
         .eval_script(
             r#"
+## GNU datetime2.R and datetime4.R branch on the actual implementation.
+## The internal timezone tables leave a blank DST abbreviation in zones
+## with no DST history, and retain a historic abbreviation where one exists.
+stopifnot(identical(sessionInfo()[["tzcode_type"]], "internal"))
+kir <- strptime("2022-07-01", "%Y-%m-%d", tz = "Pacific/Kiritimati")
+stopifnot(identical(attr(kir, "tzone"), c("Pacific/Kiritimati", "+14", "   ")),
+          identical(kir$zone, "+14"), identical(kir$isdst, 0L))
+lib <- strptime("1971-01-01", "%Y-%m-%d", tz = "Africa/Monrovia")
+lt <- as.POSIXlt(as.POSIXct(lib))
+stopifnot(identical(attr(lt, "tzone"), c("Africa/Monrovia", "GMT", "   ")),
+          identical(lt$zone, "MMT"), identical(lt$gmtoff, -2670L))
+
 ## 1. Pacific/Fiji and historical/tail tz tables
 x4 <- strptime("2022-07-01", "%Y-%m-%d", tz = "Pacific/Fiji")
 stopifnot(identical(attr(x4, "tzone"), c("Pacific/Fiji", "+12", "+13")))
@@ -94,6 +106,98 @@ fn day_of_year_without_year_fills_calendar_fields() {
         leap <- strptime(c("2024-060","2025-060","2024-366"),"%Y-%j",tz="UTC")
         stopifnot(identical(leap$mon,c(1L,2L,11L)),identical(leap$mday,c(29L,1L,31L)))
     "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn pinned_negative_dst_and_posixlt_year_limits() {
+    let mut session = Session::new();
+    // CI uses GNU zoneinfo 2026c on both the system and internal paths.
+    let profile = if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        "glibc <- TRUE"
+    } else {
+        "glibc <- FALSE"
+    };
+    session.eval_script(profile).unwrap();
+    session
+        .eval_script(
+            r#"
+d <- as.Date(c("2000-02-29","2001-04-01"))
+ct <- as.POSIXct(d, tz="Europe/Dublin")
+lt <- as.POSIXlt(ct)
+stopifnot(identical(lt$isdst,c(1L,0L)), identical(lt$gmtoff,c(0L,3600L)),
+          identical(attr(lt,"tzone"),c("Europe/Dublin","IST","GMT")),
+          identical(as.POSIXct(lt),ct))
+midnight <- as.POSIXlt(d, tz="Europe/Dublin")
+delta <- as.numeric(as.POSIXct(midnight)) - as.numeric(ct)
+x <- as.POSIXlt(c("1900-01-01", "1900-01-01"), tz="UTC")
+x$year <- .Machine$integer.max - (1901:1899)
+instants <- as.vector(as.POSIXct(x))
+stopifnot(identical(instants,as.vector(as.POSIXct(x,tz="Etc/UTC"))),
+          identical(instants[1:2], c(67767976170460800,67767976201996800)))
+if (glibc) {
+    stopifnot(identical(delta,c(-3600,-3600)),instants[3] == 67767976233532800,
+              identical(diff(instants), c(31536000,31536000)))
+} else {
+    stopifnot(identical(delta,c(0,-3600)),is.na(instants[3]))
+}
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn oversized_posixlt_fields_warn_before_calendar_arithmetic() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- as.POSIXlt("2000-01-01",tz="UTC")
+check <- function(x, expected) {
+    msg <- NULL
+    y <- withCallingHandlers(as.numeric(as.POSIXct(x)), warning=function(w) {
+        msg <<- conditionMessage(w)
+        gc()
+        invokeRestart("muffleWarning")
+    })
+    stopifnot(identical(msg, "NAs introduced by coercion to integer range"),
+              identical(y, expected))
+}
+x$mon <- c(1e30,-1e30,0.5,1)
+check(x,c(NA_real_,NA_real_,946684800,949363200))
+x$mon <- 0L
+x$mday <- c(1e30,-1e30,1,1000001,1000000)
+check(x,c(NA_real_,NA_real_,946684800,NA_real_,87346598400))
+x$mday <- 1L
+x$year <- c(1e30,-1e30,100,101)
+check(x,c(NA_real_,NA_real_,946684800,978307200))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn posixlt_range_warnings_report_the_method_and_original_arguments() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- as.POSIXlt("2000-01-01",tz="UTC")
+x$mon <- c(1e30,-1e30,0.5,1)
+x$mday <- 1e30
+f <- as.POSIXct
+check <- function(expr, expected) {
+    calls <- list()
+    withCallingHandlers(invisible(expr),warning=function(w) {
+        gc()
+        calls <<- c(calls, list(conditionCall(w)))
+        invokeRestart("muffleWarning")
+    })
+    stopifnot(identical(calls,list(expected,expected)))
+}
+check(as.numeric(as.POSIXct(x)), quote(as.POSIXct.POSIXlt(x)))
+check(f(tz="Etc/UTC",x=x), quote(as.POSIXct.POSIXlt(tz="Etc/UTC",x=x)))
+check(base::as.POSIXct(x), quote(as.POSIXct.POSIXlt(x)))
+"#,
         )
         .unwrap();
 }

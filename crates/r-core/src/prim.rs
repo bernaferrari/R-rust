@@ -261,6 +261,14 @@ pub fn copy_with_attrib(
             ))
         };
     }
+    if matches!(heap.object(obj), Some(RObject::Symbol { .. })) {
+        if attr_value == ValueId::NIL {
+            return Ok(obj);
+        }
+        return Err(EvalError::TypeError(
+            "cannot set an attribute on a 'symbol'",
+        ));
+    }
     let body = heap
         .object(obj)
         .cloned()

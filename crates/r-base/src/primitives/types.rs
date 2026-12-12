@@ -647,6 +647,7 @@ pub(super) fn type_name(heap: &Heap, value: ValueId) -> &'static str {
         // GNU's BCODESXP answers "bytecode" exactly as the compiler
         // package's compiledness probe arranges.
         Some(RObject::Bytecode(_)) => "bytecode",
+        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => "object",
         Some(RObject::S4Object) => "S4",
         Some(RObject::External(_)) => "externalptr",
         Some(RObject::WeakRef { .. }) => "weakref",

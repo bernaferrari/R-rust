@@ -8,7 +8,7 @@ pub(super) struct ArgumentMatches {
 }
 
 pub(super) fn match_arguments(
-    heap: &Heap,
+    heap: &mut Heap,
     interner: &mut SymbolInterner,
     formal_list: &[(SymId, ValueId)],
     arg_list: &[(Option<SymId>, ValueId)],
@@ -113,32 +113,26 @@ pub(super) fn match_arguments(
     // several, named entries rendering tag = deparsed-expression exactly
     // as the deparse arrangement arranges.
     if dots_position.is_none() {
-        let leftover: Vec<String> = arg_list
+        let leftover: Vec<_> = arg_list
             .iter()
-            .enumerate()
-            .filter(|(index, _)| used_args[*index] == 0)
-            .map(|(_, (name, expr))| {
-                // Forwarded promises deparse through their underlying
-                // syntax exactly as GNU's error rendering arranges.
-                let mut syntax = *expr;
-                while let Some(RObject::Promise { expr: inner, .. }) = heap.object(syntax) {
-                    syntax = *inner;
-                }
-                let deparsed = crate::print::deparse(heap, interner, syntax);
-                match name {
-                    Some(sym) => format!("{} = {}", interner.symbol_name(*sym), deparsed),
-                    None => deparsed,
-                }
-            })
+            .zip(&used_args)
+            .filter(|(_, used)| **used == 0)
+            .map(|(&(tag, expr), _)| (tag, expression(heap, expr)))
             .collect();
         if !leftover.is_empty() {
+            // GNU match.c runs deparse1line on the whole pairlist, not
+            // each operand. The initial "pairlist" counts toward the
+            // 500-column cutoff even though the message starts at '('.
+            let unused = pairlist(heap, &leftover);
+            let text =
+                crate::print::try_deparse_with_width_control(heap, interner, unused, true, 500, 0)?;
+            let args = &text[text.find('(').unwrap_or(0)..];
             let word = if leftover.len() == 1 {
                 "unused argument"
             } else {
                 "unused arguments"
             };
-            let message = format!("{} ({})", word, leftover.join(", "));
-            return Err(RSignal::Error(EvalError::Condition(message)));
+            return Err(EvalError::Condition(format!("{word} {args}")).into());
         }
     }
 
@@ -151,7 +145,7 @@ pub(super) fn match_arguments(
 
 /// Match arguments to fixed formal names before evaluating any of them.
 pub fn match_fixed_arguments<const N: usize>(
-    heap: &Heap,
+    heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     names: [&str; N],

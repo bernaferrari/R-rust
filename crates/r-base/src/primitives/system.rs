@@ -1847,7 +1847,7 @@ pub(super) fn capabilities_builtin(
         ("profmem", false),
         ("cairo", false),
         ("ICU", true),
-        ("long.double", true),
+        ("long.double", r_core::support::extended::USE_EXTENDED),
         ("libcurl", true),
     ];
     let what = eval_args_up_to(heap, interner, args, caller_env, 1)?

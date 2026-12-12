@@ -104,14 +104,26 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
             }
         }
     } else if (drop.unused.levels) {
-        for (nm in names(d)) {
-            x <- d[[nm]]
-            if (is.factor(x) && length(unique(x[!is.na(x)])) < length(levels(x)))
-                d[[nm]] <- x[, drop = TRUE]
-        }
+        d <- .drop_unused_frame_levels(d)
     }
     attr(formula, "dataClasses") <- vapply(d, .MFclass, "")
     attr(d, "terms") <- formula
     d
 }
 model.frame <- function(formula, ...) UseMethod("model.frame")
+
+# lm requests drop.unused.levels after subsetting and na.action. Keep
+# its model-frame path and model.frame.default in sync.
+.drop_unused_frame_levels <- function(data) {
+    for (nm in names(data)) {
+        x <- data[[nm]]
+        if (is.factor(x) && length(unique(x[!is.na(x)])) < length(levels(x))) {
+            ctr <- attr(x, "contrasts")
+            data[[nm]] <- x[, drop = TRUE]
+            if (!identical(attr(data[[nm]], "contrasts"), ctr))
+                warning(gettextf("contrasts dropped from factor %s due to missing levels",
+                                 nm), domain = NA, call. = FALSE)
+        }
+    }
+    data
+}

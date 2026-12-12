@@ -79,6 +79,7 @@ const LATIN1_MASK: u32 = 1 << 2;
 const UTF8_MASK: u32 = 1 << 3;
 const ASCII_MASK: u32 = 1 << 6;
 const S4_OBJECT_LEVS: u32 = 1 << 4;
+const S4_OBJECT_BIT: u32 = S4_OBJECT_LEVS << 12;
 
 /// The R version the writer claims — the runtime's own compatibility
 /// version exactly as R.version arranges, packed as GNU's R_VERSION:
@@ -499,8 +500,13 @@ impl<'h, 'i> Writer<'h, 'i> {
 
     /// GNU base ALTREP info is a three-cell pairlist. Its two symbols
     /// share reference indexes with ordinary symbols elsewhere in the graph.
-    fn write_integer_sequence(&mut self, sequence: &crate::altrep::CompactSeq, attrib: ValueId) {
-        self.out_int(ALTREP_SXP as i32);
+    fn write_integer_sequence(
+        &mut self,
+        sequence: &crate::altrep::CompactSeq,
+        attrib: ValueId,
+        flags: u32,
+    ) {
+        self.out_int((ALTREP_SXP | flags) as i32);
         for name in ["compact_intseq", "base"] {
             self.out_int(LISTSXP as i32);
             self.write_symbol_name(name);
@@ -593,6 +599,14 @@ impl<'h, 'i> Writer<'h, 'i> {
                 return;
             };
             let attrib = slot.attrib;
+            let hasattr = attrib != ValueId::NIL;
+            // The S4 marker is bit 4 of the gp word, independent of both
+            // the storage type and the presence of a class attribute.
+            // Reference tokens, symbols and environments bypass this path.
+            let mut flags = if slot.flags.s4 { S4_OBJECT_BIT } else { 0 };
+            if hasattr && self.has_class_attrib(attrib) {
+                flags |= IS_OBJECT_BIT;
+            }
             if self.version == 3 {
                 let sequence = match &slot.body {
                     RObject::Altrep(provider) => provider.compact_integer_sequence().cloned(),
@@ -612,12 +626,15 @@ impl<'h, 'i> Writer<'h, 'i> {
                     _ => None,
                 };
                 if let Some(sequence) = sequence {
-                    self.write_integer_sequence(&sequence, attrib);
+                    self.write_integer_sequence(&sequence, attrib, flags);
                     return;
                 }
             }
-            let hasattr = attrib != ValueId::NIL;
-            let obj_bit = hasattr && self.has_class_attrib(attrib);
+            // ALTREP always writes its own attribute item. All other
+            // regular nodes use the optional attribute bit.
+            if hasattr {
+                flags |= HAS_ATTR_BIT;
+            }
             // ALTREP materializes dense exactly as GNU's version-2
             // degradation — the honest content crossing wherever custom
             // ALTREP metadata is unavailable.
@@ -657,13 +674,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                         LISTSXP
                     };
                     let hastag = *tag != ValueId::NIL;
-                    let mut flags = type_num;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
+                    flags |= type_num;
                     if hastag {
                         flags |= HAS_TAG_BIT;
                     }
@@ -682,14 +693,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     // Closures always carry the tag bit exactly as GNU —
                     // the tag slot channels the environment through the
                     // shared pairlist machinery.
-                    let mut flags = CLOSXP | HAS_TAG_BIT;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((CLOSXP | HAS_TAG_BIT | flags) as i32);
                     // A deserialized compiled closure keeps the source
                     // expression in its body slot and the original BCODESXP
                     // in the compiled-body side table. GNU's BODY
@@ -713,10 +717,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     // the tag slot carries the environment, car the
                     // value, cdr the expression.
                     let hastag = *env != ValueId::NIL;
-                    let mut flags = PROMSXP;
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
+                    flags |= PROMSXP;
                     if hastag {
                         flags |= HAS_TAG_BIT;
                     }
@@ -732,21 +733,14 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::Cdr(expr);
                 }
                 RObject::Primitive(id) => {
-                    self.out_int(BUILTINSXP as i32);
+                    self.out_int((BUILTINSXP | flags) as i32);
                     let name = (self.prim_name)(*id).unwrap_or_default();
                     self.out_int(name.len() as i32);
                     self.out_string(name.as_bytes());
-                    return;
+                    step = ChainStep::None;
                 }
                 RObject::Logical(items) => {
-                    let mut flags = LGLSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((LGLSXP | flags) as i32);
                     self.write_length(items.len());
                     for item in items {
                         self.out_int(*item);
@@ -754,14 +748,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::None;
                 }
                 RObject::Integer(items) => {
-                    let mut flags = INTSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((INTSXP | flags) as i32);
                     self.write_length(items.len());
                     for item in items {
                         self.out_int(*item);
@@ -769,14 +756,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::None;
                 }
                 RObject::Real(items) => {
-                    let mut flags = REALSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((REALSXP | flags) as i32);
                     self.write_length(items.len());
                     for item in items {
                         self.out_real(*item);
@@ -784,14 +764,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::None;
                 }
                 RObject::Complex(items) => {
-                    let mut flags = CPLXSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((CPLXSXP | flags) as i32);
                     self.write_length(items.len());
                     for item in items {
                         self.out_real(item.r);
@@ -800,14 +773,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::None;
                 }
                 RObject::String(items) => {
-                    let mut flags = STRSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((STRSXP | flags) as i32);
                     self.write_length(items.len());
                     let items = items.clone();
                     for item in items {
@@ -816,14 +782,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::None;
                 }
                 RObject::Raw(items) => {
-                    let mut flags = RAWSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((RAWSXP | flags) as i32);
                     self.write_length(items.len());
                     for item in items {
                         self.out_byte(*item);
@@ -836,14 +795,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     } else {
                         VECSXP
                     };
-                    let mut flags = type_num;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((type_num | flags) as i32);
                     self.write_length(items.len());
                     let items = items.clone();
                     for item in items {
@@ -852,14 +804,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     step = ChainStep::None;
                 }
                 RObject::Bytecode(chunk) => {
-                    let mut flags = BCODESXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((BCODESXP | flags) as i32);
                     let chunk = chunk.clone();
                     self.write_bc(&chunk);
                     step = ChainStep::None;
@@ -869,14 +814,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                         self.out_int(NILVALUE_SXP as i32);
                         return;
                     };
-                    let mut flags = EXTPTRSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((EXTPTRSXP | flags) as i32);
                     let (protected, tag) = (pointer.protected, pointer.tag);
                     self.write_item(protected);
                     self.write_item(tag);
@@ -885,25 +823,11 @@ impl<'h, 'i> Writer<'h, 'i> {
                 RObject::WeakRef { .. } => {
                     // GNU serializes only the weakref shell; key, value and
                     // finalizer deliberately do not cross the wire.
-                    let mut flags = WEAKREFSXP;
-                    if obj_bit {
-                        flags |= IS_OBJECT_BIT;
-                    }
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((WEAKREFSXP | flags) as i32);
                     step = ChainStep::None;
                 }
                 RObject::S4Object => {
-                    // The S4 object bit in the levels exactly as GNU
-                    // serializes S4 objects — attribute slots carry
-                    // everything else.
-                    let mut flags = S4SXP | (S4_OBJECT_LEVS << 12) | IS_OBJECT_BIT;
-                    if hasattr {
-                        flags |= HAS_ATTR_BIT;
-                    }
-                    self.out_int(flags as i32);
+                    self.out_int((S4SXP | flags) as i32);
                     step = ChainStep::None;
                 }
                 _ => {
@@ -1631,7 +1555,6 @@ fn read_item(
     read_item_with_flags(heap, interner, reader, default_env, prim_lookup, flags)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_item_with_flags(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1640,7 +1563,7 @@ fn read_item_with_flags(
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
     flags: u32,
 ) -> Option<Item> {
-    let (type_num, levs, _obj, hasattr, hastag) = unpack_flags(flags);
+    let (type_num, levs, _obj, hasattr, _) = unpack_flags(flags);
     match type_num {
         NILVALUE_SXP => return Some(Item::Object(ValueId::NIL)),
         EMPTYENV_SXP => return Some(Item::Object(ValueId::EMPTY_ENV)),
@@ -1735,26 +1658,15 @@ fn read_item_with_flags(
             return Some(Item::Object(id));
         }
         LISTSXP | LANGSXP | CLOSXP | PROMSXP | DOTSXP => {
-            return read_chain(
-                heap,
-                interner,
-                reader,
-                default_env,
-                prim_lookup,
-                type_num,
-                hasattr,
-                hastag,
-            )
-            .map(Item::Object);
+            return read_chain(heap, interner, reader, default_env, prim_lookup, flags)
+                .map(Item::Object);
         }
         _ => {}
     }
     // The non-chain lattice exactly as GNU's ReadItem_Recursive default
     // branch — content first, attributes after.
     let enclosing_bytes = reader.pending_bytes;
-    let item: Item;
-    let mut allocated: Option<ValueId> = None;
-    match type_num {
+    let id = match type_num {
         EXTPTRSXP => {
             // Registration precedes the protected/tag items exactly as GNU,
             // preserving cyclic reference topology. The process address never
@@ -1769,8 +1681,7 @@ fn read_item_with_flags(
             if let Some(slot) = heap.get_mut(id) {
                 slot.body = RObject::External(std::rc::Rc::new(ExternalPointer { protected, tag }));
             }
-            allocated = Some(id);
-            item = Item::Object(id);
+            id
         }
         WEAKREFSXP => {
             let id = heap.alloc_decoded(RObject::WeakRef {
@@ -1780,8 +1691,7 @@ fn read_item_with_flags(
                 on_exit: false,
             })?;
             reader.refs.push(id);
-            allocated = Some(id);
-            item = Item::Object(id);
+            id
         }
         BUILTINSXP | SPECIALSXP => {
             let length = reader.in_int()?;
@@ -1791,8 +1701,7 @@ fn read_item_with_flags(
             let name_bytes = reader.in_string(length as usize)?;
             let name = String::from_utf8_lossy(&name_bytes).to_string();
             let prim_id = prim_lookup(&name)?;
-            let obj = heap.alloc_decoded(RObject::Primitive(prim_id))?;
-            item = Item::Object(obj);
+            heap.alloc_decoded(RObject::Primitive(prim_id))?
         }
         CHARSXP => {
             let length = reader.in_int()?;
@@ -1831,9 +1740,7 @@ fn read_item_with_flags(
             } else {
                 RObject::Integer(items)
             };
-            let id = heap.alloc_decoded(body)?;
-            allocated = Some(id);
-            item = Item::Object(id);
+            heap.alloc_decoded(body)?
         }
         REALSXP => {
             let len = read_length(reader)?;
@@ -1841,9 +1748,7 @@ fn read_item_with_flags(
             for _ in 0..len {
                 items.push(reader.in_real()?);
             }
-            let id = heap.alloc_decoded(RObject::Real(items))?;
-            allocated = Some(id);
-            item = Item::Object(id);
+            heap.alloc_decoded(RObject::Real(items))?
         }
         CPLXSXP => {
             let len = read_length(reader)?;
@@ -1853,9 +1758,7 @@ fn read_item_with_flags(
                 let i = reader.in_real()?;
                 items.push(crate::object::RComplex { r, i });
             }
-            let id = heap.alloc_decoded(RObject::Complex(items))?;
-            allocated = Some(id);
-            item = Item::Object(id);
+            heap.alloc_decoded(RObject::Complex(items))?
         }
         STRSXP => {
             let len = read_length(reader)?;
@@ -1866,9 +1769,7 @@ fn read_item_with_flags(
                     Item::Object(_) => return None,
                 }
             }
-            let id = heap.alloc_decoded(RObject::String(items))?;
-            allocated = Some(id);
-            item = Item::Object(id);
+            heap.alloc_decoded(RObject::String(items))?
         }
         VECSXP | EXPRSXP => {
             let len = read_length(reader)?;
@@ -1887,9 +1788,7 @@ fn read_item_with_flags(
             } else {
                 RObject::Expression(items)
             };
-            let id = heap.alloc_decoded(body)?;
-            allocated = Some(id);
-            item = Item::Object(id);
+            heap.alloc_decoded(body)?
         }
         RAWSXP => {
             let len = read_length(reader)?;
@@ -1910,61 +1809,40 @@ fn read_item_with_flags(
                     items.extend_from_slice(slice);
                 }
             }
-            let id = heap.alloc_decoded(RObject::Raw(items))?;
-            allocated = Some(id);
-            item = Item::Object(id);
+            heap.alloc_decoded(RObject::Raw(items))?
         }
-        S4SXP => {
-            let id = heap.alloc_decoded(RObject::S4Object)?;
-            allocated = Some(id);
-            item = Item::Object(id);
-        }
-        BCODESXP => {
-            let id = read_bytecode(heap, interner, reader, default_env, prim_lookup)?;
-            allocated = Some(id);
-            item = Item::Object(id);
-        }
-        ALTREP_SXP => {
-            return altrep::read(heap, interner, reader, default_env, prim_lookup)
-                .map(Item::Object);
-        }
+        S4SXP => heap.alloc_decoded(RObject::S4Object)?,
+        BCODESXP => read_bytecode(heap, interner, reader, default_env, prim_lookup)?,
+        ALTREP_SXP => altrep::read(heap, interner, reader, default_env, prim_lookup)?,
         _ => return None,
-    }
+    };
     reader.pending_bytes = enclosing_bytes;
-    // Attributes follow content exactly as GNU's arrangement — CHARSXP
-    // returned early above, pairlists never reach here.
-    if hasattr {
+    // Only newly decoded objects reach this point. References and
+    // session-owned objects must not acquire flags from the input.
+    if hasattr && type_num != ALTREP_SXP {
         let attrib = read_attrib(heap, interner, reader, default_env, prim_lookup)?;
-        if let Some(id) = allocated
-            && let Some(slot) = heap.get_mut(id)
-        {
-            slot.attrib = attrib;
-        }
+        heap.get_mut(id)?.attrib = attrib;
     }
-    Some(item)
+    heap.get_mut(id)?.flags.s4 = levs & S4_OBJECT_LEVS != 0;
+    Some(Item::Object(id))
 }
 
 /// The iterative chain reader exactly as GNU's ReadItem_Iterative
 /// arranges: pairlist-family nodes build in a loop — attributes first,
 /// then the tag slot, then the car — the chain closing on the first
 /// non-pairlist tail.
-#[allow(clippy::too_many_arguments)]
 fn read_chain(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     reader: &mut Reader<'_>,
     default_env: ValueId,
     prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
-    first_type: u32,
-    first_hasattr: bool,
-    first_hastag: bool,
+    mut flags: u32,
 ) -> Option<ValueId> {
-    let mut type_num = first_type;
-    let mut hasattr = first_hasattr;
-    let mut hastag = first_hastag;
     let mut first: Option<ValueId> = None;
     let mut last: Option<ValueId> = None;
     loop {
+        let (type_num, levs, _, hasattr, hastag) = unpack_flags(flags);
         // Allocate the chain node with its final type — closure and
         // promise field semantics differ from pairlist nodes exactly as
         // GNU's shared cons layout arranges.
@@ -2005,11 +1883,9 @@ fn read_chain(
         } else {
             ValueId::NIL
         };
-        if attrib != ValueId::NIL
-            && let Some(slot) = heap.get_mut(id)
-        {
-            slot.attrib = attrib;
-        }
+        let slot = heap.get_mut(id)?;
+        slot.attrib = attrib;
+        slot.flags.s4 = levs & S4_OBJECT_LEVS != 0;
         let tag_value = if hastag {
             read_object_item(heap, interner, reader, default_env, prim_lookup)?
         } else {
@@ -2042,11 +1918,9 @@ fn read_chain(
         // The tail flags decide whether the chain continues — the first
         // non-pairlist tail reads recursively exactly as GNU arranges.
         let next_flags = reader.in_int()? as u32;
-        let (next_type, _levs, _obj, next_hasattr, next_hastag) = unpack_flags(next_flags);
+        let next_type = next_flags & 255;
         if matches!(next_type, LISTSXP | LANGSXP | CLOSXP | PROMSXP | DOTSXP) {
-            type_num = next_type;
-            hasattr = next_hasattr;
-            hastag = next_hastag;
+            flags = next_flags;
         } else {
             let tail =
                 read_item_with_flags(heap, interner, reader, default_env, prim_lookup, next_flags)?;

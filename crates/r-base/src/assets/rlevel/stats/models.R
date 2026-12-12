@@ -528,8 +528,9 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
                     identical(as.character(call[[1L]]), ss))
                     hits <- c(hits, as.integer(l))
             }
-            specials_attr[[j]] <- if (length(hits)) hits else NULL
+            if (length(hits)) specials_attr[[j]] <- hits
         }
+        specials_attr <- as.pairlist(specials_attr)
     }
 
     ## Step 6 — the dot substitution rewriting the retained formula

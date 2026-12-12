@@ -948,7 +948,11 @@ pub fn data_frame_primitive(
     Ok(frame)
 }
 
-fn data_frame_column_rows(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> usize {
+pub(super) fn data_frame_column_rows(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> usize {
     if let Some(dim) = get_attrib(heap, interner, value, "dim")
         && let Some(RObject::Integer(dims)) = heap.object(dim)
         && let Some(&rows) = dims.first()
@@ -3473,6 +3477,8 @@ fn bind_primitive_with_deparse_level(
         },
     };
 
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
     let mut operands = Vec::new();
     let mut operand_exprs: Vec<ValueId> = Vec::new();
     let mut explicit_tags: Vec<Option<String>> = Vec::new();
@@ -3488,84 +3494,114 @@ fn bind_primitive_with_deparse_level(
             None
         };
         let value = eval(heap, interner, *car, caller_env)?;
-        operands.push(force_if_promise(heap, interner, value)?);
+        operands.push(roots.protect(force_if_promise(heap, interner, value)?));
         operand_exprs.push(*car);
         explicit_tags.push(explicit_tag.clone());
         tags.push(explicit_tag.or(expression_label));
     }
-    // GNU bind.c (do_bind): when deparse.level >= 0, methods dispatch is active,
-    // and any operand is an S4 object (with no overriding S3 method), dispatch
-    // to methods:::cbind / methods:::rbind so cbind2 / rbind2 methods run.
-    let any_s4 = operands
-        .iter()
-        .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4));
-    if deparse_level >= 0
-        && any_s4
+    // GNU do_bind takes the first registered method in operand order.
+    // Preserve the promises for substitute() in .makeNamesTs, and never
+    // evaluate operands again when forwarding them to the method.
+    let generic = if op == CBIND { "cbind" } else { "rbind" };
+    let mut method = None;
+    if op == CBIND {
+        let table = interner.intern_symbol(".__S3MethodsTable__.");
+        if let Some(methods) = heap
+            .packages
+            .base_env_id
+            .and_then(|env| r_core::env::lookup_in_frame(heap, env, table))
+        {
+            'search: for &operand in &operands {
+                let Some(RObject::String(classes)) =
+                    get_attrib(heap, interner, operand, "class").and_then(|id| heap.object(id))
+                else {
+                    continue;
+                };
+                for &class in classes {
+                    let name = interner.string_text(class);
+                    if name == "data.frame" {
+                        // cbind.data.frame has a native implementation below.
+                        break 'search;
+                    }
+                    let sym = interner.intern_symbol(&format!("{generic}.{name}"));
+                    if let Some(binding) = r_core::env::lookup_in_frame(heap, methods.value, sym) {
+                        method = Some(binding.value);
+                        break 'search;
+                    }
+                }
+            }
+        }
+    }
+    if method.is_none()
+        && deparse_level >= 0
         && !heap.eval.methods_dispatch_disabled
+        && operands
+            .iter()
+            .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4))
         && let Some(&methods_ns) = heap.packages.package_registry.get("methods")
     {
-        let method_name = if op == CBIND { "cbind" } else { "rbind" };
-        let method_sym = interner.intern_symbol(method_name);
-        if let Some(binding) = r_core::env::lookup_in_frame(heap, methods_ns, method_sym) {
-            let method = force_if_promise(heap, interner, binding.value)?;
-            if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {
-                let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
-                for ((&orig_expr, &val), tag_opt) in operand_exprs
-                    .iter()
-                    .zip(operands.iter())
-                    .zip(explicit_tags.iter())
-                {
-                    let (pexpr, penv) = match heap.object(orig_expr) {
-                        Some(RObject::Promise { expr, env, .. }) => (*expr, *env),
-                        _ => (orig_expr, caller_env),
-                    };
-                    let promise = heap.alloc(RObject::Promise {
-                        expr: pexpr,
-                        env: penv,
-                        value: val,
-                    });
-                    let tag = match tag_opt {
-                        Some(name) => {
-                            let sym = interner.intern_symbol(name);
-                            evaluation::name_sym_obj(heap, interner, sym)
-                        }
-                        None => ValueId::NIL,
-                    };
-                    cells.push((promise, tag));
-                }
-                let dl_sym = interner.intern_symbol("deparse.level");
-                if dl_supplied {
-                    let dl_val = heap.alloc(RObject::Integer(vec![deparse_level]));
-                    let dl_prom = heap.alloc(RObject::Promise {
-                        expr: dl_val,
-                        env: caller_env,
-                        value: dl_val,
-                    });
-                    let dl_tag = evaluation::name_sym_obj(heap, interner, dl_sym);
-                    cells.push((dl_prom, dl_tag));
-                }
-                let mut call_args = ValueId::NIL;
-                for (car, tag) in cells.into_iter().rev() {
-                    call_args = heap.alloc(RObject::Pairlist {
-                        car,
-                        cdr: call_args,
-                        tag,
-                    });
-                }
-                let roots = heap.eval.eval_roots.frame();
-                roots.protect(call_args);
-                return r_core::eval::apply_closure_dispatched(
-                    heap,
-                    interner,
-                    formals,
-                    body,
-                    env,
-                    call_args,
-                    caller_env,
-                    method,
-                    heap.eval.primitive_call,
-                );
+        let sym = interner.intern_symbol(generic);
+        method = r_core::env::lookup_in_frame(heap, methods_ns, sym).map(|binding| binding.value);
+    }
+    if let Some(method) = method {
+        let method = force_if_promise(heap, interner, method)?;
+        if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {
+            let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+            for ((&orig_expr, &val), tag_opt) in operand_exprs
+                .iter()
+                .zip(operands.iter())
+                .zip(explicit_tags.iter())
+            {
+                let (pexpr, penv) = match heap.object(orig_expr) {
+                    Some(RObject::Promise { expr, env, .. }) => (*expr, *env),
+                    _ => (orig_expr, caller_env),
+                };
+                let promise = heap.alloc(RObject::Promise {
+                    expr: pexpr,
+                    env: penv,
+                    value: val,
+                });
+                let tag = match tag_opt {
+                    Some(name) => {
+                        let sym = interner.intern_symbol(name);
+                        evaluation::name_sym_obj(heap, interner, sym)
+                    }
+                    None => ValueId::NIL,
+                };
+                cells.push((promise, tag));
             }
+            let dl_sym = interner.intern_symbol("deparse.level");
+            if dl_supplied {
+                let dl_val = heap.alloc(RObject::Integer(vec![deparse_level]));
+                let dl_prom = heap.alloc(RObject::Promise {
+                    expr: dl_val,
+                    env: caller_env,
+                    value: dl_val,
+                });
+                let dl_tag = evaluation::name_sym_obj(heap, interner, dl_sym);
+                cells.push((dl_prom, dl_tag));
+            }
+            let mut call_args = ValueId::NIL;
+            for (car, tag) in cells.into_iter().rev() {
+                call_args = heap.alloc(RObject::Pairlist {
+                    car,
+                    cdr: call_args,
+                    tag,
+                });
+            }
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(call_args);
+            return r_core::eval::apply_closure_dispatched(
+                heap,
+                interner,
+                formals,
+                body,
+                env,
+                call_args,
+                caller_env,
+                method,
+                heap.eval.primitive_call,
+            );
         }
     }
     if operands.is_empty()

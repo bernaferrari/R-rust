@@ -1364,12 +1364,19 @@ pub(super) fn stop_builtin(
         } else {
             ValueId::NIL
         };
-        if scanned == ValueId::NIL {
-            heap.conditions.error_call = ValueId::NO_CALL;
+        // GNU stop is a closure: its call belongs to .Traceback even
+        // when call.=FALSE suppresses the diagnostic call. Our direct
+        // primitive has no closure context, so supply that frame here.
+        let call = if scanned == ValueId::NIL {
+            ValueId::NO_CALL
         } else {
-            // set_error_call also captures the concise traceback GNU's
-            // top-level rendering prints as `Calls:`.
-            r_core::eval::set_error_call(heap, names, scanned);
+            scanned
+        };
+        r_core::eval::set_error_call(heap, names, call);
+        if !internal && heap.eval.primitive_call != ValueId::NIL {
+            heap.conditions
+                .error_traceback_calls
+                .insert(0, (heap.eval.primitive_call, heap.eval.current_srcref));
         }
     }
     if r_core::apply::has_condition_handlers(heap) {
