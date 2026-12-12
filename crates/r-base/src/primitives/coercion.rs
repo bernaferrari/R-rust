@@ -328,29 +328,32 @@ pub fn coerce_character(
             .collect();
         return Ok(heap.alloc(RObject::String(out)));
     }
-    // Factor-classed input coerces through its level labels exactly as
-    // as.character.factor — the integer codes index the levels, missing
-    // codes yielding NA.
-    if is_factor(heap, interner, value)
-        && let Some(levels_id) = get_attrib(heap, interner, value, "levels")
-    {
-        let levels = string_vec(heap, interner, levels_id);
-        if let Some(RObject::Integer(codes)) = heap.object(value) {
-            let out: Vec<r_core::intern::InternedStr> = codes
-                .iter()
-                .map(|&code| {
-                    if code == r_core::object::NA_INTEGER
-                        || code < 1
-                        || code as usize > levels.len()
-                    {
-                        interner.intern_string("\0NA")
-                    } else {
-                        interner.intern_string(&levels[(code - 1) as usize])
-                    }
-                })
-                .collect();
-            return Ok(heap.alloc(RObject::String(out)));
+    // axis() can return a double vector with the original factor attributes.
+    // Validate the representation when labels are requested, as GNU's
+    // asCharacterFactor does, without rejecting the axis itself.
+    if is_factor(heap, interner, value) {
+        let malformed = || EvalError::TypeError("malformed factor");
+        let Some(RObject::String(levels)) =
+            get_attrib(heap, interner, value, "levels").and_then(|id| heap.object(id))
+        else {
+            return Err(malformed().into());
+        };
+        let Some(RObject::Integer(codes)) = heap.object(value) else {
+            return Err(malformed().into());
+        };
+        let na = interner.intern_string("\0NA");
+        let mut labels = Vec::with_capacity(codes.len());
+        for &code in codes {
+            labels.push(if code == r_core::object::NA_INTEGER {
+                na
+            } else {
+                if code < 1 {
+                    return Err(malformed().into());
+                }
+                *levels.get(code as usize - 1).ok_or_else(malformed)?
+            });
         }
+        return Ok(heap.alloc(RObject::String(labels)));
     }
     // Symbols coerce to their print name exactly as as.character of a
     // name object does in GNU.

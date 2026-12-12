@@ -232,7 +232,10 @@ fn pnt_with_limit<const ITRMAX: i32>(
             1.0 - rxb
         };
         geven = tnc_val * rxb;
-        tnc = p * xodd + q * xeven;
+        // The pinned arm64 GNU build rounds the even product first, then
+        // accumulates the odd product with fmadd. A one-ulp difference
+        // here is amplified by the final complement and qnt bisection.
+        tnc = p.mul_add(xodd, q * xeven);
 
         /* repeat until convergence or iteration limit */
         let mut it: i32 = 1;
@@ -246,7 +249,7 @@ fn pnt_with_limit<const ITRMAX: i32>(
             geven *= x * (a + b - 0.5) / (a + 0.5);
             p *= lambda / (2.0 * (it as f64));
             q *= lambda / (2.0 * (it as f64) + 1.0);
-            tnc += p * xodd + q * xeven;
+            tnc += p.mul_add(xodd, q * xeven);
             s -= p;
             /* R 2.4.0 added test for rounding error here. */
             if s < -1.0e-10 {
@@ -472,6 +475,24 @@ mod noncentral_log_endpoint_tests {
 mod warning_tests {
     use super::*;
     use crate::error::WarningSink;
+
+    #[test]
+    fn noncentral_t_left_tail_matches_pinned_gnu() {
+        // R 4.7.0 r90451 on arm64: qt(p, df=2, ncp=1). Compare the
+        // probabilities at the roots too, since the CDF is stepwise here.
+        for (p, quantile, cdf) in [
+            (1e-12, -294092.89639956411, 9.999778782798785e-13),
+            (1e-11, -87364.199468033155, 1.000000082740371e-11),
+            (1e-10, -27465.821247929402, 9.9999897251734637e-11),
+            (1e-9, -8680.4088925373871, 1.000000082740371e-9),
+            (1e-8, -2744.8268818398574, 1.0000000050247593e-8),
+            (1e-6, -274.47932330756976, 9.9999999991773336e-7),
+        ] {
+            let x = qnt_inner(p, 2.0, 1.0, true, false);
+            assert_eq!(x, quantile, "p={p}");
+            assert_eq!(pnt_inner(x, 2.0, 1.0, true, false), cdf);
+        }
+    }
 
     #[test]
     fn normal_limit_matches_pinned_gnu_neighbors() {

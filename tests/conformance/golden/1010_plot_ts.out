@@ -2,3 +2,30 @@
 'ts' object must have one or more observations
 'ts' object must have one or more observations
 TRUE
+[1] TRUE
+[1] TRUE
+[1] 0 2 0 2
+first
+last
+[1] 0.92 3.08 0.92 3.08
+first
+last
+[1] 0.92 3.08 0.92 3.08
+first
+last
+[1] 0.92 3.08 0.92 3.08
+[1] -0.04  1.04 -0.04  1.04
+[1] TRUE
+structure(c(1, 2), levels = c("a", "b"), class = "factor")
+structure(c(1, 2, 3), levels = c("1", "2", "3"), class = "factor")
+structure(c(1, 2, 3), class = "factor")
+structure(c(1, 4), levels = c("a", "b"), class = "factor")
+[1] "plot type 'zz' will be truncated to first character"
+plot.xy(xy, type, ...)
+[1] "invalid plot type 'z'"
+plot.xy(xy, type, ...)
+[1] "double"
+malformed factor
+malformed factor
+c("y", NA, "x")
+malformed factor

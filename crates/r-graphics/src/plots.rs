@@ -2391,6 +2391,12 @@ pub fn plot_primitive(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    validate_type: impl FnOnce(
+        &mut Heap,
+        &mut SymbolInterner,
+        Option<ValueId>,
+        ValueId,
+    ) -> Result<String, RSignal>,
 ) -> EvalResult {
     let raw_items = raw_tagged_args(heap, interner, args);
     let (raw_x, raw_y) = raw_plot_xy_exprs(heap, &raw_items);
@@ -2491,31 +2497,6 @@ pub fn plot_primitive(
     )?;
     roots.protect(coords.xlab);
     roots.protect(coords.ylab);
-    // plot.xy's type validation.
-    let plot_type = match slots[2] {
-        None => "p".to_string(),
-        Some(v) if v == ValueId::NIL => "p".to_string(),
-        Some(v) => match heap.object(v) {
-            Some(RObject::String(values)) if values.len() == 1 => {
-                interner.string_text(values[0]).to_string()
-            }
-            _ => {
-                return Err(condition_error("invalid plot type"));
-            }
-        },
-    };
-    if plot_type.is_empty() || plot_type == "\u{0}NA" {
-        return Err(condition_error("invalid plot type"));
-    }
-    let plot_type: String = plot_type.chars().take(1).collect();
-    if !matches!(
-        plot_type.as_str(),
-        "l" | "o" | "b" | "c" | "s" | "S" | "h" | "p" | "n"
-    ) {
-        return Err(RSignal::Error(EvalError::Condition(format!(
-            "invalid plot type '{plot_type}'"
-        ))));
-    }
     // Limits: range over the finite coordinates (lim2 pairs them).
     let lim2 = slots[6].map(|v| logical_scalar(heap, v)).unwrap_or(false);
     let range_of = |values: &[f64], keep: &dyn Fn(usize) -> bool| -> (f64, f64) {
@@ -2631,6 +2612,7 @@ pub fn plot_primitive(
         let value = eval(heap, interner, expr, caller_env)?;
         force_if_promise(heap, interner, value)?;
     }
+    let plot_type = validate_type(heap, interner, slots[2], caller_env)?;
     // plot.xy(xy, type, ...): pch/col/cex ride into points, lty/lwd/col
     // into lines exactly as C_plotXY consumes them.
     let xv = heap.alloc(RObject::Real(coords.x));

@@ -1035,6 +1035,74 @@ fn graphics_generic_or_primitive(
     Ok(result)
 }
 
+/// plot.default draws natively, but plot.xy validates the type after
+/// panel.first. Keep the warning and error visible to R condition handlers.
+fn plot_xy_type(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: Option<ValueId>,
+    caller_env: ValueId,
+) -> Result<String, RSignal> {
+    let Some(value) = value.filter(|v| *v != ValueId::NIL) else {
+        return Ok("p".into());
+    };
+    let text = coercion::coerce_character(heap, interner, value)?;
+    let kind = match heap.object(text) {
+        Some(RObject::String(v)) if v.len() == 1 => interner.string_text(v[0]).to_owned(),
+        _ => String::new(),
+    };
+    let first = kind.chars().next().filter(|_| kind != "\0NA");
+    let valid = first.is_some_and(|c| "lobcsShpn".contains(c));
+    if valid && kind.len() == 1 {
+        return Ok(kind);
+    }
+
+    // Reconstruct the call from the formals of plot.default. Its arguments
+    // are symbols, so reporting a condition never re-evaluates user input.
+    let mut symbol = |heap: &mut Heap, name: &str| {
+        heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol(name),
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        })
+    };
+    let mut args = ValueId::NIL;
+    for name in ["...", "type", "xy"] {
+        let car = symbol(heap, name);
+        args = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: args,
+            tag: ValueId::NIL,
+        });
+    }
+    let car = symbol(heap, "plot.xy");
+    let call = heap.alloc(RObject::Language {
+        car,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(call);
+    if first.is_some() && kind.chars().nth(1).is_some() {
+        signal_warning_with_call(
+            heap,
+            interner,
+            &format!("plot type '{kind}' will be truncated to first character"),
+            caller_env,
+            call,
+        )?;
+    }
+    if valid {
+        return Ok(kind.chars().take(1).collect());
+    }
+    r_core::eval::set_error_call(heap, interner, call);
+    heap.conditions.error_traceback.push("plot.default".into());
+    let message = match first {
+        None => "invalid plot type".to_string(),
+        Some(c) => format!("invalid plot type '{c}'"),
+    };
+    Err(EvalError::Condition(message).into())
+}
 /// plot(x, ...) as GNU arranges it — a generic: classed objects route to
 /// plot.<class> through the method-lookup chain exactly as UseMethod does,
 /// and only the default fallthrough reaches the drawing primitive. The
@@ -1045,7 +1113,16 @@ pub fn plot_generic(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    graphics_generic_or_primitive(heap, interner, "plot", args, caller_env, plot_primitive)
+    graphics_generic_or_primitive(
+        heap,
+        interner,
+        "plot",
+        args,
+        caller_env,
+        |heap, interner, args, caller_env| {
+            plot_primitive(heap, interner, args, caller_env, plot_xy_type)
+        },
+    )
 }
 
 /// lines(x, ...) is a graphics S3 generic in GNU even though the portable
