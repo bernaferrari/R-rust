@@ -1,8 +1,10 @@
-//! Multivariate Burg estimation with owned, checked numerical workspaces.
+//! Multivariate Burg and Yule-Walker estimation with owned, checked numerical workspaces.
 //! Derived from GNU R mAR.c (Martyn Plummer and the R Core Team).
 #![forbid(unsafe_code)]
 mod algebra;
+mod whittle;
 use algebra::Matrix;
+pub use whittle::whittle;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {

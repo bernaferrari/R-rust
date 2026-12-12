@@ -1467,6 +1467,8 @@ fn nextmethod_primitive_extraction(
         }
         _ => supplied,
     };
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(supplied);
     let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = supplied;
     for _ in 0..100_000 {
@@ -1521,6 +1523,7 @@ fn nextmethod_primitive_extraction(
             tag,
         });
     }
+    roots.protect(rebuilt);
     let result = match generic {
         "[" if frame_method => {
             let saved = heap.eval.primitive_call;
@@ -1534,6 +1537,10 @@ fn nextmethod_primitive_extraction(
         "[" => subset_primitive(heap, interner, rebuilt, caller_env, false)?,
         "[[" => extract_primitive(heap, interner, rebuilt, caller_env)?,
         "$" => dollar_primitive(heap, interner, rebuilt, caller_env)?,
+        "[<-" => {
+            let raw = raw_args(heap, rebuilt);
+            super::subassign::subset_assign_default(heap, interner, &raw, caller_env)?
+        }
         _ => {
             let operands = eval_args_up_to(heap, interner, rebuilt, caller_env, 3)?;
             if operands.len() < 3 {
@@ -1542,10 +1549,7 @@ fn nextmethod_primitive_extraction(
             let object = force_if_promise(heap, interner, operands[0])?;
             let index_v = force_if_promise(heap, interner, operands[1])?;
             let value = force_if_promise(heap, interner, operands[2])?;
-            let mut out = if generic == "[<-" {
-                subset_replace(heap, interner, object, index_v, value, caller_env)
-                    .map_err(RSignal::from)?
-            } else if generic == "$<-" {
+            if generic == "$<-" {
                 let bare = copy_with_attrib(heap, interner, object, "class", ValueId::NIL)
                     .map_err(RSignal::from)?;
                 let bare_prom = heap.alloc(RObject::Promise {
@@ -1585,7 +1589,7 @@ fn nextmethod_primitive_extraction(
                             .unwrap_or(restored);
                     }
                 }
-                return Ok(Some(restored));
+                restored
             } else {
                 // [[<- — the single-element default arrangement reaches
                 // the same lattice through the unclassed host exactly as
@@ -1621,16 +1625,8 @@ fn nextmethod_primitive_extraction(
                             .unwrap_or(restored);
                     }
                 }
-                return Ok(Some(restored));
-            };
-            for aname in ["tsp", "levels", "class"] {
-                if get_attrib(heap, interner, out, aname).is_none()
-                    && let Some(avalue) = get_attrib(heap, interner, object, aname)
-                {
-                    out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
-                }
+                restored
             }
-            out
         }
     };
     Ok(Some(result))

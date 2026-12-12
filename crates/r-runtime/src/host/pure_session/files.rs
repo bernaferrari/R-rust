@@ -53,6 +53,7 @@ impl PureSession {
         if heap.io.browser_files_enabled {
             r_core::vfile::remove_file(heap, &format!("/{path}")).is_ok()
         } else {
+            heap.io.runtime_resource_keys.remove(path);
             heap.io.browser_files.remove(path).is_some()
         }
     }

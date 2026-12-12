@@ -352,12 +352,16 @@ impl<'a> Training<'a> {
             let mut total = 0.;
             let mut mass = Node::default();
             if net.softmax {
-                for j in net.first_output..net.units {
+                for (j, output) in work.output[..net.units]
+                    .iter()
+                    .enumerate()
+                    .skip(net.first_output)
+                {
                     let t = target(j);
                     total += t;
                     if net.censored && t == 1. {
-                        mass.value += work.output[j].value;
-                        mass.tangent += work.output[j].tangent;
+                        mass.value += output.value;
+                        mass.tangent += output.tangent;
                     }
                 }
                 if net.censored {

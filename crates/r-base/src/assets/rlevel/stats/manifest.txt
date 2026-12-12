@@ -74,8 +74,6 @@ fft.part01.R
 spectrum.part01.R
 fft.part02.R
 spectrum.R
-acf.part02.R
-ar.part01.R
 spectrum.part03.R
 kernel.part01.R
 spectrum.part04.R
@@ -182,7 +180,6 @@ add.part02.R
 models.part16.R
 models.part17.R
 arima.part02.R
-models.part18.R
 lm.part14.R
 update.part01.R
 logLik.part02.R
@@ -225,7 +222,6 @@ zzModels.R
 lm.part16.R
 zzModels.part02.R
 selfStart.part04.R
-ar.part03.R
 medpolish.R
 ar.part04.R
 glm.part04.R

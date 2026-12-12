@@ -65,7 +65,7 @@ fitted.default <- function(object, ...) {
     napredict(object$na.action, xx)
 }
 residuals.default <- function(object, ...) naresid(object$na.action, object$residuals)
-resid.default <- function(object, ...) object$residuals
+resid <- residuals
 
 # GNU's .MFclass exactly as the model-frame class arrangement arranges.
 .MFclass <- function(x) {

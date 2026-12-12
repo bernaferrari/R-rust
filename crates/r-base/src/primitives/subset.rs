@@ -1952,6 +1952,8 @@ pub fn subset_impl(
         .ok_or(EvalError::TypeError("subscript requires a vector"))
         .map_err(RSignal::from)?;
     let selection = match heap.object(index) {
+        Some(RObject::Nil) => Selection::Positions(Vec::new()),
+        _ if index == ValueId::NIL => Selection::Positions(Vec::new()),
         Some(RObject::Integer(values)) => {
             if values
                 .iter()

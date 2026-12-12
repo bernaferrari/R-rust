@@ -56,3 +56,24 @@ fn script_boundaries_honor_keep_source_across_gc_and_option_changes() {
     let full = session.eval_full("invisible(gc()); print(h)");
     assert_eq!(full.stdout, "function(x) x*2\n");
 }
+
+#[test]
+fn closure_identity_ignores_only_outer_source_attributes_by_default() {
+    Session::new()
+        .eval_script(
+            r#"
+        options(keep.source=TRUE)
+        f <- function(x) {x+1}
+        g <- function(x) {x+1}
+        stopifnot(identical(f,g), !identical(f,g,ignore.srcref=FALSE),
+                  !identical(f,g,ignore.bytecode=FALSE), !identical(body(f),body(g)),
+                  !identical(function(x) {if(x) {1}}, function(x) {if(x) {1}}))
+        attr(g,"a") <- 1
+        stopifnot(!identical(f,g))
+        h <- f
+        attr(body(h),"a") <- 1
+        stopifnot(!identical(f,h))
+    "#,
+        )
+        .unwrap();
+}

@@ -1,6 +1,3 @@
-resid.lm <- resid.default
-
-
 # GNU's variable.names/case.names lm methods exactly — the coefficient
 # names and row lattice exactly as the arrangements arrange.
 variable.names.lm <- function(object, full = FALSE, ...)

@@ -78,10 +78,12 @@ pub fn write_file(heap: &mut Heap, path: &str, bytes: &[u8]) -> io::Result<()> {
             return Err(io::ErrorKind::NotFound.into());
         }
         admit_file(heap, &key, bytes.len())?;
+        heap.io.runtime_resource_keys.remove(&key);
         heap.io.browser_files.insert(key, bytes.to_vec());
         return Ok(());
     }
     if let Some(file) = heap.io.browser_files.get_mut(path) {
+        heap.io.runtime_resource_keys.remove(path);
         *file = bytes.to_vec();
         return Ok(());
     }
@@ -127,10 +129,12 @@ pub fn write_file_at(
         let end = offset
             .checked_add(bytes.len())
             .ok_or(io::ErrorKind::InvalidInput)?;
+        if heap.io.browser_files_enabled
+            && (end > length || heap.io.runtime_resource_keys.contains(&key))
+        {
+            admit_file(heap, &key, length.max(end))?;
+        }
         if end > length {
-            if heap.io.browser_files_enabled {
-                admit_file(heap, &key, end)?;
-            }
             heap.check_allocation(end - length, 1)
                 .map_err(|_| io::Error::other("memory limit exceeded"))?;
         }
@@ -144,6 +148,7 @@ pub fn write_file_at(
             buffer.resize(end, 0);
         }
         buffer[offset..end].copy_from_slice(bytes);
+        heap.io.runtime_resource_keys.remove(&key);
         return Ok(end);
     }
     use std::io::{Seek, SeekFrom, Write};
@@ -183,8 +188,23 @@ pub fn browser_rename_file(heap: &mut Heap, from: &str, to: &str) -> io::Result<
     if !is_directory(heap, parent(&target)) || is_directory(heap, &target) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    let bytes = heap
+        .io
+        .browser_files
+        .get(&source)
+        .ok_or(io::ErrorKind::NotFound)?;
+    if source == target {
+        return Ok(());
+    }
+    // A moved user file already occupies one slot. A moved runtime
+    // resource becomes a new user file and needs admission first.
+    if heap.io.runtime_resource_keys.contains(&source) {
+        admit_file(heap, &target, bytes.len())?;
+    }
     let files = &mut heap.io.browser_files;
     let bytes = files.remove(&source).ok_or(io::ErrorKind::NotFound)?;
+    heap.io.runtime_resource_keys.remove(&source);
+    heap.io.runtime_resource_keys.remove(&target);
     files.insert(target, bytes);
     Ok(())
 }
@@ -194,6 +214,7 @@ pub fn browser_rename_file(heap: &mut Heap, from: &str, to: &str) -> io::Result<
 pub fn remove_file(heap: &mut Heap, path: &str) -> io::Result<()> {
     if heap.io.browser_files_enabled {
         let key = browser_key(heap, path)?;
+        heap.io.runtime_resource_keys.remove(&key);
         return heap
             .io
             .browser_files
@@ -202,6 +223,7 @@ pub fn remove_file(heap: &mut Heap, path: &str) -> io::Result<()> {
             .ok_or_else(|| io::ErrorKind::NotFound.into());
     }
     if heap.io.browser_files.remove(path).is_some() {
+        heap.io.runtime_resource_keys.remove(path);
         return Ok(());
     }
     match crate::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path) {
@@ -352,6 +374,7 @@ pub fn browser_unlink(heap: &mut Heap, path: &str, recursive: bool) -> io::Resul
     let key = browser_key(heap, path)?;
     if !is_directory(heap, &key) {
         heap.io.browser_files.remove(&key);
+        heap.io.runtime_resource_keys.remove(&key);
         return Ok(());
     }
     if !recursive
@@ -362,6 +385,9 @@ pub fn browser_unlink(heap: &mut Heap, path: &str, recursive: bool) -> io::Resul
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    heap.io
+        .runtime_resource_keys
+        .retain(|name| relative_to(name, &key).is_none());
     heap.io
         .browser_files
         .retain(|name, _| relative_to(name, &key).is_none());
@@ -375,12 +401,17 @@ fn admit_file(heap: &Heap, key: &str, length: usize) -> io::Result<()> {
     if is_directory(heap, key) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    let files = &heap.io.browser_files;
-    let existing = files.get(key);
-    let retained = files.values().map(Vec::len).sum::<usize>() - existing.map_or(0, Vec::len);
-    if (existing.is_none() && files.len() >= MAX_BROWSER_FILES)
-        || length > MAX_BROWSER_BYTES.saturating_sub(retained)
-    {
+    // Compute the retained user files after replacement. A previously
+    // provisioned path counts like any other upload once the user writes it.
+    let mut count = 0;
+    let mut retained = 0usize;
+    for (path, bytes) in &heap.io.browser_files {
+        if path != key && !heap.io.runtime_resource_keys.contains(path) {
+            count += 1;
+            retained = retained.saturating_add(bytes.len());
+        }
+    }
+    if count >= MAX_BROWSER_FILES || length > MAX_BROWSER_BYTES.saturating_sub(retained) {
         return Err(io::Error::other("browser file store limit exceeded"));
     }
     Ok(())
@@ -421,6 +452,7 @@ pub fn enable_browser_files(heap: &mut Heap) {
 /// Host uploads use root-relative names and provision their parent directories.
 pub fn import_browser_file(heap: &mut Heap, path: &str, bytes: Vec<u8>) -> io::Result<()> {
     if !heap.io.browser_files_enabled {
+        heap.io.runtime_resource_keys.remove(path);
         heap.io.browser_files.insert(path.to_owned(), bytes);
         return Ok(());
     }
@@ -431,6 +463,7 @@ pub fn import_browser_file(heap: &mut Heap, path: &str, bytes: Vec<u8>) -> io::R
     let missing = missing_directories(heap, parent(&key))?;
     admit_file(heap, &key, bytes.len())?;
     heap.io.browser_directories.extend(missing);
+    heap.io.runtime_resource_keys.remove(&key);
     heap.io.browser_files.insert(key, bytes);
     Ok(())
 }
@@ -472,6 +505,7 @@ pub fn browser_copy(
             return Ok(false);
         }
         admit_file(heap, &target, bytes.len())?;
+        heap.io.runtime_resource_keys.remove(&target);
         heap.io.browser_files.insert(target, bytes.clone());
         return Ok(true);
     }
@@ -512,8 +546,56 @@ pub fn browser_copy(
                 success = false;
                 continue;
             }
+            heap.io.runtime_resource_keys.remove(&destination);
             heap.io.browser_files.insert(destination, bytes.clone());
         }
     }
     Ok(success)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn browser_with_resource() -> Heap {
+        let mut heap = Heap::new();
+        heap.io
+            .browser_files
+            .insert("lib/data".into(), b"stock".to_vec());
+        heap.io.runtime_resource_keys.insert("lib/data".into());
+        enable_browser_files(&mut heap);
+        heap
+    }
+
+    #[test]
+    fn browser_quota_counts_only_user_files_and_enforces_resource_transitions() {
+        let mut heap = browser_with_resource();
+        for i in 0..MAX_BROWSER_FILES {
+            import_browser_file(&mut heap, &i.to_string(), vec![0]).unwrap();
+        }
+        assert!(import_browser_file(&mut heap, "extra", vec![]).is_err());
+        assert!(write_file_at(&mut heap, "lib/data", 0, false, b"x").is_err());
+        assert!(browser_rename_file(&mut heap, "lib/data", "moved").is_err());
+        assert!(browser_copy(&mut heap, "lib/data", "copy", false, false).is_err());
+        assert_eq!(read_file(&heap, "lib/data").unwrap(), b"stock");
+        assert!(heap.io.runtime_resource_keys.contains("lib/data"));
+        browser_rename_file(&mut heap, "0", "moved").unwrap();
+        remove_file(&mut heap, "moved").unwrap();
+        write_file_at(&mut heap, "lib/data", 0, false, b"x").unwrap();
+        assert_eq!(read_file(&heap, "lib/data").unwrap(), b"xtock");
+        assert!(heap.io.runtime_resource_keys.is_empty());
+        assert!(write_file(&mut heap, "extra", b"").is_err());
+    }
+
+    #[test]
+    fn browser_byte_limit_survives_replacement_and_rename() {
+        let mut heap = browser_with_resource();
+        write_file(&mut heap, "large", &vec![0; MAX_BROWSER_BYTES]).unwrap();
+        assert!(import_browser_file(&mut heap, "lib/data", vec![1]).is_err());
+        browser_rename_file(&mut heap, "large", "lib/data").unwrap();
+        assert!(heap.io.runtime_resource_keys.is_empty());
+        assert!(write_file(&mut heap, "extra", b"x").is_err());
+        browser_unlink(&mut heap, "lib", true).unwrap();
+        write_file(&mut heap, "extra", b"x").unwrap();
+    }
 }

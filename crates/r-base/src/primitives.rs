@@ -222,7 +222,7 @@ pub use stats_native::{
     arima_like_primitive, bincode_primitive, fft_c_primitive, fft_primitive, getq0_primitive,
     kalman_fore_primitive, kalman_like_primitive, kalman_smooth_primitive, lowess_primitive,
     pansari_primitive, polyroot_primitive, rowsum_df_primitive, rowsum_matrix_primitive,
-    stl_fit_primitive, supsmu_primitive,
+    stl_fit_primitive,
 };
 
 mod bits;
@@ -375,18 +375,18 @@ use primitive_ids::{
     STANDARDGENERIC, STARTSWITH, STDERR_CONN, STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP,
     STOPIFNOT, STORAGE_MODE, STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRUCTURE,
     STRWRAP, SUB, SUB_FN, SUBSET, SUBSET_ASSIGN, SUBSET_DF, SUBSET2_ASSIGN, SUBSTITUTE_FN, SUBSTR,
-    SUM, SUMMARY_FN, SUPERASSIGN, SUPPRESS_MESSAGES, SUPPRESS_WARNINGS, SUPSMU, SVD_FACTOR, SVG_FN,
-    SWITCH, SYS_CALL, SYS_CHMOD, SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE,
-    SYS_GETPID, SYS_INFO, SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK, SYS_SETENV,
-    SYS_SETLOCALE, SYS_SOURCE, SYS_TIME, SYS_UMASK, SYS_UNSETENV, SYS_WHICH, SYSTEM, SYSTEM_FILE,
-    SYSTEM_TIME, SYSTEM2, TABLE, TABULATE, TAIL_FN, TAILCALL, TAN, TANH_F, TANPI, TAPPLY,
-    TCROSSPROD, TEMPDIR, TEMPFILE, TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS,
-    TOSTRING, TOUPPER, TRACEMEM, TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART,
-    TRYCATCH, TSP, TSP_ASSIGN, TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST,
-    UNLOCK_BINDING, UNNAME, UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC,
-    VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEIGHTED_MEAN, WHICH,
-    WHICH_MAX, WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE,
-    WRAP_META, WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM, XZFILE,
+    SUM, SUMMARY_FN, SUPERASSIGN, SUPPRESS_MESSAGES, SUPPRESS_WARNINGS, SVD_FACTOR, SVG_FN, SWITCH,
+    SYS_CALL, SYS_CHMOD, SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE, SYS_GETPID,
+    SYS_INFO, SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK, SYS_SETENV, SYS_SETLOCALE,
+    SYS_SOURCE, SYS_TIME, SYS_UMASK, SYS_UNSETENV, SYS_WHICH, SYSTEM, SYSTEM_FILE, SYSTEM_TIME,
+    SYSTEM2, TABLE, TABULATE, TAIL_FN, TAILCALL, TAN, TANH_F, TANPI, TAPPLY, TCROSSPROD, TEMPDIR,
+    TEMPFILE, TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS, TOSTRING, TOUPPER,
+    TRACEMEM, TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART, TRYCATCH, TSP,
+    TSP_ASSIGN, TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST, UNLOCK_BINDING,
+    UNNAME, UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC, VALIDOBJECT,
+    VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEIGHTED_MEAN, WHICH, WHICH_MAX,
+    WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE, WRAP_META,
+    WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM, XZFILE,
 };
 use primitive_ids::{
     BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX,
@@ -1100,7 +1100,6 @@ fn call_delegated_primitive(
         FFT_C => fft_c_primitive(heap, interner, args, caller_env),
         AS_POSIXLT => as_posixlt_primitive(heap, interner, args, caller_env),
         UNCFILL_POSIXLT => datetime::uncfill_posixlt_primitive(heap, interner, args, caller_env),
-        SUPSMU => supsmu_primitive(heap, interner, args, caller_env),
         WRITEBIN => writebin_primitive(heap, interner, args, caller_env),
         READBIN => readbin_primitive(heap, interner, args, caller_env),
         DIM_ASSIGN => dim_assign_primitive(heap, interner, args, caller_env),
@@ -2690,7 +2689,6 @@ fn call_primitive_cold(
         DERIV3 => stats_native::deriv_builtin(heap, interner, args, caller_env, true),
         DERIV => stats_native::deriv_builtin(heap, interner, args, caller_env, false),
         D_DERIV => stats_native::d_deriv_builtin(heap, interner, args, caller_env),
-        SUPSMU => supsmu_primitive(heap, interner, args, caller_env),
         VALIDOBJECT => s4::validobject_builtin(heap, interner, args, caller_env),
         UNNAME => {
             // unname strips names and dimnames exactly as GNU — structural
@@ -3506,12 +3504,27 @@ fn call_primitive_cold(
             let first = eval(heap, interner, raw[0], caller_env)?;
             let first = force_if_promise(heap, interner, first)?;
             if let Some(registration) = native_registration_of(heap, first) {
-                let mut values: Vec<ValueId> = Vec::new();
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(first);
+                let mut values = Vec::with_capacity(raw.len() - 1);
                 for expr in &raw[1..] {
                     let v = eval(heap, interner, *expr, caller_env)?;
-                    values.push(force_if_promise(heap, interner, v)?);
+                    let forced = force_if_promise(heap, interner, v)?;
+                    roots.protect(forced);
+                    values.push(forced);
                 }
                 return match (registration.package, registration.symbol) {
+                    ("stats", "Burg" | "acf") => {
+                        for v in &mut values {
+                            *v = r_core::prim::materialize_operand(heap, *v)?;
+                            roots.protect(*v);
+                        }
+                        if registration.symbol == "acf" {
+                            foreign::acf(heap, interner, &values)
+                        } else {
+                            foreign::burg(heap, &values)
+                        }
+                    }
                     ("grDevices", "palette" | "palette2") if values.len() == 1 => {
                         r_graphics::palette_native(
                             heap,
@@ -4487,10 +4500,13 @@ pub fn load_namespace_impl(
         .and_then(|runtime| runtime.namespace_env)
     {
         heap.register_loaded_namespace(pkg_name, namespace);
+        packages::register_deferred_methods(heap, interner, pkg_name)?;
         return Ok(namespace);
     }
     if pkg_name == "grid" {
-        return crate::packages::load_grid_namespace(heap, interner);
+        let namespace = crate::packages::load_grid_namespace(heap, interner)?;
+        packages::register_deferred_methods(heap, interner, pkg_name)?;
+        return Ok(namespace);
     }
     load_source_package(heap, interner, pkg_name)
 }

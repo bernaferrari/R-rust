@@ -11,6 +11,7 @@ fn eval_ops_operands(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    roots: &r_core::roots::RootFrame,
 ) -> Result<Vec<ValueId>, RSignal> {
     let mut operands = Vec::new();
     let mut cursor = args;
@@ -26,6 +27,7 @@ fn eval_ops_operands(
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
+        roots.protect(forced);
         operands.push(materialize_operand(heap, forced)?);
         if cdr == ValueId::NIL {
             break;
@@ -141,7 +143,8 @@ pub fn arithmetic(
             }
         };
     }
-    let operands = eval_ops_operands(heap, interner, args, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = eval_ops_operands(heap, interner, args, caller_env, &roots)?;
     let left_classed = operands
         .first()
         .is_some_and(|&v| get_attrib(heap, interner, v, "class").is_some());
@@ -1331,7 +1334,8 @@ pub fn comparison(
     // GNU do_relop evaluates the actual-argument spine, tries Ops group
     // dispatch, and only then enforces binary arity. The order is visible
     // for calls such as `!=`(x) whose dispatched method never uses e2.
-    let operands = eval_ops_operands(heap, interner, args, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = eval_ops_operands(heap, interner, args, caller_env, &roots)?;
     let classed = operands
         .iter()
         .take(2)
@@ -1479,6 +1483,25 @@ fn comparison_inner(
         }
     }
 
+    // Pairlists are not generic vectors, even when the other argument
+    // could coerce their contents to character. Check shape before warning.
+    if operands
+        .iter()
+        .any(|&v| matches!(heap.object(v), Some(RObject::Pairlist { .. })))
+    {
+        let operator = dispatch::ops_generic_name(op);
+        return Err(EvalError::Condition(format!(
+            "comparison ({operator}) is possible only for atomic and list types"
+        ))
+        .into());
+    }
+    if let (Some(a), Some(b)) = (
+        array_dim_attribute(heap, interner, operands[0]),
+        array_dim_attribute(heap, interner, operands[1]),
+    ) && dim_values(heap, a) != dim_values(heap, b)
+    {
+        return Err(EvalError::Condition("non-conformable arrays".to_owned()).into());
+    }
     // GNU relop.c length-mismatch warning: whenever both operands are
     // non-empty and the longer length is not a multiple of the shorter,
     // emit the standard recycling warning before the elementwise fold.
@@ -1611,45 +1634,62 @@ fn comparison_inner(
         }
         ops
     };
-    // GNU's comparison lattice exactly — plain list operands raise the
-    // unimplemented-comparison message exactly as the relational
-    // dispatch arranges, frames routed through their own lattice.
+    // Character comparisons use the same elementwise deparse for
+    // expressions and lists as as.character(). Keep the original shape
+    // because coercion drops the input names and dimensions.
+    let original = [operands[0], operands[1]];
     let frame_involved = data_frame_shape(heap, interner, operands[0]).is_some()
         || data_frame_shape(heap, interner, operands[1]).is_some();
     let left_list = matches!(
         heap.object(operands[0]),
-        Some(RObject::Pairlist { .. }) | Some(RObject::List(_))
+        Some(RObject::List(_) | RObject::Expression(_))
     );
     let right_list = matches!(
         heap.object(operands[1]),
-        Some(RObject::Pairlist { .. }) | Some(RObject::List(_))
+        Some(RObject::List(_) | RObject::Expression(_))
     );
     let mut operands = operands;
-    if !frame_involved {
+    if !frame_involved && (left_list || right_list) {
+        if operands
+            .iter()
+            .any(|&v| v == ValueId::NIL || vector_length(heap, v) == Some(0))
+        {
+            let result = heap.alloc(RObject::Logical(vec![]));
+            return finalize_array_binary_result(heap, interner, original[0], original[1], result);
+        }
         if left_list && right_list {
             return Err(RSignal::Error(EvalError::TypeError(
                 "comparison of these types is not implemented",
             )));
         }
-        if left_list || right_list {
-            let (list_idx, atom_idx) = if left_list { (0, 1) } else { (1, 0) };
-            let coerced = match heap.object(operands[atom_idx]) {
-                Some(RObject::String(_)) => coerce_character(heap, interner, operands[list_idx])?,
-                Some(RObject::Real(_)) | Some(RObject::Complex(_)) => {
-                    coerce_real(heap, interner, operands[list_idx])?
-                }
-                Some(RObject::Integer(_)) => {
-                    coerce_integer(heap, interner, operands[list_idx], caller_env)?
-                }
-                Some(RObject::Logical(_)) => coerce_logical(heap, interner, operands[list_idx])?,
-                _ => {
-                    return Err(RSignal::Error(EvalError::TypeError(
-                        "comparison of these types is not implemented",
-                    )));
-                }
-            };
-            operands[list_idx] = coerced;
-        }
+        let (list_idx, atom_idx) = if left_list { (0, 1) } else { (1, 0) };
+        let coerced = match heap.object(operands[atom_idx]) {
+            Some(RObject::String(_)) => coerce_character(heap, interner, operands[list_idx])?,
+            _ if matches!(
+                heap.object(operands[list_idx]),
+                Some(RObject::Expression(_))
+            ) =>
+            {
+                let target = super::types::type_name(heap, operands[atom_idx]);
+                return Err(EvalError::Condition(format!(
+                    "'list' object cannot be coerced to type '{target}'"
+                ))
+                .into());
+            }
+            Some(RObject::Real(_)) | Some(RObject::Complex(_)) => {
+                coerce_real(heap, interner, operands[list_idx])?
+            }
+            Some(RObject::Integer(_)) => {
+                coerce_integer(heap, interner, operands[list_idx], caller_env)?
+            }
+            Some(RObject::Logical(_)) => coerce_logical(heap, interner, operands[list_idx])?,
+            _ => {
+                return Err(RSignal::Error(EvalError::TypeError(
+                    "comparison of these types is not implemented",
+                )));
+            }
+        };
+        operands[list_idx] = coerced;
     }
     // GNU's Ops.data.frame exactly: a frame measured against an atomic
     // vector answers the column-wise logical matrix — column j against
@@ -2040,7 +2080,8 @@ fn comparison_inner(
         if len == 0 || lefts.is_empty() || rights.is_empty() {
             // GNU's zero-length discipline exactly: an empty operand
             // collapses the comparison to logical(0) — no error.
-            return Ok(heap.alloc(RObject::Logical(vec![])));
+            let result = heap.alloc(RObject::Logical(vec![]));
+            return finalize_array_binary_result(heap, interner, original[0], original[1], result);
         }
         let mut out: Vec<i32> = Vec::with_capacity(len);
         // GNU's relop.c lattice exactly: equality is byte-exact while the
@@ -2066,7 +2107,8 @@ fn comparison_inner(
             };
             out.push(if result { 1 } else { 0 });
         }
-        return Ok(heap.alloc(RObject::Logical(out)));
+        let result = heap.alloc(RObject::Logical(out));
+        return finalize_array_binary_result(heap, interner, original[0], original[1], result);
     }
     let left = numeric_operands(heap, operands[0]).map_err(RSignal::from)?;
     let right = numeric_operands(heap, operands[1]).map_err(RSignal::from)?;
@@ -2155,7 +2197,8 @@ pub fn logic_elementwise(
     // dispatch, and only then applies binary arity checking. The ordering is
     // observable: a classed one-operand call reaches a method whose second
     // formal simply stays missing.
-    let operands = eval_ops_operands(heap, interner, args, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = eval_ops_operands(heap, interner, args, caller_env, &roots)?;
     if let Some(value) =
         dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
     {

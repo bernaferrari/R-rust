@@ -116,6 +116,17 @@ pub struct LazyDatabaseState {
     pub materialized_references: std::collections::HashSet<String>,
 }
 
+/// A source package can register a method before the generic's package
+/// loads. Keep names on the declaring namespace, without retaining another
+/// package's objects or loading optional dependencies eagerly.
+#[derive(Debug, Clone)]
+pub struct NamespaceS3Method {
+    pub provider: Option<String>,
+    pub generic: String,
+    pub class: String,
+    pub method: Option<String>,
+}
+
 /// Runtime state for one baked/loaded package namespace. The registry
 /// value is the namespace environment itself; this side table carries
 /// the GNU namespace object's auxiliary environment identities and the
@@ -123,6 +134,7 @@ pub struct LazyDatabaseState {
 /// user-visible bindings.
 #[derive(Debug, Default)]
 pub struct NamespaceRuntime {
+    pub deferred_s3_methods: Vec<NamespaceS3Method>,
     /// The namespace environment itself. Dormant baked namespaces are not
     /// in the user-visible loaded registry until loadNamespace, but their
     /// predecoded object graph must remain live and identity-stable.

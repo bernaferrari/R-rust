@@ -1,5 +1,7 @@
 use super::*;
 
+mod ar;
+pub(super) use ar::{acf, burg};
 pub(super) mod nnet;
 
 fn value_pairlist(heap: &mut Heap, values: &[ValueId]) -> ValueId {
@@ -1085,6 +1087,7 @@ fn supsmu_fortran_native_adapter(
     // buffers. The registration object has no parameterTypes.
     let n = foreign_dimension(heap, values, 0, SYMBOL, 1)?;
     let x = foreign_real_arg(heap, values, 1, SYMBOL)?;
+    require_foreign_length(SYMBOL, 1, x.len(), n)?;
     let y = foreign_real_arg(heap, values, 2, SYMBOL)?;
     let w = foreign_real_arg(heap, values, 3, SYMBOL)?;
     // The constant boundary returns before reading iper, span, alpha, sc, or
@@ -1123,7 +1126,7 @@ fn supsmu_fortran_native_adapter(
     let mut smo = foreign_real_arg(heap, values, 7, SYMBOL)?;
     let mut sc = foreign_real_arg(heap, values, 8, SYMBOL)?;
     let mut edf = foreign_real_arg(heap, values, 9, SYMBOL)?;
-    for (index, actual) in [(1, x.len()), (2, y.len()), (3, w.len()), (7, smo.len())] {
+    for (index, actual) in [(2, y.len()), (3, w.len()), (7, smo.len())] {
         require_foreign_length(SYMBOL, index, actual, n)?;
     }
 
@@ -2260,6 +2263,7 @@ pub fn foreign_interface_stub(
                             | "loess_ise"
                             | "HoltWinters"
                             | "multi_burg"
+                            | "multi_yw"
                             | "rcont2"
                             | "kmeans_Lloyd"
                             | "kmeans_MacQueen"
@@ -2294,6 +2298,9 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "HoltWinters" {
                     return holtwinters_c_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "multi_yw" {
+                    return ar::multi_yw(heap, interner, &native_tagged, &values);
                 }
                 if registration.symbol == "multi_burg" {
                     return multi_burg_c_native_adapter(heap, interner, &native_tagged, &values);
@@ -2348,7 +2355,8 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(
                     registration.symbol,
-                    "stl"
+                    "eureka"
+                        | "stl"
                         | "lowesw"
                         | "lowesp"
                         | "pppred"
@@ -2363,13 +2371,19 @@ pub fn foreign_interface_stub(
             {
                 let (native_tagged, naok) =
                     strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
+                let roots = heap.eval.eval_roots.frame();
                 let mut values = Vec::new();
                 for (expr, _) in &native_tagged {
                     let value = eval(heap, interner, *expr, caller_env)?;
-                    values.push(force_if_promise(heap, interner, value)?);
+                    let forced = force_if_promise(heap, interner, value)?;
+                    roots.protect(forced);
+                    values.push(r_core::prim::materialize_operand(heap, forced)?);
                 }
                 if !naok {
                     check_dotcode_na(heap, &values)?;
+                }
+                if registration.symbol == "eureka" {
+                    return ar::eureka(heap, interner, &native_tagged, &values);
                 }
                 if registration.symbol == "stl" {
                     return stl_fortran_native_adapter(heap, interner, &native_tagged, &values);

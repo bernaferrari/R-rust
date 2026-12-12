@@ -741,7 +741,6 @@ pub enum PrimitiveId {
     AS_NAME = 707,
     VALIDOBJECT = 708,
     STRPTIME = 709,
-    SUPSMU = 710,
     AS_POSIXLT = 711,
     D_DERIV = 712,
     DERIV3 = 713,

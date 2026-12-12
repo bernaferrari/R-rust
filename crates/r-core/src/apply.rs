@@ -144,12 +144,12 @@ impl ElementPlan {
             Some(RObject::List(elements) | RObject::Expression(elements)) => {
                 Ok((ElementPlan::ListPass(x), elements.len()))
             }
-            Some(RObject::Pairlist { .. }) => {
+            Some(RObject::Pairlist { .. } | RObject::Language { .. }) => {
                 let mut count = 0usize;
                 let mut cursor = x;
                 for _ in 0..MAX_LIST_LENGTH {
                     match heap.object(cursor) {
-                        Some(RObject::Pairlist { cdr, .. }) => {
+                        Some(RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. }) => {
                             count += 1;
                             if *cdr == ValueId::NIL {
                                 break;
@@ -246,7 +246,9 @@ impl ElementPlan {
                     return ValueId::NIL;
                 }
                 let (car, next) = match heap.object(*cursor) {
-                    Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+                    Some(
+                        RObject::Pairlist { car, cdr, .. } | RObject::Language { car, cdr, .. },
+                    ) => (*car, *cdr),
                     _ => (ValueId::NIL, ValueId::NIL),
                 };
                 *cursor = next;
@@ -299,12 +301,17 @@ fn iteration_names_impl(
     x: ValueId,
     use_char_values: bool,
 ) -> Vec<String> {
-    if matches!(heap.object(x), Some(RObject::Pairlist { .. })) {
+    if matches!(
+        heap.object(x),
+        Some(RObject::Pairlist { .. } | RObject::Language { .. })
+    ) {
         let mut out = Vec::new();
         let mut cursor = x;
         for _ in 0..MAX_LIST_LENGTH {
             let (cdr, tag) = match heap.object(cursor) {
-                Some(RObject::Pairlist { cdr, tag, .. }) => (*cdr, *tag),
+                Some(RObject::Pairlist { cdr, tag, .. } | RObject::Language { cdr, tag, .. }) => {
+                    (*cdr, *tag)
+                }
                 _ => break,
             };
             match heap.object(tag) {
@@ -317,6 +324,9 @@ fn iteration_names_impl(
                 break;
             }
             cursor = cdr;
+        }
+        if out.iter().all(String::is_empty) {
+            out.clear();
         }
         return out;
     }

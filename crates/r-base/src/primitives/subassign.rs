@@ -456,6 +456,8 @@ pub fn replace_s3_dispatch(
 ) -> Result<Option<ValueId>, RSignal> {
     let first = eval(heap, interner, raw[0], caller_env)?;
     let source = force_if_promise(heap, interner, first)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(source);
     let class_attr = match get_attrib(heap, interner, source, "class") {
         Some(v) => v,
         None => return Ok(None),
@@ -474,7 +476,7 @@ pub fn replace_s3_dispatch(
                 // suffixes exactly as the subset lattice arranges.
                 let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
                 let remaining = classes[index + 1..].to_vec();
-                heap.eval.s3_dispatch.push((generic, source, remaining));
+                roots.protect(method);
                 let mut operands: Vec<ValueId> = vec![source];
                 for expr in &raw[1..] {
                     // GNU's missing arrangement exactly — an empty subscript
@@ -487,7 +489,9 @@ pub fn replace_s3_dispatch(
                         continue;
                     }
                     let v = eval(heap, interner, *expr, caller_env)?;
-                    operands.push(force_if_promise(heap, interner, v)?);
+                    let value = force_if_promise(heap, interner, v)?;
+                    roots.protect(value);
+                    operands.push(value);
                 }
                 let value_tag = heap.alloc(RObject::Symbol {
                     name: interner.intern_symbol("value"),
@@ -524,6 +528,8 @@ pub fn replace_s3_dispatch(
                     cdr: node,
                     tag: ValueId::NIL,
                 });
+                roots.protect(call);
+                heap.eval.s3_dispatch.push((generic, source, remaining));
                 let result = eval(heap, interner, call, caller_env);
                 heap.eval.s3_dispatch.pop();
                 return Ok(Some(force_if_promise(heap, interner, result?)?));
@@ -695,7 +701,11 @@ fn array_margin_replacement(
     }
     let value = eval(heap, interner, value_expr, caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
-    let combinations: usize = margins.iter().map(Vec::len).product();
+    let combinations = margins
+        .iter()
+        .try_fold(1usize, |count, margin| count.checked_mul(margin.len()))
+        .ok_or(EvalError::TypeError("too many replacement indices"))?;
+    heap.check_allocation(combinations, size_of::<i32>())?;
     let mut flat: Vec<i32> = Vec::with_capacity(combinations);
     for combination in 0..combinations {
         let mut remainder = combination;
@@ -713,16 +723,10 @@ fn array_margin_replacement(
     let index_obj = heap.alloc(RObject::Integer(flat));
     let replaced = subset_replace(heap, interner, object, index_obj, value, caller_env)
         .map_err(RSignal::from)?;
-    // Dimensions and dimnames ride replacement untouched exactly as GNU's
-    // structural metadata discipline arranges.
-    let mut out = replaced;
-    if let Some(dim_id) = get_attrib(heap, interner, object, "dim") {
-        out = copy_with_attrib(heap, interner, out, "dim", dim_id).map_err(RSignal::from)?;
-    }
-    if let Some(dimnames) = get_attrib(heap, interner, object, "dimnames") {
-        out = copy_with_attrib(heap, interner, out, "dimnames", dimnames).map_err(RSignal::from)?;
-    }
-    Ok(Some(out))
+    // Array margins never extend the source. Keep the original attribute
+    // order too, including tsp before class on multivariate time series.
+    copy_shallow_attributes(heap, object, replaced);
+    Ok(Some(replaced))
 }
 
 pub fn subset_assign_primitive(
@@ -739,6 +743,21 @@ pub fn subset_assign_primitive(
     {
         return Ok(dispatched);
     }
+    subset_assign_default(heap, interner, &raw, caller_env)
+}
+
+/// Execute the default replacement once the S3 method chain is exhausted.
+/// Keep missing indices in place, including trailing matrix margins.
+pub(super) fn subset_assign_default(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    raw: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    for &argument in raw {
+        roots.protect(argument);
+    }
     if raw.len() < 3 {
         return Err(EvalError::UnsupportedForm("wrong argument count").into());
     }
@@ -746,6 +765,7 @@ pub fn subset_assign_primitive(
     let object = eval(heap, interner, raw[0], caller_env)?;
     let object = force_if_promise(heap, interner, object)?;
     let object = materialize_operand(heap, object)?;
+    roots.protect(object);
 
     if raw.len() > 3 {
         if object == ValueId::NIL || matches!(heap.object(object), Some(RObject::Nil)) {
@@ -790,6 +810,7 @@ pub fn subset_assign_primitive(
         let index = force_if_promise(heap, interner, index)?;
         materialize_operand(heap, index)?
     };
+    roots.protect(index);
     let value = eval(heap, interner, raw[2], caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
     let value = materialize_operand(heap, value)?;
@@ -799,7 +820,7 @@ pub fn subset_assign_primitive(
     // ride the replacement result unchanged, the factor lattice surviving
     // element assignment exactly as do_subassign arranges.
     let mut out = result;
-    for aname in ["levels", "class"] {
+    for aname in ["levels", "class", "tsp"] {
         if get_attrib(heap, interner, out, aname).is_none()
             && let Some(avalue) = get_attrib(heap, interner, object, aname)
         {

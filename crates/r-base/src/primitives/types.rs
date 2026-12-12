@@ -251,7 +251,7 @@ fn identical_with_options(
     right: ValueId,
     options: IdenticalOptions,
 ) -> bool {
-    compare_identical(heap, interner, left, right, &options)
+    compare_identical(heap, interner, left, right, &options, false)
 }
 
 fn compare_identical(
@@ -260,6 +260,7 @@ fn compare_identical(
     left: ValueId,
     right: ValueId,
     options: &IdenticalOptions,
+    strip_body_source: bool,
 ) -> bool {
     if left == right {
         return true;
@@ -278,7 +279,7 @@ fn compare_identical(
     if is_missing_form(left) && is_missing_form(right) {
         return true;
     }
-    let same = |a, b| compare_identical(heap, interner, a, b, options);
+    let same = |a, b| compare_identical(heap, interner, a, b, options, false);
     let left_flags = heap.get(left).map(|slot| slot.flags.s4);
     let right_flags = heap.get(right).map(|slot| slot.flags.s4);
     if left_flags != right_flags {
@@ -290,6 +291,11 @@ fn compare_identical(
         while let Some((entry, next, tag)) = pairlist_parts(heap, current) {
             if let Some(RObject::Symbol { name, .. }) = heap.object(tag)
                 && !(ignore_srcref && interner.symbol_name(*name) == "srcref")
+                && !(strip_body_source
+                    && matches!(
+                        interner.symbol_name(*name),
+                        "srcref" | "srcfile" | "wholeSrcref"
+                    ))
             {
                 attrs.push((*name, entry));
             }
@@ -387,7 +393,19 @@ fn compare_identical(
                 }
                 value
             };
-            (options.ignore_environment || ea == eb) && same(*fa, *fb) && same(body(*ba), body(*bb))
+            // GNU R_body_no_src removes only the outer body attributes.
+            // Nested expressions and direct body() comparisons retain them.
+            let ignore_body_source = options.ignore_bytecode && options.ignore_srcref;
+            (options.ignore_environment || ea == eb)
+                && same(*fa, *fb)
+                && compare_identical(
+                    heap,
+                    interner,
+                    body(*ba),
+                    body(*bb),
+                    options,
+                    ignore_body_source,
+                )
         }
         // GNU's identical treats pairlists and lists as the same type —
         // alist output compares equal to as.list(formals(f)) exactly as

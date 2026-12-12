@@ -95,7 +95,6 @@ pub const STATS: &[&str] = &[
     "rweibull",
     "sd",
     "setNames",
-    "supsmu",
     "tsp",
     "tsp<-",
     "var",

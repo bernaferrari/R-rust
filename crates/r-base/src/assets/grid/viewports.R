@@ -44,11 +44,14 @@ viewport <- function(x = .5, y = .5, width = 1, height = 1, default.units = "npc
 }
 
 pushViewport <- function(..., recording = TRUE) {
-    for (vp in list(...)) .pushViewport(vp, recording)
+    # GNU records public viewport changes on the graphics device even
+    # when recording on grid's own display list is disabled. Internal
+    # grob and replay calls use .pushViewport directly to avoid duplicates.
+    for (vp in list(...)) .pushViewport(vp, TRUE)
     invisible(NULL)
 }
 
-popViewport <- function(n = 1, recording = TRUE) .popViewport(n, recording)
+popViewport <- function(n = 1, recording = TRUE) .popViewport(n, TRUE)
 
 vpPath <- function(...) {
     parts <- c(...)
@@ -75,11 +78,11 @@ vpPath <- function(...) {
     if (record) .Internal(rportGrid("record", kind, arg))
     invisible(result)
 }
-upViewport <- function(n = 1, recording = TRUE) .moveViewport("up", n, recording)
+upViewport <- function(n = 1, recording = TRUE) .moveViewport("up", n, TRUE)
 downViewport <- function(name, strict = FALSE, recording = TRUE)
-    .moveViewport("down", list(.viewportName(name), as.integer(strict)), recording)
+    .moveViewport("down", list(.viewportName(name), as.integer(strict)), TRUE)
 seekViewport <- function(name, recording = TRUE)
-    .moveViewport("seek", list(.viewportName(name), 0L), recording)
+    .moveViewport("seek", list(.viewportName(name), 0L), TRUE)
 
 .recordingOrigin <- new.env(parent = emptyenv())
 .recordingOrigin$id <- basename(tempfile("grid-recording-"))

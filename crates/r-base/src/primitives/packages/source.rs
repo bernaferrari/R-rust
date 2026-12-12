@@ -1,7 +1,7 @@
 //! Read provisioned source packages through the session filesystem.
 
 use super::*;
-use r_core::{env, vfile};
+use r_core::{env, heap::NamespaceS3Method, vfile};
 use std::collections::BTreeMap;
 
 struct Dependency {
@@ -215,18 +215,12 @@ struct Directives {
     exports: Vec<String>,
     imports: Vec<(String, Vec<String>)>,
     dynlibs: Vec<DynlibDirective>,
-    s3methods: Vec<S3MethodDirective>,
+    s3methods: Vec<NamespaceS3Method>,
 }
 
 struct DynlibDirective {
     name: Option<String>,
     registration: bool,
-}
-
-struct S3MethodDirective {
-    generic: String,
-    class: String,
-    method: Option<String>,
 }
 
 fn namespace_atom_text(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<String> {
@@ -291,6 +285,7 @@ fn directives(
             continue;
         }
         let mut names = Vec::new();
+        let mut provider = None;
         let mut args = *cdr;
         while let Some((arg, next, tag)) = pairlist_parts(heap, args) {
             // S3method's triple is positional in package NAMESPACE files.
@@ -298,6 +293,23 @@ fn directives(
             if namespace_tag_text(heap, interner, tag).is_some() {
                 return Err(EvalError::TypeError("invalid NAMESPACE directive").into());
             }
+            // S3method(pkg::generic, class) names a namespace, not an
+            // expression to evaluate while parsing untrusted metadata.
+            let arg = if directive == "S3method"
+                && names.is_empty()
+                && let Some(RObject::Language { car, cdr, .. }) = heap.object(arg)
+                && namespace_atom_text(heap, interner, *car).as_deref() == Some("::")
+                && let Some((pkg, tail, _)) = pairlist_parts(heap, *cdr)
+                && let Some((generic, ValueId::NIL, _)) = pairlist_parts(heap, tail)
+            {
+                provider = Some(
+                    namespace_atom_text(heap, interner, pkg)
+                        .ok_or(EvalError::TypeError("invalid S3 method provider"))?,
+                );
+                generic
+            } else {
+                arg
+            };
             let Some(name) = namespace_atom_text(heap, interner, arg) else {
                 return Err(EvalError::TypeError("invalid NAMESPACE directive").into());
             };
@@ -311,7 +323,8 @@ fn directives(
                 .extend(names.into_iter().map(|name| (name, Vec::new()))),
             "S3method" => {
                 if names.len() >= 2 {
-                    result.s3methods.push(S3MethodDirective {
+                    result.s3methods.push(NamespaceS3Method {
+                        provider,
                         generic: names[0].clone(),
                         class: names[1].clone(),
                         method: names.get(2).cloned(),
@@ -362,10 +375,10 @@ fn register_s3_directives(
     interner: &mut SymbolInterner,
     namespace: ValueId,
     base: ValueId,
-    directives: &Directives,
+    rows: &[NamespaceS3Method],
 ) -> Result<(), RSignal> {
     let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
-    for row in &directives.s3methods {
+    for row in rows {
         let method_name = row
             .method
             .clone()
@@ -377,13 +390,22 @@ fn register_s3_directives(
             // loader; omitting the table entry preserves the operational part.
             continue;
         };
+        let generic_namespace = if let Some(provider) = &row.provider {
+            let Some(&target) = heap.packages.package_registry.get(provider) else {
+                continue;
+            };
+            target
+        } else {
+            namespace
+        };
         let generic_sym = interner.intern_symbol(&row.generic);
         let defenv = if matches!(
             row.generic.as_str(),
             "Math" | "Ops" | "matrixOps" | "Summary" | "Complex"
         ) {
             base
-        } else if let Some((_, generic_binding)) = env::lookup(heap, namespace, generic_sym) {
+        } else if let Some((_, generic_binding)) = env::lookup(heap, generic_namespace, generic_sym)
+        {
             let generic = force_if_promise(heap, interner, generic_binding.value)?;
             match heap.object(generic) {
                 Some(RObject::Closure {
@@ -789,13 +811,35 @@ fn load(
             env::define(heap, exports, symbol, target)
                 .map_err(|_| EvalError::TypeError("cannot define namespace export"))?;
         }
-        register_s3_directives(heap, interner, namespace, base, directives)?;
+        register_s3_directives(heap, interner, namespace, base, &directives.s3methods)?;
+        let deferred = directives
+            .s3methods
+            .iter()
+            .filter(|row| {
+                row.provider
+                    .as_ref()
+                    .is_some_and(|name| !heap.packages.package_registry.contains_key(name))
+            })
+            .cloned()
+            .collect();
+        heap.packages
+            .namespace_runtime
+            .entry(package.to_owned())
+            .or_default()
+            .deferred_s3_methods = deferred;
+    }
+    // Once sealed, a namespace cannot acquire a methods-table binding.
+    // Late registrations write to the table, leaving the binding locked.
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    if env::lookup_in_frame(heap, namespace, table_sym).is_none() {
+        let table = env::new_environment(heap, base);
+        env::define(heap, namespace, table_sym, table)
+            .map_err(|_| EvalError::TypeError("cannot define S3 methods table"))?;
     }
     for frame in [imports, namespace, exports] {
         let _ = env::lock_all_bindings(heap, frame);
         let _ = env::lock_environment(heap, frame);
     }
-    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
     let own_s3_table =
         env::lookup_in_frame(heap, namespace, table_sym).map(|binding| binding.value);
     let runtime = heap
@@ -808,5 +852,44 @@ fn load(
     runtime.exports_env = directives.is_some().then_some(exports);
     runtime.s3methods_env = own_s3_table;
     heap.register_loaded_namespace(package, namespace);
+    register_deferred_methods(heap, interner, package)?;
     Ok(namespace)
+}
+
+pub(in crate::primitives) fn register_deferred_methods(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    provider: &str,
+) -> Result<(), RSignal> {
+    let Some(base) = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)
+    else {
+        return Ok(());
+    };
+    // Resolve declarations in load order, just like namespace load hooks.
+    for owner in heap.packages.loaded_namespace_order.clone() {
+        let Some(runtime) = heap.packages.namespace_runtime.get(&owner) else {
+            continue;
+        };
+        let Some(namespace) = runtime.namespace_env else {
+            continue;
+        };
+        let matches = |row: &NamespaceS3Method| row.provider.as_deref() == Some(provider);
+        let pending: Vec<_> = runtime
+            .deferred_s3_methods
+            .iter()
+            .filter(|row| matches(row))
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            continue;
+        }
+        register_s3_directives(heap, interner, namespace, base, &pending)?;
+        if let Some(runtime) = heap.packages.namespace_runtime.get_mut(&owner) {
+            runtime.deferred_s3_methods.retain(|row| !matches(row));
+        }
+    }
+    Ok(())
 }

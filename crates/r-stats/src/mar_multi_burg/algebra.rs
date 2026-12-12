@@ -82,7 +82,7 @@ impl Matrix {
                     } else {
                         other.get(k, j)
                     };
-                    sum += left * right;
+                    sum = left.mul_add(right, sum);
                 }
                 result.set(i, j, sum);
             }
@@ -158,131 +158,46 @@ impl Qr {
             auxiliary: zeros(size)?,
         };
         result.data.copy_from_slice(data);
-        let mut original_norms = zeros(size)?;
-        for (column, original) in original_norms.iter_mut().enumerate() {
-            let norm = norm(&result.data[column * size..(column + 1) * size]);
-            result.auxiliary[column] = norm;
-            *original = if norm == 0. { 1. } else { norm };
-        }
-        let mut rank_bound = size;
-        for column in 0..size {
-            // GNU dqrdc2 cycles negligible columns; a full-rank square solve
-            // never needs pivot reconstruction because any moved column fails.
-            // IEEE's negated comparison also treats NaN as negligible.
-            while column < rank_bound
-                && result.auxiliary[column]
-                    .partial_cmp(&(original_norms[column] * 1e-7))
-                    .is_none_or(|ordering| ordering == std::cmp::Ordering::Less)
-            {
-                for row in 0..size {
-                    let value = result.data[row + column * size];
-                    for j in column..size - 1 {
-                        result.data[row + j * size] = result.data[row + (j + 1) * size];
-                    }
-                    result.data[row + (size - 1) * size] = value;
-                }
-                let aux = result.auxiliary[column];
-                let original = original_norms[column];
-                for j in column..size - 1 {
-                    result.auxiliary[j] = result.auxiliary[j + 1];
-                    original_norms[j] = original_norms[j + 1];
-                }
-                result.auxiliary[size - 1] = aux;
-                original_norms[size - 1] = original;
-                rank_bound -= 1;
-            }
-            if column + 1 != size {
-                let diagonal = column + column * size;
-                let mut magnitude = norm(&result.data[diagonal..(column + 1) * size]);
-                if magnitude != 0. {
-                    if result.data[diagonal] != 0. {
-                        magnitude = magnitude.copysign(result.data[diagonal]);
-                    }
-                    for i in column..size {
-                        result.data[i + column * size] *= 1. / magnitude;
-                    }
-                    result.data[diagonal] += 1.;
-                    for j in column + 1..size {
-                        let mut dot = 0.;
-                        for i in column..size {
-                            dot += result.data[i + column * size] * result.data[i + j * size];
-                        }
-                        let scale = -dot / result.data[diagonal];
-                        for i in column..size {
-                            result.data[i + j * size] += scale * result.data[i + column * size];
-                        }
-                        if result.auxiliary[j] != 0. {
-                            let reduction = (1.
-                                - (result.data[column + j * size].abs() / result.auxiliary[j])
-                                    .powi(2))
-                            .max(0.);
-                            if reduction.abs() >= 1e-6 {
-                                result.auxiliary[j] *= reduction.sqrt();
-                            } else {
-                                result.auxiliary[j] =
-                                    norm(&result.data[column + 1 + j * size..(j + 1) * size]);
-                            }
-                        }
-                    }
-                    result.auxiliary[column] = result.data[diagonal];
-                    result.data[diagonal] = -magnitude;
-                }
-            }
-        }
-        if rank_bound != size {
+        let mut work = zeros(2 * size)?;
+        let mut pivot = Vec::new();
+        pivot
+            .try_reserve_exact(size)
+            .map_err(|_| Error::Allocation)?;
+        pivot.extend(1..=i32::try_from(size).map_err(|_| Error::Overflow)?);
+        let mut rank = 0;
+        crate::qr::dqrdc2_impl(
+            &mut result.data,
+            size,
+            size,
+            size,
+            1e-7,
+            &mut rank,
+            &mut result.auxiliary,
+            &mut pivot,
+            &mut work,
+        );
+        if rank as usize != size {
             return Err(singular);
         }
         Ok(result)
     }
+
     fn solve(&self, input: &[f64]) -> Result<Vec<f64>> {
         if input.len() != self.size {
             return Err(Error::Storage);
         }
         let mut result = zeros(self.size)?;
         result.copy_from_slice(input);
-        for column in 0..self.size - 1 {
-            let diagonal = self.auxiliary[column];
-            if diagonal != 0. {
-                let mut dot = diagonal * result[column];
-                for (i, value) in result.iter().enumerate().skip(column + 1) {
-                    dot += self.data[i + column * self.size] * value;
-                }
-                let scale = -dot / diagonal;
-                result[column] += scale * diagonal;
-                for (i, value) in result.iter_mut().enumerate().skip(column + 1) {
-                    *value += scale * self.data[i + column * self.size];
-                }
-            }
-        }
-        for j in (0..self.size).rev() {
-            let diagonal = self.data[j + j * self.size];
-            if diagonal == 0. {
-                return Err(Error::SingularQr);
-            }
-            result[j] /= diagonal;
-            let scale = -result[j];
-            for (i, value) in result.iter_mut().enumerate().take(j) {
-                *value += scale * self.data[i + j * self.size];
-            }
-        }
+        crate::qr::linpack_apply(
+            &self.data,
+            self.size,
+            &self.auxiliary,
+            self.size,
+            &mut result,
+            true,
+        );
+        crate::qr::linpack_backsolve(&self.data, self.size, self.size, &mut result)
+            .map_err(|_| Error::SingularQr)?;
         Ok(result)
     }
-}
-
-/// Scaled BLAS norm: avoid overflowing or underflowing intermediate squares.
-fn norm(values: &[f64]) -> f64 {
-    let mut scale = 0.;
-    let mut squares = 1.;
-    for value in values {
-        if *value != 0. {
-            let absolute = value.abs();
-            if scale < absolute {
-                squares = 1. + squares * (scale / absolute).powi(2);
-                scale = absolute;
-            } else {
-                squares += (absolute / scale).powi(2);
-            }
-        }
-    }
-    scale * squares.sqrt()
 }

@@ -920,8 +920,35 @@ enum Tail {
     },
 }
 
+const GLIBC_TIME: bool = cfg!(all(target_os = "linux", target_env = "gnu"));
+
 fn zone_tail(zone: &str) -> Option<Tail> {
-    zone_table(zone).map(|row| row.1)
+    let tail = zone_table(zone)?.1;
+    Some(if GLIBC_TIME { linux_tail(tail) } else { tail })
+}
+
+// The Linux oracle's rearguard data labels winter as standard time.
+// Swap both transitions and abbreviations for negative-DST rules so
+// localtime and mktime still agree on each instant.
+fn linux_tail(tail: Tail) -> Tail {
+    match tail {
+        Tail::Seasonal {
+            std,
+            dst,
+            std_ab,
+            dst_ab,
+            start,
+            end,
+        } if dst < std => Tail::Seasonal {
+            std: dst,
+            dst: std,
+            std_ab: dst_ab,
+            dst_ab: std_ab,
+            start: end,
+            end: start,
+        },
+        _ => tail,
+    }
 }
 
 fn tail_era_at(tail: &Tail, epoch: f64) -> (i32, &'static str, bool) {
@@ -956,20 +983,24 @@ fn tail_era_at(tail: &Tail, epoch: f64) -> (i32, &'static str, bool) {
 /// Use the initial era before the first transition and the POSIX rule
 /// after the last recorded transition.
 fn table_era_at(zone: &str, epoch: f64) -> Option<(i32, &'static str, bool)> {
-    let eras = zone_eras(zone)?;
+    let (eras, tail) = zone_table(zone)?;
+    let tail = if GLIBC_TIME { linux_tail(*tail) } else { *tail };
+    Some(era_at(eras, tail, epoch))
+}
+
+fn era_at(eras: &[TzEra], tail: Tail, epoch: f64) -> (i32, &'static str, bool) {
     if !epoch.is_finite() {
         let first = &eras[0];
-        return Some((first.offset, first.abbrev, first.isdst));
+        return (first.offset, first.abbrev, first.isdst);
     }
     let last = eras.last().expect("zone eras never empty");
     if epoch >= last.start as f64 {
-        let tail = zone_tail(zone)?;
-        return Some(tail_era_at(&tail, epoch));
+        return tail_era_at(&tail, epoch);
     }
     let key = epoch.floor() as i64;
     let end = eras.partition_point(|era| era.start <= key);
     let era = &eras[end.saturating_sub(1)];
-    Some((era.offset, era.abbrev, era.isdst))
+    (era.offset, era.abbrev, era.isdst)
 }
 
 pub(crate) fn zone_abbrev_at(zone: &str, epoch: f64) -> Option<String> {
@@ -1064,14 +1095,42 @@ pub(crate) fn tz_offset_for_local(zone: &str, local_epoch: f64) -> f64 {
     tz_offset_at(zone, local_epoch - first)
 }
 
-/// Resolve a civil reading exactly as mktime's tm_isdst lattice does for
-/// the portable zones. A civil clock reading ordinarily has one seasonal
-/// interpretation, which is used even when a shallowly relabeled POSIXlt
-/// carries a stale isdst flag. In the repeated autumn hour both readings
-/// exist and tm_isdst chooses between them (negative choosing daylight
-/// first, as GNU's mktime lattice does); in the missing spring hour no
-/// reading exists. Element zone abbreviations and gmtoff never participate
-/// in instant conversion — they are formatting metadata only.
+// glibc time/mktime.c searches both sides of a mismatched tm_isdst
+// for the requested season. Its stride and bound cover historical short
+// seasons and multi-year changes. Use the recorded offset, including
+// half-hour changes, before falling back to a one-hour adjustment.
+fn glibc_offset_for_hint(zone: &str, instant: f64, offset: f64, isdst: i64) -> f64 {
+    if isdst < 0 || exact_scalar_zero_zone(zone) {
+        return offset;
+    }
+    let Some((eras, tail)) = zone_table(zone) else {
+        return offset;
+    };
+    let tail = linux_tail(*tail);
+    let daylight = isdst > 0;
+    if era_at(eras, tail, instant).2 == daylight {
+        return offset;
+    }
+    const STRIDE: i32 = 601_200;
+    const LIMIT: i32 = 457_243_209 / 2 + STRIDE;
+    let fixed = matches!(tail, Tail::Fixed { .. })
+        && instant - f64::from(LIMIT) >= eras[eras.len() - 1].start as f64;
+    if !fixed {
+        for delta in (STRIDE..LIMIT).step_by(STRIDE as usize) {
+            for shift in [-delta, delta] {
+                let (other, _, flag) = era_at(eras, tail, instant + f64::from(shift));
+                if flag == daylight {
+                    return f64::from(other);
+                }
+            }
+        }
+    }
+    offset + if daylight { 3600.0 } else { -3600.0 }
+}
+
+/// Resolve a local civil time. A repeated hour has two candidates, a
+/// missing hour none. For a unique candidate the portable tzcode oracle
+/// accepts the observed offset even when the supplied DST flag is stale.
 pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64) -> Option<f64> {
     if !local_epoch.is_finite() {
         return Some(tz_offset_at(zone, local_epoch));
@@ -1111,8 +1170,12 @@ pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64
     if valid.is_empty() {
         return None;
     }
-    if valid.len() == 1 {
-        return Some(valid[0]);
+    if let [offset] = valid.as_slice() {
+        return Some(if GLIBC_TIME {
+            glibc_offset_for_hint(zone, local_epoch - offset, *offset, isdst)
+        } else {
+            *offset
+        });
     }
     if isdst >= 0
         && let Some(&matched) = valid
@@ -1406,6 +1469,51 @@ pub fn strptime_rows_collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_posixlt_daylight_hints_follow_the_oracle_time_backend() {
+        // The 2000 and 2001 civil midnights and 2022 relabelings are
+        // from the pinned upstream datetime3.R Linux run.
+        for (zone, date, hint, observed, requested) in [
+            ("Pacific/Auckland", (2000, 2, 29), 0, 46_800, 43_200),
+            ("Europe/Dublin", (2000, 2, 29), 0, 0, 0),
+            ("Europe/Dublin", (2001, 4, 1), 0, 3_600, 0),
+            ("Europe/Vienna", (2001, 4, 1), 0, 7_200, 3_600),
+            ("Europe/Kyiv", (2001, 4, 1), 0, 10_800, 7_200),
+            ("Europe/Moscow", (2001, 4, 1), 0, 14_400, 10_800),
+            ("Australia/Melbourne", (2022, 10, 20), 0, 39_600, 36_000),
+            ("UCT", (2022, 10, 20), 1, 0, 3_600),
+            ("UTC", (2022, 10, 20), 1, 0, 0),
+            ("GMT", (2022, 10, 20), 1, 0, 0),
+            ("Australia/Lord_Howe", (2026, 1, 1), 0, 39_600, 37_800),
+            ("Australia/Lord_Howe", (2026, 7, 1), 1, 37_800, 39_600),
+        ] {
+            let local = (r_core::civil::days_from_civil(date.0, date.1, date.2) * 86_400) as f64;
+            let observed = f64::from(observed);
+            let requested = f64::from(requested);
+            assert_eq!(
+                tz_offset_for_local_isdst(zone, local, -1),
+                Some(observed),
+                "{zone}"
+            );
+            assert_eq!(
+                glibc_offset_for_hint(zone, local - observed, observed, hint),
+                requested,
+                "{zone}"
+            );
+            assert_eq!(
+                tz_offset_for_local_isdst(zone, local, hint),
+                Some(if GLIBC_TIME { requested } else { observed }),
+                "{zone}"
+            );
+            let current_hint = i64::from(zone_isdst_at(zone, local - observed));
+            assert_eq!(
+                tz_offset_for_local_isdst(zone, local, current_hint),
+                Some(observed),
+                "{zone}"
+            );
+        }
+    }
 
     #[test]
     fn clock_only_uses_civil_day() {

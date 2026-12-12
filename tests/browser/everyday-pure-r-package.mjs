@@ -27,7 +27,7 @@ const session = new WasmRSession();
 let result;
 try {
   session.eval_checked('.libPaths("packages")');
-  assert.throws(() => session.eval_checked('library(R6)'), /no package called 'R6'/);
+  assert.throws(() => session.eval_checked('library(R6)'), /there is no package called ‘R6’/);
   session.import_file('packages/R6/DESCRIPTION', readArchiveFile('R6/DESCRIPTION'));
   assert.throws(() => session.eval_checked('library(R6)'), /has no NAMESPACE/);
   session.import_file('packages/R6/NAMESPACE', readArchiveFile('R6/NAMESPACE'));
@@ -45,7 +45,7 @@ try {
 const fresh = new WasmRSession();
 try {
   fresh.eval_checked('.libPaths("packages")');
-  assert.throws(() => fresh.eval_checked('library(R6)'), /no package called 'R6'/);
+  assert.throws(() => fresh.eval_checked('library(R6)'), /there is no package called ‘R6’/);
   fresh.import_file('packages/compiled/DESCRIPTION', Buffer.from(
     'Package: compiled\nVersion: 1.0.0\nNeedsCompilation: yes\n'));
   fresh.import_file('packages/compiled/NAMESPACE', Buffer.from('export(value)\n'));
