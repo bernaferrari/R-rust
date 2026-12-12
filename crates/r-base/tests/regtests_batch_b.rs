@@ -47,3 +47,73 @@ cat("OK\n")
         .expect("regtests batch b probe");
     assert!(output.ends_with("OK\n"), "unexpected output: {output:?}");
 }
+
+#[test]
+fn short_reads_consume_input_and_validate_options_before_reading() {
+    Session::new()
+        .eval_script(
+            r#"
+        err <- function(expr) tryCatch(expr, error=conditionMessage)
+        f <- tempfile()
+        writeLines(c("a","b"), f)
+        short <- "too few lines read in readLines"
+        stopifnot(identical(err(readLines(f,3,ok=FALSE)),short),
+                  identical(err(readLines(f,-1L,FALSE)),short),
+                  identical(readLines(f,2,ok=FALSE),c("a","b")),
+                  identical(readLines(f,0,ok=FALSE),character()))
+        con <- file(f, "r")
+        calls <- 0L
+        stopifnot(identical(err(readLines(con,1,ok=NA)), "invalid 'ok' argument"),
+                  identical(err(readLines(con,NA)), "invalid 'n' argument"),
+                  identical(err(readLines(con,1,warn=NA)), "invalid 'warn' argument"),
+                  identical(err(readLines(con,1,skipNul=NA)), "invalid 'skipNul' argument"),
+                  identical(readLines(con,1,skipNul={calls <- calls+1L;gc();FALSE}),"a"),
+                  calls == 1L,
+                  identical(err(readLines(con,2,FALSE)),short),
+                  identical(readLines(con),character()))
+        close(con)
+        unlink(f)
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn list_coercion_deparses_named_scalars_and_preserves_literal_strings() {
+    Session::new()
+        .eval_script(
+            r#"
+        x <- list(c(one=1L),c(one=TRUE),c(one="A"),c(one=NA),
+                  c(one=as.raw(5)),NA_character_,NA_real_)
+        expected <- c("c(one = 1)","c(one = TRUE)","A","c(one = NA)",
+                      "as.raw(c(one = 0x05))",NA_character_,"NA")
+        stopifnot(identical(as.character(x),expected),
+                  identical(as.character(as.expression(x)),expected),
+                  identical(as.character(as.pairlist(x)),
+                      c("1","TRUE","A","NA","as.raw(0x05)",NA_character_,"NA")))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn inherits_uses_class_positions_and_format_expands_matrix_columns() {
+    Session::new()
+        .eval_script(
+            r#"
+        types <- c("character","numeric","integer","double","array","matrix")
+        stopifnot(identical(inherits(matrix("x"),types,TRUE), c(0L,0L,0L,0L,2L,1L)),
+                  !inherits(1L,"numeric"), inherits(1,"numeric"),
+                  identical(inherits(structure(1,class=c("A","B","A")),
+                                     c("B","A","B","C"),which=TRUE),c(2L,1L,2L,0L)))
+        df <- data.frame(A=1:2)
+        for (mat in list(matrix(1:2,2), diag(2),
+                         matrix(1:4,2,dimnames=list(NULL,c("x","y"))),
+                         matrix(,2,0))) {
+            df$HH <- mat
+            stopifnot(identical(colnames(format(df)),colnames(as.matrix(df))))
+        }
+    "#,
+        )
+        .unwrap();
+}

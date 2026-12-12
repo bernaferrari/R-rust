@@ -530,6 +530,26 @@ pub fn eval_matched_args_indexed(
     Ok((slots, indices))
 }
 
+/// Match before evaluating, then force each supplied argument once in
+/// formal order. Keep earlier values live through later callbacks and GC.
+pub fn eval_matched_args_rooted(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    names: &[&str],
+    frame: &crate::roots::RootFrame,
+) -> Result<Vec<Option<ValueId>>, RSignal> {
+    let mut slots = match_raw_args(heap, interner, args, names)?;
+    for slot in slots.iter_mut().flatten() {
+        let evaluated = eval(heap, interner, *slot, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        frame.protect(forced);
+        *slot = materialize_operand(heap, forced)?;
+    }
+    Ok(slots)
+}
+
 /// Structural argument matching without evaluating argument expressions —
 /// exact, partial, and positional passes plus unused/duplicate diagnostics
 /// matching [`eval_matched_args_indexed`] for SPECIAL primitives such as

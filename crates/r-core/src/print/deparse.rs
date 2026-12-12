@@ -1400,6 +1400,8 @@ fn deparse_attributed(
             Some(format!("list({})", parts.join(", ")))
         } else if matches!(heap.object(value), Some(RObject::Expression(_))) {
             Some(format!("expression({})", parts.join(", ")))
+        } else if matches!(heap.object(value), Some(RObject::Raw(_))) {
+            Some(format!("as.raw(c({}))", parts.join(", ")))
         } else {
             Some(format!("c{LAYOUT_ATOMIC_C}({})", parts.join(", ")))
         }
@@ -1544,6 +1546,7 @@ fn deparse_elements(
             deparse_string_elements(&texts, opts).1
         }
         Some(RObject::Complex(vals)) => deparse_complex_elements(vals, opts).1,
+        Some(RObject::Raw(vals)) => vals.iter().map(|v| format!("0x{v:02x}")).collect(),
         _ => Vec::new(),
     }
 }

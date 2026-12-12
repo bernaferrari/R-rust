@@ -19,3 +19,34 @@ fn pipe_parse_errors_preserve_the_call_class_and_source_location() {
         stopifnot(identical(eval(parse(text='1 |> sum(x=_)')), 1))
     "#).unwrap();
 }
+
+#[test]
+fn warning_expression_runs_after_handlers_and_before_the_default_policy() {
+    let mut session = Session::new();
+    let out = session
+        .eval_script(
+            r#"
+        msg <- structure(list(message="message",call=quote(inside()),id=14L),
+                         class=c("special","message","condition"))
+        warn <- structure(list(message="warning",call=quote(inside()),id=15L),
+                          class=c("special","warning","condition"))
+        stopifnot(identical(msg,tryCatch(tryCatch(message(msg),warning=identity,
+            finally={cat("message-finally\n");gc()}),special=identity)))
+        stopifnot(identical(warn,tryCatch(tryCatch(warning(warn),message=identity,
+            finally={cat("warning-finally\n");gc()}),special=identity)))
+        options(warn=2, warning.expression=quote({
+            options(warning.expression=NULL)
+            invisible(gc())
+            warning("nested", call.=FALSE)
+        }))
+        suppressWarnings(warning("muffled"))
+        print(tryCatch(warning("outer"),error=conditionMessage))
+        options(warn=0)
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        out,
+        "message-finally\nwarning-finally\n[1] \"(converted from warning) nested\"\n"
+    );
+}

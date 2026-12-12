@@ -618,90 +618,85 @@ fn text_line_records(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], usize)> {
     })
 }
 
+// GNU asVecSize consumes the first element. A negative count asks for
+// every remaining line, while -999 is the invalid-size sentinel.
+fn read_lines_limit(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Result<Option<usize>, EvalError> {
+    let invalid = EvalError::TypeError("invalid 'n' argument");
+    let size = match heap.object(value) {
+        Some(RObject::Integer(v)) if !v.is_empty() => {
+            if v[0] == r_core::object::NA_INTEGER {
+                return Err(EvalError::TypeError("vector size cannot be NA"));
+            }
+            f64::from(v[0])
+        }
+        Some(RObject::Real(v)) if !v.is_empty() => v[0],
+        Some(RObject::String(v)) if !v.is_empty() => {
+            parse_gnu_double(interner.string_text(v[0])).unwrap_or(f64::NAN)
+        }
+        _ => return Err(invalid),
+    };
+    if size.is_nan() {
+        return Err(EvalError::TypeError("vector size cannot be NA/NaN"));
+    }
+    if size.is_infinite() {
+        return Err(EvalError::TypeError("vector size cannot be infinite"));
+    }
+    if size > 4_503_599_627_370_496.0 {
+        return Err(EvalError::TypeError("vector size specified is too large"));
+    }
+    match size.trunc() as i64 {
+        -999 => Err(invalid),
+        n if n < 0 => Ok(None),
+        n => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
+    }
+}
+
 pub fn readlines_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Tagged-argument walk: con positional, n limits lines, warn ignored
-    // in the migration slice.
-    let mut con_arg = ValueId::NIL;
-    let mut n_limit: Option<usize> = None;
-    let mut warn_incomplete = true;
-    let mut positional = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
+    let roots = heap.eval.eval_roots.frame();
+    let slots = r_core::prim::eval_matched_args_rooted(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["con", "n", "ok", "warn", "encoding", "skipNul"],
+        &roots,
+    )?;
+    let con_arg = slots[0].unwrap_or(ValueId::NIL);
+    let n_limit = slots[1]
+        .map(|v| read_lines_limit(heap, interner, v))
+        .transpose()?
+        .flatten();
+    let flag = |value: Option<ValueId>, default: bool, message| {
+        let Some(value) = value else {
+            return Ok(default);
         };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        match tag_name.as_deref() {
-            Some("n") => {
-                let parsed = match heap.object(v) {
-                    Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as isize),
-                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-                        vals.first().copied().map(|x| x as isize)
-                    }
-                    _ => None,
-                };
-                if let Some(n) = parsed
-                    && n >= 0
-                {
-                    n_limit = Some(n as usize);
-                }
-            }
-            Some("warn") => {
-                warn_incomplete = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 1);
-            }
-            _ => {
-                if positional == 1 {
-                    con_arg = v;
-                } else if positional == 2 && n_limit.is_none() {
-                    let parsed = match heap.object(v) {
-                        Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as isize),
-                        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-                            vals.first().copied().map(|x| x as isize)
-                        }
-                        _ => None,
-                    };
-                    if let Some(n) = parsed
-                        && n >= 0
-                    {
-                        n_limit = Some(n as usize);
-                    }
-                } else if positional == 4 {
-                    warn_incomplete = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 1);
-                }
-            }
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+        let result = match heap.object(value) {
+            Some(RObject::String(v)) => v.first().and_then(|s| match interner.string_text(*s) {
+                "TRUE" | "True" | "true" | "T" => Some(true),
+                "FALSE" | "False" | "false" | "F" => Some(false),
+                _ => None,
+            }),
+            _ => coerce_logical_scalar(heap, value).ok().flatten(),
+        };
+        result.ok_or(EvalError::TypeError(message))
+    };
+    let ok = flag(slots[2], true, "invalid 'ok' argument")?;
+    let warn_incomplete = flag(slots[3], true, "invalid 'warn' argument")?;
+    if let Some(enc) = slots[4]
+        && !matches!(heap.object(enc), Some(RObject::String(v)) if v.len()==1)
+    {
+        return Err(EvalError::TypeError("invalid 'encoding' value").into());
     }
-    // skipNul: TRUE strips embedded nul bytes; FALSE truncates each line
-    // at the first nul exactly as GNU's C-string line reading.
-    let mut skip_nul = false;
-    let mut scan = args;
-    let mut scan_positional = 0usize;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, scan) {
-        scan_positional += 1;
-        let is_skip = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "skipNul")
-            || (tag == ValueId::NIL && scan_positional == 6);
-        if is_skip {
-            let evaluated = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, evaluated)?;
-            skip_nul = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == 1);
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        scan = cdr;
-    }
+    let skip_nul = flag(slots[5], false, "invalid 'skipNul' argument")?;
     let description = with_conn(heap, con_arg, |state| state.path.clone())
         .flatten()
         .or_else(|| string_operand(heap, interner, con_arg));
@@ -768,7 +763,7 @@ pub fn readlines_primitive(
             .map_err(|_| RSignal::Error(EvalError::TypeError("readLines: cannot open file")))?
     };
     let mut incomplete = false;
-    let lines = text_line_records(content.as_bytes())
+    let lines: Vec<_> = text_line_records(content.as_bytes())
         .take(n_limit.unwrap_or(usize::MAX))
         .map(|(bytes, consumed)| {
             incomplete = bytes.len() == consumed;
@@ -789,6 +784,10 @@ pub fn readlines_primitive(
             &format!("incomplete final line found on '{where_}'"),
             caller_env,
         )?;
+    }
+    // A failed short read still consumes the lines it found.
+    if !ok && n_limit.is_none_or(|required| lines.len() < required) {
+        return Err(EvalError::TypeError("too few lines read in readLines").into());
     }
     Ok(heap.alloc(RObject::String(lines)))
 }

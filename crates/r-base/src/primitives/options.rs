@@ -312,6 +312,16 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
             Ok(value)
         };
     }
+    if name == "warning.expression"
+        && !matches!(
+            heap.object(value),
+            Some(RObject::Language { .. } | RObject::Expression(_))
+        )
+    {
+        return Err(EvalError::TypeError(
+            "invalid value for 'warning.expression'",
+        ));
+    }
     // GNU options.c's check_TRUE_FALSE lattice: these flags admit exactly
     // one non-NA logical element, with no numeric or length-one coercion.
     const TRUE_FALSE: &[&str] = &[

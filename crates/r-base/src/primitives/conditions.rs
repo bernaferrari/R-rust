@@ -479,6 +479,18 @@ fn warning_with_condition(
     if heap.conditions.warn_suppressed {
         return Ok(());
     }
+    // The hook replaces the default action after handlers have had an
+    // opportunity to muffle. It can clear itself, collect, and signal a
+    // nested warning with a new policy. Keep its expression alive throughout.
+    if let Some(hook) = lookup_option(heap, interner, "warning.expression")
+        && hook != ValueId::NIL
+    {
+        roots.protect(hook);
+        let visible = heap.eval.visible;
+        let result = eval(heap, interner, hook, caller_env);
+        heap.eval.visible = visible;
+        return result.map(|_| ());
+    }
     let mut warn_level = lookup_option(heap, interner, "warn")
         .and_then(|v| first_real(heap, v).ok())
         .unwrap_or(0.0);

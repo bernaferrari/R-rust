@@ -1046,20 +1046,31 @@ pub(super) fn inherits_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // inherits checks the class chain for classed objects; the
-    // unclassed atomic types carry their implicit classes exactly
-    // as GNU's implicitClass table.
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let roots = heap.eval.eval_roots.frame();
+    let slots = r_core::prim::eval_matched_args_rooted(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "what", "which"],
+        &roots,
+    )?;
+    let x = slots[0].ok_or(EvalError::TypeError(
+        r#"argument "x" is missing, with no default"#,
+    ))?;
+    let requested = slots[1].ok_or(EvalError::TypeError(
+        r#"argument "what" is missing, with no default"#,
+    ))?;
     // GNU do_inherits' nameOfClass protocol exactly: a classed
     // non-character `what` goes through base::nameOfClass(X) with X
     // bound to the already-evaluated value inside a scratch
     // environment — the value itself never re-evaluating.
-    let what = if !matches!(heap.object(operands[1]), Some(RObject::String(_)))
-        && get_attrib(heap, interner, operands[1], "class").is_some()
+    let what = if !matches!(heap.object(requested), Some(RObject::String(_)))
+        && get_attrib(heap, interner, requested, "class").is_some()
     {
         let scratch = r_core::env::new_environment(heap, caller_env);
         let xsym = interner.intern_symbol("X");
-        let _ = r_core::env::define(heap, scratch, xsym, operands[1]);
+        let _ = r_core::env::define(heap, scratch, xsym, requested);
         let noc = heap.alloc(RObject::Symbol {
             name: interner.intern_symbol("nameOfClass"),
             value: ValueId::NIL,
@@ -1082,35 +1093,48 @@ pub(super) fn inherits_builtin(
         });
         match r_core::eval::eval(heap, interner, call, scratch) {
             Ok(name) if matches!(heap.object(name), Some(RObject::String(_))) => name,
-            Ok(_) => operands[1],
+            Ok(_) => requested,
             Err(e) => return Err(e),
         }
     } else {
-        operands[1]
+        requested
     };
-    let want: Vec<String> = match heap.object(what) {
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
-        _ => Vec::new(),
-    };
-    let mut classes: Vec<String> = match get_attrib(heap, interner, operands[0], "class") {
-        Some(id) => string_vec(heap, interner, id),
-        None => Vec::new(),
-    };
-    if classes.is_empty() {
-        classes = match heap.object(operands[0]) {
-            Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
-            Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
-            Some(RObject::Logical(_)) => vec!["logical".to_string()],
-            Some(RObject::String(_)) => vec!["character".to_string()],
-            Some(RObject::Complex(_)) => vec!["complex".to_string()],
-            Some(RObject::Raw(_)) => vec!["raw".to_string()],
-            Some(RObject::List(_)) => vec!["list".to_string()],
-            _ => Vec::new(),
-        };
+    roots.protect(what);
+    if !matches!(heap.object(what), Some(RObject::String(_))) {
+        return Err(EvalError::TypeError(
+            "'what' must be a character vector or an object with a nameOfClass() method",
+        )
+        .into());
     }
-    let found = want.iter().any(|w| classes.iter().any(|c| c == w));
-    Ok(heap.alloc(RObject::Logical(vec![found as i32])))
+    let which = if let Some(flag) = slots[2] {
+        match heap.object(flag) {
+            Some(RObject::Logical(v)) if v.len() == 1 => logical_or_na(heap, flag)
+                .ok_or(EvalError::TypeError("NA in coercion to boolean"))?,
+            _ => {
+                return Err(
+                    EvalError::TypeError("'which' must be a length 1 logical vector").into(),
+                );
+            }
+        }
+    } else {
+        false
+    };
+    // inherits uses class(x). The longer .class2 chain belongs to method dispatch.
+    let class = super::attributes::data_class(heap, interner, x);
+    let classes = string_vec(heap, interner, class);
+    let wanted = string_vec(heap, interner, what);
+    if which {
+        let positions = wanted
+            .iter()
+            .map(|name| {
+                classes
+                    .iter()
+                    .position(|c| c == name)
+                    .map_or(0, |index| (index + 1) as i32)
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Integer(positions)));
+    }
+    let found = wanted.iter().any(|name| classes.contains(name));
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(found)])))
 }

@@ -211,33 +211,18 @@ pub fn coerce_logical(
     Ok(heap.alloc(RObject::Logical(out)))
 }
 
-/// One element of GNU's list/pairlist character coercion: length-one
-/// atomics coerce through the ordinary scalar lattice, while everything
-/// else contributes its one-line deparsed object representation.
+/// GNU retains scalar strings verbatim, including NA_character_.
+/// Every other value contributes a one-line deparse.
 fn list_character_element_text(
     control: u32,
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> Result<String, RSignal> {
-    let scalar_atomic = matches!(
-        heap.object(value),
-        Some(
-            RObject::String(_)
-                | RObject::Integer(_)
-                | RObject::Logical(_)
-                | RObject::Real(_)
-                | RObject::Complex(_)
-                | RObject::Raw(_)
-        )
-    ) && vector_length(heap, value) == Some(1);
-    if scalar_atomic {
-        let coerced = coerce_character(heap, interner, value)?;
-        if let Some(RObject::String(values)) = heap.object(coerced)
-            && let Some(first) = values.first()
-        {
-            return Ok(interner.string_text(*first).to_string());
-        }
+    if let Some(RObject::String(values)) = heap.object(value)
+        && let [text] = values.as_slice()
+    {
+        return Ok(interner.string_text(*text).to_string());
     }
     // GNU deparse1line_ex retains every line at MAX_Cutoff.
     Ok(r_core::print::try_deparse_with_width_control(
@@ -499,8 +484,7 @@ pub fn coerce_character(
             .map(|&v| interner.intern_string(&format!("{v:02x}")))
             .collect(),
         // Lists and expressions produce one string per top-level
-        // element: length-one atomics render as scalars while larger or
-        // nested payloads contribute their deparsed object representation.
+        // element, retaining names in nested calls and atomic vectors.
         Some(RObject::List(items) | RObject::Expression(items)) => {
             let mut gathered: Vec<r_core::intern::InternedStr> = Vec::new();
             for item in items.clone() {
