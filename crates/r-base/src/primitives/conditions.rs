@@ -23,42 +23,22 @@ pub fn restart_field_string(
     None
 }
 
-/// Build GNU's restart record: the six-field list carrying name, exit,
-/// handler, description, test, interactive in exactly that order, classed
-/// as a restart.
-pub fn build_restart_object(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    name: &str,
-    handler: ValueId,
-) -> ValueId {
-    let name_obj = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
-    let desc_obj = heap.alloc(RObject::String(vec![interner.intern_string("")]));
-    let false_obj = heap.alloc(RObject::Logical(vec![0]));
-    let fields = vec![
-        name_obj,
-        ValueId::NIL,
-        handler,
-        desc_obj,
-        false_obj,
-        false_obj,
-    ];
-    let object = heap.alloc(RObject::List(fields));
-    let names: Vec<_> = [
-        "name",
-        "exit",
-        "handler",
-        "description",
-        "test",
-        "interactive",
-    ]
-    .iter()
-    .map(|n| interner.intern_string(n))
-    .collect();
-    let names_obj = heap.alloc(RObject::String(names));
-    let with_names = copy_with_attrib(heap, interner, object, "names", names_obj).unwrap_or(object);
-    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("restart")]));
-    copy_with_attrib(heap, interner, with_names, "class", class_obj).unwrap_or(with_names)
+pub use r_core::apply::build_restart_object;
+
+/// GNU errors.c supplies this final unnamed pair after the dynamic
+/// stack. It has no handler, description or exit environment.
+pub(super) fn abort_restart(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
+    let name = heap.alloc(RObject::String(vec![interner.intern_string("abort")]));
+    let object = heap.alloc(RObject::List(vec![name, ValueId::NIL]));
+    let class = heap.alloc(RObject::String(vec![interner.intern_string("restart")]));
+    Ok(copy_with_attrib(heap, interner, object, "class", class)?)
+}
+
+fn restart_exit(heap: &Heap, restart: ValueId) -> Option<ValueId> {
+    let RObject::List(items) = heap.object(restart)? else {
+        return None;
+    };
+    items.get(1).copied()
 }
 
 /// Wrap values as pre-forced promise arguments exactly as the active-
@@ -109,61 +89,8 @@ pub fn with_restarts_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Read the raw pairlist: first entry is the expression, tagged entries
-    // after it are restart handlers.
-    let mut entries: Vec<(Option<String>, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        entries.push((tag_name, car));
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    if entries.is_empty() {
-        return Err(EvalError::TypeError("withRestarts requires an expression").into());
-    }
-    let expr = entries[0].1;
-    // Register the restart frames.
-    let depth_before = heap.conditions.restart_stack.len();
-    let mut registered_ids: Vec<u64> = Vec::new();
-    for (tag, car) in entries.iter().skip(1) {
-        let Some(name) = tag else { continue };
-        let handler_evaluated = eval(heap, interner, *car, caller_env)?;
-        let handler = force_if_promise(heap, interner, handler_evaluated)?;
-        let object = build_restart_object(heap, interner, name, handler);
-        let id = heap.conditions.next_restart_id.max(1);
-        heap.conditions.next_restart_id = id + 1;
-        heap.conditions
-            .restart_stack
-            .push(r_core::heap::RestartEntry {
-                id,
-                handler,
-                object,
-            });
-        registered_ids.push(id);
-    }
-    let result = eval(heap, interner, expr, caller_env);
-    // The frame pops however the evaluation completes.
-    let entries_owned: Vec<r_core::heap::RestartEntry> =
-        heap.conditions.restart_stack.split_off(depth_before);
-    match result {
-        Ok(value) => force_if_promise(heap, interner, value),
-        Err(RSignal::RestartInvoke { id, args }) if registered_ids.contains(&id) => {
-            let handler = entries_owned
-                .iter()
-                .find(|entry| entry.id == id)
-                .map(|entry| entry.handler)
-                .ok_or(EvalError::TypeError("restart frame lost"))?;
-            let applied = apply_closure_value(heap, interner, handler, &args, caller_env)?;
-            force_if_promise(heap, interner, applied)
-        }
-        Err(signal) => Err(signal),
-    }
+    let call = heap.eval.primitive_call;
+    r_core::apply::with_restarts_form(heap, interner, args, caller_env, call)
 }
 
 /// invokeRestart/tryInvokeRestart — unwind to the owning frame with the
@@ -199,14 +126,7 @@ pub fn invoke_restart_primitive(
     let target = eval(heap, interner, rest.remove(index).0, caller_env)?;
     let target = roots.protect(force_if_promise(heap, interner, target)?);
     let found = if types::inherits_any_class(heap, interner, target, &["restart"]) {
-        // A saved restart refers to its own dynamic extent, even if a
-        // nested withRestarts shadows the name.
-        heap.conditions
-            .restart_stack
-            .iter()
-            .find(|entry| entry.object == target)
-            .map(|entry| entry.id)
-            .ok_or(EvalError::TypeError("restart not on stack"))?
+        target
     } else {
         let len = vector_length(heap, target).unwrap_or(0);
         if len > 1 {
@@ -223,33 +143,38 @@ pub fn invoke_restart_primitive(
             .first()
             .map(|s| interner.string_text(*s))
             .unwrap_or_default();
-        let Some(id) = heap
-            .conditions
-            .restart_stack
-            .iter()
-            .rev()
-            .find(|entry| {
-                restart_field_string(heap, interner, entry.object, "name").as_deref() == Some(name)
-            })
-            .map(|entry| entry.id)
-        else {
-            if try_form {
-                heap.eval.visible = false;
-                return Ok(ValueId::NIL);
-            }
+        if let Some(entry) = heap.conditions.restart_stack.iter().rev().find(|entry| {
+            restart_field_string(heap, interner, entry.object, "name").as_deref() == Some(name)
+        }) {
+            entry.object
+        } else if name == "abort" {
+            roots.protect(abort_restart(heap, interner)?)
+        } else if try_form {
+            heap.eval.visible = false;
+            return Ok(ValueId::NIL);
+        } else {
             return Err(EvalError::Condition(format!("no 'restart' '{name}' found")).into());
-        };
-        id
+        }
     };
     let mut values = Vec::with_capacity(rest.len());
     for (expr, _) in rest {
         let value = eval(heap, interner, expr, caller_env)?;
         values.push(roots.protect(force_if_promise(heap, interner, value)?));
     }
-    Err(RSignal::RestartInvoke {
-        id: found,
-        args: values,
-    })
+    // GNU .invokeRestart forces the argument list before jumping.
+    let exit = restart_exit(heap, found).ok_or(EvalError::TypeError("bad restart"))?;
+    if exit == ValueId::NIL {
+        return Err(RSignal::Abort);
+    }
+    let id = heap
+        .conditions
+        .restart_stack
+        .iter()
+        .rev()
+        .find(|entry| restart_exit(heap, entry.object) == Some(exit))
+        .map(|entry| entry.id)
+        .ok_or(EvalError::TypeError("restart not on stack"))?;
+    Err(RSignal::RestartInvoke { id, args: values })
 }
 
 /// findRestart(name) — the innermost matching restart object or NULL.
@@ -270,6 +195,9 @@ pub fn find_restart_primitive(
             {
                 return Ok(entry.object);
             }
+        }
+        if name == "abort" {
+            return abort_restart(heap, interner);
         }
     }
     Ok(ValueId::NIL)
@@ -1404,14 +1332,20 @@ pub(super) fn stop_builtin(
 ) -> EvalResult {
     let mut text_bytes: Vec<u8> = Vec::new();
     let mut show_call = true;
-    for (i, (expr, tag)) in raw_args_tagged(heap, args).into_iter().enumerate() {
-        let value = eval(heap, names, expr, env)?;
-        let tag = pairlist_tag_text(heap, names, tag);
-        if (internal && i == 0) || tag == "call." {
-            show_call = gnu_boolean_scalar(heap, names, value)?;
+    let roots = heap.eval.eval_roots.frame();
+    let mut args = raw_args_tagged(heap, args);
+    let mut domain = None;
+    for (i, (expr, tag)) in args.iter_mut().enumerate() {
+        let tag = pairlist_tag_text(heap, names, *tag);
+        if tag == "domain" {
+            domain = Some(*expr);
+            *expr = ValueId::MISSING;
             continue;
         }
-        if tag == "domain" {
+        let value = eval(heap, names, *expr, env)?;
+        if (internal && i == 0) || tag == "call." {
+            show_call = gnu_boolean_scalar(heap, names, value)?;
+            *expr = ValueId::MISSING;
             continue;
         }
         if is_condition(heap, names, value) {
@@ -1435,7 +1369,27 @@ pub(super) fn stop_builtin(
             heap.conditions.error_signaled = true;
             return Err(stop_error_signal(bytes).into());
         }
-        let value = coercion::coerce_character(heap, names, value)?;
+        *expr = roots.protect(coercion::coerce_character(heap, names, value)?);
+    }
+    // GNU .makeMessage coerces each argument before checking the domain.
+    // With domain = NA it skips gettext(unlist(args)), so each vector
+    // remains one list element when the pieces are pasted together.
+    let keep_vectors = if let Some(expr) = domain {
+        let domain = eval(heap, names, expr, env)?;
+        types::element_is_na(heap, names, domain, 0)
+    } else {
+        false
+    };
+    for (value, _) in args {
+        if value == ValueId::MISSING {
+            continue;
+        }
+        let value = if keep_vectors && vector_length(heap, value) != Some(1) {
+            let list = heap.alloc(RObject::List(vec![value]));
+            coercion::coerce_character(heap, names, list)?
+        } else {
+            value
+        };
         if let Some(RObject::String(parts)) = heap.object(value) {
             // GNU do_stop leaves 8190 payload bytes. Keep one extra
             // byte to detect truncation even across argument boundaries.

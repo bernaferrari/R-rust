@@ -1205,18 +1205,49 @@ pub(super) fn at_assign_builtin(
     if parts.len() != 3 {
         return Err(EvalError::UnsupportedForm("@<- arity").into());
     }
+    let roots = heap.eval.eval_roots.frame();
     let object = eval(heap, interner, parts[0], caller_env)?;
-    let object = force_if_promise(heap, interner, object)?;
+    let object = roots.protect(force_if_promise(heap, interner, object)?);
     let name = match heap.object(parts[1]) {
-        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_owned(),
+        Some(RObject::String(names)) if names.len() == 1 => {
+            interner.string_text(names[0]).to_owned()
+        }
+        Some(RObject::String(_)) => {
+            return Err(EvalError::TypeError("invalid slot name length").into());
+        }
         _ => {
-            let evaluated = eval(heap, interner, parts[1], caller_env)?;
-            let v = force_if_promise(heap, interner, evaluated)?;
-            string_operand(heap, interner, v).unwrap_or_default()
+            return Err(EvalError::Condition(format!(
+                "invalid type '{}' for slot name",
+                types::type_name(heap, parts[1])
+            ))
+            .into());
         }
     };
     let value = eval(heap, interner, parts[2], caller_env)?;
-    let value = force_if_promise(heap, interner, value)?;
+    let value = roots.protect(force_if_promise(heap, interner, value)?);
+
+    // GNU attrib.c check_slot_assign uses the methods namespace closure,
+    // including its inheritance and class-union rules. Validate before
+    // copying slots, leaving both aliases and the original intact on error.
+    let ns = heap
+        .packages
+        .package_registry
+        .get("methods")
+        .copied()
+        .ok_or(EvalError::TypeError("methods namespace is missing"))?;
+    let check = interner.intern_symbol("checkAtAssignment");
+    let binding = r_core::env::lookup_in_frame(heap, ns, check)
+        .ok_or(EvalError::TypeError("checkAtAssignment is missing"))?;
+    let checker = roots.protect(read_binding(heap, interner, binding, ns)?);
+    let class = roots.protect(attributes::data_class(heap, interner, object));
+    let slot = roots.protect(heap.alloc(RObject::String(vec![interner.intern_string(&name)])));
+    let value_class = roots.protect(attributes::data_class(heap, interner, value));
+    let call = roots.protect(evaluation::language_rebuild(
+        heap,
+        &[checker, class, slot, value_class],
+    ));
+    eval(heap, interner, call, caller_env)?;
     s4_slot_set(heap, interner, object, &name, value)
 }
 
@@ -1912,10 +1943,7 @@ pub(super) fn standard_generic(
             let sym = interner.intern_symbol(arg);
             let binding = r_core::env::lookup_in_frame(heap, caller_env, sym);
             match binding {
-                Some(b)
-                    if b.value != ValueId::MISSING
-                        && !heap.eval.missing_formals.contains(&(caller_env, sym)) =>
-                {
+                Some(b) if b.value != ValueId::MISSING && !b.omitted => {
                     let saved_handlers = std::mem::take(&mut heap.conditions.calling_handlers);
                     heap.conditions.calling_handlers = saved_handlers
                         .iter()
@@ -2029,8 +2057,7 @@ pub(super) fn standard_generic(
                         && let Some(b) = r_core::env::lookup_in_frame(heap, caller_env, fsym)
                         && b.value != ValueId::MISSING
                     {
-                        let missing_in_generic =
-                            heap.eval.missing_formals.contains(&(caller_env, fsym));
+                        let missing_in_generic = b.omitted;
                         let non_promise =
                             !matches!(heap.object(b.value), Some(RObject::Promise { .. }));
                         let method_has_no_default = fcar == ValueId::MISSING

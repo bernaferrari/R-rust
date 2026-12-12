@@ -1,0 +1,114 @@
+1
+list(list("latin1", list(233L)), list("latin1", list(c(97L, 241L
+))))
+2
+"azAZ_10"
+3
+list("UTF-8", list(c(195L, 169L, 98L, 195L, 177L)))
+4
+list("#c", "#c#")
+5
+list("#abc", "#bc")
+6
+list(c("1", "3"))
+6
+list(list(c("a", "b", "c")), list(c("a", "b", "c")))
+7
+list(c(TRUE, NA), c(FALSE, TRUE), NA)
+8
+c(TRUE, FALSE, TRUE, TRUE, NA)
+8
+c(TRUE, TRUE, FALSE, TRUE, NA)
+8
+TRUE
+8
+TRUE
+8
+logical(0)
+9
+c(226L, 130L, 172L, 226L, 128L, 156L, 226L, 128L, 157L)
+9
+list(as.raw(c(0x80, 0x93, 0x94)))
+9
+list(as.raw(c(0xc2, 0x80)))
+9
+list(as.raw(c(0x3c, 0x38, 0x31, 0x3e)))
+9
+list("latin1", list(128L))
+9
+list("unknown", list(128L))
+10
+list(list("UTF-8", list(c(195L, 169L, 97L, 195L, 177L))), list(
+    "UTF-8", list(c(195L, 169L, 97L, 195L, 177L))))
+11
+list(" a", "a")
+11
+list("UTF-8", list(c(194L, 160L, 97L, 226L, 128L, 131L)))
+12
+c("12.345,12500", "-54.321,62500")
+13
+c("    a", "  xyz")
+14
+c("a  ", "b\"c", "NA ")
+15
+error 'nchar()' requires a character vector
+15
+error 'nchar()' requires a character vector
+16
+list(1L, integer(0), TRUE)
+17
+warning argument 'ignore.case = TRUE' will be ignored
+2L
+17
+warning argument 'ignore.case = TRUE' will be ignored
+"xA"
+18
+error embedded nul in string: 'A\0B'
+18
+"A"
+18
+c("A", "", "B")
+19
+list("UTF-8", list(c(195L, 169L)))
+19
+list("UTF-8", list(195L))
+19
+list("UTF-8", list(c(124L, 32L, 32L, 195L, 169L, 195L, 124L)))
+19
+list("UTF-8", list(195L))
+19
+list("UTF-8", list(c(195L, 195L)))
+19
+list("unknown", list(195L))
+19
+list("unknown", list(c(195L, 32L, 32L, 32L)))
+19
+list("unknown", list(78L))
+19
+error required resulting string length 8193 is greater than maximal 8192
+19
+8200L
+19
+warning likely truncation of character string to 8191 characters
+3L
+20
+c("NA.", "NA.", "X1abc")
+21
+list(list("UTF-8", list(c(195L, 137L, 65L, 195L, 145L))), list(
+    "UTF-8", list(c(195L, 169L, 97L, 195L, 177L))))
+22
+list(as.raw(c(0xc4, 0x84, 0xc4, 0x85)))
+22
+list(as.raw(c(0xd0, 0x9f)))
+22
+list(as.raw(0xa4))
+22
+list(as.raw(0xe1))
+22
+c(TRUE, TRUE, TRUE)
+23
+list(c("unknown", "unknown", "unknown"), list(195L, 169L, 122L))
+23
+list(c("unknown", "unknown"), list(233L, 241L))
+24
+list("a", c(FALSE, TRUE, NA))

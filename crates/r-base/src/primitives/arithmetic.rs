@@ -3514,8 +3514,13 @@ pub fn droplevels_impl(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueI
     };
     let mut used = vec![false; levels.len()];
     for &c in &codes {
-        if c != r_core::object::NA_INTEGER && c >= 1 {
-            used[(c - 1) as usize] = true;
+        if c != r_core::object::NA_INTEGER {
+            let slot = usize::try_from(c)
+                .ok()
+                .and_then(|v| v.checked_sub(1))
+                .and_then(|i| used.get_mut(i))
+                .ok_or(EvalError::TypeError("malformed factor"))?;
+            *slot = true;
         }
     }
     let mut remap = vec![0i32; levels.len()];
@@ -3527,6 +3532,14 @@ pub fn droplevels_impl(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueI
             next += 1;
             kept.push(lv.clone());
         }
+    }
+    // factor(y, exclude=NULL) also creates a trailing NA level when
+    // indexing introduced missing codes and the old NA level was unused.
+    if codes.contains(&r_core::object::NA_INTEGER)
+        && levels.iter().any(|lv| lv == "\0NA")
+        && !kept.iter().any(|lv| lv == "\0NA")
+    {
+        kept.push("\0NA".to_owned());
     }
     // GNU's NA-level recoding exactly — when the kept levels carry an NA
     // entry, missing values code to that level's index exactly as the
@@ -3547,15 +3560,16 @@ pub fn droplevels_impl(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueI
         .collect();
     let result = heap.alloc(RObject::Integer(new_codes));
     let mut result = result;
-    for attr_name in &["names", "class"] {
-        if let Some(av) = get_attrib(heap, interner, x, attr_name) {
-            result =
-                copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
-        }
+    if let Some(names) = get_attrib(heap, interner, x, "names") {
+        result = copy_with_attrib(heap, interner, result, "names", names)?;
     }
     let interned: Vec<_> = kept.iter().map(|s| interner.intern_string(s)).collect();
     let levels_obj = heap.alloc(RObject::String(interned));
-    copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)
+    result = copy_with_attrib(heap, interner, result, "levels", levels_obj)?;
+    if let Some(class) = get_attrib(heap, interner, x, "class") {
+        result = copy_with_attrib(heap, interner, result, "class", class)?;
+    }
+    Ok(result)
 }
 
 /// Numeric contents of a vector as doubles — the extraction the statistics

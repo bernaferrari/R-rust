@@ -130,8 +130,19 @@ pub fn return_form(
             let value = eval(heap, interner, parts[0], caller_env)?;
             force_if_promise(heap, interner, value)?
         }
-        _ => return Err(EvalError::UnsupportedForm("return arity").into()),
+        _ => return Err(EvalError::TypeError("multi-argument returns are not permitted").into()),
     };
+    if !heap
+        .eval
+        .contexts
+        .iter()
+        .any(|context| context.frame == caller_env)
+        && !heap.eval.exiting_frames.contains(&caller_env)
+    {
+        return Err(
+            EvalError::TypeError("no function to return from, jumping to top level").into(),
+        );
+    }
     Err(RSignal::Return(value, Some(caller_env)))
 }
 
@@ -314,6 +325,18 @@ pub fn switch_primitive(
         return Err(EvalError::TypeError("EXPR must be a length 1 vector").into());
     }
     let selector = materialize_operand(heap, selector)?;
+    if is_factor(heap, interner, selector) {
+        super::conditions::signal_warning_with_call(
+            heap,
+            interner,
+            concat!(
+                "EXPR is a \"factor\", treated as integer.\n",
+                " Consider using 'switch(as.character( * ), ...)' instead."
+            ),
+            caller_env,
+            heap.eval.primitive_call,
+        )?;
+    }
     let alternatives = &entries[1..];
     if alternatives.is_empty() {
         // GNU's warningcall lattice exactly — the bare-selector switch
@@ -881,6 +904,13 @@ pub fn parse_primitive(
     if let Some(info) = error.1 {
         let message = heap.alloc(RObject::String(vec![interner.intern_string(&error.0)]));
         let filename = heap.alloc(RObject::String(vec![interner.intern_string("<input>")]));
+        let value = match info.value {
+            r_core::parser::ParseValue::Null => ValueId::NIL,
+            r_core::parser::ParseValue::Integer(n) => heap.alloc(RObject::Integer(vec![n])),
+            r_core::parser::ParseValue::Character(c) => heap.alloc(RObject::String(vec![
+                interner.intern_string(&c.to_string()),
+            ])),
+        };
         let line = heap.alloc(RObject::Integer(vec![info.line as i32]));
         let column = heap.alloc(RObject::Integer(vec![info.column as i32]));
         let object = r_core::prim::named_list(
@@ -889,7 +919,7 @@ pub fn parse_primitive(
             vec![
                 ("message", message),
                 ("call", info.call),
-                ("value", ValueId::NIL),
+                ("value", value),
                 ("filename", filename),
                 ("lineno", line),
                 ("colno", column),
@@ -910,6 +940,11 @@ pub fn parse_primitive(
         }
         r_core::apply::signal_condition(heap, interner, condition, caller_env)?;
         heap.conditions.error_signaled = true;
+    } else {
+        // Ordinary syntax errors are attributed to parse(), not its
+        // private .parse_prim call with the forwarded arguments.
+        let call = r_core::apply::condition_call(heap, interner);
+        r_core::eval::set_error_call(heap, interner, call);
     }
     Err(EvalError::Condition(error.0).into())
 }
@@ -1491,6 +1526,10 @@ pub(super) fn missing_builtin(
                     .nth(index)
                     .map_or(ValueId::MISSING, |(argument, _, _)| argument)
             } else if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) {
+                if binding.omitted && (frame, name) == (caller_env, sym) {
+                    missing = true;
+                    break;
+                }
                 binding.value
             } else {
                 break;
@@ -1515,19 +1554,7 @@ pub(super) fn missing_builtin(
                 }
                 false
             };
-            // The missing-formal mark lives only while the binding is still
-            // the formal's own default promise: any assignment replaces the
-            // binding and clears it, exactly as GNU's defineVar resets the
-            // frame cell's MISSING bit.
-            let still_default = matches!(
-                heap.object(value),
-                Some(RObject::Promise { env, .. }) if *env == frame
-            );
-            if value_is_missing(value)
-                || ((frame, name) == (caller_env, sym)
-                    && still_default
-                    && heap.eval.missing_formals.contains(&(frame, name)))
-            {
+            if value_is_missing(value) {
                 missing = true;
                 break;
             }
@@ -1858,11 +1885,16 @@ pub(super) fn dots_length_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Dots introspection reads the visible pairlist exactly as
-    // GNU — missing dots mean zero-length answers.
-    let dots_sym = interner.intern_symbol("...");
-    let cells = r_core::eval::dots_cells(heap, interner, caller_env).unwrap_or_default();
-    let _ = dots_sym;
+    // An empty dots binding is valid. No binding at all is a context
+    // error, with ...elt reporting the requested index after coercion.
+    let cells = r_core::eval::dots_cells(heap, interner, caller_env);
+    if cells.is_none() && id != DOTS_ELT {
+        return Err(EvalError::TypeError(
+            "incorrect context: the current call has no '...' to look in",
+        )
+        .into());
+    }
+    let cells = cells.unwrap_or_default();
     match id {
         DOTS_LENGTH => Ok(heap.alloc(RObject::Integer(vec![cells.len() as i32]))),
         DOTS_NAMES => {
@@ -1897,6 +1929,12 @@ pub(super) fn dots_length_builtin(
             if idx <= 0 {
                 return Err(EvalError::Condition(format!(
                     "indexing '...' with non-positive index {idx}"
+                ))
+                .into());
+            }
+            if r_core::env::lookup(heap, caller_env, interner.intern_symbol("...")).is_none() {
+                return Err(EvalError::Condition(format!(
+                    "..{idx} used in an incorrect context, no ... to look in"
                 ))
                 .into());
             }
@@ -2099,7 +2137,7 @@ fn visible_contexts(heap: &Heap, caller_env: ValueId) -> Vec<r_core::heap::Conte
     contexts
 }
 
-pub(super) fn sys_calls(heap: &mut Heap, wrapper: ValueId) -> ValueId {
+pub(super) fn sys_stack(heap: &mut Heap, wrapper: ValueId, frames: bool) -> ValueId {
     let caller = heap
         .eval
         .contexts
@@ -2107,17 +2145,18 @@ pub(super) fn sys_calls(heap: &mut Heap, wrapper: ValueId) -> ValueId {
         .rev()
         .find(|ctx| ctx.frame == wrapper && ctx.closure != ValueId::NIL)
         .map_or(wrapper, |ctx| ctx.callenv);
-    let mut calls = ValueId::NIL;
+    let mut stack = ValueId::NIL;
     for ctx in visible_contexts(heap, caller).into_iter().rev() {
-        if ctx.call != ValueId::NIL {
-            calls = heap.alloc(RObject::Pairlist {
-                car: ctx.call,
-                cdr: calls,
+        let entry = if frames { ctx.frame } else { ctx.call };
+        if entry != ValueId::NIL {
+            stack = heap.alloc(RObject::Pairlist {
+                car: entry,
+                cdr: stack,
                 tag: ValueId::NIL,
             });
         }
     }
-    calls
+    stack
 }
 
 pub(super) fn sys_context_builtin(
@@ -2578,38 +2617,7 @@ pub(super) fn eval_builtin(
     if operands.is_empty() {
         return Err(EvalError::TypeError("eval requires an expression").into());
     }
-    // GNU's data lattice exactly as eval.c arranges — a list or
-    // data.frame envir evaluating inside a frame binding the named
-    // elements exactly as the data-mask arrangement arranges, the
-    // enclosure answering enclos or the caller's frame.
-    let enclos = operands
-        .get(2)
-        .and_then(|v| match heap.object(*v) {
-            Some(RObject::Environment { .. }) => Some(*v),
-            _ => None,
-        })
-        .unwrap_or(caller_env);
-    let eval_env = match operands.get(1).map(|v| heap.object(*v).cloned()) {
-        Some(Some(RObject::Environment { .. })) => operands[1],
-        Some(Some(RObject::List(items))) => {
-            let frame = r_core::env::new_environment(heap, enclos);
-            let names_attr = get_attrib(heap, interner, operands[1], "names");
-            let names: Vec<String> = match names_attr {
-                Some(n) => string_vec(heap, interner, n),
-                None => Vec::new(),
-            };
-            for (pos, item) in items.iter().enumerate() {
-                if let Some(name) = names.get(pos)
-                    && !name.is_empty()
-                {
-                    let sym = interner.intern_symbol(name);
-                    let _ = r_core::env::define(heap, frame, sym, *item);
-                }
-            }
-            frame
-        }
-        _ => caller_env,
-    };
+    let eval_env = r_core::apply::eval_environment(heap, interner, &operands, caller_env)?;
     match heap.object(operands[0]) {
         Some(RObject::Expression(items)) => {
             let items = items.clone();

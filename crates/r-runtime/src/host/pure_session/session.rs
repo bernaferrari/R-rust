@@ -255,17 +255,7 @@ impl PureSession {
         // GNU's parser allocations do.
         match parse_native_expressions(code, &mut self.session.heap, &mut self.session.interner) {
             Ok(_) => Ok(true),
-            Err(error) => {
-                let text = format!("{error}");
-                if text.contains("end of input") {
-                    Ok(false)
-                } else {
-                    // A complete-but-invalid input is complete exactly as
-                    // GNU's REPL treats it — the syntax error surfaces at
-                    // evaluation, not as a continuation prompt.
-                    Ok(true)
-                }
-            }
+            Err(error) => Ok(!error.is_incomplete()),
         }
     }
 

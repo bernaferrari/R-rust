@@ -975,7 +975,7 @@ fn apply_closure_value(
 /// Build GNU's restart record exactly as the registry implementation:
 /// the six-field list carrying name, exit, handler, description, test,
 /// interactive in exactly that order, classed as a restart.
-fn build_restart_object(
+pub fn build_restart_object(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     name: &str,
@@ -984,14 +984,10 @@ fn build_restart_object(
     let name_obj = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
     let desc_obj = heap.alloc(RObject::String(vec![interner.intern_string("")]));
     let false_obj = heap.alloc(RObject::Logical(vec![0]));
-    let fields = vec![
-        name_obj,
-        ValueId::NIL,
-        handler,
-        desc_obj,
-        false_obj,
-        false_obj,
-    ];
+    // GNU identifies a restart by its exit environment, which remains
+    // identical through shallow copies. NULL is reserved for top level.
+    let exit = crate::env::new_environment(heap, ValueId::EMPTY_ENV);
+    let fields = vec![name_obj, exit, handler, desc_obj, false_obj, false_obj];
     let object = heap.alloc(RObject::List(fields));
     let names: Vec<_> = [
         "name",
@@ -1012,11 +1008,14 @@ fn build_restart_object(
         .unwrap_or(with_names)
 }
 
-/// The doTryCatch invocation synthesis exactly as GNU's tryCatchOne frame
-/// arranges — primitive-raised conditions inside the guarded expression
-/// attribute to the innermost closure frame GNU would have had. The shape
-/// is byte-for-byte the registry implementation's condition-call record.
-fn synthesize_dotrycatch_call(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
+/// Reconstruct the GNU implementation frame for a condition raised
+/// inside an evaluator-transparent tryCatch or withRestarts.
+fn condition_frame_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    head: &str,
+    trailing: &[&str],
+) -> ValueId {
     let sym = |heap: &mut Heap, interner: &mut SymbolInterner, text: &str| {
         let id = interner.intern_symbol(text);
         heap.alloc(RObject::Symbol {
@@ -1025,12 +1024,9 @@ fn synthesize_dotrycatch_call(heap: &mut Heap, interner: &mut SymbolInterner) ->
             internal: ValueId::NIL,
         })
     };
-    let do_sym = sym(heap, interner, "doTryCatch");
+    let do_sym = sym(heap, interner, head);
     let return_sym = sym(heap, interner, "return");
     let expr_sym = sym(heap, interner, "expr");
-    let name_sym = sym(heap, interner, "name");
-    let parentenv_sym = sym(heap, interner, "parentenv");
-    let handler_sym = sym(heap, interner, "handler");
     let return_tail = heap.alloc(RObject::Pairlist {
         car: expr_sym,
         cdr: ValueId::NIL,
@@ -1041,24 +1037,18 @@ fn synthesize_dotrycatch_call(heap: &mut Heap, interner: &mut SymbolInterner) ->
         cdr: return_tail,
         tag: ValueId::NIL,
     });
-    let a4 = heap.alloc(RObject::Pairlist {
-        car: handler_sym,
-        cdr: ValueId::NIL,
-        tag: ValueId::NIL,
-    });
-    let a3 = heap.alloc(RObject::Pairlist {
-        car: parentenv_sym,
-        cdr: a4,
-        tag: ValueId::NIL,
-    });
-    let a2 = heap.alloc(RObject::Pairlist {
-        car: name_sym,
-        cdr: a3,
-        tag: ValueId::NIL,
-    });
+    let mut tail = ValueId::NIL;
+    for name in trailing.iter().rev() {
+        let car = sym(heap, interner, name);
+        tail = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: tail,
+            tag: ValueId::NIL,
+        });
+    }
     let a1 = heap.alloc(RObject::Pairlist {
         car: return_call,
-        cdr: a2,
+        cdr: tail,
         tag: ValueId::NIL,
     });
     heap.alloc(RObject::Language {
@@ -1253,7 +1243,9 @@ fn with_restarts_extent(
         .unwrap_or(0);
     let expr = entries[expr_index].1;
     let depth_before = heap.conditions.restart_stack.len();
-    let mut registered_ids: Vec<u64> = Vec::new();
+    // Evaluate specifications in source order before installing any
+    // restart. A later failing specification must not leak earlier ones.
+    let mut pending = Vec::new();
     for (tag, car) in entries
         .iter()
         .enumerate()
@@ -1267,42 +1259,54 @@ fn with_restarts_extent(
         frame.protect(object);
         let id = heap.conditions.next_restart_id.max(1);
         heap.conditions.next_restart_id = id + 1;
-        heap.conditions
-            .restart_stack
-            .push(crate::heap::RestartEntry {
-                id,
-                handler,
-                object,
-            });
-        registered_ids.push(id);
+        pending.push(crate::heap::RestartEntry {
+            id,
+            handler,
+            object,
+        });
     }
-    let result = eval(heap, interner, expr, caller_env);
-    // The frame pops however the evaluation completes. Popped entries are
-    // no longer intrinsic roots, so the invocation path below re-roots the
-    // pieces it still uses before applying user code.
-    let entries_owned: Vec<crate::heap::RestartEntry> =
-        heap.conditions.restart_stack.split_off(depth_before);
-    match result {
-        Ok(value) => {
-            frame.protect(value);
-            force_if_promise(heap, interner, value)
-        }
-        Err(RSignal::RestartInvoke { id, args }) if registered_ids.contains(&id) => {
-            let handler = entries_owned
-                .iter()
-                .find(|entry| entry.id == id)
-                .map(|entry| entry.handler)
-                .ok_or(EvalError::TypeError("restart frame lost"))?;
-            frame.protect(handler);
-            for value in &args {
+    let call = if pending.is_empty() {
+        heap.eval.primitive_call
+    } else {
+        frame.protect(condition_frame_call(
+            heap,
+            interner,
+            "doWithOneRestart",
+            &["restart"],
+        ))
+    };
+    let context = crate::heap::RestartContext {
+        context_depth: heap.eval.contexts.len(),
+        handler_depth: heap.conditions.calling_handlers.len(),
+        call,
+    };
+    let previous = heap.conditions.restart_context.replace(context);
+    // withRestartList wraps the last specification around the first.
+    heap.conditions
+        .restart_stack
+        .extend(pending.into_iter().rev());
+    let mut result = eval(heap, interner, expr, caller_env);
+    // Remove each extent before running its handler. Later siblings
+    // are still in scope if an earlier handler invokes another restart.
+    // Do not propagate errors until all entries and metadata are removed.
+    while heap.conditions.restart_stack.len() > depth_before {
+        let entry = heap
+            .conditions
+            .restart_stack
+            .pop()
+            .expect("non-empty restart stack");
+        if let Err(RSignal::RestartInvoke { id, args }) = &result
+            && *id == entry.id
+        {
+            for value in args {
                 frame.protect(*value);
             }
-            let applied = apply_closure_value(heap, interner, handler, &args, caller_env)?;
-            frame.protect(applied);
-            force_if_promise(heap, interner, applied)
+            result = apply_closure_value(heap, interner, entry.handler, args, caller_env);
         }
-        Err(signal) => Err(signal),
     }
+    heap.conditions.restart_context = previous;
+    let value = frame.protect(result?);
+    force_if_promise(heap, interner, value)
 }
 
 // ---------------------------------------------------------------------------
@@ -1345,6 +1349,142 @@ pub fn eval_form(
     result
 }
 
+/// Resolve the data mask shared by direct eval and the registry path.
+/// A pairlist binds its tagged cars without forcing them. The fresh frame
+/// shadows the enclosure and keeps assignments local to this evaluation.
+pub fn eval_environment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    operands: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    let Some(&source) = operands.get(1) else {
+        return Ok(caller_env);
+    };
+    let environment = |id| {
+        id == ValueId::EMPTY_ENV || matches!(heap.object(id), Some(RObject::Environment { .. }))
+    };
+    let enclos = match operands.get(2).copied() {
+        None => caller_env,
+        Some(ValueId::NIL) => heap.packages.base_env_id.unwrap_or(ValueId::EMPTY_ENV),
+        Some(id) if environment(id) => id,
+        // GNU passes a failed simple_as_environment result to R_typeToChar.
+        Some(_) => {
+            return Err(EvalError::TypeError("invalid 'enclos' argument of type 'NULL'").into());
+        }
+    };
+    if source == ValueId::NIL {
+        return Ok(enclos);
+    }
+    if environment(source) {
+        return Ok(source);
+    }
+    let kind = crate::prim::type_name(heap, source);
+    let invalid = || EvalError::Condition(format!("invalid 'envir' argument of type '{kind}'"));
+    let pairs = match kind {
+        "list" => false,
+        "pairlist" => true,
+        "integer" | "double" => {
+            if crate::prim::vector_length(heap, source) != Some(1) {
+                return Err(EvalError::TypeError("numeric 'envir' arg not of length one").into());
+            }
+            let value = crate::prim::first_real(heap, source).map_err(|_| invalid())?;
+            if !value.is_finite() || value <= f64::from(i32::MIN) || value >= -f64::from(i32::MIN) {
+                return Err(invalid().into());
+            }
+            // R_sysframe counts back from the eval wrapper. Zero is .GlobalEnv.
+            let which = value as i32;
+            let index = if which < 0 {
+                heap.eval
+                    .contexts
+                    .len()
+                    .checked_sub(which.unsigned_abs() as usize)
+            } else {
+                Some(which as usize)
+            }
+            .ok_or(EvalError::TypeError("not that many frames on the stack"))?;
+            if index == 0 {
+                return Ok(heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV));
+            }
+            let ctx = heap
+                .eval
+                .contexts
+                .get(index - 1)
+                .ok_or(EvalError::TypeError("not that many frames on the stack"))?;
+            if ctx.frame != ValueId::NIL {
+                return Ok(ctx.frame);
+            }
+            // This evaluator represents the public eval wrapper as a synthetic
+            // context. Give explicit references to it a private argument frame.
+            let parent = heap
+                .packages
+                .base_namespace_id
+                .or(heap.packages.base_env_id)
+                .unwrap_or(ValueId::EMPTY_ENV);
+            let wrapper = crate::env::new_environment(heap, parent);
+            for (name, value) in [
+                ("expr", operands[0]),
+                ("envir", source),
+                (
+                    "enclos",
+                    operands
+                        .get(2)
+                        .copied()
+                        .unwrap_or_else(|| heap.packages.base_env_id.unwrap_or(ValueId::EMPTY_ENV)),
+                ),
+            ] {
+                crate::env::define(heap, wrapper, interner.intern_symbol(name), value)
+                    .map_err(|_| EvalError::TypeError("invalid evaluation environment"))?;
+            }
+            return Ok(wrapper);
+        }
+        _ => return Err(invalid().into()),
+    };
+    let mask = crate::env::new_environment(heap, enclos);
+    let bind = |heap: &mut Heap, sym, value| -> Result<(), EvalError> {
+        // R resolves repeated tags at their first occurrence.
+        if crate::env::lookup_in_frame(heap, mask, sym).is_none() {
+            crate::env::define(heap, mask, sym, value)
+                .map_err(|_| EvalError::TypeError("invalid evaluation environment"))?;
+        }
+        Ok(())
+    };
+    if pairs {
+        let mut tail = source;
+        let mut remaining = heap.live_count();
+        while tail != ValueId::NIL {
+            if remaining == 0 {
+                return Err(EvalError::TypeError("cyclic pairlist").into());
+            }
+            remaining -= 1;
+            let (car, cdr, tag) = crate::prim::pairlist_parts(heap, tail)
+                .ok_or(EvalError::TypeError("invalid pairlist"))?;
+            if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                let sym = *name;
+                bind(heap, sym, car)?;
+            }
+            tail = cdr;
+        }
+    } else if let Some(names) = crate::attrib::get_attrib(heap, interner, source, "names") {
+        let mut i = 0;
+        while let (Some(RObject::String(tags)), Some(RObject::List(items))) =
+            (heap.object(names), heap.object(source))
+        {
+            let (Some(&tag), Some(&item)) = (tags.get(i), items.get(i)) else {
+                break;
+            };
+            let name = interner.string_text(tag);
+            if !name.is_empty() {
+                let owned = name.to_owned();
+                let sym = interner.intern_symbol(&owned);
+                bind(heap, sym, item)?;
+            }
+            i += 1;
+        }
+    }
+    Ok(mask)
+}
+
 fn eval_extent(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1356,41 +1496,7 @@ fn eval_extent(
     if operands.is_empty() {
         return Err(EvalError::TypeError("eval requires an expression").into());
     }
-    // GNU's data lattice exactly as the registry arranges — a list or
-    // data.frame envir evaluating inside a frame binding the named
-    // elements, the enclosure answering enclos or the caller's frame.
-    let enclos = operands
-        .get(2)
-        .and_then(|v| match heap.object(*v) {
-            Some(RObject::Environment { .. }) => Some(*v),
-            _ => None,
-        })
-        .unwrap_or(caller_env);
-    let eval_env = match operands.get(1).map(|v| heap.object(*v).cloned()) {
-        Some(Some(RObject::Environment { .. })) => operands[1],
-        Some(Some(RObject::List(items))) => {
-            let mask = crate::env::new_environment(heap, enclos);
-            // A data-mask frame exists only in this Rust local until the
-            // evaluation returns it nowhere at all. It must be a root for
-            // every collection the evaluated expression can reach.
-            frame.protect(mask);
-            let names_attr = crate::attrib::get_attrib(heap, interner, operands[1], "names");
-            let names: Vec<String> = match names_attr {
-                Some(n) => crate::attrib::string_vec(heap, interner, n),
-                None => Vec::new(),
-            };
-            for (pos, item) in items.iter().enumerate() {
-                if let Some(name) = names.get(pos)
-                    && !name.is_empty()
-                {
-                    let sym = interner.intern_symbol(name);
-                    let _ = crate::env::define(heap, mask, sym, *item);
-                }
-            }
-            mask
-        }
-        _ => caller_env,
-    };
+    let eval_env = eval_environment(heap, interner, &operands, caller_env)?;
     frame.protect(eval_env);
     let wrapper = *heap
         .eval

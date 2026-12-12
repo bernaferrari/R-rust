@@ -702,11 +702,8 @@ pub fn s3_apply(
         // generic never forwards into the method, so the method's own
         // missing() arrangement answers exactly as if the caller had
         // omitted it there.
-        let is_missing = heap.eval.missing_formals.contains(&(caller_env, *sym))
-            || match r_core::env::lookup_in_frame(heap, caller_env, *sym) {
-                Some(binding) => binding.value == ValueId::MISSING,
-                None => false,
-            };
+        let is_missing = r_core::env::lookup_in_frame(heap, caller_env, *sym)
+            .is_some_and(|b| b.omitted || b.value == ValueId::MISSING);
         if is_missing {
             continue;
         }
@@ -2179,7 +2176,7 @@ fn group_next_method(
             if let Some(dots) = r_core::eval::dots_cells(heap, interner, frame) {
                 cells.extend(dots);
             }
-        } else if !heap.eval.missing_formals.contains(&(frame, name)) {
+        } else if !r_core::env::lookup_in_frame(heap, frame, name).is_some_and(|b| b.omitted) {
             cells.push((
                 tag,
                 if interner.symbol_name(name) == "na.rm" {

@@ -547,6 +547,29 @@ pub fn length_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let roots = heap.eval.eval_roots.frame();
+    // Empty ... expands to no argument cells. Additional arguments
+    // still evaluate before the builtin checks arity, without materializing
+    // a compact vector just to reject the call.
+    if !matches!(pairlist_parts(heap, args), Some((_, ValueId::NIL, _))) {
+        let mut cursor = args;
+        let mut count = 0;
+        let limit = heap.live_count();
+        while let Some((expr, tail, _)) = pairlist_parts(heap, cursor) {
+            if count == limit {
+                return Err(EvalError::TypeError("cyclic argument list").into());
+            }
+            count += 1;
+            if expr == ValueId::MISSING {
+                return Err(EvalError::Condition(format!("argument {count} is empty")).into());
+            }
+            roots.protect(types::metadata_operand(heap, interner, cursor, caller_env)?);
+            cursor = tail;
+        }
+        return Err(EvalError::Condition(format!(
+            "{count} arguments passed to 'length' which requires 1"
+        ))
+        .into());
+    }
     let operands = [roots.protect(types::metadata_operand(heap, interner, args, caller_env)?)];
     // GNU's internal genericity exactly as do_length arranges: a classed
     // object dispatches `length.<class>` when the method resolves — the

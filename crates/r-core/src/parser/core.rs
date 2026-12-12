@@ -77,6 +77,7 @@ impl<'h, 'i> Parser<'h, 'i> {
         Parser {
             tokens,
             spans,
+            directives: std::mem::take(&mut lexer.directives),
             source: lexer.into_chars(),
             pos: 0,
             heap,
@@ -182,7 +183,7 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// The eight-integer srcref for a half-open char span exactly as
     /// gram.c's layout arranges — lines 1-based, bytes inclusive UTF-8
     /// units within the line, columns display positions with tab stops,
-    /// the line pair repeating at the tail.
+    /// the physical line pair retained in fields seven and eight.
     pub fn srcref_for_span(&mut self, start: usize, end: usize) -> Result<ValueId, ParseError> {
         let last = end.max(start + 1) - 1;
         let idx = |i: usize, table: &[usize]| table.get(i).copied().unwrap_or(1);
@@ -206,13 +207,20 @@ impl<'h, 'i> Parser<'h, 'i> {
         sc: usize,
         ec: usize,
     ) -> Result<ValueId, ParseError> {
+        let srcfile = self.srcfile_for_line(el)?;
         let ints = vec![
-            sl as i32, sb as i32, el as i32, eb as i32, sc as i32, ec as i32, sl as i32, el as i32,
+            self.directive_location(sl, "").0 as i32,
+            sb as i32,
+            self.directive_location(el, "").0 as i32,
+            eb as i32,
+            sc as i32,
+            ec as i32,
+            sl as i32,
+            el as i32,
         ];
         let id = self.heap.alloc(RObject::Integer(ints));
-        let id =
-            crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
-                .map_err(|_| ParseError::plain("srcref attribute".to_string()))?;
+        let id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", srcfile)
+            .map_err(|_| ParseError::plain("srcref attribute".to_string()))?;
         let class = self
             .heap
             .alloc(RObject::String(vec![self.interner.intern_string("srcref")]));
@@ -258,11 +266,12 @@ impl<'h, 'i> Parser<'h, 'i> {
             return Ok(expr_id);
         }
         let whole = self.srcref_from_ints(1, 0, end_pos.0, end_pos.1, 0, end_pos.2)?;
+        let srcfile = self.srcfile_for_line(end_pos.0)?;
         let refs_id = self.heap.alloc(RObject::List(refs));
         let mut id =
             crate::prim::copy_with_attrib(self.heap, self.interner, expr_id, "srcref", refs_id)
                 .map_err(|_| ParseError::plain("srcref attribute".to_string()))?;
-        id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
+        id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", srcfile)
             .map_err(|_| ParseError::plain("srcfile attribute".to_string()))?;
         id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "wholeSrcref", whole)
             .map_err(|_| ParseError::plain("wholeSrcref attribute".to_string()))?;
@@ -527,7 +536,8 @@ impl<'h, 'i> Parser<'h, 'i> {
             .copied()
             .unwrap_or((self.source.len(), self.source.len()));
         let eof = matches!(self.tokens.get(index), None | Some(Token::Eof));
-        let (line, _) = self.line_col(start);
+        let (physical, _) = self.line_col(start);
+        let (line, filename) = self.directive_location(physical, filename);
         let col = if eof {
             0
         } else {
@@ -549,7 +559,17 @@ impl<'h, 'i> Parser<'h, 'i> {
         let window = &self.source[end.saturating_sub(PARSE_CONTEXT_WINDOW)..end];
         let mut lines = window.rsplit(|c| *c == '\n');
         let current = lines.next().unwrap_or_default();
-        let previous = lines.next();
+        // A directive resets GNU's diagnostic context. Earlier input
+        // must not appear under the newly selected logical filename.
+        let context_physical = physical
+            + self.source[start..end]
+                .iter()
+                .filter(|&&ch| ch == '\n')
+                .count();
+        let context_line = self.directive_location(context_physical, filename).0;
+        let previous = lines
+            .next()
+            .filter(|_| !self.starts_directive_range(context_physical));
         let expand = |text: &[char]| {
             let mut out = String::new();
             for ch in text {
@@ -565,9 +585,13 @@ impl<'h, 'i> Parser<'h, 'i> {
             out
         };
         if let Some(prev) = previous {
-            message.push_str(&format!("\n{}: {}", line.saturating_sub(1), expand(prev)));
+            message.push_str(&format!(
+                "\n{}: {}",
+                context_line.saturating_sub(1),
+                expand(prev)
+            ));
         }
-        message.push_str(&format!("\n{line}: {}\n", expand(current)));
+        message.push_str(&format!("\n{context_line}: {}\n", expand(current)));
         // GNU uses the width of "n: " for one context line and "n:" for two.
         let indent = line.to_string().len() + 1 + usize::from(previous.is_none()) + col;
         message.extend(std::iter::repeat_n(' ', indent.min(1024)));
@@ -590,6 +614,44 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// input ran out.
     pub fn unexpected_at(&self, index: usize) -> ParseError {
         let tok = self.tokens.get(index).cloned().unwrap_or(Token::Eof);
+        if let Token::LexError(error) = &tok {
+            // GNU raiseLexError uses the scanner cursor after the last
+            // consumed character. Counting display columns also handles tabs.
+            let end = self.spans[index].1;
+            let (physical, _) = self.line_col(end);
+            let prefix = &self.source[..end];
+            let begin = prefix.iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+            let mut column =
+                prefix[begin..].iter().fold(
+                    0usize,
+                    |n, c| if *c == '\t' { n + 8 - n % 8 } else { n + 1 },
+                );
+            let (mut line, _) = self.directive_location(physical, "<input>");
+            if error.subclass == "invalidRawLiteral"
+                && end == self.source.len()
+                && !self.is_file_input
+                && self.source[self.spans[index].0 + 2..end]
+                    .iter()
+                    .all(|&ch| ch == '-')
+            {
+                // Text connections supply a newline even for a bare r".
+                line = line.saturating_add(1);
+                column = 0;
+            }
+            return ParseError(
+                format!("{} (<input>:{line}:{column})", error.message),
+                Some(ParseCondition {
+                    subclass: error.subclass,
+                    call: ValueId::NIL,
+                    value: error.value,
+                    line,
+                    column,
+                }),
+            );
+        }
+        if tok == Token::EmptyName {
+            return ParseError::plain("attempt to use zero-length variable name".to_string());
+        }
         let head = if tok == Token::Invalid
             && self.heap.io.native_encoding == crate::locale::NativeEncoding::Ascii
             && self
@@ -688,6 +750,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             format!("{message} (<input>:{line}:{column})"),
             Some(ParseCondition {
                 subclass,
+                value: ParseValue::Null,
                 call,
                 line,
                 column,

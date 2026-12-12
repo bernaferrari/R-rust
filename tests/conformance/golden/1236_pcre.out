@@ -1,0 +1,272 @@
+(*pla:a)a
+list(1L, 1L, NULL, NULL)
+(*nla:b)a
+list(1L, 1L, NULL, NULL)
+(*plb:a)b
+list(2L, 1L, NULL, NULL)
+(*nlb:x)b
+list(2L, 1L, NULL, NULL)
+(*positive_lookahead:a)a
+list(1L, 1L, NULL, NULL)
+(*negative_lookahead:b)a
+list(1L, 1L, NULL, NULL)
+(*positive_lookbehind:a)b
+list(2L, 1L, NULL, NULL)
+(*negative_lookbehind:x)b
+list(2L, 1L, NULL, NULL)
+(?=a)?b
+list(2L, 1L, NULL, NULL)
+(?=a)+a
+list(1L, 1L, NULL, NULL)
+(*pla:a)*b
+list(2L, 1L, NULL, NULL)
+(?<=a){1,2}b
+list(2L, 1L, NULL, NULL)
+(?=(a))?a
+list(1L, 1L, structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+(?!(b))?b
+list(2L, 1L, structure(0L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(0L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+a(*FAIL)b|ab
+list(1L, 2L, NULL, NULL)
+a(*F:x)b|a
+list(1L, 1L, NULL, NULL)
+a(*PRUNE)c|ab
+list(-1L, -1L, NULL, NULL)
+a(*THEN)c|ab
+list(1L, 2L, NULL, NULL)
+a(*COMMIT)c|ab
+list(-1L, -1L, NULL, NULL)
+a(*SKIP)c|ab
+list(-1L, -1L, NULL, NULL)
+a(*SKIP)(*FAIL)|.
+list(2L, 1L, NULL, NULL)
+(a(*ACCEPT)b)c
+list(1L, 1L, structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+a(*ACCEPT)?z
+list(1L, 1L, NULL, NULL)
+a(*ACCEPT)??b
+list(1L, 2L, NULL, NULL)
+a(*ACCEPT){0}b
+list(1L, 2L, NULL, NULL)
+a(*ACCEPT)+c
+list(1L, 1L, NULL, NULL)
+(?:a(*THEN)b|ac)d|ab
+list(1L, 2L, NULL, NULL)
+(a|b)(*PRUNE)b
+list(1L, 2L, structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+(a(*PRUNE)c|ab)
+list(-1L, -1L, structure(-1L, dim = c(1L, 1L), dimnames = list(
+    NULL, "")), structure(-1L, dim = c(1L, 1L), dimnames = list(
+    NULL, "")))
+(?=a(*ACCEPT)b)a
+list(1L, 1L, NULL, NULL)
+(?!a(*ACCEPT)b)a
+list(-1L, -1L, NULL, NULL)
+(a)?(?(1)b(*ACCEPT)|x)c
+list(1L, 2L, structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+(*COMMIT)ab
+list(1L, 2L, NULL, NULL)
+(*NO_START_OPT)(*COMMIT)ab
+list(1L, 2L, NULL, NULL)
+a(*MARK:X)b(*SKIP:X)(*F)|.
+list(2L, 1L, NULL, NULL)
+(?>a(*MARK:X)b)(*SKIP:X)(*F)|.
+list(1L, 1L, NULL, NULL)
+(*:X)a(*SKIP:X)(*F)|.
+list(2L, 1L, NULL, NULL)
+(*COMMIT)abc
+list(-1L, -1L, NULL, NULL)
+(*NO_START_OPT)(*COMMIT)abc
+list(-1L, -1L, NULL, NULL)
+(*COMMIT)a.c
+list(3L, 3L, NULL, NULL)
+a+(*PRUNE)b|aa
+list(6L, 3L, NULL, NULL)
+(a+(*THEN)z|aa)b
+list(6L, 3L, structure(6L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(2L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+skip-sub
+"abab__ab"
+accept-sub
+"<a>bc"
+(*MARK)
+warning PCRE pattern compilation error
+	'(*MARK) must have an argument'
+	at ')'
+error invalid regular expression '(*MARK)'
+(*MARK:)
+warning PCRE pattern compilation error
+	'(*MARK) must have an argument'
+	at ')'
+error invalid regular expression '(*MARK:)'
+(*:)
+warning PCRE pattern compilation error
+	'(*MARK) must have an argument'
+	at ')'
+error invalid regular expression '(*:)'
+(*NO_SUCH_VERB)
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at ')'
+error invalid regular expression '(*NO_SUCH_VERB)'
+(*bad:x)
+warning PCRE pattern compilation error
+	'(*alpha_assertion) not recognized'
+	at ':x)'
+error invalid regular expression '(*bad:x)'
+(*LIMIT_MATCH=)a
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at ')a'
+error invalid regular expression '(*LIMIT_MATCH=)a'
+(*LIMIT_MATCH=-1)a
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at '-1)a'
+error invalid regular expression '(*LIMIT_MATCH=-1)a'
+(*LIMIT_MATCH=4294967296)a
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at '6)a'
+error invalid regular expression '(*LIMIT_MATCH=4294967296)a'
+a(*LIMIT_DEPTH=10)b
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at '=10)b'
+error invalid regular expression 'a(*LIMIT_DEPTH=10)b'
+(*LIMIT_HEAP=oops)a
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at 'oops)a'
+error invalid regular expression '(*LIMIT_HEAP=oops)a'
+(*ACCEPT:foo
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at ''
+error invalid regular expression '(*ACCEPT:foo'
+a(*FAIL)?b
+warning PCRE pattern compilation error
+	'quantifier does not follow a repeatable item'
+	at 'b'
+error invalid regular expression 'a(*FAIL)?b'
+(*PRUNE)+
+warning PCRE pattern compilation error
+	'quantifier does not follow a repeatable item'
+	at ''
+error invalid regular expression '(*PRUNE)+'
+(*SKIP)*
+warning PCRE pattern compilation error
+	'quantifier does not follow a repeatable item'
+	at ''
+error invalid regular expression '(*SKIP)*'
+(*THEN){1,3}
+warning PCRE pattern compilation error
+	'quantifier does not follow a repeatable item'
+	at ''
+error invalid regular expression '(*THEN){1,3}'
+(?:x|a(*THEN)z)|ab
+list(1L, 2L, NULL, NULL)
+(?=a(*PRUNE)z)|ab
+list(-1L, -1L, NULL, NULL)
+(?(?=a)a(*ACCEPT)|b)c
+list(1L, 1L, NULL, NULL)
+(?=(a(*ACCEPT)b))ab
+list(1L, 2L, structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(1L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+a(*ACCEPT){0,2}?b
+list(1L, 2L, NULL, NULL)
+(?=(a)){0}a
+list(1L, 1L, structure(0L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")), structure(0L, dim = c(1L, 1L), dimnames = list(NULL,
+    "")))
+(*LIMIT_MATCH=1)a
+warning PCRE error
+	'match limit exceeded'
+	for element 1
+warning PCRE error
+	'match limit exceeded'
+	for element 3
+c(FALSE, FALSE, FALSE)
+(*LIMIT_DEPTH=3)(a)+
+warning PCRE error
+	'matching depth limit exceeded'
+	for element 1
+warning PCRE error
+	'matching depth limit exceeded'
+	for element 3
+c(FALSE, FALSE, FALSE)
+(*LIMIT_RECURSION=3)(a)+
+warning PCRE error
+	'matching depth limit exceeded'
+	for element 1
+warning PCRE error
+	'matching depth limit exceeded'
+	for element 3
+c(FALSE, FALSE, FALSE)
+(*LIMIT_HEAP=0)a
+warning PCRE error
+	'heap limit exceeded'
+	for element 1
+warning PCRE error
+	'heap limit exceeded'
+	for element 2
+warning PCRE error
+	'heap limit exceeded'
+	for element 3
+c(FALSE, FALSE, FALSE)
+(*LIMIT_MATCH=0)(*LIMIT_MATCH=2)a
+c(TRUE, FALSE, TRUE)
+(*LIMIT_MATCH=20)(a+)+$
+warning PCRE error
+	'match limit exceeded'
+	for element 3
+c(TRUE, FALSE, FALSE)
+(*LIMIT_MATCH=4294967295)a
+warning PCRE pattern compilation error
+	'(*VERB) not recognized or malformed'
+	at '5)a'
+error invalid regular expression '(*LIMIT_MATCH=4294967295)a'
+sub-limit
+warning PCRE error
+	'match limit exceeded'
+	for element 2
+warning PCRE error
+	'match limit exceeded'
+	for element 3
+c("xx", "ab", "aa", NA)
+gsub-bytes-limit
+warning PCRE error
+	'match limit exceeded'
+	for element 2
+warning PCRE error
+	'match limit exceeded'
+	for element 3
+c("xx", "ab", "aa", NA)
+gregexpr-limit
+warning PCRE error
+	'match limit exceeded'
+	for element 2
+warning PCRE error
+	'match limit exceeded'
+	for element 3
+list(-1L, -1L, -1L, NA_integer_)
+strsplit-limit
+warning PCRE error
+	'match limit exceeded'
+	for element 2
+warning PCRE error
+	'match limit exceeded'
+	for element 3
+list("xx", "ab", "aa", NA_character_)

@@ -1070,12 +1070,10 @@ pub fn matplot_primitive(
             }
             match heap.object(expr) {
                 Some(RObject::Symbol { name, .. }) => {
-                    let Some((found_env, binding)) = r_core::env::lookup(heap, env, *name) else {
+                    let Some((_, binding)) = r_core::env::lookup(heap, env, *name) else {
                         return false;
                     };
-                    if binding.value == ValueId::MISSING
-                        && heap.eval.missing_formals.contains(&(found_env, *name))
-                    {
+                    if binding.value == ValueId::MISSING && binding.omitted {
                         return true;
                     }
                     if let Some(RObject::Promise {

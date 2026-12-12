@@ -180,6 +180,13 @@ fn atomic_compare_elements(
     }
 }
 
+#[derive(Clone, Copy)]
+enum StringOrder {
+    Locale,
+    Radix,
+    Appearance,
+}
+
 /// Stable multi-key ordering shared by GNU's order and radixsort internal
 /// entries. Missing placement is controlled by na.last before the key-wise
 /// decreasing reversal; ties retain original position exactly as R's
@@ -190,7 +197,7 @@ fn stable_multi_order(
     keys: &[ValueId],
     decreasing: &[bool],
     na_last: Option<bool>,
-    string_appearance_order: bool,
+    strings: StringOrder,
 ) -> Result<Vec<usize>, EvalError> {
     if keys.is_empty() {
         return Ok(Vec::new());
@@ -198,7 +205,9 @@ fn stable_multi_order(
     let n = vector_length(heap, keys[0]).unwrap_or(0);
     let mut appearance_ranks: Vec<Option<Vec<usize>>> = Vec::with_capacity(keys.len());
     for key in keys {
-        if !string_appearance_order || !matches!(heap.object(*key), Some(RObject::String(_))) {
+        if !matches!(strings, StringOrder::Appearance)
+            || !matches!(heap.object(*key), Some(RObject::String(_)))
+        {
             appearance_ranks.push(None);
             continue;
         }
@@ -245,6 +254,12 @@ fn stable_multi_order(
                     let plain =
                         if let Some(ranks) = appearance_ranks.get(col).and_then(|v| v.as_ref()) {
                             ranks[a].cmp(&ranks[b])
+                        } else if matches!(strings, StringOrder::Radix)
+                            && let Some(RObject::String(values)) = heap.object(*key)
+                        {
+                            interner
+                                .string_bytes(values[a])
+                                .cmp(interner.string_bytes(values[b]))
                         } else {
                             atomic_compare_elements(heap, interner, *key, a, b)
                                 .unwrap_or(Ordering::Equal)
@@ -771,8 +786,15 @@ pub fn order_internal_primitive(
     }
     let decreasing = decreasing == Some(true);
     let decreasing = vec![decreasing; keys.len()];
-    let indices = stable_multi_order(heap, interner, keys, &decreasing, na_last, false)
-        .map_err(RSignal::from)?;
+    let indices = stable_multi_order(
+        heap,
+        interner,
+        keys,
+        &decreasing,
+        na_last,
+        StringOrder::Locale,
+    )
+    .map_err(RSignal::from)?;
     Ok(heap.alloc(RObject::Integer(
         indices.iter().map(|i| *i as i32 + 1).collect(),
     )))
@@ -850,8 +872,19 @@ pub fn radixsort_internal_primitive(
             _ => {}
         }
     }
-    let indices = stable_multi_order(heap, interner, keys, &decreasing, na_mode, !sort_str)
-        .map_err(RSignal::from)?;
+    let indices = stable_multi_order(
+        heap,
+        interner,
+        keys,
+        &decreasing,
+        na_mode,
+        if sort_str {
+            StringOrder::Radix
+        } else {
+            StringOrder::Appearance
+        },
+    )
+    .map_err(RSignal::from)?;
     let result = heap.alloc(RObject::Integer(
         indices.iter().map(|i| *i as i32 + 1).collect(),
     ));

@@ -402,6 +402,9 @@ pub fn nchar_primitive(
         return Ok(result);
     }
     let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    if is_factor(heap, interner, operands[0]) {
+        return Err(EvalError::TypeError("'nchar()' requires a character vector").into());
+    }
     let type_len = match heap.object(operands[1]) {
         Some(RObject::String(vals)) => vals.len(),
         _ => 0,
@@ -1469,62 +1472,42 @@ pub fn startsendswith_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    // GNU's type validation exactly — both operands must be character,
-    // anything else the non-character error.
-    let x_is_char = matches!(heap.object(operands[0]), Some(RObject::String(_)));
-    let a_is_char = matches!(heap.object(operands[1]), Some(RObject::String(_)));
-    if !x_is_char || !a_is_char {
-        return Err(EvalError::Condition("non-character object(s)".to_string()).into());
-    }
-    // GNU's bytes barrier exactly — bytes-encoded elements cannot
-    // translate into the comparison, the per-element CHARSXP marks
-    // reading straight from the interner.
-    for operand in operands.iter().take(2) {
-        if let Some(RObject::String(ids)) = heap.object(*operand)
-            && ids
-                .iter()
-                .any(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes)
-        {
-            return Err(EvalError::Condition(
-                "translating strings with \"bytes\" encoding is not allowed".to_string(),
-            )
-            .into());
-        }
-    }
-    let xs = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
-    let probes: Vec<String> = match heap.object(operands[1]) {
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
-        _ => Vec::new(),
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
+    let (Some(RObject::String(xs)), Some(RObject::String(affixes))) =
+        (heap.object(operands[0]), heap.object(operands[1]))
+    else {
+        return Err(EvalError::TypeError("non-character object(s)").into());
     };
-    // GNU's zero-length arrangement exactly — either side empty answers
-    // the empty logical rather than recycling nothing.
-    if xs.is_empty() || probes.is_empty() {
+    if xs.is_empty() || affixes.is_empty() {
         return Ok(heap.alloc(RObject::Logical(Vec::new())));
     }
-    // GNU's recycling exactly — the affix recycles across the input.
-    let na_int = r_core::object::NA_INTEGER;
-    let out: Vec<i32> = xs
+    if xs
         .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let text = interner.string_text(*v);
-            let probe = match probes.get(i % probes.len().max(1)) {
-                Some(p) => p.as_str(),
-                None => "",
-            };
-            if text == "\0NA" || probe == "\0NA" {
-                return na_int;
+        .chain(affixes)
+        .any(|&id| interner.enc_mark(id) == r_core::intern::EncMark::Bytes)
+    {
+        return Err(EvalError::TypeError(
+            "translating strings with \"bytes\" encoding is not allowed",
+        )
+        .into());
+    }
+    // Neither side has priority. Recycle both, translating Latin-1
+    // before comparing against an equivalent UTF-8 prefix or suffix.
+    let len = xs.len().max(affixes.len());
+    heap.check_allocation(len, size_of::<i32>())?;
+    let out = (0..len)
+        .map(|i| {
+            let text = interner.utf8_text(xs[i % xs.len()]);
+            let affix = interner.utf8_text(affixes[i % affixes.len()]);
+            if text == "\0NA" || affix == "\0NA" {
+                return r_core::object::NA_INTEGER;
             }
-            let hit = if op == STARTSWITH {
-                text.starts_with(probe)
+            i32::from(if op == STARTSWITH {
+                text.starts_with(affix.as_ref())
             } else {
-                text.ends_with(probe)
-            };
-            if hit { 1 } else { 0 }
+                text.ends_with(affix.as_ref())
+            })
         })
         .collect();
     Ok(heap.alloc(RObject::Logical(out)))
@@ -2245,7 +2228,7 @@ pub fn strsplit_primitive(
                 if s == "\0NA" {
                     Ok(None)
                 } else {
-                    regex::compile_perl(s, false).map(Some)
+                    regex::compile_perl_with_report(heap, interner, s, false, caller_env).map(Some)
                 }
             })
             .collect::<Result<Vec<_>, _>>()?
@@ -2256,7 +2239,7 @@ pub fn strsplit_primitive(
     for (i, text) in texts.iter().enumerate() {
         let split = &splits[i % splits.len()];
         if text == "\0NA" || split == "\0NA" {
-            elements.push(heap.alloc(RObject::String(vec![originals[i]])));
+            elements.push(roots.protect(heap.alloc(RObject::String(vec![originals[i]]))));
             continue;
         }
         let pieces: Vec<String> = if split.is_empty() {
@@ -2267,10 +2250,7 @@ pub fn strsplit_primitive(
             let mut out = Vec::new();
             let mut rest = text.as_str();
             while !rest.is_empty() {
-                let Some(m) = re
-                    .find_from_pos(rest, 0)
-                    .map_err(|e| EvalError::Condition(e.to_string()))?
-                else {
+                let Some(m) = re.find_delimiter(rest, i, heap, interner, caller_env)? else {
                     out.push(rest.to_owned());
                     break;
                 };
@@ -2334,7 +2314,7 @@ pub fn strsplit_primitive(
                 }
             })
             .collect();
-        elements.push(heap.alloc(RObject::String(ids)));
+        elements.push(roots.protect(heap.alloc(RObject::String(ids))));
     }
     Ok(heap.alloc(RObject::List(elements)))
 }

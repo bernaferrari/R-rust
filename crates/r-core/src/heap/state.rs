@@ -264,6 +264,7 @@ pub struct EvalState {
     pub contexts: Vec<crate::heap::ContextFrame>,
     /// The upper crate's primitive dispatch, installed at session construction.
     pub primitive_dispatcher: Option<PrimitiveDispatcher>,
+    pub warning_dispatcher: Option<super::WarningDispatcher>,
     /// Resolve names in serialized builtin and special function records.
     pub primitive_lookup: Option<fn(&str) -> Option<crate::primitive_ids::PrimitiveId>>,
     /// Primitive activations whose Rust locals the evaluator cannot inspect.
@@ -305,10 +306,6 @@ pub struct EvalState {
     pub debugged: std::collections::HashSet<crate::id::ValueId>,
     /// Interrupt suspension flag — GNU's interruptsSuspended state.
     pub interrupts_suspended: bool,
-    /// GNU's missingness lattice exactly: formals left unsupplied by the
-    /// caller record (frame, symbol) here — defaults evaluate lazily through
-    /// the promise while `missing()` answers from this set.
-    pub missing_formals: std::collections::HashSet<(crate::id::ValueId, crate::intern::SymId)>,
     /// The visibility flag — GNU's R_Visible exactly. Evaluation sets it
     /// true; invisible-returning forms (assignment, loops, print/cat,
     /// invisible()) clear it after their inner evaluations complete, so the
@@ -341,6 +338,9 @@ pub struct EvalState {
     /// Pending return value of the currently exiting closure context while its
     /// `on.exit()` handlers run — GNU's `R_ExitContext->returnValue`.
     pub exit_return_value: Option<ValueId>,
+    /// A closure removed from contexts can still return during on.exit.
+    /// finish_closure_activation keeps these frames rooted until cleanup.
+    pub exiting_frames: Vec<ValueId>,
     /// Active source reference during expression/block/closure evaluation —
     /// GNU's `R_Srcref`.
     pub current_srcref: ValueId,
@@ -383,6 +383,7 @@ pub struct ConditionState {
     /// The dynamic restart registry — withRestarts frames push entries,
     /// invokeRestart unwinds to them. Innermost last exactly as GNU.
     pub restart_stack: Vec<RestartEntry>,
+    pub(crate) restart_context: Option<super::RestartContext>,
     /// The calling-handler chain — withCallingHandlers frames consult at
     /// signal time without unwinding exactly as GNU.
     pub calling_handlers: Vec<CallingHandlerEntry>,

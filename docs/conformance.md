@@ -60,6 +60,32 @@ runtime locale, preserving non-ASCII whitespace. No quote folding is applied. Sh
 record the character locale and hash the selected expectations, so results from
 different locale profiles cannot be combined as one complete pass.
 
+### Portable character conversion
+
+The Wasm, Android and native runtimes use the same built-in conversion tables.
+Use `iconvlist()` to check the portable names before converting files. The
+runtime supports UTF-8, explicit little- and big-endian UTF-16 and UTF-32,
+ASCII, ISO-8859 parts 1–11 and 13–16, Windows code pages 1250–1258
+(`CP1252` and `WINDOWS-1252`, for example), KOI8-R and KOI8-U. The
+single-byte converters translate one code point at a time without combining
+adjacent characters. An empty encoding name selects the session encoding.
+
+For explicit `iconv()` input, `latin1` maps byte `0x80` to U+0080 and
+`CP1252` maps it to U+20AC. For output, GNU R uses the requested spelling
+to select an encoding mark. `to = "CP1252"` sets the Latin-1 mark on
+non-ASCII output while `to = "WINDOWS-1252"` leaves it unmarked.
+
+The portable build omits legacy multibyte and stateful encodings such as
+Shift_JIS, GB18030 and ISO-2022-JP. A conversion that needs an unsupported
+codec raises an error on every target, even if the host has that codec.
+Convert such files to UTF-8 before importing them. This keeps browser
+artifacts small and conversion behavior independent of host libraries.
+
+The checked-in maps use the Python standard library's `encodings` tables.
+Run `python3 scripts/generate_iconv_tables.py --check` to verify them, or
+omit `--check` to regenerate them. Case `1234_strings_parity` compares
+representative conversions with the pinned GNU R oracle.
+
 ## Commands
 
 Run parity only:

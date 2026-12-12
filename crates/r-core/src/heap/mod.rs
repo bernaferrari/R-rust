@@ -63,6 +63,15 @@ pub struct RestartEntry {
     pub object: crate::id::ValueId,
 }
 
+/// Condition attribution for a transparent withRestarts extent. Its
+/// scoped root frame keeps the call alive, including while shadowed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RestartContext {
+    pub context_depth: usize,
+    pub handler_depth: usize,
+    pub call: ValueId,
+}
+
 /// One withCallingHandlers entry — a condition-class name and its closure.
 #[derive(Debug, Clone, Copy)]
 pub struct CallingHandlerEntry {
@@ -180,6 +189,16 @@ pub type PrimitiveDispatcher = fn(
     ValueId,
 ) -> crate::eval::EvalResult;
 
+/// Runtime warnings use the host's standard condition machinery, so
+/// handlers, restarts and options(warn=) see evaluator diagnostics too.
+pub type WarningDispatcher = fn(
+    &mut Runtime,
+    &mut crate::intern::SymbolInterner,
+    &str,
+    ValueId,
+    ValueId,
+) -> Result<(), crate::eval::RSignal>;
+
 /// S4 class registry shape — name → (ordered slots with types, contains
 /// parent) exactly as GNU's class table.
 pub type S4ClassTable = std::collections::HashMap<
@@ -224,6 +243,50 @@ pub struct Runtime {
 pub use Runtime as Heap;
 
 impl Runtime {
+    pub fn logical_option_enabled(&self, name: &str) -> bool {
+        self.eval
+            .options
+            .iter()
+            .find(|(key, _)| key == name)
+            .is_some_and(
+                |(_, id)| matches!(self.object(*id),Some(RObject::Logical(v)) if v.as_slice()==[1]),
+            )
+    }
+
+    pub(crate) fn evaluator_warning(
+        &mut self,
+        interner: &mut crate::intern::SymbolInterner,
+        text: &str,
+        env: ValueId,
+        call: ValueId,
+    ) -> Result<(), crate::eval::RSignal> {
+        if let Some(dispatch) = self.eval.warning_dispatcher {
+            dispatch(self, interner, text, env, call)
+        } else {
+            self.defer_warning((text.to_owned(), None));
+            Ok(())
+        }
+    }
+
+    pub(crate) fn warn_partial_argument(
+        &mut self,
+        interner: &mut crate::intern::SymbolInterner,
+        tag: &str,
+        formal: &str,
+        env: ValueId,
+        call: ValueId,
+    ) -> Result<(), crate::eval::RSignal> {
+        if self.logical_option_enabled("warnPartialMatchArgs") {
+            self.evaluator_warning(
+                interner,
+                &format!("partial argument match of '{tag}' to '{formal}'"),
+                env,
+                call,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn warning_limit(&self) -> usize {
         self.eval
             .options

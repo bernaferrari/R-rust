@@ -158,6 +158,7 @@ impl Session {
         // The dispatch inversion exactly as the DAG requires: eval in
         // r-core applies primitives without a static reference upward.
         heap.eval.primitive_dispatcher = Some(crate::primitives::call_primitive);
+        heap.eval.warning_dispatcher = Some(crate::primitives::signal_warning_with_call);
         heap.eval.primitive_lookup = Some(crate::primitives::primitive_id_for_name);
         let mut interner = SymbolInterner::new();
         // A small host stack can trip the evaluator guard while installing
@@ -438,6 +439,14 @@ impl Session {
     }
 
     fn compose_uncaught_error(&mut self, signal: &RSignal) -> ProjectedError {
+        // abort is a jump to top level, not a condition. Hosts still
+        // receive failure status but there is no R error or traceback.
+        if matches!(signal, RSignal::Abort) {
+            return ProjectedError {
+                text: std::borrow::Cow::Borrowed(""),
+                _charge: None,
+            };
+        }
         self.try_compose_uncaught_error(signal)
             .unwrap_or_else(|_| ProjectedError::denied(&mut self.heap))
     }
@@ -1062,10 +1071,10 @@ impl Session {
         if !self.heap.conditions.pending_warnings.is_empty() {
             let warnings = std::mem::take(&mut self.heap.conditions.pending_warnings);
             save_last_warning(&mut self.heap, &mut self.interner, &warnings);
-            let block = format!(
-                "In addition: {}",
-                format_warning_block(&warnings, self.heap.warning_limit())
-            );
+            if !matches!(signal, RSignal::Abort) {
+                full.append_diagnostic("In addition: ");
+            }
+            let block = format_warning_block(&warnings, self.heap.warning_limit());
             full.append_diagnostic(&block);
         }
         composed.text.into_owned()
@@ -1387,6 +1396,7 @@ pub(crate) fn format_warning_block(pending: &[(String, Option<String>)], limit: 
 /// the "Error" prefix, exactly as `stop()` users and the runtime produce it.
 pub fn render_eval_error(signal: &RSignal) -> String {
     match signal {
+        RSignal::Abort => "execution aborted".to_string(),
         RSignal::Error(error) if let Some((_, message)) = error.stack_overflow() => {
             message.to_string()
         }
@@ -1536,6 +1546,9 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("digits", RObject::Integer(vec![7])),
             ("ts.eps", RObject::Real(vec![1e-5])),
             ("warn", RObject::Integer(vec![0])),
+            ("warnPartialMatchArgs", RObject::Logical(vec![0])),
+            ("warnPartialMatchDollar", RObject::Logical(vec![0])),
+            ("warnPartialMatchAttr", RObject::Logical(vec![0])),
             ("scipen", RObject::Integer(vec![0])),
             ("timeout", RObject::Real(vec![60.0])),
             ("echo", RObject::Logical(vec![1])),
@@ -1797,6 +1810,10 @@ unlockBinding <- function(sym, env) .Internal(unlockBinding(sym, env))
 bindingIsLocked <- function(sym, env) .Internal(bindingIsLocked(sym, env))
 makeActiveBinding <- function(sym, fun, env) .Internal(makeActiveBinding(sym, fun, env))
 bindingIsActive <- function(sym, env) .Internal(bindingIsActive(sym, env))
+activeBindingFunction <- function(sym, env) {
+    if (is.character(sym)) sym <- as.name(sym)
+    .Internal(activeBindingFunction(sym, env))
+}
 reg.finalizer <- function(e, f, onexit = FALSE) .Internal(reg.finalizer(e, f, onexit))
 ");
     let Some(base) = heap
@@ -2081,6 +2098,48 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
 #[cfg(test)]
 mod tests {
     use super::Session;
+
+    #[test]
+    fn abort_restart_unwinds_without_signalling_an_error_and_leaves_session_usable() {
+        let mut session = Session::new();
+        for invocation in [
+            r#"try(invokeRestart("abort"), silent = TRUE)"#,
+            r#"tryInvokeRestart("abort")"#,
+            r#"invokeRestart(findRestart("abort"))"#,
+        ] {
+            let full = session.eval_full(&format!(
+                r#"tryCatch(withRestarts({invocation}, retry=identity),
+                      condition=function(c) cat("caught"),
+                      finally=cat("cleanup"))
+                   cat("after")"#
+            ));
+            assert_eq!(full.output, "cleanup");
+            assert!(full.error.is_some());
+            assert_eq!(
+                session.eval_script("length(computeRestarts())").unwrap(),
+                "[1] 1\n"
+            );
+        }
+    }
+
+    #[test]
+    fn restart_order_handler_scope_and_registration_rollback() {
+        let mut session = Session::new();
+        let full = session.eval_full(
+            r#"
+            withRestarts(invokeRestart("first"),
+                first=function() invokeRestart("second", 23), second=identity)
+            tryCatch(withRestarts(NULL, leaked=identity, fail=stop("spec")),
+                     error=function(e) NULL)
+            stopifnot(is.null(findRestart("leaked")))
+            r <- findRestart("abort")
+            stopifnot(isRestart(r), identical(unclass(r), list("abort", NULL)),
+                      is.null(restartDescription(r)))
+        "#,
+        );
+        assert!(full.error.is_none(), "{}", full.output);
+        assert!(full.output.starts_with("[1] 23\n"), "{}", full.output);
+    }
 
     #[test]
     fn embedded_base_assignments_are_installed() {

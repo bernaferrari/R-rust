@@ -931,8 +931,7 @@ fn array_margin_replacement(
         flat.push((position + 1) as i32);
     }
     let index_obj = heap.alloc(RObject::Integer(flat));
-    let replaced = subset_replace(heap, interner, object, index_obj, value, caller_env)
-        .map_err(RSignal::from)?;
+    let replaced = subset_replace(heap, interner, object, index_obj, value, caller_env)?;
     // Array margins never extend the source. Keep the original attribute
     // order too, including tsp before class on multivariate time series.
     copy_shallow_attributes(heap, object, replaced);
@@ -1024,8 +1023,7 @@ pub(super) fn subset_assign_default(
     let value = eval(heap, interner, raw[2], caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
     let value = materialize_operand(heap, value)?;
-    let result =
-        subset_replace(heap, interner, object, index, value, caller_env).map_err(RSignal::from)?;
+    let result = subset_replace(heap, interner, object, index, value, caller_env)?;
     // GNU's class preservation exactly — the object's class and levels
     // ride the replacement result unchanged, the factor lattice surviving
     // element assignment exactly as do_subassign arranges.
@@ -1197,24 +1195,97 @@ pub fn subset2_assign_primitive(
         return Ok(updated);
     }
 
+    // OneIndex selects exactly one element. Only a two-element
+    // target can use a negative index to select its complement.
+    let length = vector_length(heap, object).unwrap_or(0);
+    if matches!(
+        heap.object(object),
+        Some(
+            RObject::Logical(_)
+                | RObject::Integer(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_)
+        )
+    ) {
+        match vector_length(heap, value).unwrap_or(1) {
+            0 => return Err(EvalError::TypeError("replacement has length zero").into()),
+            1 => {}
+            _ => {
+                return Err(EvalError::TypeError(
+                    "more elements supplied than there are to replace",
+                )
+                .into());
+            }
+        }
+    }
+    if idx_len == 0 {
+        return Err(
+            EvalError::TypeError("attempt to select less than one element in OneIndex").into(),
+        );
+    }
+    if idx_len > 1 {
+        return Err(
+            EvalError::TypeError("attempt to select more than one element in vectorIndex").into(),
+        );
+    }
     enum Slot {
         Num(i64),
         Name(r_core::intern::InternedStr),
     }
     let slot = match heap.object(index) {
-        Some(RObject::Real(values)) if !values.is_empty() => {
-            if values[0].is_nan() {
-                return Err(EvalError::TypeError("invalid subscript type").into());
+        Some(RObject::Real(_) | RObject::Integer(_) | RObject::Logical(_)) => {
+            let (number, origin) = match heap.object(index) {
+                Some(RObject::Real(values)) => (values[0], "OneIndex <real>"),
+                Some(RObject::Integer(values) | RObject::Logical(values)) => {
+                    (f64::from(values[0]), "integerOneIndex")
+                }
+                _ => unreachable!(),
+            };
+            if number.is_nan() {
+                return Err(EvalError::TypeError("[[ ]] subscript out of bounds").into());
             }
-            Slot::Num(values[0] as i64)
-        }
-        Some(RObject::Integer(values)) if !values.is_empty() => {
-            if values[0] == r_core::object::NA_INTEGER {
-                return Err(EvalError::TypeError("invalid subscript type").into());
+            // OneIndex subtracts one in floating point before converting
+            // the offset. Preserve this order beyond exact integer precision.
+            // NULL deletion outside a list is a no-op, even on Wasm where
+            // these offsets cannot be represented as usize.
+            if number > (1u64 << 52) as f64
+                && !matches!(heap.object(object), Some(RObject::Environment { .. }))
+            {
+                if value == ValueId::NIL && matches!(heap.object(object), Some(RObject::List(_))) {
+                    return Ok(object);
+                }
+                let offset = (number - 1.0) as i64;
+                let requested = offset.checked_add(1).ok_or(EvalError::TypeError(
+                    "negative length vectors are not allowed",
+                ))?;
+                return Err(EvalError::Condition(format!(
+                    "cannot allocate vector of length {requested}"
+                ))
+                .into());
             }
-            Slot::Num(values[0] as i64)
+            let selected = if number >= 1.0 {
+                number as i64
+            } else if number > -1.0 || length < 2 {
+                return Err(EvalError::Condition(format!(
+                    "attempt to select less than one element in {origin}"
+                ))
+                .into());
+            } else if length == 2 && number > -3.0 {
+                3 + number as i64
+            } else {
+                return Err(EvalError::Condition(format!(
+                    "attempt to select more than one element in {origin}"
+                ))
+                .into());
+            };
+            if number < 1.0 || matches!(heap.object(index), Some(RObject::Logical(_))) {
+                index = heap.alloc(RObject::Integer(vec![selected as i32]));
+            }
+            Slot::Num(selected)
         }
-        Some(RObject::String(values)) if !values.is_empty() => Slot::Name(values[0]),
+        Some(RObject::String(values)) => Slot::Name(values[0]),
         _ => return Err(EvalError::TypeError("unsupported [[<- index").into()),
     };
 
@@ -1581,8 +1652,7 @@ pub fn subset2_assign_primitive(
     // for exactly one position.
     let length = vector_length(heap, object);
     if length.is_some() {
-        return subset_replace_core(heap, interner, object, index, value, caller_env)
-            .map_err(RSignal::from);
+        return subset_replace(heap, interner, object, index, value, caller_env);
     }
 
     Err(EvalError::TypeError("[[<- requires a list, vector or environment").into())
@@ -1619,7 +1689,7 @@ pub fn subset_replace(
     index: ValueId,
     value: ValueId,
     caller_env: ValueId,
-) -> Result<ValueId, EvalError> {
+) -> EvalResult {
     // GNU do_subassign returns before resolving a growth index when
     // both vectors are empty and no atomic promotion can be required.
     // Keep this outside the shared [[<- core, which must select a slot.
@@ -1635,13 +1705,18 @@ pub fn subset_replace(
     {
         return Ok(object);
     }
-    let result = subset_replace_core(heap, interner, object, index, value, caller_env)?;
-    let mut out = result;
-    // GNU's structural preservation exactly — the object's shape and
-    // labels ride the replacement result unchanged: dim and dimnames
-    // for the array lattice, names for the vector lattice, levels and
-    // class for the factor lattice, exactly as do_subassign arranges.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(object);
+    roots.protect(index);
+    roots.protect(value);
+    let mut out = subset_replace_core(heap, interner, object, index, value, caller_env)?;
+    // Extending a vector through a linear subscript invalidates both
+    // array attributes. Copy dimensions only for shape-preserving writes.
+    let same_length = vector_length(heap, out) == vector_length(heap, object);
     for aname in ["dim", "dimnames", "levels", "class", "names"] {
+        if !same_length && matches!(aname, "dim" | "dimnames") {
+            continue;
+        }
         if get_attrib(heap, interner, out, aname).is_none()
             && let Some(avalue) = get_attrib(heap, interner, object, aname)
         {
@@ -1734,14 +1809,14 @@ fn subset_replace_core(
     index: ValueId,
     value: ValueId,
     caller_env: ValueId,
-) -> Result<ValueId, EvalError> {
+) -> EvalResult {
     // GNU treats a call as its tagged generic-vector decomposition for
     // replacement. Character indices therefore append genuinely named
     // arguments rather than positional trailing cells.
     if matches!(heap.object(object), Some(RObject::Language { .. })) {
         let tagged = language_to_tagged_list(heap, interner, object)?;
         let replaced = subset_replace_core(heap, interner, tagged, index, value, caller_env)?;
-        return language_from_subset_list(heap, interner, replaced);
+        return language_from_subset_list(heap, interner, replaced).map_err(RSignal::from);
     }
     // Pairlist replacement uses the same generic-vector decomposition as
     // pairlist subsetting exactly as GNU: tags become names, replacement
@@ -1782,12 +1857,7 @@ fn subset_replace_core(
     // Coordinate-matrix replacement resolves through the shared matrix
     // index discipline exactly as GNU — the positions then flowing
     // through the ordinary typed machinery.
-    if let Some(coords) =
-        coordinate_positions(heap, interner, object, index).map_err(|e| match e {
-            RSignal::Error(x) => x,
-            _ => EvalError::TypeError("coordinate resolution"),
-        })?
-    {
+    if let Some(coords) = coordinate_positions(heap, interner, object, index)? {
         let rewritten: Vec<i32> = coords
             .iter()
             .map(|p| {
@@ -1853,7 +1923,7 @@ fn subset_replace_core(
         if grew {
             let names_vec = heap.alloc(RObject::String(names));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(|_e| EvalError::TypeError("names attach"));
+                .map_err(RSignal::from);
         }
         return Ok(result);
     }
@@ -1898,7 +1968,7 @@ fn subset_replace_core(
             if values.contains(&r_core::object::NA_INTEGER)
                 && vector_length(heap, value).is_some_and(|n| n > 1)
             {
-                return Err(EvalError::TypeError(NA_ASSIGNMENT));
+                return Err(EvalError::TypeError(NA_ASSIGNMENT).into());
             }
             if is_logical {
                 let mut out = Vec::new();
@@ -1943,7 +2013,8 @@ fn subset_replace_core(
                 return Err(EvalError::Condition(format!(
                     "cannot allocate vector of length {}",
                     *huge as i64
-                )));
+                ))
+                .into());
             }
             let truncs: Vec<i32> = values
                 .iter()
@@ -1961,7 +2032,7 @@ fn subset_replace_core(
         // GNU's NULL index exactly — subscript.c's null subscript selects
         // nothing, the replacement a no-op returning the target unchanged.
         Some(RObject::Nil) | None => Positions::Replace(Vec::new(), 0),
-        _ => return Err(EvalError::TypeError("unsupported replacement index")),
+        _ => return Err(EvalError::TypeError("unsupported replacement index").into()),
     };
     let Positions::Replace(positions, minimum_length) = positions;
     if positions.is_empty() {
@@ -2028,7 +2099,7 @@ fn subset_replace_core(
     // With actual slots to replace, an empty vector cannot be recycled.
     // NULL has separate deletion semantics for lists and expressions.
     if value != ValueId::NIL && vector_length(heap, value) == Some(0) {
-        return Err(EvalError::TypeError("replacement has length zero"));
+        return Err(EvalError::TypeError("replacement has length zero").into());
     }
 
     // GNU coercion discipline: target and replacement normalize to their
@@ -2208,6 +2279,23 @@ fn subset_replace_core(
         (object, value)
     };
 
+    // VectorAssign warns and recycles. Array margins reject a
+    // mismatch before reaching this shared linear replacement path.
+    if let Some(n) = vector_length(heap, value)
+        && n > 0
+        && !positions.len().is_multiple_of(n)
+    {
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(object);
+        roots.protect(value);
+        signal_warning(
+            heap,
+            interner,
+            "number of items to replace is not a multiple of replacement length",
+            caller_env,
+        )?;
+    }
+
     // GNU's attribute fidelity exactly: replacement preserves the
     // object's names through the reconstruction the typed path performs.
     let source_name_entries: Option<Vec<r_core::intern::InternedStr>> =
@@ -2218,10 +2306,6 @@ fn subset_replace_core(
             },
             None => None,
         };
-    // Matrix shape attributes carry through replacement exactly as GNU —
-    // dim and dimnames riding alongside names.
-    let source_dim = get_attrib(heap, interner, object, "dim");
-    let source_dimnames = get_attrib(heap, interner, object, "dimnames");
     let name_bytes = if source_name_entries.is_some() {
         size_of::<r_core::intern::InternedStr>()
     } else {
@@ -2249,15 +2333,7 @@ fn subset_replace_core(
                     for (n, pos) in positions.iter().enumerate() {
                         out[*pos] = replacements[n % replacements.len()];
                     }
-                    let mut result = heap.alloc(RObject::$variant(out));
-                    if let Some(dim) = source_dim {
-                        result = copy_with_attrib(heap, interner, result, "dim", dim)
-                            .map_err(|_e| EvalError::TypeError("dim attach"))?;
-                    }
-                    if let Some(dimnames) = source_dimnames {
-                        result = copy_with_attrib(heap, interner, result, "dimnames", dimnames)
-                            .map_err(|_e| EvalError::TypeError("dimnames attach"))?;
-                    }
+                    let result = heap.alloc(RObject::$variant(out));
                     if let Some(entries) = &source_name_entries {
                         // The names extend alongside the vector exactly
                         // as GNU — growth padding empty entries.
@@ -2271,7 +2347,7 @@ fn subset_replace_core(
                         )?;
                         let names_vec = heap.alloc(RObject::String(name_texts));
                         return copy_with_attrib(heap, interner, result, "names", names_vec)
-                            .map_err(|_e| EvalError::TypeError("names attach"));
+                            .map_err(RSignal::from);
                     }
                     return Ok(result);
                 }
@@ -2299,7 +2375,7 @@ fn subset_replace_core(
             if positions.is_empty() {
                 return Ok(object);
             }
-            return Err(EvalError::TypeError("replacement has length zero"));
+            return Err(EvalError::TypeError("replacement has length zero").into());
         }
         let mut out = target.clone();
         let replacements = replacements.clone();
@@ -2331,7 +2407,7 @@ fn subset_replace_core(
             )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(|_e| EvalError::TypeError("names attach"));
+                .map_err(RSignal::from);
         }
         return Ok(result);
     }
@@ -2356,7 +2432,7 @@ fn subset_replace_core(
                     .collect();
                 let names_vec = heap.alloc(RObject::String(kept));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(|_e| EvalError::TypeError("names attach"));
+                    .map_err(RSignal::from);
             }
             return Ok(result);
         }
@@ -2386,7 +2462,7 @@ fn subset_replace_core(
             if positions.is_empty() {
                 return Ok(object);
             }
-            return Err(EvalError::TypeError("replacement has length zero"));
+            return Err(EvalError::TypeError("replacement has length zero").into());
         }
         let mut out = target.clone();
         let required = positions
@@ -2411,7 +2487,7 @@ fn subset_replace_core(
             )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(|_e| EvalError::TypeError("names attach"));
+                .map_err(RSignal::from);
         }
         return Ok(result);
     }
@@ -2461,12 +2537,12 @@ fn subset_replace_core(
             let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
             let rewritten = heap.alloc(RObject::Integer(integer_positions));
             let replaced = subset_replace(heap, interner, named, rewritten, value, caller_env)?;
-            return language_from_subset_list(heap, interner, replaced);
+            return language_from_subset_list(heap, interner, replaced).map_err(RSignal::from);
         }
         let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
         let rewritten = heap.alloc(RObject::Integer(integer_positions));
         let replaced = subset_replace(heap, interner, list_form, rewritten, value, caller_env)?;
-        return language_from_subset_list(heap, interner, replaced);
+        return language_from_subset_list(heap, interner, replaced).map_err(RSignal::from);
     }
     // List replacement exactly as GNU: positions replace or extend
     // elements, NULL padding the gaps, the value coercing through
@@ -2492,7 +2568,7 @@ fn subset_replace_core(
                     .collect();
                 let names_vec = heap.alloc(RObject::String(kept));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(|_e| EvalError::TypeError("names attach"));
+                    .map_err(RSignal::from);
             }
             return Ok(result);
         }
@@ -2540,7 +2616,7 @@ fn subset_replace_core(
                 )?;
                 let names_vec = heap.alloc(RObject::String(name_texts));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(|_e| EvalError::TypeError("names attach"));
+                    .map_err(RSignal::from);
             }
             return Ok(result);
         }
@@ -2565,7 +2641,7 @@ fn subset_replace_core(
                     .collect();
                 let names_vec = heap.alloc(RObject::String(kept));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(|_e| EvalError::TypeError("names attach"));
+                    .map_err(RSignal::from);
             }
             return Ok(result);
         }
@@ -2613,7 +2689,7 @@ fn subset_replace_core(
                 )?;
                 let names_vec = heap.alloc(RObject::String(name_texts));
                 return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(|_e| EvalError::TypeError("names attach"));
+                    .map_err(RSignal::from);
             }
             return Ok(result);
         }
@@ -2659,7 +2735,7 @@ fn subset_replace_core(
             )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(|_e| EvalError::TypeError("names attach"));
+                .map_err(RSignal::from);
         }
         return Ok(result);
     }
@@ -2704,7 +2780,7 @@ fn subset_replace_core(
             )?;
             let names_vec = heap.alloc(RObject::String(name_texts));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(|_e| EvalError::TypeError("names attach"));
+                .map_err(RSignal::from);
         }
         return Ok(result);
     }
@@ -2712,8 +2788,8 @@ fn subset_replace_core(
     // was selected, GNU reports the zero-length replacement rather than
     // the type-promotion fallback.
     if value == ValueId::NIL && !positions.is_empty() {
-        return Err(EvalError::TypeError("replacement has length zero"));
+        return Err(EvalError::TypeError("replacement has length zero").into());
     }
     // Integer object with real value: GNU widens the whole vector to real.
-    Err(EvalError::TypeError("replacement type mismatch"))
+    Err(EvalError::TypeError("replacement type mismatch").into())
 }

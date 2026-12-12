@@ -121,6 +121,7 @@ tryCatch <- function(expr, ..., finally) {
 globalCallingHandlers <- function(...) .Internal(rportGlobalHandlers(list(...)))
 
 sys.calls <- function() .Internal(sys.calls())
+sys.frames <- function() .Internal(sys.frames())
 
 ## GNU's Deprecated.R condition arrangement exactly: deprecation messages
 ## signal a classed warning carrying the old/new/package metadata.

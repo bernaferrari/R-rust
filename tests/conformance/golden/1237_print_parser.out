@@ -1,0 +1,100 @@
+1
+`a b`
+`a b`
+"a b"
+"`a b`"
+2
+E attempt to use zero-length variable name
+3
+function (e1, e2)  .Primitive("+")
+".Primitive(\"+\")"
+function (x)  .Primitive("length")
+4
+abcdef(a = 1, abcdefghij = 2,
+    abcdefghijk = 3, abcdefghijk = 4)
+5
+E <text>:1:1: unexpected INCOMPLETE_STRING
+1: 'incomplete
+    ^
+6
+"a\nb"
+7
+"a %foo% b"
+"`%foo%`(a = x, b = y)"
+8
+c("", "x", "", "<-", "2L", "")
+9
+E <text>:1:5: unexpected ')'
+1: x + )
+        ^
+10
+E '\q' is an unrecognized escape in character string (<input>:1:3)
+12
+"list(quote(a), quote(a + b))"
+13
+"x"
+13
+"x"
+13
+"\"a b\""
+13
+"\"a b\""
+13
+"\"if\""
+13
+"\"if\""
+13
+"\"x\\\"y\""
+13
+"\"x\\\"y\""
+14
+"a\tb"
+14
+"aAb"
+14
+E \uxxxx sequences not supported inside backticks (<input>:1:4)
+14
+E '\q' is an unrecognized escape in character string (<input>:1:4)
+14
+"aab"
+14
+"a\\b"
+15
+W invalid 'cutoff' value for 'deparse', using default
+"a + b"
+15
+W invalid 'cutoff' value for 'deparse', using default
+"a + b"
+15
+"a + b"
+15
+"a + b"
+15
+W invalid 'cutoff' value for 'deparse', using default
+"a + b"
+15
+W invalid 'cutoff' value for 'deparse', using default
+"a + b"
+16
+c(1L, 1L, 0L)
+TRUE
+FALSE
+17
+f(a)
+attr(,"test")
+[1] "call"
+W deparse may be incomplete
+"quote(f(a))"
+"structure(expression(a), test = \"expr\")"
+18
+`if`
+"if"
+"`if`"
+19
+"package:stats"
+20
+FALSE
+21
+E <text>:1:2: unexpected input
+1: 1 
+     ^

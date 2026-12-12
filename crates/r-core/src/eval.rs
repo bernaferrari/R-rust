@@ -105,6 +105,9 @@ pub enum RSignal {
     Break(ValueId),
     /// `next` unwinding to the innermost loop iteration.
     Next(ValueId),
+    /// GNU's built-in abort restart jumps to the session boundary.
+    /// It runs cleanup but must bypass error and condition handlers.
+    Abort,
     /// An evaluation error condition.
     Error(EvalError),
     /// `invokeRestart` unwinding to the owning withRestarts frame — the
@@ -679,31 +682,43 @@ pub fn force_if_promise(
     if cached != ValueId::UNBOUND {
         return Ok(cached);
     }
-    // Mark in-progress before evaluating so recursive forcing is circular
-    // rather than divergent.
-    if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
-        *slot = ValueId::FORCING;
+    // Keep the promise and its environment alive through the retry
+    // warning as well as evaluation. A handler can itself force promises,
+    // invoke a restart, or reach a collection point.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    let interrupted = heap
+        .get(value)
+        .is_some_and(|slot| slot.flags.promise_interrupted);
+    if let Some(RObject::Promise { value: cached, .. }) = heap.object_mut(value) {
+        *cached = ValueId::FORCING;
     }
-    // Most promises are reachable through the binding that supplied them,
-    // but forcing itself owns the cache-write responsibility. Root the
-    // promise explicitly so a loop safepoint inside the forcing expression
-    // can never sweep the cell whose value slot this frame updates after
-    // the nested evaluation returns.
-    let promise_root = heap.eval.eval_roots.frame();
-    promise_root.protect(value);
-    let forced = match eval(heap, interner, expr, env_id) {
-        Ok(val) => val,
-        Err(sig) => {
-            if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
-                *slot = ValueId::UNBOUND;
-            }
-            return Err(sig);
+    // GNU marks the promise before warning, but adds it to the
+    // pending-promise stack only once that warning has returned.
+    if interrupted {
+        heap.evaluator_warning(
+            interner,
+            "restarting interrupted promise evaluation",
+            env_id,
+            ValueId::NIL,
+        )?;
+    }
+    let result = eval(heap, interner, expr, env_id);
+    if let Some(slot) = heap.get_mut(value)
+        && let RObject::Promise {
+            value: cached, env, ..
+        } = &mut slot.body
+    {
+        slot.flags.promise_interrupted = result.is_err();
+        if let Ok(forced) = &result {
+            *cached = *forced;
+            // Only the expression (substitute) and cached result survive.
+            *env = ValueId::NIL;
+        } else {
+            *cached = ValueId::UNBOUND;
         }
-    };
-    if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
-        *slot = forced;
     }
-    Ok(forced)
+    result
 }
 
 /// Allocate an unforced promise — what argument passing and lazy assignment
@@ -760,7 +775,7 @@ pub fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &Ev
         Err(RSignal::Break(target) | RSignal::Next(target)) => {
             frame.protect(*target);
         }
-        Err(RSignal::Error(_)) => {}
+        Err(RSignal::Abort | RSignal::Error(_)) => {}
     }
 }
 
@@ -1941,23 +1956,22 @@ pub fn apply_closure_with_bindings(
         closure_id,
     ]);
 
-    // Argument matching, promise construction, and binding all complete
-    // before the body evaluation begins and never recurse themselves, so
+    // Partial matches may run warning handlers. The scoped roots above
+    // retain the call and frame throughout argument binding. As before,
     // they run in their own frame: the recursion descends through this
     // slim activation frame alone rather than through the matching
     // machinery's vectors on every level.
-    let (supplied, nargs) = bind_closure_arguments(
-        heap, interner, formals, args, caller_env, frame,
-    )
-    .inspect_err(|error| {
-        if matches!(error, RSignal::Error(_))
-            && heap.conditions.error_call == ValueId::NIL
-            && call_expr != ValueId::NIL
-        {
-            attribute_error_call(heap, interner, call_expr);
-            heap.conditions.error_before_entry = heap.conditions.error_call == call_expr;
-        }
-    })?;
+    let (supplied, nargs) =
+        bind_closure_arguments(heap, interner, formals, args, caller_env, frame, call_expr)
+            .inspect_err(|error| {
+                if matches!(error, RSignal::Error(_))
+                    && heap.conditions.error_call == ValueId::NIL
+                    && call_expr != ValueId::NIL
+                {
+                    attribute_error_call(heap, interner, call_expr);
+                    heap.conditions.error_before_entry = heap.conditions.error_call == call_expr;
+                }
+            })?;
     for &(symbol, value) in bindings {
         let _ = env::define(heap, frame, symbol, value);
     }
@@ -2027,6 +2041,8 @@ pub fn finish_closure_activation(
         // collection the handler chain can trigger, exactly as GNU's
         // R_run_onexits re-protects the remainder and the context value.
         let handler_roots = heap.eval.eval_roots.frame();
+        handler_roots.protect(frame);
+        heap.eval.exiting_frames.push(frame);
         for handler in &handlers {
             handler_roots.protect(*handler);
         }
@@ -2070,6 +2086,7 @@ pub fn finish_closure_activation(
                 protect_eval_result_payload(&handler_roots, &outcome);
             }
         }
+        heap.eval.exiting_frames.pop();
         heap.eval.exit_return_value = saved_exit_return_value;
         heap.eval.visible = handler_return_visible.unwrap_or(body_visible);
         return match outcome {
@@ -2100,6 +2117,7 @@ fn bind_closure_arguments(
     args: ValueId,
     caller_env: ValueId,
     frame: ValueId,
+    call_expr: ValueId,
 ) -> Result<(ValueId, usize), RSignal> {
     // One positional actual for an ordinary unary closure has a unique
     // match. Keep the ordinary promise and caller-order context chain.
@@ -2133,7 +2151,14 @@ fn bind_closure_arguments(
         matched,
         used_args,
         dots_position,
-    } = match_call::match_arguments(heap, interner, &formal_list, &arg_list)?;
+    } = match_call::match_arguments(
+        heap,
+        interner,
+        &formal_list,
+        &arg_list,
+        caller_env,
+        call_expr,
+    )?;
     let dots_sym = interner.intern_symbol("...");
     // The invocation's promises exactly once per supplied argument —
     // already-promised cells ride through untouched so forwarding chains
@@ -2150,18 +2175,19 @@ fn bind_closure_arguments(
         if Some(position) == dots_position {
             continue;
         }
-        let binding = match matched[position].map(|index| promises[index]) {
-            Some(promise) if promise != ValueId::MISSING => promise,
-            _ => {
-                heap.eval.missing_formals.insert((frame, name));
-                if default == ValueId::MISSING {
-                    default
-                } else {
-                    new_promise(heap, default, frame)
-                }
+        let supplied = matched[position]
+            .map(|index| promises[index])
+            .filter(|&promise| promise != ValueId::MISSING);
+        let value = supplied.unwrap_or_else(|| {
+            if default == ValueId::MISSING {
+                default
+            } else {
+                new_promise(heap, default, frame)
             }
-        };
-        env::define(heap, frame, name, binding)
+        });
+        let mut binding = crate::object::Binding::plain(value);
+        binding.omitted = supplied.is_none();
+        env::define_binding(heap, frame, name, binding)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
     }
 

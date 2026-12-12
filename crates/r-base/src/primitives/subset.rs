@@ -2296,8 +2296,7 @@ pub fn extract_elements(
             // the result staying an expression exactly as GNU.
             let out: Vec<_> = positions
                 .iter()
-                .filter(|p| **p != usize::MAX && **p < values.len())
-                .map(|p| values[*p])
+                .map(|&p| values.get(p).copied().unwrap_or(ValueId::NIL))
                 .collect();
             Ok(heap.alloc(RObject::Expression(out)))
         }
@@ -3000,6 +2999,24 @@ pub fn extract_primitive_with_dispatch(
     if nsubs > 1 && nsubs != dims.len() {
         return Err(EvalError::TypeError("incorrect number of subscripts").into());
     }
+
+    // Formal classes can extend environments using a separate data slot.
+    // An ordinary S4 shell has no data part for the default [[ method.
+    let source = if matches!(heap.object(source), Some(RObject::S4Object)) {
+        get_attrib(heap, interner, source, ".Data")
+            .filter(|&id| id != ValueId::NIL)
+            .or_else(|| get_attrib(heap, interner, source, ".xData"))
+            .filter(|&id| id != ValueId::NIL)
+            .ok_or_else(|| {
+                EvalError::TypeError(if s4::has_s4_marker(heap, interner, source) {
+                    "this S4 class is not subsettable"
+                } else {
+                    "this object class is not subsettable"
+                })
+            })?
+    } else {
+        source
+    };
 
     // GNU's environment extraction exactly — the exact binding answering
     // from the frame alone, no inherited lookup, a string singleton the

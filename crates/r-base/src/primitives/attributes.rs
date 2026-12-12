@@ -1066,7 +1066,7 @@ pub(super) fn data_class(
             Some(RObject::Symbol { .. }) => "name",
             Some(RObject::Environment { .. }) => "environment",
             Some(RObject::Closure { .. } | RObject::Primitive(_)) => "function",
-            Some(RObject::Pairlist { .. }) => types::type_name(heap, value),
+            Some(RObject::Pairlist { .. } | RObject::S4Object) => types::type_name(heap, value),
             Some(RObject::Language { car, .. }) => match heap.object(*car) {
                 Some(RObject::Symbol { name, .. }) => match interner.symbol_name(*name) {
                     "if" | "for" | "while" | "=" | "<-" | "(" | "{" => interner.symbol_name(*name),
@@ -1076,6 +1076,7 @@ pub(super) fn data_class(
             },
             Some(RObject::Bytecode(_)) => "bytecode",
             Some(RObject::External(_)) => "externalptr",
+            None if value == ValueId::EMPTY_ENV => "environment",
             _ => "NULL",
         }
     };
@@ -1330,6 +1331,19 @@ pub fn attr_primitive(
             cursor = cdr;
         }
         if !ambiguous && let Some((matched_name, v)) = matched_attr {
+            if heap.logical_option_enabled("warnPartialMatchAttr") {
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(x);
+                roots.protect(v);
+                let call = heap.eval.primitive_call;
+                signal_warning_with_call(
+                    heap,
+                    interner,
+                    &format!("partial match of '{name}' to '{matched_name}'"),
+                    caller_env,
+                    call,
+                )?;
+            }
             if matched_name == "names" {
                 return raw_names(heap, interner, x);
             }

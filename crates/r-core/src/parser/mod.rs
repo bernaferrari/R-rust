@@ -10,6 +10,7 @@ mod blocks;
 mod control;
 mod core;
 mod data;
+mod directives;
 mod expr;
 mod lexer;
 mod postfix;
@@ -32,13 +33,27 @@ pub struct ParseError(pub String, pub Option<ParseCondition>);
 /// The call is an expression in the same session heap, never reparsed text.
 #[derive(Debug, Clone)]
 pub struct ParseCondition {
+    pub value: ParseValue,
     pub subclass: &'static str,
     pub call: ValueId,
     pub line: usize,
     pub column: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParseValue {
+    Null,
+    Character(char),
+    Integer(i32),
+}
+
 impl ParseError {
+    /// The interactive reader needs another line only for an unfinished
+    /// construct. An offending source excerpt can contain either phrase.
+    pub fn is_incomplete(&self) -> bool {
+        self.0 == "unexpected end of input" || self.0.starts_with("unexpected INCOMPLETE_STRING")
+    }
+
     fn plain(message: String) -> Self {
         Self(message, None)
     }
@@ -91,6 +106,9 @@ pub struct Parser<'h, 'i> {
     pub(crate) is_file_input: bool,
     /// Explicit parse() reports numbered source lines even without srcrefs.
     diagnostic_filename: Option<String>,
+    /// Entries are ordered by physical input line. The original srcfile
+    /// remains the owner of the input lines and parseData.
+    directives: Vec<directives::Directive>,
     /// 1-based physical line at each char index, len+1 entries.
     pub(crate) pos_line: Vec<usize>,
     /// 1-based byte-in-line (UTF-8 units) at each char index.

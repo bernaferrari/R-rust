@@ -882,14 +882,14 @@ pub fn sprintf_primitive(
                     if !values.is_empty() && interner.enc_mark(values[i % values.len()]) == EncMark::Utf8)
             }) { EncMark::Utf8 } else { EncMark::Unknown };
         let pieces = parse_format_pieces(element_fmt);
-        let mut text = String::new();
+        let mut text = Vec::new();
         // Sequential conversion arguments advance independently of explicit
         // positional references exactly as GNU's sprintf lattice arranges:
         // `%1$s %s` therefore reads the first argument twice.
         let mut input_index = 0usize;
         for piece in &pieces {
             match piece {
-                Ok(lit) => text.push_str(lit),
+                Ok(lit) => text.extend_from_slice(lit.as_bytes()),
                 Err(original) => {
                     if original.width_star && original.precision_star {
                         return Err(EvalError::Condition(
@@ -1030,54 +1030,98 @@ pub fn sprintf_primitive(
                         return Err(EvalError::Condition("unsupported type".to_string()).into());
                     }
                     let _ = numeric_conversion;
-                    if spec.conversion == 's'
-                        && let Some(RObject::String(values)) = heap.object(input)
-                        && !values.is_empty()
-                    {
-                        let sid = values[i % values.len()];
-                        if interner.enc_mark(sid) == EncMark::Bytes {
-                            return Err(EvalError::TypeError(
-                                "translating strings with \"bytes\" encoding is not allowed",
-                            )
-                            .into());
-                        }
-                        if mark == EncMark::Utf8
-                            && interner.enc_mark(sid) == EncMark::Unknown
-                            && heap.io.native_encoding == r_core::locale::NativeEncoding::Ascii
-                        {
-                            let raw_bytes = interner.string_bytes(sid);
-                            if raw_bytes != b"\0NA" && !raw_bytes.is_ascii() {
-                                let mut escaped = String::with_capacity(raw_bytes.len());
-                                for &b in raw_bytes {
-                                    if b < 0x80 {
-                                        escaped.push(b as char);
-                                    } else {
-                                        use std::fmt::Write;
-                                        let _ = write!(&mut escaped, "<{b:02x}>");
-                                    }
+                    if spec.conversion == 's' {
+                        let sid = match heap.object(input) {
+                            Some(RObject::String(values)) if !values.is_empty() => {
+                                Some(values[i % values.len()])
+                            }
+                            _ => None,
+                        };
+                        // Non-character operands reach printf after coercion.
+                        // Apply width and precision only to their final bytes.
+                        let coerced = sid.is_none().then(|| {
+                            let mut plain = spec.clone();
+                            plain.precision = None;
+                            plain.width = 0;
+                            format_spec(heap, interner, &plain, input, i)
+                        });
+                        let native = heap.io.native_encoding;
+                        let target = if mark == EncMark::Utf8 {
+                            r_core::locale::NativeEncoding::Utf8
+                        } else {
+                            native
+                        };
+                        let visit = |names: &SymbolInterner,
+                                     emit: &mut dyn FnMut(&[u8])|
+                         -> Result<(), EvalError> {
+                            if let Some(sid) = sid {
+                                let bytes = names.string_bytes(sid);
+                                if bytes == b"\0NA" {
+                                    emit(b"NA");
+                                } else {
+                                    native_encoding::visit_translation(
+                                        bytes,
+                                        names.enc_mark(sid),
+                                        native,
+                                        target,
+                                        emit,
+                                    )?;
                                 }
-                                let mut rendered = escaped;
-                                if let Some(prec) = spec.precision {
-                                    rendered = rendered.chars().take(prec).collect();
-                                }
-                                if spec.width > rendered.chars().count() {
-                                    let pad = " ".repeat(spec.width - rendered.chars().count());
-                                    if spec.minus {
-                                        rendered.push_str(&pad);
-                                    } else {
-                                        rendered.insert_str(0, &pad);
-                                    }
-                                }
-                                text.push_str(&rendered);
-                                continue;
+                            } else if let Some(s) = &coerced {
+                                emit(s.as_bytes());
+                            }
+                            Ok(())
+                        };
+                        let mut available = 0usize;
+                        visit(interner, &mut |piece| {
+                            available = available.saturating_add(piece.len())
+                        })?;
+                        let size = spec.precision.unwrap_or(available).min(available);
+                        let field = size.max(spec.width);
+                        // Bare %s bypasses GNU's fixed snprintf scratch buffer.
+                        if spec.width != 0 || spec.precision.is_some() {
+                            if available > 8192 {
+                                signal_warning(
+                                    heap,
+                                    interner,
+                                    "likely truncation of character string to 8191 characters",
+                                    caller_env,
+                                )?;
+                            }
+                            if field > 8192 {
+                                return Err(EvalError::Condition(format!(
+                                    "required resulting string length {field} is greater than maximal 8192"
+                                )).into());
                             }
                         }
+                        heap.check_allocation(text.len().saturating_add(field), 1)?;
+                        text.try_reserve_exact(field)
+                            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+                        let padding = field - size;
+                        if !spec.minus {
+                            text.resize(
+                                text.len() + padding,
+                                if spec.zero_pad { b'0' } else { b' ' },
+                            );
+                        }
+                        let mut remaining = size;
+                        visit(interner, &mut |piece| {
+                            let n = remaining.min(piece.len());
+                            text.extend_from_slice(&piece[..n]);
+                            remaining -= n;
+                        })?;
+                        if spec.minus {
+                            text.resize(text.len() + padding, b' ');
+                        }
+                    } else {
+                        text.extend_from_slice(
+                            format_spec(heap, interner, &spec, input, i).as_bytes(),
+                        );
                     }
-                    text.push_str(&format_spec(heap, interner, &spec, input, i));
                 }
             }
         }
-        results.push(interner.intern_string_marked(&text, mark));
+        results.push(interner.intern_bytes_marked_checked(heap, &text, mark, text.capacity())?);
     }
     let unused = used_inputs.iter().filter(|used| !**used).count();
     if unused > 0 {
@@ -1169,7 +1213,9 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
             }
         } else {
             while pos < chars.len() && chars[pos].is_ascii_digit() {
-                width = width * 10 + chars[pos].to_digit(10).unwrap() as usize;
+                width = width
+                    .saturating_mul(10)
+                    .saturating_add(chars[pos].to_digit(10).unwrap() as usize);
                 pos += 1;
             }
         }
@@ -1196,7 +1242,9 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
             } else {
                 let mut prec = 0usize;
                 while pos < chars.len() && chars[pos].is_ascii_digit() {
-                    prec = prec * 10 + chars[pos].to_digit(10).unwrap() as usize;
+                    prec = prec
+                        .saturating_mul(10)
+                        .saturating_add(chars[pos].to_digit(10).unwrap() as usize);
                     pos += 1;
                 }
                 precision = Some(prec);
@@ -2500,11 +2548,21 @@ pub(super) fn deparse1_builtin(
         })
         .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
         .unwrap_or(default_backtick);
-    let cutoff = tagged("width.cutoff")
-        .or_else(|| positional(1))
-        .and_then(|i| usize::try_from(coercion::first_as_integer(heap, operands[i])).ok())
-        .filter(|n| (20..=500).contains(n))
-        .unwrap_or(60);
+    let cutoff = match tagged("width.cutoff").or_else(|| positional(1)) {
+        None => 60,
+        Some(i) => match coercion::first_as_integer(heap, operands[i]) {
+            n @ 20..=500 => n as usize,
+            _ => {
+                signal_warning(
+                    heap,
+                    interner,
+                    "invalid 'cutoff' value for 'deparse', using default",
+                    caller_env,
+                )?;
+                60
+            }
+        },
+    };
     // GNU's control lattice exactly as .deparseOpts arranges — the
     // .Internal form carries the integer bitmap directly, the public
     // string form translating through the same lattice here so direct

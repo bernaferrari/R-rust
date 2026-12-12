@@ -40,7 +40,7 @@ pub(super) fn validate_tre_pattern(
 
 /// Compiled Perl matcher plus the startup-verb match-time arrangement that
 /// fancy-regex cannot encode in the pattern itself.
-pub(super) struct PerlRegex {
+struct Backend {
     regex: fancy_regex::Regex,
     control: Option<CompiledControl>,
     not_empty_atstart: bool,
@@ -51,7 +51,7 @@ struct CompiledControl {
     actions: Vec<perl_dialect::FlatControlAction>,
 }
 
-impl PerlRegex {
+impl Backend {
     fn next_position(text: &str, pos: usize) -> Option<usize> {
         text[pos..].chars().next().map(|ch| pos + ch.len_utf8())
     }
@@ -108,7 +108,7 @@ impl PerlRegex {
         }
     }
 
-    pub(super) fn captures_from_pos<'t>(
+    fn captures_from_pos<'t>(
         &self,
         text: &'t str,
         pos: usize,
@@ -131,39 +131,134 @@ impl PerlRegex {
         }
         Ok(result)
     }
+}
 
-    pub(super) fn find_from_pos<'t>(
+pub(super) struct PerlRegex(Engine);
+enum Engine {
+    Backend(Box<Backend>),
+    Control(Box<perl_dialect::control::Program>),
+}
+
+pub(super) struct PerlMatch<'t> {
+    text: &'t str,
+    start: usize,
+    end: usize,
+}
+
+impl<'t> PerlMatch<'t> {
+    pub(super) fn start(&self) -> usize {
+        self.start
+    }
+    pub(super) fn end(&self) -> usize {
+        self.end
+    }
+    fn as_str(&self) -> &'t str {
+        self.text
+    }
+}
+
+enum PerlCaptures<'t> {
+    Backend(fancy_regex::Captures<'t, str>),
+    Control(&'t str, Vec<(usize, usize)>),
+}
+
+impl<'t> PerlCaptures<'t> {
+    fn get(&self, group: usize) -> Option<PerlMatch<'t>> {
+        match self {
+            Self::Backend(caps) => {
+                let m = caps.get(group)?;
+                Some(PerlMatch {
+                    text: m.as_str(),
+                    start: m.start(),
+                    end: m.end(),
+                })
+            }
+            Self::Control(text, spans) => {
+                let &(start, end) = spans.get(group)?;
+                Some(PerlMatch {
+                    text: text.get(start..end)?,
+                    start,
+                    end,
+                })
+            }
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Backend(caps) => caps.len(),
+            Self::Control(_, spans) => spans.len(),
+        }
+    }
+}
+
+impl PerlRegex {
+    fn captures_from_pos<'t>(
         &self,
         text: &'t str,
         pos: usize,
-    ) -> fancy_regex::Result<Option<fancy_regex::Match<'t>>> {
-        let result = self.regex.find_from_pos(text, pos)?;
-        if self.not_empty_atstart
-            && let Some(m) = result
-            && m.start() == pos
-            && m.end() == pos
-        {
-            let Some(ch) = text[pos..].chars().next() else {
-                return Ok(None);
-            };
-            return self.regex.find_from_pos(text, pos + ch.len_utf8());
+    ) -> Result<Option<PerlCaptures<'t>>, String> {
+        match &self.0 {
+            Engine::Backend(re) => re
+                .captures_from_pos(text, pos)
+                .map(|c| c.map(PerlCaptures::Backend))
+                .map_err(|e| e.to_string()),
+            Engine::Control(re) => re
+                .run(text, pos)
+                .map(|c| c.map(|spans| PerlCaptures::Control(text, spans)))
+                .map_err(str::to_owned),
         }
-        Ok(result)
     }
 
-    pub(super) fn is_match(&self, text: &str) -> fancy_regex::Result<bool> {
-        self.captures_from_pos(text, 0).map(|caps| caps.is_some())
+    fn reported<'t>(
+        &self,
+        text: &'t str,
+        pos: usize,
+        element: usize,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        env: ValueId,
+    ) -> Result<Option<PerlCaptures<'t>>, RSignal> {
+        match self.captures_from_pos(text, pos) {
+            Ok(m) => Ok(m),
+            Err(err) if matches!(self.0, Engine::Control(_)) => {
+                signal_warning(
+                    heap,
+                    interner,
+                    &format!("PCRE error\n\t'{err}'\n\tfor element {}", element + 1),
+                    env,
+                )?;
+                Ok(None)
+            }
+            Err(err) => Err(EvalError::Condition(err).into()),
+        }
     }
 
-    pub(super) fn capture_names(&self) -> fancy_regex::CaptureNames<'_> {
-        self.regex.capture_names()
+    pub(super) fn find_delimiter<'t>(
+        &self,
+        text: &'t str,
+        element: usize,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        env: ValueId,
+    ) -> Result<Option<PerlMatch<'t>>, RSignal> {
+        self.reported(text, 0, element, heap, interner, env)
+            .map(|c| c.and_then(|caps| caps.get(0)))
+    }
+    fn is_match(&self, text: &str) -> Result<bool, String> {
+        self.captures_from_pos(text, 0).map(|m| m.is_some())
+    }
+    fn capture_names(&self) -> Box<dyn Iterator<Item = Option<&str>> + '_> {
+        match &self.0 {
+            Engine::Backend(re) => Box::new(re.regex.capture_names()),
+            Engine::Control(re) => Box::new(re.names.iter().map(Option::as_deref)),
+        }
     }
 }
 
 /// Compile a Perl pattern with GNU's PCRE2 diagnostic surface. The
 /// warning carries PCRE's reason and the suffix at its error offset; the
 /// error itself deliberately omits the reason exactly as grep.c arranges.
-fn compile_perl_with_report(
+pub(super) fn compile_perl_with_report(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     pattern: &str,
@@ -183,6 +278,12 @@ pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex
     regex_workspace_guard(pattern)?;
     let invalid = || EvalError::Condition(format!("invalid regular expression '{pattern}'"));
     let rewritten = perl_dialect::rewrite_controls(pattern);
+    if (rewritten.is_none() || pattern.contains("(*LIMIT_")) && perl_dialect::needs_program(pattern)
+    {
+        let program =
+            perl_dialect::control::Program::compile(pattern, ignore_case).ok_or_else(invalid)?;
+        return Ok(PerlRegex(Engine::Control(Box::new(program))));
+    }
     let rewritten_source = rewritten
         .as_ref()
         .map_or(pattern, |rewrite| rewrite.source.as_str());
@@ -238,10 +339,12 @@ pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex
         result => result,
     };
     built
-        .map(|regex| PerlRegex {
-            regex,
-            control,
-            not_empty_atstart: perl_dialect::not_empty_atstart(pattern),
+        .map(|regex| {
+            PerlRegex(Engine::Backend(Box::new(Backend {
+                regex,
+                control,
+                not_empty_atstart: perl_dialect::not_empty_atstart(pattern),
+            })))
         })
         .map_err(|_| invalid().into())
 }
@@ -496,7 +599,8 @@ pub fn grep_primitive(
         let found = if fixed {
             haystack.contains(&pattern)
         } else if let Some(re) = &compiled {
-            re.is_match(&haystack).unwrap_or(false)
+            re.reported(&haystack, 0, i, heap, interner, caller_env)?
+                .is_some()
         } else {
             let primary = posix
                 .as_ref()
@@ -961,7 +1065,8 @@ fn match_positions(
     caller_env: ValueId,
     global: bool,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 6)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 6, &roots)?;
     let pattern = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
     if pattern == "\0NA" {
         return Err(EvalError::TypeError("invalid 'pattern' argument").into());
@@ -1011,7 +1116,7 @@ fn match_positions(
         .collect();
     let mut rows = MatchRows::default();
     let mut results = Vec::new();
-    for original in texts {
+    for (element, original) in texts.into_iter().enumerate() {
         let missing = original == "\0NA";
         if !missing {
             let text = regex_text(&original, bytes);
@@ -1046,9 +1151,14 @@ fn match_positions(
             } else {
                 while cursor < text.len() || (!global && cursor == 0) {
                     let span = if let Some(re) = &compiled {
-                        let caps = re
-                            .captures_from_pos(text.as_ref(), cursor)
-                            .map_err(|e| EvalError::Condition(e.to_string()))?;
+                        let caps = re.reported(
+                            text.as_ref(),
+                            cursor,
+                            element,
+                            heap,
+                            interner,
+                            caller_env,
+                        )?;
                         let Some(caps) = caps else { break };
                         for g in 1..=groups.len() {
                             rows.captures.push(caps.get(g).map_or((0, 0), |m| {
@@ -1096,12 +1206,12 @@ fn match_positions(
         }
         if global {
             let row = std::mem::take(&mut rows);
-            results.push(row.into_value(
+            results.push(roots.protect(row.into_value(
                 heap,
                 interner,
                 if missing { &[] } else { &groups },
                 if missing { None } else { label },
-            )?);
+            )?));
         }
     }
     if global {
@@ -1392,7 +1502,7 @@ fn expand_perl_replacement_bytes(
     replacement: &[u8],
     subject: &[u8],
     mapped: &str,
-    caps: &fancy_regex::Captures<'_, str>,
+    caps: &PerlCaptures<'_>,
     out: &mut Vec<u8>,
 ) {
     let mut mode = None;
@@ -1544,6 +1654,7 @@ enum BytesReplacementMode {
 }
 
 fn regex_bytes_substitute(
+    context: (&mut Heap, ValueId),
     interner: &mut SymbolInterner,
     re: &PerlRegex,
     replacement_id: r_core::intern::InternedStr,
@@ -1554,7 +1665,7 @@ fn regex_bytes_substitute(
     let replacement = interner.string_bytes(replacement_id).to_vec();
     let replacement_missing = replacement == b"\0NA";
     let mut out = Vec::with_capacity(originals.len());
-    for &original in originals {
+    for (element, &original) in originals.iter().enumerate() {
         let subject = interner.string_bytes(original).to_vec();
         if subject == b"\0NA" {
             out.push(original);
@@ -1567,9 +1678,8 @@ fn regex_bytes_substitute(
         let mut last_end = None;
         let mut missing = false;
         while cursor <= mapped.len() {
-            let Some(caps) = re
-                .captures_from_pos(&mapped, cursor)
-                .map_err(|e| EvalError::Condition(e.to_string()))?
+            let Some(caps) =
+                re.reported(&mapped, cursor, element, context.0, interner, context.1)?
             else {
                 break;
             };
@@ -1771,7 +1881,15 @@ pub fn gsub_primitive(
             } else {
                 BytesReplacementMode::Tre
             };
-            let out = regex_bytes_substitute(interner, &re, replacement_id, &originals, op, mode)?;
+            let out = regex_bytes_substitute(
+                (heap, caller_env),
+                interner,
+                &re,
+                replacement_id,
+                &originals,
+                op,
+                mode,
+            )?;
             let value = heap.alloc(RObject::String(out));
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
@@ -1803,8 +1921,10 @@ pub fn gsub_primitive(
         if use_bytes {
             let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
             let regex_text = bytes_as_regex_text(&pattern_bytes);
-            let re = compile_perl(&regex_text, ignore_case)?;
+            let re =
+                compile_perl_with_report(heap, interner, &regex_text, ignore_case, caller_env)?;
             let out = regex_bytes_substitute(
+                (heap, caller_env),
                 interner,
                 &re,
                 replacement_id,
@@ -1818,7 +1938,7 @@ pub fn gsub_primitive(
         }
         let re = compile_perl_with_report(heap, interner, &pattern_raw, ignore_case, caller_env)?;
         let mut out = Vec::with_capacity(texts.len());
-        for (text, original) in texts.iter().zip(&originals) {
+        for (element, (text, original)) in texts.iter().zip(&originals).enumerate() {
             if text == "\0NA" {
                 out.push(interner.intern_string(text));
                 continue;
@@ -1829,9 +1949,8 @@ pub fn gsub_primitive(
             let mut last_end = None;
             let mut missing = false;
             while cursor <= text.len() {
-                let Some(caps) = re
-                    .captures_from_pos(text.as_str(), cursor)
-                    .map_err(|e| EvalError::Condition(e.to_string()))?
+                let Some(caps) =
+                    re.reported(text.as_str(), cursor, element, heap, interner, caller_env)?
                 else {
                     break;
                 };

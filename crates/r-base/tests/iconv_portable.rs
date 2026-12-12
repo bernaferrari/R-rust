@@ -47,3 +47,17 @@ fn glibc_c_locale_uses_the_portable_latin1_transliteration_subset() {
         )
         .unwrap();
 }
+
+#[test]
+fn portable_iconv_rejects_unavailable_codecs_in_both_directions() {
+    Session::new().eval_script(r#"
+        unsupported <- c("SHIFT_JIS", "GB18030", "ISO-2022-JP", "ISO-8859-12")
+        stopifnot(!any(unsupported %in% iconvlist()))
+        for (name in unsupported) {
+            encode <- tryCatch(iconv("a", "UTF-8", name), error = conditionMessage)
+            decode <- tryCatch(iconv("a", name, "UTF-8"), error = conditionMessage)
+            stopifnot(identical(encode, sprintf("unsupported conversion from 'UTF-8' to '%s'", name)),
+                      identical(decode, sprintf("unsupported conversion from '%s' to 'UTF-8'", name)))
+        }
+    "#).unwrap();
+}

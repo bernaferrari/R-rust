@@ -315,7 +315,18 @@ fn format_list_items(
 const PRINT_LANGUAGE: u32 = KEEPINTEGER | KEEPNA | NICE_NAMES;
 
 fn printed_language(heap: &Heap, names: &SymbolInterner, value: ValueId) -> String {
-    let flat = deparse_with_control(heap, names, value, PRINT_LANGUAGE);
+    let cutoff = numeric_option(heap, "deparse.cutoff")
+        .map(|n| n as usize)
+        .filter(|n| (20..=500).contains(n))
+        .unwrap_or(60);
+    let flat = super::deparse::deparse_with_width_control(
+        heap,
+        names,
+        value,
+        true,
+        cutoff,
+        PRINT_LANGUAGE,
+    );
     if !flat.contains("{  ") {
         return flat;
     }
@@ -3112,6 +3123,18 @@ pub fn encode_environment(heap: &Heap, interner: &SymbolInterner, env: ValueId) 
     format!("<environment: 0x{identity:x}>")
 }
 
+/// A non-address identity for imported bytecode or an explicitly compiled
+/// function. Automatic JIT entries do not change the source closure.
+pub fn closure_bytecode_line(heap: &Heap, closure: ValueId) -> Option<String> {
+    let code = heap.compiled_body(closure).or_else(|| {
+        heap.eval
+            .jit
+            .explicitly_compiled(closure)
+            .then_some(closure)
+    })?;
+    Some(format!("<bytecode: 0x{:x}>", display_identity(code)))
+}
+
 /// The trailing environment line PrintClosure emits, absent only for a
 /// closure whose birth environment is the global environment.
 pub fn closure_environment_line(
@@ -3141,6 +3164,10 @@ fn format_closure(
     env: ValueId,
 ) -> String {
     let mut out = super::deparse::deparse(heap, interner, closure);
+    if let Some(line) = closure_bytecode_line(heap, closure) {
+        out.push('\n');
+        out.push_str(&line);
+    }
     if Some(env) != heap.packages.global_env_id {
         out.push('\n');
         out.push_str(&encode_environment(heap, interner, env));

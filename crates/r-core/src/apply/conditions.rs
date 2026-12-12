@@ -1,4 +1,4 @@
-use super::{promise_args, synthesize_dotrycatch_call};
+use super::{condition_frame_call, promise_args};
 use crate::attrib::{get_attrib, string_vec};
 use crate::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use crate::heap::{CallingHandlerEntry, Heap};
@@ -56,10 +56,23 @@ pub fn condition_call(heap: &mut Heap, names: &mut SymbolInterner) -> ValueId {
     // supplies the frame GNU would have had: doTryCatch for tryCatch's
     // R-level implementation, the user-visible withCallingHandlers call
     // for the calling-handler form.
+    // A deeper closure or a handler installed inside withRestarts
+    // takes precedence over its implementation frame.
+    if let Some(restart) = heap.conditions.restart_context
+        && heap.eval.contexts.len() <= restart.context_depth
+        && heap.conditions.calling_handlers.len() <= restart.handler_depth
+    {
+        return restart.call;
+    }
     for entry in heap.conditions.calling_handlers.iter().rev() {
         if heap.eval.contexts.len() <= entry.context_depth {
             if entry.exit.is_some() {
-                return synthesize_dotrycatch_call(heap, names);
+                return condition_frame_call(
+                    heap,
+                    names,
+                    "doTryCatch",
+                    &["name", "parentenv", "handler"],
+                );
             }
             if entry.call != ValueId::NIL {
                 return entry.call;
@@ -91,7 +104,14 @@ pub fn make_condition(
     lookup: Option<(&str, &str)>,
 ) -> EvalResult {
     let message_id = names.intern_retained_bytes(heap, text.as_bytes())?;
-    make_condition_with_message_id(heap, names, message_id, call, classes, lookup)
+    make_condition_with_message_id(
+        heap,
+        names,
+        message_id,
+        call,
+        classes,
+        lookup.map(|(name, mode)| (name, Some(mode))),
+    )
 }
 
 /// The byte-oriented constructor exactly as make_condition arranges over
@@ -107,7 +127,34 @@ pub fn make_condition_bytes(
     lookup: Option<(&str, &str)>,
 ) -> EvalResult {
     let message_id = names.intern_retained_bytes(heap, bytes)?;
-    make_condition_with_message_id(heap, names, message_id, call, classes, lookup)
+    make_condition_with_message_id(
+        heap,
+        names,
+        message_id,
+        call,
+        classes,
+        lookup.map(|(name, mode)| (name, Some(mode))),
+    )
+}
+
+fn missing_argument_condition(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    call: ValueId,
+    name: &str,
+    class: &str,
+) -> EvalResult {
+    let message =
+        crate::diagnostic::checked_message(heap, crate::diagnostic::missing_argument(name))?;
+    let id = names.intern_retained_bytes(heap, message.as_bytes())?;
+    make_condition_with_message_id(
+        heap,
+        names,
+        id,
+        call,
+        &[class, "missingArgError", "error", "condition"],
+        Some((name, None)),
+    )
 }
 
 fn make_condition_with_message_id(
@@ -116,19 +163,22 @@ fn make_condition_with_message_id(
     message_id: crate::intern::InternedStr,
     call: ValueId,
     classes: &[&str],
-    lookup: Option<(&str, &str)>,
+    lookup: Option<(&str, Option<&str>)>,
 ) -> EvalResult {
     let mut fields = vec!["message", "call"];
     let message = heap.alloc(RObject::String(vec![message_id]));
     let mut values = vec![message, call];
     if let Some((name, mode)) = lookup {
-        fields.extend(["name", "mode"]);
+        fields.push("name");
         values.push(heap.alloc(RObject::Symbol {
             name: names.intern_symbol(name),
             value: ValueId::NIL,
             internal: ValueId::NIL,
         }));
-        values.push(heap.alloc(RObject::String(vec![names.intern_string(mode)])));
+        if let Some(mode) = mode {
+            fields.push("mode");
+            values.push(heap.alloc(RObject::String(vec![names.intern_string(mode)])));
+        }
     }
     let condition = heap.alloc(RObject::List(values));
     let fields = heap.alloc(RObject::String(
@@ -346,22 +396,12 @@ pub(crate) fn signal_eval_error(
             &["objectNotFoundError", "error", "condition"],
             Some((name, "any")),
         )?,
-        EvalError::MissingArgument(name) => make_condition(
-            heap,
-            names,
-            &crate::diagnostic::checked_message(heap, crate::diagnostic::missing_argument(name))?,
-            call,
-            &["evalError", "missingArgError", "error", "condition"],
-            None,
-        )?,
-        EvalError::GetMissingArgument(name) => make_condition(
-            heap,
-            names,
-            &crate::diagnostic::checked_message(heap, crate::diagnostic::missing_argument(name))?,
-            call,
-            &["getMissingError", "missingArgError", "error", "condition"],
-            None,
-        )?,
+        EvalError::MissingArgument(name) => {
+            missing_argument_condition(heap, names, call, name, "evalError")?
+        }
+        EvalError::GetMissingArgument(name) => {
+            missing_argument_condition(heap, names, call, name, "getMissingError")?
+        }
         EvalError::ByteCondition(_) => {
             let bytes = message_bytes.unwrap_or_default();
             names.intern_retained_bytes(heap, bytes)?;

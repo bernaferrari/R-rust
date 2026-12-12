@@ -151,6 +151,9 @@ pub struct ExternalPointer {
 /// GNU R where they are header bits of the frame's pairlist cell.
 #[derive(Debug, Clone, Copy)]
 pub struct Binding {
+    /// Omission belongs to this frame cell. Forcing the default frees the
+    /// promise environment, while assigning a new value replaces this cell.
+    pub omitted: bool,
     pub value: ValueId,
     pub locked: bool,
     pub active: bool,
@@ -159,6 +162,7 @@ pub struct Binding {
 impl Binding {
     pub fn plain(value: ValueId) -> Binding {
         Binding {
+            omitted: false,
             value,
             locked: false,
             active: false,
@@ -813,6 +817,8 @@ pub struct ObjectFlags {
     pub s4: bool,
     pub active_binding: bool,
     pub locked_binding: bool,
+    /// PRSEEN == 2 for promises that unwound before obtaining a value.
+    pub promise_interrupted: bool,
     /// Environment lock — GNU's `LOCKED_ENVIRONMENT` header bit. Meaningful
     /// only on `RObject::Environment`; namespace integrity depends on it.
     pub env_locked: bool,

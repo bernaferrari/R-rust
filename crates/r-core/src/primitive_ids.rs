@@ -907,6 +907,7 @@ pub enum PrimitiveId {
     ADD_TASK_CALLBACK = 9048,
     REMOVE_TASK_CALLBACK = 9049,
     GET_TASK_CALLBACK_NAMES = 9050,
+    ACTIVE_BINDING_FUNCTION = 9051,
 }
 
 impl PrimitiveId {

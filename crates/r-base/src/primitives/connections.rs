@@ -172,20 +172,18 @@ pub fn cat_internal_primitive(
         }
     };
 
-    for (iobj, object_id) in objects.iter().enumerate() {
-        materialize_operand(heap, *object_id)?;
-        let is_null = matches!(heap.object(*object_id), Some(RObject::Nil) | None);
+    let mut invalid = None;
+    for (iobj, &object_id) in objects.iter().enumerate() {
+        materialize_operand(heap, object_id)?;
+        let is_null =
+            object_id == ValueId::NIL || matches!(heap.object(object_id), Some(RObject::Nil));
         if iobj != 0 && !is_null {
             output.push_str(sep_at(ntot));
             ntot += 1;
         }
-        let n = vector_length(heap, *object_id).unwrap_or_else(|| {
-            if matches!(heap.object(*object_id), Some(RObject::Symbol { .. })) {
-                1
-            } else {
-                0
-            }
-        });
+        // cat skips empty objects, including empty environments. A closure
+        // has length one and a populated environment has a nonempty frame.
+        let n = vectors::storage_length(heap, object_id)?;
         if n == 0 {
             continue;
         }
@@ -196,8 +194,7 @@ pub fn cat_internal_primitive(
             width += label.chars().count() + 1;
             nlines += 1;
         }
-        let object_snapshot = heap.object(*object_id).cloned();
-        let Some(object) = object_snapshot else {
+        let Some(object) = heap.object(object_id) else {
             continue;
         };
         let atomic = matches!(
@@ -210,12 +207,15 @@ pub fn cat_internal_primitive(
                 | RObject::Raw(_)
         );
         if !atomic && !matches!(object, RObject::Symbol { .. }) {
-            return Err(EvalError::Condition(format!(
+            // The previous arguments and separator have already been
+            // written in GNU. Flush that prefix through the same connection
+            // and cleanup as success, without appending a final newline.
+            invalid = Some(EvalError::Condition(format!(
                 "argument {} (type '{}') cannot be handled by 'cat'",
                 1 + iobj,
-                cat_object_type_name(Some(&object))
-            ))
-            .into());
+                cat_object_type_name(Some(object))
+            )));
+            break;
         }
         let cat_element = |object: &RObject, idx: usize| -> Result<String, EvalError> {
             if let RObject::String(values) = object {
@@ -242,7 +242,7 @@ pub fn cat_internal_primitive(
                 interner, object, idx, digits, scipen,
             ))
         };
-        let mut p = cat_element(&object, 0).map_err(RSignal::from)?;
+        let mut p = cat_element(object, 0).map_err(RSignal::from)?;
         let mut w = p.chars().count();
         let mut sepw = sep_width(ntot);
         if iobj > 0 && width + w + sepw > pwidth {
@@ -255,7 +255,7 @@ pub fn cat_internal_primitive(
             width += w + sepw;
             if i + 1 < n {
                 output.push_str(sep_at(ntot));
-                p = cat_element(&object, i + 1).map_err(RSignal::from)?;
+                p = cat_element(object, i + 1).map_err(RSignal::from)?;
                 w = p.chars().count();
                 sepw = sep_width(ntot);
                 if width + w + sepw > pwidth {
@@ -269,7 +269,7 @@ pub fn cat_internal_primitive(
             ntot += 1;
         }
     }
-    if pwidth != usize::MAX || nlsep {
+    if invalid.is_none() && (pwidth != usize::MAX || nlsep) {
         output.push('\n');
     }
 
@@ -279,6 +279,9 @@ pub fn cat_internal_primitive(
         // connection object — unlike close(), the closed object remains a
         // valid connection and can reopen on a later write exactly as GNU.
         let _ = with_conn(heap, file, |state| state.open = false);
+    }
+    if let Some(error) = invalid {
+        return Err(error.into());
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)

@@ -649,42 +649,7 @@ pub(super) fn typeof_builtin(
     Ok(heap.alloc(RObject::String(vec![interner.intern_string(type_name)])))
 }
 
-pub(super) fn type_name(heap: &Heap, value: ValueId) -> &'static str {
-    match heap.object(value) {
-        Some(RObject::Nil) => "NULL",
-        None if value == ValueId::EMPTY_ENV => "environment",
-        None => "NULL",
-        Some(RObject::Altrep(provider)) => match provider.logical_type() {
-            r_core::object::AltrepLogicalType::Integer => "integer",
-            r_core::object::AltrepLogicalType::Logical => "logical",
-            r_core::object::AltrepLogicalType::Real => "double",
-            r_core::object::AltrepLogicalType::Unknown => "unknown",
-        },
-        Some(RObject::Logical(_)) => "logical",
-        Some(RObject::Integer(_)) => "integer",
-        Some(RObject::Real(_)) => "double",
-        Some(RObject::Complex(_)) => "complex",
-        Some(RObject::Expression(_)) => "expression",
-        Some(RObject::String(_)) => "character",
-        Some(RObject::Raw(_)) => "raw",
-        Some(RObject::List(_)) => "list",
-        Some(RObject::Closure { .. }) => "closure",
-        Some(RObject::Environment { .. }) => "environment",
-        Some(RObject::Symbol { .. }) => "symbol",
-        Some(RObject::Pairlist { .. }) if heap.is_dots(value) => "...",
-        Some(RObject::Pairlist { .. }) => "pairlist",
-        Some(RObject::Language { .. }) => "language",
-        Some(RObject::Promise { .. }) => "promise",
-        Some(RObject::Primitive(_)) => "builtin",
-        // GNU's BCODESXP answers "bytecode" exactly as the compiler
-        // package's compiledness probe arranges.
-        Some(RObject::Bytecode(_)) => "bytecode",
-        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => "object",
-        Some(RObject::S4Object) => "S4",
-        Some(RObject::External(_)) => "externalptr",
-        Some(RObject::WeakRef { .. }) => "weakref",
-    }
-}
+pub(super) use r_core::prim::type_name;
 
 pub(super) fn is_vector_builtin(
     heap: &mut Heap,

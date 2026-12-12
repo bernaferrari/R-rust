@@ -2173,7 +2173,12 @@ fn call_primitive_cold(
                                         interner.intern_string(&addr),
                                     ])));
                                 }
-                                "sys.calls" => return Ok(evaluation::sys_calls(heap, caller_env)),
+                                "sys.calls" => {
+                                    return Ok(evaluation::sys_stack(heap, caller_env, false));
+                                }
+                                "sys.frames" => {
+                                    return Ok(evaluation::sys_stack(heap, caller_env, true));
+                                }
                                 "open" => {
                                     return connections::open_connection_internal(
                                         heap, interner, inner_args, caller_env,
@@ -2995,18 +3000,8 @@ fn call_primitive_cold(
             let locked = r_core::env::is_locked(heap, operands[0]);
             Ok(heap.alloc(RObject::Logical(vec![locked as i32])))
         }
-        BINDING_IS_LOCKED => {
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let name = string_vec(heap, interner, operands[0])
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            let sym = interner.intern_symbol(&name);
-            if r_core::env::lookup_in_frame(heap, operands[1], sym).is_none() {
-                return Err(EvalError::Condition(format!("no binding for \"{name}\"")).into());
-            }
-            let locked = r_core::env::binding_is_locked(heap, operands[1], sym);
-            Ok(heap.alloc(RObject::Logical(vec![locked as i32])))
+        BINDING_IS_LOCKED | BINDING_IS_ACTIVE | PrimitiveId::ACTIVE_BINDING_FUNCTION => {
+            environment::binding_query(heap, interner, id, args, caller_env)
         }
         LOCK_BINDING | UNLOCK_BINDING => {
             environment::lock_binding_builtin(heap, interner, id, args, caller_env)
@@ -3014,18 +3009,6 @@ fn call_primitive_cold(
         LOCK_ENVIRONMENT => environment::lock_environment_builtin(heap, interner, args, caller_env),
         MAKE_ACTIVE_BINDING => {
             environment::make_active_binding_builtin(heap, interner, args, caller_env)
-        }
-        BINDING_IS_ACTIVE => {
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let name = string_vec(heap, interner, operands[0])
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            let sym = interner.intern_symbol(&name);
-            match r_core::env::lookup_in_frame(heap, operands[1], sym) {
-                Some(binding) => Ok(heap.alloc(RObject::Logical(vec![binding.active as i32]))),
-                None => Err(EvalError::Condition(format!("no binding for \"{}\"", name)).into()),
-            }
         }
         SYS_UMASK => system::sys_umask_builtin(heap, interner, args, caller_env),
         NORMALIZE_PATH => system::normalize_path_builtin(heap, interner, args, caller_env),
@@ -3441,7 +3424,8 @@ fn call_primitive_cold(
         }
         IS_ENVIRONMENT => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let is = matches!(heap.object(operands[0]), Some(RObject::Environment { .. }));
+            let is = operands[0] == ValueId::EMPTY_ENV
+                || matches!(heap.object(operands[0]), Some(RObject::Environment { .. }));
             Ok(heap.alloc(RObject::Logical(vec![is as i32])))
         }
         SIN | COS | SINH | COSH | TANH_F | LOG10 | LOG2 | TAN | ASIN | ACOS | ATAN | GAMMAFN
@@ -3986,13 +3970,14 @@ fn call_primitive_cold(
         TRY_INVOKE_RESTART => invoke_restart_primitive(heap, interner, args, caller_env, true),
         FIND_RESTART => find_restart_primitive(heap, interner, args, caller_env),
         COMPUTE_RESTARTS => {
-            let objects: Vec<ValueId> = heap
+            let mut objects: Vec<ValueId> = heap
                 .conditions
                 .restart_stack
                 .iter()
                 .rev()
                 .map(|entry| entry.object)
                 .collect();
+            objects.push(conditions::abort_restart(heap, interner)?);
             Ok(heap.alloc(RObject::List(objects)))
         }
         IS_RESTART => {
@@ -4004,8 +3989,10 @@ fn call_primitive_cold(
         }
         RESTART_DESCRIPTION => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let text = restart_field_string(heap, interner, operands[0], "description")
-                .unwrap_or_default();
+            let Some(text) = restart_field_string(heap, interner, operands[0], "description")
+            else {
+                return Ok(ValueId::NIL);
+            };
             Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
         }
         WITH_CALLING_HANDLERS => with_calling_handlers_primitive(heap, interner, args, caller_env),

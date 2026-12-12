@@ -211,7 +211,9 @@ impl<'a> DeparseCtx<'a> {
     }
 
     fn symbol(self, text: &str) -> String {
-        if self.backtick {
+        if self.control & S_COMPAT != 0 && !is_syntactic_name(text) {
+            deparse_quoted_string(text)
+        } else if self.backtick {
             deparse_name(text)
         } else {
             text.to_owned()

@@ -8,6 +8,7 @@ use tables::*;
 
 const NEWLINE: i16 = 10;
 const COMMENT: i16 = 290;
+const LINE_DIRECTIVE: i16 = 291;
 const SYMBOL: i16 = 263;
 const TERMINALS: i16 = 75;
 
@@ -339,23 +340,35 @@ impl Parser<'_, '_> {
                     data[index] = -(id as i32);
                 }
             }
+            // LINE_DIRECTIVE shares comment ownership but carries its
+            // own terminal number and empty text in the raw parseData.
+            let token = if loc.token == COMMENT
+                && self
+                    .directives
+                    .binary_search_by_key(&start, |d| d.offset)
+                    .is_ok()
+            {
+                LINE_DIRECTIVE
+            } else {
+                loc.token
+            };
             data.extend([
                 self.pos_line[start] as i32,
                 self.pos_col[start] as i32,
                 self.pos_line[end] as i32,
                 self.pos_col[end] as i32,
                 i32::from(loc.terminal),
-                i32::from(loc.token),
+                i32::from(token),
                 id as i32,
                 loc.parent as i32,
             ]);
             let symbol = if loc.terminal {
-                TRANSLATE[loc.token as usize]
+                TRANSLATE[token as usize]
             } else {
                 loc.token
             };
             tokens.push(self.interner.intern_string(NAMES[symbol as usize]));
-            let raw = if loc.terminal {
+            let raw = if loc.terminal && token != LINE_DIRECTIVE {
                 self.source[start..loc.end].iter().collect::<String>()
             } else {
                 String::new()

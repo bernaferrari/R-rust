@@ -66,25 +66,33 @@ impl<'h, 'i> Parser<'h, 'i> {
         let call = if self.srcrefs_active() {
             let mut out = call;
             let mut refs = Vec::with_capacity(stmt_spans.len() + 1);
-            refs.push(self.srcref_for_span(lbrace_span.0, lbrace_span.1)?);
+            let rl = self.pos_line.get(rbrace_span.0).copied().unwrap_or(1);
+            let srcfile = self.srcfile_for_line(rl)?;
+            // gram.y constructs the opening-brace reference at the
+            // closing reduction, in the file active at that point.
+            let mut opening = self.srcref_for_span(lbrace_span.0, lbrace_span.1)?;
+            if !self.directives.is_empty() {
+                opening = crate::prim::copy_with_attrib(
+                    self.heap,
+                    self.interner,
+                    opening,
+                    "srcfile",
+                    srcfile,
+                )
+                .map_err(|_| self.allocation_error())?;
+            }
+            refs.push(opening);
             for &(s, e) in &stmt_spans {
                 refs.push(self.srcref_for_span(s, e)?);
             }
-            let rl = self.pos_line.get(rbrace_span.0).copied().unwrap_or(1);
             let rb = self.pos_byte.get(rbrace_span.0).copied().unwrap_or(1);
             let rc = self.pos_col.get(rbrace_span.0).copied().unwrap_or(1);
             let whole = self.srcref_from_ints(1, 0, rl, rb, 0, rc)?;
             let refs_id = self.heap.alloc(RObject::List(refs));
             out = crate::prim::copy_with_attrib(self.heap, self.interner, out, "srcref", refs_id)
                 .map_err(|_| ParseError::plain("srcref attribute".to_string()))?;
-            out = crate::prim::copy_with_attrib(
-                self.heap,
-                self.interner,
-                out,
-                "srcfile",
-                self.srcfile,
-            )
-            .map_err(|_| ParseError::plain("srcfile attribute".to_string()))?;
+            out = crate::prim::copy_with_attrib(self.heap, self.interner, out, "srcfile", srcfile)
+                .map_err(|_| ParseError::plain("srcfile attribute".to_string()))?;
             crate::prim::copy_with_attrib(self.heap, self.interner, out, "wholeSrcref", whole)
                 .map_err(|_| ParseError::plain("wholeSrcref attribute".to_string()))?
         } else {
@@ -142,6 +150,9 @@ impl<'h, 'i> Parser<'h, 'i> {
             Token::Ident(ref name) => {
                 let name = name.clone();
                 self.advance();
+                if self.source.get(self.spans[self.pos - 1].0) == Some(&'`') {
+                    return Ok(self.install_symbol(&name));
+                }
                 match name.as_str() {
                     "TRUE" => self.scalar_logical(1),
                     "FALSE" => self.scalar_logical(0),

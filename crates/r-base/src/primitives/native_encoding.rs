@@ -28,6 +28,46 @@ pub(crate) fn intern_native_copyback(interner: &mut SymbolInterner, bytes: &[u8]
     interner.intern_bytes_marked(bytes, EncMark::Unknown)
 }
 
+/// Visit translated bytes without building an intermediate string. The
+/// caller can count and copy a byte prefix, including a partial UTF-8 unit.
+pub(super) fn visit_translation(
+    bytes: &[u8],
+    mark: EncMark,
+    native: NativeEncoding,
+    target: NativeEncoding,
+    emit: &mut dyn FnMut(&[u8]),
+) -> Result<(), EvalError> {
+    let source = match (mark, native) {
+        (EncMark::Unknown, NativeEncoding::Utf8) => EncMark::Utf8,
+        (EncMark::Unknown, NativeEncoding::Latin1) => EncMark::Latin1,
+        _ => mark,
+    };
+    if source == EncMark::Unknown && target == NativeEncoding::Utf8 {
+        // Native C-locale input cannot combine adjacent non-ASCII
+        // bytes into a single character, even a valid UTF-8 pair.
+        const HEX: &[u8] = b"0123456789abcdef";
+        for &byte in bytes {
+            if byte.is_ascii() {
+                emit(&[byte]);
+            } else {
+                emit(&[
+                    b'<',
+                    HEX[(byte >> 4) as usize],
+                    HEX[(byte & 15) as usize],
+                    b'>',
+                ]);
+            }
+        }
+        Ok(())
+    } else {
+        visit_native_bytes(bytes, source, target, |piece| {
+            emit(piece);
+            true
+        })
+        .map_err(EvalError::TypeError)
+    }
+}
+
 /// GNU util.c do_enc2: in a UTF-8 locale both entry points mark native
 /// text as UTF-8. A "bytes" string is opaque even if it decodes cleanly.
 pub(super) fn convert(
@@ -75,37 +115,8 @@ pub(super) fn convert(
         }
         let mark = names.enc_mark(*id);
         let bytes = names.string_bytes(*id);
-        let source = match (mark, native) {
-            (EncMark::Unknown, NativeEncoding::Utf8) => EncMark::Utf8,
-            (EncMark::Unknown, NativeEncoding::Latin1) => EncMark::Latin1,
-            _ => mark,
-        };
-        let visit = |emit: &mut dyn FnMut(&[u8])| {
-            if source == EncMark::Unknown {
-                // Native C-locale input cannot combine adjacent non-ASCII
-                // bytes into a single character, even a valid UTF-8 pair.
-                const HEX: &[u8] = b"0123456789abcdef";
-                for &byte in bytes {
-                    if byte.is_ascii() {
-                        emit(&[byte]);
-                    } else {
-                        emit(&[
-                            b'<',
-                            HEX[(byte >> 4) as usize],
-                            HEX[(byte & 15) as usize],
-                            b'>',
-                        ]);
-                    }
-                }
-                Ok(())
-            } else {
-                visit_native_bytes(bytes, source, target, |piece| {
-                    emit(piece);
-                    true
-                })
-                .map_err(EvalError::TypeError)
-            }
-        };
+        let visit =
+            |emit: &mut dyn FnMut(&[u8])| visit_translation(bytes, mark, native, target, emit);
         let mut size = 0usize;
         visit(&mut |chunk| {
             size = size.saturating_add(chunk.len());

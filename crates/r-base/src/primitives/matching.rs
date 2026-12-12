@@ -21,7 +21,7 @@ pub fn membership_primitive(
 /// values, never storage types. NA keys unify across numeric types, NaN
 /// matches NaN, and negative zero canonicalizes onto positive zero.
 fn numeric_match_key(v: f64) -> String {
-    if v.to_bits() == r_core::object::NA_REAL_BITS {
+    if r_core::object::is_na_real(v) {
         "n:NA".to_string()
     } else if v.is_nan() {
         "n:NAN".to_string()
@@ -112,11 +112,12 @@ pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
         Some(RObject::Complex(vals)) => vals
             .iter()
             .map(|z| {
-                let na_bits = r_core::object::NA_REAL_BITS;
-                if z.r.to_bits() == na_bits || z.i.to_bits() == na_bits {
+                if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
                     // GNU unique.c: any complex value with an NA real or imag part
                     // hashes as NA_complex_, matching both other NA_complex_ and NA.
                     "n:NA".to_string()
+                } else if z.i == 0.0 {
+                    numeric_match_key(z.r)
                 } else {
                     let part = |v: f64| -> String {
                         if v.is_nan() {
@@ -173,7 +174,17 @@ fn character_match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) 
                 } else if v.is_nan() {
                     key("NaN".to_string())
                 } else {
-                    key(r_core::print::format_real(*v))
+                    key(r_core::print::format_real_scalar_with_scipen(*v, 15, 0))
+                }
+            })
+            .collect(),
+        Some(RObject::Complex(vals)) => vals
+            .iter()
+            .map(|&z| {
+                if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
+                    key("\0NA".to_owned())
+                } else {
+                    key(r_core::print::format_complex_scalar_with_scipen(z, 15, 0))
                 }
             })
             .collect(),
@@ -324,26 +335,30 @@ fn match_operands(
             roots.protect(*value);
         }
     }
-    let [left, right] = operands;
-    // GNU treats the single logical FALSE as no incomparables.
-    let incomparables_value = incomparables_value.filter(|&v| {
+    // GNU match5 promotes lists and expressions to character along
+    // with the other operand. Use the same conversion as as.character
+    // so real/complex precision and the active print options agree.
+    let character_family = operands.iter().any(|&v| {
+        matches!(
+            heap.object(v),
+            Some(RObject::String(_) | RObject::List(_) | RObject::Expression(_))
+        )
+    });
+    let mut incomparable = incomparables_value.filter(|&v| {
         !matches!(
             heap.object(v), Some(RObject::Logical(values)) if values.as_slice() == [0]
         )
     });
-    // Incomparables enter the same coerced keyspace as the operands:
-    // a numeric 1 excludes character "1" when character matching is in
-    // effect, exactly as GNU's common-type coercion arranges.
-    let character_family = matches!(heap.object(left), Some(RObject::String(_)))
-        || matches!(heap.object(right), Some(RObject::String(_)));
-    let incomparables: Vec<String> = incomparables_value
-        .map(|v| {
-            if character_family {
-                character_match_keys(heap, interner, v)
-            } else {
-                match_keys(heap, interner, v)
+    if character_family {
+        for v in operands.iter_mut().chain(incomparable.iter_mut()) {
+            if !matches!(heap.object(*v), Some(RObject::String(_))) {
+                *v = roots.protect(coercion::coerce_character_storage(heap, interner, *v)?);
             }
-        })
+        }
+    }
+    let [left, right] = operands;
+    let incomparables = incomparable
+        .map(|v| match_keys(heap, interner, v))
         .unwrap_or_default();
     Ok(match_positions(
         heap,
@@ -1271,7 +1286,9 @@ pub(super) fn duplicated_builtin(
     // duplicated — NA itself comparable unless excluded. The scan
     // order decides which twin is flagged: the FIRST occurrence
     // in scan order is canonical, later ones duplicate.
-    let _raw = raw_args(heap, args);
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
     let mut positional: Vec<ValueId> = Vec::new();
     let mut from_last = false;
     let mut incomparables_value: Option<ValueId> = None;
@@ -1288,15 +1305,14 @@ pub(super) fn duplicated_builtin(
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        let vpre = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, vpre)?;
+        let vpre = roots.protect(eval(heap, interner, car, caller_env)?);
+        let v = roots.protect(force_if_promise(heap, interner, vpre)?);
         match tname.as_deref() {
             Some("fromLast") => from_last = logical_scalar(heap, v),
             Some("incomparables") => {
                 // FALSE is the empty incomparables lattice; every other
                 // atomic value participates through match() equality.
-                if !matches!(heap.object(v), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == 0)
-                {
+                if !matches!(heap.object(v), Some(RObject::Logical(l)) if l.as_slice() == [0]) {
                     incomparables_value = Some(v);
                 }
             }
@@ -1316,7 +1332,7 @@ pub(super) fn duplicated_builtin(
     }
     if incomparables_value.is_none()
         && let Some(value) = positional.get(1).copied()
-        && !matches!(heap.object(value), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == 0)
+        && !matches!(heap.object(value), Some(RObject::Logical(l)) if l.as_slice() == [0])
     {
         incomparables_value = Some(value);
     }
@@ -1349,81 +1365,55 @@ pub(super) fn duplicated_builtin(
             Ok(heap.alloc(RObject::Integer(vec![0])))
         };
     }
-    // Compare elementwise as text — sufficient for atomic vectors
-    // in the corpus exactly as GNU's equality semantics.
-    let atomic_keys =
-        |heap: &Heap, interner: &SymbolInterner, value: ValueId| -> Result<Vec<String>, RSignal> {
-            let items: Vec<String> = string_vec(heap, interner, value);
-            if !items.is_empty() {
-                return Ok(items);
+    // Use the same atomic equality as match and unique. In particular,
+    // signed zeros compare equal and NA is distinct from ordinary NaN.
+    let value = roots.protect(materialize_operand(heap, positional[0])?);
+    let vals = match_keys(heap, interner, value);
+    // GNU unique.c coerces exclusions to the type of x before comparison.
+    // In particular, logical NA must exclude NA_character_ but not "NA".
+    let mut incomparable_keys = std::collections::HashSet::new();
+    if let Some(v) = incomparables_value
+        && vector_length(heap, v).is_some_and(|n| n > 0)
+    {
+        let v = roots.protect(materialize_operand(heap, v)?);
+        let converted = match (heap.object(value), heap.object(v)) {
+            (Some(x), Some(y)) if std::mem::discriminant(x) == std::mem::discriminant(y) => v,
+            (Some(RObject::String(_)), _) => coercion::coerce_character_storage(heap, interner, v)?,
+            (Some(RObject::Logical(_)), _) => coercion::coerce_logical(heap, interner, v)?,
+            (Some(RObject::Integer(_)), _) => {
+                coercion::coerce_integer_at(heap, interner, v, caller_env, None)?
             }
-            match heap.object(value) {
-                Some(RObject::String(_)) => Ok(Vec::new()),
-                Some(RObject::Logical(values)) => Ok(values
-                    .iter()
-                    .map(|v| {
-                        if *v == r_core::object::NA_INTEGER {
-                            "\0NA".to_string()
-                        } else if *v != 0 {
-                            "TRUE".to_string()
-                        } else {
-                            "FALSE".to_string()
-                        }
-                    })
-                    .collect()),
-                _ => Ok(reals_of_value(heap, value)
-                    .map_err(RSignal::from)?
-                    .iter()
-                    .map(|v| {
-                        if v.is_nan() {
-                            "\0NA".to_string()
-                        } else {
-                            format!("{}", v)
-                        }
-                    })
-                    .collect()),
+            (Some(RObject::Real(_)), _) => {
+                coercion::coerce_double(heap, interner, v, Some(caller_env))?
             }
+            (Some(RObject::Complex(_)), _) => {
+                coercion::coerce_complex(heap, interner, v, caller_env)?
+            }
+            (Some(RObject::Raw(_)), _) => coercion::coerce_raw(heap, interner, v, caller_env)?,
+            _ => v,
         };
-    let vals: Vec<String> = atomic_keys(heap, interner, positional[0])?;
-    let incomparable_keys: std::collections::HashSet<String> = match incomparables_value {
-        Some(value) => atomic_keys(heap, interner, value)?.into_iter().collect(),
-        None => std::collections::HashSet::new(),
-    };
+        incomparable_keys.extend(match_keys(heap, interner, converted));
+    }
     let n = vals.len();
-    let order: Vec<usize> = if from_last {
-        (0..n).rev().collect()
+    let mut seen = std::collections::HashSet::new();
+    let mut dup = if id == DUPLICATED {
+        vec![0i32; n]
     } else {
-        (0..n).collect()
+        Vec::new()
     };
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut dup = vec![0i32; n];
-    let mut first_dup_scan: usize = 0;
-    for (scan_pos, &i) in order.iter().enumerate() {
-        let comparable = !incomparable_keys.contains(vals[i].as_str());
-        if comparable && !seen.insert(vals[i].as_str()) {
-            dup[i] = 1;
-            if first_dup_scan == 0 {
-                first_dup_scan = scan_pos + 1;
-                let _ = first_dup_scan;
+    for offset in 0..n {
+        let i = if from_last { n - 1 - offset } else { offset };
+        let key = vals[i].as_str();
+        if !incomparable_keys.contains(key) && !seen.insert(key) {
+            if id != DUPLICATED {
+                return Ok(heap.alloc(RObject::Integer(vec![(i + 1) as i32])));
             }
-        }
-        if comparable {
-            let _ = seen.insert(vals[i].as_str());
+            dup[i] = 1;
         }
     }
-    if id == DUPLICATED {
-        return Ok(heap.alloc(RObject::Logical(dup)));
-    }
-    // anyDuplicated: index (1-based) of the first duplicate in scan
-    // order — zero when none.
-    let mut seen2: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut answer = 0i32;
-    for &i in &order {
-        let comparable = !incomparable_keys.contains(vals[i].as_str());
-        if comparable && !seen2.insert(vals[i].as_str()) {
-            answer = (i + 1) as i32;
-            break;
-        }
-    }
-    Ok(heap.alloc(RObject::Integer(vec![answer])))
+    Ok(heap.alloc(if id == DUPLICATED {
+        RObject::Logical(dup)
+    } else {
+        RObject::Integer(vec![0])
+    }))
 }

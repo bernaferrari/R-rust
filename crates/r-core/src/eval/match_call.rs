@@ -12,6 +12,8 @@ pub(super) fn match_arguments(
     interner: &mut SymbolInterner,
     formal_list: &[(SymId, ValueId)],
     arg_list: &[(Option<SymId>, ValueId)],
+    caller_env: ValueId,
+    call: ValueId,
 ) -> Result<ArgumentMatches, RSignal> {
     // GNU's dots split: formals before `...` match exactly then
     // positionally; formals after it match exact-name only; every argument
@@ -80,6 +82,8 @@ pub(super) fn match_arguments(
                     interner.symbol_name(*sym)
                 ))));
             }
+            let tag = tag.to_owned();
+            heap.warn_partial_argument(interner, &tag, &formal_name, caller_env, call)?;
             found = Some(ai);
         }
         if let Some(ai) = found {
@@ -154,7 +158,15 @@ pub fn match_fixed_arguments<const N: usize>(
 ) -> Result<[Option<ValueId>; N], RSignal> {
     let formals = names.map(|name| (interner.intern_symbol(name), ValueId::MISSING));
     let actuals = collect_args(heap, args);
-    let matches = match_arguments(heap, interner, &formals, &actuals)?;
+    let env = heap
+        .eval
+        .contexts
+        .last()
+        .map(|ctx| ctx.frame)
+        .or(heap.packages.global_env_id)
+        .unwrap_or(ValueId::NIL);
+    let origin = heap.eval.primitive_call;
+    let matches = match_arguments(heap, interner, &formals, &actuals, env, origin)?;
     Ok(std::array::from_fn(|i| {
         if matches.dots_position == Some(i) {
             let rest: Vec<_> = actuals
@@ -260,7 +272,8 @@ pub fn reconstruct_call(
         }
         actuals.splice(index..=index, replacement);
     }
-    let matches = match_arguments(heap, interner, &formals, &actuals)?;
+    let origin = heap.eval.primitive_call;
+    let matches = match_arguments(heap, interner, &formals, &actuals, env, origin)?;
     let mut entries = Vec::new();
     for (i, (name, _)) in formals.iter().enumerate() {
         if Some(i) == matches.dots_position {

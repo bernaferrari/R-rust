@@ -12,6 +12,44 @@ use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::{AltrepLogicalType, RObject};
 
+/// R's typeof label, including compact vectors without materialization.
+pub fn type_name(heap: &Heap, value: ValueId) -> &'static str {
+    match heap.object(value) {
+        Some(RObject::Nil) => "NULL",
+        None if value == ValueId::EMPTY_ENV => "environment",
+        None => "NULL",
+        Some(RObject::Altrep(provider)) => match provider.logical_type() {
+            AltrepLogicalType::Integer => "integer",
+            AltrepLogicalType::Logical => "logical",
+            AltrepLogicalType::Real => "double",
+            AltrepLogicalType::Unknown => "unknown",
+        },
+        Some(RObject::Logical(_)) => "logical",
+        Some(RObject::Integer(_)) => "integer",
+        Some(RObject::Real(_)) => "double",
+        Some(RObject::Complex(_)) => "complex",
+        Some(RObject::Expression(_)) => "expression",
+        Some(RObject::String(_)) => "character",
+        Some(RObject::Raw(_)) => "raw",
+        Some(RObject::List(_)) => "list",
+        Some(RObject::Closure { .. }) => "closure",
+        Some(RObject::Environment { .. }) => "environment",
+        Some(RObject::Symbol { .. }) => "symbol",
+        Some(RObject::Pairlist { .. }) if heap.is_dots(value) => "...",
+        Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Language { .. }) => "language",
+        Some(RObject::Promise { .. }) => "promise",
+        Some(RObject::Primitive(_)) => "builtin",
+        // GNU's BCODESXP answers "bytecode" exactly as the compiler
+        // package's compiledness probe arranges.
+        Some(RObject::Bytecode(_)) => "bytecode",
+        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => "object",
+        Some(RObject::S4Object) => "S4",
+        Some(RObject::External(_)) => "externalptr",
+        Some(RObject::WeakRef { .. }) => "weakref",
+    }
+}
+
 /// Collect the raw argument expressions of a call without evaluating them —
 /// what special forms operate on.
 pub fn raw_args(heap: &Heap, mut args: ValueId) -> Vec<ValueId> {
@@ -522,6 +560,13 @@ pub fn eval_matched_args_indexed(
             .collect();
         if candidates.len() == 1 {
             let slot = candidates[0];
+            heap.warn_partial_argument(
+                interner,
+                prefix,
+                names[slot],
+                caller_env,
+                heap.eval.primitive_call,
+            )?;
             let value = eval(heap, interner, *car, caller_env)?;
             let forced = force_if_promise(heap, interner, value)?;
             slots[slot] = Some(materialize_operand(heap, forced)?);
@@ -812,6 +857,13 @@ pub fn eval_matched_args_dots(
             .collect();
         if candidates.len() == 1 {
             let slot = candidates[0];
+            heap.warn_partial_argument(
+                interner,
+                prefix,
+                names[slot],
+                caller_env,
+                heap.eval.primitive_call,
+            )?;
             let value = eval(heap, interner, *car, caller_env)?;
             let forced = force_if_promise(heap, interner, value)?;
             slots[slot] = Some(materialize_operand(heap, forced)?);

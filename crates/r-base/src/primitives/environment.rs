@@ -128,6 +128,29 @@ pub fn reg_finalizer_builtin(
     Ok(ValueId::NIL)
 }
 
+fn warn_dollar_match(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    object: ValueId,
+    short: &str,
+    name: &str,
+) -> Result<(), RSignal> {
+    if heap.logical_option_enabled("warnPartialMatchDollar") {
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(object);
+        let call = heap.eval.primitive_call;
+        signal_warning_with_call(
+            heap,
+            interner,
+            &format!("partial match of '{short}' to '{name}'"),
+            caller_env,
+            call,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn dollar_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -245,6 +268,8 @@ pub fn dollar_primitive(
     };
     if let Some(root) = pairlist_root {
         let mut cursor = root;
+        let mut prefix = None;
+        let mut ambiguous = false;
         for _ in 0..100_000 {
             if cursor == ValueId::NIL {
                 break;
@@ -264,10 +289,20 @@ pub fn dollar_primitive(
                     if tag_text == wanted {
                         return Ok(*car);
                     }
+                    if !wanted.is_empty()
+                        && tag_text.starts_with(wanted.as_str())
+                        && prefix.replace((tag_text, *car)).is_some()
+                    {
+                        ambiguous = true;
+                    }
                     cursor = *next;
                 }
                 _ => break,
             }
+        }
+        if !ambiguous && let Some((name, value)) = prefix {
+            warn_dollar_match(heap, interner, caller_env, object, &wanted, &name)?;
+            return Ok(value);
         }
         return Ok(ValueId::NIL);
     }
@@ -321,7 +356,10 @@ pub fn dollar_primitive(
                         .map(|(i, _)| i)
                         .collect();
                     if prefixes.len() == 1 {
-                        Some(prefixes[0])
+                        let index = prefixes[0];
+                        let name = interner.string_text(values[index]).to_owned();
+                        warn_dollar_match(heap, interner, caller_env, object, &wanted, &name)?;
+                        Some(index)
                     } else {
                         None
                     }
@@ -813,6 +851,17 @@ pub fn assign_primitive(
             name
         ))
         .into());
+    }
+    if let Some(binding) = r_core::env::lookup_in_frame(heap, target, sym)
+        && binding.active
+    {
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(target);
+        roots.protect(binding.value);
+        roots.protect(operands[1]);
+        invoke_active_write(heap, interner, binding.value, operands[1], caller_env)?;
+        heap.eval.visible = false;
+        return Ok(operands[1]);
     }
     r_core::env::define(heap, target, sym, operands[1]).map_err(|error| match error {
         r_core::env::EnvError::LockedEnvironment => RSignal::Error(EvalError::Condition(
@@ -1786,6 +1835,64 @@ pub(super) fn pos_to_env_builtin(
     as_environment_builtin(heap, interner, args, caller_env)
 }
 
+fn binding_symbol(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<r_core::intern::SymId, EvalError> {
+    match heap.object(value) {
+        Some(RObject::Symbol { name, .. }) => Ok(*name),
+        Some(RObject::String(names)) if !names.is_empty() => {
+            let name = interner.string_text(names[0]).to_owned();
+            if name.is_empty() {
+                return Err(EvalError::TypeError(
+                    "attempt to use zero-length variable name",
+                ));
+            }
+            Ok(interner.intern_symbol(&name))
+        }
+        _ => Err(EvalError::TypeError("not a symbol")),
+    }
+}
+
+pub(super) fn binding_query(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let sym = binding_symbol(heap, interner, operands[0])?;
+    let env = operands[1];
+    if env != ValueId::EMPTY_ENV && !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        return Err(EvalError::TypeError("not an environment").into());
+    }
+    let Some(binding) = r_core::env::lookup_in_frame(heap, env, sym) else {
+        return Err(EvalError::Condition(format!(
+            "no binding for \"{}\"",
+            interner.symbol_name(sym)
+        ))
+        .into());
+    };
+    if id == PrimitiveId::ACTIVE_BINDING_FUNCTION {
+        if !binding.active {
+            return Err(EvalError::Condition(format!(
+                "no active binding for \"{}\"",
+                interner.symbol_name(sym)
+            ))
+            .into());
+        }
+        return Ok(binding.value);
+    }
+    let answer = if id == BINDING_IS_LOCKED {
+        binding.locked
+    } else {
+        binding.active
+    };
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(answer)])))
+}
+
 pub(super) fn lock_binding_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1794,11 +1901,8 @@ pub(super) fn lock_binding_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let name = string_vec(heap, interner, operands[0])
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    let sym = interner.intern_symbol(&name);
+    let sym = binding_symbol(heap, interner, operands[0])?;
+    let name = interner.symbol_name(sym);
     if r_core::env::lookup_in_frame(heap, operands[1], sym).is_none() {
         return Err(EvalError::Condition(format!("no binding for \"{name}\"")).into());
     }
@@ -1868,22 +1972,24 @@ pub(super) fn make_active_binding_builtin(
     // flag — reads invoke it with zero arguments, writes with the
     // assigned value. Locked environments reject installation.
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let name = string_vec(heap, interner, operands[0])
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    let sym = interner.intern_symbol(&name);
-    if r_core::env::is_locked(heap, operands[2]) {
-        return Err(
-            EvalError::Condition("cannot add bindings to a locked environment".into()).into(),
-        );
+    let sym = binding_symbol(heap, interner, operands[0])?;
+    if !matches!(
+        heap.object(operands[1]),
+        Some(RObject::Closure { .. } | RObject::Primitive(_))
+    ) {
+        return Err(EvalError::TypeError("not a function").into());
     }
-    if r_core::env::binding_is_locked(heap, operands[2], sym) {
-        return Err(EvalError::Condition(format!(
-            "cannot change value of locked binding for '{}'",
-            name
-        ))
-        .into());
+    if let Some(binding) = r_core::env::lookup_in_frame(heap, operands[2], sym) {
+        if !binding.active {
+            return Err(EvalError::TypeError("symbol already has a regular binding").into());
+        }
+        if binding.locked {
+            return Err(
+                EvalError::TypeError("cannot change active binding if binding is locked").into(),
+            );
+        }
+    } else if r_core::env::is_locked(heap, operands[2]) {
+        return Err(EvalError::TypeError("cannot add bindings to a locked environment").into());
     }
     r_core::env::define(heap, operands[2], sym, operands[1])
         .map_err(|_| RSignal::Error(EvalError::TypeError("not an environment")))?;

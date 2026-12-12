@@ -130,13 +130,22 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
 /// low-level contract arranges — user assignment paths perform the binding
 /// lock check before calling this operation.
 pub fn define(heap: &mut Heap, env: ValueId, sym: SymId, value: ValueId) -> Result<(), EnvError> {
+    define_binding(heap, env, sym, Binding::plain(value))
+}
+
+pub(crate) fn define_binding(
+    heap: &mut Heap,
+    env: ValueId,
+    sym: SymId,
+    binding: Binding,
+) -> Result<(), EnvError> {
     if env_is_locked(heap, env) && lookup_in_frame(heap, env, sym).is_none() {
         return Err(EnvError::LockedEnvironment);
     }
     let slot = heap.get_mut(env).ok_or(EnvError::NotAnEnvironment)?;
     match &mut slot.body {
         RObject::Environment { frame, .. } => {
-            frame.insert(sym, value);
+            frame.insert_binding(sym, binding);
             Ok(())
         }
         _ => Err(EnvError::NotAnEnvironment),

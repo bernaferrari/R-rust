@@ -2,15 +2,16 @@ use super::*;
 use r_core::intern::EncMark;
 use r_core::locale::NativeEncoding;
 
-/// GNU's iconv exactly as sysutils.c arranges it — the portable codec
-/// lattice covering the Unicode and single-byte encodings the pinned
-/// contracts exercise: UTF-8, latin1, ASCII, and UTF-16/32 in both byte
-/// orders, with GNU's substitution modes, NUL diagnostics, encoding
-/// marks, and attribute retention.
+mod mappings;
+mod single_byte;
+
+use single_byte::CodePage;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Codec {
     Utf8,
     Latin1,
+    SingleByte(CodePage),
     Ascii,
     /// ASCII with GNU's //TRANSLIT suffix — unconvertible scalars map
     /// through the transliteration table before failing exactly as
@@ -37,9 +38,7 @@ fn normalize_codec(name: &str, native: NativeEncoding) -> Option<Codec> {
             NativeEncoding::Utf8 => Codec::Utf8,
         }),
         "utf-8" | "utf8" => Some(Codec::Utf8),
-        "latin1" | "latin-1" | "iso_8859-1" | "iso8859-1" | "iso-8859-1" | "cp1252" => {
-            Some(Codec::Latin1)
-        }
+        "latin1" | "latin-1" | "iso_8859-1" | "iso8859-1" | "iso-8859-1" => Some(Codec::Latin1),
         "ascii" | "us-ascii" | "ansi_x3.4-1968" => Some(Codec::Ascii),
         "ascii//translit" | "us-ascii//translit"
             if cfg!(all(target_os = "linux", target_env = "gnu"))
@@ -54,7 +53,7 @@ fn normalize_codec(name: &str, native: NativeEncoding) -> Option<Codec> {
         "utf-32be" | "utf32be" => Some(Codec::Utf32BE),
         "ucs-4le" => Some(Codec::Ucs4LE),
         "ucs-4be" => Some(Codec::Ucs4BE),
-        _ => None,
+        _ => CodePage::lookup(&lower).map(Codec::SingleByte),
     }
 }
 
@@ -76,6 +75,7 @@ const EXTENDED_UTF32: bool = cfg!(any(target_os = "macos", target_arch = "wasm32
 fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
     match codec {
         Codec::Utf8 => decode_utf8_unit(bytes, pos),
+        Codec::SingleByte(page) => page.decode(*bytes.get(pos)?).map(|c| (c, 1)),
         Codec::Latin1 => bytes.get(pos).map(|b| (*b as u32, 1)),
         Codec::Ascii | Codec::AsciiTranslit | Codec::AsciiTranslitC => match bytes.get(pos) {
             Some(b) if *b < 0x80 => Some((*b as u32, 1)),
@@ -294,6 +294,13 @@ fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
     match codec {
         Codec::Utf8 => {
             encode_utf8_wire(scalar, out);
+            true
+        }
+        Codec::SingleByte(page) => {
+            let Some(byte) = page.encode(scalar) else {
+                return false;
+            };
+            out.push(byte);
             true
         }
         Codec::Latin1 => {
@@ -618,10 +625,16 @@ pub(super) fn iconv_builtin(
             "ISO-8859-1",
             "latin1",
         ];
-        let names = catalog
+        let mut names: Vec<_> = catalog
             .iter()
             .map(|name| interner.intern_string(name))
             .collect();
+        for (name, _) in mappings::MAPPINGS {
+            names.push(interner.intern_string(name));
+            if let Some(number) = name.strip_prefix("CP") {
+                names.push(interner.intern_string(&format!("WINDOWS-{number}")));
+            }
+        }
         return Ok(heap.alloc(RObject::String(names)));
     }
 
@@ -655,6 +668,24 @@ pub(super) fn iconv_builtin(
 
     let from_text = interner.utf8_text(from_id).to_string();
     let to_text = interner.utf8_text(to_id).to_string();
+    // sysutils.c assigns the result mark from the requested spelling.
+    // CP1252 and WINDOWS-1252 convert alike but only the former sets CE_LATIN1.
+    let result_mark = if !mark {
+        EncMark::Unknown
+    } else if to_text.eq_ignore_ascii_case("latin1")
+        || to_text.eq_ignore_ascii_case("ISO_8859-1")
+        || to_text.eq_ignore_ascii_case("CP1252")
+        || (to_text.is_empty() && heap.io.native_encoding == NativeEncoding::Latin1)
+    {
+        EncMark::Latin1
+    } else if to_text == "UTF-8"
+        || to_text.eq_ignore_ascii_case("UTF8")
+        || (to_text.is_empty() && heap.io.native_encoding == NativeEncoding::Utf8)
+    {
+        EncMark::Utf8
+    } else {
+        EncMark::Unknown
+    };
     let sub_mode = match interner.string_bytes(sub_id) {
         b"\0NA" => SubMode::None,
         b"byte" => SubMode::Byte,
@@ -761,26 +792,17 @@ pub(super) fn iconv_builtin(
                     // can never carry NUL bytes, the diagnostic escaping
                     // the content as EncodeString arranges.
                     if bytes.contains(&0) {
-                        let latin1_marked = mark && matches!(target, Codec::Latin1);
+                        let latin1_marked = result_mark == EncMark::Latin1;
                         let escaped = encode_string_for_nul_diagnostic(&bytes, latin1_marked);
                         return Err(EvalError::ByteCondition(
                             format!("embedded nul in string: '{}'", escaped).into_bytes(),
                         )
                         .into());
                     }
-                    let enc = if mark {
-                        match target {
-                            Codec::Utf8 => EncMark::Utf8,
-                            Codec::Latin1 => EncMark::Latin1,
-                            _ => EncMark::Unknown,
-                        }
-                    } else {
-                        EncMark::Unknown
-                    };
                     let id = interner.intern_bytes_marked_checked(
                         heap,
                         &bytes,
-                        enc,
+                        result_mark,
                         shape_bytes.saturating_add(bytes.capacity()),
                     )?;
                     out_strings.push(id);

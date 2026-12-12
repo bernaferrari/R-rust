@@ -1,0 +1,128 @@
+1
+error missing value where TRUE/FALSE needed
+1
+FALSE
+3
+list(c(TRUE, FALSE), c(FALSE, FALSE))
+4
+list(TRUE, "")
+5
+9 + b
+6
+1L
+6
+5L
+6
+3L
+6
+7
+7
+1  2NULL
+7
+1 error argument 2 (type 'closure') cannot be handled by 'cat'
+7
+1 error argument 2 (type 'list') cannot be handled by 'cat'
+7
+NULL
+7
+error argument 1 (type 'environment') cannot be handled by 'cat'
+7
+x error argument 2 (type 'environment') cannot be handled by 'cat'
+7
+error argument 1 (type 'closure') cannot be handled by 'cat'
+8
+list(TRUE, "environment", TRUE)
+9
+list("z", "x", NA_character_)
+10
+f.a(obj, 2, z = 3)
+11
+error 'arg' should be one of “foo”, “bar”
+12
+NULL
+13
+error 0 arguments passed to 'length' which requires 1
+13
+error 2 arguments passed to 'length' which requires 1
+13
+error 2 arguments passed to 'length' which requires 1
+13
+1L
+13
+error e
+13
+error 0 arguments passed to 'length' which requires 1
+14
+list(c("notice", "message", "condition"), "hello", NULL, 42)
+15
+list("pairlist", 5L, TRUE)
+16
+doWithOneRestart(return(expr), restart)
+16
+error warn()
+17
+"S4"
+18
+error this S4 class is not subsettable
+19
+error trying to generate an object from a virtual class ("ANY")
+20
+list(1L, list("abort"))
+20
+structure(list("abort", NULL), class = "restart")
+20
+TRUE
+20
+list("foo", NULL)
+21
+do.call(stop, list("boom"))
+21
+bad(1)
+22
+UseMethod("conditionMessage")
+22
+bad(1)
+23
+list("environment", TRUE, TRUE)
+23
+error assignment of an object of class “character” is not valid for @‘x’ in an object of class “FuzzEvalBox”; is(value, "numeric") is not TRUE
+23
+1
+17
+list("S4", TRUE, list(x = 1))
+18
+error this S4 class is not subsettable
+23
+list(3L, 1)
+23
+error assignment of an object of class “NULL” is not valid for @‘x’ in an object of class “FuzzEvalBox”; is(value, "numeric") is not TRUE
+23
+error c("assignment of an object of class “matrix” is not valid for @‘x’ in an object of class “FuzzEvalBox”; is(value, \"numeric\") is not TRUE", "assignment of an object of class “array” is not valid for @‘x’ in an object of class “FuzzEvalBox”; is(value, \"numeric\") is not TRUE")
+23
+3L
+25
+list("X[[i]]", "X[[i]]")
+25
+c("X[[i]]", "X[[i]]")
+25
+list("dots[[1L]][[1L]]", "dots[[1L]][[2L]]")
+25
+list("init", "x[[i]]")
+26
+warning EXPR is a "factor", treated as integer.
+ Consider using 'switch(as.character( * ), ...)' instead.
+"one"
+27
+error EXPR must be a length 1 vector
+28
+error incorrect context: the current call has no '...' to look in
+28
+error ..1 used in an incorrect context, no ... to look in
+28
+list(NULL, 0L)
+28
+2L
+28
+error incorrect context: the current call has no '...' to look in
+28
+error incorrect context: the current call has no '...' to look in

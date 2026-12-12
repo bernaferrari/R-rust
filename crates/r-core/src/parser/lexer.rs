@@ -1,3 +1,5 @@
+use super::ParseValue;
+
 // ---------------------------------------------------------------------------
 // Tokens
 // ---------------------------------------------------------------------------
@@ -82,6 +84,18 @@ pub enum Token {
     // Malformed numeric lexeme ("0x", "0x1p", "1e") — upstream's
     // lexer-level ERROR, rendered as "unexpected input".
     Invalid,
+    IncompleteString,
+    EmptyName,
+    LexError(Box<LexError>),
+}
+
+// Delay signaling until the parser actually consumes this token. Input after
+// parse(n=...) or an earlier syntax error need never reach the R evaluator.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LexError {
+    pub subclass: &'static str,
+    pub message: String,
+    pub value: ParseValue,
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +117,7 @@ pub struct Lexer {
     /// token() right after SkipSpace, so this (not the pre-skip position)
     /// is what upstream location reporting uses.
     pub last_token_start: usize,
+    pub(super) directives: Vec<super::directives::Directive>,
 }
 
 impl Lexer {
@@ -125,6 +140,7 @@ impl Lexer {
             utf8_literals,
             pos: 0,
             last_token_start: 0,
+            directives: Vec::new(),
             pending_literal_warnings: Vec::new(),
         }
     }
@@ -178,8 +194,61 @@ impl Lexer {
             }
         }
     }
+    // gram.y checks for #line only at column one, and scans the
+    // number and optional quoted filename with the regular lexer.
+    fn line_directive(&mut self) -> Option<Token> {
+        let start = self.pos;
+        if (start != 0 && self.chars[start - 1] != '\n')
+            || !self.chars[start..].starts_with(&['#', 'l', 'i', 'n', 'e'])
+        {
+            return None;
+        }
+        self.pos += 5;
+        self.skip_whitespace();
+        if !self.peek_char().is_some_and(|ch| ch.is_ascii_digit()) {
+            self.pos = start;
+            return None;
+        }
+        let number = self.pos;
+        self.read_number();
+        // atoi reads the initial decimal digits even for e.g. 5L.
+        let line = self.chars[number..self.pos]
+            .iter()
+            .take_while(|ch| ch.is_ascii_digit())
+            .fold(0usize, |n, &ch| {
+                n.saturating_mul(10)
+                    .saturating_add(ch as usize - '0' as usize)
+            })
+            .min(i32::MAX as usize);
+        self.skip_whitespace();
+        let filename = if self.peek_char() == Some('"') {
+            self.last_token_start = self.pos;
+            match self.read_string() {
+                Token::Str(s) | Token::StrUtf8(s) => Some(s.into_bytes()),
+                Token::StrBytes(bytes) => Some(bytes),
+                error => return Some(error),
+            }
+        } else {
+            None
+        };
+        super::directives::record(&mut self.directives, &self.chars, start, line, filename);
+        // Leave the newline to the ordinary token stream.
+        while self
+            .peek_char()
+            .is_some_and(|ch| !matches!(ch, '\n' | '\r'))
+        {
+            self.advance();
+        }
+        None
+    }
+
     pub fn next_token(&mut self) -> Token {
         self.skip_whitespace();
+        if self.peek_char() == Some('#')
+            && let Some(error) = self.line_directive()
+        {
+            return error;
+        }
         self.skip_comment();
         self.last_token_start = self.pos;
 
@@ -582,7 +651,7 @@ impl Lexer {
             _ => return Token::Invalid,
         };
 
-        // Raw constants use matching (), [] or {} delimiters and may put the
+        // Raw constants use matching (), [], {} or || delimiters and may put the
         // same number of dashes on both sides. Keep accepting the historical
         // single-quote spelling, while applying the same strict termination
         // rule to it.
@@ -590,18 +659,22 @@ impl Lexer {
         while self.peek_char_at(dashes) == Some('-') {
             dashes += 1;
         }
-        let Some(open) = self.peek_char_at(dashes) else {
-            return Token::Invalid;
-        };
-        let close = match open {
-            '(' => ')',
-            '[' => ']',
-            '{' => '}',
-            _ => return Token::Invalid,
-        };
-        for _ in 0..=dashes {
+        for _ in 0..dashes {
             self.advance();
         }
+        let close = match self.advance() {
+            Some('(') => ')',
+            Some('[') => ']',
+            Some('{') => '}',
+            Some('|') => '|',
+            _ => {
+                return Self::lex_error(
+                    "invalidRawLiteral",
+                    "malformed raw string literal",
+                    ParseValue::Null,
+                );
+            }
+        };
         let mut s = String::new();
         loop {
             match self.advance() {
@@ -621,8 +694,9 @@ impl Lexer {
                     }
                     s.push(c);
                 }
+                Some(c) if Self::forbidden_bidi(c) => return Self::bidi_error(c),
                 Some(c) => s.push(c),
-                None => return Token::Invalid,
+                None => return Token::IncompleteString,
             }
         }
     }
@@ -643,17 +717,43 @@ impl Lexer {
         if n == 0 { None } else { Some(val) }
     }
 
+    fn lex_error(subclass: &'static str, message: impl Into<String>, value: ParseValue) -> Token {
+        Token::LexError(Box::new(LexError {
+            subclass,
+            message: message.into(),
+            value,
+        }))
+    }
+
+    // gram.y BIDI_CHECK applies only to literal source characters.
+    // Explicit escapes, direction marks and ordinary RTL text are allowed.
+    fn forbidden_bidi(ch: char) -> bool {
+        matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }
+
+    fn bidi_error(ch: char) -> Token {
+        Self::lex_error(
+            "bidiNotAllowed",
+            format!(
+                "bidi formatting not allowed, use escapes instead (\\u{:04x})",
+                ch as u32
+            ),
+            ParseValue::Character(ch),
+        )
+    }
+
+    fn nul_error() -> Token {
+        Self::lex_error(
+            "nulNotAllowed",
+            "nul character not allowed",
+            ParseValue::Null,
+        )
+    }
+
     /// GNU gram.y `StringValue`: \\a \\b \\f \\n \\r \\t \\v \\\\ \\' \\" \\`
     /// \\  \\<newline>, octal, \\xHH, \\u / \\U. Mix of Unicode and octal/hex
     /// is an error. Nul is an error. The reported column is the character
     /// just consumed, not the opening quote.
-    pub fn bad_escape(&mut self) -> Token {
-        if self.pos > 0 {
-            self.last_token_start = self.pos - 1;
-        }
-        Token::Invalid
-    }
-
     pub fn read_string(&mut self) -> Token {
         let quote = self.advance().unwrap_or('"');
         let mut bytes = Vec::new();
@@ -661,12 +761,15 @@ impl Lexer {
         let mut use_wcs = false;
         loop {
             let Some(c) = self.advance() else {
-                return Token::Invalid;
+                return Token::IncompleteString;
             };
             if c == quote {
                 break;
             }
             if c != '\\' {
+                if Self::forbidden_bidi(c) {
+                    return Self::bidi_error(c);
+                }
                 if self.native_bytes {
                     bytes.push(c as u8);
                 } else {
@@ -676,7 +779,7 @@ impl Lexer {
                 continue;
             }
             let Some(esc) = self.advance() else {
-                return Token::Invalid;
+                return Token::IncompleteString;
             };
             match esc {
                 'a' => bytes.push(0x07),
@@ -691,9 +794,6 @@ impl Lexer {
                     bytes.extend_from_slice(esc.encode_utf8(&mut buf).as_bytes());
                 }
                 '0'..='7' => {
-                    if use_wcs {
-                        return self.bad_escape();
-                    }
                     let mut octal = esc as u32 - '0' as u32;
                     if let Some(d) = self.peek_char()
                         && ('0'..='7').contains(&d)
@@ -707,28 +807,41 @@ impl Lexer {
                             octal = 8 * octal + e as u32 - '0' as u32;
                         }
                     }
-                    if octal == 0 || octal > 0xff {
-                        return self.bad_escape();
+                    if octal == 0 {
+                        return Self::nul_error();
+                    }
+                    if octal > 0xff {
+                        return Self::lex_error(
+                            "invalidOctal",
+                            format!("\\{octal:o} exceeds maximum allowed octal value \\377"),
+                            ParseValue::Integer(octal as i32),
+                        );
                     }
                     bytes.push(octal as u8);
                     oct_or_hex = true;
                 }
                 'x' => {
-                    if use_wcs {
-                        return self.bad_escape();
-                    }
                     let Some(val) = self.take_hex_digits(2) else {
-                        return self.bad_escape();
+                        return Self::lex_error(
+                            "badHex",
+                            "'\\x' used without hex digits in character string",
+                            ParseValue::Null,
+                        );
                     };
                     if val == 0 {
-                        return self.bad_escape();
+                        return Self::nul_error();
                     }
                     bytes.push(val as u8);
                     oct_or_hex = true;
                 }
                 'u' | 'U' => {
-                    if oct_or_hex {
-                        return self.bad_escape();
+                    let pattern = if esc == 'u' { "xxxx" } else { "xxxxxxxx" };
+                    if quote == '`' {
+                        return Self::lex_error(
+                            "unicodeInBackticks",
+                            format!("\\{esc}{pattern} sequences not supported inside backticks"),
+                            ParseValue::Null,
+                        );
                     }
                     let max = if esc == 'u' { 4 } else { 8 };
                     let delim = self.peek_char() == Some('{');
@@ -736,25 +849,74 @@ impl Lexer {
                         self.advance();
                     }
                     let Some(val) = self.take_hex_digits(max) else {
-                        return self.bad_escape();
+                        return Self::lex_error(
+                            "badUnicodeHex",
+                            format!("'\\{esc}' used without hex digits in character string"),
+                            ParseValue::Null,
+                        );
                     };
-                    if delim {
-                        if self.peek_char() != Some('}') {
-                            return self.bad_escape();
-                        }
-                        self.advance();
+                    if delim && self.advance() != Some('}') {
+                        return Self::lex_error(
+                            "invalidUnicode",
+                            format!("invalid \\{esc}{{{pattern}}} sequence"),
+                            ParseValue::Null,
+                        );
                     }
                     if val == 0 {
-                        return self.bad_escape();
+                        return Self::nul_error();
                     }
                     let Some(ch) = char::from_u32(val) else {
-                        return self.bad_escape();
+                        let form = if delim {
+                            format!("{{{pattern}}}")
+                        } else {
+                            pattern.to_string()
+                        };
+                        return Self::lex_error(
+                            "invalidUnicode",
+                            format!("invalid \\{esc}{form} value {val:6x}"),
+                            ParseValue::Integer(val as i32),
+                        );
                     };
                     let mut buf = [0u8; 4];
                     bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                     use_wcs = true;
                 }
-                _ => return self.bad_escape(),
+                _ => {
+                    return Self::lex_error(
+                        "unrecognizedEscape",
+                        format!("'\\{esc}' is an unrecognized escape in character string"),
+                        ParseValue::Character(esc),
+                    );
+                }
+            }
+        }
+        if quote == '`' {
+            if bytes.is_empty() {
+                return Token::EmptyName;
+            }
+            return Token::Ident(match String::from_utf8(bytes) {
+                Ok(name) => name,
+                Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+            });
+        }
+        if use_wcs {
+            // StringValue checks these after consuming the closing quote.
+            if oct_or_hex {
+                return Self::lex_error(
+                    "mixedEscapes",
+                    "mixing Unicode and octal/hex escapes in a string is not allowed",
+                    ParseValue::Null,
+                );
+            }
+            // GNU's 10000-element wide buffer counts the terminator as well.
+            if bytes.len() >= 9999
+                && std::str::from_utf8(&bytes).is_ok_and(|s| s.chars().nth(9998).is_some())
+            {
+                return Self::lex_error(
+                    "UnicodeTooLong",
+                    "string containing Unicode escapes not in this locale\nis too long (max 10000 chars)",
+                    ParseValue::Null,
+                );
             }
         }
         self.string_token(bytes, use_wcs)
@@ -769,24 +931,7 @@ impl Lexer {
     }
 
     pub fn read_backtick_name(&mut self) -> Token {
-        self.advance(); // skip `
-        let mut s = String::new();
-        loop {
-            match self.advance() {
-                Some('\\') => match self.advance() {
-                    Some(c) => s.push(c),
-                    None => return Token::Invalid,
-                },
-                Some('`') => break,
-                Some(c) => s.push(c),
-                None => return Token::Invalid,
-            }
-        }
-        if self.native_bytes && !s.is_ascii() {
-            let bytes: Vec<u8> = s.chars().map(|c| c as u8).collect();
-            return Token::Ident(String::from_utf8_lossy(&bytes).into_owned());
-        }
-        Token::Ident(s)
+        self.read_string()
     }
 
     pub fn read_ident(&mut self) -> Token {

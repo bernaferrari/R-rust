@@ -29,6 +29,13 @@ pub struct Jit {
     disable_bytecode: bool,
 }
 
+impl Jit {
+    /// Explicit compiler output remains distinguishable from automatic JIT entries.
+    pub(crate) fn explicitly_compiled(&self, closure: ValueId) -> bool {
+        self.explicit.contains_key(&closure)
+    }
+}
+
 impl Default for Jit {
     fn default() -> Self {
         let level = std::env::var("R_ENABLE_JIT")

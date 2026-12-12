@@ -97,3 +97,52 @@ methods:::.message('hello', ' world')
     assert_eq!(result.stdout, b"[1] \"text\"\n");
     assert_eq!(result.stderr, b"AB\nNA12\nbareend\nhello world\n");
 }
+
+#[test]
+fn evaluation_and_restart_diagnostics_match_rscript() {
+    // The conformance runner combines streams and omits the process
+    // epilogue. Here both pipes and the exit status remain observable.
+    for (code, status, stdout, stderr) in [
+        (
+            "bad <- function(x) stop(\"boom\")\ndo.call(\"bad\", list(1), quote = FALSE)\n",
+            1,
+            "",
+            "Error in bad(1) : boom\nCalls: do.call -> bad\nExecution halted\n",
+        ),
+        (
+            "f <- function() stop(\"boom\")\neval(quote(f()))\n",
+            1,
+            "",
+            "Error in f() : boom\nCalls: eval -> eval -> f\nExecution halted\n",
+        ),
+        (
+            "conditionMessage(1)\n",
+            1,
+            "",
+            "Error in UseMethod(\"conditionMessage\") : \n  no applicable method for 'conditionMessage' applied to an object of class \"c('double', 'numeric')\"\nCalls: conditionMessage\nExecution halted\n",
+        ),
+        (
+            "f <- function(x) UseMethod(\"f\")\nf.foo <- function(x) stop(\"boom\")\nf(structure(1, class = \"foo\"))\n",
+            1,
+            "",
+            "Error in f.foo(structure(1, class = \"foo\")) : boom\nCalls: f -> f.foo\nExecution halted\n",
+        ),
+        (
+            "warning(\"flag\")\nwithRestarts(warning(\"restart\"), retry = function() NULL)\n",
+            0,
+            "",
+            "Warning message:\nflag \nWarning message:\nIn doWithOneRestart(return(expr), restart) : restart\n",
+        ),
+        (
+            "cat(\"before\\n\")\ntryCatch(invokeRestart(\"abort\"), error = function(e) cat(\"caught\\n\"))\ncat(\"after\\n\")\n",
+            1,
+            "before\n",
+            "Execution halted\n",
+        ),
+    ] {
+        let output = run_script(code.as_bytes());
+        assert_eq!(output.status.code(), Some(status), "{code}");
+        assert_eq!(output.stdout, stdout.as_bytes(), "{code}");
+        assert_eq!(output.stderr, stderr.as_bytes(), "{code}");
+    }
+}

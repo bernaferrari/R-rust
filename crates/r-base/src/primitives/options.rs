@@ -490,11 +490,8 @@ pub(super) fn get_option_builtin(
                 Some(RObject::Symbol { name, .. }) => {
                     let sym = *name;
                     interner.symbol_name(sym).is_empty()
-                        || heap.eval.missing_formals.contains(&(caller_env, sym))
-                        || matches!(
-                            r_core::env::lookup_in_frame(heap, caller_env, sym).map(|b| b.value),
-                            Some(ValueId::MISSING)
-                        )
+                        || r_core::env::lookup_in_frame(heap, caller_env, sym)
+                            .is_some_and(|b| b.omitted || b.value == ValueId::MISSING)
                 }
                 _ => false,
             };

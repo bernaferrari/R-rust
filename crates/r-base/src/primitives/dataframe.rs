@@ -3295,7 +3295,7 @@ pub fn bind_internal(
     let dl_missing = matches!(
         heap.object(dl_expr),
         Some(RObject::Symbol { name, .. })
-            if heap.eval.missing_formals.contains(&(caller_env, *name))
+            if r_core::env::lookup_in_frame(heap, caller_env, *name).is_some_and(|b| b.omitted)
     );
     let deparse_level = if dl_expr == ValueId::MISSING {
         1

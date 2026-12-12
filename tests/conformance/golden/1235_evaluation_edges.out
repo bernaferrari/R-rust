@@ -1,0 +1,157 @@
+01
+list(a, 5L)
+01-quote
+list(base::quote(a), a)
+01-list
+list(list(x = a), list(x = a))
+01-fun
+5
+02
+c("a", "b", "a")
+03
+c("foo", "bar")
+03-length
+error 'arg' must be of length 1
+04
+c(TRUE, FALSE)
+05
+c(9L, 9L, 1L)
+06
+"dispatched"
+06-env
+4
+06-pair
+4
+07
+4
+07-invalid
+error invalid 'envir' argument of type 'character'
+07-logical
+error invalid 'envir' argument of type 'logical'
+07-na
+error invalid 'envir' argument of type 'integer'
+07-length
+error numeric 'envir' arg not of length one
+07-range
+error not that many frames on the stack
+07-null
+3
+07-enclos
+error invalid 'enclos' argument of type 'NULL'
+07-frames
+c("a", "b", "a", "17", "17")
+08
+error EXPR must be a length 1 vector
+08-factor
+warning EXPR is a "factor", treated as integer.
+ Consider using 'switch(as.character( * ), ...)' instead.
+1
+09
+error argument "a" is missing, with no default
+09-nonfun
+error attempt to apply non-function
+09-lookup
+error object 'ghost_symbol' not found
+09-force
+error promise already under evaluation: recursive default argument reference or earlier problems?
+10
+error missing value where TRUE/FALSE needed
+11
+TRUE
+12
+list(99, 2, z = 22)
+13
+f(x = 1, ... = pairlist(2 + 3, b = 4))
+14
+error first
+14-retry
+warning restarting interrupted promise evaluation
+23L
+14-done
+23L
+15
+no function to return from, jumping to top level
+16
+TRUE
+16-active
+TRUE
+16-locked
+FALSE
+16-normal
+error no active binding for "x"
+16-absent
+error no binding for "absent"
+17-args
+warning partial argument match of 'al' to 'alphabet'
+3
+17-dollar
+warning partial match of 'al' to 'alphabet'
+4
+17-attr
+warning partial match of 'al' to 'alphabet'
+5
+17-exact
+c(1, 2, 3)
+17-ambiguous
+NULL
+17-ambiguous-args
+warning partial argument match of 'a' to 'abc'
+error argument 1 matches multiple formal arguments
+17-pair
+warning partial match of 'al' to 'alphabet'
+4
+17-exact-attr
+NULL
+17-primitive
+warning partial argument match of 'wh' to 'which'
+warning partial match of 'al' to 'alphabet'
+5
+17-restored
+c(1, 2, 3)
+18
+0:1
+19
+c(TRUE, TRUE)
+20
+evalError/missingArgError/error/condition|message/call/name|
+TRUE
+20-get
+getMissingError/missingArgError/error/condition|message/call/name|
+TRUE
+15-eval
+13
+15-exit
+21
+15-arity
+error multi-argument returns are not permitted
+16-symbol
+TRUE
+16-regular
+error symbol already has a regular binding
+16-invalid
+error not a function
+16-lock
+error cannot change value of locked binding for 'foo'
+05-inherits
+c(19L, 19L, 1L)
+05-gc
+TRUE
+14-start
+error first
+14-handler
+"restarting interrupted promise evaluation"
+14-interrupted-warning
+error promise already under evaluation: recursive default argument reference or earlier problems?
+14-cached
+error promise already under evaluation: recursive default argument reference or earlier problems?
+14-start-gc
+error first
+14-resume
+27L
+14-cached-gc
+c(3L, 27L)
+default-after-force
+list(c(TRUE, TRUE, FALSE), c(FALSE, FALSE, FALSE), c(FALSE, FALSE,
+FALSE))
+forced-default-ts
+c(1, 2, 3, 4)

@@ -3,6 +3,7 @@
 //! PCRE2 10.49 semantics are pinned by complete scalar oracle fixtures.
 mod charset;
 mod classes;
+pub(super) mod control;
 mod flags;
 mod lexical;
 mod tables;
@@ -79,17 +80,32 @@ struct Startup {
     no_start_opt: bool,
 }
 
-fn limited_startup_verb(rest: &str, name: &str) -> Option<usize> {
-    let after_star = rest.strip_prefix("(*")?;
-    let after_name = after_star.strip_prefix(name)?;
-    let after_equals = after_name.strip_prefix('=')?;
-    let digits = after_equals
-        .as_bytes()
+const LIMITS: [&str; 4] = [
+    "LIMIT_MATCH",
+    "LIMIT_DEPTH",
+    "LIMIT_RECURSION",
+    "LIMIT_HEAP",
+];
+
+// PCRE2 reports the first missing or overflowing decimal digit, even for
+// a limit at the end of a preceding sequence of valid startup directives.
+fn parse_limit(rest: &str) -> Option<Result<(usize, usize, u32), usize>> {
+    let rest = rest.strip_prefix("(*")?;
+    let kind = LIMITS
         .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    (digits > 0 && after_equals.as_bytes().get(digits) == Some(&b')'))
-        .then_some(2 + name.len() + 1 + digits + 1)
+        .position(|name| rest.strip_prefix(name).is_some_and(|s| s.starts_with('=')))?;
+    let begin = LIMITS[kind].len() + 1;
+    let mut value = 0u32;
+    for (i, digit) in rest.bytes().enumerate().skip(begin) {
+        if digit == b')' && i != begin {
+            return Some(Ok((i + 3, kind, value)));
+        }
+        if !digit.is_ascii_digit() || value >= u32::MAX / 10 {
+            return Some(Err(i + 2));
+        }
+        value = value * 10 + u32::from(digit - b'0');
+    }
+    Some(Err(rest.len() + 2))
 }
 
 fn startup_verb(rest: &str) -> Option<(usize, StartupVerb)> {
@@ -116,12 +132,9 @@ fn startup_verb(rest: &str) -> Option<(usize, StartupVerb)> {
             return Some((text.len(), verb));
         }
     }
-    for name in ["LIMIT_MATCH", "LIMIT_DEPTH", "LIMIT_RECURSION"] {
-        if let Some(len) = limited_startup_verb(rest, name) {
-            return Some((len, StartupVerb::Ignored));
-        }
-    }
-    None
+    parse_limit(rest)?
+        .ok()
+        .map(|(len, _, _)| (len, StartupVerb::Ignored))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -182,8 +195,9 @@ fn control_verb(rest: &str) -> Option<(usize, ControlVerb)> {
     control_verb_parts(rest).map(|(len, kind, _)| (len, kind))
 }
 
-fn backtracking_control_verb_len(rest: &str) -> Option<usize> {
-    control_verb(rest).map(|(len, _)| len)
+pub(super) fn needs_program(pattern: &str) -> bool {
+    let startup = startup_settings(pattern);
+    pattern[..startup.end].contains("(*LIMIT_") || !scan_controls(pattern).0.is_empty()
 }
 
 fn startup_settings(source: &str) -> Startup {
@@ -263,6 +277,7 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
     let mut depth = 0;
     let startup = startup_settings(source);
     let mut at = startup.end;
+    let track_groups = source[..at].contains("(*LIMIT_");
     let ucp = startup.ucp;
     let newline = startup.newline;
     while at < source.len() {
@@ -350,7 +365,13 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
                     stack[depth] = flags;
                 }
                 depth += 1;
-                if let Some((len, assertion)) = alpha_assertion_verb(&source[at..]) {
+                if track_groups && source[at..].starts_with("(?:") {
+                    // Preserve the distinction between (?:a)+ and a+ when
+                    // counting group iterations. The backend otherwise
+                    // erases this non-capturing group in its parsed tree.
+                    emit("(?:(?=)");
+                    at += 3;
+                } else if let Some((len, assertion)) = alpha_assertion_verb(&source[at..]) {
                     emit(assertion.opener());
                     at += len;
                 } else {
@@ -407,6 +428,9 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
     // prefix; the diagnostic scanner must do so as well, otherwise the `*` is
     // misread as a quantifier without a preceding item.
     let mut i = startup_settings(source).end;
+    if let Some(Err(offset)) = parse_limit(&source[i..]) {
+        return Some(("(*VERB) not recognized or malformed".into(), i + offset));
+    }
     let mut depth = 0usize;
     let mut captures = 0usize;
     let mut repeatable = false;
@@ -501,12 +525,9 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                         just_quantified = false;
                         continue;
                     }
-                    if let Some(verb_len) = backtracking_control_verb_len(&source[i..]) {
-                        // These zero-width backtracking controls are understood
-                        // by the fancy-regex backend. They are neither captures
-                        // nor repeatable atoms.
+                    if let Some((verb_len, verb)) = control_verb(&source[i..]) {
                         i += verb_len;
-                        repeatable = false;
+                        repeatable = verb == ControlVerb::Accept;
                         just_quantified = false;
                         continue;
                     }
@@ -571,6 +592,9 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                         .iter()
                         .position(|b| *b == b':')
                         .map(|p| i + 2 + p);
+                    if close == len && control_verb_parts(&format!("{})", &source[i..])).is_some() {
+                        return Some(("(*VERB) not recognized or malformed".into(), len));
+                    }
                     if let Some(colon) = colon {
                         return Some(("(*VERB) not recognized or malformed".into(), colon));
                     }
@@ -698,6 +722,9 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                     return Some(("numbers out of order in {} quantifier".into(), close));
                 }
                 i = close + 1;
+                if matches!(bytes.get(i), Some(b'?' | b'+')) {
+                    i += 1;
+                }
                 repeatable = true;
                 just_quantified = true;
             }
@@ -1019,6 +1046,15 @@ pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
         return None;
     }
 
+    // Flat checkpoint probes duplicate the preceding source. Keep that
+    // optimization small, routing longer chains to the iterative matcher.
+    if tokens.len() > 8
+        && tokens
+            .iter()
+            .any(|t| !matches!(t.kind, ControlVerb::Fail | ControlVerb::Mark))
+    {
+        return None;
+    }
     // A named SKIP with no MARK of the same name is ignored by PCRE. Removing
     // it is exact. A matching MARK needs the backtracking-path name lattice,
     // which is outside the compositional subset.
@@ -1161,5 +1197,104 @@ pub(super) fn prepare(source: &str, caseless: bool) -> Result<String, &'static s
     }
     let mut output = String::with_capacity(length);
     walk(source, caseless, |text| output.push_str(text))?;
-    Ok(output)
+    normalize_assertion_repeats(output)
+}
+
+// Assertions are zero-width, so PCRE2 reduces a positive repeat count
+// to one test. Keep a zero-count test in an unreachable branch to preserve
+// capture numbering. Optional tests must retain greedy/lazy branch order.
+fn normalize_assertion_repeats(source: String) -> Result<String, &'static str> {
+    if !source.contains("(?")
+        || !source.contains("(?(?")
+            && ![")?", ")*", ")+", "){"]
+                .iter()
+                .any(|part| source.contains(part))
+    {
+        return Ok(source);
+    }
+    let bytes = source.as_bytes();
+    let mut stack = Vec::new();
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'[' => i = scan_class(bytes, i).unwrap_or(bytes.len()),
+            b'(' => {
+                if stack.len() >= 128 {
+                    return Err("pattern is too deeply nested");
+                }
+                stack.push(i);
+                i += 1;
+            }
+            b')' => {
+                if edits.len() > 32 * 1024 {
+                    return Err("regex workspace exceeds session memory limit");
+                }
+                i += 1;
+                let Some(open) = stack.pop() else { continue };
+                if !["(?=", "(?!", "(?<=", "(?<!"]
+                    .iter()
+                    .any(|prefix| source[open..].starts_with(prefix))
+                {
+                    continue;
+                }
+                if open >= 2 && &bytes[open - 2..open] == b"(?" {
+                    // The backend parses an expression inside the condition
+                    // delimiters. PCRE shares these with the assertion itself.
+                    edits.push((open, open, "("));
+                    edits.push((i, i, ")"));
+                    continue;
+                }
+                let (mut end, lo, hi) = match bytes.get(i) {
+                    Some(b'?' | b'*') => (i + 1, 0, None),
+                    Some(b'+') => (i + 1, 1, None),
+                    Some(b'{') => {
+                        let Some((close, lo, hi)) = parse_braced_quantifier(bytes, i) else {
+                            continue;
+                        };
+                        (close + 1, lo, hi)
+                    }
+                    _ => continue,
+                };
+                let lazy = bytes.get(end) == Some(&b'?');
+                let atomic = bytes.get(end) == Some(&b'+');
+                end += usize::from(lazy || atomic);
+                let (before, after) = if hi == Some(0) {
+                    ("(?:(?!)", "|)")
+                } else if lo > 0 {
+                    ("", "")
+                } else if lazy {
+                    ("(?:|", ")")
+                } else if atomic {
+                    ("(?>", "|)")
+                } else {
+                    ("(?:", "|)")
+                };
+                edits.push((open, open, before));
+                edits.push((i, end, after));
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    if edits.is_empty() {
+        return Ok(source);
+    }
+    edits.sort_by_key(|e| e.0);
+    let length = edits
+        .iter()
+        .fold(source.len(), |len, (a, b, part)| len - (b - a) + part.len());
+    if length > 4 * 1024 * 1024 {
+        return Err("regex workspace exceeds session memory limit");
+    }
+    let mut out = String::with_capacity(length);
+    let mut from = 0;
+    for (a, b, part) in edits {
+        out.push_str(&source[from..a]);
+        out.push_str(part);
+        from = b;
+    }
+    out.push_str(&source[from..]);
+    Ok(out)
 }

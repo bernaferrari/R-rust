@@ -679,6 +679,12 @@ mod tests {
         assert_eq!(out, "[1] 2\n");
         assert!(session.is_input_complete("1 + 1"));
         assert!(!session.is_input_complete("f <- function(x) {"));
+        assert!(!session.is_input_complete("x <- 'continued"));
+        assert!(!session.is_input_complete("`name"));
+        assert!(!session.is_input_complete("r\"--(partial"));
+        assert!(session.is_input_complete("x <- 'continued\nline'"));
+        assert!(session.is_input_complete("'\\q'"));
+        assert!(session.is_input_complete("'end of input' )"));
         session.close();
     }
 
