@@ -1945,11 +1945,11 @@ pub fn apply_closure_with_bindings(
         supplied,
         srcref: call_srcref,
     });
-    if let Some(closure_srcref) =
+    // eval.c::applyClosure saves the call site in the context. A closure
+    // without source must not attribute its body to that outer statement.
+    heap.eval.current_srcref =
         crate::attrib::get_attrib_public(heap, interner, closure_id, "srcref")
-    {
-        heap.eval.current_srcref = closure_srcref;
-    }
+            .unwrap_or(ValueId::NIL);
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
     // .addCondHands installs local handlers for this activation only.

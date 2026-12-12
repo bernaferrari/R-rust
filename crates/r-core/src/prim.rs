@@ -276,63 +276,16 @@ pub fn copy_with_attrib(
             "cannot set an attribute on a 'symbol'",
         ));
     }
-    let body = heap
-        .object(obj)
-        .cloned()
-        .ok_or(EvalError::TypeError("attribute target missing"))?;
-    let attr_sym = interner.intern_symbol(attr_name);
-    let sym_obj = heap.alloc(RObject::Symbol {
-        name: attr_sym,
-        value: ValueId::UNBOUND,
-        internal: ValueId::UNBOUND,
-    });
-    // Walk the original chain, rebuilding nodes; substitute the matching tag.
-    let original_chain = heap
+    let slot = heap
         .get(obj)
-        .map(|slot| slot.attrib)
-        .unwrap_or(ValueId::NIL);
-    let mut entries: Vec<(ValueId, ValueId)> = Vec::new();
-    let mut found = false;
-    let mut cursor = original_chain;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, tag }) => {
-                let matches = match heap.object(*tag) {
-                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name) == attr_name,
-                    _ => false,
-                };
-                if matches {
-                    // GNU: assigning NULL removes the attribute outright.
-                    if attr_value != ValueId::NIL {
-                        entries.push((sym_obj, attr_value));
-                    }
-                    found = true;
-                } else {
-                    entries.push((*tag, *car));
-                }
-                cursor = *cdr;
-            }
-            _ => break,
-        }
+        .ok_or(EvalError::TypeError("attribute target missing"))?;
+    let s4 = slot.flags.s4;
+    let original_chain = slot.attrib;
+    if !heap.is_live(attr_value) {
+        return Err(EvalError::TypeError("attribute value missing"));
     }
-    if !found && attr_value != ValueId::NIL {
-        // GNU appends new attributes at the chain's end — attributes()
-        // enumerates in insertion order exactly as the oracle pins.
-        entries.push((sym_obj, attr_value));
-    }
-    // Rebuild the chain tail-to-head.
-    let mut chain = ValueId::NIL;
-    for (tag, car) in entries.into_iter().rev() {
-        chain = heap.alloc(RObject::Pairlist {
-            car,
-            cdr: chain,
-            tag,
-        });
-    }
-    let s4 = heap.get(obj).is_some_and(|slot| slot.flags.s4);
+    let body = slot.body.clone();
+    let chain = replace_attribute_chain(heap, interner, original_chain, attr_name, attr_value)?;
     let copy = if matches!(body, RObject::Environment { .. }) {
         obj
     } else {
@@ -343,6 +296,69 @@ pub fn copy_with_attrib(
         slot.attrib = chain;
     }
     Ok(copy)
+}
+
+// Build the detached chain in insertion order. A replacement can share
+// its existing symbol, but every pairlist cell must belong to the copy.
+// Holding only the tail avoids a scratch Vec even on long attribute chains.
+fn replace_attribute_chain(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    mut cursor: ValueId,
+    key: &str,
+    value: ValueId,
+) -> Result<ValueId, EvalError> {
+    let mut head = ValueId::NIL;
+    let mut tail = ValueId::NIL;
+    let mut found = false;
+    let mut remaining = heap.live_object_count();
+    loop {
+        let (tag, car) = if cursor == ValueId::NIL {
+            if found || value == ValueId::NIL {
+                break;
+            }
+            let tag = heap.alloc(RObject::Symbol {
+                name: interner.intern_symbol(key),
+                value: ValueId::UNBOUND,
+                internal: ValueId::UNBOUND,
+            });
+            found = true;
+            (tag, value)
+        } else {
+            let Some(&RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) else {
+                return Err(EvalError::TypeError("invalid attribute chain"));
+            };
+            let Some(RObject::Symbol { name, .. }) = heap.object(tag) else {
+                return Err(EvalError::TypeError("invalid attribute tag"));
+            };
+            if remaining == 0 || !heap.is_live(car) {
+                return Err(EvalError::TypeError("invalid attribute chain"));
+            }
+            remaining -= 1;
+            cursor = cdr;
+            if interner.symbol_name(*name) == key {
+                found = true;
+                if value == ValueId::NIL {
+                    continue;
+                }
+                (tag, value)
+            } else {
+                (tag, car)
+            }
+        };
+        let node = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: ValueId::NIL,
+            tag,
+        });
+        if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
+            *cdr = node;
+        } else {
+            head = node;
+        }
+        tail = node;
+    }
+    Ok(head)
 }
 
 /// `x$name` — exact-match extraction by name. The second operand is a
@@ -1021,6 +1037,36 @@ mod tests {
     use crate::altrep::CompactSeq;
     use crate::object::AltrepProvider;
     use std::rc::Rc;
+
+    #[test]
+    fn replacing_an_attribute_shares_only_the_symbol_and_preserves_aliases() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let base = heap.alloc(RObject::Integer(vec![1]));
+        let a = heap.alloc(RObject::String(vec![interner.intern_string("a")]));
+        let b = heap.alloc(RObject::String(vec![interner.intern_string("b")]));
+        let old = copy_with_attrib(&mut heap, &mut interner, base, "names", a).unwrap();
+        let original = heap.get(old).unwrap().attrib;
+        let (_, _, tag) = pairlist_parts(&heap, original).unwrap();
+        let before = heap.live_object_count();
+        let new = copy_with_attrib(&mut heap, &mut interner, old, "names", b).unwrap();
+        assert_eq!(heap.live_object_count() - before, 2);
+        let changed = heap.get(new).unwrap().attrib;
+        assert_ne!(original, changed);
+        assert_eq!(
+            pairlist_parts(&heap, original),
+            Some((a, ValueId::NIL, tag))
+        );
+        assert_eq!(pairlist_parts(&heap, changed), Some((b, ValueId::NIL, tag)));
+        let stale = ValueId::new(b.slot_index().unwrap() as u32, b.generation() + 1);
+        assert!(copy_with_attrib(&mut heap, &mut interner, new, "names", stale).is_err());
+        let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(original) else {
+            panic!()
+        };
+        *cdr = original;
+        assert!(copy_with_attrib(&mut heap, &mut interner, old, "names", b).is_err());
+        assert_eq!(pairlist_parts(&heap, changed), Some((b, ValueId::NIL, tag)));
+    }
 
     fn compact_operand(heap: &mut Heap, first: i32, last: i32) -> ValueId {
         let provider: Rc<dyn AltrepProvider> =

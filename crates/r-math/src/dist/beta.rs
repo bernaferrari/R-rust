@@ -9,7 +9,7 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::sysmath::{c_madd, exp, expm1, fabs, fma, log, log1p, pow, sqrt, trunc};
+use crate::sysmath::{c_madd, exp, expm1, fabs, log, log1p, nmath_madd, pow, sqrt, trunc};
 use crate::utils::{fmax2, fmin2};
 
 const M_LN_2PI: f64 = 1.837877066409345483560659472811;
@@ -503,18 +503,21 @@ fn qbeta_raw(
             // C: goto L_Newton -- skip the AS 64 initial approximation and
             // its swap/bad_init fixups below; both paths continue at L_Newton.
         } else {
+            // The products in qbeta.c are ordinary C expressions. Follow
+            // the same contraction policy in the initial guess and Newton steps.
             // y := y_alpha in AS 64 := Hastings(1955) approximation of qnorm(1 - a)
             let r = sqrt(-2.0 * la);
-            let yv = r - fma(CONST2, r, CONST1) / fma(fma(CONST4, r, CONST3), r, 1.0);
+            let yv = r - nmath_madd(CONST2, r, CONST1)
+                / nmath_madd(nmath_madd(CONST4, r, CONST3), r, 1.0);
             y = yv;
 
             if pp > 1.0 && qq > 1.0 {
                 // use Carter(1947), see AS 109, remark '5.'
-                let r = fma(yv, yv, -3.0) / 6.0;
+                let r = nmath_madd(yv, yv, -3.0) / 6.0;
                 let s = 1.0 / (pp + pp - 1.0);
                 let t = 1.0 / (qq + qq - 1.0);
                 let h = 2.0 / (s + t);
-                let w = fma(s - t, r + 5.0 / 6.0 - 2.0 / (3.0 * h), yv * sqrt(h + r) / h);
+                let w = nmath_madd(s - t, r + 5.0 / 6.0 - 2.0 / (3.0 * h), yv * sqrt(h + r) / h);
                 if w > 300.0 {
                     // exp(w+w) is huge or overflows
                     let t = w + w + log(qq) - log(pp); // = argument of log1pexp(.)
@@ -525,7 +528,7 @@ fn qbeta_raw(
                     };
                     xinbta = exp(u);
                 } else {
-                    xinbta = pp / fma(qq, exp(w + w), pp);
+                    xinbta = pp / nmath_madd(qq, exp(w + w), pp);
                     u = -log1p(qq / pp * exp(w + w)); // log(xinbta)
                 }
             } else {
@@ -676,7 +679,12 @@ fn qbeta_raw(
                 let w = if y == ML_NEGINF {
                     0.0
                 } else {
-                    (y - la) * exp(fma(t_val, r_log1_exp(u), fma(r, u, y - u + logbeta)))
+                    (y - la)
+                        * exp(nmath_madd(
+                            t_val,
+                            r_log1_exp(u),
+                            nmath_madd(r, u, y - u + logbeta),
+                        ))
                 };
 
                 if !r_finite(w) {
@@ -739,7 +747,12 @@ fn qbeta_raw(
                 } else {
                     (y - a, logbeta)
                 };
-                let w = error * exp(fma(t_val, log1p(-xinbta), fma(r, log(xinbta), scale)));
+                let w = error
+                    * exp(nmath_madd(
+                        t_val,
+                        log1p(-xinbta),
+                        nmath_madd(r, log(xinbta), scale),
+                    ));
                 if !r_finite(w) {
                     // what we should do is ==> go back, get better starting value
                     if n_maybe_swaps <= 2 {
@@ -908,7 +921,12 @@ fn qbeta_L_return(
                 } else {
                     (y - a, logbeta)
                 };
-                let w = error * exp(fma(t, log1p(-xinbta), fma(r, log(xinbta), scale)));
+                let w = error
+                    * exp(nmath_madd(
+                        t,
+                        log1p(-xinbta),
+                        nmath_madd(r, log(xinbta), scale),
+                    ));
                 if r_finite(w) {
                     tx = xinbta - w;
                 } else {

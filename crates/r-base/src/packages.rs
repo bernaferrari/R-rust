@@ -1342,6 +1342,7 @@ fn populate_base_rlevel_s3_methods(heap: &mut Heap, interner: &mut SymbolInterne
         "duplicated.matrix",
         "unique.data.frame",
         "unique.default",
+        "is.na.data.frame",
         "conditionCall.condition",
         "conditionMessage.condition",
         "as.character.condition",

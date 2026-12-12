@@ -51,9 +51,9 @@ pub(crate) fn chebyshev_eval(x: f64, a: &[f64], n: i32) -> f64 {
     while i <= n {
         b2 = b1;
         b1 = b0;
-        // Preserve the cancellation in Clenshaw's recurrence before
-        // adding the next coefficient, as in the pinned GNU build.
-        b0 = fma(twox, b1, -b2) + a[(n - i) as usize];
+        // GNU chebyshev.c spells this as twox * b1 - b2 + coefficient.
+        // Keep the coefficient addition separate on both contraction paths.
+        b0 = nmath_madd(twox, b1, -b2) + a[(n - i) as usize];
         i += 1;
     }
     (b0 - b2) * 0.5
@@ -71,6 +71,14 @@ pub fn Rf_chebyshev_eval(x: f64, a: &[f64], n: std::os::raw::c_int) -> f64 {
 fn gamma_reduction_preserves_the_small_shape_beta_denominator() {
     // qbeta(.2, 1/200, 1/100) uses Gamma(a+b) in its initial log beta.
     let gamma = crate::special::gamma::gammafn;
-    assert_eq!(gamma(0.015), 66.104085923264719);
-    assert_eq!(gamma(1.005), 0.99713853525101792);
+    if cfg!(any(
+        target_arch = "wasm32",
+        all(target_arch = "aarch64", target_os = "macos")
+    )) {
+        assert_eq!(gamma(0.015), 66.104085923264719);
+        assert_eq!(gamma(1.005), 0.99713853525101792);
+    } else {
+        assert_eq!(gamma(0.015), 66.10408592326473);
+        assert_eq!(gamma(1.005), 0.9971385352510178);
+    }
 }

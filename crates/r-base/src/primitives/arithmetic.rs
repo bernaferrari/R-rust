@@ -3830,54 +3830,23 @@ pub fn is_na_primitive(
         None if value == ValueId::NIL => Vec::new(),
         Some(RObject::Raw(v)) => vec![0; v.len()],
         Some(RObject::Expression(items)) => vec![0; items.len()],
-        // GNU's data-frame vs generic list lattice: data frames map every
-        // column through missingness into a logical matrix (is.na.data.frame),
-        // while plain lists test each element for scalar atomic NA.
-        Some(RObject::List(items)) => {
-            let items = items.clone();
-            if class_contains(heap, interner, value, "data.frame") {
-                let ncol = items.len();
-                let mut col_flags: Vec<Vec<i32>> = Vec::with_capacity(ncol);
-                let mut nrow = data_frame_shape(heap, interner, value)
-                    .map(|(r, _)| r)
-                    .unwrap_or(0);
-                for col in &items {
-                    let inner = is_na_primitive(heap, interner, *col, caller_env)?;
-                    match heap.object(inner) {
-                        Some(RObject::Logical(v)) => {
-                            nrow = v.len().max(nrow);
-                            col_flags.push(v.clone());
-                        }
-                        _ => col_flags.push(vec![0; nrow]),
-                    }
+        // Classed objects have already gone through is.na dispatch.
+        Some(RObject::List(items)) => items
+            .iter()
+            .map(|&item| match heap.object(item) {
+                Some(RObject::Logical(v)) | Some(RObject::Integer(v)) if v.len() == 1 => {
+                    (v[0] == r_core::object::NA_INTEGER) as i32
                 }
-                let mut outm: Vec<i32> = vec![0; nrow * ncol];
-                for (j, flags) in col_flags.iter().enumerate() {
-                    for (i, f) in flags.iter().enumerate() {
-                        outm[j * nrow + i] = *f;
-                    }
+                Some(RObject::Real(v)) if v.len() == 1 => v[0].is_nan() as i32,
+                Some(RObject::Complex(v)) if v.len() == 1 => {
+                    (v[0].r.is_nan() || v[0].i.is_nan()) as i32
                 }
-                let mat = heap.alloc(RObject::Logical(outm));
-                let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
-                return copy_with_attrib(heap, interner, mat, "dim", dims).map_err(RSignal::from);
-            }
-            items
-                .iter()
-                .map(|&item| match heap.object(item) {
-                    Some(RObject::Logical(v)) | Some(RObject::Integer(v)) if v.len() == 1 => {
-                        (v[0] == r_core::object::NA_INTEGER) as i32
-                    }
-                    Some(RObject::Real(v)) if v.len() == 1 => v[0].is_nan() as i32,
-                    Some(RObject::Complex(v)) if v.len() == 1 => {
-                        (v[0].r.is_nan() || v[0].i.is_nan()) as i32
-                    }
-                    Some(RObject::String(v)) if v.len() == 1 => {
-                        (interner.string_text(v[0]) == "\0NA") as i32
-                    }
-                    _ => 0,
-                })
-                .collect()
-        }
+                Some(RObject::String(v)) if v.len() == 1 => {
+                    (interner.string_text(v[0]) == "\0NA") as i32
+                }
+                _ => 0,
+            })
+            .collect(),
         Some(RObject::Pairlist { .. }) => {
             let mut flags = Vec::new();
             let mut cursor = value;

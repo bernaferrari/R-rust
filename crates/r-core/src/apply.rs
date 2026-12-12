@@ -1401,14 +1401,25 @@ fn eval_extent(
         frame: eval_env,
         ..wrapper
     });
+    // do_eval uses the expression vector's own source references. The
+    // original call site is rooted by the wrapper context until restoration.
+    heap.eval.current_srcref = ValueId::NIL;
     let outcome = match heap.object(operands[0]) {
         Some(RObject::Expression(items)) => {
             // The clone is only the walking cursor: every item remains
             // reachable through operands[0], which eval_args_up_to_rooted
             // protected as soon as it was produced.
             let items = items.clone();
+            let refs = crate::attrib::get_attrib_public(heap, interner, operands[0], "srcref");
+            if let Some(refs) = refs {
+                frame.protect(refs);
+            }
             let mut res = Ok(ValueId::NIL);
-            for item in items {
+            for (i, item) in items.into_iter().enumerate() {
+                heap.eval.current_srcref = match refs.and_then(|id| heap.object(id)) {
+                    Some(RObject::List(entries)) => entries.get(i).copied().unwrap_or(ValueId::NIL),
+                    _ => ValueId::NIL,
+                };
                 match eval(heap, interner, item, eval_env) {
                     Ok(v) => {
                         res = Ok(v);
@@ -1423,6 +1434,7 @@ fn eval_extent(
         }
         _ => eval(heap, interner, operands[0], eval_env),
     };
+    heap.eval.current_srcref = wrapper.srcref;
     heap.eval.contexts.pop();
     match outcome {
         Err(RSignal::Return(value, Some(target))) if target == eval_env => Ok(value),

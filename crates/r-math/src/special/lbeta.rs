@@ -9,7 +9,7 @@ use crate::constants::*;
 use crate::error::*;
 use crate::special::gamma::{gammafn_with_warnings, lgammafn_with_warnings};
 use crate::special::lgammacor::lgammacor;
-use crate::sysmath::{fma, log, log1p};
+use crate::sysmath::{log, log1p, nmath_madd};
 
 const M_LN_SQRT_2PI: f64 = 0.918938533204672741780329736406; // log(sqrt(2*pi))
 
@@ -44,18 +44,15 @@ mod imp {
         if p >= 10.0 {
             // p and q are big.
             let corr = lgammacor(p) + lgammacor(q) - lgammacor(p + q);
-            // The reference (clang/arm64) build contracts each `a*b + c`
-            // into an fused multiply-add; mirror that so results match
-            // bit-for-bit.
-            let s = fma(log(q), -0.5, M_LN_SQRT_2PI) + corr;
-            let s = fma(p - 0.5, log(p / (p + q)), s);
-            fma(q, log1p(-p / (p + q)), s)
+            let s = nmath_madd(log(q), -0.5, M_LN_SQRT_2PI) + corr;
+            let s = nmath_madd(p - 0.5, log(p / (p + q)), s);
+            nmath_madd(q, log1p(-p / (p + q)), s)
         } else if q >= 10.0 {
             // p is small, but q is big.
             let corr = lgammacor(q) - lgammacor(p + q);
             let s = lgammafn_with_warnings(p, warnings) + corr + p;
-            let s = fma(-p, log(p + q), s);
-            fma(q - 0.5, log1p(-p / (p + q)), s)
+            let s = nmath_madd(-p, log(p + q), s);
+            nmath_madd(q - 0.5, log1p(-p / (p + q)), s)
         } else {
             // p and q are small: p <= q < 10.
             // R change for very small args

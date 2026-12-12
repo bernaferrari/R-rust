@@ -291,12 +291,24 @@ fn list_character_element_text(
 
 // STRSXP payloads use the heap's eight-byte accounting per label. Admit
 // the complete result before inspecting any deferred elements.
-fn label_buffer(heap: &Heap, len: usize) -> Result<Vec<r_core::intern::InternedStr>, EvalError> {
-    heap.check_allocation(len, 8)?;
+pub(super) fn label_buffer(
+    heap: &mut Heap,
+    len: usize,
+) -> Result<
+    (
+        Vec<r_core::intern::InternedStr>,
+        r_core::heap::DiagnosticCharge,
+    ),
+    EvalError,
+> {
+    let bytes = len
+        .checked_mul(8)
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    let reservation = heap.reserve_diagnostic(bytes)?;
     let mut out = Vec::new();
     out.try_reserve_exact(len)
         .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-    Ok(out)
+    Ok((out, reservation))
 }
 
 /// GNU's character coercion — integers and logicals render as decimal and
@@ -324,7 +336,7 @@ pub fn coerce_character(
             len += 1;
             cursor = *cdr;
         }
-        let mut out = label_buffer(heap, len)?;
+        let (mut out, reservation) = label_buffer(heap, len)?;
         cursor = value;
         while let Some(RObject::Pairlist { car, cdr, .. } | RObject::Language { car, cdr, .. }) =
             heap.object(cursor)
@@ -338,9 +350,10 @@ pub fn coerce_character(
             } else {
                 list_character_element_text(0, heap, interner, *car)?
             };
-            out.push(interner.intern_string(&label));
             cursor = *cdr;
+            out.push(interner.intern_owned_text(heap, label)?);
         }
+        drop(reservation);
         return Ok(heap.alloc(RObject::String(out)));
     }
     // octmode-classed integers render their octal digits exactly as
@@ -506,12 +519,22 @@ pub(super) fn coerce_character_storage(
         // Lists and expressions produce one string per top-level
         // element, retaining names in nested calls and atomic vectors.
         Some(RObject::List(items) | RObject::Expression(items)) => {
-            let mut gathered = label_buffer(heap, items.len())?;
-            for &item in items {
-                let text =
-                    list_character_element_text(r_core::print::NICE_NAMES, heap, interner, item)?;
-                gathered.push(interner.intern_string(&text));
+            let len = items.len();
+            let (mut gathered, reservation) = label_buffer(heap, len)?;
+            for index in 0..len {
+                let Some(RObject::List(items) | RObject::Expression(items)) = heap.object(value)
+                else {
+                    return Err(EvalError::TypeError("invalid list").into());
+                };
+                let text = list_character_element_text(
+                    r_core::print::NICE_NAMES,
+                    heap,
+                    interner,
+                    items[index],
+                )?;
+                gathered.push(interner.intern_owned_text(heap, text)?);
             }
+            drop(reservation);
             return Ok(heap.alloc(RObject::String(gathered)));
         }
         _ => Vec::new(),

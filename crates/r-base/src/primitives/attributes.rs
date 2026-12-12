@@ -228,11 +228,10 @@ fn attr_pairlist_names_value(
         remaining -= 1;
         cursor = *cdr;
     }
-    heap.check_allocation(target_len, 8)?;
+    // Keep the result admitted during every deferred read. Unvisited
+    // trailing cells use R's blank string, not names<-'s NA padding.
+    let (mut out, reservation) = super::coercion::label_buffer(heap, target_len)?;
     cursor = value;
-    let mut out = Vec::new();
-    out.try_reserve_exact(target_len)
-        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     while out.len() < target_len && cursor != ValueId::NIL {
         let Some((cell, next, _)) = pairlist_parts(heap, cursor) else {
             return Err(EvalError::TypeError("incompatible 'names' argument"));
@@ -250,13 +249,8 @@ fn attr_pairlist_names_value(
         };
         out.push(first);
     }
-    // namesgets allocates the target-sized STRSXP before walking the
-    // pairlist: unvisited trailing cells therefore remain R's initial
-    // blank strings rather than the NA padding xlengthgets applies to an
-    // ordinary short character vector.
-    let blank = interner.intern_string("");
-    heap.check_allocation(target_len, 8)?;
-    out.resize(target_len, blank);
+    out.resize(target_len, interner.intern_string(""));
+    drop(reservation);
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -2229,6 +2223,13 @@ mod cycle_tests {
         r_core::gc::collect(&mut heap, &roots);
         let before = heap.payload_bytes();
         heap.limits.memory_cap_bytes = Some(before);
+        assert!(matches!(
+            names_attr_assign_core(&mut heap, &mut interner, target, pair),
+            Err(EvalError::TypeError("memory limit exceeded"))
+        ));
+        // Enough for the result alone, but no space left to read the
+        // first deferred scalar. Admission must precede the callback.
+        heap.limits.memory_cap_bytes = Some(before + 16);
         assert!(matches!(
             names_attr_assign_core(&mut heap, &mut interner, target, pair),
             Err(EvalError::TypeError("memory limit exceeded"))

@@ -196,6 +196,16 @@ impl SymbolInterner {
         id
     }
 
+    /// Hold the temporary rendering and its interned copy concurrently.
+    pub fn intern_owned_text(
+        &mut self,
+        heap: &mut crate::heap::Heap,
+        text: String,
+    ) -> Result<InternedStr, crate::eval::EvalError> {
+        let _workspace = heap.reserve_diagnostic(text.capacity())?;
+        self.intern_retained_bytes(heap, text.as_bytes())
+    }
+
     /// The interner can outlive the call and even its original heap.
     /// Conditions and converted character results share backing storage,
     /// so only new content needs admission.

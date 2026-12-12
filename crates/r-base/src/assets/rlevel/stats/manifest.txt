@@ -107,10 +107,7 @@ lm.part09.R
 lsfit.R
 models.part10.R
 lm.part10.R
-lm.influence.part02.R
 lm.part11.R
-aov.part01.R
-lm.influence.part03.R
 anova.part01.R
 family.part01.R
 glm.part02.R

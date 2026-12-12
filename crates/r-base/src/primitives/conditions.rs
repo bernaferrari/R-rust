@@ -1193,7 +1193,9 @@ pub(super) fn message_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let msg_call = heap.eval.primitive_call;
+    let srcref = heap.eval.current_srcref;
     let roots = heap.eval.eval_roots.frame();
+    roots.protect(srcref);
     roots.protect(args);
     roots.protect(caller_env);
     roots.protect(msg_call);
@@ -1265,6 +1267,18 @@ pub(super) fn message_builtin(
     if newline {
         text.push('\n');
     }
+    // GNU message.R uses sys.call(). Its shallow copy carries the
+    // caller's source location, leaving the parsed expression untouched.
+    let msg_call = if srcref != ValueId::NIL
+        && matches!(heap.object(msg_call), Some(RObject::Language { .. }))
+        && r_core::apply::has_condition_handlers(heap)
+    {
+        let call = copy_with_attrib(heap, interner, msg_call, "srcref", srcref)?;
+        roots.protect(call);
+        call
+    } else {
+        msg_call
+    };
     signal_simple_message_text(heap, interner, &text, caller_env, Some(msg_call))?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)

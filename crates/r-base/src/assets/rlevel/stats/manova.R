@@ -1,16 +1,3 @@
-# GNU's manova exactly — the multivariate arrangement over the group
-# decomposition lattice.
-manova <- function(formula, data, ...) {
-    # GNU's arrangement exactly — the multivariate fit routes through the
-    # aov lattice exactly as the class overlay arranges, the response
-    # riding the fit rather than re-evaluating.
-    fit <- if (missing(data)) aov(formula, ...) else aov(formula, data, ...)
-    if (!inherits(fit, "maov")) stop("need multiple responses")
-    class(fit) <- c("manova", class(fit))
-    fit$Y <- fit$y
-    fit
-}
-
 .manova_Pillai <- function(eig, q, df.res) {
     test <- sum(eig / (1 + eig))
     p <- length(eig)
