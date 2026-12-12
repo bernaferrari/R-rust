@@ -14,6 +14,9 @@ Recall <- function(...) .Internal(Recall(...))
 
 returnValue <- function(default = NULL) .Internal(returnValue(default))
 
+# src/library/base/R/environment.R
+environment <- function(fun=NULL) .Internal(environment(fun))
+
 sys.on.exit <- function() .Internal(sys.on.exit())
 
 callCC <- function(fun) {

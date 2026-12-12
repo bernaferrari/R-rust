@@ -304,30 +304,7 @@ pub fn match_primitive(
 }
 
 // unique.c::match_transform evaluates the generic in the .Internal
-// caller's environment. Keep data as values (a classed language object is
-// not a new expression to execute) and leave lookup and UseMethod to R.
-fn match_call(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    env: ValueId,
-    name: &str,
-    values: &[ValueId],
-) -> EvalResult {
-    let roots = heap.eval.eval_roots.frame();
-    let head = roots.protect(heap.alloc(RObject::Symbol {
-        name: interner.intern_symbol(name),
-        value: ValueId::NIL,
-        internal: ValueId::NIL,
-    }));
-    let args = roots.protect(promise_args(heap, values, env));
-    let call = roots.protect(heap.alloc(RObject::Language {
-        car: head,
-        cdr: args,
-        tag: ValueId::NIL,
-    }));
-    eval(heap, interner, call, env)
-}
-
+// caller's environment, independently of xtfrm ordering methods.
 fn match_transform(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -342,7 +319,7 @@ fn match_transform(
         let codes = roots.protect(materialize_operand(heap, value)?);
         return coercion::factor_labels(heap, interner, codes);
     }
-    match_call(heap, interner, env, "mtfrm", &[value])
+    evaluation::eval_call_with_values(heap, interner, env, "mtfrm", &[value])
 }
 
 // GNU match5 handles empty inputs using their storage lengths before
@@ -389,7 +366,7 @@ fn match_operands(
     if let Some(i) = date_text {
         let format =
             roots.protect(heap.alloc(RObject::String(vec![interner.intern_string("%Y-%m-%d")])));
-        operands[i] = roots.protect(match_call(
+        operands[i] = roots.protect(evaluation::eval_call_with_values(
             heap,
             interner,
             caller_env,

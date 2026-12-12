@@ -489,6 +489,17 @@ pub(super) fn coerce_character_storage(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
+    let labels = character_labels(heap, interner, value)?;
+    Ok(heap.alloc(RObject::String(labels)))
+}
+
+/// Both paste and character coercion need these labels. Return the
+/// buffer directly so paste can reuse it without a second allocation.
+pub(super) fn character_labels(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
     // Character coercion uses DBL_DIG precision. Preserve NA as a
     // missing string until an output operation explicitly renders it.
     // GNU records the active formatting options at coercion time, including
@@ -546,7 +557,7 @@ pub(super) fn coerce_character_storage(
                 .collect(),
             _ => unreachable!(),
         };
-        return Ok(heap.alloc(RObject::String(out)));
+        return Ok(out);
     }
     let out: Vec<r_core::intern::InternedStr> = match heap.object(value) {
         Some(RObject::String(values)) => values.clone(),
@@ -596,11 +607,11 @@ pub(super) fn coerce_character_storage(
                 )?);
             }
             drop(reservation);
-            return Ok(heap.alloc(RObject::String(gathered)));
+            gathered
         }
         _ => Vec::new(),
     };
-    Ok(heap.alloc(RObject::String(out)))
+    Ok(out)
 }
 
 // GNU accepts trailing wide spaces, but C numeric conversion itself

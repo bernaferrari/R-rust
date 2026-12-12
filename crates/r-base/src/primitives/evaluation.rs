@@ -241,6 +241,31 @@ pub(super) fn collect_pairlist_cells(
     cells
 }
 
+/// Invoke an R generic in the caller's environment with already
+/// evaluated data. Pre-forced promises preserve class dispatch without
+/// executing a language object as a new expression.
+pub(super) fn eval_call_with_values(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+    name: &str,
+    values: &[ValueId],
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let head = roots.protect(heap.alloc(RObject::Symbol {
+        name: interner.intern_symbol(name),
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    }));
+    let args = roots.protect(promise_args(heap, values, env));
+    let call = roots.protect(heap.alloc(RObject::Language {
+        car: head,
+        cdr: args,
+        tag: ValueId::NIL,
+    }));
+    eval(heap, interner, call, env)
+}
+
 /// A bare unbound symbol object exactly as pairlist tags arrange.
 pub(super) fn name_sym_obj(
     heap: &mut Heap,

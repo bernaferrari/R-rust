@@ -2186,18 +2186,33 @@ pub(super) fn environment_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // environment(fun) reads the closure's birth environment;
-    // no argument is the calling frame exactly as GNU.
+    // .Internal(environment(fun)) evaluates its operands before the
+    // arity check, including surplus expressions supplied by a direct call.
+    // Querying a closure's environment does not need ALTREP materialization.
     let raw = raw_args(heap, args);
-    if raw.is_empty() {
-        return Ok(caller_env);
+    let mut v = ValueId::NIL;
+    for (index, &arg) in raw.iter().enumerate() {
+        if arg == ValueId::MISSING {
+            return Err(EvalError::Condition(format!("argument {} is empty", index + 1)).into());
+        }
+        let evaluated = eval(heap, interner, arg, caller_env)?;
+        v = force_if_promise(heap, interner, evaluated)?;
     }
-    let v = eval(heap, interner, raw[0], caller_env)?;
-    let v = force_if_promise(heap, interner, v)?;
-    // GNU's do_envir (`builtin.c`): `environment(NULL)` returns the current
-    // evaluation environment (`rho`).
+    if raw.len() != 1 {
+        return Err(EvalError::Condition(format!(
+            "{} arguments passed to .Internal(environment) which requires 1",
+            raw.len()
+        ))
+        .into());
+    }
+    // builtin.c::do_envir returns the active context's sysparent. In the
+    // ordinary public call this is the caller of the environment wrapper.
     if v == ValueId::NIL || matches!(heap.object(v), Some(RObject::Nil)) {
-        return Ok(caller_env);
+        return Ok(heap
+            .eval
+            .contexts
+            .last()
+            .map_or(caller_env, |ctx| ctx.callenv));
     }
     match heap.object(v) {
         Some(RObject::Closure { env, .. }) => Ok(*env),

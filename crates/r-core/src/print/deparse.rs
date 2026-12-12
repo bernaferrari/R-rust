@@ -8,7 +8,7 @@ use crate::intern::{InternedStr, SymbolInterner};
 use crate::object::RObject;
 use std::cell::Cell;
 
-use super::number::format_real_scalar_d;
+use super::number::format_real_scalar_with_scipen;
 
 /// GNU's deparse control bit lattice exactly as Defn.h arranges — the
 /// integer .deparseOpts(control) computes, each bit governing one
@@ -289,10 +289,31 @@ const LAYOUT_FIRST_ELEMENT: char = '\u{e}';
 /// Protect their punctuation from the layout pass without changing its width.
 const LAYOUT_LITERAL: char = '\u{f}';
 
+// GNU deparse.c::vector2buff honors the scientific penalty for ordinary
+// numbers but always uses "." for the decimal point in R source. Read it
+// once per numeric vector, including nested and named vectors.
+fn deparse_scipen(heap: &Heap) -> i32 {
+    heap.eval
+        .options
+        .iter()
+        .find(|(name, _)| name == "scipen")
+        .and_then(|(_, value)| match heap.object(*value) {
+            Some(RObject::Integer(v)) => v.first().copied(),
+            Some(RObject::Real(v)) => v
+                .first()
+                .copied()
+                .filter(|x| x.is_finite())
+                .map(|x| x as i32),
+            _ => None,
+        })
+        .filter(|&x| x != crate::object::NA_INTEGER)
+        .unwrap_or(0)
+}
+
 /// The control-aware real formatter: finite values render through %a
 /// for hexNumeric and %.17g for digits17 exactly as vector2buff arranges,
 /// non-finite values falling to the ordinary encoding either way.
-fn deparse_real_opts(v: f64, opts: u32) -> String {
+fn deparse_real_opts(v: f64, opts: u32, scipen: i32) -> String {
     if v.is_finite() {
         if opts & HEXNUMERIC != 0 {
             return format_hex_float(v);
@@ -301,7 +322,7 @@ fn deparse_real_opts(v: f64, opts: u32) -> String {
             return format_g17(v);
         }
     }
-    format_real_scalar_d(v, 15)
+    format_real_scalar_with_scipen(v, 15, scipen)
 }
 
 /// C99's %a hex-float rendering exactly as glibc arranges — 0x1.8p+0 for
@@ -434,7 +455,7 @@ fn deparse_int_elements(vals: &[i32], opts: u32) -> (bool, Vec<String>) {
 /// GNU's real-element lattice exactly as vector2buff arranges — the
 /// typed NA_real_ prints only when every element is missing (NaN never
 /// counting as missing), the S_compatible lattice wrapping in as.double.
-fn deparse_real_elements(vals: &[f64], opts: u32) -> (bool, Vec<String>) {
+fn deparse_real_elements(vals: &[f64], opts: u32, scipen: i32) -> (bool, Vec<String>) {
     let mut all_na = opts & KEEPNA != 0;
     if opts & KEEPNA != 0 {
         for &v in vals {
@@ -458,7 +479,7 @@ fn deparse_real_elements(vals: &[f64], opts: u32) -> (bool, Vec<String>) {
             } else if v.is_nan() {
                 "NaN".to_string()
             } else {
-                deparse_real_opts(v, opts)
+                deparse_real_opts(v, opts, scipen)
             }
         })
         .collect();
@@ -501,7 +522,11 @@ fn deparse_string_elements(
 /// partially-missing and non-finite elements render through the
 /// complex(real=, imaginary=) constructor, finite elements carrying
 /// their sign-joined digits exactly as EncodeComplex arranges.
-fn deparse_complex_elements(vals: &[crate::object::RComplex], opts: u32) -> (bool, Vec<String>) {
+fn deparse_complex_elements(
+    vals: &[crate::object::RComplex],
+    opts: u32,
+    scipen: i32,
+) -> (bool, Vec<String>) {
     let na = crate::object::NA_REAL_BITS;
     let mut all_na = opts & KEEPNA != 0;
     if opts & KEEPNA != 0 {
@@ -534,7 +559,7 @@ fn deparse_complex_elements(vals: &[crate::object::RComplex], opts: u32) -> (boo
                 } else if z.r.is_nan() {
                     "NaN".to_string()
                 } else {
-                    deparse_real_opts(z.r, opts)
+                    deparse_real_opts(z.r, opts, scipen)
                 };
                 let im = if imag_na {
                     "NA".to_string()
@@ -545,7 +570,7 @@ fn deparse_complex_elements(vals: &[crate::object::RComplex], opts: u32) -> (boo
                 } else if z.i == f64::NEG_INFINITY {
                     "-Inf".to_string()
                 } else {
-                    deparse_real_opts(z.i, opts)
+                    deparse_real_opts(z.i, opts, scipen)
                 };
                 format!("complex(real={re}, imaginary={im})")
             } else if opts & HEXNUMERIC != 0 && z.r.is_finite() && z.i.is_finite() {
@@ -555,14 +580,14 @@ fn deparse_complex_elements(vals: &[crate::object::RComplex], opts: u32) -> (boo
                 let sign = if z.i < 0.0 { "-" } else { "+" };
                 format!(
                     "{re}{sign}{}i",
-                    super::number::format_real_scalar_d(z.i.abs(), 15)
+                    format_real_scalar_with_scipen(z.i.abs(), 15, scipen)
                 )
             } else {
                 let sign = if z.i < 0.0 { "-" } else { "+" };
                 format!(
                     "{}{sign}{}i",
-                    deparse_real_opts(z.r, opts),
-                    deparse_real_opts(z.i.abs(), opts)
+                    deparse_real_opts(z.r, opts, scipen),
+                    deparse_real_opts(z.i.abs(), opts, scipen)
                 )
             }
         })
@@ -1939,7 +1964,7 @@ fn deparse_elements(
 ) -> Vec<String> {
     let opts = ctx.control;
     match heap.object(value) {
-        Some(RObject::Real(vals)) => deparse_real_elements(vals, opts).1,
+        Some(RObject::Real(vals)) => deparse_real_elements(vals, opts, deparse_scipen(heap)).1,
         Some(RObject::Integer(vals)) => deparse_int_elements(vals, opts).1,
         Some(RObject::Logical(vals)) => vals
             .iter()
@@ -1954,7 +1979,9 @@ fn deparse_elements(
             })
             .collect(),
         Some(RObject::String(vals)) => deparse_string_elements(heap, interner, vals, opts).1,
-        Some(RObject::Complex(vals)) => deparse_complex_elements(vals, opts).1,
+        Some(RObject::Complex(vals)) => {
+            deparse_complex_elements(vals, opts, deparse_scipen(heap)).1
+        }
         Some(RObject::Raw(vals)) => vals.iter().map(|v| format!("0x{v:02x}")).collect(),
         _ => Vec::new(),
     }
@@ -2129,7 +2156,7 @@ fn deparse_base(
         }
         Some(RObject::Real(vals)) if vals.len() == 1 => {
             let opts = ctx.control;
-            let (surround, parts) = deparse_real_elements(vals, opts);
+            let (surround, parts) = deparse_real_elements(vals, opts, deparse_scipen(heap));
             assemble_atomic(&parts, surround.then_some("as.double"), false)
         }
         Some(RObject::Integer(vals)) if vals.len() == 1 => {
@@ -2156,7 +2183,7 @@ fn deparse_base(
         }
         Some(RObject::Complex(vals)) if vals.len() == 1 => {
             let opts = ctx.control;
-            let (surround, parts) = deparse_complex_elements(vals, opts);
+            let (surround, parts) = deparse_complex_elements(vals, opts, deparse_scipen(heap));
             assemble_atomic(&parts, surround.then_some("as.complex"), false)
         }
         // GNU's raw lattice round-trips through as.raw(0xhh) exactly as
@@ -2181,7 +2208,7 @@ fn deparse_base(
         // exactly as GNU — each element rendering through the scalar forms.
         Some(RObject::Real(vals)) if !vals.is_empty() => {
             let opts = ctx.control;
-            let (surround, parts) = deparse_real_elements(vals, opts);
+            let (surround, parts) = deparse_real_elements(vals, opts, deparse_scipen(heap));
             assemble_atomic(&parts, surround.then_some("as.double"), true)
         }
         Some(RObject::Integer(vals)) if !vals.is_empty() => {
@@ -2218,7 +2245,7 @@ fn deparse_base(
         }
         Some(RObject::Complex(vals)) if !vals.is_empty() => {
             let opts = ctx.control;
-            let (surround, parts) = deparse_complex_elements(vals, opts);
+            let (surround, parts) = deparse_complex_elements(vals, opts, deparse_scipen(heap));
             assemble_atomic(&parts, surround.then_some("as.complex"), true)
         }
         Some(RObject::Raw(vals)) if !vals.is_empty() => {

@@ -118,12 +118,14 @@ pub fn paste_primitive(
     // never interprets argument tags as vector operands; every operand is
     // positional exactly as do_paste arranges.
     let use_sep = default_sep == " ";
-    let operands = eval_args(
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(
         heap,
         interner,
         args,
         caller_env,
         if use_sep { 4 } else { 3 },
+        &roots,
     )?;
     let items: Vec<ValueId> = match heap.object(operands[0]) {
         Some(RObject::List(items)) => items.clone(),
@@ -203,27 +205,61 @@ pub fn paste_primitive(
         return empty_result(heap, interner, &collapse);
     }
 
-    // Coerce every column before measuring exactly as GNU. Object inputs
-    // first offer as.character dispatch; unclassed inputs use the ordinary
-    // character coercion lattice. Symbols contribute their print names.
-    let mut columns: Vec<Vec<r_core::intern::InternedStr>> = Vec::new();
-    let mut has_zero_len = false;
+    let mut columns: Vec<Vec<InternedStr>> = Vec::new();
     let mut maxlen = 0usize;
     for item in items {
-        let classed = get_attrib(heap, interner, item, "class").is_some();
-        let mut coerced_value = item;
-        if classed
-            && !matches!(heap.object(item), Some(RObject::String(_)))
-            && let Some(dispatched) =
-                coerce_s3_method(heap, interner, "as.character", item, caller_env)
-        {
-            coerced_value = dispatched;
-        }
-        let mut column = if matches!(heap.object(coerced_value), Some(RObject::Symbol { .. })) {
-            let text = r_core::print::deparse(heap, interner, coerced_value);
-            vec![interner.intern_string(&text)]
-        } else {
-            strings_of_value(heap, interner, coerced_value).map_err(RSignal::from)?
+        // As in do_paste, a string is already a column, regardless of
+        // class. Other objects go through the regular as.character call.
+        let mut column = match heap.object(item) {
+            Some(RObject::String(_)) => strings_of_value(heap, interner, item)?,
+            _ if get_attrib(heap, interner, item, "class").is_some() => {
+                let value = roots.protect(evaluation::eval_call_with_values(
+                    heap,
+                    interner,
+                    caller_env,
+                    "as.character",
+                    &[item],
+                )?);
+                let Some(RObject::String(text)) = heap.object(value) else {
+                    let op = if use_sep { "paste" } else { "paste0" };
+                    return Err(EvalError::Condition(format!(
+                        "non-string argument to .Internal({op})"
+                    ))
+                    .into());
+                };
+                heap.check_allocation(text.len(), size_of::<InternedStr>())?;
+                text.clone()
+            }
+            Some(RObject::Symbol { name, .. }) => vec![interner.symbol_print_name(*name)],
+            // Preserve one label per top-level element. In particular,
+            // expressions are data, and a nested vector is not flattened.
+            Some(
+                RObject::List(_) | RObject::Expression(_) | RObject::Real(_) | RObject::Complex(_),
+            ) => coercion::character_labels(heap, interner, item)?,
+            Some(RObject::Language { .. } | RObject::Pairlist { .. }) => {
+                let value = roots.protect(coercion::coerce_character(heap, interner, item)?);
+                strings_of_value(heap, interner, value)?
+            }
+            object
+                if item == ValueId::EMPTY_ENV
+                    || matches!(object, Some(RObject::Environment { .. })) =>
+            {
+                return Err(
+                    EvalError::TypeError("environments cannot be coerced to other types").into(),
+                );
+            }
+            Some(object @ (RObject::Closure { .. } | RObject::Primitive(_))) => {
+                let ty = if matches!(object,RObject::Primitive(id) if id.is_special()) {
+                    "special"
+                } else {
+                    r_core::prim::type_name(heap, item)
+                };
+                return Err(EvalError::Condition(format!(
+                    "cannot coerce type '{ty}' to vector of type 'character'"
+                ))
+                .into());
+            }
+            _ => strings_of_value(heap, interner, item)?,
         };
         // paste deliberately renders NA_STRING as the two letters rather
         // than propagating missingness exactly as do_paste documents.
@@ -232,14 +268,11 @@ pub fn paste_primitive(
                 *element = interner.intern_string("NA");
             }
         }
-        if column.is_empty() {
-            has_zero_len = true;
+        if recycle0 && column.is_empty() {
+            return empty_result(heap, interner, &collapse);
         }
         maxlen = maxlen.max(column.len());
         columns.push(column);
-    }
-    if recycle0 && has_zero_len {
-        return empty_result(heap, interner, &collapse);
     }
     if maxlen == 0 {
         return empty_result(heap, interner, &collapse);
