@@ -47,10 +47,12 @@ async function measure(phase, action) {
   let result, error;
   try { result=action(); } catch(e) { error=String(e); }
   const elapsed=performance.now()-start, usage=process.cpuUsage(cpu);
+  // Preserve the remaining profiles and JSONL diagnostics, then fail the job.
+  if (error !== undefined) process.exitCode = 1;
   const {profile}=await post('Profiler.stop');
   const file=`${String(index++).padStart(2,'0')}-${phase}.cpuprofile`;
   writeFileSync(resolve(evidence,file),JSON.stringify(profile));
-  console.log(JSON.stringify({phase,ms:elapsed,cpu_us:usage,state:error?'error':'finished',error,result,profile:file,sampling:samplingSummary(profile)}));
+  console.log(JSON.stringify({phase,ms:elapsed,cpu_us:usage,state:error !== undefined?'error':'finished',error,result,profile:file,sampling:samplingSummary(profile)}));
 }
 await measure('instantiate',()=>{initSync({module:moduleBytes});return true;});
 const bytes=readFileSync(resolve(root,'crates/r-runtime/tests/fixtures/gnu-bytecode-calls/identity-promise.rds'));

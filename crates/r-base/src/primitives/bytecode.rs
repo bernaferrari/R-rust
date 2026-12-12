@@ -1,10 +1,6 @@
-//! GNU's byte-code introspection lattice — builtin.c's do_bodyCode and
-//! eval.c's do_disassemble. The pure world executes imported compiled
-//! closures through the source expression constant zero carries, so the
-//! bytecode object deserialized beside the closure is not executable
-//! machinery here; it is exactly the introspection record GNU keeps in
-//! the closure's body slot, and these primitives read it back with GNU's
-//! shapes and condition texts.
+//! GNU bytecode introspection. The evaluator lowers supported imported
+//! instructions independently of this record. Keep the original BCODESXP
+//! intact for bodyCode, disassembly and serialization.
 
 use super::*;
 

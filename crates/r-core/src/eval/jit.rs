@@ -11,6 +11,7 @@ use crate::intern::{SymId, SymbolInterner};
 use crate::object::RObject;
 use crate::primitive_ids::{self as ids, PrimitiveId};
 
+mod imported;
 mod scalar;
 
 pub(crate) use scalar::NumericCallback;
@@ -62,6 +63,7 @@ pub(super) struct Instruction {
 
 #[derive(Debug)]
 enum Op {
+    InvalidBytecode,
     Constant,
     Variable(SymId),
     Call {
@@ -74,6 +76,7 @@ enum Op {
 
 #[derive(Debug)]
 enum Action {
+    Promises(Box<[imported::Argument]>),
     Dispatch,
     Block(Box<[Instruction]>),
     Assign(scalar::Assignment),
@@ -292,6 +295,14 @@ pub(super) fn program(
     if jit.disable_bytecode {
         return None;
     }
+    // enableJIT(0) disables new compilation, not execution of imported code.
+    // The enclosing activation roots key and its compiled-body association.
+    if matches!(trigger, Trigger::Closure)
+        && let Some(bytecode) = heap.compiled_body(key)
+        && let Some(code) = imported::lower(heap, bytecode, body)
+    {
+        return Some(Rc::new(code));
+    }
     if let Some(code) = jit.explicit.get(&key)
         && code.source == body
     {
@@ -391,6 +402,9 @@ pub(super) fn execute(
     env: ValueId,
 ) -> EvalResult {
     match &code.op {
+        Op::InvalidBytecode => {
+            Err(EvalError::Condition("invalid byte code constant".into()).into())
+        }
         Op::Constant => {
             heap.eval.visible = true;
             Ok(code.source)
@@ -405,6 +419,14 @@ pub(super) fn execute(
                 _ => None,
             };
             match action {
+                Action::Promises(promises) if !primitive.is_some_and(imported::is_special) => {
+                    let roots = heap.eval.eval_roots.frame();
+                    roots.protect(callee);
+                    let actuals =
+                        imported::arguments(heap, names, env, promises, primitive.is_some())?;
+                    roots.protect(actuals);
+                    call(heap, names, callee, actuals, env, code.source)
+                }
                 Action::Block(steps) if primitive == Some(ids::BRACE) => {
                     let Some((last, leading)) = steps.split_last() else {
                         return Ok(ValueId::NIL);

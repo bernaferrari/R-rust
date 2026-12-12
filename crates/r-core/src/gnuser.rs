@@ -651,9 +651,9 @@ impl<'h, 'i> Writer<'h, 'i> {
                         flags |= HAS_ATTR_BIT;
                     }
                     self.out_int(flags as i32);
-                    // A deserialized compiled closure executes the source
-                    // constant in its body slot while the BCODESXP object is
-                    // retained in the compiled-body side table. GNU's BODY
+                    // A deserialized compiled closure keeps the source
+                    // expression in its body slot and the original BCODESXP
+                    // in the compiled-body side table. GNU's BODY
                     // slot is the bytecode object itself, so the wire form
                     // must prefer that association whenever it exists.
                     let bodyv = self.heap.compiled_body(current).unwrap_or(*body);
@@ -2097,8 +2097,8 @@ fn read_bytecode(
 /// Link one chain node's tail edge exactly as the node type's layout
 /// arranges — pairlist cdr, closure body, promise expression.
 fn link_chain_tail(heap: &mut Heap, node: ValueId, tail: ValueId) {
-    // GNU stores the source expression in constant zero. Imported closures
-    // execute that expression through the runtime's ordinary JIT entry point.
+    // Keep GNU's source expression (constant zero) for body() and as the
+    // evaluator fallback for instructions outside the supported subset.
     // The bytecode object itself stays associated with the closure exactly
     // as GNU's body slot arranges: compiler::disassemble reads the original
     // opcode and constant lattice back, and the collector keeps it alive
