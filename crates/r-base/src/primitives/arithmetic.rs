@@ -1021,69 +1021,40 @@ fn finalize_array_binary_result(
         return Err(EvalError::Condition("non-conformable arrays".to_string()).into());
     }
     let result_len = vector_length(heap, result).unwrap_or(0);
-    if result_len == 0 {
-        let zero_array_src = if left_dim.as_ref().is_some_and(|d| d.contains(&0)) {
-            Some(left)
-        } else if right_dim.as_ref().is_some_and(|d| d.contains(&0)) {
-            Some(right)
-        } else {
-            None
-        };
-        if let Some(src) = zero_array_src {
-            let mut out = result;
-            for aname in ["dim", "dimnames"] {
-                if let Some(av) = get_attrib(heap, interner, src, aname) {
-                    out =
-                        copy_with_attrib(heap, interner, out, aname, av).map_err(RSignal::from)?;
-                }
-            }
-            return Ok(out);
+    // A zero-length vector drops the dimensions of a non-empty array.
+    // Zero-extent arrays still carry their shape and dimension labels.
+    if let Some(dim) = left_dim.as_ref().or(right_dim.as_ref()) {
+        if result_len == 0 && !dim.contains(&0) {
+            return Ok(result);
         }
-        return Ok(result);
-    }
-    if let Some(ld) = &left_dim {
-        let prod: usize = ld.iter().map(|&x| x.max(0) as usize).product();
+        let prod: usize = dim.iter().map(|&x| x.max(0) as usize).product();
         if prod != result_len {
             return Err(EvalError::Condition(format!(
                 "dims [product {prod}] do not match the length of object [{result_len}]"
             ))
             .into());
         }
-    }
-    if let Some(rd) = &right_dim {
-        let prod: usize = rd.iter().map(|&x| x.max(0) as usize).product();
-        if prod != result_len {
-            return Err(EvalError::Condition(format!(
-                "dims [product {prod}] do not match the length of object [{result_len}]"
-            ))
-            .into());
-        }
-    }
-    let mut out = result;
-    if left_dim.is_some() || right_dim.is_some() {
-        let src = if left_dim.is_some() { left } else { right };
-        for aname in ["dim", "dimnames"] {
-            if let Some(av) = get_attrib(heap, interner, src, aname) {
-                out = copy_with_attrib(heap, interner, out, aname, av).map_err(RSignal::from)?;
+        let mut out = result;
+        for name in ["dim", "dimnames"] {
+            if let Some(value) = get_attrib(heap, interner, left, name)
+                .or_else(|| get_attrib(heap, interner, right, name))
+            {
+                out = copy_with_attrib(heap, interner, out, name, value).map_err(RSignal::from)?;
             }
         }
         return Ok(out);
     }
-    // GNU relop.c / logic.c only copy `names` (never `class` or other
-    // attributes like POSIXct/Date class) when neither operand has `dim`.
-    let left_len = vector_length(heap, left).unwrap_or(0);
-    let right_len = vector_length(heap, right).unwrap_or(0);
-    let name_src = if left_len >= right_len { left } else { right };
-    if let Some(names) = get_attrib(heap, interner, name_src, "names") {
-        let names = if let Some(RObject::String(vals)) = heap.object(names)
-            && vals.len() > result_len
+
+    // GNU logic.c and relop.c use the first names vector that fits the
+    // result, including explicit character(0) on an empty operand.
+    let mut out = result;
+    for operand in [left, right] {
+        if let Some(names) = get_attrib(heap, interner, operand, "names")
+            && vector_length(heap, names) == Some(result_len)
         {
-            let truncated: Vec<_> = vals.iter().take(result_len).copied().collect();
-            heap.alloc(RObject::String(truncated))
-        } else {
-            names
-        };
-        out = copy_with_attrib(heap, interner, out, "names", names).map_err(RSignal::from)?;
+            out = copy_with_attrib(heap, interner, out, "names", names).map_err(RSignal::from)?;
+            break;
+        }
     }
     Ok(out)
 }

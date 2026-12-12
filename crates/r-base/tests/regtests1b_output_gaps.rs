@@ -119,3 +119,61 @@ fn external_pointers_print_pointer_shells() {
         "unexpected external pointer rendering: {output:?}"
     );
 }
+
+#[test]
+fn replacement_uses_symbol_print_names_except_on_environments() {
+    Session::new()
+        .eval_script(
+            r#"
+        x <- c(a=2, b=3)
+        x[[quote(b)]] <- pi
+        x[[quote(new)]] <- 7
+        stopifnot(identical(x, c(a=2, b=pi, new=7)))
+        y <- list(foo=1, bar=2)
+        y[[quote(foo)]] <- NULL
+        stopifnot(identical(y, list(bar=2)))
+        y[[quote(bar)]] <- NULL
+        stopifnot(identical(names(y), character()))
+        e <- new.env()
+        msg <- tryCatch({e[[quote(x)]] <- 3}, error=conditionMessage)
+        stopifnot(identical(msg, "wrong args for environment subassignment"))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn non_syntactic_attribute_tags_round_trip_as_data() {
+    Session::new()
+        .eval_script(
+            r#"
+        for (n in c("Object created", "next", "a`b", "a\\b", "a\"b")) {
+            x <- 4
+            attr(x, n) <- "today"
+            stopifnot(identical(eval(parse(text=deparse(x))), x))
+        }
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn logic_and_comparisons_keep_the_first_matching_labels() {
+    Session::new()
+        .eval_script(
+            r#"
+        x <- c(a=TRUE,b=FALSE)
+        y <- c(d=TRUE,e=FALSE)
+        z <- unname(x)
+        m <- matrix(x, dimnames=list(names(x), NULL))
+        for (f in list(`&`, `|`, `==`, `!=`)) {
+            stopifnot(identical(names(f(z,x)),names(x)),
+                      identical(names(f(y,x)),names(y)),
+                      is.null(names(f(z,x[1]))),
+                      identical(names(f(logical(),setNames(logical(),character()))),character()),
+                      identical(dimnames(f(matrix(z),m)),dimnames(m)))
+        }
+    "#,
+        )
+        .unwrap();
+}

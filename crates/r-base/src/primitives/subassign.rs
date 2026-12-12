@@ -836,6 +836,17 @@ pub fn subset2_assign_primitive(
     let object = force_if_promise(heap, interner, operands[0])?;
     let value = force_if_promise(heap, interner, *operands.last().unwrap())?;
     let mut index = force_if_promise(heap, interner, operands[1])?;
+    // A symbol selects by its print name for [[<- (PR 17314). Normalize
+    // before resolving the slot so atomic replacement uses the same name.
+    if operands.len() == 3
+        && let Some(RObject::Symbol { name, .. }) = heap.object(index)
+    {
+        if matches!(heap.object(object), Some(RObject::Environment { .. })) {
+            return Err(EvalError::TypeError("wrong args for environment subassignment").into());
+        }
+        let text = interner.symbol_name(*name).to_owned();
+        index = heap.alloc(RObject::String(vec![interner.intern_string(&text)]));
+    }
     if operands.len() > 3 {
         let dims: Vec<usize> = match get_attrib(heap, interner, object, "dim") {
             Some(dim) => match heap.object(dim) {
@@ -1025,14 +1036,11 @@ pub fn subset2_assign_primitive(
     if let Some(RObject::List(items)) = heap.object(object) {
         let items = items.clone();
         let empty_id = interner.intern_string("");
-        let mut names: Vec<r_core::intern::InternedStr> =
-            match get_attrib(heap, interner, object, "names").and_then(|id| match heap.object(id) {
-                Some(RObject::String(entries)) => Some(entries.clone()),
-                _ => None,
-            }) {
-                Some(n) => n,
-                None => vec![empty_id; items.len()],
-            };
+        let source_names = get_attrib(heap, interner, object, "names");
+        let mut names = match source_names.and_then(|id| heap.object(id)) {
+            Some(RObject::String(entries)) => entries.clone(),
+            _ => vec![empty_id; items.len()],
+        };
         if names.len() < items.len() {
             names.resize(items.len(), empty_id);
         }
@@ -1094,10 +1102,9 @@ pub fn subset2_assign_primitive(
             }
         }
         let result = heap.alloc(RObject::List(new_items));
-        // GNU's attribute preservation exactly — the whole chain rides
-        // the replacement untouched, names rebuilt from the element
-        // lattice exactly as the arrangement arranges.
-        let has_names = names.iter().any(|n| !interner.string_bytes(*n).is_empty());
+        // Deleting the final named element retains names=character(0).
+        let has_names =
+            source_names.is_some() || names.iter().any(|n| !interner.string_bytes(*n).is_empty());
         let names_vec = if has_names {
             Some(heap.alloc(RObject::String(names)))
         } else {

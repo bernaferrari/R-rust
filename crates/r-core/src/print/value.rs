@@ -1329,6 +1329,7 @@ fn format_attribute_blocks_in_context(
             "names" | "dim" | "dimnames" | "comment" | "srcref" | "wholeSrcref" | "srcfile"
         ) || (factor && matches!(name.as_str(), "class" | "levels"));
         if !consumed && !name.is_empty() {
+            let name = deparse_name(&name);
             let label = format!("{inherited}attr(,\"{name}\")");
             out.push('\n');
             out.push_str(&label);

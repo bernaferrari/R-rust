@@ -1504,7 +1504,13 @@ fn deparse_attributed(
             continue;
         }
         let rendered = deparse_at_depth(ctx, heap, interner, *attr_value, depth + 1);
-        parts.push(format!("{name} = {rendered}"));
+        // Attribute tags use string literals for non-syntactic names,
+        // even when ordinary symbols are printed with backticks.
+        if is_syntactic_name(name) {
+            parts.push(format!("{name} = {rendered}"));
+        } else {
+            parts.push(format!(r#""{}" = {rendered}"#, deparse_escape_string(name)));
+        }
     }
     format!("structure({})", parts.join(", "))
 }
