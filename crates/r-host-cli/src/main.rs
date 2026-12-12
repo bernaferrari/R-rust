@@ -8,11 +8,7 @@
 use anyhow::Result;
 use r_runtime::embed::CancellationToken;
 
-/// The evaluation backend the REPL runs on — the pure-Rust
-/// generational-heap world by default, the migration's first consumer
-/// cutover. The legacy SEXP world remains available behind
-/// Command-line session over the pure world. The legacy engine opt-in was
-/// retired with the consumer migrations: PureSession is the only world.
+/// Desktop sessions opt into host process capabilities at startup.
 struct CliSession {
     session: r_runtime::embed::PureSession,
 }
@@ -40,46 +36,72 @@ impl CliSession {
     }
 }
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::sync::{
-    LazyLock,
-    atomic::{AtomicBool, Ordering},
-};
-/// Set when SIGINT has been delivered and not yet consumed by the REPL loop.
-static SIGINT_FLAG: AtomicBool = AtomicBool::new(false);
-/// Whether the desktop host is reading and writing to a terminal.
-static INTERACTIVE: AtomicBool = AtomicBool::new(false);
-/// True while user code is being evaluated, so a SIGINT cancels the
-/// evaluation instead of redrawing the prompt.
-static EVAL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-/// The token passed to the running evaluation, observed by the signal handler.
-static EVAL_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
-extern "C" fn handle_sigint(_sig: i32) {
-    SIGINT_FLAG.store(true, Ordering::Relaxed);
-    if EVAL_IN_PROGRESS.load(Ordering::Relaxed) {
-        // Cooperatively cancel the running evaluation; the evaluator observes
-        // the token at its next safe point.
-        EVAL_TOKEN.cancel();
-    } else if INTERACTIVE.load(Ordering::Relaxed) {
-        // At the prompt: abandon the pending input and draw a fresh prompt.
-        // Only async-signal-safe calls here; write(2) qualifies, stdio does not.
-        // The tty driver has already flushed the pending input queue.
-        let prompt = b"\n> ";
-        #[cfg(windows)]
-        let count = prompt.len() as libc::c_uint;
-        #[cfg(not(windows))]
-        let count = prompt.len();
-        unsafe {
-            libc::write(1, prompt.as_ptr().cast(), count);
-        }
-    }
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Reading,
+    Interrupted,
+    Evaluating(CancellationToken),
 }
 
-fn install_sigint_handler() {
-    unsafe {
-        libc::signal(
-            libc::SIGINT,
-            handle_sigint as *const () as libc::sighandler_t,
-        );
+#[derive(Default)]
+struct Interrupts(Mutex<Phase>);
+
+impl Interrupts {
+    // Serialize cancellation with the handoff between the prompt and evaluation.
+    // Each command owns its token so a late cancellation cannot affect the next.
+    fn interrupt(&self) -> bool {
+        let mut phase = self.0.lock().unwrap();
+        if let Phase::Evaluating(token) = &*phase {
+            token.cancel();
+            false
+        } else {
+            *phase = Phase::Interrupted;
+            true
+        }
+    }
+
+    fn take_interrupted(&self) -> bool {
+        matches!(
+            std::mem::take(&mut *self.0.lock().unwrap()),
+            Phase::Interrupted
+        )
+    }
+
+    fn begin(&self) -> Option<CancellationToken> {
+        let mut phase = self.0.lock().unwrap();
+        if matches!(*phase, Phase::Interrupted) {
+            *phase = Phase::Reading;
+            return None;
+        }
+        let token = CancellationToken::new();
+        *phase = Phase::Evaluating(token.clone());
+        Some(token)
+    }
+
+    fn finish(&self) {
+        *self.0.lock().unwrap() = Phase::Reading;
+    }
+
+    fn install(interactive: bool) -> Result<Arc<Self>> {
+        let state = Arc::new(Self::default());
+        #[cfg(any(unix, windows))]
+        {
+            let handler = Arc::clone(&state);
+            // ctrlc runs this callback on its own thread, outside the OS
+            // signal handler. Writing and flushing the prompt is safe here.
+            ctrlc::set_handler(move || {
+                if handler.interrupt() && interactive {
+                    let mut out = io::stdout().lock();
+                    let _ = out.write_all(b"\n> ").and_then(|()| out.flush());
+                }
+            })?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = interactive;
+        Ok(state)
     }
 }
 
@@ -452,14 +474,13 @@ fn r_string_literal(s: &str) -> String {
 
 fn main() -> Result<()> {
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    INTERACTIVE.store(interactive, Ordering::Relaxed);
     if interactive {
         println!("rport R interpreter (desktop host)");
         println!("Type R expressions. Enter 'q()' or Ctrl-D to quit.");
         println!("Ctrl-C clears the current line or cancels the running evaluation.\n");
     }
 
-    install_sigint_handler();
+    let interrupts = Interrupts::install(interactive)?;
 
     let mut session = CliSession::new().map_err(|e| anyhow::anyhow!(e))?;
 
@@ -474,6 +495,9 @@ fn main() -> Result<()> {
     let mut pending = String::new();
 
     loop {
+        if interrupts.take_interrupted() {
+            pending.clear();
+        }
         let prompt = if pending.is_empty() {
             format!("[{line_num}]> ")
         } else {
@@ -483,7 +507,6 @@ fn main() -> Result<()> {
             print!("{prompt}");
             io::stdout().flush()?;
         }
-        SIGINT_FLAG.store(false, Ordering::Relaxed);
 
         let line = match read_input(interactive, &prompt, &pending, &mut |prefix: &str| {
             // The CLI degrades to static completions on error.
@@ -510,7 +533,7 @@ fn main() -> Result<()> {
         // A SIGINT while blocked at the prompt already redrew the prompt and
         // the tty flushed the queued input, so the line read here (if any) was
         // typed afterwards; process it as fresh input.
-        if SIGINT_FLAG.swap(false, Ordering::Relaxed) {
+        if interrupts.take_interrupted() {
             pending.clear();
             if line.trim().is_empty() {
                 continue;
@@ -543,10 +566,11 @@ fn main() -> Result<()> {
             break;
         }
 
-        EVAL_TOKEN.reset();
-        EVAL_IN_PROGRESS.store(true, Ordering::Relaxed);
-        let result = session.eval_cancellable(&command, &EVAL_TOKEN);
-        EVAL_IN_PROGRESS.store(false, Ordering::Relaxed);
+        let Some(token) = interrupts.begin() else {
+            continue;
+        };
+        let result = session.eval_cancellable(&command, &token);
+        interrupts.finish();
 
         if !result? && !interactive {
             session.close();
@@ -574,6 +598,23 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupts_are_consumed_at_the_prompt_or_bound_to_one_command() {
+        let state = Interrupts::default();
+        assert!(state.interrupt());
+        assert!(state.take_interrupted());
+        assert!(!state.take_interrupted());
+        assert!(state.interrupt());
+        assert!(state.begin().is_none());
+        let first = state.begin().unwrap();
+        assert!(!state.interrupt());
+        assert!(first.is_cancelled());
+        state.finish();
+        let next = state.begin().unwrap();
+        assert!(!next.is_cancelled());
+        state.finish();
+    }
 
     #[test]
     fn completion_prefix_takes_trailing_identifier_run() {
