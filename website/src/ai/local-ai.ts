@@ -42,7 +42,54 @@ export function normalizeOllamaUrl(value: string): string {
       "Ollama URL must use http(s) on localhost, 127.0.0.1, or [::1], without a path or credentials."
     )
   }
-  return parsed.toString().replace(/\/$/, "")
+  return parsed.origin
+}
+
+const localRequest = {
+  credentials: "omit",
+  redirect: "error",
+  referrerPolicy: "no-referrer",
+  cache: "no-store",
+} as const satisfies RequestInit
+
+// Cloud tags include both ":cloud" and sized tags such as ":120b-cloud".
+// Check the advertised model as well as its label, since labels can be aliases.
+function cloudModel(name: string): boolean {
+  return /(?:^|[:-])cloud(?::[^:]*)?$/i.test(name.trim())
+}
+
+function hasRemoteMetadata(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false
+  const data = value as Record<string, unknown>
+  return Boolean(
+    data.remote_host || data.remote_model || data.remote || data.cloud
+  )
+}
+
+function localModelNames(data: unknown): string[] {
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("models" in data) ||
+    !Array.isArray(data.models)
+  )
+    throw new Error("Ollama returned an invalid model list.")
+
+  // A conflicting entry must not make a remote alias selectable, in either order.
+  const models = new Map<string, boolean>()
+  for (const entry of data.models) {
+    if (typeof entry?.name !== "string") continue
+    const name = entry.name.trim()
+    if (!name || models.get(name) === false) continue
+    const local =
+      !cloudModel(name) &&
+      (entry.model == null ||
+        (typeof entry.model === "string" && !cloudModel(entry.model))) &&
+      !hasRemoteMetadata(entry) &&
+      !hasRemoteMetadata(entry.details)
+    models.set(name, local)
+  }
+  return [...models].filter(([, local]) => local).map(([name]) => name)
 }
 
 export async function listOllamaModels(
@@ -50,14 +97,12 @@ export async function listOllamaModels(
   signal?: AbortSignal
 ): Promise<string[]> {
   const response = await fetch(`${normalizeOllamaUrl(baseUrl)}/api/tags`, {
+    ...localRequest,
     signal,
   })
   if (!response.ok)
     throw new Error(`Ollama returned ${response.status} while listing models.`)
-  const data = (await response.json()) as { models?: Array<{ name?: string }> }
-  return (data.models ?? [])
-    .map((model) => model.name)
-    .filter((name): name is string => Boolean(name))
+  return localModelNames(await response.json())
 }
 
 export async function chatWithOllama(
@@ -66,13 +111,23 @@ export async function chatWithOllama(
   prompt: string,
   signal?: AbortSignal
 ): Promise<string> {
-  if (!model.trim()) throw new Error("Choose an Ollama model first.")
-  const response = await fetch(`${normalizeOllamaUrl(baseUrl)}/api/chat`, {
+  const selected = model.trim()
+  if (!selected) throw new Error("Choose an Ollama model first.")
+  const origin = normalizeOllamaUrl(baseUrl)
+  // The URL or the model behind an alias may have changed since Connect.
+  if (
+    cloudModel(selected) ||
+    !(await listOllamaModels(origin, signal)).includes(selected)
+  )
+    throw new Error("Reconnect and choose a locally installed Ollama model.")
+  signal?.throwIfAborted()
+  const response = await fetch(`${origin}/api/chat`, {
+    ...localRequest,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal,
     body: JSON.stringify({
-      model: model.trim(),
+      model: selected,
       stream: false,
       messages: [
         { role: "system", content: LOCAL_R_SYSTEM_PROMPT },

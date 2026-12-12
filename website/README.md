@@ -18,7 +18,21 @@ Run `pnpm build:runtime` again after changing Rust code. It builds the web packa
 
 To use a prebuilt package, set `RPORT_WASM_PKG` to the output directory from `wasm-pack --target web`. Include the JavaScript, Wasm binary, and both TypeScript declaration files. Preparation rejects Node bindings and binaries without the 256 MiB memory ceiling before copying files.
 
-The browser model in Local AI loads only after the user requests it and requires WebGPU. Ollama is optional; run it locally and allow this site's origin with `OLLAMA_ORIGINS` if the browser blocks localhost requests.
+## Local AI
+
+Drafting is optional. Run Ollama on your computer with a local model installed.
+Open **Local AI**, choose **Connect**, then select a model. If the browser blocks
+the connection, allow this site’s exact origin with `OLLAMA_ORIGINS`. The
+default endpoint is `http://localhost:11434`. You can also use `127.0.0.1`
+or `[::1]` with HTTP or HTTPS.
+
+**Connect** reads the model list. **Draft code** checks that list again before
+sending the drafting instructions and up to 12,000 characters of your prompt
+to the selected local endpoint. The browser omits credentials and refuses
+redirects. Rove excludes models with Ollama cloud tags or remote metadata.
+Use a local service you trust, since the browser cannot verify how a service
+handles requests behind a local address. Review and edit the returned R code
+before choosing **Run in playground**.
 
 ## Browser distribution
 
@@ -60,15 +74,10 @@ Prerequisites for `build:runtime`: Rust nightly-2026-08-25 with `rust-src` and
 The website uses CPU Vello rendering in an isolated worker. The separate optional
 GPU package exposes direct canvas and native window presentation; see
 [`r-device-vello-gpu`](../crates/r-device-vello-gpu/README.md).
-The AI model is downloaded only after **Load model**. Its weights are separate
-from the R Wasm download. Browser model support depends on WebGPU and available
-memory; Ollama provides another local inference path.
 
-Production output is `dist/`; serve it over HTTPS with `application/wasm` for Wasm
-files and gzip or Brotli enabled. No server-side compute or API key is required.
-The browser AI smoke was independently exercised with genuine model weights in
-Chrome, followed by execution and rendering of the generated R code. Ordinary
-CI tests mock Ollama's HTTP response to keep that contract deterministic.
+Production output is `dist/`. Serve it over HTTPS with `application/wasm` for Wasm
+files and gzip or Brotli enabled. The static site has no hosted drafting route
+and requires no API key. CI mocks Ollama’s HTTP responses.
 
 ## Focused pages and search metadata
 

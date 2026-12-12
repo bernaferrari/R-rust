@@ -183,11 +183,11 @@ check actual pixels, explicit faces, title fitting, axes, and record/replay.
 
 ## Web showcase
 
-The [Rove website](../website/README.md) includes sixteen editable examples, real
-Wasm execution in a worker, PNG export, and a local AI demo using browser WebGPU
-models or an optional Ollama endpoint. Browser weights load on explicit request;
-generated code remains editable before execution. The page is prerendered and
-hydrates into a playground. No sharing feature is enabled.
+The [Rove website](../website/README.md) includes editable examples, Wasm
+execution in a worker, PNG export and optional R code drafting through Ollama
+on the user's computer. Users review and edit drafts before opening them in the
+playground. The page is prerendered and hydrates into a playground. No sharing
+feature is enabled.
 
 Browser testing exposed and fixed two runtime issues: random-seed bootstrapping
 now uses browser entropy instead of unsupported native time/process APIs, and
