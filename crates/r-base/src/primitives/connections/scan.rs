@@ -2,8 +2,6 @@
 use super::*;
 use r_core::intern::EncMark;
 use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
-use std::iter::Peekable;
-use std::str::Chars;
 
 struct Syntax {
     sep: Option<char>,
@@ -14,7 +12,7 @@ struct Syntax {
     skip_blank: bool,
 }
 
-fn escaped(chars: &mut Peekable<Chars<'_>>) -> char {
+fn escaped(chars: &mut Input<'_>) -> char {
     match chars.next() {
         Some('n') => '\n',
         Some('t') => '\t',
@@ -45,10 +43,10 @@ impl Syntax {
     // closing quote also finishes the field immediately.
     fn record(
         &self,
-        chars: &mut Peekable<Chars<'_>>,
+        chars: &mut Input<'_>,
         offset: usize,
         mut emit: impl FnMut(&str) -> Result<bool, EvalError>,
-    ) -> Result<(), EvalError> {
+    ) -> Result<bool, EvalError> {
         let mut fields = 0;
         let mut field = String::new();
         let mut quoted = None;
@@ -61,22 +59,21 @@ impl Syntax {
             }
             if let Some(q) = quoted {
                 if ch == q {
-                    if delimited && chars.peek() == Some(&q) {
+                    if delimited && chars.peek() == Some(q) {
                         chars.next();
                         field.push(q);
                     } else {
                         quoted = None;
                         if !delimited {
                             if emit(&field)? {
-                                chars.find(|&c| c == '\n');
-                                return Ok(());
+                                return Ok(true);
                             }
                             fields += 1;
                             field.clear();
                             started = false;
                         }
                     }
-                } else if !self.escapes && ch == '\\' && chars.peek() == Some(&q) {
+                } else if !self.escapes && ch == '\\' && chars.peek() == Some(q) {
                     chars.next();
                     field.push(q);
                 } else {
@@ -96,8 +93,7 @@ impl Syntax {
                 if delimited || started {
                     field.truncate(keep);
                     if emit(&field)? {
-                        chars.find(|&c| c == '\n');
-                        return Ok(());
+                        return Ok(true);
                     }
                     fields += 1;
                     field.clear();
@@ -125,7 +121,7 @@ impl Syntax {
             field.truncate(keep);
             emit(&field)?;
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -251,75 +247,169 @@ fn template(heap: &Heap, what: ValueId) -> Result<RObject, EvalError> {
     })
 }
 
-fn source(
+// Keep the undecoded suffix borrowed so a bounded scan can commit its
+// exact byte position without decoding the rest of an open connection.
+#[derive(Clone)]
+struct Input<'a> {
+    bytes: &'a [u8],
+    latin1: bool,
+    skip_nul: bool,
+    pending: std::vec::IntoIter<char>,
+    lookahead: bool,
+}
+
+impl Input<'_> {
+    fn peek(&self) -> Option<char> {
+        self.clone().next()
+    }
+
+    // In whitespace mode fillBuffer reads trailing blanks and at most
+    // one end of line. The next nonblank character remains available.
+    fn finish_field(&mut self, syntax: &Syntax) {
+        if syntax.sep.is_some() {
+            return;
+        }
+        while matches!(self.peek(), Some(' ' | '\t')) {
+            self.next();
+        }
+        if let Some(ch) = self.peek() {
+            if Some(ch) == syntax.comment {
+                self.find(|&c| c == '\n');
+            } else if ch == '\n' {
+                self.next();
+            } else {
+                self.lookahead = !self.bytes.is_empty();
+            }
+        }
+    }
+}
+
+impl Iterator for Input<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        if let Some(c) = self.pending.next() {
+            return Some(c);
+        }
+        if self.skip_nul {
+            while let Some(rest) = self.bytes.strip_prefix(&[0]) {
+                self.bytes = rest;
+            }
+        }
+        let (&first, rest) = self.bytes.split_first()?;
+        if first == b'\r' {
+            self.bytes = rest.strip_prefix(b"\n").unwrap_or(rest);
+            return Some('\n');
+        }
+        if first.is_ascii() || self.latin1 {
+            self.bytes = rest;
+            if (0x80..=0x9f).contains(&first) {
+                self.pending = r_core::intern::latin1_bytes_text(&[first])
+                    .chars()
+                    .collect::<Vec<_>>()
+                    .into_iter();
+                return self.pending.next();
+            }
+            return Some(char::from(first));
+        }
+        // Inspect at most one code point. An invalid sequence consumes
+        // exactly the bytes replaced by String::from_utf8_lossy.
+        let chunk = self.bytes[..self.bytes.len().min(4)].utf8_chunks().next()?;
+        if let Some(c) = chunk.valid().chars().next() {
+            self.bytes = &self.bytes[c.len_utf8()..];
+            Some(c)
+        } else {
+            self.bytes = &self.bytes[chunk.invalid().len()..];
+            Some(char::REPLACEMENT_CHARACTER)
+        }
+    }
+}
+
+fn with_source(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     bound: &[Option<ValueId>],
     skip: usize,
     nlines: usize,
-) -> Result<String, RSignal> {
+    scan: impl FnOnce(&Heap, &mut SymbolInterner, &mut Input<'_>) -> Result<(), RSignal>,
+) -> Result<(), RSignal> {
+    let text = bound[20].filter(|v| *v != ValueId::NIL);
     let encoding = bound[18]
         .and_then(|id| string_operand(heap, interner, id))
         .unwrap_or_default();
-    let mut content = if let Some(text) = bound[20].filter(|v| *v != ValueId::NIL) {
+    let latin1 = match encoding.to_ascii_lowercase().as_str() {
+        _ if text.is_some() => false,
+        "latin1" | "iso-8859-1" => true,
+        "" | "native.enc" | "utf-8" | "utf8" | "utf-8-bom" => false,
+        _ => return Err(EvalError::TypeError("invalid connection").into()),
+    };
+    let skip_nul = bound[21].is_some_and(|id| logical_scalar(heap, id));
+    let consume = |heap: &Heap,
+                   interner: &mut SymbolInterner,
+                   bytes: &[u8],
+                   cursor: &mut usize,
+                   prefix: Option<char>| {
+        let start = (*cursor).min(bytes.len());
+        let rest = &bytes[start..];
+        let skipped: usize = text_line_records(rest).take(skip).map(|(_, n)| n).sum();
+        let rest = &rest[skipped..];
+        let len = if nlines == 0 {
+            rest.len()
+        } else {
+            text_line_records(rest).take(nlines).map(|(_, n)| n).sum()
+        };
+        let mut input = Input {
+            bytes: &rest[..len],
+            latin1,
+            skip_nul,
+            pending: prefix
+                .filter(|_| skip == 0)
+                .into_iter()
+                .collect::<Vec<_>>()
+                .into_iter(),
+            lookahead: false,
+        };
+        if start + skipped == 0 && !latin1 {
+            input.bytes = input
+                .bytes
+                .strip_prefix(b"\xef\xbb\xbf")
+                .unwrap_or(input.bytes);
+        }
+        let result = scan(heap, interner, &mut input);
+        *cursor = start + skipped + (len - input.bytes.len());
+        (result, input.lookahead)
+    };
+    if let Some(text) = text {
         let mut joined = string_vec(heap, interner, text).join("\n");
         joined.push('\n');
-        joined
-    } else {
-        let file = bound[0].ok_or(EvalError::TypeError("scan requires a file"))?;
-        let bytes = if is_connection(heap, file) {
-            ensure_file_read_open(heap, file)?;
-            with_conn(heap, file, |state| {
-                if !state.open || !state.readable {
-                    return None;
-                }
-                state.begin_read();
-                let start = state.cursor.min(state.read_buf.len());
-                let rest = &state.read_buf[start..];
-                let consumed = if nlines == 0 {
-                    rest.len()
-                } else {
-                    rest.iter()
-                        .enumerate()
-                        .filter(|(_, b)| **b == b'\n')
-                        .nth(skip.saturating_add(nlines) - 1)
-                        .map_or(rest.len(), |(i, _)| i + 1)
-                };
-                state.cursor = start + consumed;
-                Some(rest[..consumed].to_vec())
-            })
-            .flatten()
-            .ok_or(EvalError::TypeError("invalid connection"))?
-        } else {
-            let path = string_operand(heap, interner, file).unwrap_or_default();
-            r_core::vfile::read_file(heap, &path)
-                .map_err(|e| EvalError::Condition(format!("cannot open file: {e}")))?
-        };
-        match encoding.to_ascii_lowercase().as_str() {
-            "latin1" | "iso-8859-1" => r_core::intern::latin1_bytes_text(&bytes),
-            "" | "native.enc" | "utf-8" | "utf8" | "utf-8-bom" => {
-                String::from_utf8_lossy(&bytes).into_owned()
+        return consume(heap, interner, joined.as_bytes(), &mut 0, None).0;
+    }
+    let file = bound[0].ok_or(EvalError::TypeError("scan requires a file"))?;
+    if is_connection(heap, file) {
+        ensure_file_read_open(heap, file)?;
+        with_conn(heap, file, |state| {
+            if !state.open || !state.readable {
+                return Err(EvalError::TypeError("invalid connection").into());
             }
-            _ => return Err(EvalError::TypeError("invalid connection").into()),
-        }
-    };
-    if content.starts_with('\u{feff}') {
-        content.remove(0);
+            state.begin_read();
+            let prefix = state.take_scan_prefix();
+            let start = state.cursor;
+            let (result, lookahead) =
+                consume(heap, interner, &state.read_buf, &mut state.cursor, prefix);
+            if lookahead {
+                state.positions.scan_lookahead = Some(state.cursor);
+                state.cursor += 1;
+            }
+            state.finish_text_read(start);
+            result
+        })
+        .ok_or(EvalError::TypeError("invalid connection"))?
+    } else {
+        let path = string_operand(heap, interner, file).unwrap_or_default();
+        let bytes = r_core::vfile::read_file(heap, &path)
+            .map_err(|e| EvalError::Condition(format!("cannot open file: {e}")))?;
+        consume(heap, interner, &bytes, &mut 0, None).0
     }
-    if bound[21].is_some_and(|id| logical_scalar(heap, id)) {
-        content.retain(|c| c != '\0');
-    }
-    if content.contains('\r') {
-        content = content.replace("\r\n", "\n").replace('\r', "\n");
-    }
-    if skip != 0 || nlines != 0 {
-        content = content
-            .split_inclusive('\n')
-            .skip(skip)
-            .take(if nlines == 0 { usize::MAX } else { nlines })
-            .collect();
-    }
-    Ok(content)
 }
 
 pub fn scan_primitive(
@@ -360,7 +450,20 @@ pub fn scan_primitive(
     )?;
     let count =
         |id: Option<ValueId>| id.map_or(0, |v| coercion::first_as_integer(heap, v).max(0) as usize);
-    let max = count(bound[2].or(bound[3]));
+    if bound[2].is_some() && bound[3].is_some() {
+        return Err(
+            EvalError::Condition("either specify 'nmax' or 'n', but not both.".into()).into(),
+        );
+    }
+    let max = if bound[3].is_some() {
+        count(bound[3])
+            / bound[1]
+                .and_then(|v| vector_length(heap, v))
+                .unwrap_or(1)
+                .max(1)
+    } else {
+        count(bound[2])
+    };
     let skip = count(bound[7]);
     let nlines = count(bound[8]);
     let what = bound[1].unwrap_or(ValueId::NIL);
@@ -419,52 +522,68 @@ pub fn scan_primitive(
     let fill = flag(11, false);
     let quiet = flag(13, false);
     let multiline = flag(15, true);
-    let content = source(heap, interner, &bound, skip, nlines)?;
-    let mut chars = content.chars().peekable();
     let mut row = 0usize;
-    let mut column = 0;
-    let mut line = 0;
-    while chars.peek().is_some() {
-        line += 1;
-        // Feed each field directly into its typed column. A single long
-        // line must not allocate a second vector of temporary strings.
-        syntax.record(&mut chars, column, |field| {
-            if column == 0 {
-                heap.check_allocation(
-                    (row + 1).saturating_mul(width),
-                    std::mem::size_of::<RComplex>(),
-                )?;
+    with_source(
+        heap,
+        interner,
+        &bound,
+        skip,
+        nlines,
+        |heap, interner, chars| {
+            let mut column = 0;
+            let mut line = 0;
+            while chars.peek().is_some() {
+                line += 1;
+                // Feed each field directly into its typed column. A single long
+                // line must not allocate a second vector of temporary strings.
+                let mid_line = syntax.record(chars, column, |field| {
+                    if column == 0 {
+                        heap.check_allocation(
+                            (row + 1).saturating_mul(width),
+                            std::mem::size_of::<RComplex>(),
+                        )?;
+                    }
+                    conversion.push(interner, &mut columns[column], field)?;
+                    column += 1;
+                    if column == width {
+                        row += 1;
+                        column = 0;
+                        // GNU applies nmax to lists only at a line boundary.
+                        return Ok(flush || (!records && max != 0 && row == max));
+                    }
+                    Ok(false)
+                })?;
+                let at_limit = max != 0 && row >= max;
+                if mid_line {
+                    if !records && at_limit {
+                        chars.finish_field(&syntax);
+                    } else {
+                        chars.find(|&c| c == '\n');
+                    }
+                }
+                if at_limit && (!fill || column == 0) {
+                    break;
+                }
+                if column != 0 && (fill || !multiline || chars.peek().is_none()) {
+                    if !fill && !multiline {
+                        return Err(EvalError::Condition(format!(
+                            "line {line} did not have {width} elements"
+                        ))
+                        .into());
+                    }
+                    for col in &mut columns[column..] {
+                        conversion.push(interner, col, "")?;
+                    }
+                    column = 0;
+                    row += 1;
+                    if max != 0 && row >= max {
+                        break;
+                    }
+                }
             }
-            conversion.push(interner, &mut columns[column], field)?;
-            column += 1;
-            if column == width {
-                row += 1;
-                column = 0;
-                // GNU applies nmax to lists only at a line boundary.
-                return Ok(flush || (!records && max != 0 && row == max));
-            }
-            Ok(false)
-        })?;
-        if max != 0 && row >= max {
-            break;
-        }
-        if column != 0 && (fill || !multiline || chars.peek().is_none()) {
-            if !fill && !multiline {
-                return Err(EvalError::Condition(format!(
-                    "line {line} did not have {width} elements"
-                ))
-                .into());
-            }
-            for col in &mut columns[column..] {
-                conversion.push(interner, col, "")?;
-            }
-            column = 0;
-            row += 1;
-            if max != 0 && row >= max {
-                break;
-            }
-        }
-    }
+            Ok(())
+        },
+    )?;
     if !quiet {
         let noun = if records { "record" } else { "item" };
         let plural = if row == 1 { "" } else { "s" };

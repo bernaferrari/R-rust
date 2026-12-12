@@ -3476,6 +3476,9 @@ fn call_primitive_cold(
                     values.push(forced);
                 }
                 return match (registration.package, registration.symbol) {
+                    ("stats", symbol @ ("logit_link" | "logit_linkinv" | "logit_mu_eta")) => {
+                        foreign::logit(heap, interner, symbol, &values)
+                    }
                     ("stats", "Cdist") => foreign::cdist(heap, interner, &values, caller_env),
                     ("stats", "Burg" | "acf") => {
                         for v in &mut values {
@@ -3728,6 +3731,9 @@ fn call_primitive_cold(
                     }
                     ("tools", "Rsha256") if values.len() == 1 => {
                         tools_hash_native_adapter(heap, interner, &values, true)
+                    }
+                    ("tools", "doTabExpand") if values.len() == 2 => {
+                        tools_text::tab_expand(heap, interner, &values)
                     }
                     ("tools", "splitString") if values.len() == 2 => {
                         tools_split_string(heap, interner, values[0], values[1])

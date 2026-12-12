@@ -15,7 +15,7 @@ use crate::object::{AltrepLogicalType, AltrepProvider, NA_INTEGER, RObject};
 /// not a valid sequence element and the final endpoint must remain inside the
 /// ordinary integer range. Validating that invariant at construction means
 /// element access can never overflow or silently manufacture NA sentinels.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompactSeq {
     len: usize,
     first: i32,
@@ -78,7 +78,13 @@ impl CompactSeq {
         }
     }
 
-    pub(crate) fn sum(&self) -> f64 {
+    /// Extrema of a non-empty unit-step sequence in ascending order.
+    pub fn bounds(&self) -> Option<(i32, i32)> {
+        let last = self.elt_int(self.len.checked_sub(1)?)?;
+        Some((self.first.min(last), self.first.max(last)))
+    }
+
+    pub fn sum(&self) -> f64 {
         // GNU's compact sequence sum uses the length and endpoint sum.
         let len = self.len as f64;
         (len / 2.0) * (2.0 * f64::from(self.first) + f64::from(self.increment) * (len - 1.0))
@@ -94,6 +100,10 @@ impl CompactSeq {
 }
 
 impl AltrepProvider for CompactSeq {
+    fn compact_integer_sequence(&self) -> Option<&CompactSeq> {
+        Some(self)
+    }
+
     fn len(&self) -> usize {
         self.len
     }

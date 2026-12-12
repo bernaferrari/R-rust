@@ -705,6 +705,17 @@ pub fn coerce_integer(
     value: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let values = integer_values(heap, interner, value, caller_env, "integer")?;
+    Ok(heap.alloc(RObject::Integer(values)))
+}
+
+fn integer_values(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+    target: &str,
+) -> Result<Vec<i32>, RSignal> {
     const WARN_NA: u32 = 1;
     const WARN_INT_NA: u32 = 2;
     const WARN_IMAG: u32 = 4;
@@ -799,7 +810,7 @@ pub fn coerce_integer(
             heap,
             interner,
             value,
-            "integer",
+            target,
             r_core::object::NA_INTEGER,
             |heap, interner, id| {
                 let mut warn = 0;
@@ -818,7 +829,7 @@ pub fn coerce_integer(
         _ => Vec::new(),
     };
     emit_warnings(heap, interner, warn)?;
-    Ok(heap.alloc(RObject::Integer(out)))
+    Ok(out)
 }
 
 /// as.numeric/as.double coercion — the real lattice exactly as GNU: logical
@@ -1291,6 +1302,7 @@ pub(super) fn as_vector_builtin(
         Some("double" | "numeric") => {
             return coerce_double(heap, interner, first, Some(caller_env));
         }
+        Some("raw") => return coerce_raw(heap, interner, first, caller_env),
         Some("integer") => return coerce_integer(heap, interner, first, caller_env),
         Some("complex") => return coerce_complex(heap, interner, first, caller_env),
         _ => {}
@@ -1365,41 +1377,77 @@ pub(super) fn as_raw_builtin(
     )? {
         return Ok(dispatched);
     }
-    let out: Vec<u8> = match heap.object(operands[0]) {
-        Some(RObject::Real(vals)) => vals
-            .iter()
-            .map(|v| {
-                if v.is_nan() || *v < 0.0 || *v > 255.0 {
-                    0u8
-                } else {
-                    *v as u8
-                }
-            })
-            .collect(),
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals
-            .iter()
-            .map(|&v| {
-                if v == r_core::object::NA_INTEGER || !(0..=255).contains(&v) {
-                    0u8
-                } else {
-                    v as u8
-                }
-            })
-            .collect(),
-        Some(RObject::Raw(vals)) => vals.clone(),
-        Some(RObject::Complex(vals)) => vals
-            .iter()
-            .map(|z| {
-                if z.r.is_nan() || z.r < 0.0 || z.r > 255.0 {
-                    0u8
-                } else {
-                    z.r as u8
-                }
-            })
-            .collect(),
-        _ => Vec::new(),
+    coerce_raw(heap, interner, operands[0], caller_env)
+}
+
+/// Raw conversion truncates through GNU's integer conversion first. Emit
+/// one additional warning for the whole vector if any byte is out of range,
+/// including missing integers. Neither as.raw nor as.vector keeps attributes.
+pub(super) fn coerce_raw(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    materialize_operand(heap, value)?;
+    let value = match heap.object(value) {
+        Some(RObject::Raw(bytes)) => {
+            heap.check_allocation(bytes.len(), 1)?;
+            return Ok(heap.alloc(RObject::Raw(bytes.clone())));
+        }
+        Some(RObject::Pairlist { .. } | RObject::Language { .. }) => {
+            let list = roots.protect(as_list_value(heap, interner, value)?);
+            if let Some(RObject::List(items)) = heap.object(list)
+                && !items.iter().all(|&id| {
+                    matches!(
+                        heap.object(id).and_then(r_core::altrep::vector_len),
+                        Some(0 | 1)
+                    )
+                })
+            {
+                let source = types::type_name(heap, value);
+                return Err(EvalError::Condition(format!(
+                    "'{source}' object cannot be coerced to type 'raw'"
+                ))
+                .into());
+            }
+            list
+        }
+        _ if value != ValueId::NIL && vector_length(heap, value).is_none() => {
+            let source = types::type_name(heap, value);
+            return Err(EvalError::Condition(format!(
+                "cannot coerce type '{source}' to vector of type 'raw'"
+            ))
+            .into());
+        }
+        _ => value,
     };
-    Ok(heap.alloc(RObject::Raw(out)))
+    heap.check_allocation(
+        vector_length(heap, value).unwrap_or_default(),
+        size_of::<i32>() + 1,
+    )?;
+    let values = integer_values(heap, interner, value, caller_env, "raw")?;
+    let mut invalid = false;
+    let bytes = values
+        .into_iter()
+        .map(|v| {
+            u8::try_from(v).unwrap_or_else(|_| {
+                invalid = true;
+                0
+            })
+        })
+        .collect();
+    if invalid {
+        numeric_warning(
+            heap,
+            interner,
+            "out-of-range values treated as 0 in coercion to raw",
+            caller_env,
+        )?;
+    }
+    Ok(heap.alloc(RObject::Raw(bytes)))
 }
 
 /// as.name uses only the first atomic element. Avoid materializing a

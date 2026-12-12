@@ -172,136 +172,234 @@ function(pattern, text, ignore.case = FALSE, perl = FALSE,
 }
 
 
-## GNU's regmatches arrangement exactly — match positions carrying
-## match.length attributes extract their spans, useBytes switching the
-## coordinate system to bytes.
-regmatches <- function(x, m, invert = FALSE) {
-    extract_one <- function(xi, pos, lens, use_bytes) {
-        keep <- pos > 0
-        pos <- pos[keep]
-        lens <- lens[keep]
-        out <- character(length(pos))
-        if (length(pos) == 0) return(out)
-        marks <- character(length(pos))
-        if (use_bytes) {
-            bytes <- as.numeric(charToRaw(xi))
-            for (j in seq_along(pos)) {
-                lo <- pos[j]
-                hi <- pos[j] + lens[j] - 1
-                hi <- min(hi, length(bytes))
-                seg <- if (lo > length(bytes) || hi < lo) numeric(0) else bytes[lo:hi]
-                out[j] <- rawToChar(as.raw(seg))
-                marks[j] <- if (any(seg >= 128)) "bytes" else "unknown"
-            }
-            if (any(marks == "bytes")) Encoding(out) <- marks
-        } else {
-            chars <- strsplit(xi, "", fixed = TRUE)[[1]]
-            for (j in seq_along(pos)) {
-                lo <- pos[j]
-                hi <- min(pos[j] + lens[j] - 1, length(chars))
-                out[j] <- if (lo > length(chars) || hi < lo) "" else paste0(chars[lo:hi], collapse = "")
-            }
-        }
-        out
+regmatches <-
+function(x, m, invert = FALSE)
+{
+    if(length(x) != length(m))
+        stop(gettextf("%s and %s must have the same length",
+                      sQuote("x"), sQuote("m")),
+             domain = NA)
+
+    ili <- is.list(m)
+
+    ## Handle useBytes/encoding issues.
+    ## Match positions from regexpr(), gregexpr() and regexec() are in
+    ## characters unless 'useBytes = TRUE' was given, now recorded via
+    ## the 'index.type' attribute (in addition to the 'useBytes' one
+    ## being TRUE when 'useBytes = TRUE' was given *or* all character
+    ## string involved were ASCII).
+    ## To convince substring() and nchar() used below accordingly that
+    ## match data positions are in bytes, we set the input encoding to
+    ## "bytes" for the former and call the latter with 'type = "bytes"'.
+    itype <- "chars"
+    useBytes <- if(ili)
+        any(unlist(lapply(m, attr, "index.type")) == "bytes")
+    else
+        any(attr(m, "index.type") == "bytes")
+    if(useBytes) {
+        itype <- Encoding(x) <- "bytes"
     }
-    if (is.list(m)) {
-        ## gregexpr/regexec arrangement — one position vector per element,
-        ## capture positions riding the vector itself exactly as GNU's
-        ## regexec arranges, the names propagating to the extraction.
-        result <- vector("list", length(x))
-        for (i in seq_along(x)) {
-            pos <- as.vector(m[[i]])
-            lens <- attr(m[[i]], "match.length")
-            ## GNU's byte arrangement exactly — index.type reports the
-            ## effective coordinate system; useBytes alone can indicate
-            ## nothing more than the ASCII optimization.
-            ub <- identical(attr(m[[i]], "index.type"), "bytes")
-            nm <- names(m[[i]])
-            if (!isTRUE(invert) && !(length(invert) == 1 && is.na(invert)) &&
-                length(pos) > 0 && pos[1] > 0 && length(pos) > 1) {
-                ## regexec arrangement exactly — every position element
-                ## answering in order, unmatched optional groups with zero
-                ## position and length extracting as the empty string.
-                piece <- character(length(pos))
-                hit <- !is.na(pos) & pos > 0
-                if (any(hit)) {
-                    ext <- extract_one(x[i], pos[hit], lens[hit], ub)
-                    piece[hit] <- ext
-                    enc <- Encoding(ext)
-                    allenc <- rep("unknown", length(pos))
-                    allenc[hit] <- enc
-                    if (any(allenc == "bytes")) Encoding(piece) <- allenc
+
+    ## For NA matches (from matching a non-NA pattern on an NA string),
+    ## direct matches give nothing and inverse matches give NA (as
+    ## nothing was matched).
+
+    if(!ili && isFALSE(invert)) {
+        so <- m[ind <- (!is.na(m) & (m > -1L))]
+        eo <- so + attr(m, "match.length")[ind] - 1L
+        return(substring(x[ind], so, eo))
+    }
+
+    y <- if(is.na(invert)) {
+        Map(function(u, so, ml) {
+                if((n <- length(so)) == 1L) {
+                    if(is.na(so) )
+                        return(NA_character_) # Or u ...
+                    else if(so == -1L)
+                        return(u)
                 }
-                if (!is.null(nm) && length(nm) == length(piece)) names(piece) <- nm
-                result[[i]] <- piece
-            } else if (isTRUE(invert) || (length(invert) == 1 && is.na(invert))) {
-                ## GNU's inversion arrangement exactly — the complement
-                ## spans answering, NA interleaving gaps and matches.
-                xi <- x[i]
-                total <- if (ub) length(charToRaw(xi)) else nchar(xi, type = "chars")
-                keep <- pos > 0
-                mpos <- pos[keep]
-                mlen <- lens[keep]
-                spans <- list()
-                cursor <- 1
-                gaps_pos <- numeric(0)
-                gaps_len <- numeric(0)
-                for (j in seq_along(mpos)) {
-                    if (mpos[j] > cursor) {
-                        gaps_pos <- c(gaps_pos, cursor)
-                        gaps_len <- c(gaps_len, mpos[j] - cursor)
-                    }
-                    cursor <- mpos[j] + mlen[j]
+                eo <- so + ml - 1L
+                if(n > 1L) {
+                    ## regexec() could give overlapping matches.
+                    ## Matches are non-overlapping iff
+                    ##   eo[i] < so[i + 1], i = 1, ..., n - 1.
+                    if(any(eo[-n] >= so[-1L]))
+                        stop(gettextf("need non-overlapping matches for %s",
+                                      sQuote("invert = NA")),
+                             domain = NA)
                 }
-                if (cursor <= total) {
-                    gaps_pos <- c(gaps_pos, cursor)
-                    gaps_len <- c(gaps_len, total - cursor + 1)
+                beg <- c(1L, c(rbind(so, eo + 1L)))
+                end <- c(c(rbind(so - 1L, eo)), nchar(u, itype))
+                substring(u, beg, end)
+            },
+            x, m,
+            if(ili)
+                lapply(m, attr, "match.length")
+            else
+                attr(m, "match.length"),
+            USE.NAMES = FALSE)
+    } else if(invert) {
+        Map(function(u, so, ml) {
+                if((n <- length(so)) == 1L) {
+                    if(is.na(so) )
+                        return(NA_character_) # Or u ...
+                    else if(so == -1L)
+                        return(u)
                 }
-                if (isTRUE(invert)) {
-                    result[[i]] <- extract_one(xi, gaps_pos, gaps_len, ub)
+                beg <- if(n > 1L) {
+                    ## See above.
+                    eo <- so + ml - 1L
+                    if(any(eo[-n] >= so[-1L]))
+                        stop(gettextf("need non-overlapping matches for %s",
+                                      sQuote("invert = TRUE")),
+                             domain = NA)
+                    c(1L, eo + 1L)
                 } else {
-                    ## interleave — gaps and matches alternating from the
-                    ## start exactly as GNU's NA arrangement.
-                    ipos <- numeric(0)
-                    ilen <- numeric(0)
-                    gi <- 1
-                    mi <- 1
-                    cursor <- 1
-                    while (gi <= length(gaps_pos) || mi <= length(mpos)) {
-                        if (gi <= length(gaps_pos) && (mi > length(mpos) || gaps_pos[gi] < mpos[mi])) {
-                            ipos <- c(ipos, gaps_pos[gi])
-                            ilen <- c(ilen, gaps_len[gi])
-                            gi <- gi + 1
-                        } else if (mi <= length(mpos)) {
-                            ipos <- c(ipos, mpos[mi])
-                            ilen <- c(ilen, mlen[mi])
-                            mi <- mi + 1
-                        }
-                    }
-                    result[[i]] <- extract_one(xi, ipos, ilen, ub)
+                    c(1L, so + ml)
                 }
-            } else {
-                ## gregexpr arrangement exactly — positive positions
-                ## extracting, the whole vector -1 answering character(0).
-                piece <- extract_one(x[i], pos, lens, ub)
-                if (!is.null(nm) && length(nm) == length(piece) && length(piece) > 0) names(piece) <- nm
-                result[[i]] <- piece
+                end <- c(so - 1L, nchar(u, itype))
+                substring(u, beg, end)
+            },
+            x, m,
+            if(ili)
+                lapply(m, attr, "match.length")
+            else
+                attr(m, "match.length"),
+            USE.NAMES = FALSE)
+    } else {
+        Map(function(u, so, ml) {
+                if(length(so) == 1L) {
+                    if(is.na(so) || (so == -1L))
+                        return(character())
+                }
+                tmp <- substring(u, so, so + ml - 1L)
+                ## Copy dims and dimnames from gregexec, and names
+                ## from regexec.  These may appear with perl=TRUE.
+                dim(tmp) <- dim(so)
+                dimnames(tmp) <- dimnames(so)
+                names(tmp) <- names(so)
+                tmp
+            },
+            x, m,
+            lapply(m, attr, "match.length"),
+            USE.NAMES = FALSE)
+    }
+
+    names(y) <- names(x)
+    y
+}
+
+## Suppose matching partitions a string as
+##   n0 m1 n1 ... mk nk
+## where the m and n substrings are the matched and non-matched parts,
+## respectively, and n0 and/or nk can be empty.
+## (regexec() can give overlapping matches, in which case extracting
+## inverted matches or replacing cannot work.)
+## For list match data, k can be any non-negative integer.
+## Extraction and replacement straightforwardly work on the m or n
+## sequences, depending on whether invert is FALSE or TRUE.
+## For vector match data from regexpr(), k can be 0 or 1.
+## If k = 0 (no match):
+##                    invert
+##               FALSE      TRUE
+##   extract      drop       n0
+##   replace       n0        r0
+## If k = 1:
+##                    invert
+##               FALSE      TRUE
+##   extract       m1     c(n0, n1)
+##   replace    n0 r1 n1  r0 m1 r1
+
+`regmatches<-` <-
+function(x, m, invert = FALSE, value)
+{
+    if(!length(x)) return(x)
+
+    ili <- is.list(m)
+
+    if(!ili && invert && any(m == -1L)) {
+        ## regmatches() drops empty matches for vector match data if
+        ## invert is FALSE (see above): we need to work around this when
+        ## replacing non-matches (PR #15723).
+        y <- rep_len(list(character()), length(x))
+        y[m > -1L] <- as.list(regmatches(x, m, FALSE))
+    } else {
+        y <- regmatches(x, m, !invert)
+    }
+
+    ## <FIXME>
+    ## It might be simpler to try reducing the vector case to the list
+    ## case, transforming m and value as needed,
+    ## </FIXME>
+
+    if(!ili && !invert) {
+        ## For non-list m and invert = FALSE, we need a character vector
+        ## of replacement values with length the number of matched
+        ## elements.
+        value <- as.character(value)
+        if(anyNA(value))
+            stop("missing replacement values are not allowed")
+        ## Entries for matched elements have length 2.
+        pos <- which(lengths(y) == 2L)
+        np <- length(pos)
+        nv <- length(value)
+        if(np != nv) {
+            if(!nv)
+                stop("must have replacement values for matches")
+            value <- rep_len(value, np)
+        }
+        y <- y[pos]
+        x[pos] <- paste0(vapply(y, `[`, "", 1L),
+                         value,
+                         vapply(y, `[`, "", 2L))
+        return(x)
+    }
+
+    ## We need a list of character vectors without missings, which has
+    ## the same length as x.
+    value <- lapply(value, as.character)
+    if(anyNA(value)) # {recursively!}
+        stop("missing replacement values are not allowed")
+    if(!length(value))
+        stop("value does not provide any replacement values")
+    value <- rep_len(value, length(x))
+
+    y <- if(invert) {
+        ## Replace non-matches.
+        ## An element of x with k matches has a corresponding y element
+        ## of length k, and needs k + 1 replacement values.
+        Map(function(u, v) {
+            nu <- length(u)
+            nv <- length(v)
+            if(nv != (nu + 1L)) {
+                if(!nv)
+                    stop("must have replacements for non-matches")
+                v <- rep_len(v, nu + 1L)
             }
-        }
-        return(result)
+            paste0(v, c(u, ""), collapse = "")
+        },
+            y, value, USE.NAMES = FALSE)
+    } else {
+        ## Replace matches.
+        ## An element of x with k matches has a corresponding y element
+        ## of length k + 1, and needs k replacement values.
+        Map(function(u, v) {
+            nu <- length(u)
+            nv <- length(v)
+            if(nv != (nu - 1L)) {
+                if(!nv)
+                    stop("must have replacements for matches")
+                v <- rep_len(v, nu - 1L)
+            }
+            paste0(u, c(v, ""), collapse = "")
+        },
+            y, value, USE.NAMES = FALSE)
     }
-    lens <- attr(m, "match.length")
-    result <- vector("list", length(x))
-    ub <- identical(attr(m, "index.type"), "bytes")
-    for (i in seq_along(x)) {
-        if (i <= length(m) && m[i] > 0) {
-            result[[i]] <- extract_one(x[i], m[i], lens[i], ub)
-        } else {
-            result[[i]] <- character(0)
-        }
-    }
-    if (length(result) == 1) return(result[[1]])
-    result
+
+    y <- unlist(y)
+    names(y) <- names(x)
+
+    y
 }
 
 agrep <-

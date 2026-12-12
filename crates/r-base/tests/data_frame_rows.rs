@@ -69,3 +69,45 @@ fn names_replacement_drops_label_attributes_without_modifying_the_input() {
         )
         .unwrap();
 }
+
+#[test]
+fn one_dimensional_arrays_supply_vector_columns_and_row_labels() {
+    Session::new()
+        .eval_script(
+            r#"
+a <- array(1:3,3,dimnames=list(letters[1:3]))
+attr(a,"foo") <- "x"
+for (x in list(data.frame(a), as.data.frame(a), data.frame(z=a))) {
+    stopifnot(identical(x[[1]],1:3),identical(rownames(x),letters[1:3]))
+}
+stopifnot(identical(dim(data.frame(z=I(a))$z),3L))
+df <- data.frame(u=1:10,v=2:11,z=array(1,10,dimnames=list(1:10)))
+fit <- glm(v ~ u+offset(log(z)),data=df,family=poisson)
+stopifnot(identical(fit$offset,rep(0,10)),identical(rownames(fit$model),as.character(1:10)))
+"#,
+        )
+        .expect("one dimensional arrays supply vector columns and row labels");
+}
+
+#[test]
+fn strings_as_factors_applies_to_character_components() {
+    Session::new()
+        .eval_script(
+            r#"
+a <- c("b","a","b",NA_character_)
+m <- cbind(first=a,second=rev(a))
+df <- data.frame(a)
+v <- array(a,4)
+x <- data.frame(a,m,list(nested=a),stringsAsFactors=TRUE)
+stopifnot(identical(names(x),c("a","first","second","nested")),
+          all(vapply(x,is.factor,TRUE)), identical(x$a,factor(a)),identical(x$second,factor(rev(a))),
+          identical(as.data.frame(list(a=a),stringsAsFactors=TRUE)$a,factor(a)),
+          identical(as.data.frame(a,stringsAsFactors=TRUE)$a,factor(a)),
+          is.character(data.frame(df, stringsAsFactors=TRUE)$a),
+          inherits(data.frame(a=I(a),stringsAsFactors=TRUE)$a,"AsIs"),
+          is.character(data.frame(v,stringsAsFactors=TRUE)$v),
+          is.character(as.data.frame(list(a=a))$a))
+"#,
+        )
+        .expect("strings as factors applies to character components");
+}

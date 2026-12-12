@@ -160,3 +160,46 @@ stopifnot(identical(agrep("(a)\\1", x, 0, fixed=FALSE), 3L),
         )
         .unwrap();
 }
+
+#[test]
+fn posix_substitution_advances_without_reanchoring_or_repeating_endpoints() {
+    Session::new()
+        .eval_script(
+            r#"
+inputs <- c("baaaac", "aaab", "a", "abc", "", "aaa", "aaaabaaac", "zz")
+expected <- c("xbxcx","xbx","x","xbxcx","x","x","xbxcx","xzxzx")
+for (bytes in c(FALSE,TRUE)) {
+    stopifnot(identical(gsub("a*", "x", inputs, useBytes=bytes), expected),
+              identical(gsub("^12", "x", "1212", useBytes=bytes), "x12"),
+              identical(gsub("(a*)", "<\\1>", "baaaac", useBytes=bytes), "<>b<aaaa>c<>"),
+              identical(gsub("", "x", "abc", useBytes=bytes), "xaxbxcx"))
+}
+stopifnot(identical(gsub("a*", "x", "éaaaβ"), "xéxβx"),
+          identical(gsub("(a)", "[\\1]", "AaBA", ignore.case=TRUE), "[A][a]B[A]"),
+          identical(gsub("^a|b", "x", "aaab"), "xaax"),
+          identical(gsub("a", NA_character_, c("a","b")), c(NA_character_,"b")))
+"#,
+        )
+        .expect("posix substitution advances without reanchoring or repeating endpoints");
+}
+
+#[test]
+fn regmatches_replacement_uses_empty_and_inverted_partitions() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- c(first="a12b3", second="xyz", third="4")
+m <- gregexpr("[0-9]+", x)
+stopifnot(identical(regmatches(x,m,invert=TRUE),list(first=c("a","b",""),second="xyz",third=c("",""))))
+regmatches(x,m) <- list(c("X","Y"))
+stopifnot(identical(x,c(first="aXbY", second="xyz", third="X")))
+y <- c("abc","xyz","123")
+regmatches(y,regexpr("a|2",y)) <- "A"
+stopifnot(identical(y,c("Abc","xyz","1A3")))
+regmatches(y,regexpr("A",y),invert=TRUE) <- list(c("<",">"))
+stopifnot(identical(y,c("<A>","<","<A>")))
+stopifnot(as.personList("Roeland Lastname")[[1]]$given[1] == "Roeland")
+"#,
+        )
+        .expect("regmatches replacement uses empty and inverted partitions");
+}

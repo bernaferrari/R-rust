@@ -642,6 +642,7 @@ pub fn sprintf_primitive(
     for expr in &raw {
         let v = eval(heap, interner, *expr, caller_env)?;
         let forced = force_if_promise(heap, interner, v)?;
+        let forced = materialize_operand(heap, forced)?;
         // GNU's pairlist lattice exactly — elements unchaining to the
         // list arrangement exactly as the coercion arranges.
         let converted = if matches!(heap.object(forced), Some(RObject::Pairlist { .. })) {
@@ -1831,278 +1832,144 @@ pub(super) fn format_real_vector_params(
     }
 }
 
-/// formatC(x, digits, width, format, flag) — GNU's numeric formatting
-/// core: f fixed, e scientific, g significant — width padding and flag
-/// zero/sign handling exactly as the common cases demand.
+/// GNU util.c's .Internal(formatC(x, mode, width, digits, format, flag, i.strlen)).
+/// The base R closure handles missing values, attributes, decimal marks
+/// and zero replacement. Share the printf conversions with sprintf.
 pub fn formatc_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let positional = eval_matched_args(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &[
-            "x",
-            "digits",
-            "width",
-            "format",
-            "flag",
-            "mode",
-            "big.mark",
-            "big.interval",
-            "small.mark",
-            "small.interval",
-            "decimal.mark",
-            "preserve.width",
-            "zero.print",
-            "drop0trailing",
-        ],
-    )?;
-    let input = positional
-        .first()
-        .copied()
-        .flatten()
-        .unwrap_or(ValueId::NIL);
-    // GNU's mode lattice exactly as formatC's R-level arrangement: the
-    // storage mode decides the integer versus double branch before any
-    // format coercion — explicit f/e/E/g/G/fg lifts integers to double,
-    // explicit "d" lowers double to integer.
-    let input_is_integer = matches!(heap.object(input), Some(RObject::Integer(_)));
-    let format_given = positional.get(3).copied().flatten().map(|v| {
-        string_vec(heap, interner, v)
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "g".to_string())
-    });
-    let integer_mode = match format_given.as_deref() {
-        Some("f") | Some("e") | Some("E") | Some("g") | Some("G") | Some("fg") => false,
-        Some("d") => true,
-        _ => input_is_integer,
-    };
-    let format = format_given.unwrap_or_else(|| {
-        if integer_mode {
-            "d".to_string()
-        } else {
-            "g".to_string()
+    let roots = heap.eval.eval_roots.frame();
+    let v = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 7, &roots)?;
+    let input = v[0];
+    let n = vector_length(heap, input).ok_or(EvalError::TypeError("'x' must be a vector"))?;
+    let control = |id| match heap.object(id) {
+        Some(RObject::String(strings)) if !strings.is_empty() => {
+            Ok(interner.string_text(strings[0]))
         }
-    });
-    let reals = reals_of_value(heap, input).map_err(RSignal::from)?;
-    // GNU's digits lattice exactly: NULL digits resolves to two for the
-    // integer mode and four for double; a negative explicit digits is
-    // GNU's six exactly as the R-level arrangement assigns.
-    let digits_value = positional
-        .get(1)
-        .copied()
-        .flatten()
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied());
-    let digits = match digits_value {
-        None => {
-            if integer_mode {
-                2
-            } else {
-                4
-            }
-        }
-        Some(d) if d < 0.0 => 6,
-        Some(d) => d as usize,
+        _ => Err(EvalError::TypeError("invalid formatC argument")),
     };
-    // GNU's width default exactly as formatC documents: width NULL with
-    // digits equally NULL is one; otherwise width unspecified is
-    // digits+1; an explicit zero means digits; negative widths
-    // left-justify through the '-' flag over their magnitude.
-    let width_value = positional
-        .get(2)
-        .copied()
-        .flatten()
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied());
-    let mut left_width = false;
-    let width = match width_value {
-        None if digits_value.is_none() => 1,
-        None => digits + 1,
-        Some(0.0) => digits,
-        Some(w) => {
-            left_width = w < 0.0;
-            w.abs() as usize
-        }
-    };
-    let mut flag = positional
-        .get(4)
-        .copied()
-        .flatten()
-        .map(|v| {
-            string_vec(heap, interner, v)
-                .first()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    if left_width && !flag.contains('-') {
-        flag.push('-');
+    let mode = control(v[1])?;
+    let width = first_as_integer(heap, v[2]);
+    let digits = first_as_integer(heap, v[3]);
+    let format = control(v[4])?;
+    let flag = control(v[5])?;
+    if !matches!(
+        heap.object(input),
+        Some(RObject::Real(_) | RObject::Integer(_))
+    ) {
+        return Err(EvalError::TypeError("unsupported type ").into());
     }
-    let out: Vec<r_core::intern::InternedStr> = reals
-        .iter()
-        .map(|&v| {
-            let body = if v.is_nan() {
-                "NA".to_string()
-            } else if v.is_infinite() {
-                if v > 0.0 {
-                    "Inf".to_string()
+    if width == 0 {
+        return Err(EvalError::TypeError("width cannot be zero").into());
+    }
+    if width == r_core::object::NA_INTEGER
+        || digits.unsigned_abs() > 324
+        || vector_length(heap, v[6]) != Some(n)
+    {
+        return Err(EvalError::TypeError("invalid formatC argument").into());
+    }
+    let conversion = match format {
+        "d" if mode != "integer" => {
+            return Err(
+                EvalError::TypeError("'type' must be \"integer\" for  \"d\"-format").into(),
+            );
+        }
+        "d" => 'd',
+        _ if mode != "double" => {
+            return Err(EvalError::TypeError("'type' must be \"real\" for this format").into());
+        }
+        "fg" => 'g',
+        "e" | "E" | "g" | "G" | "f" => format.as_bytes()[0] as char,
+        _ => return Err(EvalError::TypeError("invalid formatC argument").into()),
+    };
+    let fg = format == "fg";
+    let precision = digits.unsigned_abs() as usize;
+    let mut spec = ConvSpec {
+        zero_pad: flag.contains('0'),
+        plus: flag.contains('+'),
+        minus: width < 0 || flag.contains('-'),
+        space: flag.contains(' '),
+        alt: flag.contains('#'),
+        width: width.unsigned_abs() as usize,
+        precision: Some(precision),
+        conversion,
+        arg_index: None,
+        width_star: false,
+        precision_star: false,
+        width_arg_index: None,
+        precision_arg_index: None,
+        raw: String::new(),
+    };
+    // i.strlen is a C buffer estimate. Never trust it to size host allocations.
+    let bytes = n
+        .checked_mul(spec.width.saturating_add(8))
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(bytes, 1)?;
+    if bytes > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) {
+        return Err(EvalError::TypeError("allocation is too large").into());
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    let mut carry = None;
+    for i in 0..n {
+        let text = if fg {
+            let Some(RObject::Real(values)) = heap.object(input) else {
+                return Err(EvalError::TypeError("'type' must be \"real\" for this format").into());
+            };
+            let x = values[i];
+            if x == 0.0 {
+                "0".to_owned()
+            } else if !x.is_finite() {
+                return Err(EvalError::TypeError("invalid formatC argument").into());
+            } else {
+                // The fg hybrid uses fixed decimals for tiny numbers and
+                // keeps all integral digits when g would choose e notation.
+                let mut exponent = (x.abs().log10() + 1e-12).floor() as i32;
+                if exponent == -4 && x.abs() < 1e-4 {
+                    exponent = -5;
+                }
+                if exponent < -4 {
+                    spec.conversion = 'f';
+                    spec.width = 0;
+                    spec.precision = Some((precision as i32 - 1 - exponent) as usize);
+                    let mut fixed = format_spec(heap, interner, &spec, input, i);
+                    if digits >= 0 {
+                        fixed.truncate(fixed.trim_end_matches('0').len());
+                    }
+                    fixed
                 } else {
-                    "-Inf".to_string()
-                }
-            } else {
-                match format.as_str() {
-                    "e" => {
-                        let rendered = format!("{:.*e}", digits, v);
-                        // GNU renders exponents signed with two digits.
-                        match rendered.split_once('e') {
-                            Some((mantissa, exponent)) => {
-                                let exp_value: i32 = exponent.parse().unwrap_or(0);
-                                format!(
-                                    "{}e{}{:02}",
-                                    mantissa,
-                                    if exp_value < 0 { "-" } else { "+" },
-                                    exp_value.abs()
-                                )
+                    spec.conversion = 'g';
+                    spec.width = width.unsigned_abs() as usize;
+                    let mut source = input;
+                    let mut index = i;
+                    if exponent > 0 {
+                        let power = 10_f64.powi(exponent);
+                        let rounded =
+                            r_math::fprec::fround(x.abs() / power + 1e-12, precision as f64 - 1.0);
+                        if rounded >= 10.0 {
+                            exponent += 1;
+                            source = *carry.get_or_insert_with(|| {
+                                roots.protect(heap.alloc(RObject::Real(vec![0.0])))
+                            });
+                            if let Some(RObject::Real(v)) = heap.object_mut(source) {
+                                v[0] = rounded * power;
                             }
-                            None => rendered,
+                            index = 0;
                         }
                     }
-                    "fg" => {
-                        // GNU's hybrid fixed/significant lattice: digits is the
-                        // minimum significant-digit count. Numbers smaller than
-                        // one gain enough fractional places to reach it, while
-                        // numbers at one or above never discard integer digits —
-                        // the fractional precision clamps at zero rather than
-                        // rounding away whole decades. The alternate flag keeps
-                        // trailing zeroes and the decimal point; otherwise both
-                        // trim exactly as fg arranges. Zero itself stays "0".
-                        if v == 0.0 {
-                            if v.is_sign_negative() {
-                                "-0".to_string()
-                            } else {
-                                "0".to_string()
-                            }
-                        } else {
-                            let exponent = v.abs().log10().floor() as i32;
-                            let decimals = (digits as i32 - exponent - 1).max(0) as usize;
-                            let rendered = format!("{:.*}", decimals, v);
-                            if flag.contains('#') {
-                                if !rendered.contains('.') {
-                                    format!("{}.", rendered)
-                                } else {
-                                    rendered
-                                }
-                            } else if rendered.contains('.') {
-                                rendered
-                                    .trim_end_matches('0')
-                                    .trim_end_matches('.')
-                                    .to_string()
-                            } else {
-                                rendered
-                            }
-                        }
-                    }
-                    "g" => {
-                        // Significant digits exactly as printf %g — the zero
-                        // branch preserving the sign bit exactly as IEEE
-                        // signed zero requires.
-                        if v == 0.0 {
-                            // R's formatC %g lattice drops trailing zeroes even
-                            // at exact zero unless the alternate-form flag is
-                            // explicitly present — unlike libc printf %g.
-                            let body = if flag.contains('#') {
-                                format!("{:.*}", digits.saturating_sub(1), 0.0f64)
-                            } else {
-                                "0".to_string()
-                            };
-                            if v.is_sign_negative() {
-                                format!("-{}", body)
-                            } else {
-                                body
-                            }
-                        } else {
-                            let exponent = v.abs().log10().floor() as i32;
-                            if exponent < -4 || exponent >= digits as i32 {
-                                let rendered = format!("{:.*e}", digits.saturating_sub(1), v);
-                                match rendered.split_once('e') {
-                                    Some((mantissa, exponent)) => {
-                                        let trimmed = if flag.contains('#') {
-                                            mantissa
-                                        } else {
-                                            mantissa.trim_end_matches('0').trim_end_matches('.')
-                                        };
-                                        let exp_value: i32 = exponent.parse().unwrap_or(0);
-                                        format!(
-                                            "{}e{}{:02}",
-                                            trimmed,
-                                            if exp_value < 0 { "-" } else { "+" },
-                                            exp_value.abs()
-                                        )
-                                    }
-                                    None => rendered,
-                                }
-                            } else {
-                                let decimals = (digits as i32 - exponent - 1).max(0) as usize;
-                                let rendered = format!("{:.*}", decimals, v);
-                                if rendered.contains('.') && !flag.contains('#') {
-                                    rendered
-                                        .trim_end_matches('0')
-                                        .trim_end_matches('.')
-                                        .to_string()
-                                } else {
-                                    rendered
-                                }
-                            }
-                        }
-                    }
-                    // GNU's integer lattice exactly — format "d" renders the
-                    // integral arrangement with no inherent padding: digits
-                    // only feeds the width defaulting lattice, never minimum
-                    // integer width, exactly as formatC's oracle output
-                    // arranges.
-                    "d" => format!("{}", v as i64),
-                    _ => format!("{:.*}", digits, v),
+                    spec.precision = Some(precision.max((exponent + 1).max(0) as usize));
+                    format_spec(heap, interner, &spec, source, index)
                 }
-            };
-            // Sign flags exactly as printf: + forces, space reserves.
-            let signed = if v.is_nan() || v.is_infinite() {
-                body
-            } else if flag.contains('+') && !body.starts_with('-') {
-                format!("+{}", body)
-            } else if flag.contains(' ') && !body.starts_with('-') {
-                format!(" {}", body)
-            } else {
-                body
-            };
-            // Width padding: zero-padding after any sign exactly as printf.
-            let padded = if signed.len() < width && !(format == "fg" && v == 0.0) {
-                let gap = width - signed.len();
-                if flag.contains('0') && !v.is_nan() {
-                    if let Some(stripped) = signed.strip_prefix('-') {
-                        format!("-{}{}", "0".repeat(gap), stripped)
-                    } else if let Some(stripped) = signed.strip_prefix('+') {
-                        format!("+{}{}", "0".repeat(gap), stripped)
-                    } else {
-                        format!("{}{}", "0".repeat(gap), signed)
-                    }
-                } else if flag.contains('-') {
-                    format!("{}{}", signed, " ".repeat(gap))
-                } else {
-                    format!("{}{}", " ".repeat(gap), signed)
-                }
-            } else {
-                signed
-            };
-            interner.intern_string(&padded)
-        })
-        .collect();
+            }
+        } else {
+            format_spec(heap, interner, &spec, input, i)
+        };
+        out.push(interner.intern_string(&text));
+    }
     Ok(heap.alloc(RObject::String(out)))
 }
 

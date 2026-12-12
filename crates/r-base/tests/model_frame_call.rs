@@ -34,3 +34,31 @@ cat(identical(as.vector(m1[, 2]), as.vector(m2[, 2])), identical(e, tt), paste(c
         )
     );
 }
+
+#[test]
+fn response_names_supply_missing_model_frame_rows() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- 1:10
+y <- setNames(c(4,6,5,7,7,2,5,7,5,5),letters[1:10])
+ym <- cbind(y, 10-y)
+fit <- glm(ym ~ x, binomial)
+weighted <- glm(y/10 ~ x, binomial, weights=rep(10,10))
+stopifnot(identical(names(resid(fit)), names(y)),
+          identical(names(resid(weighted)), names(y)),
+          identical(rownames(fit$model), names(y)),
+          identical(rownames(model.frame(ym ~ x)), names(y)),
+          identical(rownames(model.frame(y ~ x)), names(y)),
+          identical(rownames(model.frame(~ y)), as.character(x)),
+          identical(rownames(lm(ym ~ x, data=list(x=x))$model), names(y)))
+rows <- LETTERS[1:10]
+df <- data.frame(x=x, row.names=rows)
+stopifnot(identical(rownames(model.frame(ym ~ x, data=df)), rows),
+          identical(rownames(glm(ym ~ x, binomial, data=df)$model), rows),
+          identical(rownames(model.frame(ym ~ x, data=data.frame(x=x))), as.character(x)),
+          identical(rownames(model.frame(ym ~ x, subset=x>5)), names(y)[6:10]))
+"#,
+        )
+        .expect("response names supply missing model frame rows");
+}

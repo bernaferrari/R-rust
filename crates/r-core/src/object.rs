@@ -617,6 +617,11 @@ pub trait AltrepProvider: std::fmt::Debug {
     fn logical_type(&self) -> AltrepLogicalType {
         AltrepLogicalType::Unknown
     }
+    /// A validated compact integer range, for consumers that can avoid
+    /// a full expansion even when its length exceeds the session budget.
+    fn compact_integer_sequence(&self) -> Option<&crate::altrep::CompactSeq> {
+        None
+    }
     /// Read one i32 element. Integer providers implement this directly;
     /// logical providers use the same accessor because LGLSXP and INTSXP share
     /// GNU's element width and NA sentinel.
@@ -796,6 +801,9 @@ pub struct ObjectFlags {
 /// One heap slot: generation, object flags, attribute edge, and payload.
 #[derive(Debug)]
 pub struct Slot {
+    /// Set only for untouched GNU compact integer ranges. An ordinary
+    /// vector with the same elements has a different serialization.
+    pub(crate) compact_integer_sequence: bool,
     pub generation: u32,
     pub flags: ObjectFlags,
     pub attrib: ValueId,
@@ -805,6 +813,7 @@ pub struct Slot {
 impl Slot {
     pub fn new(generation: u32, body: RObject) -> Slot {
         Slot {
+            compact_integer_sequence: false,
             generation,
             flags: ObjectFlags::default(),
             attrib: ValueId::NIL,

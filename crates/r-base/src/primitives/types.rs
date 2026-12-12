@@ -321,6 +321,16 @@ fn compare_identical(
         (Some(RObject::Nil), Some(RObject::Nil)) => true,
         (Some(RObject::Logical(a)), Some(RObject::Logical(b))) => a == b,
         (Some(RObject::Integer(a)), Some(RObject::Integer(b))) => a == b,
+        (Some(RObject::Altrep(a)), Some(RObject::Integer(b)))
+        | (Some(RObject::Integer(b)), Some(RObject::Altrep(a))) => {
+            a.logical_type() == r_core::object::AltrepLogicalType::Integer
+                && a.len() == b.len()
+                && b.iter().enumerate().all(|(i, &v)| a.elt_int(i) == Some(v))
+        }
+        (Some(RObject::Altrep(a)), Some(RObject::Altrep(b))) => {
+            std::rc::Rc::ptr_eq(a, b)
+                || matches!((a.compact_integer_sequence(), b.compact_integer_sequence()), (Some(left), Some(right)) if left == right)
+        }
         (Some(RObject::Complex(a)), Some(RObject::Complex(b))) => {
             a.len() == b.len()
                 && a.iter()

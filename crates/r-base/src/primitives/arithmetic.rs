@@ -2433,6 +2433,21 @@ pub fn reduction(
     // arithmetic reductions; min/max additionally admit character. Every
     // other SEXPTYPE is "invalid 'type' (<type>) of argument".
     for &input in &inputs {
+        if let Some(RObject::Altrep(provider)) = heap.object(input)
+            && let Some(sequence) = provider.compact_integer_sequence()
+        {
+            if op == SUM {
+                continue;
+            }
+            if inputs.len() == 1
+                && matches!(op, MIN | MAX)
+                && get_attrib(heap, interner, input, "class").is_none()
+                && let Some((lo, hi)) = sequence.bounds()
+            {
+                return Ok(heap.alloc(RObject::Integer(vec![if op == MIN { lo } else { hi }])));
+            }
+        }
+        materialize_operand(heap, input)?;
         let object = heap.object(input);
         let admitted = match object {
             Some(RObject::Nil | RObject::Logical(_) | RObject::Integer(_) | RObject::Real(_)) => {
@@ -2681,6 +2696,10 @@ fn sum_arguments(heap: &Heap, inputs: &[ValueId], na_rm: bool) -> Result<RObject
     let mut total = RComplex { r: 0.0, i: 0.0 };
     for &input in inputs {
         let part = match heap.object(input) {
+            Some(RObject::Altrep(provider)) => provider
+                .compact_integer_sequence()
+                .ok_or(EvalError::TypeError("invalid sum argument"))?
+                .sum(),
             Some(RObject::Integer(values) | RObject::Logical(values)) => {
                 let Some(part) = heap
                     .sequence_sum(input)
@@ -4155,56 +4174,112 @@ pub fn seq_int_primitive(
                 1.0
             }
         });
-    if by == 0.0 && (bound[1].is_none() || start_arg != end) {
-        return Err(EvalError::TypeError("'by' must be non-zero").into());
-    }
-    // GNU's length.out / along.with arrangement: `to` present without `from`
-    // steps backward from `to` (`start = end - (n - 1) * by`), `to` present
-    // with `from` and without `by` interpolates inclusive endpoints, and `by`
-    // given or `to` absent steps from `from`.
-    let length_out = bound[3]
-        .and_then(|v| first_real(heap, v).ok())
-        .or_else(|| bound[4].map(|v| val_len(heap, v) as f64));
-    if let Some(nlen) = length_out {
-        if !nlen.is_finite() || nlen < 0.0 {
-            return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+    // GNU do_seq selects the length-specified branches before considering
+    // the step ratio. A zero step then denotes a constant sequence.
+    let length_out = bound[4]
+        .map(|v| vector_length(heap, v).unwrap_or_else(|| val_len(heap, v)) as f64)
+        .or_else(|| {
+            bound[3]
+                .filter(|&id| id != ValueId::NIL)
+                .map(|v| first_real(heap, v).unwrap_or(f64::NAN))
+        });
+    if let Some(length) = length_out {
+        if !length.is_finite() {
+            return Err(EvalError::TypeError("'length.out' must be a finite number").into());
         }
-        let n = nlen.ceil() as usize;
+        if length <= -0.5 {
+            return Err(EvalError::TypeError("'length.out' must be a non-negative number").into());
+        }
+        if length.ceil() >= (1u64 << 52) as f64 {
+            return Err(EvalError::TypeError("result would be too long a vector").into());
+        }
+        let n = length.ceil() as usize;
         if n == 0 {
             return Ok(heap.alloc(RObject::Integer(Vec::new())));
         }
-        let effective_by = if bound[0].is_some() && !by_given && bound[1].is_some() && n > 1 {
-            (end - start_arg) / (n - 1) as f64
+        if by_given && bound[0].is_some() && bound[1].is_some() {
+            return Err(EvalError::TypeError("too many arguments").into());
+        }
+        let scalar = |index: usize, default: f64| {
+            bound[index].map_or(default, |v| first_real(heap, v).unwrap_or(f64::NAN))
+        };
+        let start = scalar(0, 1.0);
+        let end = scalar(1, 1.0);
+        let by = scalar(2, 1.0);
+        if !start.is_finite() {
+            return Err(EvalError::TypeError("'from' must be a finite number").into());
+        }
+        if !end.is_finite() {
+            return Err(EvalError::TypeError("'to' must be a finite number").into());
+        }
+        if !by.is_finite() {
+            return Err(EvalError::TypeError("'by' must be a finite number").into());
+        }
+        let intervals = (n - 1) as f64;
+        let backward = bound[1].is_some() && bound[0].is_none();
+        let first = if backward {
+            end - intervals * by
+        } else {
+            start
+        };
+        let last = if bound[1].is_some() {
+            end
+        } else {
+            start + intervals * by
+        };
+        let interpolate = !by_given && bound[0].is_some() && bound[1].is_some();
+        let delta = last - first;
+        let step = if interpolate && n > 2 {
+            if delta.is_finite() {
+                delta / intervals
+            } else {
+                last / intervals - first / intervals
+            }
         } else {
             by
         };
-        let eff_start = if bound[0].is_none() && bound[1].is_some() {
-            end - (n - 1) as f64 * effective_by
-        } else {
-            start_arg
+        let integer = in_i32(first) && in_i32(last) && in_i32(step);
+        // Compute directly in the destination storage. Stepping backward
+        // from the supplied endpoint avoids losing a low bit at the end.
+        let at = |i: usize| {
+            if backward {
+                end - (n - 1 - i) as f64 * by
+            } else if interpolate && i == 0 {
+                first
+            } else if interpolate && i == n - 1 {
+                last
+            } else if interpolate && !delta.is_finite() {
+                (first / 4.0 + i as f64 * (step / 4.0)) * 4.0
+            } else {
+                first + i as f64 * step
+            }
         };
-        let mut out: Vec<f64> = (0..n)
-            .map(|i| eff_start + i as f64 * effective_by)
-            .collect();
-        // GNU do_seq pins both endpoints exactly in the interpolation form;
-        // only interior lattice points carry the multiplication rounding.
-        if bound[0].is_some() && !by_given && bound[1].is_some() {
-            if !out.is_empty() {
-                out[0] = eff_start;
-            }
-            if out.len() > 1 {
-                let last = out.len() - 1;
-                out[last] = end;
-            }
+        let bytes = if integer {
+            size_of::<i32>()
+        } else {
+            size_of::<f64>()
+        };
+        heap.check_allocation(n, bytes)?;
+        if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / bytes {
+            return Err(EvalError::TypeError("allocation is too large").into());
         }
-        let all_whole = out.iter().all(|v| in_i32(*v))
-            && eff_start.fract() == 0.0
-            && effective_by.fract() == 0.0;
-        if all_whole {
-            let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
-            return Ok(heap.alloc(RObject::Integer(ints)));
+        let result = if integer {
+            RObject::Integer((0..n).map(|i| at(i) as i32).collect())
+        } else {
+            RObject::Real((0..n).map(at).collect())
+        };
+        return Ok(heap.alloc(result));
+    }
+    if by == 0.0 {
+        if start_arg != end {
+            return Err(EvalError::TypeError("invalid '(to - from)/by'").into());
         }
-        return Ok(heap.alloc(RObject::Real(out)));
+        if end == 0.0
+            && let Some(to) = bound[1]
+        {
+            return Ok(to);
+        }
+        return Ok(bound[0].unwrap_or_else(|| heap.alloc(RObject::Real(vec![start_arg]))));
     }
     let start = start_arg;
     let mut out: Vec<f64> = Vec::new();
@@ -4761,6 +4836,7 @@ pub fn math2_primitive(
         };
         let value = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, value)?;
+        let value = materialize_operand(heap, value)?;
         operands.push(value);
         cursor = next;
     }
@@ -5847,6 +5923,20 @@ pub(super) fn any_builtin(
     let mut values: Vec<i32> = Vec::new();
     let mut stack: Vec<ValueId> = inputs.clone();
     while let Some(input) = stack.pop() {
+        if let Some(RObject::Altrep(provider)) = heap.object(input)
+            && let Some(sequence) = provider.compact_integer_sequence()
+        {
+            if let Some((lo, hi)) = sequence.bounds() {
+                let truth = if id == ANY {
+                    lo != 0 || hi != 0
+                } else {
+                    lo > 0 || hi < 0
+                };
+                values.push(i32::from(truth));
+            }
+            continue;
+        }
+        materialize_operand(heap, input)?;
         match heap.object(input) {
             Some(RObject::Logical(vals)) => values.extend(vals.iter().copied()),
             Some(RObject::Integer(vals)) => values.extend(vals.iter().map(|&v| {

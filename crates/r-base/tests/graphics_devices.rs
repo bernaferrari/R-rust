@@ -122,3 +122,22 @@ fn locked_device_name_rejects_new_devices_without_changing_state() {
         )
         .unwrap();
 }
+
+#[test]
+fn frame_advances_panels_and_preserves_the_palette() {
+    Session::new()
+        .eval_script(
+            r#"
+par(mfrow=c(2,2))
+cols <- palette()
+frame()
+stopifnot(identical(par("mfg")[1:2], c(1L,1L)),
+          identical(par("usr"), c(-.04,1.04,-.04,1.04)))
+x <- frame()
+stopifnot(is.null(x), identical(par("mfg")[1:2], c(1L,2L)), identical(palette(),cols))
+msg <- tryCatch(.External2(graphics:::C_plot_new,1),error=conditionMessage)
+stopifnot(identical(msg,"Incorrect number of arguments (1), expecting 0 for 'C_plot_new'"))
+"#,
+        )
+        .expect("frame advances panels and preserves the palette");
+}

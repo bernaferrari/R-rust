@@ -201,6 +201,7 @@ pub fn subset_primitive(
         } else {
             prepared_source
         };
+    let prepared_source = materialize_operand(heap, prepared_source)?;
     let prepared = prepare_subset_call(heap, interner, args, caller_env)?;
     if prepared.subscripts.len() >= 2 {
         return multi_subscript_subset(
@@ -222,6 +223,7 @@ pub fn subset_primitive(
         Some(raw_index) => {
             let index = eval(heap, interner, raw_index, caller_env)?;
             let index = force_if_promise(heap, interner, index)?;
+            let index = materialize_operand(heap, index)?;
             subset_impl(heap, interner, prepared_source, index)?
         }
     };
@@ -382,6 +384,7 @@ fn array_margin_positions(
     }
     let evaluated = eval(heap, interner, raw, caller_env)?;
     let evaluated = force_if_promise(heap, interner, evaluated)?;
+    let evaluated = materialize_operand(heap, evaluated)?;
     if evaluated == ValueId::NIL || matches!(heap.object(evaluated), Some(RObject::Nil)) {
         return Ok(Vec::new());
     }

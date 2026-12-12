@@ -1779,6 +1779,23 @@ fn deparse_base(
             let (surround, parts) = deparse_real_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.double"), false)
         }
+        Some(RObject::Altrep(provider)) => {
+            let Some(sequence) = provider.compact_integer_sequence() else {
+                return "?".to_string();
+            };
+            match sequence.length() {
+                0 => "integer(0)".into(),
+                1 => {
+                    let (surround, parts) = deparse_int_elements(&[sequence.first()], ctx.control);
+                    assemble_atomic(&parts, surround.then_some("as.integer"), false)
+                }
+                n => {
+                    let first = i64::from(sequence.first());
+                    let last = first + (n as i64 - 1) * i64::from(sequence.increment());
+                    format!("{first}:{last}")
+                }
+            }
+        }
         Some(RObject::Integer(vals)) if vals.len() == 1 => {
             let opts = ctx.control;
             let (surround, parts) = deparse_int_elements(vals, opts);

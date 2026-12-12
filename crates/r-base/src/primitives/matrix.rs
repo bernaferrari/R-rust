@@ -54,7 +54,8 @@ pub fn matrix_primitive(
             car
         } else {
             let evaluated = eval(heap, interner, car, caller_env)?;
-            force_if_promise(heap, interner, evaluated)?
+            let forced = force_if_promise(heap, interner, evaluated)?;
+            materialize_operand(heap, forced)?
         };
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {

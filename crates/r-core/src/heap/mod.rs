@@ -312,6 +312,7 @@ impl Runtime {
         match self.arena.slots.get_mut(index)? {
             SlotState::Occupied(slot) if slot.generation == id.generation() => {
                 self.arena.atomic_leaf_generations[index] = 0;
+                slot.compact_integer_sequence = false;
                 if matches!(slot.body, RObject::Integer(_) | RObject::Real(_)) {
                     self.arena.sequence_sums.remove(&id);
                 }

@@ -75,3 +75,44 @@ for (cl in c("AsIs","model.matrix")) {
         )
         .expect("as is preserves column labels in constructor and rbind");
 }
+
+#[test]
+fn spliced_frames_supply_row_names_independently_of_asis_columns() {
+    Session::new()
+        .eval_script(
+            r#"
+desc <- structure(c("a", NA, "z"), names=c("A",NA,"Z"))
+dd <- data.frame(desc=I(desc),row.names=c("A","M","Z"))
+stopifnot(identical(data.frame(list(dd)), dd), identical(data.frame(dd),dd),
+          identical(names(dd$desc), names(desc)),
+          identical(tryCatch(data.frame(desc), error=conditionMessage),
+                    "row names contain missing values"),
+          identical(tryCatch(data.frame(I(desc)), error=conditionMessage),
+                    "row names contain missing values"))
+v <- setNames(1:3,c("X","Y","Z"))
+auto <- data.frame(desc=I(desc),row.names=NULL)
+stopifnot(identical(data.frame(list(auto)),auto),
+          identical(row.names(data.frame(dd,v)),row.names(dd)),
+          identical(row.names(data.frame(v,dd)),names(v)),
+          identical(row.names(data.frame(list(dd,v))),row.names(dd)),
+          identical(row.names(data.frame(list(v,dd))),names(v)),
+          identical(row.names(data.frame(auto,v)),names(v)),
+          identical(tryCatch(data.frame(dd,v,check.rows=TRUE),error=conditionMessage),
+                    "mismatch of row names in arguments of 'data.frame', item 2"))
+int <- structure(list(x=1:3),class="data.frame",row.names=2:4)
+stopifnot(identical(attr(data.frame(int),"row.names"),2:4))
+short <- setNames(1:2,letters[1:2])
+msg <- origin <- NULL
+r <- withCallingHandlers(data.frame(short,long=setNames(1:4,letters[1:4])),
+    warning=function(w) {
+        msg <<- conditionMessage(w)
+        origin <<- conditionCall(w)[[1L]]
+        invokeRestart("muffleWarning")
+    })
+stopifnot(identical(row.names(r),as.character(1:4)),
+          identical(origin, quote(data.frame)),
+          identical(msg,"row names were found from a short variable and have been discarded"))
+"#,
+        )
+        .unwrap();
+}

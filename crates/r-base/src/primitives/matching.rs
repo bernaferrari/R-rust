@@ -240,6 +240,7 @@ pub fn match_primitive(
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
+        let v = materialize_operand(heap, v)?;
         match tag_name.as_deref() {
             Some("nomatch") => {
                 nomatch = match heap.object(v) {

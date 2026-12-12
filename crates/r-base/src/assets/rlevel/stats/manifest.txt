@@ -93,7 +93,6 @@ add.part01.R
 models.part05.R
 nls.part01.R
 kmeans.R
-prcomp.R
 integrate.R
 nlm.part04.R
 nlminb.R
@@ -199,7 +198,6 @@ cor.R
 ppoints.R
 diffinv.part02.R
 ts.part06.R
-birthday.R
 mahalanobis.R
 contr.poly.part02.R
 qqnorm.part02.R
@@ -228,7 +226,6 @@ models.R
 update.R
 models.part23.R
 update.part03.R
-contrast.part02.R
 distn.part04.R
 nafns.part06.R
 na.ts.R

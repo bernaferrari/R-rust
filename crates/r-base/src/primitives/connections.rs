@@ -169,6 +169,7 @@ pub fn cat_internal_primitive(
     };
 
     for (iobj, object_id) in objects.iter().enumerate() {
+        materialize_operand(heap, *object_id)?;
         let is_null = matches!(heap.object(*object_id), Some(RObject::Nil) | None);
         if iobj != 0 && !is_null {
             output.push_str(sep_at(ntot));
@@ -733,6 +734,9 @@ pub fn readlines_primitive(
             }
             let remaining = n_limit.map(|n| n.saturating_sub(pb_taken));
             if remaining != Some(0) {
+                if let Some(prefix) = state.take_scan_prefix() {
+                    text.push(prefix);
+                }
                 let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
                 let count = match remaining {
                     Some(n) => text_line_records(rest)
@@ -742,7 +746,9 @@ pub fn readlines_primitive(
                     None => rest.len(),
                 };
                 text.push_str(&String::from_utf8_lossy(&rest[..count]));
+                let start = state.cursor;
                 state.cursor += count;
+                state.finish_text_read(start);
             }
             Some(text)
         });
@@ -1393,6 +1399,12 @@ pub struct ConnState {
 
 #[derive(Default)]
 struct FilePositions {
+    // Underlying file offset after filling GNU's text connection buffer.
+    // The logical cursor still tracks only bytes the caller has consumed.
+    text_buffer_end: usize,
+    // scan() reads one byte of the following field and pushes it back
+    // without a line break. Binary reads bypass this byte.
+    scan_lookahead: Option<usize>,
     read: usize,
     write: usize,
     writing: bool,
@@ -1408,6 +1420,39 @@ impl ConnState {
             self.positions.write = self.cursor;
             self.cursor = self.positions.read;
             self.positions.writing = false;
+        }
+    }
+
+    fn take_scan_prefix(&mut self) -> Option<char> {
+        let index = self.positions.scan_lookahead.take()?;
+        if self.cursor == index + 1 {
+            // Rejoin the byte with its source before decoding UTF-8.
+            self.cursor = index;
+            None
+        } else {
+            // An intervening binary read moved the underlying cursor.
+            self.read_buf.get(index).copied().map(char::from)
+        }
+    }
+
+    fn discard_pushback(&mut self) {
+        self.pushback.clear();
+        self.positions.scan_lookahead = None;
+    }
+
+    fn finish_text_read(&mut self, start: usize) {
+        // File connections fill 4096 bytes at a time, starting at the
+        // current file offset after an explicit seek. No extra copy is
+        // necessary because read_buf already contains the whole file.
+        const BUFFER_SIZE: usize = 4096;
+        if self.kind == ConnKind::File && !self.binary() && self.compression.is_none() {
+            let base = start.max(self.positions.text_buffer_end);
+            if self.cursor > base {
+                let fills = (self.cursor - base).div_ceil(BUFFER_SIZE);
+                self.positions.text_buffer_end = base
+                    .saturating_add(fills.saturating_mul(BUFFER_SIZE))
+                    .min(self.read_buf.len());
+            }
         }
     }
 
@@ -2642,7 +2687,7 @@ pub fn clear_push_back_internal(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let con = operands[0];
-    if with_conn(heap, con, |state| state.pushback.clear()).is_none() {
+    if with_conn(heap, con, ConnState::discard_pushback).is_none() {
         return Err(EvalError::Condition("invalid connection".to_string()).into());
     }
     heap.eval.visible = false;
@@ -2658,7 +2703,10 @@ pub fn push_back_length_internal(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let con = operands[0];
-    let len = with_conn(heap, con, |state| state.pushback.len() as i32).unwrap_or(0);
+    let len = with_conn(heap, con, |state| {
+        state.pushback.len() as i32 + i32::from(state.positions.scan_lookahead.is_some())
+    })
+    .unwrap_or(0);
     Ok(heap.alloc(RObject::Integer(vec![len])))
 }
 

@@ -158,15 +158,9 @@ fn names_error(signal: RSignal) -> EvalError {
 }
 
 fn materialize_names_operand(heap: &mut Heap, value: ValueId) -> Result<(), EvalError> {
-    if let Some(RObject::Altrep(provider)) = heap.object(value) {
-        let width = match provider.logical_type() {
-            r_core::object::AltrepLogicalType::Real => 8,
-            _ => 4,
-        };
-        heap.check_allocation(provider.len(), width)?;
-        r_core::prim::materialize_operand(heap, value).map_err(names_error)?;
-    }
-    Ok(())
+    r_core::prim::materialize_operand(heap, value)
+        .map(|_| ())
+        .map_err(names_error)
 }
 
 fn attribute_names_character(
@@ -801,32 +795,7 @@ fn basic_class_assignment(
             }
             logical
         }
-        "raw" => {
-            let ints = roots.protect(coerce_integer(heap, interner, object, caller_env)?);
-            let Some(RObject::Integer(values)) = heap.object(ints) else {
-                return Err(EvalError::TypeError("invalid integer vector").into());
-            };
-            let mut invalid = false;
-            heap.check_allocation(values.len(), 1)?;
-            let bytes = values
-                .iter()
-                .map(|&v| {
-                    u8::try_from(v).unwrap_or_else(|_| {
-                        invalid = true;
-                        0
-                    })
-                })
-                .collect();
-            if invalid {
-                signal_warning(
-                    heap,
-                    interner,
-                    "out-of-range values treated as 0 in coercion to raw",
-                    caller_env,
-                )?;
-            }
-            heap.alloc(RObject::Raw(bytes))
-        }
+        "raw" => coercion::coerce_raw(heap, interner, object, caller_env)?,
         _ => unreachable!(),
     };
     if matches!(

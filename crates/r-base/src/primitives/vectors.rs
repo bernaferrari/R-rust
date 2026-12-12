@@ -81,7 +81,8 @@ pub fn concat_primitive_inner(
             );
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
-        operands.push(force_if_promise(heap, interner, evaluated)?);
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        operands.push(materialize_operand(heap, forced)?);
         tags.push(tag_name);
         if cdr == ValueId::NIL {
             break;
@@ -579,10 +580,23 @@ pub fn length_primitive(
     {
         return Ok(result);
     }
-    if operands[0] == ValueId::EMPTY_ENV {
-        return Ok(heap.alloc(RObject::Integer(vec![0])));
+    let len = storage_length(heap, operands[0])?;
+    if let Ok(n) = i32::try_from(len) {
+        Ok(heap.alloc(RObject::Integer(vec![n])))
+    } else {
+        Ok(heap.alloc(RObject::Real(vec![len as f64])))
     }
-    let length = match heap.object(operands[0]) {
+}
+
+fn storage_length(heap: &Heap, source: ValueId) -> Result<usize, RSignal> {
+    if source == ValueId::NIL {
+        return Ok(0);
+    }
+    if source == ValueId::EMPTY_ENV {
+        return Ok(0);
+    }
+    let length = match heap.object(source) {
+        Some(RObject::Altrep(provider)) => provider.len(),
         Some(RObject::Logical(v)) => v.len(),
         Some(RObject::Integer(v)) => v.len(),
         Some(RObject::Real(v)) => v.len(),
@@ -613,7 +627,7 @@ pub fn length_primitive(
         // GNU: length of a pairlist counts the chain nodes.
         Some(RObject::Pairlist { .. }) => {
             let mut count = 0usize;
-            let mut cursor = operands[0];
+            let mut cursor = source;
             for _ in 0..100_000 {
                 match heap.object(cursor) {
                     Some(RObject::Pairlist { cdr: next, .. }) if count < 100_000 => {
@@ -647,10 +661,10 @@ pub fn length_primitive(
             count
         }
         // GNU's null extent exactly: the empty object measures zero.
-        None if operands[0] == ValueId::NIL => 0usize,
+        None if source == ValueId::NIL => 0usize,
         _ => return Err(EvalError::TypeError("length requires a vector").into()),
     };
-    Ok(heap.alloc(RObject::Integer(vec![length as i32])))
+    Ok(length)
 }
 
 /// `from:to` — unit-step sequence, ascending or descending, inclusive of
@@ -956,8 +970,8 @@ pub fn unlist_primitive(
         Scalar(Scalar),
         Intact { value: ValueId, name: String },
     }
-    fn rank_of(heap: &Heap, v: ValueId) -> u8 {
-        match heap.object(v) {
+    fn rank_of(object: Option<&RObject>) -> u8 {
+        match object {
             Some(RObject::Raw(_)) => 0,
             Some(RObject::Logical(_)) => 1,
             Some(RObject::Integer(_)) => 2,
@@ -979,7 +993,7 @@ pub fn unlist_primitive(
         out: &mut Vec<Leaf>,
         crossed_list: &mut bool,
         empty_lattice: &mut Option<u8>,
-    ) {
+    ) -> Result<(), RSignal> {
         if depth > 0 {
             *crossed_list = true;
         }
@@ -1018,7 +1032,7 @@ pub fn unlist_primitive(
                             out,
                             crossed_list,
                             empty_lattice,
-                        );
+                        )?;
                     } else {
                         out.push(Leaf::Intact {
                             value: *item,
@@ -1044,16 +1058,17 @@ pub fn unlist_primitive(
                     }
                     continue;
                 }
+                let operand = read_operand(heap, *item)?;
                 let len = vector_length(heap, *item).unwrap_or(0);
                 if len == 0 {
                     // GNU's coercion lattice reads zero-length atomic leaves
                     // for the answer type even though they contribute no
                     // values — NULL alone stays neutral exactly as the
                     // empty-answer lattice arranges.
-                    if !matches!(heap.object(*item), Some(RObject::Nil) | None)
+                    if !matches!(operand.as_deref(), Some(RObject::Nil) | None)
                         && *item != ValueId::NIL
                         && matches!(
-                            heap.object(*item),
+                            operand.as_deref(),
                             Some(RObject::Raw(_))
                                 | Some(RObject::Logical(_))
                                 | Some(RObject::Integer(_))
@@ -1062,7 +1077,7 @@ pub fn unlist_primitive(
                                 | Some(RObject::String(_))
                         )
                     {
-                        let rank = rank_of(heap, *item);
+                        let rank = rank_of(operand.as_deref());
                         *empty_lattice =
                             Some(empty_lattice.map_or(rank, |best: u8| best.max(rank)));
                     }
@@ -1073,7 +1088,7 @@ pub fn unlist_primitive(
                 } else {
                     Vec::new()
                 };
-                let rank = rank_of(heap, *item);
+                let rank = rank_of(operand.as_deref());
                 for k in 0..len {
                     let inner = inner_names.get(k).map(String::as_str).unwrap_or("");
                     let name = if len == 1 || !inner.is_empty() {
@@ -1089,7 +1104,7 @@ pub fn unlist_primitive(
                     } else {
                         format!("{item_prefix}{}", k + 1)
                     };
-                    let (int, real, im, text) = match heap.object(*item) {
+                    let (int, real, im, text) = match operand.as_deref() {
                         Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
                             let v = vals.get(k).copied().unwrap_or(r_core::object::NA_INTEGER);
                             let r = if v == r_core::object::NA_INTEGER {
@@ -1128,6 +1143,7 @@ pub fn unlist_primitive(
                 }
             }
         }
+        Ok(())
     }
     let mut leaves: Vec<Leaf> = Vec::new();
     let mut crossed_list = false;
@@ -1143,7 +1159,7 @@ pub fn unlist_primitive(
         &mut leaves,
         &mut crossed_list,
         &mut empty_lattice,
-    );
+    )?;
     // recursive=FALSE atomizes exactly like recursive=TRUE when no sublist
     // boundary was crossed — the shallow shape only appears once list
     // structure actually participates, exactly as GNU.
@@ -2153,6 +2169,7 @@ pub fn rep_dispatch_inner(
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        let value = materialize_operand(heap, value)?;
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
                 named.push((interner.symbol_name(*name).to_string(), value));
@@ -2342,84 +2359,145 @@ pub fn rep_each(heap: &mut Heap, source: ValueId, times: usize, each: usize) -> 
 
 /// lengths — per-element lengths of a list or vector, integer-typed
 /// exactly as GNU.
+/// GNU array.c dispatch_xlength. Avoid evaluating language objects stored
+/// as list elements. Only classed values can invoke a length method.
+fn dispatched_length(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    env: ValueId,
+) -> Result<usize, RSignal> {
+    if get_attrib(heap, interner, x, "class").is_none() {
+        return storage_length(heap, x);
+    }
+    let roots = heap.eval.eval_roots.frame();
+    let forced = heap.alloc(RObject::Promise {
+        expr: x,
+        env,
+        value: x,
+    });
+    let args = roots.protect(heap.alloc(RObject::Pairlist {
+        car: forced,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    }));
+    let v = length_primitive(heap, interner, args, env)?;
+    match heap.object(v) {
+        Some(RObject::Integer(n)) if !n.is_empty() && n[0] >= 0 => Ok(n[0] as usize),
+        Some(RObject::Real(n))
+            if !n.is_empty() && n[0].is_finite() && n[0] >= 0.0 && n[0] <= (1u64 << 52) as f64 =>
+        {
+            Ok(n[0] as usize)
+        }
+        _ => Err(EvalError::TypeError("invalid length").into()),
+    }
+}
+
+fn element_length(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    i: usize,
+    env: ValueId,
+) -> Result<usize, RSignal> {
+    let roots = heap.eval.eval_roots.frame();
+    let element = if get_attrib(heap, interner, x, "class").is_some() {
+        // GNU passes a double subscript to user-defined [[ methods.
+        let index = heap.alloc(RObject::Real(vec![(i + 1) as f64]));
+        let args = roots.protect(evaluation::evaluated_pairlist(
+            heap,
+            interner,
+            &[(x, String::new()), (index, String::new())],
+        ));
+        extract_primitive(heap, interner, args, env)?
+    } else {
+        match heap.object(x) {
+            Some(RObject::List(v) | RObject::Expression(v)) => *v
+                .get(i)
+                .ok_or(EvalError::TypeError("subscript out of bounds"))?,
+            _ => return Err(EvalError::TypeError("invalid list").into()),
+        }
+    };
+    roots.protect(element);
+    dispatched_length(heap, interner, element, env)
+}
+
 pub fn lengths_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's do_lengths exactly — lengths(x, use.names) positional: list
-    // elements count their own lengths while atomic vectors count one
-    // per element, the dim attribute always rides across, and names /
-    // dimnames copy only when use.names asks for them. An NA use.names
-    // is GNU's invalid-value error exactly.
-    if let Some(result) = try_method_dispatch(heap, interner, "lengths", args, caller_env)? {
-        return Ok(result);
-    }
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
     let x = operands[0];
-    let use_names = match coerce_logical_scalar(heap, operands[1]) {
-        Ok(Some(v)) => v,
-        Ok(None) => {
-            return Err(EvalError::Condition("invalid 'use.names' value".to_string()).into());
-        }
-        Err(e) => return Err(e.into()),
+    let use_names = coerce_logical_scalar(heap, operands[1])?
+        .ok_or(EvalError::TypeError("invalid 'use.names' value"))?;
+    if let Some(value) =
+        try_method_dispatch_evaluated(heap, interner, "lengths", args, &operands, caller_env)?
+    {
+        return Ok(value);
+    }
+    let list = match heap.object(x) {
+        Some(RObject::List(_) | RObject::Expression(_) | RObject::S4Object) => true,
+        Some(
+            RObject::Logical(_)
+            | RObject::Integer(_)
+            | RObject::Real(_)
+            | RObject::Complex(_)
+            | RObject::String(_)
+            | RObject::Raw(_)
+            | RObject::Altrep(_)
+            | RObject::Nil,
+        ) => false,
+        _ if x == ValueId::NIL => false,
+        _ => return Err(EvalError::TypeError("'x' must be a list or atomic vector").into()),
     };
-    let out: Vec<i32> = match heap.object(x).cloned() {
-        Some(RObject::List(items)) => {
-            let mut lens = Vec::with_capacity(items.len());
-            for v in items {
-                if v == ValueId::NIL {
-                    lens.push(0);
-                } else {
-                    let dispatched = if get_attrib(heap, interner, v, "class").is_some() {
-                        let arg_list = heap.alloc(RObject::Pairlist {
-                            car: v,
-                            cdr: ValueId::NIL,
-                            tag: ValueId::NIL,
-                        });
-                        try_method_dispatch_evaluated(
-                            heap,
-                            interner,
-                            "length",
-                            arg_list,
-                            &[v],
-                            caller_env,
-                        )?
-                    } else {
-                        None
-                    };
-                    if let Some(len_val) = dispatched {
-                        let n = match heap.object(len_val) {
-                            Some(RObject::Integer(iv)) if !iv.is_empty() => iv[0],
-                            Some(RObject::Real(rv)) if !rv.is_empty() => rv[0] as i32,
-                            _ => vector_length(heap, v).unwrap_or(1) as i32,
-                        };
-                        lens.push(n);
-                    } else {
-                        lens.push(vector_length(heap, v).unwrap_or(1) as i32);
-                    }
-                }
+    let mut n = dispatched_length(heap, interner, x, caller_env)?;
+    heap.check_allocation(n, size_of::<i32>())?;
+    let mut short = Vec::new();
+    let too_large = |_| EvalError::TypeError("allocation is too large");
+    short.try_reserve_exact(n).map_err(too_large)?;
+    if list {
+        for i in 0..n {
+            let len = element_length(heap, interner, x, i, caller_env)?;
+            let Ok(len) = i32::try_from(len) else { break };
+            short.push(len);
+        }
+    } else {
+        short.resize(n, 1);
+    }
+    let result = if short.len() == n {
+        heap.alloc(RObject::Integer(short))
+    } else {
+        // GNU retries the entire traversal for long elements. Release the
+        // narrow buffer before dispatching length and admitting its replacement.
+        drop(short);
+        n = dispatched_length(heap, interner, x, caller_env)?;
+        heap.check_allocation(n, size_of::<f64>())?;
+        let mut wide = Vec::new();
+        wide.try_reserve_exact(n).map_err(too_large)?;
+        for i in 0..n {
+            wide.push(element_length(heap, interner, x, i, caller_env)? as f64);
+        }
+        heap.alloc(RObject::Real(wide))
+    };
+    let mut result = roots.protect(result);
+    for key in ["dim", "names", "dimnames"] {
+        if key != "dim" && !use_names {
+            break;
+        }
+        if let Some(attr) = get_attrib(heap, interner, x, key) {
+            if key == "names"
+                && let Some(count) = vector_length(heap, attr)
+                && count > n
+            {
+                return Err(EvalError::Condition(format!(
+                    "'names' attribute [{count}] must be the same length as the vector [{n}]"
+                ))
+                .into());
             }
-            lens
-        }
-        Some(RObject::Nil) | None if x == ValueId::NIL => Vec::new(),
-        _ => {
-            let len = vector_length(heap, x).unwrap_or(0);
-            vec![1i32; len]
-        }
-    };
-    let result = heap.alloc(RObject::Integer(out));
-    let result = match get_attrib(heap, interner, x, "dim") {
-        Some(dim) => copy_with_attrib(heap, interner, result, "dim", dim).map_err(RSignal::from)?,
-        None => result,
-    };
-    if use_names {
-        if let Some(dn) = get_attrib(heap, interner, x, "dimnames") {
-            return copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from);
-        }
-        if let Some(nm) = get_attrib(heap, interner, x, "names") {
-            return copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from);
+            result = roots.protect(copy_with_attrib(heap, interner, result, key, attr)?);
         }
     }
     Ok(result)

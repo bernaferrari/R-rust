@@ -31,6 +31,37 @@ pub fn raw_args(heap: &Heap, mut args: ValueId) -> Vec<ValueId> {
     out
 }
 
+fn check_materialization(
+    heap: &Heap,
+    provider: &dyn crate::object::AltrepProvider,
+) -> Result<(), EvalError> {
+    let width = match provider.logical_type() {
+        AltrepLogicalType::Integer | AltrepLogicalType::Logical => size_of::<i32>(),
+        AltrepLogicalType::Real => size_of::<f64>(),
+        AltrepLogicalType::Unknown => {
+            return Err(EvalError::TypeError("invalid ALTREP representation"));
+        }
+    };
+    heap.check_allocation(provider.len(), width)
+}
+
+/// Immutable consumers borrow dense inputs and validate lazy inputs before
+/// expanding them into temporary storage.
+pub fn read_operand(
+    heap: &Heap,
+    id: ValueId,
+) -> Result<Option<crate::altrep::ObjectRead<'_>>, EvalError> {
+    let Some(object) = heap.object(id) else {
+        return Ok(None);
+    };
+    if let RObject::Altrep(provider) = object {
+        check_materialization(heap, provider.as_ref())?;
+    }
+    crate::altrep::read_object(object)
+        .map(Some)
+        .ok_or(EvalError::TypeError("invalid ALTREP representation"))
+}
+
 /// Materialize an evaluated primitive operand when it is an ALTREP vector.
 ///
 /// This is the conservative default boundary for primitives that have not
@@ -40,7 +71,8 @@ pub fn raw_args(heap: &Heap, mut args: ValueId) -> Vec<ValueId> {
 /// attributes, and aliasing are preserved exactly as GNU's ALTREP dataptr
 /// discipline arranges.
 pub fn materialize_operand(heap: &mut Heap, value: ValueId) -> Result<ValueId, RSignal> {
-    if matches!(heap.object(value), Some(RObject::Altrep(_))) {
+    if let Some(RObject::Altrep(provider)) = heap.object(value) {
+        check_materialization(heap, provider.as_ref())?;
         heap.materialize_altrep(value)
             .map_err(|_| RSignal::from(EvalError::TypeError("invalid ALTREP representation")))?;
     }

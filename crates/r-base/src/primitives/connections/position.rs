@@ -51,6 +51,11 @@ pub(in crate::primitives) fn seek(
         }
         // GNU file_seek changes direction even on a query, without moving the physical offset.
         if !offset.is_nan() {
+            // A query reports the logical offset. Repositioning returns
+            // the underlying file offset before discarding buffered input.
+            if !s.positions.writing {
+                previous = previous.max(s.positions.text_buffer_end);
+            }
             let base = match origin {
                 2 => s.cursor,
                 3 if s.kind == ConnKind::File && s.path.is_some() && s.writable() => {
@@ -74,7 +79,11 @@ pub(in crate::primitives) fn seek(
                 ));
             }
             if target >= 0.0 {
+                s.discard_pushback();
                 s.cursor = target as usize;
+                if origin != 2 || s.cursor > s.positions.text_buffer_end {
+                    s.positions.text_buffer_end = 0;
+                }
                 if s.positions.writing {
                     s.positions.write = s.cursor;
                 } else {

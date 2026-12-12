@@ -100,7 +100,7 @@ pub(super) fn read(
     } else {
         integer_strings(heap, interner, reader, state)?
     };
-    let value = heap.alloc(body);
+    let value = heap.alloc_decoded(body)?;
     heap.get_mut(value)?.attrib = attrib;
     Some(value)
 }

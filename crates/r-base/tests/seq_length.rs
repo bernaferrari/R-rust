@@ -1,0 +1,48 @@
+#![forbid(unsafe_code)]
+use r_base::session::Session;
+
+#[test]
+fn seq_int_respects_explicit_length_and_zero_step() {
+    Session::new().eval_script(r#"
+## seq.default() w/ integer overflow in border cases: -- PR#17497, Suharto Anggono
+stopifnot(is.integer(iMax <- .Machine$integer.max), iMax == 2^31-1,
+          is.integer(iM2 <- iMax-1L), # = 2^31 - 2
+          (t30 <- 1073741824L) == 2^30 ,
+          is.integer(i3t30 <- c(-t30, 0L, t30)))
+for(seq in c(seq, seq.int)) # seq() -> seq.default() to behave as seq.int() :
+  stopifnot(exprs = {
+    seq(iM2, length=2L) == iM2:(iM2+1L) # overflow warning and NA
+    seq(iM2, length=3L) == iM2:(iM2+2 ) # Error in if (from == to) ....
+              seq(-t30, t30, length=3) == i3t30 # overflow warning and NA
+    ## Next two ok for the "seq.cumsum-patch" (for "seq.double-patch", give "double"):
+    identical(seq(-t30, t30, length=3L),  i3t30)# Error in if(is.integer(del <- to - from)
+    identical(seq(-t30, t30, t30)      ,  i3t30)# Error .. invalid '(to-from)/by'+NA warn.
+  })
+## each of these gave integer overflows  errors  or  NA's + warning in  R <= 3.5.x
+stopifnot(identical(7:10, seq.default(7L, along.with = 4:1) ))
+## errored for almost a day after r76062
+
+
+## seq.int(*, by=<int.>, length = n) for non-integer 'from' or 'to'
+stopifnot(exprs = {
+    identical(seq.int(from = 1.5, by = 2, length = 3),
+              s <- seq(from = 1.5, by = 2, length = 3))
+    s == c(1.5, 3.5, 5.5)
+    identical(seq.int(to = -0.1, by = -2, length = 2),
+              s <- seq(to = -0.1, by = -2, length = 2))
+    all.equal(s, c(1.9, -0.1))
+    identical(seq.int(to = pi, by = 0, length = 1), pi)
+})
+## returned integer sequences in all R versions <= 3.5.1
+
+stopifnot(identical(seq.int(from=2,by=0,length.out=3), c(2L,2L,2L)),
+          identical(seq.int(to=1.5,by=0,along.with=letters[1:3]), c(1.5,1.5,1.5)),
+          identical(seq.int(3L,3L,by=0),3L),
+          identical(seq.int(0L,0,by=0),0),
+          identical(seq.int(1,2,by=0,length.out=0),integer()),
+          identical(seq.int(to=0.1,by=-0.2,length.out=4)[4L],0.1),
+          identical(seq.int(-1e308,1e308,length.out=3), c(-1e308,0,1e308)),
+          identical(tryCatch(seq.int(1,2,by=0),error=conditionMessage), "invalid '(to - from)/by'"),
+          identical(tryCatch(seq.int(1,2,by=0,length.out=3),error=conditionMessage), "too many arguments"))
+ "#).unwrap();
+}

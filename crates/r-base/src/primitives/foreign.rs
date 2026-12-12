@@ -396,6 +396,84 @@ fn incorrect_foreign_count(symbol: &str, actual: usize, expected: usize) -> RSig
     .into()
 }
 
+// stats/src/family.c. All three transformations return a shallow duplicate
+// of the numeric input, including the row names used by predict.glm.
+pub(super) fn logit(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    symbol: &str,
+    values: &[ValueId],
+) -> EvalResult {
+    let &[input] = values else {
+        return Err(incorrect_foreign_count(symbol, values.len(), 1));
+    };
+    let input = r_core::prim::materialize_operand(heap, input)?;
+    let forward = symbol == "logit_link";
+    let invalid = || {
+        let name = if forward { "mu" } else { "eta" };
+        EvalError::Condition(format!("Argument {name} must be a nonempty numeric vector"))
+    };
+    let n = vector_length(heap, input)
+        .filter(|&n| n > 0)
+        .ok_or_else(invalid)?;
+    heap.check_allocation(n, size_of::<f64>())?;
+    let mut data = match heap.object(input) {
+        Some(RObject::Real(v)) => v.clone(),
+        Some(RObject::Integer(v) | RObject::Logical(v))
+            if !forward && !types::is_factor(heap, interner, input) =>
+        {
+            v.iter()
+                .map(|&x| {
+                    if x == r_core::object::NA_INTEGER {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        f64::from(x)
+                    }
+                })
+                .collect()
+        }
+        _ => return Err(invalid().into()),
+    };
+    for (i, value) in data.iter_mut().enumerate() {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        let x = *value;
+        *value = match symbol {
+            "logit_link" => {
+                if !x.is_nan() && !(0.0..=1.0).contains(&x) {
+                    return Err(EvalError::Condition(format!(
+                        "Value {} out of range (0, 1)",
+                        format_c_g(x, 6)
+                    ))
+                    .into());
+                }
+                (x / (1.0 - x)).ln()
+            }
+            "logit_linkinv" => {
+                let e = if x < -30.0 {
+                    f64::EPSILON
+                } else if x > 30.0 {
+                    f64::EPSILON.recip()
+                } else {
+                    x.exp()
+                };
+                e / (1.0 + e)
+            }
+            "logit_mu_eta" if x.abs() > 30.0 => f64::EPSILON,
+            "logit_mu_eta" => {
+                let e = x.exp();
+                let denom = 1.0 + e;
+                e / (denom * denom)
+            }
+            _ => return Err(EvalError::TypeError("invalid logit routine").into()),
+        };
+    }
+    let result = heap.alloc(RObject::Real(data));
+    copy_shallow_attributes(heap, input, result);
+    Ok(result)
+}
+
 fn foreign_type_error(symbol: &str, index: usize, expected: &str) -> RSignal {
     EvalError::Condition(format!(
         "{symbol} argument {} must be {expected}",
@@ -2202,6 +2280,16 @@ pub fn foreign_interface_stub(
                 values.push(force_if_promise(heap, interner, value)?);
             }
             return match (registration.package, registration.symbol) {
+                ("graphics", "C_plot_new") => {
+                    if !values.is_empty() {
+                        return Err(incorrect_foreign_count(
+                            registration.symbol,
+                            values.len(),
+                            0,
+                        ));
+                    }
+                    plot_new_primitive(heap, interner, ValueId::NIL, caller_env)
+                }
                 ("grDevices", "getGraphicsEventEnv" | "setGraphicsEventEnv") => {
                     let count = registration.arity as usize;
                     if values.len() != count {

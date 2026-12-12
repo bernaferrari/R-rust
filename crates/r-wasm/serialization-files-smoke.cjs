@@ -64,6 +64,24 @@ try {
     failures++;
     console.log(String(e));
   }
+  // A short ASCII stream can describe more objects than the arena admits.
+  // Keep the small positive control so a broken decoder cannot pass by rejecting both.
+  const stream = String.raw`stream <- function(n)
+      c(charToRaw(sprintf("A\n2\n263936\n131840\n19\n%d\n", n)),
+        rep(charToRaw("13\n0\n"), n))`;
+  check(
+    "ASCII list before node limit",
+    left,
+    `{${stream}
+      identical(unserialize(stream(2L)), list(integer(), integer()))}`,
+  );
+  checks++;
+  require("node:assert/strict").throws(
+    () => left.eval_checked("unserialize(stream(500001L))"),
+    /arena node limit exceeded/,
+  );
+  console.log("node budget rejects dense lists without trapping PASS");
+  check("same session after node limit", left, "identical(1L + 1L, 2L)");
   console.log(`RDS_BROWSER_COMPLETE checks=${checks} failures=${failures}`);
   process.exitCode = failures ? 1 : 0;
 } finally {

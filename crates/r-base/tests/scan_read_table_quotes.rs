@@ -80,3 +80,109 @@ fn delimited_reader_respects_quotes_and_comment_boundaries() {
         )
         .unwrap();
 }
+
+#[test]
+fn bounded_scan_leaves_open_connections_at_the_next_field() {
+    Session::new()
+        .eval_script(
+            r#"
+f <- tempfile()
+cat("TITLE extra line", "235 335 535 735", "115 135 175", file=f, sep="\n")
+con <- file(f, open="r")
+res <- scan(con, skip=1, n=2, quiet=TRUE)
+for (i in 1:3) res <- c(res, scan(con, n=2, quiet=TRUE))
+close(con)
+unlink(f)
+stopifnot(identical(res, c(235, 335, 535, 735, 115, 135, 175)))
+con <- textConnection(c("1 2", "3   4", "5 6"))
+stopifnot(identical(scan(con,nmax=2,flush=TRUE,quiet=TRUE),c(1,3)),
+          identical(readLines(con),c("4","5 6")))
+close(con)
+con <- textConnection(c("a,b,  c,d", "e,f"))
+stopifnot(identical(scan(con, "", sep=",", n=2, quiet=TRUE),c("a","b")),
+          identical(readLines(con),c("  c,d","e,f")))
+close(con)
+con <- textConnection(c("'a b'  'c d' #comment", "e f"))
+stopifnot(identical(scan(con, "", n=1, quiet=TRUE), "a b"),
+          identical(scan(con, "", nmax=1, comment.char='#',quiet=TRUE), "c d"),
+          identical(readLines(con), "e f"))
+close(con)
+con <- textConnection(c("1 2", "3 4", "5 6"))
+stopifnot(identical(scan(con, list(0,0), n=2, quiet=TRUE),list(1,2)),
+          identical(readLines(con), c("3 4","5 6")))
+close(con)
+"#,
+        )
+        .expect("bounded scan leaves open connections at the next field");
+}
+
+#[test]
+fn seeking_a_buffered_text_file_reports_its_physical_offset() {
+    Session::new()
+        .eval_script(
+            r#"
+f <- tempfile()
+cat("1 2 345 6\n7 8 9\n",file=f)
+con <- file(f,"rt")
+stopifnot(identical(scan(con,n=2,quiet=TRUE),c(1,2)),
+          identical(seek(con,0),16), identical(seek(con),0),
+          identical(readLines(con,1L),"1 2 345 6"),
+          identical(seek(con),10),identical(seek(con,0),16))
+close(con)
+cat("first\n",strrep("x",5000),"\n",file=f,sep="")
+con <- file(f,"r")
+stopifnot(identical(readLines(con,1L),"first"),
+          identical(seek(con),6), identical(seek(con,2),4096),
+          identical(readLines(con,1L),"rst"),
+          identical(seek(con,0,origin="current"),4098),
+          identical(seek(con),6), identical(seek(con,0),4098))
+close(con)
+con <- file(f,"rb")
+stopifnot(identical(readLines(con,1L),"first"), identical(seek(con,0),6))
+close(con)
+unlink(f)
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn whitespace_scan_pushes_one_byte_back_until_the_next_text_read() {
+    Session::new()
+        .eval_script(
+            r#"
+f <- tempfile()
+txt <- "1 2 345 6\n7 8 9\n"
+cat(txt,file=f)
+for (mode in c("rt","rb","raw")) {
+    con <- if(mode=="raw") rawConnection(charToRaw(txt),"r") else file(f,mode)
+    stopifnot(identical(scan(con,n=2,quiet=TRUE),c(1,2)),
+              identical(seek(con),5), identical(pushBackLength(con),1L),
+              identical(scan(con,n=1,quiet=TRUE),345),
+              identical(seek(con),9), identical(pushBackLength(con),1L),
+              identical(readLines(con,n=1),"6"), identical(pushBackLength(con),0L))
+    invisible(seek(con,0))
+    invisible(scan(con,n=2,quiet=TRUE))
+    old <- seek(con,0,origin="current")
+    stopifnot(identical(old,if(mode=="rt") 16 else 5), identical(seek(con),5),
+              identical(pushBackLength(con),0L), identical(readLines(con,1),"45 6"))
+    invisible(seek(con,0))
+    invisible(scan(con,n=2,quiet=TRUE))
+    clearPushBack(con)
+    stopifnot(identical(readLines(con,1),"45 6"))
+    close(con)
+}
+unlink(f)
+con <- rawConnection(charToRaw(txt),"r")
+invisible(scan(con,n=2,quiet=TRUE))
+stopifnot(identical(rawToChar(readBin(con,"raw",1)),"4"),
+          identical(readLines(con,1),"35 6"))
+close(con)
+con <- textConnection("a,b,c")
+stopifnot(identical(scan(con,"",n=2,sep=",",quiet=TRUE),c("a","b")),
+          identical(pushBackLength(con),0L), identical(readLines(con),"c"))
+close(con)
+"#,
+        )
+        .unwrap();
+}

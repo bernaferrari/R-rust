@@ -135,3 +135,27 @@ stopifnot(inherits(try(c(structure(1, class = "track"), stop("forced")), silent 
         )
         .expect("concatenation forwards cached operands through next method");
 }
+
+#[test]
+fn factor_levels_replacement_preserves_metadata() {
+    Session::new()
+        .eval_script(
+            r#"
+f <- factor(c("c","b","a","c"), ordered=TRUE)
+names(f) <- letters[1:4]
+attr(f, "custom") <- "kept"
+original <- f
+levels(f) <- c("L-A","L-B","L-C","new")
+stopifnot(identical(levels(f),c("L-A","L-B","L-C","new")),
+          identical(levels(original),letters[1:3]),
+          identical(class(f),class(original)),
+          identical(names(f),names(original)), identical(attr(f,"custom"),"kept"))
+levels(f) <- list(X=c("L-A","L-C"),Y="L-B")
+stopifnot(identical(as.integer(f), c(1L,2L,1L,1L)),
+          identical(levels(f),c("X","Y")),is.ordered(f),identical(attr(f,"custom"),"kept"))
+levels(f) <- c("NA",NA_character_)
+stopifnot(identical(levels(f),"NA"), identical(as.integer(f),c(1L,NA_integer_,1L,1L)))
+"#,
+        )
+        .expect("factor levels replacement preserves metadata");
+}

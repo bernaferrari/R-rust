@@ -113,3 +113,22 @@ cat("ok\n")
         .expect("random wrappers probe");
     assert_eq!(output, "ok\n");
 }
+
+#[test]
+fn birthday_probabilities_and_quantiles_honor_coincidence_count() {
+    Session::new()
+        .eval_script(
+            r#"
+stopifnot(pbirthday(950,coincident=250)==0,pbirthday(950,coincident=200)>0,
+          identical(pbirthday(integer()),integer()),identical(qbirthday(numeric()),numeric()),
+          pbirthday(5,coincident=6)==0,pbirthday(5,classes=2,coincident=3)==1,
+          qbirthday()==23, qbirthday(0,classes=10,coincident=4)==1,
+          qbirthday(1,classes=10,coincident=4)==31)
+for (k in c(2,3,4,5)) {
+    n <- qbirthday(.6, classes=50, coincident=k)
+    stopifnot(pbirthday(n,50,k)>=.6,pbirthday(n-1,50,k)<.6)
+}
+"#,
+        )
+        .expect("birthday probabilities and quantiles honor coincidence count");
+}

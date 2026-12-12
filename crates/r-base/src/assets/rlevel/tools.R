@@ -251,3 +251,87 @@ sha256sum <- function(files, bytes) {
         structure(.Call(C_Rsha256, files), names=files)
     }
 }
+
+## Pinned tools/R/Rd2HTML.R with its two native pipes expanded.
+rdfragment2text <- function (rd, html = TRUE)
+{
+    if (html) {
+        s <- trimws(utils::capture.output(Rd2HTML(rd, fragment = TRUE)))
+        i <- which(startsWith(s, "<p>") & !endsWith(s, "</p>"))
+        if (length(i)) {
+            z <- s[i]
+            j <- which((lengths(gregexpr("</?p>", z))%%2L) >
+                0L)
+            if (length(j))
+                s[i[j]] <- paste0(z[j], "</p>")
+        }
+        paste(s, collapse = "\n")
+    }
+    else (trimws(paste(utils::capture.output(Rd2txt(rd, fragment = TRUE)),
+        collapse = "\n")))
+}
+
+## GNU tools/R/Rd.R with a fallback for installed snapshots.
+Rd_db <-
+function(package, dir, lib.loc = NULL, stages = "build")
+{
+    ## Build an Rd 'data base' from an installed package or the unpacked
+    ## package sources as a list containing the parsed Rd objects.
+
+    ## <NOTE>
+    ## We actually also process platform conditionals.
+    ## If this was to be changed, we could also need to arrange that Rd
+    ## objects in *all* platform specific subdirectories are included.
+    ## </NOTE>
+
+    ## Argument handling.
+    if(!missing(package)) {
+        if(length(package) != 1L)
+            stop("argument 'package' must be of length 1")
+        dir <- find.package(package, lib.loc)
+        ## For an installed package, we have (even when there are no help pages)
+        ## help/package.rd[bx]
+        ##    with a DB of the parsed (and platform processed, see above) Rd objects.
+        db_file <- file.path(dir, "help", package)
+        if(file_test("-f", paste0(db_file, ".rdx"))) {
+            db <- fetchRdDB(db_file)
+            pathfile <- file.path(dir, "help", "paths.rds")
+            if(file.exists(pathfile)) {
+                paths <- readRDS(pathfile)
+                if(!is.null(first <- attr(paths, "first")))
+                    paths <- substring(paths, first)
+                names(db) <- paths
+            }
+        } else if(identical(dir, file.path(.Library, package)) &&
+                  file.exists(snapshot <- file.path(dir, "help", "Rd-lazy.rds"))) {
+            db <- structure(readRDS(snapshot), class = "Rd_archive")
+        } else if(identical(dir, file.path(.Library, package)) &&
+                  file.exists(snapshot <- file.path(dir, "help", "Rd.rds"))) {
+            db <- lapply(readRDS(snapshot), unserialize)
+        } else
+            stop(sprintf("installed help of package %s is corrupt",
+                         sQuote(package)), domain = NA)
+    }
+    else {
+        if(missing(dir))
+            stop("you must specify 'package' or 'dir'")
+        ## Using sources from directory @code{dir} ...
+        if(!dir.exists(dir))
+            stop(gettextf("directory '%s' does not exist", dir),
+                 domain = NA)
+        else
+            dir <- file_path_as_absolute(dir)
+        built_file <- file.path(dir, "build", "partial.rdb")
+        later_file <- file.path(dir, "build", "stage23.rdb")
+        db <- .build_Rd_db(dir,
+                           stages = stages,
+                           built_file = built_file,
+                           later_file = later_file)
+        if(length(db)) {
+            first <- nchar(file.path(dir, "man")) + 2L
+            names(db) <- substring(names(db), first)
+        }
+    }
+
+    db
+}

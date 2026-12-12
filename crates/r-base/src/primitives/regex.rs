@@ -1390,7 +1390,7 @@ fn posix_bytes_substitute(
         let mut result = Vec::with_capacity(subject.len());
         let mut copied = 0usize;
         let mut cursor = 0usize;
-        let mut matched_any = false;
+        let mut last_end = None;
         let mut missing = false;
         while cursor <= mapped.len() {
             let Some(found) = regex.find_captures(&mapped, cursor).map_err(|_| {
@@ -1406,8 +1406,10 @@ fn posix_bytes_substitute(
                 break;
             }
             result.extend_from_slice(&subject[copied..start]);
-            expand_tre_replacement_bytes(&replacement, &subject, &found.captures, &mut result);
-            matched_any = true;
+            if last_end != Some(end) {
+                expand_tre_replacement_bytes(&replacement, &subject, &found.captures, &mut result);
+                last_end = Some(end);
+            }
             copied = end;
             if op == SUB_FN {
                 break;
@@ -1426,7 +1428,7 @@ fn posix_bytes_substitute(
         result.extend_from_slice(&subject[copied.min(subject.len())..]);
         out.push(if missing {
             interner.intern_bytes(b"\0NA")
-        } else if !matched_any {
+        } else if last_end.is_none() {
             original
         } else {
             interner.intern_bytes_marked(&result, r_core::intern::EncMark::Unknown)
@@ -1816,139 +1818,111 @@ pub fn gsub_primitive(
         validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
     }
     let replacement_is_na = replacement == "\0NA";
-    let out: Vec<r_core::intern::InternedStr> = texts
-        .iter()
-        .zip(originals)
-        .map(|(text, original)| {
-            if text == "\0NA" {
-                return interner.intern_string("\0NA");
+    // Keep the full subject for every search. Starting a new regular
+    // expression on each suffix would make ^ match after the first hit.
+    let ascii_fold = ignore_case && use_bytes;
+    let fancy = if fixed {
+        None
+    } else {
+        let source = translate_posix_classes(if ascii_fold { &pattern } else { &pattern_raw });
+        let mut builder = fancy_regex::RegexBuilder::new(&source);
+        builder.case_insensitive(ignore_case && !use_bytes);
+        builder.build().ok()
+    };
+    let fallback = (!fixed && fancy.is_none()).then(|| r_core::regex::PosixPattern::new(&pattern));
+    let mut out = Vec::with_capacity(originals.len());
+    for (text, original) in texts.iter().zip(originals) {
+        if text == "\0NA" {
+            out.push(original);
+            continue;
+        }
+        let folded;
+        let hay = if ascii_fold {
+            folded = text.to_ascii_lowercase();
+            folded.as_str()
+        } else {
+            text.as_str()
+        };
+        let mapped = fallback.as_ref().map(|_| {
+            let chars: Vec<char> = hay.chars().collect();
+            let mut offsets: Vec<usize> = hay.char_indices().map(|(i, _)| i).collect();
+            offsets.push(hay.len());
+            (chars, offsets)
+        });
+        let mut result = Vec::new();
+        let mut cursor = 0usize;
+        let mut last_end = None;
+        while cursor <= text.len() {
+            if cursor.is_multiple_of(4096) {
+                heap.check_numerical_limits()?;
             }
-            let mut result = String::new();
-            let mut cursor = 0usize;
-            let mut replaced = 0usize;
-            let mut matched_any = false;
-            for _ in 0..100_000 {
-                if cursor > text.len() {
+            let mut captures = [None; 10];
+            let (start, end) = if let Some(re) = &fancy {
+                let Some(found) = re.captures_from_pos(hay, cursor).map_err(|_| {
+                    EvalError::Condition("regular expression is too complex".into())
+                })?
+                else {
+                    break;
+                };
+                for (i, slot) in captures.iter_mut().enumerate().take(found.len()) {
+                    *slot = found.get(i).map(|m| (m.start(), m.end()));
+                }
+                let Some(bounds) = captures[0] else {
+                    break;
+                };
+                bounds
+            } else if let (Some(re), Some((chars, offsets))) = (&fallback, &mapped) {
+                let from = offsets.partition_point(|&x| x < cursor);
+                let Some((start, end)) = re.find(chars, from) else {
+                    break;
+                };
+                (offsets[start], offsets[end])
+            } else {
+                let Some(pos) = hay[cursor..].find(&pattern_raw) else {
+                    break;
+                };
+                (cursor + pos, cursor + pos + pattern_raw.len())
+            };
+            result.extend_from_slice(&text.as_bytes()[cursor..start]);
+            // GNU suppresses a second replacement for an empty match
+            // immediately after a nonempty match, but still advances.
+            if last_end != Some(end) {
+                last_end = Some(end);
+                if replacement_is_na {
                     break;
                 }
-                let original_hay = &text[cursor..];
-                let lowered;
-                let hay = if ignore_case {
-                    lowered = if use_bytes {
-                        // Byte-oriented TRE case folding is single-byte: raw
-                        // UTF-8 bytes for É and é remain distinct rather than
-                        // folding through Unicode scalar case mappings.
-                        original_hay.to_ascii_lowercase()
-                    } else {
-                        original_hay.to_lowercase()
-                    };
-                    lowered.as_str()
+                if fixed {
+                    result.extend_from_slice(replacement.as_bytes());
                 } else {
-                    original_hay
-                };
-                // GNU's engine lattice exactly — the fancy engine driving
-                // both position and captures whenever the pattern compiles,
-                // the fallback engine answering the arrangement otherwise.
-                // POSIX class interiors treat backslash as literal exactly
-                // as the arrangement arranges — translating for the fancy
-                // engine exactly as GNU's TRE semantics arrange.
-                let fancy_pattern = translate_posix_classes(&pattern);
-                let fancy = if fixed {
-                    None
-                } else {
-                    fancy_regex::Regex::new(&fancy_pattern).ok()
-                };
-                let found = if fixed {
-                    hay.find(&pattern).map(|pos| (pos, pos + pattern.len()))
-                } else if let Some(re) = &fancy {
-                    re.find(hay).ok().flatten().map(|m| (m.start(), m.end()))
-                } else {
-                    r_core::regex::regex_search(&pattern, hay)
-                };
-                match found {
-                    Some((start, end)) => {
-                        let len = end - start;
-                        result.push_str(&hay[..start]);
-                        // GNU's backreference lattice exactly — \\N in the
-                        // replacement expanding to capture group N exactly
-                        // as the arrangement arranges, \\ escaping to a
-                        // literal backslash exactly as GNU arranges.
-                        if fixed {
-                            result.push_str(&replacement);
-                        } else {
-                            let groups: Vec<Option<String>> =
-                                fancy_regex::Regex::new(&fancy_pattern)
-                                    .ok()
-                                    .and_then(|re| {
-                                        // Captures must anchor at the match position exactly as the
-                                        // arrangement arranges — the search riding the remaining hay.
-                                        re.captures(hay).ok().flatten()
-                                    })
-                                    .map(|caps| {
-                                        (0..caps.len())
-                                            .map(|g| caps.get(g).map(|m| m.as_str().to_string()))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                            let mut rchars = replacement.chars().peekable();
-                            let mut expanded = String::new();
-                            while let Some(ch) = rchars.next() {
-                                if ch == '\\' {
-                                    match rchars.next() {
-                                        Some(d @ '1'..='9') => {
-                                            let gi = d.to_digit(10).unwrap() as usize;
-                                            if let Some(Some(text)) = groups.get(gi) {
-                                                expanded.push_str(text);
-                                            }
-                                        }
-                                        // string_adj copies the escaped byte
-                                        // verbatim for every non-digit escape;
-                                        // a trailing backslash drops away.
-                                        Some(other) => expanded.push(other),
-                                        None => {}
-                                    }
-                                } else {
-                                    expanded.push(ch);
-                                }
-                            }
-                            result.push_str(&expanded);
-                        }
-                        replaced += 1;
-                        matched_any = true;
-                        // GNU's regexec loop advances by the match end, not
-                        // forcibly by one byte. Only after inserting an
-                        // empty-match replacement does it copy the character
-                        // at the match position verbatim and then continue
-                        // after it. That distinction is visible for an empty
-                        // pattern: gsub("", "x", "abc") is xaxbxcx, not xxxx.
-                        cursor += end;
-                        if op == SUB_FN {
-                            break;
-                        }
-                        if cursor >= text.len() {
-                            break;
-                        }
-                        if len == 0
-                            && let Some(ch) = text[cursor..].chars().next()
-                        {
-                            result.push(ch);
-                            cursor += ch.len_utf8();
-                        }
-                    }
-                    None => break,
+                    expand_tre_replacement_bytes(
+                        replacement.as_bytes(),
+                        text.as_bytes(),
+                        &captures,
+                        &mut result,
+                    );
                 }
             }
-            result.push_str(&text[cursor.min(text.len())..]);
-            let _ = replaced;
-            if !matched_any {
-                original
-            } else if replacement_is_na {
-                interner.intern_string("\0NA")
-            } else {
-                interner.intern_string(&result)
+            cursor = end;
+            if op == SUB_FN || cursor == text.len() {
+                break;
             }
-        })
-        .collect();
+            if start == end
+                && let Some(ch) = text[cursor..].chars().next()
+            {
+                let next = cursor + ch.len_utf8();
+                result.extend_from_slice(&text.as_bytes()[cursor..next]);
+                cursor = next;
+            }
+        }
+        out.push(if last_end.is_none() {
+            original
+        } else if replacement_is_na {
+            interner.intern_string("\0NA")
+        } else {
+            result.extend_from_slice(&text.as_bytes()[cursor..]);
+            interner.intern_bytes(&result)
+        });
+    }
     let value = heap.alloc(RObject::String(out));
     copy_shallow_attributes(heap, operands[2], value);
     Ok(value)

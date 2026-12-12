@@ -4,22 +4,16 @@
 //! share one tokenized object grammar: ASCII text (decimal reals in
 //! `%.16g`, hexadecimal reals in `%a` for the asciihex variant), XDR
 //! binary big-endian, and native binary little-endian. Versions 2 and 3
-//! differ only in the header: version 3 appends the native-encoding
-//! declaration version 2 lacks.
+//! differ in the native-encoding declaration and ALTREP support.
 //!
 //! Reference semantics exactly as GNU: symbols and environments enter
 //! the reference table in order of first encounter — a repeated symbol
 //! or environment emits a packed REFSXP index rather than a second full
 //! encoding. Character content, vectors and pairlists never dedupe.
 //!
-//! ALTREP vectors write as the dense materialization exactly as GNU's
-//! version-2 degradation arranges — a valid version-3 stream carries
-//! ordinary vectors wherever ALTREP metadata is unavailable, and the
-//! reader recognizes GNU base compact integer sequences and deferred integer
-//! strings. It bounds conversion of deferred names across each input stream. Bytecode, external pointers
-//! and weak references have no user-reachable encoding in this runtime
-//! and degrade to the nil reference exactly as the canonical writer
-//! treats unrepresentable objects.
+//! Version 3 preserves compact integer sequences. Version 2 and other
+//! ALTREP providers use dense vectors. The reader also recognizes GNU's
+//! deferred integer strings and bounds eager expansion per stream.
 
 mod altrep;
 
@@ -334,17 +328,18 @@ pub type PersistentResolver<'a> = dyn Fn(&[String]) -> Option<ValueId> + 'a;
 /// symbols are per-object spellings of the one interned name GNU would
 /// serialize as a single object.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum RefKey {
-    Sym(crate::intern::SymId),
+enum RefKey<'i> {
+    Sym(&'i str),
     Object(ValueId),
 }
 
 struct Writer<'h, 'i> {
+    version: u32,
     heap: &'h Heap,
     interner: &'i SymbolInterner,
     out: Vec<u8>,
     format: WireFormat,
-    refs: std::collections::HashMap<RefKey, u32>,
+    refs: std::collections::HashMap<RefKey<'i>, u32>,
     prim_name: &'i dyn Fn(PrimitiveId) -> Option<String>,
     persistent_namer: Option<&'i PersistentNamer<'i>>,
 }
@@ -417,7 +412,7 @@ impl<'h, 'i> Writer<'h, 'i> {
 
     // -- reference table exactly as GNU's HashAdd/HashGet lattice --
 
-    fn ref_register(&mut self, key: RefKey) -> u32 {
+    fn ref_register(&mut self, key: RefKey<'i>) -> u32 {
         if let Some(idx) = self.refs.get(&key) {
             return *idx;
         }
@@ -426,7 +421,7 @@ impl<'h, 'i> Writer<'h, 'i> {
         idx
     }
 
-    fn ref_lookup(&self, key: RefKey) -> Option<u32> {
+    fn ref_lookup(&self, key: RefKey<'i>) -> Option<u32> {
         self.refs.get(&key).copied()
     }
 
@@ -500,6 +495,27 @@ impl<'h, 'i> Writer<'h, 'i> {
         } else {
             self.out_int(len as i32);
         }
+    }
+
+    /// GNU base ALTREP info is a three-cell pairlist. Its two symbols
+    /// share reference indexes with ordinary symbols elsewhere in the graph.
+    fn write_integer_sequence(&mut self, sequence: &crate::altrep::CompactSeq, attrib: ValueId) {
+        self.out_int(ALTREP_SXP as i32);
+        for name in ["compact_intseq", "base"] {
+            self.out_int(LISTSXP as i32);
+            self.write_symbol_name(name);
+        }
+        self.out_int(LISTSXP as i32);
+        self.out_int(INTSXP as i32);
+        self.out_int(1);
+        self.out_int(INTSXP as i32);
+        self.out_int(NILVALUE_SXP as i32);
+        self.out_int(REALSXP as i32);
+        self.out_int(3);
+        self.out_real(sequence.length() as f64);
+        self.out_real(f64::from(sequence.first()));
+        self.out_real(f64::from(sequence.increment()));
+        self.write_item(attrib);
     }
 
     fn write_item(&mut self, value: ValueId) {
@@ -577,6 +593,29 @@ impl<'h, 'i> Writer<'h, 'i> {
                 return;
             };
             let attrib = slot.attrib;
+            if self.version == 3 {
+                let sequence = match &slot.body {
+                    RObject::Altrep(provider) => provider.compact_integer_sequence().cloned(),
+                    RObject::Integer(values)
+                        if slot.compact_integer_sequence && values.len() > 1 =>
+                    {
+                        crate::altrep::CompactSeq::int_range(values[0], values[values.len() - 1])
+                            .filter(|range| {
+                                // Provenance permits the compact encoding, but the
+                                // current payload must still match it in full.
+                                range.length() == values.len()
+                                    && values.windows(2).all(|pair| {
+                                        pair[0].checked_add(range.increment()) == Some(pair[1])
+                                    })
+                            })
+                    }
+                    _ => None,
+                };
+                if let Some(sequence) = sequence {
+                    self.write_integer_sequence(&sequence, attrib);
+                    return;
+                }
+            }
             let hasattr = attrib != ValueId::NIL;
             let obj_bit = hasattr && self.has_class_attrib(attrib);
             // ALTREP materializes dense exactly as GNU's version-2
@@ -1004,6 +1043,10 @@ impl<'h, 'i> Writer<'h, 'i> {
     /// A symbol through the reference lattice — the first occurrence in
     /// full, repeats as packed indices exactly as GNU arranges.
     fn write_sym_item(&mut self, name: crate::intern::SymId) {
+        self.write_symbol_name(self.interner.symbol_name(name));
+    }
+
+    fn write_symbol_name(&mut self, name: &'i str) {
         let key = RefKey::Sym(name);
         if let Some(idx) = self.ref_lookup(key) {
             self.out_ref_index(idx);
@@ -1011,11 +1054,10 @@ impl<'h, 'i> Writer<'h, 'i> {
         }
         self.ref_register(key);
         self.out_int(SYMSXP as i32);
-        let text = self.interner.symbol_name(name).as_bytes().to_vec();
         // Symbol printnames are valid UTF-8 by construction — non-ASCII
         // content carries the UTF-8 bit exactly as GNU's UTF-8-native
         // printname marking arranges.
-        self.write_charsxp(&text, EncMark::Utf8);
+        self.write_charsxp(name.as_bytes(), EncMark::Utf8);
     }
 
     /// One character-content item exactly as GNU's CHARSXP branch: the
@@ -1212,6 +1254,7 @@ pub fn encode_rds(
     prim_name: &dyn Fn(PrimitiveId) -> Option<String>,
 ) -> Vec<u8> {
     let mut writer = Writer {
+        version,
         heap,
         interner,
         out: Vec::new(),
@@ -1256,6 +1299,7 @@ pub fn encode_rds_with_persistent_namer(
     // object with a provisional writer, then replace the hook field. Keeping
     // one small wrapper avoids diverging container behavior.
     let mut writer = Writer {
+        version,
         heap,
         interner,
         out: Vec::new(),
@@ -1541,6 +1585,23 @@ fn read_attrib(
 }
 
 #[allow(clippy::too_many_arguments)]
+impl Heap {
+    // There is no evaluator checkpoint or collection while an RDS graph is
+    // incomplete. Enforce the host's live-node budget before growing the arena,
+    // including on the way back out of nested lists.
+    fn check_decode_node(&self) -> Option<()> {
+        self.limits
+            .node_cap
+            .is_none_or(|cap| self.live_count() < cap)
+            .then_some(())
+    }
+
+    fn alloc_decoded(&mut self, body: RObject) -> Option<ValueId> {
+        self.check_decode_node()?;
+        Some(self.alloc(body))
+    }
+}
+
 fn read_object_item(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1622,6 +1683,7 @@ fn read_item_with_flags(
             };
             let text = interner.string_text(name).to_string();
             let sym = interner.intern_symbol(&text);
+            heap.check_decode_node()?;
             let id = heap.install_symbol_object(sym, ValueId::UNBOUND, ValueId::NIL);
             reader.refs.push(id);
             return Some(Item::Object(id));
@@ -1643,10 +1705,10 @@ fn read_item_with_flags(
             let _locked = reader.in_int()?;
             // Registration precedes filling exactly as GNU arranges —
             // cyclic environment structure resolves through the table.
-            let id = heap.alloc(RObject::Environment {
+            let id = heap.alloc_decoded(RObject::Environment {
                 frame: EnvFrame::default(),
                 enclos: ValueId::EMPTY_ENV,
-            });
+            })?;
             reader.refs.push(id);
             let enclos = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
             let frame = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
@@ -1697,10 +1759,10 @@ fn read_item_with_flags(
             // Registration precedes the protected/tag items exactly as GNU,
             // preserving cyclic reference topology. The process address never
             // crosses; the portable payload carries only the two object edges.
-            let id = heap.alloc(RObject::External(std::rc::Rc::new(ExternalPointer {
+            let id = heap.alloc_decoded(RObject::External(std::rc::Rc::new(ExternalPointer {
                 protected: ValueId::NIL,
                 tag: ValueId::NIL,
-            })));
+            })))?;
             reader.refs.push(id);
             let protected = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
             let tag = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
@@ -1711,12 +1773,12 @@ fn read_item_with_flags(
             item = Item::Object(id);
         }
         WEAKREFSXP => {
-            let id = heap.alloc(RObject::WeakRef {
+            let id = heap.alloc_decoded(RObject::WeakRef {
                 key: ValueId::NIL,
                 value: ValueId::NIL,
                 finalizer: ValueId::NIL,
                 on_exit: false,
-            });
+            })?;
             reader.refs.push(id);
             allocated = Some(id);
             item = Item::Object(id);
@@ -1729,7 +1791,7 @@ fn read_item_with_flags(
             let name_bytes = reader.in_string(length as usize)?;
             let name = String::from_utf8_lossy(&name_bytes).to_string();
             let prim_id = prim_lookup(&name)?;
-            let obj = heap.alloc(RObject::Primitive(prim_id));
+            let obj = heap.alloc_decoded(RObject::Primitive(prim_id))?;
             item = Item::Object(obj);
         }
         CHARSXP => {
@@ -1769,7 +1831,7 @@ fn read_item_with_flags(
             } else {
                 RObject::Integer(items)
             };
-            let id = heap.alloc(body);
+            let id = heap.alloc_decoded(body)?;
             allocated = Some(id);
             item = Item::Object(id);
         }
@@ -1779,7 +1841,7 @@ fn read_item_with_flags(
             for _ in 0..len {
                 items.push(reader.in_real()?);
             }
-            let id = heap.alloc(RObject::Real(items));
+            let id = heap.alloc_decoded(RObject::Real(items))?;
             allocated = Some(id);
             item = Item::Object(id);
         }
@@ -1791,7 +1853,7 @@ fn read_item_with_flags(
                 let i = reader.in_real()?;
                 items.push(crate::object::RComplex { r, i });
             }
-            let id = heap.alloc(RObject::Complex(items));
+            let id = heap.alloc_decoded(RObject::Complex(items))?;
             allocated = Some(id);
             item = Item::Object(id);
         }
@@ -1804,7 +1866,7 @@ fn read_item_with_flags(
                     Item::Object(_) => return None,
                 }
             }
-            let id = heap.alloc(RObject::String(items));
+            let id = heap.alloc_decoded(RObject::String(items))?;
             allocated = Some(id);
             item = Item::Object(id);
         }
@@ -1825,7 +1887,7 @@ fn read_item_with_flags(
             } else {
                 RObject::Expression(items)
             };
-            let id = heap.alloc(body);
+            let id = heap.alloc_decoded(body)?;
             allocated = Some(id);
             item = Item::Object(id);
         }
@@ -1848,12 +1910,12 @@ fn read_item_with_flags(
                     items.extend_from_slice(slice);
                 }
             }
-            let id = heap.alloc(RObject::Raw(items));
+            let id = heap.alloc_decoded(RObject::Raw(items))?;
             allocated = Some(id);
             item = Item::Object(id);
         }
         S4SXP => {
-            let id = heap.alloc(RObject::S4Object);
+            let id = heap.alloc_decoded(RObject::S4Object)?;
             allocated = Some(id);
             item = Item::Object(id);
         }
@@ -1906,6 +1968,7 @@ fn read_chain(
         // Allocate the chain node with its final type — closure and
         // promise field semantics differ from pairlist nodes exactly as
         // GNU's shared cons layout arranges.
+        heap.check_decode_node()?;
         let id = match type_num {
             LISTSXP | DOTSXP => heap.alloc(RObject::Pairlist {
                 car: ValueId::NIL,
@@ -2044,7 +2107,7 @@ fn read_bytecode(
             } => {
                 let constants = values.split_off(start);
                 let chunk = crate::object::BytecodeChunk { code, constants };
-                values.push(heap.alloc(RObject::Bytecode(std::rc::Rc::new(chunk))));
+                values.push(heap.alloc_decoded(RObject::Bytecode(std::rc::Rc::new(chunk)))?);
             }
             Task::Constants {
                 code,
@@ -2097,7 +2160,7 @@ fn read_bytecode(
                             tag,
                         }
                     };
-                    let node = heap.alloc(node);
+                    let node = heap.alloc_decoded(node)?;
                     heap.get_mut(node)?.attrib = attrib;
                     if let Some(index) = index {
                         refs.insert(index, node);
@@ -2485,6 +2548,35 @@ mod tests {
     }
 
     #[test]
+    fn decoding_stops_at_the_node_cap_even_when_finishing_parent_lists() {
+        let mut source = Heap::new();
+        let mut strings = SymbolInterner::new();
+        let mut list = ValueId::NIL;
+        let mut chain = ValueId::NIL;
+        for _ in 0..32 {
+            list = source.alloc(RObject::List(vec![list]));
+            chain = source.alloc(RObject::Pairlist {
+                car: ValueId::NIL,
+                cdr: chain,
+                tag: ValueId::NIL,
+            });
+        }
+        for root in [list, chain] {
+            let bytes = encode_rds(&source, &strings, root, WireFormat::Xdr, 3, &|_| None);
+            let mut heap = Heap::new();
+            let cap = heap.live_count() + 8;
+            heap.limits.node_cap = Some(cap);
+            assert!(decode_rds(&mut heap, &mut strings, &bytes, ValueId::NIL, &|_| None).is_none());
+            assert_eq!(heap.live_count(), cap);
+            assert!(!heap.limits.node_cap_tripped);
+            heap.limits.node_cap = Some(cap + 32);
+            let (_, consumed) =
+                decode_rds(&mut heap, &mut strings, &bytes, ValueId::NIL, &|_| None).unwrap();
+            assert_eq!(consumed, bytes.len());
+        }
+    }
+
+    #[test]
     fn nested_vector_capacity_includes_unpublished_parent_and_allows_retry() {
         let mut heap = Heap::new();
         let mut strings = SymbolInterner::new();
@@ -2529,6 +2621,65 @@ mod tests {
     }
 
     #[test]
+    fn version_three_preserves_compact_integer_identity_and_symbol_indexes() {
+        let mut heap = Heap::new();
+        let mut strings = SymbolInterner::new();
+        let mut range = |first, last| {
+            heap.alloc_integer_sequence(crate::altrep::CompactSeq::int_range(first, last).unwrap())
+                .unwrap()
+        };
+        let up = range(1, 3);
+        let down = range(4, 2);
+        let singleton = range(1, 1);
+        let pair = heap.alloc(RObject::List(vec![up, down]));
+        // GNU serialize(list(1:3,4:2),NULL,ascii=TRUE,version=3).
+        let expected: &[u8] = b"A\n3\n263936\n197888\n5\nUTF-8\n19\n2\n238\n2\n1\n262153\n14\ncompact_intseq\n2\n1\n262153\n4\nbase\n2\n13\n1\n13\n254\n14\n3\n3\n1\n1\n254\n238\n2\n511\n2\n767\n2\n13\n1\n13\n254\n14\n3\n3\n4\n-1\n254\n";
+        assert_eq!(
+            encode_rds(&heap, &strings, pair, WireFormat::Ascii, 3, &|_| None),
+            expected
+        );
+        let (decoded, consumed) =
+            decode_rds(&mut heap, &mut strings, expected, ValueId::NIL, &|_| None).unwrap();
+        assert_eq!(consumed, expected.len());
+        assert_eq!(
+            encode_rds(&heap, &strings, decoded, WireFormat::Ascii, 3, &|_| None),
+            expected
+        );
+        let Some(RObject::List(items)) = heap.object(decoded) else {
+            unreachable!()
+        };
+        let first = items[0];
+        assert!(heap.materialize_altrep(first).unwrap());
+        assert_eq!(
+            encode_rds(&heap, &strings, decoded, WireFormat::Ascii, 3, &|_| None),
+            expected
+        );
+        let dense = heap.alloc(RObject::Integer(vec![1, 2, 3]));
+        let binary = |heap: &Heap, id, version| {
+            encode_rds(heap, &strings, id, WireFormat::Xdr, version, &|_| None)
+        };
+        assert_eq!(binary(&heap, up, 2), binary(&heap, dense, 2));
+        assert_eq!(binary(&heap, up, 3).len(), 133);
+        assert_eq!(binary(&heap, singleton, 3).len(), 35);
+        assert_eq!(binary(&heap, dense, 3).len(), 43);
+        // Interior edits leave the endpoints and length unchanged. Exercise
+        // a stale marker as well as the normal mutable access path below.
+        let stale = heap.get_mut(down).unwrap();
+        stale.compact_integer_sequence = true;
+        let RObject::Integer(values) = &mut stale.body else {
+            unreachable!()
+        };
+        values[1] = i32::MAX;
+        let edited = heap.alloc(RObject::Integer(vec![4, i32::MAX, 2]));
+        assert_eq!(binary(&heap, down, 3), binary(&heap, edited, 3));
+        let Some(RObject::Integer(values)) = heap.object_mut(up) else {
+            unreachable!()
+        };
+        values[2] = 4;
+        assert_eq!(binary(&heap, up, 3).len(), 43);
+    }
+
+    #[test]
     fn xdr_long_lengths_use_two_32_bit_words() {
         let heap = Heap::new();
         let interner = SymbolInterner::new();
@@ -2547,6 +2698,7 @@ mod tests {
             assert_eq!(read_length(&mut reader), length);
             if let Some(length) = length {
                 let mut writer = Writer {
+                    version: 3,
                     heap: &heap,
                     interner: &interner,
                     out: Vec::new(),

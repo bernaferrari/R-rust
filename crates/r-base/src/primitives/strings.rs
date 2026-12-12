@@ -48,11 +48,12 @@ pub fn strings_of_value(
                 .collect());
         }
     }
-    match heap.object(value) {
+    let operand = read_operand(heap, value)?;
+    match operand.as_deref() {
         Some(RObject::String(values)) => Ok(values.clone()),
         Some(RObject::Nil) | None => Ok(Vec::new()),
         Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
-            let logical = matches!(heap.object(value), Some(RObject::Logical(_)));
+            let logical = matches!(operand.as_deref(), Some(RObject::Logical(_)));
             Ok(values
                 .iter()
                 .map(|v| {

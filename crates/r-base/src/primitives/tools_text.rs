@@ -3,6 +3,69 @@
 use super::*;
 use r_core::locale::NativeEncoding;
 
+/// GNU tools/src/text.c counts one column per UTF-8 lead byte. The
+/// source offset applies to the first line only, and tab stops are eight
+/// columns apart, independent of terminal display width.
+fn tab_widths(input: &[u8], start: i32) -> impl Iterator<Item = (u8, usize)> + '_ {
+    let mut column = (start & 7) as usize;
+    input.iter().map(move |&b| {
+        if b == b'\t' {
+            let width = 8 - column;
+            column = 0;
+            (b' ', width)
+        } else {
+            match b {
+                b'\n' => column = 0,
+                0x80..=0xbf => (),
+                _ => column = (column + 1) & 7,
+            }
+            (b, 1)
+        }
+    })
+}
+
+pub(super) fn tab_expand(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    let (Some(RObject::String(strings)), Some(RObject::Integer(starts))) =
+        (heap.object(values[0]), heap.object(values[1]))
+    else {
+        return Err(EvalError::TypeError("invalid input").into());
+    };
+    if !strings.is_empty() && starts.len() != 1 && starts.len() != strings.len() {
+        return Err(EvalError::TypeError("invalid starting columns").into());
+    }
+    heap.check_allocation(strings.len(), 8)?;
+    let mut result = Vec::new();
+    let too_large = |_| EvalError::TypeError("allocation is too large");
+    result.try_reserve_exact(strings.len()).map_err(too_large)?;
+    for (i, &id) in strings.iter().enumerate() {
+        let input = interner.string_bytes(id);
+        if input == b"\0NA" {
+            result.push(interner.intern_string("NA"));
+            continue;
+        }
+        if !input.contains(&b'\t') {
+            result.push(id);
+            continue;
+        }
+        let start = starts[if starts.len() == 1 { 0 } else { i }];
+        let len = tab_widths(input, start)
+            .try_fold(0usize, |n, (_, width)| n.checked_add(width))
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        heap.check_allocation(len, 1)?;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len).map_err(too_large)?;
+        for (b, width) in tab_widths(input, start) {
+            buf.resize(buf.len() + width, b);
+        }
+        result.push(interner.intern_bytes_marked(&buf, interner.enc_mark(id)));
+    }
+    Ok(heap.alloc(RObject::String(result)))
+}
+
 fn input_bytes(interner: &SymbolInterner, id: r_core::intern::InternedStr) -> Vec<u8> {
     let bytes = interner.string_bytes(id);
     if bytes == b"\0NA" {

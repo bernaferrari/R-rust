@@ -998,6 +998,21 @@ pub fn save_rds_primitive(
     Ok(ValueId::NIL)
 }
 
+// Decoding stops at the arena ceiling, before the next slot would trip
+// the evaluator's high-water check. Preserve the resource diagnostic even
+// when the caller does not enter another R evaluation frame.
+fn decode_error(heap: &Heap, malformed: &'static str) -> EvalError {
+    if heap
+        .limits
+        .node_cap
+        .is_some_and(|cap| heap.live_count() >= cap)
+    {
+        EvalError::Condition("arena node limit exceeded".into())
+    } else {
+        EvalError::TypeError(malformed)
+    }
+}
+
 /// This path has no reference hooks or persistent resolver. During the
 /// decode no R code can observe the raw input, which remains charged to its
 /// original heap slot. Restore it on malformed streams and unwind as well.
@@ -1037,7 +1052,7 @@ fn read_raw_frame(
         &gnu_prim_lookup,
     )
     .map(|(value, _)| value)
-    .ok_or(EvalError::TypeError("malformed serialization stream").into())
+    .ok_or_else(|| decode_error(input.heap, "malformed serialization stream").into())
 }
 
 /// Borrow the connection buffer directly. The cell has its own owner, so
@@ -1071,7 +1086,7 @@ fn read_frame_from_connection(
     // length from a second, implicit decompression step.
     let (value, consumed) =
         r_core::gnuser::decode_rds(heap, interner, bytes, caller_env, &gnu_prim_lookup)
-            .ok_or(EvalError::TypeError("malformed serialization stream"))?;
+            .ok_or_else(|| decode_error(heap, "malformed serialization stream"))?;
     let advance =
         consumed + usize::from(bytes.starts_with(b"A\n") && bytes.get(consumed) == Some(&b'\n'));
     state.cursor = start + advance;
@@ -1112,7 +1127,7 @@ pub fn read_rds_primitive(
             let plain = decode_container(heap, bytes)?;
             r_core::gnuser::decode_rds(heap, interner, &plain, caller_env, &gnu_prim_lookup)
                 .map(|(value, _)| value)
-                .ok_or(EvalError::TypeError("malformed RDS stream").into())
+                .ok_or_else(|| decode_error(heap, "malformed RDS stream").into())
         }
         None => Err(EvalError::TypeError("bad 'file' argument").into()),
     }
@@ -1527,6 +1542,12 @@ mod bounded_container_tests {
         let source = heap.alloc(RObject::Raw(bytes));
         let base = heap.payload_bytes();
         heap.limits.memory_cap_bytes = Some(base + 4);
+        heap.limits.node_cap = Some(heap.live_count());
+        assert!(matches!(
+            read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL),
+            Err(RSignal::Error(EvalError::Condition(message))) if message == "arena node limit exceeded"
+        ));
+        heap.limits.node_cap = None;
         heap.arena.gctorture_wait = 1;
         let result = read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL).unwrap();
         assert!(heap.arena.gc_requested);

@@ -6,6 +6,10 @@ use crate::object::{RObject, Slot};
 
 impl Heap {
     pub fn alloc(&mut self, body: RObject) -> ValueId {
+        self.alloc_body(body, false)
+    }
+
+    fn alloc_body(&mut self, body: RObject, compact_integer_sequence: bool) -> ValueId {
         self.arena.allocations_since_gc += 1;
         // An allocation may still hold unrooted Rust temporaries. Request a
         // round now and let the evaluator service it at a rooted boundary.
@@ -42,6 +46,10 @@ impl Heap {
                 | RObject::String(_)
                 | RObject::Raw(_)
         );
+        let make_slot = |generation| Slot {
+            compact_integer_sequence,
+            ..Slot::new(generation, body)
+        };
         let id = match self.arena.free_head {
             Some(free_index) => {
                 let slot_entry = &mut self.arena.slots[free_index as usize];
@@ -55,7 +63,7 @@ impl Heap {
                 // Reuse with a bumped generation so prior handles to this
                 // slot are invalidated.
                 let generation = generation.wrapping_add(1).max(1);
-                *slot_entry = SlotState::Occupied(Slot::new(generation, body));
+                *slot_entry = SlotState::Occupied(make_slot(generation));
                 self.arena.atomic_leaf_generations[free_index as usize] =
                     if atomic_leaf { generation } else { 0 };
                 self.arena.free_head = next_free;
@@ -69,7 +77,7 @@ impl Heap {
                 let generation = 1;
                 self.arena
                     .slots
-                    .push(SlotState::Occupied(Slot::new(generation, body)));
+                    .push(SlotState::Occupied(make_slot(generation)));
                 self.arena
                     .atomic_leaf_generations
                     .push(if atomic_leaf { generation } else { 0 });
@@ -126,7 +134,7 @@ impl Heap {
         let values = sequence.integer_values();
         // A short vector is cheaper to fold than to track in the heap table.
         let summary = (values.len() >= 64).then(|| sequence.sum());
-        let id = self.alloc(RObject::Integer(values));
+        let id = self.alloc_body(RObject::Integer(values), sequence.length() > 1);
         if let Some(sum) = summary {
             self.arena.sequence_sums.insert(id, sum);
         }

@@ -67,6 +67,10 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
     else 0L
     rn_vars <- if (is.data.frame(data) && .row_names_info(data, 1L) > 0L && .row_names_info(data, 2L) == nr_vars) {
         attr(data, "row.names")
+    } else if (!is.data.frame(data) && attr(formula, "response") > 0L) {
+        response <- variables[[attr(formula, "response")]]
+        labels <- if (is.matrix(response)) rownames(response) else names(response)
+        if (!is.null(labels) && length(labels) == nr_vars) labels else .set_row_names(nr_vars)
     } else {
         .set_row_names(nr_vars)
     }

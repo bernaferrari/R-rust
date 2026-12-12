@@ -571,10 +571,14 @@ pub fn switch_primitive(
         cursor = cdr;
     }
     if entries.is_empty() {
-        return Err(EvalError::TypeError("switch requires arguments").into());
+        return Err(EvalError::TypeError("'EXPR' is missing").into());
     }
     let selector_evaluated = eval(heap, interner, entries[0].1, caller_env)?;
     let selector = force_if_promise(heap, interner, selector_evaluated)?;
+    if heap.object(selector).and_then(r_core::altrep::vector_len) != Some(1) {
+        return Err(EvalError::TypeError("EXPR must be a length 1 vector").into());
+    }
+    let selector = materialize_operand(heap, selector)?;
     let alternatives = &entries[1..];
     if alternatives.is_empty() {
         // GNU's warningcall lattice exactly — the bare-selector switch

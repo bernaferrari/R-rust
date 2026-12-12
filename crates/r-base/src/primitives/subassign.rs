@@ -208,8 +208,25 @@ fn define_superassignment_fallback(
             }
         }
     };
-    r_core::env::define(heap, global, sym, value)
-        .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("superassign define")))
+    write_replacement_binding(heap, interner, global, sym, value)
+}
+
+/// Check the lock at writeback. Indexes and user-defined replacement
+/// functions run first and can change the lock while they evaluate.
+/// Low-level env::define itself permits replacing a locked cell.
+fn write_replacement_binding(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    target: ValueId,
+    sym: r_core::intern::SymId,
+    value: ValueId,
+) -> Result<(), RSignal> {
+    let result = if r_core::env::binding_is_locked(heap, target, sym) {
+        Err(r_core::env::EnvError::LockedBinding)
+    } else {
+        r_core::env::define(heap, target, sym, value)
+    };
+    result.map_err(|error| EvalError::Condition(error.message(interner.symbol_name(sym))).into())
 }
 
 fn final_complex_assignment(
@@ -228,11 +245,12 @@ fn final_complex_assignment(
             Ok(r_core::env::AssignOutcome::NoExistingBinding) => {
                 define_superassignment_fallback(heap, interner, caller_env, sym, value)
             }
-            Err(_) => Err(EvalError::TypeError("cannot change value of locked binding").into()),
+            Err(error) => {
+                Err(EvalError::Condition(error.message(interner.symbol_name(sym))).into())
+            }
         }
     } else {
-        r_core::env::define(heap, caller_env, sym, value)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))
+        write_replacement_binding(heap, interner, caller_env, sym, value)
     }
 }
 
@@ -585,6 +603,7 @@ fn resolve_array_margin(
     }
     let evaluated = eval(heap, interner, raw, caller_env)?;
     let index = force_if_promise(heap, interner, evaluated)?;
+    let index = materialize_operand(heap, index)?;
     match heap.object(index) {
         Some(RObject::Logical(flags)) => {
             if flags.is_empty() {

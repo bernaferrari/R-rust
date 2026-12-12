@@ -41,6 +41,11 @@ pub(crate) fn namespace_sources()
             flate2::read::ZlibDecoder::new(bytes)
                 .read_to_string(&mut source)
                 .expect("built-in R source");
+            #[cfg(not(feature = "browser-analysis-tools"))]
+            if package == "base" {
+                source.push('\n');
+                source.push_str(include_str!("assets/browser_rd.R"));
+            }
             (package, source.into())
         })
     }
@@ -144,6 +149,18 @@ pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[
         "base",
         "help/aliases.rds",
         include_bytes!("assets/packages/base/aliases.rds"),
+    ),
+    // The installed Rd corpus is optional in the browser analysis
+    // distribution, which keeps the alias index without full manuals.
+    #[cfg(not(all(target_arch = "wasm32", feature = "browser-analysis-tools")))]
+    (
+        "base",
+        if cfg!(target_arch = "wasm32") {
+            "help/Rd-lazy.rds"
+        } else {
+            "help/Rd.rds"
+        },
+        include_bytes!("assets/packages/base/Rd.rds"),
     ),
     // GNU help searches every loaded namespace by path, including the
     // internal compiler namespace. This does not register package exports.
