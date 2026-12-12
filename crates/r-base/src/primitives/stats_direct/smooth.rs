@@ -1,33 +1,8 @@
 //! Registered LOWESS (stats/src/lowess.c) and kernel smoothing
 //! (stats/src/ksmooth.c). Public ordering and defaults live in R.
 use super::*;
-use r_core::object::{NA_INTEGER, NA_REAL_BITS};
+use r_core::object::NA_REAL_BITS;
 use r_stats::blas_madd;
-
-// asReal reads one element and reports conversion warnings in the caller.
-fn real_arg(
-    heap: &mut Heap,
-    names: &mut SymbolInterner,
-    id: ValueId,
-    env: ValueId,
-) -> Result<f64, RSignal> {
-    let Some(object) = heap.object(id) else {
-        return Ok(f64::NAN);
-    };
-    if let Some(x) = real_elt(object, 0) {
-        return Ok(x);
-    }
-    if let Some(x) = int_elt(object, 0) {
-        return Ok(if x == NA_INTEGER { f64::NAN } else { x as f64 });
-    }
-    let Some(atom) = first_atom(object) else {
-        return Ok(f64::NAN);
-    };
-    let roots = heap.eval.eval_roots.frame();
-    let input = roots.protect(heap.alloc(atom));
-    let result = coercion::coerce_double(heap, names, input, Some(env))?;
-    Ok(first_real(heap, result).unwrap_or(f64::NAN))
-}
 
 // The pinned Darwin arm64 stats library computes its lowess.c moment
 // sums in groups of eight: separate products, sequential additions, then

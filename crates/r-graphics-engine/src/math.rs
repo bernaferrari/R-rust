@@ -8,6 +8,15 @@ fn layout_inch(params: &PlotParameters) -> f32 {
     if params.dpi > 0. { params.dpi } else { 72. }
 }
 
+/// Explicit styles reset both the size level and the display operator rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MathStyle {
+    Display,
+    Text,
+    Script,
+    ScriptScript,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum MathExpr {
     Text(String),
@@ -17,6 +26,7 @@ pub enum MathExpr {
     Fraction(Box<MathExpr>, Box<MathExpr>),
     Atop(Box<MathExpr>, Box<MathExpr>),
     Style(Box<MathExpr>, crate::FontFace),
+    SetStyle(Box<MathExpr>, MathStyle),
     /// Fixed glyph magnification, used for ordinary GNU R group delimiters.
     Scale(Box<MathExpr>, f32),
     Scripts {
@@ -25,6 +35,10 @@ pub enum MathExpr {
         sup: Option<Box<MathExpr>>,
     },
     Radical(Box<MathExpr>),
+    IndexedRadical {
+        body: Box<MathExpr>,
+        index: Box<MathExpr>,
+    },
     Accent(Box<MathExpr>, String),
     Underline(Box<MathExpr>),
     Space(f32),
@@ -279,6 +293,20 @@ impl MathExpr {
                     simple: true,
                 }
             }
+            Self::SetStyle(value, style) => value.layout_inner(
+                target,
+                params,
+                MathContext {
+                    level: match style {
+                        MathStyle::Display => 0,
+                        MathStyle::Text => 1,
+                        MathStyle::Script => 2,
+                        MathStyle::ScriptScript => 3,
+                    },
+                    compact: false,
+                    ..context
+                },
+            ),
             Self::Scale(value, scale) => value.layout_inner(
                 target,
                 params,
@@ -404,9 +432,14 @@ impl MathExpr {
                         let shift = axis - (mid.ascent - mid.descent) / 2.;
                         result.append(mid, 0., -shift);
                     }
-                    let n = ((ytop - ybot) / (0.99 * (ext.ascent + ext.descent)))
-                        .ceil()
-                        .max(0.) as usize;
+                    // A device may return zero ink for a missing extension glyph.
+                    // Do not let non-finite or tiny font metrics drive an unbounded loop.
+                    let step = 0.99 * (ext.ascent + ext.descent);
+                    let n = if step > 0. {
+                        ((ytop - ybot) / step).ceil().clamp(0., 256.) as usize
+                    } else {
+                        0
+                    };
                     for i in 0..n {
                         let y = ybot + (i as f32 + 0.5) * (ytop - ybot) / n as f32
                             - (ext.ascent - ext.descent) / 2.;
@@ -735,7 +768,7 @@ impl MathExpr {
                 out.simple = false;
                 out
             }
-            Self::Radical(value) => {
+            Self::Radical(value) | Self::IndexedRadical { body: value, .. } => {
                 let l = value.layout_inner(target, params, context.prime());
                 // Match GNU R's RenderRadical constants: RADICAL_GAP=.4
                 // x-height, RADICAL_SPACE=.2 x-height, and a mu-space trail.
@@ -784,7 +817,22 @@ impl MathExpr {
                 }
                 out.append(l, rad_width + rad_space, 0.);
                 out.ascent = out.ascent.max(-top);
-
+                if let Self::IndexedRadical { index, .. } = self {
+                    let index = index.layout_inner(target, params, context.script(true));
+                    // Seat the degree above the left hook. Long indices extend
+                    // left of it, so include that offset in the advance.
+                    let shoulder = 0.6 * rad_width;
+                    let shift = (index.width - shoulder).max(0.);
+                    let mut indexed = MathLayout {
+                        width: shift + out.width,
+                        ..Default::default()
+                    };
+                    let x = shift + shoulder - index.width;
+                    let y = -middle - rad_space - index.descent;
+                    indexed.append(index, x, y);
+                    indexed.append(out, shift, 0.);
+                    return indexed;
+                }
                 out
             }
         }

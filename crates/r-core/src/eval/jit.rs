@@ -139,6 +139,7 @@ pub(super) struct Instruction {
 enum Op {
     MakeClosure(Box<imported::closure::Closure>),
     Switch(Box<imported::switch::Switch>),
+    Block(imported::switch::Block),
     Subassign2(Box<imported::subassign2::Assignment>),
     InvalidBytecode,
     PoolConstant,
@@ -487,6 +488,7 @@ pub(super) fn execute(
     match &code.op {
         Op::MakeClosure(plan) => plan.execute(heap, names, env),
         Op::Switch(plan) => plan.execute(heap, names, env),
+        Op::Block(block) => block.execute(heap, names, env, 1),
         Op::Subassign2(codelet) => codelet.execute(heap, names, env, code.source),
         Op::InvalidBytecode => {
             Err(EvalError::Condition("invalid byte code constant".into()).into())

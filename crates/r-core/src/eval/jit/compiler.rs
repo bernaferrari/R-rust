@@ -19,11 +19,19 @@ enum Operand {
     Call(Box<Plan>),
 }
 
+#[derive(Clone, Copy)]
+enum Inline {
+    Block,
+    For,
+    While,
+    Opcode(i32),
+}
+
 struct Plan {
     source: ValueId,
     fun: ValueId,
     args: Vec<Argument>,
-    op: Option<i32>,
+    op: Option<Inline>,
     optimize: i32,
 }
 
@@ -33,6 +41,10 @@ struct Planner<'a> {
     env: ValueId,
     scopes: Vec<ValueId>,
     remaining: usize,
+    local: Vec<SymId>,
+    inlined: Vec<SymId>,
+    control: bool,
+    dynamic: bool,
     optimize: i32,
 }
 
@@ -53,9 +65,12 @@ impl Planner<'_> {
             return None;
         };
         let label = self.names.symbol_name(name);
-        if matches!(label, "browser" | "..." | "{" | "break" | "next") {
+        if matches!(label, "browser" | "..." | "break" | "next") {
             return None;
         }
+        let binds = matches!(label, "<-" | "=" | "for");
+        self.control |= matches!(label, "{" | "while" | "for");
+        self.dynamic |= matches!(label, "eval" | "evalq" | "source" | "return" | "repeat");
         let closure = label == "function";
         let mut args = Vec::new();
         while cell != ValueId::NIL {
@@ -98,11 +113,22 @@ impl Planner<'_> {
             }
         }
         let op = if self.optimize > 0 && args.iter().all(|arg| arg.tag == ValueId::NIL) {
-            operator(self.heap, self.env, &self.scopes, name, args.len())
-                .filter(|&op| op != 22 || matches!(args[0].kind, Operand::Leaf(20)))
+            operator(self.heap, self.env, &self.scopes, name, args.len()).filter(|op| {
+                !matches!(op, Inline::Opcode(22) | Inline::For)
+                    || matches!(args[0].kind, Operand::Leaf(20))
+            })
         } else {
             None
         };
+        if op.is_some() {
+            self.inlined.push(name);
+        }
+        if binds
+            && let Some(arg) = args.first()
+            && let Some(RObject::Symbol { name, .. }) = self.heap.object(arg.value)
+        {
+            self.local.push(*name);
+        }
         Some(Plan {
             source,
             fun,
@@ -121,7 +147,7 @@ fn operator(
     scopes: &[ValueId],
     head: SymId,
     arity: usize,
-) -> Option<i32> {
+) -> Option<Inline> {
     for &scope in scopes {
         let mut formals = scope;
         for _ in 0..super::MAX_BLOCK {
@@ -150,7 +176,11 @@ fn operator(
     let &RObject::Primitive(op) = heap.object(binding.value)? else {
         return None;
     };
-    Some(match (op, arity) {
+    Some(Inline::Opcode(match (op, arity) {
+        (ids::BRACE, _) => return Some(Inline::Block),
+        (ids::FOR, 3) => return Some(Inline::For),
+        (ids::WHILE, 2) => return Some(Inline::While),
+        (ids::COLON, 2) => 120,
         (ids::ASSIGN, 2) => 22,
         (ids::FUNCTION, 3) => 41,
         (ids::SUB, 1) => 42,
@@ -170,7 +200,7 @@ fn operator(
         (ids::OR, 2) => 58,
         (ids::NOT, 1) => 59,
         _ => return None,
-    })
+    }))
 }
 
 // Folding must not call R code or move warnings from evaluation to
@@ -248,7 +278,7 @@ struct Code {
     positions: Vec<i32>,
     constants: Vec<ValueId>,
     srcref: ValueId,
-    srcref_index: Option<i32>,
+    srcrefs: Option<Vec<i32>>,
 }
 
 impl Code {
@@ -258,21 +288,19 @@ impl Code {
             positions: vec![NA_INTEGER],
             constants: vec![source],
             srcref,
-            srcref_index: None,
+            srcrefs: (srcref != ValueId::NIL).then(|| vec![NA_INTEGER]),
         }
     }
     fn emit(&mut self, location: i32, words: &[i32]) {
-        // GNU putcode interns location data after the operands of the
-        // first instruction. Appending it after all code generation would
-        // leave every subsequent pool operand off by one.
-        if self.srcref != ValueId::NIL && self.srcref_index.is_none() {
+        // putcode interns each statement's location after its operands.
+        if let Some(refs) = self.srcrefs.as_mut() {
             let index = if let Some(i) = self.constants.iter().position(|&v| v == self.srcref) {
                 i
             } else {
                 self.constants.push(self.srcref);
                 self.constants.len() - 1
             };
-            self.srcref_index = Some(index as i32);
+            refs.resize(self.words.len() + words.len(), index as i32);
         }
         self.words.extend_from_slice(words);
         self.positions.resize(self.words.len(), location);
@@ -322,7 +350,7 @@ impl Code {
         // supplies its own location unless folded into a literal.
         let loc = match &arg.kind {
             Operand::Leaf(op) => code.leaf(heap, arg.value, *op, parent),
-            Operand::Call(plan) => code.expression(heap, names, plan, parent)?,
+            Operand::Call(plan) => code.expression(heap, names, plan, parent, true)?,
         };
         code.emit(loc, &[1]);
         finish(
@@ -331,8 +359,85 @@ impl Code {
             code.words,
             code.positions,
             code.constants,
-            code.srcref_index,
+            code.srcrefs,
         )
+    }
+
+    fn operand(
+        &mut self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        arg: &Argument,
+        tail: bool,
+    ) -> Result<i32, EvalError> {
+        match &arg.kind {
+            Operand::Leaf(load) => Ok(self.leaf(heap, arg.value, *load, arg.value)),
+            Operand::Call(plan) => self.expression(heap, names, plan, arg.value, tail),
+        }
+    }
+
+    fn block(
+        &mut self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        plan: &Plan,
+        tail: bool,
+    ) -> Result<i32, EvalError> {
+        if plan.args.is_empty() {
+            return Ok(self.leaf(heap, ValueId::NIL, 17, ValueId::NIL));
+        }
+        let mut loc = 0;
+        for (index, arg) in plan.args.iter().enumerate() {
+            let last = index + 1 == plan.args.len();
+            if self.srcrefs.is_some() {
+                // The first block reference belongs to the opening brace.
+                self.srcref = reference_at(heap, names, plan.source, index + 1);
+            }
+            loc = self.operand(heap, names, arg, last && tail)?;
+            if !last {
+                // cmp.R restores the surrounding statement before POP.
+                // A nested block can have a different last expression.
+                let stmt = self.put(heap, arg.value);
+                self.emit(stmt, &[4]);
+            }
+        }
+        Ok(loc)
+    }
+
+    fn loop_body(
+        &mut self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        plan: &Plan,
+        tail: bool,
+    ) -> Result<i32, EvalError> {
+        let loc = if matches!(plan.op, Some(Inline::For)) {
+            self.operand(heap, names, &plan.args[1], false)?;
+            let counter = self.put(heap, plan.args[0].value);
+            let loc = self.put(heap, plan.source);
+            self.emit(loc, &[11, loc, counter, 0]); // STARTFOR jumps to STEPFOR.
+            let body = self.words.len();
+            self.operand(heap, names, &plan.args[2], false)?;
+            self.emit(loc, &[4]);
+            self.words[body - 1] = self.words.len() as i32;
+            self.emit(loc, &[12, body as i32, 13]); // STEPFOR, ENDFOR
+            loc
+        } else {
+            let test = self.words.len();
+            self.operand(heap, names, &plan.args[0], false)?;
+            let loc = self.put(heap, plan.source);
+            self.emit(loc, &[3, loc, 0]); // BRIFNOT skips the back edge.
+            let exit = self.words.len() - 1;
+            self.operand(heap, names, &plan.args[1], false)?;
+            self.emit(loc, &[4, 2, test as i32]); // POP, GOTO
+            self.words[exit] = self.words.len() as i32;
+            self.emit(loc, &[17]); // LDNULL
+            loc
+        };
+        if tail {
+            self.emit(loc, &[15]);
+        } // INVISIBLE
+        Ok(loc)
     }
 
     fn expression(
@@ -341,11 +446,41 @@ impl Code {
         names: &mut SymbolInterner,
         plan: &Plan,
         location: ValueId,
+        tail: bool,
+    ) -> Result<i32, EvalError> {
+        // GNU cmpCall uses the call's own location (including the opening
+        // brace) for call instructions and the return after a BASEGUARD.
+        // Preserve the surrounding statement for POP or further operands.
+        let outer = self.srcref;
+        if self.srcrefs.is_some() {
+            let first = source_reference(heap, names, plan.source);
+            if first != ValueId::NIL {
+                self.srcref = first;
+            }
+        }
+        let call_ref = self.srcref;
+        let loc = self.emit_expression(heap, names, plan, location, tail)?;
+        if !tail {
+            self.srcref = outer;
+        } else if plan.optimize == 1 && plan.op.is_some() {
+            self.srcref = call_ref;
+        }
+        Ok(loc)
+    }
+
+    fn emit_expression(
+        &mut self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        plan: &Plan,
+        location: ValueId,
+        tail: bool,
     ) -> Result<i32, EvalError> {
         let Some(op) = plan.op else {
             return self.call(heap, names, plan);
         };
         if plan.optimize >= 2
+            && let Inline::Opcode(op) = op
             && let Some(result) = fold(heap, op, &plan.args)
         {
             if let RObject::Logical(value) = result {
@@ -356,46 +491,53 @@ impl Code {
             let folded = heap.alloc(result);
             return Ok(self.leaf(heap, folded, 16, location));
         }
+        if plan.optimize >= 2
+            && matches!(op, Inline::Opcode(120))
+            && let Some(seq) = short_range(heap, &plan.args)
+        {
+            let range = heap.alloc_integer_sequence(seq)?;
+            return Ok(self.leaf(heap, range, 16, location));
+        }
         let guard = if plan.optimize == 1 {
             let loc = self.put(heap, plan.source);
             self.emit(loc, &[123, loc, 0]); // BASEGUARD jumps past this expression.
-            Some(self.words.len() - 1)
+            Some((self.words.len() - 1, loc))
         } else {
             None
         };
-        let loc = if op == 41 {
-            let body = self.nested(heap, names, &plan.args[1], plan.source)?;
-            let parts = heap.alloc(RObject::List(vec![
-                plan.args[0].value,
-                body,
-                plan.args[2].value,
-            ]));
-            let index = self.put(heap, parts);
-            let loc = self.put(heap, plan.source);
-            self.emit(loc, &[41, index]); // MAKECLOSURE
-            loc
-        } else {
-            let assign = op == 22;
-            for arg in &plan.args[usize::from(assign)..] {
-                match &arg.kind {
-                    Operand::Leaf(load) => {
-                        self.leaf(heap, arg.value, *load, arg.value);
-                    }
-                    Operand::Call(nested) => {
-                        self.expression(heap, names, nested, arg.value)?;
-                    }
+        let tail = tail && guard.is_none();
+        let loc = match op {
+            Inline::Block => self.block(heap, names, plan, tail)?,
+            Inline::For | Inline::While => self.loop_body(heap, names, plan, tail)?,
+            Inline::Opcode(41) => {
+                let body = self.nested(heap, names, &plan.args[1], plan.source)?;
+                let parts = heap.alloc(RObject::List(vec![
+                    plan.args[0].value,
+                    body,
+                    plan.args[2].value,
+                ]));
+                let index = self.put(heap, parts);
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[41, index]); // MAKECLOSURE
+                loc
+            }
+            Inline::Opcode(op) => {
+                let assign = op == 22;
+                for arg in &plan.args[usize::from(assign)..] {
+                    self.operand(heap, names, arg, false)?;
                 }
+                let target = assign.then(|| self.put(heap, plan.args[0].value));
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[op, target.unwrap_or(loc)]);
+                if assign && tail {
+                    self.emit(loc, &[15]); // INVISIBLE
+                }
+                loc
             }
-            let target = assign.then(|| self.put(heap, plan.args[0].value));
-            let loc = self.put(heap, plan.source);
-            self.emit(loc, &[op, target.unwrap_or(loc)]);
-            if assign && guard.is_none() && plan.source == self.constants[0] {
-                self.emit(loc, &[15]); // INVISIBLE
-            }
-            loc
         };
-        if let Some(index) = guard {
+        if let Some((index, guard_loc)) = guard {
             self.words[index] = self.words.len() as i32;
+            return Ok(guard_loc);
         }
         Ok(loc)
     }
@@ -447,12 +589,34 @@ impl Code {
     }
 }
 
+fn short_range(heap: &Heap, args: &[Argument]) -> Option<crate::altrep::CompactSeq> {
+    // GNU's compiler limits folded constants to ten elements. Do not
+    // materialize a sequence just to check whether it fits.
+    let x = Number::read(heap, args.first()?.value)?.real();
+    let y = Number::read(heap, args.get(1)?.value)?.real();
+    if [x, y]
+        .into_iter()
+        .any(|n| n.fract() != 0.0 || n <= f64::from(i32::MIN) || n > f64::from(i32::MAX))
+        || (x - y).abs() > 9.0
+    {
+        return None;
+    }
+    crate::altrep::CompactSeq::new(
+        (x - y).abs() as usize + 1,
+        x as i32,
+        if x <= y { 1 } else { -1 },
+    )
+}
+
 pub(super) fn source_reference(heap: &Heap, names: &SymbolInterner, obj: ValueId) -> ValueId {
+    reference_at(heap, names, obj, 0)
+}
+fn reference_at(heap: &Heap, names: &SymbolInterner, obj: ValueId, index: usize) -> ValueId {
     let Some(id) = crate::attrib::get_attrib(heap, names, obj, "srcref") else {
         return ValueId::NIL;
     };
     match heap.object(id) {
-        Some(RObject::List(refs)) => refs.first().copied().unwrap_or(ValueId::NIL),
+        Some(RObject::List(refs)) => refs.get(index).copied().unwrap_or(ValueId::NIL),
         Some(RObject::Integer(v)) if v.len() >= 6 => id,
         _ => ValueId::NIL,
     }
@@ -493,12 +657,27 @@ pub fn compile_with_srcref(
             env,
             scopes: vec![formals],
             remaining: super::MAX_BLOCK,
+            local: Vec::new(),
+            inlined: Vec::new(),
+            control: false,
+            dynamic: false,
             optimize,
         };
         let Some(plan) = planner.call(source, 0) else {
             return Ok(None);
         };
-        code.expression(heap, names, &plan, source)?
+        // A prior assignment (or loop counter) may mask a base operator.
+        // eval/return through a loop needs a separate unwind context.
+        if planner.control
+            && (planner.dynamic
+                || planner
+                    .local
+                    .iter()
+                    .any(|name| planner.inlined.contains(name)))
+        {
+            return Ok(None);
+        }
+        code.expression(heap, names, &plan, source, true)?
     };
     code.emit(loc, &[1]);
     finish(
@@ -507,7 +686,7 @@ pub fn compile_with_srcref(
         code.words,
         code.positions,
         code.constants,
-        code.srcref_index,
+        code.srcrefs,
     )
     .map(Some)
 }

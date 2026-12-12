@@ -1,0 +1,192 @@
+//! stats/src/optimize.c: do_fmin, fcn1 and Brent_fmin.
+//! The R wrapper implements maximization and evaluates the objective once
+//! more at the returned abscissa. Direct calls return just the abscissa.
+use super::*;
+use r_stats::blas_madd;
+
+pub(in crate::primitives) fn minimize(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let [f, lower, upper, tol] = arguments(values, "do_fmin")?;
+    if !matches!(
+        heap.object(f),
+        Some(RObject::Closure { .. } | RObject::Primitive(_))
+    ) {
+        return Err(EvalError::TypeError("attempt to minimize non-function").into());
+    }
+    let lower = real_arg(heap, names, lower, env)?;
+    if !lower.is_finite() {
+        return Err(EvalError::TypeError("invalid 'xmin' value").into());
+    }
+    let upper = real_arg(heap, names, upper, env)?;
+    if !upper.is_finite() {
+        return Err(EvalError::TypeError("invalid 'xmax' value").into());
+    }
+    if lower >= upper {
+        return Err(EvalError::TypeError("'xmin' not less than 'xmax'").into());
+    }
+    let tol = real_arg(heap, names, tol, env)?;
+    if !tol.is_finite() || tol <= 0. {
+        return Err(EvalError::TypeError("invalid 'tol' value").into());
+    }
+    // .External2 roots the callback and caller for the entire search.
+    // Release each trial call and result before allocating the next.
+    let x = brent(lower, upper, tol, |x| {
+        heap.check_numerical_limits()?;
+        let roots = heap.eval.eval_roots.frame();
+        let arg = roots.protect(heap.alloc(RObject::Real(vec![x])));
+        let cell = roots.protect(heap.alloc(RObject::Pairlist {
+            car: arg,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        }));
+        let call = roots.protect(heap.alloc(RObject::Language {
+            car: f,
+            cdr: cell,
+            tag: ValueId::NIL,
+        }));
+        let result = roots.protect(eval(heap, names, call, env)?);
+        objective(heap, names, result, env)
+    })?;
+    Ok(heap.alloc(RObject::Real(vec![x])))
+}
+
+fn objective(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    result: ValueId,
+    env: ValueId,
+) -> Result<f64, RSignal> {
+    let invalid = EvalError::TypeError("invalid function value in 'optimize'");
+    if vector_length(heap, result) != Some(1) {
+        return Err(invalid.into());
+    }
+    let (warning, fallback) = match r_core::prim::type_name(heap, result) {
+        "integer" => {
+            let n = heap
+                .object(result)
+                .and_then(|v| int_elt(v, 0))
+                .ok_or(invalid)?;
+            if n != r_core::object::NA_INTEGER {
+                return Ok(f64::from(n));
+            }
+            ("NA replaced by maximum positive value", f64::MAX)
+        }
+        "double" => {
+            let y = first_real(heap, result)?;
+            if y.is_finite() {
+                return Ok(y);
+            }
+            if y.is_nan() {
+                ("NA/NaN replaced by maximum positive value", f64::MAX)
+            } else if y.is_sign_negative() {
+                ("-Inf replaced by maximally negative value", -f64::MAX)
+            } else {
+                ("Inf replaced by maximum positive value", f64::MAX)
+            }
+        }
+        _ => return Err(invalid.into()),
+    };
+    signal_warning(heap, names, warning, env)?;
+    Ok(fallback)
+}
+
+// Use the reference arithmetic order for finite intermediates. When an
+// extreme bracket overflows b-a, interpolate the endpoints separately.
+fn brent(
+    mut a: f64,
+    mut b: f64,
+    tol: f64,
+    mut f: impl FnMut(f64) -> Result<f64, RSignal>,
+) -> Result<f64, RSignal> {
+    let golden = (3. - 5_f64.sqrt()) * 0.5;
+    let mut x = if (b - a).is_finite() {
+        blas_madd(golden, b - a, a)
+    } else {
+        (1. - golden) * a + golden * b
+    };
+    let (mut w, mut v) = (x, x);
+    let (mut d, mut e) = (0_f64, 0_f64);
+    let mut fx = f(x)?;
+    let (mut fw, mut fv) = (fx, fx);
+
+    loop {
+        let midpoint = a.midpoint(b);
+        let step = blas_madd(f64::EPSILON.sqrt(), x.abs(), tol / 3.);
+        let twice = 2. * step;
+        if (x - midpoint).abs() <= blas_madd(-0.5, b - a, twice) {
+            return Ok(x);
+        }
+        let (mut p, mut q, mut previous) = (0., 0., 0.);
+        if e.abs() > step {
+            let r = (x - w) * (fx - fv);
+            q = (x - v) * (fx - fw);
+            p = blas_madd(x - v, q, -(x - w) * r);
+            q = 2. * (q - r);
+            if q > 0. {
+                p = -p;
+            } else {
+                q = -q;
+            }
+            previous = e;
+            e = d;
+        }
+        // Accept a parabolic step only when it is bounded and improves
+        // on the previous step. Otherwise use the longer subinterval.
+        if !p.is_finite()
+            || !q.is_finite()
+            || p.abs() >= (q * 0.5 * previous).abs()
+            || p <= q * (a - x)
+            || p >= q * (b - x)
+        {
+            let end = if x < midpoint { b } else { a };
+            e = end - x;
+            d = if e.is_finite() {
+                golden * e
+            } else {
+                golden * end - golden * x
+            };
+        } else {
+            d = p / q;
+            let u = x + d;
+            if u - a < twice || b - u < twice {
+                d = if x >= midpoint { -step } else { step };
+            }
+        }
+        let u = x + if d.abs() >= step {
+            d
+        } else if d > 0. {
+            step
+        } else {
+            -step
+        };
+        // A subnormal tol can underflow to zero, leaving no distinct
+        // representable trial point. Do not spin on a stationary bracket.
+        if u == x {
+            return Ok(x);
+        }
+        let fu = f(u)?;
+        if fu <= fx {
+            if u < x {
+                b = x;
+            } else {
+                a = x;
+            }
+            (v, fv, w, fw, x, fx) = (w, fw, x, fx, u, fu);
+        } else {
+            if u < x {
+                a = u;
+            } else {
+                b = u;
+            }
+            if fu <= fw || w == x {
+                (v, fv, w, fw) = (w, fw, u, fu);
+            } else if fu <= fv || v == x || v == w {
+                (v, fv) = (u, fu);
+            }
+        }
+    }
+}

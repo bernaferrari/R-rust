@@ -3529,9 +3529,24 @@ stopifnot(answer==42)"#,
 }
 
 #[test]
-fn bounded_gc_method_setup_veto() {
+fn bounded_gc_implicit_receiver_can_collect_before_method_selection() {
+    // The active generic owns the supplied promise list while the
+    // implicit receiver is forced. Collection must preserve forwarding.
     assert_gc_dispatch(
-        r#"f <- function(x) UseMethod("f")
+        r#"f <- function(x, ...) UseMethod("f")
+f.k <- function(x, extra) list(.Method, as.numeric(x), extra)
+answer <- f({ invisible(gc()); for (.poll in 1L) NULL; structure(42, class="k") }, extra=7L)
+stopifnot(identical(answer, list("f.k", 42, 7L)))"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_explicit_method_setup_veto() {
+    // Explicit arguments are still evaluated inside argument matching,
+    // before the receiver and lookup state have independent roots.
+    assert_gc_dispatch(
+        r#"f <- function(x) UseMethod("f", x)
 f.default <- function(x) x
 answer <- f({ invisible(gc()); for (.poll in 1L) NULL; 42 })
 stopifnot(answer==42)"#,

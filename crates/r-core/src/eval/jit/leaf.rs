@@ -68,17 +68,12 @@ pub(super) fn finish(
     words: Vec<i32>,
     positions: Vec<i32>,
     mut constants: Vec<ValueId>,
-    srcref_index: Option<i32>,
+    refs: Option<Vec<i32>>,
 ) -> Result<ValueId, EvalError> {
     let roots = heap.eval.eval_roots.frame();
     for &value in &constants {
         roots.protect(value);
     }
-    let refs = srcref_index.map(|index| {
-        let mut refs = vec![index; words.len()];
-        refs[0] = NA_INTEGER;
-        refs
-    });
     for (class_name, values) in [
         ("expressionsIndex", Some(positions)),
         ("srcrefsIndex", refs),

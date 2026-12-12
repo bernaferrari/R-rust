@@ -3664,6 +3664,18 @@ fn call_primitive_cold(
                     ("stats", "port_nlminb") => {
                         port_native::minimize(heap, interner, &values, caller_env)
                     }
+                    ("stats", "bw_den") => {
+                        stats_direct::bandwidth::den(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "bw_den_binned") => stats_direct::bandwidth::binned(heap, &values),
+                    ("stats", "bw_ucv") => stats_direct::bandwidth::Criterion::Ucv
+                        .score(heap, interner, &values, caller_env),
+                    ("stats", "bw_bcv") => stats_direct::bandwidth::Criterion::Bcv
+                        .score(heap, interner, &values, caller_env),
+                    ("stats", "bw_phi4") => stats_direct::bandwidth::Criterion::Phi4
+                        .score(heap, interner, &values, caller_env),
+                    ("stats", "bw_phi6") => stats_direct::bandwidth::Criterion::Phi6
+                        .score(heap, interner, &values, caller_env),
                     ("stats", "lowess") => {
                         stats_direct::smooth::lowess(heap, interner, &values, caller_env)
                     }

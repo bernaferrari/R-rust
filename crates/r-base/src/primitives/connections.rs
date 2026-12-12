@@ -758,8 +758,7 @@ pub fn readlines_primitive(
         return Err(EvalError::TypeError("invalid 'encoding' value").into());
     }
     let skip_nul = flag(slots[5], false, "invalid 'skipNul' argument")?;
-    let description = with_conn(heap, con_arg, |state| state.path.clone())
-        .flatten()
+    let description = with_conn(heap, con_arg, |state| state.description.clone())
         .or_else(|| string_operand(heap, interner, con_arg));
     let content = if connection_index(heap, con_arg) == Some(0) {
         // Batch stdin is at EOF exactly as GNU's non-interactive terminal
@@ -859,20 +858,47 @@ pub fn readlines_primitive(
     lines
         .try_reserve_exact(count)
         .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-    lines.extend(
-        text_line_records(content.as_bytes())
-            .take(n_limit.unwrap_or(usize::MAX))
-            .map(|(bytes, consumed)| {
-                incomplete = bytes.len() == consumed;
-                let line = std::str::from_utf8(bytes).expect("line boundaries are ASCII");
-                let text = if skip_nul {
-                    line.replace('\0', "")
-                } else {
-                    line.split('\0').next().unwrap_or("").to_string()
-                };
-                interner.intern_string(&text)
-            }),
-    );
+    for (index, (bytes, consumed)) in text_line_records(content.as_bytes())
+        .take(count)
+        .enumerate()
+    {
+        incomplete = bytes.len() == consumed;
+        let line = std::str::from_utf8(bytes).expect("line boundaries are ASCII");
+        let mut stripped;
+        let _scratch;
+        let text = match line.split_once('\0') {
+            None => line,
+            Some((prefix, _)) if !skip_nul => {
+                if warn_incomplete {
+                    signal_warning(
+                        heap,
+                        interner,
+                        &format!("line {} appears to contain an embedded nul", index + 1),
+                        caller_env,
+                    )?;
+                }
+                prefix
+            }
+            Some(_) => {
+                _scratch = heap.reserve_workspace(line.len())?;
+                stripped = String::new();
+                stripped
+                    .try_reserve_exact(line.len())
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+                stripped.extend(line.chars().filter(|&c| c != '\0'));
+                &stripped
+            }
+        };
+        // GNU do_readLines tests the first returned record of each call
+        // after skipNul filtering, even when the connection is midstream.
+        let text = if index == 0 && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8
+        {
+            text.strip_prefix('\u{feff}').unwrap_or(text)
+        } else {
+            text
+        };
+        lines.push(interner.intern_string(text));
+    }
     if warn_incomplete && incomplete {
         let where_ = description.unwrap_or_default();
         signal_warning(

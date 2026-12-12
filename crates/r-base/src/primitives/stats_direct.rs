@@ -1,8 +1,10 @@
-//! Registered .Call routines from stats/src/{pacf,isoreg,hclust-utils}.c.
+//! Registered .Call routines from the stats package.
 //! The public wrappers supply defaults and labels. Direct calls still need
 //! type, dimension, and workspace validation before entering the kernels.
 use super::*;
 
+pub(super) mod bandwidth;
+pub(super) mod brent;
 pub(super) mod smooth;
 use r_core::altrep::{int_elt, real_elt};
 
@@ -62,6 +64,33 @@ fn first_atom(object: &RObject) -> Option<RObject> {
         RObject::Raw(v) => Some(RObject::Raw(vec![*v.first()?])),
         _ => Some(RObject::Real(vec![real_elt(object, 0)?])),
     }
+}
+
+// asReal reads one element and reports conversion warnings in the caller.
+fn real_arg(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    id: ValueId,
+    env: ValueId,
+) -> Result<f64, RSignal> {
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS};
+    let na = f64::from_bits(NA_REAL_BITS);
+    let Some(object) = heap.object(id) else {
+        return Ok(na);
+    };
+    if let Some(x) = real_elt(object, 0) {
+        return Ok(x);
+    }
+    if let Some(x) = int_elt(object, 0) {
+        return Ok(if x == NA_INTEGER { na } else { x as f64 });
+    }
+    let Some(atom) = first_atom(object) else {
+        return Ok(na);
+    };
+    let roots = heap.eval.eval_roots.frame();
+    let input = roots.protect(heap.alloc(atom));
+    let result = coercion::coerce_double(heap, names, input, Some(env))?;
+    Ok(first_real(heap, result).unwrap_or(na))
 }
 
 // asInteger reads only the first element, even on a compact vector.

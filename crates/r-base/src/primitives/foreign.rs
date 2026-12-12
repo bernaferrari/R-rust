@@ -2663,6 +2663,9 @@ fn dispatch_foreign(
                     }
                     eval(heap, interner, body, frame)
                 }
+                ("stats", "do_fmin") => {
+                    stats_direct::brent::minimize(heap, interner, &values, caller_env)
+                }
                 ("stats", "nlm") if values.len() == 11 => {
                     let call_args = value_pairlist(heap, &values);
                     nlm_fit_primitive(heap, interner, call_args, caller_env)

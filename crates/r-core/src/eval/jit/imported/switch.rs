@@ -1,4 +1,4 @@
-//! Acyclic GNU v12 switch code. The compiler emits a real, shadowable
+//! Acyclic GNU v12 statement blocks and switch code. The compiler emits a real, shadowable
 //! stop("empty alternative ...") call that may return and fall through
 //! into the no-match LDNULL. Prove both depths at that join, not just one.
 use super::super::{
@@ -15,12 +15,15 @@ const GOTO: Word = 2_i32.to_le_bytes();
 const POP: Word = 4_i32.to_le_bytes();
 const INVISIBLE: Word = 15_i32.to_le_bytes();
 const LDNULL: Word = 17_i32.to_le_bytes();
+const LDTRUE: Word = 18_i32.to_le_bytes();
+const LDFALSE: Word = 19_i32.to_le_bytes();
 const SETVAR: Word = 22_i32.to_le_bytes();
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
     Get(SymId),
     Load(ValueId),
+    Logical(bool),
     Call {
         name: SymId,
         source: ValueId,
@@ -39,6 +42,11 @@ pub(in crate::eval::jit) struct Switch {
     selector: SymId,
     source: ValueId,
     offsets: Box<[usize]>,
+    block: Block,
+}
+
+#[derive(Debug)]
+pub(in crate::eval::jit) struct Block {
     steps: Box<[Option<(Step, usize)>]>,
 }
 
@@ -66,7 +74,30 @@ pub(super) fn decode(
         ..,
     ] = words
     else {
-        return Ok(None);
+        // Leave single constants and variables to the existing leaf decoder.
+        // Never execute a prefix of a mixed or unsupported instruction stream.
+        if words.len() > MAX_BLOCK
+            || words.len() <= 4
+            || !matches!(
+                words,
+                [
+                    VERSION,
+                    GETVAR | LDCONST | LDNULL | LDTRUE | LDFALSE,
+                    ..,
+                    RETURN
+                ]
+            )
+        {
+            return Ok(None);
+        }
+        let source = *chunk.constants.first().ok_or(Decode::Invalid)?;
+        let mut incoming = [0u64; MAX_BLOCK];
+        incoming[1] = 1; // one entry, empty stack
+        let block = validate(heap, chunk, words, 1, incoming)?;
+        return Ok(Some(Instruction {
+            source,
+            op: Op::Block(block),
+        }));
     };
     if words.len() > MAX_BLOCK
         || constant(chunk, *names)? != ValueId::NIL
@@ -91,7 +122,7 @@ pub(super) fn decode(
     const { assert!(MAX_BLOCK <= u64::BITS as usize) };
     let mut incoming = [0u64; MAX_BLOCK];
     let mut offsets = Vec::with_capacity(targets.len());
-    let mut pc = 8;
+    let pc = 8;
     for &target in targets {
         let dest = target as usize;
         if !(pc..words.len()).contains(&dest) {
@@ -100,13 +131,35 @@ pub(super) fn decode(
         offsets.push(dest);
         incoming[dest] = 1;
     }
+    let plan = Switch {
+        selector,
+        source,
+        offsets: offsets.into_boxed_slice(),
+        block: validate(heap, chunk, words, pc, incoming)?,
+    };
+    Ok(Some(Instruction {
+        source,
+        op: Op::Switch(Box::new(plan)),
+    }))
+}
+
+fn validate(
+    heap: &Heap,
+    chunk: &BytecodeChunk,
+    words: &[Word],
+    mut pc: usize,
+    mut incoming: [u64; MAX_BLOCK],
+) -> Result<Block, Decode> {
+    let linear = pc == 1;
     let mut steps = vec![None; words.len()];
     while pc < words.len() {
         let (op, width) = match &words[pc..] {
             [GETVAR, i, ..] => (Step::Get(symbol(heap, constant(chunk, *i)?)?), 2),
             [LDCONST, i, ..] => (Step::Load(constant(chunk, *i)?), 2),
             [LDNULL, ..] => (Step::Load(ValueId::NIL), 1),
-            [GETFUN, fun, PUSHCONSTARG, arg, CALL, i, ..] => {
+            [LDTRUE, ..] => (Step::Logical(true), 1),
+            [LDFALSE, ..] => (Step::Logical(false), 1),
+            [GETFUN, fun, PUSHCONSTARG, arg, CALL, i, ..] if !linear => {
                 // GETFUN and CALL form a complete frame with one literal.
                 // CALL retains its source separately from the code operands.
                 let source = constant(chunk, *i)?;
@@ -132,7 +185,7 @@ pub(super) fn decode(
             }
             [POP, ..] => (Step::Pop, 1),
             [INVISIBLE, ..] => (Step::Invisible, 1),
-            [GOTO, i, ..] => (Step::Jump(i32::from_le_bytes(*i) as usize), 2),
+            [GOTO, i, ..] if !linear => (Step::Jump(i32::from_le_bytes(*i) as usize), 2),
             [RETURN, ..] => (Step::Return, 1),
             _ => return Err(Decode::Unsupported),
         };
@@ -142,9 +195,12 @@ pub(super) fn decode(
         }
         steps[pc] = Some((op, next));
         let depths = incoming[pc];
+        if linear && matches!(op, Step::Return) && (depths != 2 || next != words.len()) {
+            return Err(Decode::Invalid);
+        }
         if depths != 0 {
             let after = match op {
-                Step::Call { .. } | Step::Get(_) | Step::Load(_) => depths << 1,
+                Step::Call { .. } | Step::Get(_) | Step::Load(_) | Step::Logical(_) => depths << 1,
                 Step::Return | Step::Pop | Step::Set(_) if depths & 1 != 0 => {
                     return Err(Decode::Invalid);
                 }
@@ -168,16 +224,9 @@ pub(super) fn decode(
         }
         pc = next;
     }
-    let plan = Switch {
-        selector,
-        source,
-        offsets: offsets.into_boxed_slice(),
+    Ok(Block {
         steps: steps.into_boxed_slice(),
-    };
-    Ok(Some(Instruction {
-        source,
-        op: Op::Switch(Box::new(plan)),
-    }))
+    })
 }
 
 impl Switch {
@@ -256,11 +305,24 @@ impl Switch {
         } else {
             self.offsets.len()
         };
-        let mut pc = self
+        let pc = self
             .offsets
             .get(index)
             .copied()
             .unwrap_or(self.offsets[self.offsets.len() - 1]);
+        self.block.execute(heap, names, env, pc)
+    }
+}
+
+impl Block {
+    pub(in crate::eval::jit) fn execute(
+        &self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        env: ValueId,
+        mut pc: usize,
+    ) -> EvalResult {
+        let roots = heap.eval.eval_roots.frame();
         let mut stack = Vec::new();
         let invalid = || EvalError::Condition("invalid byte code constant".into());
         loop {
@@ -290,6 +352,10 @@ impl Switch {
                         names,
                         env,
                     )?));
+                }
+                Step::Logical(value) => {
+                    heap.eval.visible = true;
+                    stack.push(roots.protect(heap.alloc(RObject::Logical(vec![i32::from(value)]))));
                 }
                 Step::Load(value) => {
                     heap.eval.visible = true;
@@ -323,5 +389,55 @@ impl Switch {
                 Step::Return => return Ok(stack.pop().ok_or_else(invalid)?),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::jit::eval_bytecode;
+    use std::rc::Rc;
+
+    #[test]
+    fn block_validates_all_stores_before_execution_and_keeps_source_as_metadata() {
+        let mut heap = Heap::new();
+        heap.eval.jit.disable_bytecode = false;
+        let mut names = SymbolInterner::new();
+        let env = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let x = names.intern_symbol("x");
+        let target = heap.install_symbol_object(x, ValueId::UNBOUND, ValueId::NIL);
+        let value = heap.alloc(RObject::Integer(vec![42]));
+        let code = |heap: &mut Heap, words: &[i32]| {
+            heap.alloc(RObject::Bytecode(Rc::new(BytecodeChunk {
+                code: words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+                constants: vec![ValueId::NIL, value, target],
+            })))
+        };
+        // A late underflow and an invalid final index must both precede any write.
+        for suffix in [[4, 17], [20, 9], [20, 1]] {
+            let mut words = vec![12, 16, 1, 22, 2, 4];
+            words.extend(suffix);
+            words.push(1);
+            let bad = code(&mut heap, &words);
+            assert!(eval_bytecode(&mut heap, &mut names, bad, env).is_err());
+            assert!(crate::env::lookup_in_frame(&heap, env, x).is_none());
+        }
+        // { x <- 42L; x }, deliberately replacing the source with NULL.
+        let valid = code(&mut heap, &[12, 16, 1, 22, 2, 4, 20, 2, 1]);
+        let result = eval_bytecode(&mut heap, &mut names, valid, env).unwrap();
+        assert!(matches!(heap.object(result),Some(RObject::Integer(v)) if v==&[42]));
+        assert!(heap.eval.visible);
+        let hidden = code(&mut heap, &[12, 18, 4, 19, 22, 2, 15, 1]);
+        let result = eval_bytecode(&mut heap, &mut names, hidden, env).unwrap();
+        assert!(matches!(heap.object(result),Some(RObject::Logical(v)) if v==&[0]));
+        assert!(!heap.eval.visible);
+        heap.eval.jit.disable_bytecode = true;
+        assert_eq!(
+            eval_bytecode(&mut heap, &mut names, valid, env).unwrap(),
+            ValueId::NIL
+        );
+        assert!(
+            matches!(heap.object(crate::env::lookup_in_frame(&heap,env,x).unwrap().value),Some(RObject::Logical(v)) if v==&[0])
+        );
     }
 }
