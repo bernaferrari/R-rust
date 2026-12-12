@@ -314,6 +314,15 @@ pub fn copy_with_attrib(
             "cannot set an attribute on a 'symbol'",
         ));
     }
+    if attr_value != ValueId::NIL
+        && let Some(RObject::Primitive(id)) = heap.object(obj)
+    {
+        return Err(EvalError::TypeError(if id.is_special() {
+            "cannot set an attribute on a 'special'"
+        } else {
+            "cannot set an attribute on a 'builtin'"
+        }));
+    }
     let slot = heap
         .get(obj)
         .ok_or(EvalError::TypeError("attribute target missing"))?;
@@ -322,13 +331,14 @@ pub fn copy_with_attrib(
     if !heap.is_live(attr_value) {
         return Err(EvalError::TypeError("attribute value missing"));
     }
-    let body = slot.body.clone();
-    let chain = replace_attribute_chain(heap, interner, original_chain, attr_name, attr_value)?;
-    let copy = if matches!(body, RObject::Environment { .. }) {
-        obj
-    } else {
-        heap.alloc(body)
+    // Environment attributes change by reference. Keep the frame shared
+    // instead of cloning all bindings and immediately discarding the copy.
+    let body = match &slot.body {
+        RObject::Environment { .. } => None,
+        body => Some(body.clone()),
     };
+    let chain = replace_attribute_chain(heap, interner, original_chain, attr_name, attr_value)?;
+    let copy = body.map_or(obj, |body| heap.alloc(body));
     if let Some(slot) = heap.get_mut(copy) {
         slot.flags.s4 = s4;
         slot.attrib = chain;

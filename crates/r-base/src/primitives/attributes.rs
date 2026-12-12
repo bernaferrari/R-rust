@@ -526,13 +526,14 @@ fn tagged_copy(
             *cdr = cursor;
             *label = tag;
         }
-        let attrs = heap
+        let (attrs, s4) = heap
             .get(cell)
-            .map(|slot| slot.attrib)
-            .unwrap_or(ValueId::NIL);
+            .map(|slot| (slot.attrib, slot.flags.s4))
+            .ok_or(EvalError::TypeError("invalid names target"))?;
         cursor = heap.alloc(body);
         if let Some(slot) = heap.get_mut(cursor) {
             slot.attrib = attrs;
+            slot.flags.s4 = s4;
         }
     }
     Ok(cursor)
@@ -922,13 +923,18 @@ pub fn attrib_replacement(
         {
             return Ok(result);
         }
-    }
-    // class<- and oldClass<- both normalize character(0) to removal in
-    // GNU; leaving a zero-length attribute behind makes class() itself
-    // zero-length instead of the object's implicit class.
-    if attr == "class" && vector_length(heap, operands[1]) == Some(0) {
-        return copy_with_attrib(heap, interner, operands[0], attr, ValueId::NIL)
-            .map_err(RSignal::from);
+        // Both setters remove empty classes. Only oldClass<- always
+        // clears the S4 bit, including when installing a nonempty class.
+        let class = if vector_length(heap, operands[1]) == Some(0) {
+            ValueId::NIL
+        } else {
+            operands[1]
+        };
+        let object = copy_with_attrib(heap, interner, operands[0], attr, class)?;
+        if !coerce_class && let Some(slot) = heap.get_mut(object) {
+            slot.flags.s4 = false;
+        }
+        return Ok(object);
     }
     // GNU's dimnames<-.data.frame discipline exactly — the frame never
     // carries the dimnames attribute; the assignment decomposes into
@@ -1590,11 +1596,25 @@ pub fn attributes_assign_primitive(
         }
         operands[0]
     } else {
-        let copy = copy_with_attrib(heap, interner, operands[0], "\0clearall", ValueId::NIL)?;
-        let is_s4_only = matches!(heap.object(copy), Some(RObject::S4Object));
+        let copy = match heap.object(operands[0]) {
+            // Unlike attr<-, attributes<- promotes NULL to an empty list
+            // for every list RHS, including list().
+            _ if (operands[0] == ValueId::NIL
+                || matches!(heap.object(operands[0]), Some(RObject::Nil)))
+                && matches!(heap.object(value), Some(RObject::List(_))) =>
+            {
+                heap.alloc(RObject::List(Vec::new()))
+            }
+            // Pairlist names are stored on the spine. Clear them on a
+            // detached copy before applying any new names. Calls keep tags.
+            Some(RObject::Pairlist { .. }) => {
+                tagged_copy(heap, interner, operands[0], ValueId::NIL, false, caller_env)?
+            }
+            _ => copy_with_attrib(heap, interner, operands[0], "\0clearall", ValueId::NIL)?,
+        };
         if let Some(slot) = heap.get_mut(copy) {
             slot.attrib = ValueId::NIL;
-            if !is_s4_only && nattrs == 0 {
+            if nattrs == 0 {
                 slot.flags.s4 = false;
             }
         }

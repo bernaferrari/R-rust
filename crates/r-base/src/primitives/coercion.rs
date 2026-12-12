@@ -484,6 +484,59 @@ pub fn coerce_character(
     coerce_character_storage(heap, interner, value)
 }
 
+/// graphics/src/plot.c coerces ordinary annotation vectors to character
+/// after as.graphicsAnnot has handled class dispatch. Keep language objects
+/// intact for plotmath, and distinguish NULL (one missing label) from an
+/// empty character vector.
+pub(super) fn graphics_annotation(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> EvalResult {
+    let value = materialize_operand(heap, value)?;
+    match heap.object(value) {
+        _ if value == ValueId::NIL => {
+            Ok(heap.alloc(RObject::String(vec![interner.intern_string("\0NA")])))
+        }
+        Some(
+            RObject::String(_)
+            | RObject::Expression(_)
+            | RObject::Language { .. }
+            | RObject::Symbol { .. },
+        ) => Ok(value),
+        Some(RObject::Pairlist { .. }) => {
+            let roots = heap.eval.eval_roots.frame();
+            let list = roots.protect(as_list_value(heap, interner, value)?);
+            coerce_character_storage(heap, interner, list)
+        }
+        object
+            if value == ValueId::EMPTY_ENV
+                || matches!(object, Some(RObject::Environment { .. })) =>
+        {
+            Err(EvalError::TypeError("environments cannot be coerced to other types").into())
+        }
+        Some(
+            RObject::Logical(_)
+            | RObject::Integer(_)
+            | RObject::Real(_)
+            | RObject::Complex(_)
+            | RObject::Raw(_)
+            | RObject::List(_),
+        ) => coerce_character_storage(heap, interner, value),
+        object => {
+            let source = if matches!(object, Some(RObject::Primitive(id)) if id.is_special()) {
+                "special"
+            } else {
+                r_core::prim::type_name(heap, value)
+            };
+            Err(EvalError::Condition(format!(
+                "cannot coerce type '{source}' to vector of type 'character'"
+            ))
+            .into())
+        }
+    }
+}
+
 pub(super) fn coerce_character_storage(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

@@ -928,9 +928,12 @@ pub fn parse_primitive(
     }
     if let Some(info) = error.1 {
         let message = heap.alloc(RObject::String(vec![interner.intern_string(&error.0)]));
-        let filename = heap.alloc(RObject::String(vec![interner.intern_string("<input>")]));
+        let filename = heap.alloc(RObject::String(vec![
+            interner.intern_string(&info.filename),
+        ]));
         let value = match info.value {
             r_core::parser::ParseValue::Null => ValueId::NIL,
+            r_core::parser::ParseValue::Name(name) => heap.alloc(RObject::String(vec![name])),
             r_core::parser::ParseValue::Integer(n) => heap.alloc(RObject::Integer(vec![n])),
             r_core::parser::ParseValue::Character(c) => heap.alloc(RObject::String(vec![
                 interner.intern_string(&c.to_string()),

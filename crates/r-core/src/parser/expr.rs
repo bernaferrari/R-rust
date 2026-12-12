@@ -381,8 +381,11 @@ impl<'h, 'i> Parser<'h, 'i> {
         if !pipebind_enabled(self.heap) {
             // Reported at the `=>` token (gram.y passes &@2). Upstream's
             // location points one past the token's first character.
-            return Err(self.token_position_error(
+            return Err(self.token_condition(
                 op_index,
+                "pipebindDisabled",
+                ValueId::NIL,
+                ParseValue::Null,
                 "'=>' is disabled; set '_R_USE_PIPEBIND_' envvar to a true value to enable it",
             ));
         }
@@ -410,10 +413,11 @@ impl<'h, 'i> Parser<'h, 'i> {
         rhs_start: usize,
     ) -> Result<ValueId, ParseError> {
         if !self.is_language(rhs) {
-            return Err(self.pipe_error(
+            return Err(self.token_condition(
                 rhs_start,
                 "RHSnotFnCall",
                 rhs,
+                ParseValue::Null,
                 "The pipe operator requires a function call as RHS",
             ));
         }
@@ -424,7 +428,13 @@ impl<'h, 'i> Parser<'h, 'i> {
             let var = self.cadr(rhs);
             let body = self.caddr(rhs);
             if var == ValueId::NIL || !self.is_symbol(var) {
-                return Err(self.token_position_error(rhs_start, "RHS variable must be a symbol"));
+                return Err(self.token_condition(
+                    rhs_start,
+                    "notASymbol",
+                    var,
+                    ParseValue::Null,
+                    "RHS variable must be a symbol",
+                ));
             }
             let nil = ValueId::NIL;
             // alist = list1(R_MissingArg); SET_TAG(alist, var)
@@ -447,30 +457,21 @@ impl<'h, 'i> Parser<'h, 'i> {
 
         // A placeholder in the function position is never substitutable.
         if self.expr_contains_placeholder(fun) {
-            return Err(self.pipe_error(
+            return Err(self.token_condition(
                 rhs_start,
                 "placeholderInRHSFn",
                 ValueId::NIL,
+                ParseValue::Null,
                 "pipe placeholder cannot be used in the RHS function",
             ));
         }
 
-        // Extractor chains: `x |> _[2]`, `d |> _$col`, ...
-        if let Some(phcell) = self.find_extractor_placeholder_cell(rhs) {
-            let nil = ValueId::NIL;
-            let mut rest = self.cdr(self.cdr(rhs));
-            while rest != nil {
-                if self.expr_contains_placeholder(self.car(rest)) {
-                    return Err(self.pipe_error(
-                        rhs_start,
-                        "tooManyPlaceholders",
-                        rhs,
-                        "pipe placeholder may only appear once",
-                    ));
-                }
-                rest = self.cdr(rest);
-            }
-            self.set_car(phcell, lhs);
+        // Only a real placeholder can be substituted. Before the first
+        // underscore, self.placeholder is NIL, also used by literal NULL.
+        if placeholder != ValueId::NIL
+            && let Some(cell) = self.extractor_placeholder(rhs, rhs_start)?
+        {
+            self.set_car(cell, lhs);
             return Ok(rhs);
         }
 
@@ -478,23 +479,25 @@ impl<'h, 'i> Parser<'h, 'i> {
         let nil = ValueId::NIL;
         let mut cell = self.cdr(rhs);
         while cell != nil {
-            if self.car(cell) == placeholder {
+            if placeholder != ValueId::NIL && self.car(cell) == placeholder {
                 let tag = self.tag(cell);
-                if tag == ValueId::NIL || tag == nil {
-                    return Err(self.pipe_error(
+                if tag == nil {
+                    return Err(self.token_condition(
                         rhs_start,
                         "placeholderNotNamed",
                         rhs,
+                        ParseValue::Null,
                         "pipe placeholder can only be used as a named argument",
                     ));
                 }
                 let mut rest = self.cdr(cell);
                 while rest != nil {
                     if self.car(rest) == placeholder {
-                        return Err(self.pipe_error(
+                        return Err(self.token_condition(
                             rhs_start,
                             "tooManyPlaceholders",
                             rhs,
+                            ParseValue::Null,
                             "pipe placeholder may only appear once",
                         ));
                     }
@@ -510,10 +513,12 @@ impl<'h, 'i> Parser<'h, 'i> {
         if self.is_symbol(fun) {
             let name = self.symbol_name_string(fun);
             if is_special_rhs_function(&name) {
-                return Err(self.pipe_error(
+                let value = self.interner.intern_string(&name);
+                return Err(self.token_condition(
                     rhs_start,
                     "unsupportedInPipe",
                     rhs,
+                    ParseValue::Name(value),
                     &format!("function '{name}' not supported in RHS call of a pipe"),
                 ));
             }
@@ -524,29 +529,41 @@ impl<'h, 'i> Parser<'h, 'i> {
         self.lang_cons(fun, args)
     }
 
-    /// Find the argument cell whose CAR is the placeholder at the head of
-    /// an extractor chain (`[`, `[[`, `$`, `@`), mirroring gram.y's
-    /// `findExtractorChainPHCell()`. Returns the cell to overwrite with
-    /// the pipe LHS.
-    pub fn find_extractor_placeholder_cell(&self, expr: ValueId) -> Option<ValueId> {
-        {
+    /// Walk the extractor spine iteratively. If its base is a placeholder,
+    /// no index on any level of the chain can contain another one.
+    fn extractor_placeholder(
+        &self,
+        rhs: ValueId,
+        rhs_start: usize,
+    ) -> Result<Option<ValueId>, ParseError> {
+        let mut expr = rhs;
+        let mut extra = false;
+        while self.is_language(expr) {
             let fun = self.car(expr);
             if !self.sym_is(fun, "[")
                 && !self.sym_is(fun, "[[")
                 && !self.sym_is(fun, "$")
                 && !self.sym_is(fun, "@")
             {
-                return None;
+                break;
             }
-            let arg1 = self.cadr(expr);
-            if arg1 == self.placeholder {
-                Some(self.cdr(expr))
-            } else if self.is_language(arg1) {
-                self.find_extractor_placeholder_cell(arg1)
-            } else {
-                None
+            let cell = self.cdr(expr);
+            extra |= self.expr_contains_placeholder(self.cdr(cell));
+            expr = self.car(cell);
+            if expr == self.placeholder {
+                if extra {
+                    return Err(self.token_condition(
+                        rhs_start,
+                        "tooManyPlaceholders",
+                        rhs,
+                        ParseValue::Null,
+                        "pipe placeholder may only appear once",
+                    ));
+                }
+                return Ok(Some(cell));
             }
         }
+        Ok(None)
     }
 
     /// Power operator: tightest binary operator, right-associative, and

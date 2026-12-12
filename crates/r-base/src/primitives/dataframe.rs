@@ -3938,19 +3938,6 @@ fn bind_primitive_with_deparse_level(
             _ => 0,
         });
     }
-    let lengths: Vec<usize> = operands
-        .iter()
-        .map(|v| bind_operand_length(heap, *v))
-        .collect();
-    let longest = lengths.iter().copied().max().unwrap_or(0);
-    // Zero-length operands drop out whenever any non-zero operand exists
-    // exactly as GNU's cbind/rbind; when every operand is empty they all
-    // stay and shape a zero-extent matrix of the common type.
-    if longest > 0 {
-        let keep: Vec<usize> = (0..operands.len()).filter(|&i| lengths[i] > 0).collect();
-        operands = keep.iter().map(|&i| operands[i]).collect();
-        tags = keep.iter().map(|&i| tags[i].clone()).collect();
-    }
     // GNU's matrix-aware arrangement exactly — a matrix operand
     // contributes its own column count to cbind and its own row count to
     // rbind rather than flattening into a single margin exactly as the
@@ -3968,7 +3955,7 @@ fn bind_primitive_with_deparse_level(
             let len = bind_operand_length(heap, operand);
             if op == CBIND { (len, 1) } else { (1, len) }
         };
-    let shapes: Vec<(usize, usize)> = operands
+    let mut shapes: Vec<(usize, usize)> = operands
         .iter()
         .map(|o| operand_shape(heap, interner, *o))
         .collect();
@@ -4023,11 +4010,45 @@ fn bind_primitive_with_deparse_level(
             break;
         }
     }
+    // A matrix with zero cells still fixes the shared margin. Only
+    // zero-length vectors drop out when any shared extent is positive.
+    // Keep the original indices for diagnostics, names and type promotion.
+    if shapes.iter().any(|shape| shared_margin(shape) > 0) {
+        for (shape, &matrix) in shapes.iter_mut().zip(&is_matrix_operand) {
+            if !matrix && shared_margin(shape) == 0 {
+                *shape = (0, 0);
+            }
+        }
+    }
+    let bound = shapes
+        .iter()
+        .map(|&(r, c)| if op == CBIND { c } else { r })
+        .try_fold(0usize, usize::checked_add)
+        .filter(|&n| n <= i32::MAX as usize)
+        .ok_or(EvalError::TypeError("matrix dimension too large"))?;
     let (nrow, ncol) = if op == CBIND {
-        (common, shapes.iter().map(|(_, c)| *c).sum())
+        (common, bound)
     } else {
-        (shapes.iter().map(|(r, _)| *r).sum(), common)
+        (bound, common)
     };
+    let total = common
+        .checked_mul(bound)
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    // A zero extent on one axis does not limit the other. Admit both
+    // the axis map and the temporary cell storage before allocating.
+    let axis_bytes = size_of::<(usize, usize)>() + size_of::<r_core::intern::InternedStr>();
+    let cell_bytes = size_of::<u8>()
+        + 2 * size_of::<i32>()
+        + size_of::<f64>()
+        + size_of::<r_core::object::RComplex>()
+        + size_of::<String>()
+        + size_of::<(ValueId, usize)>();
+    heap.check_allocation(bound, axis_bytes)?;
+    heap.check_allocation(total, cell_bytes)?;
+    let limit = heap.limits.memory_cap_bytes.unwrap_or(1 << 30);
+    if bound > limit / axis_bytes || total > (limit - bound * axis_bytes) / cell_bytes {
+        return Err(EvalError::TypeError("allocation is too large").into());
+    }
     // The column map for cbind exactly — output column j reads operand k's
     // local column m through the accumulated lattice.
     let mut col_map: Vec<(usize, usize)> = Vec::new();
@@ -4043,7 +4064,7 @@ fn bind_primitive_with_deparse_level(
     let mut row_map: Vec<(usize, usize)> = Vec::new();
     if op != CBIND {
         for (k, (r, _)) in shapes.iter().enumerate() {
-            for m in 0..*r.max(&1) {
+            for m in 0..*r {
                 row_map.push((k, m));
             }
         }
@@ -4167,7 +4188,6 @@ fn bind_primitive_with_deparse_level(
     };
     // Column-major positions: cbind column j is operand j recycled down the
     // rows; rbind row i is operand i with elements running across columns.
-    let total = nrow * ncol;
     let mut raws = Vec::with_capacity(total);
     let mut logicals = Vec::with_capacity(total);
     let mut ints = Vec::with_capacity(total);
@@ -4330,7 +4350,7 @@ fn bind_primitive_with_deparse_level(
         any_bind_names |= label.is_some();
         bind_names.push(label.unwrap_or(empty));
     }
-    if any_bind_names || margin_names.is_some() {
+    if common == 0 || any_bind_names || margin_names.is_some() {
         let tag_vec = if any_bind_names {
             heap.alloc(RObject::String(bind_names))
         } else {

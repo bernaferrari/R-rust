@@ -5,6 +5,7 @@ mod input;
 mod linpack;
 pub(super) mod random;
 mod registration;
+pub(super) mod stats_sim;
 pub(super) use ar::{acf, ar2ma, burg};
 mod runmed;
 pub(super) use runmed::runmed;

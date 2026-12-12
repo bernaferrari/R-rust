@@ -581,6 +581,29 @@ as.double.POSIXlt <- function(x, ...) as.double(as.POSIXct(x))
     `attr<-`(as.POSIXct(ls), "tzone", NULL)
 })
 
+as.POSIXlt.POSIXct <- function(x, tz = "", ...)
+{
+    if((missing(tz) || is.null(tz)) &&
+       !is.null(tzone <- attr(x, "tzone"))) tz <- tzone[1L]
+    .Internal(as.POSIXlt(x, tz))
+}
+
+strptime <- function(x, format, tz = "") {
+    ## must work correctly for  "Inf" or "-Inf"  in 'x'
+    ## TODO efficiently: in C's in strptime_internal() in ../../../main/Rstrptime.h
+    r <-
+    .Internal(strptime(if(is.character(x)) x # not losing names(.) here
+                       else if(is.object(x)) `names<-`(as.character(x), names(x))
+                       else                  `storage.mode<-`(x, "character"),
+                       format, tz))
+    npI <- match(c("-Inf","Inf"), x, 0L)
+    if(any(npI)) {
+        if(npI[1L]) r[x == "-Inf"] <- as.POSIXlt.POSIXct(.POSIXct(-Inf))
+        if(npI[2L]) r[x ==  "Inf"] <- as.POSIXlt.POSIXct(.POSIXct( Inf))
+    }
+    r
+}
+
 # Numeric offset carried by a zone abbreviation when POSIXlt's gmtoff is
 # unknown exactly as strftime's zone lookup arranges. The portable lattice
 # covers the US/EU seasonal abbreviations, UTC aliases and numeric ±HH

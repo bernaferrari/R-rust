@@ -500,30 +500,56 @@ pub fn strptime_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // datetime.c::do_strptime receives the character input prepared by
+    // the public wrapper. Keep all three operands alive across evaluation
+    // of later promises and any warning handlers invoked by the scan.
+    let roots = heap.eval.eval_roots.frame();
     let raw = raw_args(heap, args);
-    let mut operands: Vec<ValueId> = Vec::new();
-    for expr in &raw {
+    let mut operands = [ValueId::NIL; 3];
+    for (index, expr) in raw.iter().enumerate() {
+        if *expr == ValueId::MISSING {
+            return Err(EvalError::Condition(format!("argument {} is empty", index + 1)).into());
+        }
         let v = eval(heap, interner, *expr, caller_env)?;
-        operands.push(force_if_promise(heap, interner, v)?);
+        let v = force_if_promise(heap, interner, v)?;
+        if let Some(operand) = operands.get_mut(index) {
+            *operand = roots.protect(v);
+        }
     }
-    if operands.len() < 2 {
-        return Err(EvalError::TypeError("strptime requires input and format").into());
+    if raw.len() != operands.len() {
+        let plural = if raw.len() == 1 { "" } else { "s" };
+        return Err(EvalError::Condition(format!(
+            "{} argument{plural} passed to .Internal(strptime) which requires 3",
+            raw.len()
+        ))
+        .into());
+    }
+    let Some(RObject::String(x)) = heap.object(operands[0]) else {
+        return Err(EvalError::TypeError("invalid 'x' argument").into());
+    };
+    let Some(RObject::String(format)) = heap.object(operands[1]) else {
+        return Err(EvalError::TypeError("invalid 'format' argument").into());
+    };
+    if format.is_empty() {
+        return Err(EvalError::TypeError("invalid 'format' argument").into());
+    }
+    let zone = match heap.object(operands[2]) {
+        Some(RObject::String(tz)) if tz.len() == 1 => match interner.string_text(tz[0]) {
+            "\0NA" => "NA".to_owned(),
+            text => text.to_owned(),
+        },
+        _ => return Err(EvalError::TypeError("invalid 'tz' value").into()),
+    };
+    heap.check_allocation(x.len(), size_of::<String>())?;
+    heap.check_allocation(format.len(), size_of::<String>())?;
+    if !x.is_empty() {
+        heap.check_allocation(
+            x.len().max(format.len()),
+            size_of::<crate::strptime::Broken>(),
+        )?;
     }
     let inputs = string_vec(heap, interner, operands[0]);
     let formats = string_vec(heap, interner, operands[1]);
-    if formats.is_empty() {
-        return Err(EvalError::TypeError("invalid 'format' argument").into());
-    }
-    if formats
-        .iter()
-        .any(|format| crate::strptime::format_uses_input_zone_name(format))
-    {
-        return Err(EvalError::TypeError("use of %Z for input is not supported").into());
-    }
-    let zone = match operands.get(2) {
-        Some(v) => string_operand(heap, interner, *v).unwrap_or_default(),
-        None => String::new(),
-    };
     // The empty tz reads the TZ environment exactly as GNU arranges,
     // unset answering UTC in the pinned batch world.
     let zone = if zone.is_empty() {
@@ -534,45 +560,27 @@ pub fn strptime_primitive(
     } else {
         zone
     };
+    // R's bundled tzcode warns on a failed zoneinfo lookup before it
+    // parses any rows. The glibc build silently accepts unknown zones.
+    if !crate::strptime::GLIBC_TIME && !crate::strptime::has_zone(&zone) {
+        signal_warning(
+            heap,
+            interner,
+            &format!("unknown timezone '{zone}'"),
+            caller_env,
+        )?;
+    }
+    if !inputs.is_empty()
+        && formats
+            .iter()
+            .any(|format| crate::strptime::format_uses_input_zone_name(format))
+    {
+        return Err(EvalError::TypeError("use of %Z for input is not supported").into());
+    }
     let mut scan_warnings: Vec<String> = Vec::new();
     let rows = crate::strptime::strptime_rows_collect(&inputs, &formats, &zone, &mut scan_warnings);
-    if !scan_warnings.is_empty() {
-        // GNU's warning attribution exactly — strptime is an R-level
-        // closure in the oracle so the innermost frame's call deparses
-        // as `strptime(<args>)`; the primitive here reconstructs that
-        // call from the unevaluated argument lattice exactly as the
-        // user's invocation arranges, deparse1s rendering the one-line
-        // form exactly as PrintWarnings arranges.
-        let head = heap.alloc(RObject::Symbol {
-            name: interner.intern_symbol("strptime"),
-            value: ValueId::NIL,
-            internal: ValueId::NIL,
-        });
-        let mut node = ValueId::NIL;
-        let mut exprs: Vec<(ValueId, ValueId)> = Vec::new();
-        let mut cursor = args;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            exprs.push((car, tag));
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
-        for (car, tag) in exprs.iter().rev() {
-            node = heap.alloc(RObject::Pairlist {
-                car: *car,
-                cdr: node,
-                tag: *tag,
-            });
-        }
-        let call = heap.alloc(RObject::Language {
-            car: head,
-            cdr: node,
-            tag: ValueId::NIL,
-        });
-        for text in scan_warnings {
-            signal_warning_with_call(heap, interner, &text, caller_env, call)?;
-        }
+    for text in scan_warnings {
+        signal_warning(heap, interner, &text, caller_env)?;
     }
     let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
     Ok(posixlt_carry_names_recycled(
@@ -985,202 +993,6 @@ pub(super) fn date_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> Ev
         year
     );
     Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
-}
-
-pub(super) fn as_date_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let (slots, dots) = eval_matched_args_dots(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &["x", "format", "tryFormats", "optional"],
-    )?;
-    let input = slots[0].ok_or(EvalError::TypeError("as.Date requires an argument"))?;
-    if get_attrib(heap, interner, input, "class").is_some()
-        && let Some(result) = try_method_dispatch(heap, interner, "as.Date", args, caller_env)?
-    {
-        return Ok(result);
-    }
-    let tz_arg = dots
-        .iter()
-        .find(|(name, _)| name.as_deref() == Some("tz"))
-        .and_then(|(_, value)| string_operand(heap, interner, *value))
-        .unwrap_or_default();
-    let origin_arg = dots
-        .iter()
-        .find(|(name, _)| name.as_deref() == Some("origin"))
-        .map(|(_, value)| *value);
-    let out: Vec<f64> = match heap.object(input) {
-        Some(RObject::String(values)) => {
-            let inputs: Vec<String> = values
-                .iter()
-                .map(|value| interner.string_text(*value).to_owned())
-                .collect();
-            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-            let formats = if let Some(format) = slots[1] {
-                let formats = string_vec(heap, interner, format);
-                if formats.is_empty() {
-                    return Err(EvalError::TypeError("invalid 'format' argument").into());
-                }
-                formats
-            } else {
-                let candidates = slots[2]
-                    .map(|value| string_vec(heap, interner, value))
-                    .unwrap_or_else(|| vec!["%Y-%m-%d".to_owned(), "%Y/%m/%d".to_owned()]);
-                let sample = inputs
-                    .iter()
-                    .find(|input| !matches!(input.as_str(), "" | "\0NA" | "Inf" | "-Inf"));
-                let Some(sample) = sample else {
-                    let special: Vec<f64> = inputs
-                        .iter()
-                        .map(|s| match s.as_str() {
-                            "Inf" => f64::INFINITY,
-                            "-Inf" => f64::NEG_INFINITY,
-                            _ => na,
-                        })
-                        .collect();
-                    let result = date_result(heap, interner, special)?;
-                    return if let Some(names) = get_attrib(heap, interner, input, "names") {
-                        copy_with_attrib(heap, interner, result, "names", names)
-                            .map_err(RSignal::from)
-                    } else {
-                        Ok(result)
-                    };
-                };
-                let format = candidates.into_iter().find(|format| {
-                    crate::strptime::strptime_rows(
-                        std::slice::from_ref(sample),
-                        std::slice::from_ref(format),
-                        "UTC",
-                    )[0]
-                    .has_date
-                });
-                match format {
-                    Some(format) => vec![format],
-                    None if slots[3].is_some_and(|flag| logical_scalar(heap, flag)) => {
-                        return date_result(heap, interner, vec![na; inputs.len()]);
-                    }
-                    None => {
-                        return Err(EvalError::TypeError(
-                            "character string is not in a standard unambiguous format",
-                        )
-                        .into());
-                    }
-                }
-            };
-            crate::strptime::strptime_rows(&inputs, &formats, "UTC")
-                .into_iter()
-                .zip(inputs.iter())
-                .map(|(row, raw_s)| match raw_s.as_str() {
-                    "Inf" => f64::INFINITY,
-                    "-Inf" => f64::NEG_INFINITY,
-                    _ if row.valid && row.has_date => r_core::civil::days_from_civil(
-                        row.year + 1900,
-                        (row.mon + 1) as u32,
-                        row.mday as u32,
-                    ) as f64,
-                    _ => na,
-                })
-                .collect()
-        }
-        Some(RObject::Real(values)) => values.clone(),
-        Some(RObject::Integer(values)) => values
-            .iter()
-            .map(|&v| {
-                if v == r_core::object::NA_INTEGER {
-                    f64::from_bits(r_core::object::NA_REAL_BITS)
-                } else {
-                    v as f64
-                }
-            })
-            .collect(),
-        Some(RObject::Logical(values)) => {
-            if values.iter().any(|&v| v != r_core::object::NA_INTEGER) {
-                return Err(
-                    EvalError::TypeError("do not know how to convert to class \"Date\"").into(),
-                );
-            }
-            vec![f64::from_bits(r_core::object::NA_REAL_BITS); values.len()]
-        }
-        Some(RObject::Nil) => Vec::new(),
-        _ => Vec::new(),
-    };
-    let out: Vec<f64> = if let Some(origin_val) = origin_arg
-        && !is_posixct_classed(heap, interner, input)
-        && !is_date_classed(heap, interner, input)
-        && matches!(
-            heap.object(input),
-            Some(RObject::Real(_)) | Some(RObject::Integer(_))
-        ) {
-        let origin_days = match heap.object(origin_val) {
-            Some(RObject::String(vals)) if !vals.is_empty() => {
-                let s = interner.string_text(vals[0]).to_owned();
-                let candidates = ["%Y-%m-%d".to_owned(), "%Y/%m/%d".to_owned()];
-                let mut parsed = None;
-                for fmt in &candidates {
-                    let row = &crate::strptime::strptime_rows(
-                        std::slice::from_ref(&s),
-                        std::slice::from_ref(fmt),
-                        "UTC",
-                    )[0];
-                    if row.valid && row.has_date {
-                        parsed = Some(r_core::civil::days_from_civil(
-                            row.year + 1900,
-                            (row.mon + 1) as u32,
-                            row.mday as u32,
-                        ) as f64);
-                        break;
-                    }
-                }
-                parsed.ok_or(EvalError::TypeError(
-                    "character string is not in a standard unambiguous format",
-                ))?
-            }
-            Some(RObject::Real(vals)) if !vals.is_empty() => vals[0],
-            Some(RObject::Integer(vals)) if !vals.is_empty() => vals[0] as f64,
-            _ => 0.0,
-        };
-        out.into_iter().map(|d| d + origin_days).collect()
-    } else {
-        out
-    };
-    // POSIXct input carries seconds — as.Date floors into days
-    // exactly as GNU, euclidean division keeping pre-epoch
-    // instants on their civil date.
-    let out: Vec<f64> = if is_posixct_classed(heap, interner, input) {
-        out.iter()
-            .map(|&s| {
-                if s.is_nan() {
-                    s
-                } else {
-                    // GNU's zone lattice exactly — the civil date
-                    // reading in the conversion zone exactly as
-                    // as.Date.POSIXct arranges.
-                    let offset = crate::strptime::tz_offset_at(&tz_arg, s);
-                    ((s + offset) as i64).div_euclid(86400) as f64
-                }
-            })
-            .collect()
-    } else {
-        out
-    };
-    let result = date_result(heap, interner, out)?;
-    if let Some(names) = get_attrib(heap, interner, input, "names") {
-        copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
-    } else {
-        Ok(result)
-    }
-}
-
-fn date_result(heap: &mut Heap, interner: &mut SymbolInterner, out: Vec<f64>) -> EvalResult {
-    let value = heap.alloc(RObject::Real(out));
-    let class = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
-    copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)
 }
 
 pub(super) fn as_posixct_builtin(

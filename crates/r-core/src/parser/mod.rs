@@ -33,6 +33,7 @@ pub struct ParseError(pub String, pub Option<ParseCondition>);
 /// The call is an expression in the same session heap, never reparsed text.
 #[derive(Debug, Clone)]
 pub struct ParseCondition {
+    pub filename: String,
     pub value: ParseValue,
     pub subclass: &'static str,
     pub call: ValueId,
@@ -42,6 +43,7 @@ pub struct ParseCondition {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParseValue {
+    Name(crate::intern::InternedStr),
     Null,
     Character(char),
     Integer(i32),

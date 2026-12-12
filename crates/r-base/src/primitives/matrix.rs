@@ -1432,8 +1432,7 @@ pub fn as_matrix_primitive(
 
 /// Matrix algebra over dim-attributed vectors exactly as GNU: `%*%` is
 /// the inner product with column-major layout, crossprod and tcrossprod
-/// the transpose products, and max.col the row-wise maxima positions with
-/// first/last tie breaking.
+/// the transpose products.
 /// GNU's crossprod/tcrossprod dimnames exactly: the result margins read
 /// the source column names for crossprod and row names for tcrossprod,
 /// one-argument forms mirroring the same margin twice. Nothing attaches
@@ -1500,6 +1499,89 @@ pub fn crossprod_dimnames(
     copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from)
 }
 
+/// GNU R_max_col checks an entire row before drawing, including entries
+/// after the apparent winner. Only random ties use the relative tolerance.
+fn max_col(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let method = first_as_integer(heap, operands[1]);
+    let matrix = operands[0];
+    let (len, nr, nc) = matrix_shape(heap, interner, matrix);
+    if nr.checked_mul(nc) != Some(len) {
+        return Err(EvalError::TypeError("invalid matrix dimensions").into());
+    }
+    let matrix = if matches!(heap.object(matrix), Some(RObject::Real(_))) {
+        matrix
+    } else {
+        heap.check_allocation(len, size_of::<f64>())?;
+        coercion::coerce_double(heap, interner, matrix, Some(caller_env))?
+    };
+    let at = |heap: &Heap, index: usize| {
+        match heap.object(matrix) {
+            Some(RObject::Real(values)) => values.get(index).copied(),
+            _ => None,
+        }
+        .ok_or(EvalError::TypeError("invalid matrix dimensions"))
+    };
+    heap.check_allocation(nr, size_of::<i32>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(nr)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    let mut used_rng = false;
+    'rows: for row in 0..nr {
+        if nc == 0 {
+            out.push(r_core::object::NA_INTEGER);
+            continue;
+        }
+        let mut scale = 0.0_f64;
+        for col in 0..nc {
+            let x = at(heap, col * nr + row)?;
+            if x.is_nan() {
+                out.push(r_core::object::NA_INTEGER);
+                continue 'rows;
+            }
+            if method == 1 && x.is_finite() {
+                scale = scale.max(x.abs());
+            }
+        }
+        if !(1..=3).contains(&method) {
+            return Err(EvalError::TypeError("invalid 'ties_meth' {should not happen}").into());
+        }
+        let tolerance = 1e-5 * scale;
+        let mut best = at(heap, row)?;
+        let mut winner = 1;
+        let mut ties = 1;
+        for col in 1..nc {
+            let x = at(heap, col * nr + row)?;
+            if x > best + tolerance || (method == 3 && x == best) {
+                best = x;
+                winner = (col + 1) as i32;
+                ties = 1;
+            } else if method == 1 && x >= best - tolerance {
+                // Reservoir sampling changes the selected index, not the
+                // reference value used to compare subsequent candidates.
+                ties += 1;
+                if !used_rng {
+                    sampling::import_sample_rng_state(heap, interner, caller_env)?;
+                    used_rng = true;
+                }
+                if f64::from(ties) * heap.rng.unif() < 1.0 {
+                    winner = (col + 1) as i32;
+                }
+            }
+        }
+        out.push(winner);
+    }
+    if used_rng {
+        r_core::rng::sync_random_seed(heap, interner);
+    }
+    Ok(heap.alloc(RObject::Integer(out)))
+}
+
 pub fn matrix_ops_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1532,50 +1614,7 @@ pub fn matrix_ops_primitive(
     };
 
     if op == MAXCOL {
-        let operands = eval_args_up_to(heap, interner, args, caller_env, 2)?;
-        if operands.is_empty() {
-            return Err(EvalError::TypeError("max.col requires a matrix").into());
-        }
-        let (nr, nc) = dims_of(heap, interner, operands[0])
-            .ok_or(EvalError::TypeError("max.col requires a matrix"))?;
-        let vals = reals_of_value(heap, operands[0])?;
-        if nr.checked_mul(nc) != Some(vals.len()) {
-            return Err(EvalError::TypeError("invalid matrix dimensions").into());
-        }
-        heap.check_allocation(nr, size_of::<i32>())?;
-        let ties_last = operands
-            .get(1)
-            .and_then(|v| string_operand(heap, interner, *v))
-            .map(|s| s == "last")
-            .unwrap_or(false);
-        let mut out = Vec::with_capacity(nr);
-        for row in 0..nr {
-            let mut best: Option<(f64, usize)> = None;
-            let mut has_na = false;
-            for col in 0..nc {
-                let v = vals[col * nr + row];
-                if v.is_nan() {
-                    has_na = true;
-                    break;
-                }
-                let better = match best {
-                    None => true,
-                    Some((bv, _)) if v > bv => true,
-                    Some((bv, _)) if v == bv && ties_last => true,
-                    _ => false,
-                };
-                if better {
-                    best = Some((v, col));
-                }
-            }
-            out.push(if has_na {
-                r_core::object::NA_INTEGER
-            } else {
-                best.map(|(_, c)| (c + 1) as i32)
-                    .unwrap_or(r_core::object::NA_INTEGER)
-            });
-        }
-        return Ok(heap.alloc(RObject::Integer(out)));
+        return max_col(heap, interner, args, caller_env);
     }
 
     let operands = eval_matrix_operands(heap, interner, args, caller_env)?;

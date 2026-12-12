@@ -154,6 +154,7 @@ taskCallback.R
 pmax.R
 apply.R
 match.arg.R
+max.col.R
 trimws.R
 sets.R
 summary-dates.R

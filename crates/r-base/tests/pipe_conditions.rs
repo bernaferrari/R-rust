@@ -5,12 +5,13 @@ fn pipe_parse_errors_preserve_the_call_class_and_source_location() {
     let mut session = Session::new();
     session.eval_script(r#"
         for (keep in c(TRUE, FALSE)) {
+            file <- if (keep) "<text>" else "<input>"
             e <- tryCatch(parse(text=c('1', 'f(_)'), keep.source=keep), invalidPlaceholder=identity)
             stopifnot(identical(class(e), c('invalidPlaceholder','parseError','error','condition')),
                       identical(names(e), c('message','call','value','filename','lineno','colno')),
-                      identical(conditionMessage(e), 'invalid use of pipe placeholder (<input>:2:0)'),
+                      identical(conditionMessage(e), paste0("invalid use of pipe placeholder (",file,":2:0)")),
                       identical(conditionCall(e), quote(f('_'))), is.null(e$value),
-                      identical(e$filename, '<input>'), identical(e$lineno, 2L), identical(e$colno, 0L))
+                      identical(e$filename, file), identical(e$lineno, 2L), identical(e$colno, 0L))
         }
         e <- tryCatch(parse(text='1 |> f(_)'), parseError=identity)
         stopifnot(inherits(e, 'placeholderNotNamed'), identical(e$colno, 6L))

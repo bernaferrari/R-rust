@@ -618,15 +618,8 @@ impl<'h, 'i> Parser<'h, 'i> {
             // GNU raiseLexError uses the scanner cursor after the last
             // consumed character. Counting display columns also handles tabs.
             let end = self.spans[index].1;
-            let (physical, _) = self.line_col(end);
-            let prefix = &self.source[..end];
-            let begin = prefix.iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
-            let mut column =
-                prefix[begin..].iter().fold(
-                    0usize,
-                    |n, c| if *c == '\t' { n + 8 - n % 8 } else { n + 1 },
-                );
-            let (mut line, _) = self.directive_location(physical, "<input>");
+            let (physical, mut column) = self.line_col(end);
+            let (mut line, filename) = self.condition_location(physical);
             if error.subclass == "invalidRawLiteral"
                 && end == self.source.len()
                 && !self.is_file_input
@@ -639,8 +632,9 @@ impl<'h, 'i> Parser<'h, 'i> {
                 column = 0;
             }
             return ParseError(
-                format!("{} (<input>:{line}:{column})", error.message),
+                format!("{} ({filename}:{line}:{column})", error.message),
                 Some(ParseCondition {
+                    filename: filename.to_owned(),
                     subclass: error.subclass,
                     call: ValueId::NIL,
                     value: error.value,
@@ -720,6 +714,10 @@ impl<'h, 'i> Parser<'h, 'i> {
                     col = 0;
                     i += 1;
                 }
+                '\t' => {
+                    col += 8 - col % 8;
+                    i += 1;
+                }
                 _ => {
                     col += 1;
                     i += 1;
@@ -729,28 +727,46 @@ impl<'h, 'i> Parser<'h, 'i> {
         (line, col)
     }
 
-    /// Render `<msg> (<input>:line:col)` for a token index.
-    pub(super) fn pipe_error(
+    // raiseParseError and raiseLexError take the filename from the
+    // srcfile environment only. #line still remaps physical line numbers
+    // when source metadata is disabled.
+    fn condition_location(&self, physical: usize) -> (usize, &str) {
+        let fallback = self.diagnostic_filename.as_deref().unwrap_or("<input>");
+        let (line, filename) = self.directive_location(physical, fallback);
+        (
+            line,
+            if self.srcfile == ValueId::NIL {
+                "<input>"
+            } else {
+                filename
+            },
+        )
+    }
+
+    pub(super) fn token_condition(
         &self,
         index: usize,
         subclass: &'static str,
         call: ValueId,
+        value: ParseValue,
         message: &str,
     ) -> ParseError {
         let start = self
             .spans
             .get(index)
             .map_or(self.source.len(), |span| span.0);
-        let (line, col) = self.line_col(start);
+        let (physical, col) = self.line_col(start);
+        let (line, filename) = self.condition_location(physical);
         let column = match self.tokens.get(index) {
             Some(Token::Newline | Token::Eof) | None => 0,
             _ => col + 1,
         };
         ParseError(
-            format!("{message} (<input>:{line}:{column})"),
+            format!("{message} ({filename}:{line}:{column})"),
             Some(ParseCondition {
                 subclass,
-                value: ParseValue::Null,
+                filename: filename.to_owned(),
+                value,
                 call,
                 line,
                 column,
@@ -766,27 +782,6 @@ impl<'h, 'i> Parser<'h, 'i> {
             .unwrap_or((self.source.len(), self.source.len()));
         let (line, col) = self.line_col(start);
         ParseError::plain(format!("{msg} (<input>:{line}:{})", col + 1))
-    }
-
-    /// Position for the post-parse per-expression checks (gram.y's
-    /// R_Parse1 handler): the parser's lookahead is reported there.
-    pub fn pipebind_position_error(&self, msg: &str) -> ParseError {
-        let index = self.pos;
-        let (start, _) = self
-            .spans
-            .get(index)
-            .copied()
-            .unwrap_or((self.source.len(), self.source.len()));
-        let (line, _) = self.line_col(start);
-        match self.tokens.get(index) {
-            Some(Token::Newline) | Some(Token::Eof) | None => {
-                ParseError::plain(format!("{msg} (<input>:{line}:0)"))
-            }
-            _ => {
-                let (_, col) = self.line_col(start);
-                ParseError::plain(format!("{msg} (<input>:{line}:{})", col + 1))
-            }
-        }
     }
 
     /// Skip newlines (but not semicolons).
@@ -878,15 +873,22 @@ impl<'h, 'i> Parser<'h, 'i> {
             let expr = self.parse_expr()?;
             self.check_separator(false)?;
             if self.expr_contains_placeholder(expr) {
-                return Err(self.pipe_error(
+                return Err(self.token_condition(
                     self.pos,
                     "invalidPlaceholder",
                     expr,
+                    ParseValue::Null,
                     "invalid use of pipe placeholder",
                 ));
             }
             if self.have_pipebind && self.expr_contains_pipebind(expr) {
-                return Err(self.pipebind_position_error("invalid use of pipe bind symbol"));
+                return Err(self.token_condition(
+                    self.pos,
+                    "invalidPipeBind",
+                    expr,
+                    ParseValue::Null,
+                    "invalid use of pipe bind symbol",
+                ));
             }
             let end_char = if self.pos > 0 {
                 self.spans

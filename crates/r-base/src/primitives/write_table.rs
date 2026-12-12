@@ -149,9 +149,11 @@ pub(super) fn write(
                 interner.string_text(names[row]),
                 quoted.contains(&0),
             );
+            // GNU emits the row-name separator even with no data columns.
+            buffer.push_str(&sep);
         }
         for col in 0..p {
-            if col > 0 || rows != ValueId::NIL {
+            if col > 0 {
                 buffer.push_str(&sep);
             }
             let (id, index) = if matrix {

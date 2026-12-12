@@ -312,7 +312,7 @@ pub use primitive_ids::LAZY_PACKAGE_VARIABLE;
 use primitive_ids::{
     ABBREVIATE, ABLINE_FN, ABS, ACOS, ACOSH, ADD, ADDMARGINS, ADDNA, ADJUSTCOLOR, AGGREGATE, AGREP,
     AGREPL, ALIST, ALL, AND, ANY, ANYDUPLICATED, ANYNA, APERM, APPLY, ARG_C, ARGS, ARIMA_LIKE,
-    ARIMA0_EVAL, ARRAY, ARROWS_FN, AS_CALL, AS_CHARACTER, AS_COMPLEX, AS_DATA_FRAME, AS_DATE,
+    ARIMA0_EVAL, ARRAY, ARROWS_FN, AS_CALL, AS_CHARACTER, AS_COMPLEX, AS_DATA_FRAME,
     AS_ENVIRONMENT, AS_FACTOR, AS_INTEGER, AS_LIST, AS_LOGICAL, AS_MATRIX, AS_NAME, AS_NUMERIC,
     AS_ORDERED, AS_PAIRLIST, AS_POSIXCT, AS_POSIXLT, AS_RAW, AS_VECTOR, ASIN, ASINH, ASNAMESPACE,
     ASPLIT, ASSIGN, ASSIGN_FN, AT_ASSIGN, AT_OP, ATAN, ATAN2, ATANH, ATTACH, ATTR, ATTR_ASSIGN,
@@ -3265,7 +3265,6 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::List(vec![component])))
         }
         ARRAY => array_primitive(heap, interner, args, caller_env),
-        AS_DATE => datetime::as_date_builtin(heap, interner, args, caller_env),
         IS_UNSORTED => order::is_unsorted_builtin(heap, interner, args, caller_env),
         TOSTRING => {
             // Comma-space collapse of the character coercion — width
@@ -3394,6 +3393,12 @@ fn call_primitive_cold(
                 return match (registration.package, registration.symbol) {
                     ("stats", symbol @ ("logit_link" | "logit_linkinv" | "logit_mu_eta")) => {
                         foreign::logit(heap, interner, symbol, &values)
+                    }
+                    ("stats", "binomial_dev_resids") => {
+                        foreign::stats_sim::binomial_dev_resids(heap, interner, &values, caller_env)
+                    }
+                    ("stats", symbol @ ("Fisher_sim" | "chisq_sim")) => {
+                        foreign::stats_sim::simulate(heap, interner, symbol, &values, caller_env)
                     }
                     ("stats", "intgrt_vec") => foreign::intgrt_vec(heap, interner, &values),
                     ("stats", "pp_sum") => foreign::pp_sum(heap, interner, &values),
@@ -4204,6 +4209,8 @@ fn call_primitive_cold(
                         "wrong argument count",
                     )));
                 }
+                operands[0] =
+                    roots.protect(coercion::graphics_annotation(heap, interner, operands[0])?);
                 return r_graphics::text_extent_with_family(
                     heap,
                     interner,

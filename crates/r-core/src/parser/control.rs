@@ -196,33 +196,33 @@ impl<'h, 'i> Parser<'h, 'i> {
 
         loop {
             self.skip_newlines();
-            match self.peek().clone() {
-                Token::DotDotDot => {
-                    self.advance();
-                    pairs.push(("...".to_string(), ValueId::NIL));
-                }
-                Token::Ident(name) => {
-                    let name = name.clone();
-                    if pairs.iter().any(|(seen, _)| seen == &name) {
-                        return Err(self.token_position_error(
-                            self.pos,
-                            &format!("repeated formal argument '{name}'"),
-                        ));
-                    }
-                    self.advance();
-                    // GNU accepts a line break between a formal's name
-                    // and its '=' (e.g. base demo recursion.R: `limit\n= 10`).
-                    self.skip_newlines();
-                    let default = if self.peek() == &Token::Assign {
-                        self.advance();
-                        self.parse_expr()?
-                    } else {
-                        ValueId::MISSING
-                    };
-                    pairs.push((name, default));
-                }
+            let position = self.pos;
+            let name = match self.peek().clone() {
+                Token::DotDotDot => "...".to_string(),
+                Token::Ident(name) => name,
                 _ => return Err(self.unexpected_at(self.pos)),
+            };
+            self.advance();
+            self.skip_newlines();
+            let default = if self.peek() == &Token::Assign {
+                self.advance();
+                self.parse_expr()?
+            } else {
+                ValueId::MISSING
+            };
+            // gram.y reduces the complete formal before checking its name.
+            // Syntax errors in a duplicate's default therefore take priority.
+            if pairs.iter().any(|(seen, _)| seen == &name) {
+                let value = self.interner.intern_string(&name);
+                return Err(self.token_condition(
+                    position,
+                    "repeatedFormal",
+                    ValueId::NIL,
+                    ParseValue::Name(value),
+                    &format!("repeated formal argument '{name}'"),
+                ));
             }
+            pairs.push((name, default));
 
             self.skip_newlines();
             if self.peek() == &Token::Comma {

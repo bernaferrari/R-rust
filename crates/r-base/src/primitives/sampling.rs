@@ -66,7 +66,7 @@ fn invalid_seed_warning(heap: &Heap, interner: &mut SymbolInterner) -> Option<St
 /// validates first, then the workspace seed imports before population, size,
 /// probability, or draw validation. Corrupt seed headers consequently repair
 /// and write a valid lattice even when the sample call subsequently errors.
-fn import_sample_rng_state(
+pub(super) fn import_sample_rng_state(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     env: ValueId,

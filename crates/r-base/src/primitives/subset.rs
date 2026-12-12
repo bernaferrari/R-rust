@@ -2569,7 +2569,7 @@ fn gnu_get1index(
         }
     };
 
-    match heap.object(subscript).cloned() {
+    match heap.object(subscript) {
         Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
             let index = values
                 .get(position)
@@ -2647,7 +2647,7 @@ fn gnu_get1index(
             Ok(index)
         }
         Some(RObject::Symbol { name, .. }) => {
-            let key = interner.symbol_name(name).to_string();
+            let key = interner.symbol_name(*name).to_string();
             for (i, candidate) in names.iter().enumerate() {
                 if !is_na_string_text(candidate) && candidate == &key {
                     return Ok(i as i64);
@@ -2657,7 +2657,7 @@ fn gnu_get1index(
         }
         object => Err(EvalError::Condition(format!(
             "invalid subscript type '{}'",
-            extraction_type_name(object.as_ref())
+            extraction_type_name(object)
         ))
         .into()),
     }
@@ -2798,6 +2798,50 @@ fn extract_vector_level(
     extract_element_at(heap, source, offset as usize)
 }
 
+/// Resolve an intermediate component of [[ or [[<-. Only the final
+/// component may select a missing name or grow the target.
+pub(super) fn recursive_index_step(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    current: ValueId,
+    subscript: ValueId,
+    position: usize,
+    pok: i32,
+    caller_env: ValueId,
+) -> EvalResult {
+    if !is_vector_index_container(heap, current) {
+        if position == 0 {
+            return Err(EvalError::TypeError(
+                "attempt to select more than one element in vectorIndex",
+            )
+            .into());
+        }
+        return Err(EvalError::Condition(format!(
+            "recursive indexing failed at level {}\n",
+            position + 1
+        ))
+        .into());
+    }
+    let len = extraction_length(heap, current);
+    let names = extraction_names(heap, interner, current);
+    let offset = gnu_get1index(
+        heap,
+        interner,
+        subscript,
+        &names,
+        len,
+        pok,
+        Some(position),
+        caller_env,
+    )?;
+    if offset < 0 || offset as usize >= len {
+        return Err(
+            EvalError::Condition(format!("no such index at level {}\n", position + 1)).into(),
+        );
+    }
+    extract_element_at(heap, current, offset as usize)
+}
+
 /// GNU's vectorIndex recursion: for a multi-element subscript, all but the
 /// final element descend through recursive containers; only the final
 /// position enjoys the ordinary atomic/list no-match lattice.
@@ -2815,37 +2859,9 @@ fn extract_vector_indexed(
     }
     let mut current = source;
     for position in 0..index_len - 1 {
-        if !is_vector_index_container(heap, current) {
-            if position == 0 {
-                return Err(EvalError::TypeError(
-                    "attempt to select more than one element in vectorIndex",
-                )
-                .into());
-            }
-            return Err(EvalError::Condition(format!(
-                "recursive indexing failed at level {}\n",
-                position + 1
-            ))
-            .into());
-        }
-        let len = extraction_length(heap, current);
-        let names = extraction_names(heap, interner, current);
-        let offset = gnu_get1index(
-            heap,
-            interner,
-            subscript,
-            &names,
-            len,
-            pok,
-            Some(position),
-            caller_env,
+        current = recursive_index_step(
+            heap, interner, current, subscript, position, pok, caller_env,
         )?;
-        if offset < 0 || offset as usize >= len {
-            return Err(
-                EvalError::Condition(format!("no such index at level {}\n", position + 1)).into(),
-            );
-        }
-        current = extract_element_at(heap, current, offset as usize)?;
     }
     extract_vector_level(
         heap,

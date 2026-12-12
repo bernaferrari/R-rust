@@ -997,6 +997,10 @@ pub(crate) fn zone_abbrev_at(zone: &str, epoch: f64) -> Option<String> {
     table_era_at(zone, epoch).map(|(_, abbrev, _)| abbrev.to_owned())
 }
 
+pub(crate) fn has_zone(zone: &str) -> bool {
+    zone_table(zone).is_some()
+}
+
 pub(crate) fn portable_zone_names() -> impl Iterator<Item = &'static str> {
     tables::NAMES.iter().map(|&(name, _)| name)
 }

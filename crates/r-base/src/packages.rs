@@ -1320,7 +1320,7 @@ pub fn link_primitive_namespace_bindings(
             // per-column style, type and coordinate recycling.
             if matches!(
                 *name,
-                "loess" | "predict" | "stripchart" | "matplot" | "barplot" | "methods"
+                "loess" | "predict" | "stripchart" | "matplot" | "barplot" | "methods" | "text"
             ) {
                 continue;
             }

@@ -1144,52 +1144,48 @@ pub fn subset2_assign_primitive(
         let mut parent = roots.protect(object);
         heap.check_allocation(idx_len, size_of::<(ValueId, ValueId)>())?;
         let mut path = Vec::new();
-        let arguments =
-            |heap: &mut Heap, parent: ValueId, key: ValueId, replacement: Option<ValueId>| {
-                let mut args = ValueId::NIL;
-                for actual in replacement.into_iter().chain([key, parent]) {
-                    let car = heap.alloc(RObject::Promise {
-                        expr: actual,
-                        env: caller_env,
-                        value: actual,
-                    });
-                    args = heap.alloc(RObject::Pairlist {
-                        car,
-                        cdr: args,
-                        tag: ValueId::NIL,
-                    });
-                }
-                args
-            };
+        let arguments = |heap: &mut Heap, parent: ValueId, key: ValueId, replacement: ValueId| {
+            let mut args = ValueId::NIL;
+            for actual in [replacement, key, parent] {
+                let car = heap.alloc(RObject::Promise {
+                    expr: actual,
+                    env: caller_env,
+                    value: actual,
+                });
+                args = heap.alloc(RObject::Pairlist {
+                    car,
+                    cdr: args,
+                    tag: ValueId::NIL,
+                });
+            }
+            args
+        };
         for i in 0..idx_len {
             heap.check_numerical_limits()?;
             let key = roots.protect(extract_elements(heap, interner, index, &[i])?);
             path.push((parent, key));
             if i + 1 < idx_len {
-                if !matches!(
-                    heap.object(parent),
-                    Some(
-                        RObject::List(_)
-                            | RObject::Pairlist { .. }
-                            | RObject::Language { .. }
-                            | RObject::Expression(_)
-                    )
-                ) {
-                    return Err(EvalError::Condition(format!(
-                        "recursive indexing failed at level {}",
-                        i + 1
-                    ))
-                    .into());
+                let child =
+                    subset::recursive_index_step(heap, interner, parent, index, i, 0, caller_env);
+                // GNU vectorIndex reports a missing parent against the
+                // replacement call itself. Keep a diagnostic call distinct
+                // from the setter rewritten to assignment syntax on unwind.
+                if matches!(child, Err(RSignal::Error(EvalError::Condition(_))))
+                    && heap.conditions.error_call == ValueId::NIL
+                    && let Some((setter, _)) = heap.eval.replacement_call
+                    && setter == heap.eval.primitive_call
+                    && let Some(call @ RObject::Language { .. }) = heap.object(setter).cloned()
+                {
+                    let call = heap.alloc(call);
+                    r_core::eval::set_error_call(heap, interner, call);
                 }
-                let step = heap.eval.eval_roots.frame();
-                let args = step.protect(arguments(heap, parent, key, None));
-                parent = roots.protect(extract_primitive(heap, interner, args, caller_env)?);
+                parent = roots.protect(child?);
             }
         }
         let mut updated = value;
         for (parent, key) in path.into_iter().rev() {
             let step = heap.eval.eval_roots.frame();
-            let args = step.protect(arguments(heap, parent, key, Some(updated)));
+            let args = step.protect(arguments(heap, parent, key, updated));
             updated = roots.protect(subset2_assign_primitive(heap, interner, args, caller_env)?);
         }
         return Ok(updated);
@@ -1816,6 +1812,14 @@ fn subset_replace_core(
     if matches!(heap.object(object), Some(RObject::Language { .. })) {
         let tagged = language_to_tagged_list(heap, interner, object)?;
         let replaced = subset_replace_core(heap, interner, tagged, index, value, caller_env)?;
+        // Empty extraction can return NULL. Replacement must preserve
+        // a head for the resulting call, even when every slot was deleted.
+        if matches!(heap.object(replaced), Some(RObject::List(items)) if items.is_empty()) {
+            return Err(EvalError::TypeError(
+                "result is zero-length and so cannot be a language object",
+            )
+            .into());
+        }
         return language_from_subset_list(heap, interner, replaced).map_err(RSignal::from);
     }
     // Pairlist replacement uses the same generic-vector decomposition as

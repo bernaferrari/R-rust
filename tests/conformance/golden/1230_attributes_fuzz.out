@@ -49,3 +49,18 @@ replacement has 2 rows, data has 3
 18-expression expression|a|b|language|double
 18-class missing|1|missing
 18-invalid error invalid 'f' argument
+null-list list|0|42
+null-empty list
+null-null TRUE
+null-attr error attempt to set an attribute on NULL
+tags TRUE|TRUE|tag|a|b
+tags-replace 1|2|1|1
+call-tags |a|b
+old-s4 FALSE|TRUE|renamed
+old-s4-null FALSE
+pair-s4 TRUE|b
+formal-s4 object|FALSE|TRUE
+builtin-attr error cannot set an attribute on a 'builtin'
+special-attr error cannot set an attribute on a 'special'
+builtin-clear TRUE
+env-attr 1|3|2

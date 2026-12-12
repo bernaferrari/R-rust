@@ -72,3 +72,43 @@ probe("18-null", { x <- rapply(list(a=1,b=NULL), function(x) "hit"); c(names(x),
 probe("18-expression", { x <- rapply(expression(a=1+1,b=2),typeof,how="replace"); c(typeof(x),names(x),as.character(x)) })
 probe("18-class", rapply(list(a=1,b=1L,c=factor("c")), identity, classes="integer", deflt="missing"))
 probe("18-invalid", rapply(list(a=1), "identity"))
+
+# Replacement must separate aliases, preserve nonempty S4 attributes and
+# clear obsolete pairlist tags without removing the argument tags on calls.
+probe("null-list", { x <- NULL; attributes(x) <- list(tag=42); c(typeof(x), length(x), attr(x,"tag")) })
+probe("null-empty", { x <- NULL; attributes(x) <- list(); typeof(x) })
+probe("null-null", { x <- NULL; attributes(x) <- NULL; is.null(x) })
+probe("null-attr", { x <- NULL; attr(x,"a") <- 3; x })
+probe("tags", {
+    x <- pairlist(a=1,b=2)
+    y <- x
+    attributes(x) <- list(tag=1)
+    c(is.null(x$a), is.null(names(x)), names(attributes(x)), names(y))
+})
+probe("tags-replace", {
+    x <- pairlist(a=1,b=2)
+    attributes(x) <- list(names=c("c","d"))
+    a <- c(x$c,x$d)
+    attributes(x) <- NULL
+    c(a,is.null(names(x)),is.null(x$c))
+})
+probe("call-tags", { x <- quote(f(a=1,b=2)); attributes(x) <- NULL; names(x) })
+probe("old-s4", {
+    x <- asS4(structure(1L,class="Audit"))
+    y <- x
+    oldClass(x) <- "renamed"
+    c(isS4(x),isS4(y),class(x))
+})
+probe("old-s4-null", { x <- asS4(1L); oldClass(x) <- NULL; isS4(x) })
+probe("pair-s4", { x <- asS4(pairlist(a=1)); attributes(x) <- list(names="b"); c(isS4(x),names(x)) })
+probe("formal-s4", {
+    setClass("AttrAuditBox",slots=c(x="integer"))
+    x <- new("AttrAuditBox",x=4L)
+    y <- x
+    attributes(x) <- NULL
+    c(typeof(x),isS4(x),isS4(y))
+})
+probe("builtin-attr", { x <- sum; attr(x,"test") <- TRUE; 1 })
+probe("special-attr", { x <- quote; attributes(x) <- list(test=TRUE); 1 })
+probe("builtin-clear", { x <- sum; attr(x,"test") <- NULL; identical(x, sum) })
+probe("env-attr", { x <- new.env(); y <- x; attr(x,"tag") <- 2; x$a <- 3; c(identical(x,y), y$a, attr(y,"tag")) })

@@ -103,19 +103,11 @@ pub(super) fn draw(
             slots[0] = Some(x);
             slots[1] = Some(y);
         }
-        let id = v[label_index];
-        let label = match heap.object(id) {
-            _ if id == ValueId::NIL => {
-                roots.protect(heap.alloc(RObject::String(vec![interner.intern_string("\0NA")])))
-            }
-            Some(
-                RObject::String(_)
-                | RObject::Expression(_)
-                | RObject::Language { .. }
-                | RObject::Symbol { .. },
-            ) => id,
-            _ => roots.protect(coercion::coerce_character_storage(heap, interner, id)?),
-        };
+        let label = roots.protect(coercion::graphics_annotation(
+            heap,
+            interner,
+            v[label_index],
+        )?);
         slots[2 * label_index] = Some(label);
         if text {
             if vector_length(heap, label) == Some(0) {
