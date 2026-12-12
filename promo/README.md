@@ -1,8 +1,9 @@
-# Rove · Find the signal
+# Rove · A playground for R
 
 [Watch the 24-second promo](Rove.mp4) · 1920 × 1080 · 30 fps · stereo
 
-The film opens with Rove’s “Find the signal” example. The orange LOESS
+The film introduces Rove as a playground for R. Dots framing the wordmark
+become a scatterplot as the R code appears. The orange LOESS
 curve resolves into a capture of the browser editor. Two animated studies
 follow, showing simulated growth and correlations. The closing link points
 to the project repository.

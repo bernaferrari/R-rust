@@ -142,14 +142,43 @@ def waves(t, amount):
 
 def opening(t):
     zoom = ease((t - 5.78) / 1.04)
-    text("rove.", 95, 100, 72, pine, 0, 1 - ease((t - 5.75) / 0.47), 0)
-    intro = out((t + 0.17) / 0.85)
-    title = 1 - ease((t - 1.93) / 0.49)
-    text("80 observations.", 960, 395 + 90 * (1 - intro), 214, ink, 0, title * intro)
-    a = out((t - 2.38) / 0.84) * (1 - ease((t - 5.75) / 0.47))
-    text("Find the signal.", 960, 220 + 65 * (1 - a), 172, ink, 1, a)
-    b = out((t - 3.27) / 0.65) * (1 - ease((t - 5.75) / 0.47))
-    text("fit <- loess(y ~ x, span = 0.3)", 960, 976, 42, pine, 2, b)
+    # Introduce the product before demonstrating a plot.
+    leave = ease((t - 1.96) / 0.65)
+    intro = out((t + 0.25) / 0.92)
+    text(
+        "rove.",
+        960,
+        543 + 55 * (1 - intro) - 88 * leave,
+        330,
+        ink,
+        0,
+        intro * (1 - leave),
+    )
+    subtitle = out((t - 0.22) / 0.68)
+    text(
+        "A playground for R.",
+        960,
+        700 + 45 * (1 - subtitle) - 70 * leave,
+        106,
+        pine,
+        1,
+        subtitle * (1 - leave),
+    )
+    fade = 1 - ease((t - 5.75) / 0.47)
+    a = out((t - 2.38) / 0.77) * fade
+    text("Turn data into plots.", 960, 216 + 58 * (1 - a), 163, ink, 1, a)
+    code = out((t - 2.15) / 0.48) * fade
+    add_line = ease((t - 3.25) / 0.53)
+    text("plot(x, y)", 960, 960 + 34 * (1 - code) - 36 * add_line, 50, pine, 2, code)
+    text(
+        "lines(x, predict(fit))",
+        960,
+        994 + 26 * (1 - add_line),
+        50,
+        orange,
+        2,
+        code * add_line,
+    )
     # Register the full-frame curve to the plot inside the captured editor.
     scale = 0.57 + 0.014 * clamp((t - 6.8) / 3)
     left = 960 - 1280 * scale
@@ -189,15 +218,24 @@ def opening(t):
         )
 
     for i, val in enumerate(values):
-        u = out((t - 0.16 - i % 16 * 0.034 - i // 16 * 0.05) / 0.78)
-        d = ease((t - 1.88 - 0.38 * i / 79) / 1.11)
+        phase = i / 79
+        u = out((t + 0.17 - abs(phase - 0.5) * 0.7) / 0.86)
+        d = ease((t - 2.09 - 0.54 * phase) / 0.91)
         x, y = xy(i, val)
+        # Two dotted arcs flank the title, then sweep into the scatterplot.
+        side = -1 if i < 40 else 1
+        angle = (i % 40 / 39 - 0.5) * 2.65
+        start_x = 960 + side * (
+            875 - 235 * (1 - math.cos(angle)) + 34 * math.sin(t * 2 + angle * 3)
+        )
+        start_y = 540 + 510 * math.sin(angle)
         dot(
-            (1 - d) * (450 + 68 * (i % 16)) + d * x,
-            (1 - d) * (525 + 68 * (i // 16) + 120 * (1 - u)) + d * y,
-            (16 - 6 * d) * (1 - 0.75 * zoom),
+            (1 - d) * start_x + d * x,
+            (1 - d) * start_y + d * y,
+            (6 + 5 * math.cos(angle * 2 + t * 1.8) ** 2) * (1 - d)
+            + 10 * d * (1 - 0.75 * zoom),
             pine,
-            u * (1 - 0.43 * d) * (1 - zoom**3),
+            u * (0.32 + 0.25 * d) * (1 - zoom**3),
         )
     progress = ease((t - 3.32) / 1.93) * 79
     if progress > 0 and zoom < 1:
