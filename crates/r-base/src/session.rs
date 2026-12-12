@@ -2164,6 +2164,36 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
         for expr in &expressions {
             let _ = eval(heap, interner, *expr, namespace);
         }
+        if package == "compiler" {
+            // src/library/compiler/NAMESPACE. Private opcode tables and
+            // compiler state stay in the closure environment, never on
+            // the attached search path or the public :: surface.
+            let exports = env::new_environment(heap, ValueId::EMPTY_ENV);
+            for name in [
+                "cmpfun",
+                "cmpfile",
+                "loadcmp",
+                "compile",
+                "disassemble",
+                "enableJIT",
+                "compilePKGS",
+                "getCompilerOption",
+                "setCompilerOptions",
+            ] {
+                let sym = interner.intern_symbol(name);
+                if env::lookup_in_frame(heap, namespace, sym).is_some() {
+                    let target = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
+                    env::define(heap, exports, sym, target).expect("fresh compiler export");
+                }
+            }
+            let runtime = heap
+                .packages
+                .namespace_runtime
+                .entry(package.to_owned())
+                .or_default();
+            runtime.namespace_env = Some(namespace);
+            runtime.exports_env = Some(exports);
+        }
     }
 }
 

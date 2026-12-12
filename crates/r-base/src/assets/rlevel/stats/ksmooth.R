@@ -1,55 +1,34 @@
-# GNU's ksmooth exactly — Nadaraya-Watson convolution with the box and
-# normal bandwidth scalings, sorted evaluation points, and the empty-denominator
-# NA discipline of BDRksmooth.
-ksmooth <- function(x, y, kernel = c("box", "normal"), bandwidth = 0.5,
-                    range.x = range(x), n.points = max(100, length(x)), x.points) {
-    if (missing(y) || is.null(y))
-        stop("numeric y must be supplied.\nFor density estimation use density()")
-    kernel <- match.arg(kernel, c("box", "normal"))
-    if (missing(x.points)) {
-        x.points <- seq(range.x[1], range.x[2], length.out = n.points)
-    } else {
-        x.points <- sort(x.points[!is.na(x.points)])
-        n.points <- length(x.points)
-        if (!n.points) return(list(x = numeric(0), y = numeric(0)))
-    }
+#  File src/library/stats/R/ksmooth.R
+#  Part of the R package, https://www.R-project.org
+#
+#  Copyright (C) 1998-2012 The R Core Team
+#
+#  This program is free software; you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation; either version 2 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  A copy of the GNU General Public License is available at
+#  https://www.R-project.org/Licenses/
+
+ksmooth <-
+  function(x, y, kernel = c("box", "normal"), bandwidth = 0.5,
+           range.x = range(x), n.points = max(100L, length(x)), x.points)
+{
+    ## box is [-0.5, 0.5]. normal is sd = 1.4826/4
+    if(missing(y) || is.null(y))
+	stop("numeric y must be supplied.\nFor density estimation use density()")
+    kernel <- match.arg(kernel)
+    krn <- switch(kernel, "box" = 1L, "normal" = 2L)
+    x.points <-
+	if(missing(x.points))
+	    seq.int(range.x[1L], range.x[2L], length.out = n.points)
+	else { n.points <- length(x.points); sort(x.points) }
     ord <- order(x)
-    xs <- x[ord]
-    ys <- y[ord]
-    bw <- bandwidth
-    cutoff <- 0
-    if (kernel == "box") {
-        bw <- bw * 0.5
-        cutoff <- bw
-    } else {
-        bw <- bw * 0.3706506
-        cutoff <- 4 * bw
-    }
-    n <- length(xs)
-    np <- length(x.points)
-    yp <- rep(NA_real_, np)
-    imin <- 1
-    while (imin <= n && xs[imin] < x.points[1] - cutoff) imin <- imin + 1
-    for (j in 1:np) {
-        num <- 0
-        den <- 0
-        x0 <- x.points[j]
-        if (imin <= n) {
-            for (i in imin:n) {
-                if (xs[i] < x0 - cutoff) {
-                    imin <- i
-                } else {
-                    if (xs[i] > x0 + cutoff) break
-                    u <- abs(xs[i] - x0) / bw
-                    w <- if (kernel == "box") 1 else exp(-0.5 * u * u)
-                    num <- num + w * ys[i]
-                    den <- den + w
-                }
-            }
-        }
-        if (den > 0) yp[j] <- num / den
-    }
-    list(x = x.points, y = yp)
+    .Call(C_ksmooth, x[ord], y[ord], x.points, krn, bandwidth)
 }
-
-

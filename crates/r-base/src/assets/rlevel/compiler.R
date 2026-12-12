@@ -1,11 +1,13 @@
 # The compiler shares the session's portable evaluator and call dispatcher.
 cmpfun <- function(f, options = NULL) {
     if (!is.function(f)) stop("cannot compile a non-function")
-    .Internal(rportCompileFunction(f))
+    .Internal(rportCompileFunction(f, getCompilerOption("optimize", options)))
 }
 
 compile <- function(e, env = .GlobalEnv, options = NULL, srcref = NULL) {
-    .Internal(rportCompileExpression(e))
+    if (!is.environment(env)) stop("argument is not an environment")
+    if (identical(env, emptyenv())) stop("the empty environment has no parent")
+    .Internal(rportCompileExpression(e, getCompilerOption("optimize", options), env, srcref))
 }
 
 cmpprim <- function(f, options = NULL) {
@@ -249,4 +251,52 @@ disassemble <- function(code) {
             stop("function is not compiled")
     }
     dput(disasm(.Internal(disassemble(code))))
+}
+
+# The compiler file is one GNU save-image frame containing an ordered list,
+# not a workspace with named bindings. Evaluate only when loadcmp is called.
+cmpfile <- function(infile, outfile, ascii = FALSE, env = .GlobalEnv,
+                    verbose = FALSE, options = NULL, version = NULL) {
+    if (!is.environment(env) || !identical(env, topenv(env)))
+        stop("'env' must be a top level environment")
+    if (missing(outfile))
+        outfile <- paste0(sub("\\.[a-zA-Z0-9]$", "", infile), ".Rc")
+    if (infile == outfile)
+        stop("input and output file names are the same")
+    forms <- parse(infile)
+    if (!length(forms)) {
+        warning("empty input file; no output written")
+        return(invisible(NULL))
+    }
+    refs <- attr(forms, "srcref")
+    compiled <- vector("list", length(forms))
+    for (i in seq_along(forms)) {
+        e <- forms[[i]]
+        if (verbose) {
+            if (is.call(e) && identical(e[[1L]], quote(`<-`)) &&
+                is.call(e[[3L]]) && identical(e[[3L]][[1L]], quote(`function`)))
+                cat(paste0("compiling function \"", e[[2L]], "\"\n"))
+            else cat(paste("compiling expression", deparse(e, 20)[1L], "...\n"))
+        }
+        if (!is.call(e) || !identical(e[[1L]], quote(browser)))
+            compiled[i] <- list(compile(e, env, options, refs[[i]]))
+    }
+    cat(sprintf("saving to file \"%s\" ... ", outfile))
+    .Internal(save.to.file(compiled, outfile, ascii, version))
+    cat("done\n")
+    invisible(NULL)
+}
+
+loadcmp <- function(file, envir = .GlobalEnv, chdir = FALSE) {
+    if (!(is.character(file) && file.exists(file)))
+        stop(sprintf("file '%s' does not exist", file))
+    exprs <- .Internal(load.from.file(file))
+    if (!length(exprs)) return(invisible())
+    if (chdir && (path <- dirname(file)) != ".") {
+        old <- getwd()
+        on.exit(setwd(old), add = TRUE)
+        setwd(path)
+    }
+    for (i in exprs) eval(i, envir)
+    invisible()
 }

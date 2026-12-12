@@ -487,6 +487,10 @@ pub fn grid_device(
             if drawing_count > 0 {
                 crate::devices::clear_page(heap);
                 heap.graphics.grid.drawing_operations = 1;
+            } else {
+                // A viewport-only recording has no ink, but it still replaces
+                // the former viewport tree and display list on this page.
+                heap.graphics.grid = Default::default();
             }
         }
         ("font", []) => {
@@ -562,12 +566,7 @@ pub fn grid_device(
             let extra = viewport_bytes(&grid.path, &vp)
                 .saturating_add(size_of::<String>())
                 .saturating_add(name.len());
-            heap.check_allocation(
-                grid.viewport_bytes
-                    .saturating_add(grid.command_bytes)
-                    .saturating_add(extra),
-                1,
-            )?;
+            heap.check_allocation(grid.viewport_bytes.saturating_add(extra), 1)?;
             let grid = &mut heap.graphics.grid;
             grid.path.push(name);
             if grid.viewports.contains_key(&grid.path) {
@@ -614,21 +613,25 @@ pub fn grid_device(
             grid.path.clone_from(target);
             result = heap.alloc(RObject::Integer(vec![depth as i32]));
         }
-        ("record", &[kind, value]) => {
-            if heap.graphics.display_list_recording() {
-                let kind = string_operand(heap, interner, kind)
-                    .ok_or(EvalError::TypeError("invalid grid recording command"))?;
-                let bytes = r_core::rbg1::encode_rds(heap, interner, value);
-                let grid = &heap.graphics.grid;
-                let next = grid
-                    .command_bytes
-                    .saturating_add(bytes.len())
-                    .saturating_add(kind.len())
-                    .saturating_add(size_of::<(String, Vec<u8>)>());
-                heap.check_allocation(next.saturating_add(grid.viewport_bytes), 1)?;
-                heap.graphics.grid.command_bytes = next;
-                heap.graphics.grid.commands.push((kind, bytes));
+        ("record", [kind, value, names @ ..]) if names.len() <= 1 => {
+            let kind = string_operand(heap, interner, *kind)
+                .ok_or(EvalError::TypeError("invalid grid recording command"))?;
+            let name = names
+                .first()
+                .and_then(|&id| string_operand(heap, interner, id));
+            if heap.graphics.display_list_recording() || name.is_some() {
+                let bytes = r_core::rbg1::encode_rds(heap, interner, *value);
+                r_core::graphics::state::GridState::record(heap, kind, name, bytes)?;
             }
+        }
+        ("grob", &[name]) => {
+            let name = string_operand(heap, interner, name)
+                .ok_or(EvalError::TypeError("invalid grob name"))?;
+            let Some(record) = heap.graphics.grid.named_grob(&name) else {
+                return Ok(ValueId::NIL);
+            };
+            return r_core::rbg1::decode_rds(heap, interner, &record.bytes, ValueId::NIL)
+                .ok_or_else(|| EvalError::TypeError("invalid grid recording command").into());
         }
         ("circle", &[x, y, r, fill, col, lwd, line]) => {
             let x = UnitVector::read(heap, interner, x)?;

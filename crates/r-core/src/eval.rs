@@ -113,10 +113,10 @@ pub enum RSignal {
     /// An evaluation error condition.
     Error(EvalError),
     /// `invokeRestart` unwinding to the owning withRestarts frame — the
-    /// restart identity and the already-evaluated argument values.
+    /// restart identity and already-evaluated (value, argument tag) pairs.
     RestartInvoke {
         id: u64,
-        args: Vec<crate::id::ValueId>,
+        args: Vec<(ValueId, ValueId)>,
     },
 }
 
@@ -779,8 +779,9 @@ pub fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &Ev
             }
         }
         Err(RSignal::RestartInvoke { args, .. }) => {
-            for value in args {
-                frame.protect(*value);
+            for &(value, tag) in args {
+                frame.protect(value);
+                frame.protect(tag);
             }
         }
         Err(RSignal::Break(target) | RSignal::Next(target)) => {
@@ -1577,7 +1578,14 @@ pub(crate) fn call(
                                 | crate::primitive_ids::STANDARDGENERIC
                                 | crate::primitive_ids::SERIALIZE
                                 | crate::primitive_ids::DO_CALL
-                        ) || matches!(internal, Some("do.call" | "lapply" | "vapply"));
+                                | crate::primitive_ids::LT
+                                | crate::primitive_ids::LE
+                                | crate::primitive_ids::GT
+                                | crate::primitive_ids::GE
+                                | crate::primitive_ids::EQ
+                                | crate::primitive_ids::NE
+                                | crate::primitive_ids::MATCH
+                        ) || matches!(internal, Some("do.call" | "lapply" | "vapply" | "match"));
                     let roots = transparent.then(|| heap.eval.eval_roots.frame());
                     if let Some(roots) = &roots {
                         roots.protect_all(&[saved_call, call_expr, args, caller_env]);

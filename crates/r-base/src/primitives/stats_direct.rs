@@ -2,6 +2,8 @@
 //! The public wrappers supply defaults and labels. Direct calls still need
 //! type, dimension, and workspace validation before entering the kernels.
 use super::*;
+
+pub(super) mod smooth;
 use r_core::altrep::{int_elt, real_elt};
 
 fn arguments<const N: usize>(values: &[ValueId], name: &str) -> Result<[ValueId; N], RSignal> {
@@ -53,33 +55,35 @@ fn prepare_real(heap: &mut Heap, id: ValueId) -> Result<(), RSignal> {
     Ok(())
 }
 
+fn first_atom(object: &RObject) -> Option<RObject> {
+    match object {
+        RObject::String(v) => Some(RObject::String(vec![*v.first()?])),
+        RObject::Complex(v) => Some(RObject::Complex(vec![*v.first()?])),
+        RObject::Raw(v) => Some(RObject::Raw(vec![*v.first()?])),
+        _ => Some(RObject::Real(vec![real_elt(object, 0)?])),
+    }
+}
+
 // asInteger reads only the first element, even on a compact vector.
-fn lag_max(
+fn integer_arg(
     heap: &mut Heap,
     names: &mut SymbolInterner,
     id: ValueId,
     env: ValueId,
-) -> Result<usize, RSignal> {
-    let invalid = || EvalError::TypeError("invalid value of lag.max");
-    let obj = heap.object(id).ok_or_else(invalid)?;
-    let lag = if let Some(n) = int_elt(obj, 0) {
-        n
-    } else {
-        let atom = match obj {
-            RObject::String(v) if !v.is_empty() => RObject::String(vec![v[0]]),
-            RObject::Complex(v) if !v.is_empty() => RObject::Complex(vec![v[0]]),
-            RObject::Raw(v) if !v.is_empty() => RObject::Raw(vec![v[0]]),
-            _ => RObject::Real(vec![real_elt(obj, 0).ok_or_else(invalid)?]),
-        };
-        let roots = heap.eval.eval_roots.frame();
-        let value = roots.protect(heap.alloc(atom));
-        let converted = coerce_integer(heap, names, value, env)?;
-        coercion::first_as_integer(heap, converted)
+) -> Result<i32, RSignal> {
+    let Some(obj) = heap.object(id) else {
+        return Ok(r_core::object::NA_INTEGER);
     };
-    if lag <= 0 {
-        return Err(invalid().into());
+    if let Some(n) = int_elt(obj, 0) {
+        return Ok(n);
     }
-    Ok(lag as usize)
+    let Some(atom) = first_atom(obj) else {
+        return Ok(r_core::object::NA_INTEGER);
+    };
+    let roots = heap.eval.eval_roots.frame();
+    let value = roots.protect(heap.alloc(atom));
+    let converted = coerce_integer(heap, names, value, env)?;
+    Ok(coercion::first_as_integer(heap, converted))
 }
 
 pub(super) fn arma_to_ma(
@@ -89,7 +93,11 @@ pub(super) fn arma_to_ma(
     env: ValueId,
 ) -> EvalResult {
     let [ar, ma, lag] = arguments(values, "ARMAtoMA")?;
-    let n = lag_max(heap, names, lag, env)?;
+    let n = integer_arg(heap, names, lag, env)?;
+    if n <= 0 {
+        return Err(EvalError::TypeError("invalid value of lag.max").into());
+    }
+    let n = n as usize;
     prepare_real(heap, ar)?;
     prepare_real(heap, ma)?;
     let phi = real_data(heap, ar)?;
@@ -310,4 +318,117 @@ pub(super) fn cutree(
     let dim = roots.protect(heap.alloc(RObject::Integer(vec![n as i32, columns])));
     arithmetic::install_attribute_in_place(heap, names, out, "dim", dim);
     Ok(out)
+}
+
+// random.c reads only the first element of n. Do not expand a compact
+// count vector, or let the primitive's stricter scalar requirement leak.
+pub(super) fn r2dtable(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let [n, r, c] = arguments(values, "r2dtable")?;
+    for (id, minimum) in [(n, 1), (r, 2), (c, 2)] {
+        if r_core::prim::type_name(heap, id) != "integer"
+            || is_factor(heap, names, id)
+            || vector_length(heap, id).unwrap_or(0) < minimum
+        {
+            return Err(EvalError::TypeError("invalid arguments").into());
+        }
+    }
+    let count = heap
+        .object(n)
+        .and_then(|v| int_elt(v, 0))
+        .ok_or(EvalError::TypeError("invalid arguments"))?;
+    r_stats::r2dtable_native(heap, names, env, count, r, c)
+}
+
+// stats/src/random.c::do_rmultinom. Unlike random1/2/3, a vector of
+// sample counts contributes only its first element, not its length.
+pub(super) fn rmultinom(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let [n, size, prob] = arguments(values, "rmultinom")?;
+    let n = integer_arg(heap, names, n, env)?;
+    let size = integer_arg(heap, names, size, env)?;
+    let draws =
+        usize::try_from(n).map_err(|_| EvalError::TypeError("invalid first argument 'n'"))?;
+    if size < 0 {
+        return Err(EvalError::TypeError("invalid second argument 'size'").into());
+    }
+    let roots = heap.eval.eval_roots.frame();
+    let labels = roots.protect(attributes::raw_names(heap, names, prob)?);
+    let source = if r_core::prim::type_name(heap, prob) == "double" {
+        prob
+    } else {
+        check_size(
+            heap,
+            vector_length(heap, prob).unwrap_or(0),
+            size_of::<f64>(),
+        )?;
+        roots.protect(coercion::coerce_double(heap, names, prob, Some(env))?)
+    };
+    materialize_operand(heap, source)?;
+    let k = real_data(heap, source)?.len();
+    let rows = i32::try_from(k).map_err(|_| too_large())?;
+    let scratch = k.checked_mul(2 * size_of::<f64>()).ok_or_else(too_large)?;
+    check_size(heap, scratch, 1)?;
+    let _charge = heap.reserve_workspace(scratch)?;
+    let mut probabilities = buffer(k)?;
+    let mut total = 0.;
+    // FixupProb uses ordinary binary64 accumulation. The per-column
+    // sampler subsequently uses compensated summation (PR 18693).
+    for (i, &p) in real_data(heap, source)?.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        if !p.is_finite() {
+            return Err(EvalError::TypeError("NA in probability vector").into());
+        }
+        if p < 0. {
+            return Err(EvalError::TypeError("negative probability").into());
+        }
+        total += p;
+        probabilities.push(p);
+    }
+    if total == 0. {
+        return Err(EvalError::TypeError("no positive probabilities").into());
+    }
+    if draws != 0 && !total.is_finite() {
+        return Err(EvalError::TypeError("rbinom: probability sum should be 1, but is 0").into());
+    }
+    for p in &mut probabilities {
+        *p /= total;
+    }
+    let cells = k.checked_mul(draws).ok_or_else(too_large)?;
+    check_size(heap, cells, size_of::<i32>())?;
+    let mut output = buffer(cells)?;
+    let mut column = buffer(k)?;
+    column.resize(k, 0.);
+    r_core::rng::import_random_seed(heap, names)?;
+    for _ in 0..draws {
+        heap.check_numerical_limits()?;
+        let rng = &mut heap.rng;
+        r_math::dist::multinom::rmultinom_inner(
+            &mut || rng.unif(),
+            &mut heap.math,
+            size,
+            &probabilities,
+            &mut column,
+        );
+        output.extend(column.iter().map(|&x| x as i32));
+    }
+    r_core::rng::sync_random_seed(heap, names);
+    let result = roots.protect(heap.alloc(RObject::Integer(output)));
+    let dims = roots.protect(heap.alloc(RObject::Integer(vec![rows, n])));
+    arithmetic::install_attribute_in_place(heap, names, result, "dim", dims);
+    if labels != ValueId::NIL {
+        let dimnames = roots.protect(heap.alloc(RObject::List(vec![labels, ValueId::NIL])));
+        arithmetic::install_attribute_in_place(heap, names, result, "dimnames", dimnames);
+    }
+    Ok(result)
 }

@@ -33,7 +33,7 @@ fn eval_ops_operands(
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
         roots.protect(forced);
-        operands.push(materialize_operand(heap, forced)?);
+        operands.push(roots.protect(materialize_operand(heap, forced)?));
         if cdr == ValueId::NIL {
             break;
         }
@@ -1389,6 +1389,9 @@ pub fn comparison(
     // for calls such as `!=`(x) whose dispatched method never uses e2.
     let roots = heap.eval.eval_roots.frame();
     let operands = eval_ops_operands(heap, interner, args, caller_env, &roots)?;
+    // The argument spine and materialized operands are rooted during
+    // evaluation. Dispatch may retain additional untracked temporaries.
+    let _opaque = heap.enter_opaque_primitive();
     let classed = operands
         .iter()
         .take(2)

@@ -931,18 +931,18 @@ fn tagged_entries(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> Tagg
 
 /// Wrap values as pre-forced promise arguments exactly as the registry's
 /// application helper arranges — the receiver's formals bind directly.
-fn promise_args(heap: &mut Heap, values: &[ValueId], env: ValueId) -> ValueId {
+fn promise_args(heap: &mut Heap, values: &[(ValueId, ValueId)], env: ValueId) -> ValueId {
     let mut head = ValueId::NIL;
-    for value in values.iter().rev() {
+    for &(value, tag) in values.iter().rev() {
         let forced = heap.alloc(RObject::Promise {
-            expr: *value,
+            expr: value,
             env,
-            value: *value,
+            value,
         });
         head = heap.alloc(RObject::Pairlist {
             car: forced,
             cdr: head,
-            tag: ValueId::NIL,
+            tag,
         });
     }
     head
@@ -956,7 +956,7 @@ fn apply_closure_value(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     fun: ValueId,
-    values: &[ValueId],
+    values: &[(ValueId, ValueId)],
     caller_env: ValueId,
 ) -> EvalResult {
     match heap.object(fun).cloned() {
@@ -1116,7 +1116,7 @@ fn trycatch_extent(
                 .find(|entry| entry.exit == Some(id))
                 .unwrap()
                 .handler;
-            invoke_handler(heap, interner, handler, args[0], caller_env)
+            invoke_handler(heap, interner, handler, args[0].0, caller_env)
         }
         other => other,
     };
@@ -1296,9 +1296,7 @@ fn with_restarts_extent(
         if let Err(RSignal::RestartInvoke { id, args }) = &result
             && *id == entry.id
         {
-            for value in args {
-                frame.protect(*value);
-            }
+            crate::eval::protect_eval_result_payload(frame, &result);
             result = apply_closure_value(heap, interner, entry.handler, args, caller_env);
         }
     }

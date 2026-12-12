@@ -85,17 +85,25 @@ type.convert.default <- function(x, na.strings = "NA", as.is = FALSE, dec = ".",
                 return(list(val = dv, kind = "double"))
             }
         }
+        # read.table accepts whitespace before the imaginary component.
+        # A bare i has no numeric prefix and remains text.
+        if (endsWith(t, "i") && t != "i") {
+            token <- sub("[[:space:]]+([+-])", "\\1", t)
+            token <- sub("[[:space:]]+([.0-9]|Inf|NaN)", "+\\1", token)
+            z <- suppressWarnings(as.complex(token))
+            if (!is.na(z) || is.nan(z)) return(list(val = z, kind = "complex"))
+        }
         list(val = v, kind = "character")
     }
     results <- lapply(x, convert_one)
     kinds <- vapply(results, function(r) r$kind, character(1L))
-    priority <- c("character", "double", "integer", "logical")
+    priority <- c("character", "complex", "double", "integer", "logical")
     final <- "logical"
     for (k in kinds) {
         if (match(k, priority) < match(final, priority)) final <- k
     }
     # A logical token cannot be coerced alongside numeric tokens.
-    if (final %in% c("integer", "double") && any(x %in% c("T", "TRUE", "F", "FALSE")))
+    if (final %in% c("integer", "double", "complex") && any(x %in% c("T", "TRUE", "F", "FALSE")))
         final <- "character"
     if (final == "character") {
         x[x %in% na.strings] <- NA_character_
@@ -105,6 +113,7 @@ type.convert.default <- function(x, na.strings = "NA", as.is = FALSE, dec = ".",
     if (loss_detected && numerals == "warn.loss") {
         warning("accuracy loss in conversion to numeric")
     }
+    if (final == "complex") return(vapply(results, function(r) if (r$kind == "logical") NA_complex_ else as.complex(r$val), complex(1L)))
     if (final == "logical") return(vapply(results, function(r) if (r$kind == "logical") as.logical(r$val) else NA, logical(1L)))
     if (final == "integer") return(vapply(results, function(r) if (r$kind %in% c("logical", "integer")) as.integer(r$val) else NA_integer_, integer(1L)))
     vapply(results, function(r) if (r$kind %in% c("logical", "integer", "double")) as.numeric(r$val) else NA_real_, numeric(1L))

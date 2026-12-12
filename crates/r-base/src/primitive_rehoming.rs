@@ -7,7 +7,6 @@
 
 pub const STATS: &[&str] = &[
     "IQR",
-    "addmargins",
     "aggregate",
     "ave",
     "complete.cases",
@@ -22,7 +21,6 @@ pub const STATS: &[&str] = &[
     "df",
     "dgamma",
     "dgeom",
-    "dmultinom",
     "dnbinom",
     "dnorm",
     "dpois",
@@ -32,7 +30,6 @@ pub const STATS: &[&str] = &[
     "fft",
     "fivenum",
     "loess",
-    "lowess",
     "mad",
     "median",
     "na.exclude",

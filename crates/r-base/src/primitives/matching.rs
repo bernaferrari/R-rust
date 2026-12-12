@@ -291,6 +291,9 @@ pub fn match_primitive(
     if positional.len() > 3 && incomparables_value.is_none() {
         incomparables_value = Some(positional[3]);
     }
+    // xtfrm and matching callbacks can hold unrooted transformed inputs.
+    // Only forcing the explicitly rooted arguments is GC-transparent.
+    let _opaque = heap.enter_opaque_primitive();
     let positions = match_operands(
         heap,
         interner,

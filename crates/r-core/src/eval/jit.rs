@@ -11,6 +11,8 @@ use crate::intern::{SymId, SymbolInterner};
 use crate::object::RObject;
 use crate::primitive_ids::{self as ids, PrimitiveId};
 
+mod compiler;
+pub use compiler::{compile_expression, compile_with_srcref};
 mod imported;
 mod leaf;
 pub use leaf::{compile_leaf, eval_bytecode};
@@ -135,6 +137,7 @@ pub(super) struct Instruction {
 
 #[derive(Debug)]
 enum Op {
+    MakeClosure(Box<imported::closure::Closure>),
     Switch(Box<imported::switch::Switch>),
     Subassign2(Box<imported::subassign2::Assignment>),
     InvalidBytecode,
@@ -482,6 +485,7 @@ pub(super) fn execute(
     env: ValueId,
 ) -> EvalResult {
     match &code.op {
+        Op::MakeClosure(plan) => plan.execute(heap, names, env),
         Op::Switch(plan) => plan.execute(heap, names, env),
         Op::Subassign2(codelet) => codelet.execute(heap, names, env, code.source),
         Op::InvalidBytecode => {
@@ -575,6 +579,15 @@ pub(crate) fn compile_packages(heap: &Heap) -> bool {
 }
 
 pub fn compile_function(heap: &mut Heap, names: &mut SymbolInterner, f: ValueId) -> EvalResult {
+    compile_function_with_options(heap, names, f, 2)
+}
+
+pub fn compile_function_with_options(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    f: ValueId,
+    optimize: i32,
+) -> EvalResult {
     let Some(slot) = heap.get(f) else {
         return Err(EvalError::TypeError("first argument must be a function").into());
     };
@@ -593,7 +606,9 @@ pub fn compile_function(heap: &mut Heap, names: &mut SymbolInterner, f: ValueId)
     let slot = heap.get_mut(copy).expect("freshly allocated closure");
     slot.attrib = attrib;
     slot.flags.s4 = s4;
-    if let Some(bytecode) = compile_leaf(heap, names, body)? {
+    let srcref = compiler::source_reference(heap, names, f);
+    if let Some(bytecode) = compile_with_srcref(heap, names, body, env, formals, optimize, srcref)?
+    {
         heap.register_compiled_body(copy, bytecode);
     }
     let code = Rc::new(compile(heap, names, body, true));

@@ -176,3 +176,22 @@ fn completed_statements_release_syntax_without_losing_live_values() {
         .unwrap();
     assert_eq!(output, "[1] 42\n");
 }
+
+#[test]
+fn comparisons_and_matching_allow_collection_while_forcing_a_later_operand() {
+    let mut session = Session::new();
+    session
+        .eval_script("burn <- function(x) { for (i in 1:1500) invisible(list(i, i + 1L)); x }")
+        .unwrap();
+    let live = session.heap.live_count();
+    session.heap.limits.node_cap = Some(live + 30_000);
+    for (expr, expected) in [
+        ("print(1:4 > burn(2L))", "[1] FALSE FALSE  TRUE  TRUE\n"),
+        ("match(c(3L,4L,2L), burn(1:3))", "[1]  3 NA  2\n"),
+        (r#"c("a", "b") %in% burn(c("b","c"))"#, "[1] FALSE  TRUE\n"),
+    ] {
+        let before = session.heap.mid_eval_collection_count();
+        assert_eq!(session.eval_script(expr).unwrap(), expected);
+        assert!(session.heap.mid_eval_collection_count() > before, "{expr}");
+    }
+}

@@ -9,6 +9,7 @@ use r_graphics_engine::afm::PostScriptFamily;
 use r_graphics_engine::ps::{PostScriptColorModel, PostScriptPaper};
 use r_graphics_engine::{Color, DrawOperation, Scene};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// GNU's default logical values — the small set the fixtures read.
 fn default_logical(name: &str) -> Option<bool> {
@@ -192,15 +193,85 @@ pub struct GridViewport {
     pub rows: Vec<f64>,
 }
 
+/// The grid display list is local to a device page. Encoded graphs also
+/// survive a suspended host boundary where no heap roots can be traced.
+#[derive(Debug)]
+pub struct GridCommand {
+    pub kind: String,
+    pub bytes: Vec<u8>,
+    name: Option<String>,
+    _charge: crate::heap::WorkspaceCharge,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GridState {
     pub viewports: BTreeMap<Vec<String>, GridViewport>,
     pub path: Vec<String>,
     pub next_viewport: usize,
     pub viewport_bytes: usize,
-    pub command_bytes: usize,
-    pub commands: Vec<(String, Vec<u8>)>,
+    records: Vec<Rc<GridCommand>>,
+    replay_start: usize,
     pub drawing_operations: usize,
+}
+
+impl GridState {
+    /// GNU grid's display list remains searchable even when the separate
+    /// graphics-engine display list used for replayPlot() is inhibited.
+    pub fn recorded_commands(&self) -> &[Rc<GridCommand>] {
+        &self.records[self.replay_start..]
+    }
+
+    pub fn named_grob(&self, name: &str) -> Option<Rc<GridCommand>> {
+        self.records
+            .iter()
+            .find(|entry| entry.name.as_deref() == Some(name))
+            .cloned()
+    }
+
+    pub fn record(
+        heap: &mut Heap,
+        kind: String,
+        name: Option<String>,
+        bytes: Vec<u8>,
+    ) -> Result<(), crate::eval::EvalError> {
+        let recording = heap.graphics.display_list_recording();
+        if !recording && name.is_none() {
+            return Ok(());
+        }
+        // Charge each shared allocation once until its last snapshot is
+        // dropped. Include the Rc header and the small-vector growth floor.
+        let retained = size_of::<GridCommand>()
+            .saturating_add(2 * size_of::<usize>() + 4 * size_of::<Rc<GridCommand>>())
+            .saturating_add(kind.capacity())
+            .saturating_add(name.as_ref().map_or(0, String::capacity))
+            .saturating_add(bytes.capacity());
+        heap.check_allocation(
+            retained.saturating_add(heap.graphics.grid.viewport_bytes),
+            1,
+        )?;
+        let charge = heap.reserve_workspace(retained)?;
+        let grid = &mut heap.graphics.grid;
+        grid.records
+            .try_reserve(1)
+            .map_err(|_| crate::eval::EvalError::TypeError("allocation is too large"))?;
+        grid.records.push(Rc::new(GridCommand {
+            kind,
+            name,
+            bytes,
+            _charge: charge,
+        }));
+        if !recording {
+            grid.replay_start = grid.records.len();
+        }
+        Ok(())
+    }
+
+    fn inhibit_replay(&mut self) {
+        self.records.retain(|record| record.name.is_some());
+        self.records.shrink_to_fit();
+        self.replay_start = self.records.len();
+        self.drawing_operations = 0;
+    }
 }
 
 /// Every device-local piece of `GraphicsParState`. Host rendering and file
@@ -452,9 +523,7 @@ impl GraphicsParState {
             }
         } else {
             self.recording_start = None;
-            self.grid.commands.clear();
-            self.grid.command_bytes = 0;
-            self.grid.drawing_operations = 0;
+            self.grid.inhibit_replay();
         }
     }
 
@@ -1282,5 +1351,44 @@ impl GraphicsParState {
             self.pending_mfg_before_first_plot = transition.pending_mfg_before_first_plot;
         }
         self.frame_started = true;
+    }
+}
+
+#[cfg(test)]
+mod grid_display_list_tests {
+    use super::*;
+
+    #[test]
+    fn grid_graph_charge_follows_page_owners_and_replay_is_independent() {
+        let mut heap = Heap::new();
+        let baseline = heap.payload_bytes();
+        let record = |heap: &mut Heap| {
+            let mut bytes = Vec::with_capacity(1024);
+            bytes.push(1);
+            GridState::record(heap, "draw".to_owned(), Some("first".to_owned()), bytes)
+        };
+        heap.limits.memory_cap_bytes = Some(baseline + 1023);
+        assert!(record(&mut heap).is_err());
+        assert_eq!(heap.payload_bytes(), baseline);
+        assert!(heap.graphics.grid.named_grob("first").is_none());
+        heap.limits.memory_cap_bytes = None;
+        record(&mut heap).unwrap();
+        let retained = heap.payload_bytes();
+        assert!(retained >= baseline + 1024);
+        assert_eq!(heap.graphics.grid.recorded_commands().len(), 1);
+        let snapshot = heap.graphics.grid.clone();
+        heap.graphics.set_display_list_recording(false);
+        assert!(heap.graphics.grid.recorded_commands().is_empty());
+        assert!(heap.graphics.grid.named_grob("first").is_some());
+        heap.graphics.set_display_list_recording(true);
+        assert!(heap.graphics.grid.recorded_commands().is_empty());
+        record(&mut heap).unwrap();
+        assert_eq!(heap.graphics.grid.recorded_commands().len(), 1);
+        assert!(heap.payload_bytes() > retained);
+        heap.graphics.clear_scene();
+        assert!(heap.graphics.grid.named_grob("first").is_none());
+        assert_eq!(heap.payload_bytes(), retained);
+        drop(snapshot);
+        assert_eq!(heap.payload_bytes(), baseline);
     }
 }

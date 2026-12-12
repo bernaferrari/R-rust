@@ -222,7 +222,7 @@ pub(super) fn invoke_handler(
     condition: ValueId,
     env: ValueId,
 ) -> EvalResult {
-    let args = promise_args(heap, &[condition], env);
+    let args = promise_args(heap, &[(condition, ValueId::NIL)], env);
     let call = heap.alloc(RObject::Language {
         car: handler,
         cdr: args,
@@ -265,7 +265,7 @@ pub fn signal_condition(
         if let Some(id) = entry.exit {
             outcome = Err(RSignal::RestartInvoke {
                 id,
-                args: vec![condition],
+                args: vec![(condition, ValueId::NIL)],
             });
             break;
         }
@@ -433,7 +433,7 @@ pub(crate) fn signal_eval_error(
     let outcome = signal_condition(heap, names, condition, env);
     if let Some(bytes) = message_bytes
         && (outcome.is_ok()
-            || matches!(&outcome, Err(RSignal::RestartInvoke { args, .. }) if args.as_slice() == [condition]))
+            || matches!(&outcome, Err(RSignal::RestartInvoke { args, .. }) if args.as_slice() == [(condition, ValueId::NIL)]))
     {
         heap.retain_error_message(bytes)?;
     }

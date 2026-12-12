@@ -24,6 +24,7 @@ fisher.test.R
 power.R
 power.anova.test.R
 ksmooth.R
+lowess.R
 smooth.R
 mlm.part01.R
 termplot.R
@@ -224,3 +225,4 @@ add.R
 add.part04.R
 relevel.R
 quantile.R
+addmargins.R

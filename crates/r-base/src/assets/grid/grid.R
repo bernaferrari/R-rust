@@ -9,20 +9,43 @@ gpar <- function(...) structure(list(...), class = "gpar")
                 mm=7L, points=8L, picas=9L, bigpts=10L, dida=11L, cicero=12L, scaledpts=13L,
                 centimetre=1L, centimetres=1L, centimeter=1L, centimeters=1L,
                 "in"=2L, inch=2L, line=3L, millimetre=7L, millimetres=7L,
-                millimeter=7L, millimeters=7L, point=8L, pt=8L, char=18L)
+                millimeter=7L, millimeters=7L, point=8L, pt=8L, char=18L,
+                strwidth=14L, strheight=15L, grobwidth=21L, grobheight=22L)
+.metricCodes <- c(14L, 15L, 21L, 22L)
 unit <- function(x, units, data = NULL) {
     if (is.unit(x)) return(x)
-    if (!length(x) || !length(units)) stop("'x' and 'units' must have length > 0")
-    if (!is.null(data)) stop("data-dependent grid units are unsupported")
-    codes <- unname(.unitCodes[match(as.character(units), names(.unitCodes))])
-    if (anyNA(codes)) stop("invalid unit")
     values <- as.numeric(x)
-    if (length(codes) == 1L)
+    units <- as.character(units)
+    if (!length(values) || !length(units)) stop("'x' and 'units' must have length > 0")
+    if (is.null(data)) data <- list(NULL)
+    else if (is.language(data)) data <- list(as.expression(data))
+    else if (is.character(data) || is.grob(data) || inherits(data, "gPath")) data <- list(data)
+    codes <- unname(.unitCodes[match(units, names(.unitCodes))])
+    if (anyNA(codes)) stop("Invalid unit")
+    # GNU evaluates data, then discards it for a single plain unit type.
+    if (length(codes) == 1L && !(codes %in% .metricCodes))
         return(structure(values, unit = codes[1L], class = c("simpleUnit", "unit", "unit_v2")))
     n <- max(length(values), length(codes))
-    items <- lapply(seq_len(n), function(i)
-        list(values[1L + ((i - 1L) %% length(values))], NULL,
-             codes[1L + ((i - 1L) %% length(codes))]))
+    # A scalar data record recycles. Extra records are ignored.
+    if (is.pairlist(data)) stop("LENGTH or similar applied to pairlist object")
+    if (length(data) != 1L && length(data) < n)
+        stop("data must be either NULL, have length 1, or match the length of the final unit vector")
+    if (!is.list(data))
+        stop(paste0("VECTOR_ELT() can only be applied to a 'list', not a '", typeof(data), "'"))
+    items <- lapply(seq_len(n), function(i) {
+        code <- codes[1L + ((i - 1L) %% length(codes))]
+        item <- data[[if (length(data) == 1L) 1L else i]]
+        if (code %in% c(14L, 15L)) {
+            if (!is.character(item) && !is.expression(item))
+                stop("no string supplied for 'strwidth/height' unit")
+        } else if (code %in% c(21L, 22L)) {
+            if (is.character(item)) item <- gPath(item)
+            if (inherits(item, "gPath")) {
+                if (item$n != 1L) stop("'gPath' must have depth 1 in 'grobwidth/height' units")
+            } else if (!is.grob(item)) stop("no 'grob' supplied for 'grobwidth/height' unit")
+        } else if (!is.null(item)) stop("non-NULL value supplied for plain unit")
+        list(values[1L + ((i - 1L) %% length(values))], item, code)
+    })
     structure(items, class = c("unit", "unit_v2"))
 }
 
@@ -55,6 +78,9 @@ grid.draw <- function(x, recording = TRUE) {
     }
     if (inherits(x, "gTree")) {
         if (!is.null(x$gp)) stop("inherited gTree parameters are unsupported")
+        previous <- .metricContext$parent
+        assign("parent", x, envir = .metricContext)
+        on.exit(assign("parent", previous, envir = .metricContext), add = TRUE)
         for (child in x$children) grid.draw(child, FALSE)
     } else {
         gp <- x$gp
@@ -81,7 +107,7 @@ grid.draw <- function(x, recording = TRUE) {
                                 size, col, x$rot, line))
         } else stop("unsupported grid grob")
     }
-    if (recording) .Internal(rportGrid("record", "draw", x))
+    if (recording) .Internal(rportGrid("record", "draw", x, x$name))
     invisible(NULL)
 }
 
@@ -147,6 +173,7 @@ convertUnit <- function(x, unitTo, axisFrom = "x", typeFrom = "location",
     if (!is.unit(x)) stop("'x' argument must be a unit object")
     codeTo <- .unitCodes[match(unitTo, names(.unitCodes))]
     if (anyNA(codeTo)) stop("invalid 'unitTo' argument")
+    if (any(codeTo %in% .metricCodes)) stop("invalid unit or unit not yet implemented")
     din <- .Internal(rportGrid("inches"))
     extentFrom <- if (axisFrom == "x") din[1L] else din[2L]
     extentTo <- if (axisTo == "x") din[1L] else din[2L]

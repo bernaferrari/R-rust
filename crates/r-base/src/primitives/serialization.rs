@@ -25,6 +25,16 @@ fn gnu_encode_save(
             tag: sym_obj,
         });
     }
+    encode_workspace(heap, interner, chain, ascii, version)
+}
+
+fn encode_workspace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    ascii: bool,
+    version: u32,
+) -> Result<Vec<u8>, RSignal> {
     let (magic, format) = if ascii {
         ("RDA", r_core::gnuser::WireFormat::Ascii)
     } else {
@@ -34,13 +44,66 @@ fn gnu_encode_save(
     bytes.extend(r_core::gnuser::encode_public(
         heap,
         interner,
-        chain,
+        value,
         format,
         version,
         &gnu_prim_name,
         ValueId::NIL,
     )?);
     Ok(bytes)
+}
+
+// The compiler's save/load entry points transport an arbitrary R object
+// under a workspace header. They neither enumerate nor install bindings.
+pub(super) fn compiler_save(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let values = eval_args_rooted(heap, interner, args, caller_env, 4, &roots)?;
+    let path = string_operand(heap, interner, values[1])
+        .filter(|s| !s.is_empty() && s != "\0NA")
+        .ok_or(EvalError::TypeError("'file' must be non-empty string"))?;
+    let Some(RObject::Logical(flags)) = heap.object(values[2]) else {
+        return Err(EvalError::TypeError("'ascii' must be logical").into());
+    };
+    let ascii = flags.first().is_some_and(|&flag| flag != 0);
+    let version = if values[3] == ValueId::NIL {
+        default_version(heap, true)
+    } else {
+        match first_as_integer(heap, values[3]) {
+            n @ (2 | 3) => n as u32,
+            n if n > 0 => {
+                return Err(EvalError::Condition(format!("version {n} not supported")).into());
+            }
+            _ => return Err(EvalError::TypeError("invalid 'version' argument").into()),
+        }
+    };
+    let bytes = encode_workspace(heap, interner, values[0], ascii, version)?;
+    r_core::vfile::write_file(heap, &path, &bytes)
+        .map_err(|_| EvalError::TypeError("unable to open 'file'"))?;
+    Ok(ValueId::NIL)
+}
+
+pub(super) fn compiler_load(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let file = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let path = string_operand(heap, interner, file)
+        .filter(|s| !s.is_empty() && s != "\0NA")
+        .ok_or(EvalError::TypeError("bad file name"))?;
+    let refused = |_| EvalError::TypeError("unable to open 'file'");
+    let len = r_core::vfile::file_len(heap, &path).map_err(refused)?;
+    heap.check_allocation(len, 1)?;
+    let _input = heap.reserve_workspace(len)?;
+    let bytes = r_core::vfile::read_file_at(heap, &path, 0, len).map_err(refused)?;
+    let frame = decode_workspace(heap, interner, &bytes, true)?;
+    finish_frame(heap, interner, frame, caller_env)
 }
 
 /// GNU reads the defaults once on first use. Keep that cache per R session,

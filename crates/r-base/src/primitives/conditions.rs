@@ -157,9 +157,9 @@ pub fn invoke_restart_primitive(
         }
     };
     let mut values = Vec::with_capacity(rest.len());
-    for (expr, _) in rest {
+    for (expr, tag) in rest {
         let value = eval(heap, interner, expr, caller_env)?;
-        values.push(roots.protect(force_if_promise(heap, interner, value)?));
+        values.push((roots.protect(force_if_promise(heap, interner, value)?), tag));
     }
     // GNU .invokeRestart forces the argument list before jumping.
     let exit = restart_exit(heap, found).ok_or(EvalError::TypeError("bad restart"))?;
@@ -1931,7 +1931,7 @@ mod attribution_tests {
         heap.limits.memory_cap_bytes = Some(base);
         assert!(matches!(
             stop_condition(&mut heap, &mut names, condition, ValueId::NIL),
-            Err(RSignal::RestartInvoke { id: 7, args }) if args == [condition]
+            Err(RSignal::RestartInvoke { id: 7, args }) if args == [(condition, ValueId::NIL)]
         ));
         heap.conditions.calling_handlers.clear();
         heap.limits.memory_cap_bytes = Some(base + bytes.len() - 1);

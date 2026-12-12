@@ -72,7 +72,7 @@ pub fn blas_madd(x: f64, y: f64, sum: f64) -> f64 {
     }
 }
 
-pub use contingency::{r2dtable_primitive, rcont2, rsmirnov_primitive};
+pub use contingency::{r2dtable_native, r2dtable_primitive, rcont2, rsmirnov_primitive};
 pub use dpq::{
     bessel_i_primitive, bessel_j_primitive, bessel_k_primitive, bessel_y_primitive, dpq_primitive,
     ptukey_primitive,

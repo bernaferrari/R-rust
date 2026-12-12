@@ -155,11 +155,15 @@ seekViewport <- function(name, recording = TRUE)
                 stop("invalid viewport path")
         }
     }
+    # Restore the display list as we draw. A later metric may name an
+    # earlier grob, and recordPlot() on the restored page needs its commands.
+    # The snapshot is independent of the target device; each public step
+    # records once, while children and implicit viewport changes stay private.
     draw_step <- function(i) {
         if (kinds[i] %in% c("up", "seek", "down"))
-            return(.moveViewport(kinds[i], commands[[i]], FALSE))
-        switch(kinds[i], page = grid.newpage(FALSE), push = .pushViewport(commands[[i]], FALSE),
-               pop = .popViewport(commands[[i]], FALSE), draw = grid.draw(commands[[i]], FALSE))
+            return(.moveViewport(kinds[i], commands[[i]], TRUE))
+        switch(kinds[i], page = grid.newpage(), push = .pushViewport(commands[[i]], TRUE),
+               pop = .popViewport(commands[[i]], TRUE), draw = grid.draw(commands[[i]]))
     }
     first_device_command <- match(TRUE, kinds %in% c("page", "push", "pop"))
     if (!is.na(first_device_command) && is.environment(origin) &&

@@ -1390,7 +1390,8 @@ pub fn graphics_snapshot(heap: &mut Heap, interner: &mut SymbolInterner) -> Eval
     heap.check_allocation(bytes.len(), 1)?;
     let raw = heap.alloc(RObject::Raw(bytes));
     let mut result = heap.alloc(RObject::List(vec![raw]));
-    if !heap.graphics.grid.commands.is_empty() {
+    let command_count = heap.graphics.grid.recorded_commands().len();
+    if command_count != 0 {
         let mixed =
             heap.graphics.grid.drawing_operations != heap.graphics.recorded_operations().len();
         if mixed {
@@ -1403,16 +1404,16 @@ pub fn graphics_snapshot(heap: &mut Heap, interner: &mut SymbolInterner) -> Eval
                 flag,
             )?;
         } else {
-            let commands = heap.graphics.grid.commands.clone();
             let roots = heap.eval.eval_roots.frame();
             roots.protect(result);
             let mut tail = ValueId::NIL;
-            for (kind, bytes) in commands.iter().rev() {
-                let command = r_core::rbg1::decode_rds(heap, interner, bytes, ValueId::NIL)
+            for index in (0..command_count).rev() {
+                let entry = heap.graphics.grid.recorded_commands()[index].clone();
+                let command = r_core::rbg1::decode_rds(heap, interner, &entry.bytes, ValueId::NIL)
                     .ok_or(EvalError::TypeError("invalid grid recording command"))?;
                 roots.protect(command);
                 let tag = heap.alloc(RObject::Symbol {
-                    name: interner.intern_symbol(kind),
+                    name: interner.intern_symbol(&entry.kind),
                     value: ValueId::UNBOUND,
                     internal: ValueId::NIL,
                 });

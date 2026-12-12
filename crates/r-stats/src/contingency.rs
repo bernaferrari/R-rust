@@ -214,124 +214,151 @@ pub fn rsmirnov_primitive(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
-/// .r2dtable(n, r, c) — GNU's r2dtable arrangement exactly: Patefield's
-/// AS 159 conditional cell lattice through rcont2, every draw consuming
-/// the shared session RNG exactly as the C arrangement streams.
+/// Compatibility entry for the historical .r2dtable primitive.
 pub fn r2dtable_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let v = eval_args(heap, interner, args, caller_env, 3)?;
-    let integer_vec = |heap: &Heap, val: ValueId| -> Option<Vec<i32>> {
-        match heap.object(val) {
-            Some(RObject::Integer(vals)) => Some(vals.clone()),
-            _ => None,
-        }
-    };
-    let n_vals = integer_vec(heap, v[0]).ok_or(EvalError::TypeError("invalid argument 'n'"))?;
-    if n_vals.len() != 1 || n_vals[0] < 0 {
+    let values = eval_args(heap, interner, args, caller_env, 3)?;
+    let Some(RObject::Integer(n)) = heap.object(values[0]) else {
         return Err(EvalError::TypeError("invalid argument 'n'").into());
+    };
+    let &[count] = n.as_slice() else {
+        return Err(EvalError::TypeError("invalid argument 'n'").into());
+    };
+    r2dtable_native(heap, interner, caller_env, count, values[1], values[2])
+}
+
+fn too_large() -> EvalError {
+    EvalError::TypeError("allocation is too large")
+}
+
+fn buffer<T>(n: usize) -> Result<Vec<T>, EvalError> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(n).map_err(|_| too_large())?;
+    Ok(data)
+}
+
+fn margin<'a>(
+    heap: &'a Heap,
+    id: ValueId,
+    error: &'static str,
+) -> Result<(&'a [i32], i32), EvalError> {
+    let Some(RObject::Integer(v)) = heap.object(id) else {
+        return Err(EvalError::TypeError(error));
+    };
+    if v.len() < 2 || v.len() > i32::MAX as usize || v.iter().any(|&x| x < 0) {
+        return Err(EvalError::TypeError(error));
     }
-    let n = n_vals[0] as usize;
-    let r = integer_vec(heap, v[1]).ok_or(EvalError::TypeError("invalid argument 'r'"))?;
-    let c = integer_vec(heap, v[2]).ok_or(EvalError::TypeError("invalid argument 'c'"))?;
-    if r.len() < 2 || r.iter().any(|&x| x < 0) {
-        return Err(EvalError::TypeError("invalid argument 'r'").into());
-    }
-    if c.len() < 2 || c.iter().any(|&x| x < 0) {
-        return Err(EvalError::TypeError("invalid argument 'c'").into());
-    }
-    let r_total = r.iter().map(|&x| x as i64).sum::<i64>();
-    let c_total = c.iter().map(|&x| x as i64).sum::<i64>();
-    if r_total != c_total {
+    let total = v
+        .iter()
+        .try_fold(0i32, |sum, &v| sum.checked_add(v))
+        .ok_or_else(too_large)?;
+    Ok((v, total))
+}
+
+/// stats/src/random.c::r2dtable. The public wrapper validates margins, but
+/// the registered provider must also be safe when called directly.
+pub fn r2dtable_native(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    count: i32,
+    rows: ValueId,
+    columns: ValueId,
+) -> EvalResult {
+    let n = usize::try_from(count).map_err(|_| EvalError::TypeError("invalid argument 'n'"))?;
+    let roots = heap.eval.eval_roots.frame();
+    let rows = roots.protect(r_core::prim::materialize_operand(heap, rows)?);
+    let columns = roots.protect(r_core::prim::materialize_operand(heap, columns)?);
+    let (r, total) = margin(heap, rows, "invalid argument 'r'")?;
+    let (c, other) = margin(heap, columns, "invalid argument 'c'")?;
+    if total != other {
         return Err(EvalError::TypeError("arguments 'r' and 'c' must have the same sums").into());
     }
-    if r_total > i32::MAX as i64 {
-        return Err(EvalError::Condition("allocation is too large".to_string()).into());
-    }
-    let total = r_total as i32;
     if n == 0 {
-        return Ok(heap.alloc(RObject::List(vec![])));
+        // GetRNGstate/PutRNGstate also run for a zero-length request.
+        import_random_seed(heap, interner, caller_env)?;
+        sync_random_seed(heap, interner, caller_env);
+        return Ok(heap.alloc(RObject::List(Vec::new())));
     }
-    import_random_seed(heap, interner, caller_env)?;
-    let nrow_i32 = i32::try_from(r.len())
-        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
-    let ncol_i32 = i32::try_from(c.len())
-        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
-    let cells = r
-        .len()
-        .checked_mul(c.len())
-        .ok_or(EvalError::Condition("allocation is too large".to_string()))?;
-    // Pre-allocation admission exactly as the vector lattice arranges —
-    // factorials, the per-draw matrices, the handles and the dim lattice
-    // projected against the host's memory cap before committing.
-    let bytes = (total as usize)
-        .checked_add(1)
-        .and_then(|b| b.checked_mul(8))
-        .and_then(|b| {
-            n.checked_mul(cells)
-                .and_then(|m| m.checked_mul(4))
-                .and_then(|m| b.checked_add(m))
+
+    let nr = r.len();
+    let nc = c.len();
+    let nf = total as usize + 1;
+    let cells = nr.checked_mul(nc).ok_or_else(too_large)?;
+    // Account for every simultaneously live output, the result list,
+    // rooted handles, the two margin copies, jwork, and log factorials.
+    let scratch = nf
+        .checked_mul(size_of::<f64>())
+        .and_then(|bytes| {
+            bytes.checked_add(
+                nr.checked_add(nc.checked_mul(2)?)?
+                    .checked_mul(size_of::<i32>())?,
+            )
         })
-        .and_then(|b| {
-            n.checked_mul(std::mem::size_of::<ValueId>())
-                .and_then(|m| b.checked_add(m))
-        })
-        .and_then(|b| c.len().checked_mul(4).and_then(|m| b.checked_add(m)))
-        .and_then(|b| b.checked_add(8))
-        .ok_or(EvalError::Condition("allocation is too large".to_string()))?;
-    if let Some(cap) = heap.limits.memory_cap_bytes {
-        let projected = heap.payload_bytes().saturating_add(bytes);
-        if projected > cap {
-            return Err(EvalError::Condition("memory limit exceeded".to_string()).into());
+        .and_then(|bytes| bytes.checked_add(n.checked_mul(size_of::<ValueId>())?))
+        .ok_or_else(too_large)?;
+    let bytes = cells
+        .checked_mul(size_of::<i32>())
+        .and_then(|x| x.checked_add(size_of::<ValueId>()))
+        .and_then(|x| x.checked_mul(n))
+        .and_then(|x| x.checked_add(scratch))
+        .and_then(|x| x.checked_add(2 * size_of::<i32>()))
+        .ok_or_else(too_large)?;
+    heap.check_allocation(bytes, 1)?;
+    if bytes > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) {
+        return Err(too_large().into());
+    }
+    let _scratch = heap.reserve_workspace(scratch)?;
+    let mut row = buffer(nr)?;
+    let mut col = buffer(nc)?;
+    row.extend_from_slice(margin(heap, rows, "invalid argument 'r'")?.0);
+    col.extend_from_slice(margin(heap, columns, "invalid argument 'c'")?.0);
+    let mut fact = buffer(nf)?;
+    for i in 0..nf {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
         }
+        fact.push(r_math::special::gamma::lgammafn_with_warnings(
+            i as f64 + 1.,
+            &mut heap.math.warnings,
+        ));
     }
-    let mut fact: Vec<f64> = Vec::new();
-    fact.try_reserve_exact(total as usize + 1)
-        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
-    fact.extend((0..=total).map(|i| {
-        r_math::special::gamma::lgammafn_with_warnings(i as f64 + 1.0, &mut heap.math.warnings)
-    }));
-    let dims = heap.alloc(RObject::Integer(vec![nrow_i32, ncol_i32]));
-    let tag = heap.alloc(RObject::Symbol {
+    let mut work = buffer(nc)?;
+    work.resize(nc, 0);
+    let mut out = buffer(n)?;
+    let dims = roots.protect(heap.alloc(RObject::Integer(vec![nr as i32, nc as i32])));
+    let tag = roots.protect(heap.alloc(RObject::Symbol {
         name: interner.intern_symbol("dim"),
         value: ValueId::UNBOUND,
         internal: ValueId::NIL,
-    });
-    let attr = heap.alloc(RObject::Pairlist {
+    }));
+    let attr = roots.protect(heap.alloc(RObject::Pairlist {
         car: dims,
         cdr: ValueId::NIL,
         tag,
-    });
-    let mut jwork: Vec<i32> = Vec::new();
-    jwork
-        .try_reserve_exact(c.len())
-        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
-    jwork.resize(c.len(), 0);
-    let mut out: Vec<ValueId> = Vec::new();
-    out.try_reserve_exact(n)
-        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+    }));
+    import_random_seed(heap, interner, caller_env)?;
     for _ in 0..n {
-        let mut matrix: Vec<i32> = Vec::new();
-        matrix
-            .try_reserve_exact(cells)
-            .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+        heap.check_numerical_limits()?;
+        let mut matrix = buffer(cells)?;
         matrix.resize(cells, 0);
         rcont2(
             &mut || heap.rng.unif(),
-            r.len(),
-            c.len(),
-            &r,
-            &c,
+            nr,
+            nc,
+            &row,
+            &col,
             total,
             &fact,
-            &mut jwork,
+            &mut work,
             &mut matrix,
         );
-        let id = heap.alloc(RObject::Integer(matrix));
-        heap.get_mut(id).expect("fresh matrix").attrib = attr;
+        let id = roots.protect(heap.alloc(RObject::Integer(matrix)));
+        heap.get_mut(id).ok_or_else(too_large)?.attrib = attr;
         out.push(id);
     }
     sync_random_seed(heap, interner, caller_env);

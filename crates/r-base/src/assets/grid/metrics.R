@@ -11,8 +11,28 @@
 }
 stringWidth <- function(string) .metricUnit(.labels(string), 14L)
 stringHeight <- function(string) .metricUnit(.labels(string), 15L)
-grobWidth <- function(x) .metricUnit(list(x), 21L)
-grobHeight <- function(x) .metricUnit(list(x), 22L)
+grobWidth <- function(x) .metricUnit(list(.metricGrob(x)), 21L)
+grobHeight <- function(x) .metricUnit(list(.metricGrob(x)), 22L)
+.metricGrob <- function(x) {
+    if (is.grob(x)) return(x)
+    if (!inherits(x, "gPath")) x <- gPath(as.character(x))
+    if (x$n != 1L) stop("'gPath' must have depth 1 in 'grobwidth/height' units")
+    x
+}
+
+.metricContext <- new.env(parent = emptyenv())
+.pathExtent <- function(path, height) {
+    name <- path$name
+    parent <- .metricContext$parent
+    item <- if (is.null(parent)) .Internal(rportGrid("grob", name))
+            else getGrob(parent, path, strict = TRUE)
+    if (is.null(item)) stop(paste0("grob '", name, "' not found"))
+    previous <- .metricContext$resolving
+    if (name %in% previous) stop("cyclic grid grob metric")
+    assign("resolving", c(previous, name), envir = .metricContext)
+    on.exit(assign("resolving", previous, envir = .metricContext))
+    .grobExtent(item, height)
+}
 
 .fontSize <- function(gp) {
     font <- .Internal(rportGrid("font"))
@@ -27,13 +47,35 @@ grobHeight <- function(x) .metricUnit(list(x), 22L)
         .pushViewport(x$vp, FALSE)
         on.exit(.popViewport(1, FALSE), add = TRUE)
     }
-    if (inherits(x, "circle")) {
-        radius <- pmin(convertWidth(x$r, "inches", TRUE), convertHeight(x$r, "inches", TRUE))
-        return(2 * radius)
-    }
-    if (inherits(x, "rect")) {
-        if (height) return(convertHeight(x$height, "inches", TRUE))
-        return(convertWidth(x$width, "inches", TRUE))
+    if (inherits(x, "gTree")) return(0)
+    if (inherits(x, "circle") || inherits(x, "rect")) {
+        # Each record denotes one bounding box, even when a grob draws
+        # several shapes. Recycle each coordinate as the drawing loop does.
+        circle <- inherits(x, "circle")
+        n <- max(length(x$x), length(x$y), if (circle) length(x$r)
+                 else max(length(x$width), length(x$height)))
+        px <- rep_len(convertX(x$x, "inches", TRUE), n)
+        py <- rep_len(convertY(x$y, "inches", TRUE), n)
+        if (circle) {
+            rx <- rep_len(convertWidth(x$r, "inches", TRUE), n)
+            ry <- rep_len(convertHeight(x$r, "inches", TRUE), n)
+            r <- pmin(abs(rx), abs(ry))
+            loc <- if (height) py else px
+            lo <- loc - r
+            hi <- loc + r
+            valid <- is.finite(px) & is.finite(py) & is.finite(r)
+        } else {
+            w <- rep_len(convertWidth(x$width, "inches", TRUE), n)
+            h <- rep_len(convertHeight(x$height, "inches", TRUE), n)
+            left <- px - w * rep_len(resolveHJust(x$just, x$hjust), n)
+            bottom <- py - h * rep_len(resolveVJust(x$just, x$vjust), n)
+            valid <- is.finite(left) & is.finite(bottom) & is.finite(w) & is.finite(h)
+            lo <- if (height) bottom else left
+            hi <- lo + if (height) h else w
+        }
+        if (!any(valid)) return(0)
+        edges <- c(lo[valid], hi[valid])
+        return(max(edges) - min(edges))
     }
     if (!inherits(x, "text")) stop("unsupported grid grob")
     count <- max(length(x$x), length(x$y))
@@ -59,9 +101,16 @@ grobHeight <- function(x) .metricUnit(list(x), 22L)
     items <- lapply(unclass(x), function(u) {
         code <- u[[3L]]
         if (code %in% c(14L, 15L)) {
-            extent <- .measureText(u[[2L]], .fontSize(NULL), code == 15L)
+            # One metric record measures the first label; a vector of records
+            # is distinct from a single character vector supplied as data.
+            label <- u[[2L]]
+            if (is.expression(label)) stop("grid plotmath metrics are unsupported")
+            if (!length(label)) stop("empty grid text metric")
+            extent <- .measureText(.labels(label[1L]), .fontSize(NULL), code == 15L)
         } else if (code %in% c(21L, 22L)) {
-            extent <- .grobExtent(u[[2L]], code == 22L)
+            item <- u[[2L]]
+            extent <- if (inherits(item, "gPath")) .pathExtent(item, code == 22L)
+                      else .grobExtent(item, code == 22L)
         } else return(u)
         list(u[[1L]] * extent, NULL, 2L)
     })

@@ -230,7 +230,7 @@ use stats_native::{
 };
 pub use stats_native::{
     arima_like_primitive, bincode_primitive, fft_c_primitive, fft_primitive, getq0_primitive,
-    kalman_fore_primitive, kalman_like_primitive, kalman_smooth_primitive, lowess_primitive,
+    kalman_fore_primitive, kalman_like_primitive, kalman_smooth_primitive, legacy_stats_closure,
     pansari_primitive, polyroot_primitive, rowsum_df_primitive, rowsum_matrix_primitive,
     stl_fit_primitive,
 };
@@ -946,7 +946,7 @@ fn call_delegated_primitive(
         RNGKIND => rngkind_primitive(heap, interner, args, caller_env),
         SOLVE_FN => solve_primitive(heap, interner, args, caller_env),
         LOESS_FN => loess_primitive(heap, interner, args, caller_env),
-        LOWESS => lowess_primitive(heap, interner, args, caller_env),
+        LOWESS => legacy_stats_closure("lowess", heap, interner, args, caller_env),
         PREDICT_FN => predict_primitive(heap, interner, args, caller_env),
         NAMES => names_primitive(heap, interner, args, caller_env),
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
@@ -1656,7 +1656,7 @@ fn call_primitive_cold(
         RNGKIND => rngkind_primitive(heap, interner, args, caller_env),
         SOLVE_FN => solve_primitive(heap, interner, args, caller_env),
         LOESS_FN => loess_primitive(heap, interner, args, caller_env),
-        LOWESS => lowess_primitive(heap, interner, args, caller_env),
+        LOWESS => legacy_stats_closure("lowess", heap, interner, args, caller_env),
         PREDICT_FN => predict_primitive(heap, interner, args, caller_env),
         NUMERIC | INTEGER_CTOR | LOGICAL_CTOR | RAW_CTOR => {
             vector_constructor(heap, interner, id, args, caller_env)
@@ -2234,6 +2234,16 @@ fn call_primitive_cold(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
+                                Some(DirectInternal::CompilerLoad) => {
+                                    return serialization::compiler_load(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::CompilerSave) => {
+                                    return serialization::compiler_save(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 Some(DirectInternal::BcVersion) => {
                                     eval_args(heap, interner, inner_args, caller_env, 0)?;
                                     return Ok(heap.alloc(RObject::Integer(vec![
@@ -2241,10 +2251,25 @@ fn call_primitive_cold(
                                     ])));
                                 }
                                 Some(DirectInternal::Compiler) => {
-                                    let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    let roots = heap.eval.eval_roots.frame();
+                                    let count = match head.as_str() {
+                                        "rportCompileExpression" => 4,
+                                        "rportCompileFunction" => 2,
+                                        _ => 1,
+                                    };
+                                    let ops = eval_args_rooted(
+                                        heap, interner, inner_args, caller_env, count, &roots,
+                                    )?;
                                     if head == "rportCompileExpression" {
-                                        return Ok(r_core::eval::jit::compile_leaf(
-                                            heap, interner, ops[0],
+                                        let optimize = first_as_integer(heap, ops[1]);
+                                        return Ok(r_core::eval::jit::compile_with_srcref(
+                                            heap,
+                                            interner,
+                                            ops[0],
+                                            ops[2],
+                                            ValueId::NIL,
+                                            optimize,
+                                            ops[3],
                                         )?
                                         .unwrap_or(ops[0]));
                                     }
@@ -2256,8 +2281,9 @@ fn call_primitive_cold(
                                         return Ok(heap.alloc(RObject::Logical(vec![old])));
                                     }
                                     if head == "rportCompileFunction" {
-                                        return r_core::eval::jit::compile_function(
-                                            heap, interner, ops[0],
+                                        let optimize = first_as_integer(heap, ops[1]);
+                                        return r_core::eval::jit::compile_function_with_options(
+                                            heap, interner, ops[0], optimize,
                                         );
                                     }
                                     let level = match heap.object(ops[0]) {
@@ -2840,7 +2866,7 @@ fn call_primitive_cold(
         }
         ADDNA => factor::addna_builtin(heap, interner, args, caller_env),
         APERM => matrix::aperm_builtin(heap, interner, args, caller_env),
-        ADDMARGINS => matrix::addmargins_builtin(heap, interner, args, caller_env),
+        ADDMARGINS => legacy_stats_closure("addmargins", heap, interner, args, caller_env),
         ASPLIT => matrix::asplit_builtin(heap, interner, args, caller_env),
         ATTACH => environment::attach_builtin(heap, interner, args, caller_env),
         DETACH => environment::detach_builtin(heap, interner, args, caller_env),
@@ -2894,7 +2920,7 @@ fn call_primitive_cold(
         DOTS_LENGTH | DOTS_NAMES | DOTS_ELT => {
             evaluation::dots_length_builtin(heap, interner, id, args, caller_env)
         }
-        DMULTINOM => stats_native::dmultinom_builtin(heap, interner, args, caller_env),
+        DMULTINOM => legacy_stats_closure("dmultinom", heap, interner, args, caller_env),
         GL => vectors::gl_builtin(heap, interner, args, caller_env),
         HEAD_FN | TAIL_FN => vectors::head_builtin(heap, interner, id, args, caller_env),
         INTERACTION => factor::interaction_builtin(heap, interner, args, caller_env),
@@ -3637,6 +3663,18 @@ fn call_primitive_cold(
                     ("stats", "port_ivset") => port_native::ivset(heap, &values),
                     ("stats", "port_nlminb") => {
                         port_native::minimize(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "lowess") => {
+                        stats_direct::smooth::lowess(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "ksmooth") => {
+                        stats_direct::smooth::ksmooth(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "rmultinom") => {
+                        stats_direct::rmultinom(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "r2dtable") => {
+                        stats_direct::r2dtable(heap, interner, &values, caller_env)
                     }
                     ("stats", "ARMAtoMA") => {
                         stats_direct::arma_to_ma(heap, interner, &values, caller_env)

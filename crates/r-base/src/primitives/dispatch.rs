@@ -1443,8 +1443,10 @@ pub fn usemethod_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let selection = heap.enter_opaque_primitive();
-    let matched = eval_matched_args(heap, interner, args, caller_env, &["generic", "object"])?;
+    let matched = {
+        let _matching = heap.enter_opaque_primitive();
+        eval_matched_args(heap, interner, args, caller_env, &["generic", "object"])?
+    };
     let generic = match matched[0] {
         Some(v) => string_operand(heap, interner, v).unwrap_or_default(),
         None => return Err(EvalError::TypeError("UseMethod requires a generic name").into()),
@@ -1468,6 +1470,15 @@ pub fn usemethod_primitive(
             _ => None,
         });
     let supplied = generic_context.map(|(_, _, supplied)| supplied);
+    // The generic name is now owned. Its activation owns the formal
+    // list and supplied promises, so forcing the implicit receiver can
+    // collect, even when the generic is print() around a long expression.
+    let roots = heap.eval.eval_roots.frame();
+    if let Some((closure, callenv, supplied)) = generic_context {
+        roots.protect(closure);
+        roots.protect(callenv);
+        roots.protect(supplied);
+    }
     let object = match matched[1] {
         Some(v) => v,
         None => {
@@ -1491,6 +1502,8 @@ pub fn usemethod_primitive(
                 ))?
         }
     };
+    roots.protect(object);
+    let selection = heap.enter_opaque_primitive();
     let classes = dispatch_classes(heap, interner, object)?;
     let mut candidates: Vec<String> = classes.clone();
     candidates.push("default".to_string());

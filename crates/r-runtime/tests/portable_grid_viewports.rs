@@ -387,3 +387,129 @@ fn text_units_follow_the_active_viewport_during_conversion_and_drawing() {
         )
         .unwrap();
 }
+
+#[test]
+fn data_units_resolve_at_draw_time_and_measure_recycled_grobs() {
+    let mut session = PureSession::new();
+    session
+        .render_with_dimensions(
+            r#"
+        library(grid)
+        grid.newpage()
+        w <- function(x) convertWidth(x, "inches", TRUE)
+        h <- function(x) convertHeight(x, "inches", TRUE)
+        u <- function(x) unit(x, "inches")
+        near <- function(x, y) isTRUE(all.equal(as.numeric(x), as.numeric(y), tolerance=1e-5))
+        sw <- unit(c(1, 2), "strwidth", list("abc", "W"))
+        sh <- unit(2, "strheight", c("hello", "next"))
+        before <- w(sw)
+        stopifnot(near(before, c(1, 2) * w(stringWidth(c("abc", "W")))),
+                  near(h(sh), 2 * h(stringHeight("hello"))))
+        pushViewport(viewport(gp=gpar(cex=2)))
+        stopifnot(near(w(sw), 2 * before))
+        popViewport()
+        r <- rectGrob(x=u(c(1, 4)), y=u(c(1, 3)), width=u(c(2, 4)), height=u(1), just="left")
+        z <- circleGrob(x=u(c(1, 4)), y=u(c(1, 3)), r=u(c(1, 2)))
+        mixed <- unit(c(1, 2, 3), c("inches", "grobheight", "grobwidth"), list(NULL, r, z))
+        stopifnot(identical(as.character(mixed), c("1inches", "2grobheight", "3grobwidth")),
+                  near(w(mixed), c(1, 6, 18)), near(w(grobWidth(r)), 7), near(h(grobHeight(z)), 5))
+        pushViewport(viewport(width=unit(.1, "grobwidth", r), height=unit(.1, "grobheight", z)))
+        stopifnot(near(w(unit(1, "npc")), .7), near(h(unit(1, "npc")), .5))
+        grid.rect(width=unit(1, "strwidth", "abc"), height=sh)
+        popViewport()
+        err <- function(x) tryCatch(x, error=conditionMessage)
+        stopifnot(identical(err(unit(1, "strwidth")), "no string supplied for 'strwidth/height' unit"),
+                  identical(err(unit(1, "grobheight")), "no 'grob' supplied for 'grobwidth/height' unit"),
+                  identical(err(unit(1, c("cm", "strwidth"), "a")), "non-NULL value supplied for plain unit"))
+    "#,
+            144,
+            72,
+        )
+        .unwrap();
+}
+
+#[test]
+fn named_grid_metrics_follow_the_page_and_immediate_parent() {
+    let mut session = PureSession::new();
+    session
+        .render_with_dimensions(
+            r#"
+        library(grid)
+        grid.newpage()
+        u <- function(x) unit(x,"inches")
+        w <- function(x) convertWidth(x,"inches",TRUE)
+        h <- function(x) convertHeight(x,"inches",TRUE)
+        err <- function(expr) tryCatch(expr,error=conditionMessage)
+        later <- grobWidth("probe")
+        stopifnot(identical(err(w(later)), "grob 'probe' not found"))
+        grid.rect(width=u(2),height=u(1),name="probe")
+        grid.rect(width=u(4),height=u(2),name="probe")
+        invisible(gc())
+        stopifnot(w(later) == 2, h(grobHeight(gPath("probe"))) == 1,
+                  w(unit(2,"grobwidth","probe")) == 4)
+        a <- rectGrob(width=u(1),name="inside")
+        b <- rectGrob(width=grobWidth("inside"),name="later")
+        grid.draw(grobTree(b,a,name="outer"))
+        stopifnot(identical(err(w(grobWidth("inside"))), "grob 'inside' not found"),
+                  identical(err(grid.draw(grobTree(b))), "grob 'inside' not found"),
+                  w(later) == 2)
+        grid.newpage()
+        grid.draw(rectGrob(width=u(3),name="probe"), recording=FALSE)
+        stopifnot(identical(err(w(later)), "grob 'probe' not found"))
+    "#,
+            432,
+            288,
+        )
+        .unwrap();
+}
+
+#[test]
+fn replay_rebuilds_named_grobs_and_records_each_step_once() {
+    let mut session = PureSession::new();
+    session
+        .render_with_dimensions(
+            r#"
+        library(grid)
+        grid.newpage()
+        pushViewport(viewport(name="panel", width=.5))
+        grid.rect(width=unit(.5,"npc"), name="first")
+        grid.rect(width=unit(2,"grobwidth","first"), name="second")
+        upViewport()
+        downViewport("panel")
+        expected <- c("page","push","draw","draw","up","down")
+        for (i in 1:3) {
+            s <- recordPlot()
+            stopifnot(identical(names(as.list(attr(s,"rport.grid.commands"))), expected))
+            grid.newpage()
+            replayPlot(s)
+            width <- convertWidth(grobWidth("second"), "inches", TRUE)
+            stopifnot(abs(width - 3) < 1e-6)
+        }
+    "#,
+            432,
+            288,
+        )
+        .unwrap();
+}
+
+#[test]
+fn viewport_only_replay_replaces_the_previous_tree() {
+    let mut session = PureSession::new();
+    session
+        .eval_output(
+            r#"
+        library(grid)
+        pdf(NULL, width=6, height=4)
+        dev.control(displaylist="enable")
+        pushViewport(viewport(name="panel", width=.5))
+        for (i in 1:3) {
+            s <- recordPlot()
+            stopifnot(identical(names(as.list(attr(s,"rport.grid.commands"))), "push"))
+            replayPlot(s)
+            width <- convertWidth(unit(1,"npc"), "inches", TRUE)
+            stopifnot(abs(width - 3) < 1e-6)
+        }
+    "#,
+        )
+        .unwrap();
+}

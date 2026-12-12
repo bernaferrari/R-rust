@@ -47,3 +47,32 @@ cat("OK\n")
         .expect("primitive arg matching probe");
     assert_eq!(output, "OK\n");
 }
+
+#[test]
+fn restart_arguments_keep_their_tags_across_cleanup_and_forwarding() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            r#"
+        f <- function(a, b) c(a, b)
+        g <- function(...) {
+            on.exit({ gc(); cat("exit\n") })
+            invokeRestart("fix", ...)
+        }
+        x <- withRestarts(g(b=list(1,2), a=list(3,4)), fix=f)
+        stopifnot(identical(x, list(3,4,1,2)))
+        y <- withRestarts(invokeRestart("first", b=3, a=7),
+            first=function(a,b) invokeRestart("second", b=a, a=b), second=f)
+        stopifnot(identical(y, c(3,7)))
+        z <- withRestarts(tryInvokeRestart("fix", b=4,8), fix=f)
+        stopifnot(identical(z,c(8,4)))
+        msg <- tryCatch(withRestarts(invokeRestart("fix", b=1, b=2), fix=f),
+                        error=conditionMessage)
+        stopifnot(identical(msg, 'formal argument "b" matched by multiple actual arguments'))
+        stopifnot(identical(withRestarts(invokeRestart("fix", a=quote(abc)),
+                                         fix=function(a) a), quote(abc)))
+    "#,
+        )
+        .expect("named restart arguments");
+    assert_eq!(output, "exit\n");
+}
