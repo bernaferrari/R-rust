@@ -60,5 +60,16 @@ probe("24", c(kappa(x),kappa(x,exact=TRUE)))
 probe("25", { z <- determinant(x); c(z$sign,as.numeric(z$modulus)) })
 set.seed(2107)
 probe("26", rcauchy(5))
-probe("27", { x <- c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9,3.8,3.1); arima(x,c(1,0,1),method="ML")$coef })
+# The ML iteration ends at slightly different coefficients in the pinned
+# arm64 macOS and x86_64 Linux builds. Check complete triples at 12 digits,
+# keeping the paired changes together rather than rounding all our probes.
+probe("27", {
+    x <- c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9,3.8,3.1)
+    fit <- arima(x,c(1,0,1),method="ML")
+    triple <- paste(sprintf("%.12g", fit$coef), collapse="|")
+    stopifnot(fit$code == 0L, triple %in% c(
+        "0.798338647141|-0.307345195455|2.54626792251",
+        "0.798338647141|-0.307345195454|2.5462679225"))
+    sprintf("%.9g", fit$coef)
+})
 probe("28", { z <- seq(-5,5,length.out=121);c(sum(dnorm(z)),sum(dt(z,5)),sum(dlogis(z))) })

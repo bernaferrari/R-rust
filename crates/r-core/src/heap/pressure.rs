@@ -150,16 +150,6 @@ impl Heap {
         Ok(next)
     }
 
-    /// Space a producer must leave for the errbuf alongside its signal.
-    /// A shared buffer must survive even when the next message is shorter.
-    pub fn error_message_growth(&self, len: usize) -> usize {
-        if matches!(self.arena.uncaught, Uncaught::Shared) {
-            len
-        } else {
-            len.saturating_sub(self.arena.err_message.capacity())
-        }
-    }
-
     /// Non-slot diagnostics belong to this arena through collection and
     /// unwind. A later caught error must not overwrite shared storage.
     pub fn retain_error_message(&mut self, bytes: &[u8]) -> Result<(), EvalError> {

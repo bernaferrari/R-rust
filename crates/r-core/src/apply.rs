@@ -1113,6 +1113,8 @@ fn trycatch_extent(
             if handlers.iter().any(|entry| entry.exit == Some(id)) =>
         {
             heap.conditions.error_call = ValueId::NIL;
+            heap.conditions.error_traceback = Default::default();
+            heap.conditions.error_before_entry = false;
             let handler = handlers
                 .iter()
                 .find(|entry| entry.exit == Some(id))

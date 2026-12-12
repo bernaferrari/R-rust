@@ -537,15 +537,39 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeProject() {
-        projects.clearProject()
-        _state.update {
-            it.copy(
-                projectName = null,
-                projectTreeUri = null,
-                projectRoot = null,
-                projectFiles = emptyList(),
-                status = "Project closed",
-            )
+        if (_state.value.isRunning || _state.value.projectRoot == null) return
+        switchProjectDirectory(null)
+    }
+
+    // Reset creates a session at the app root. Close must return there before
+    // forgetting the active project. Never publish a stale session's result.
+    private fun switchProjectDirectory(root: String?) {
+        val candidate = session
+        _state.update { it.copy(isRunning = true, errorMessage = null) }
+        scope.launch {
+            try {
+                setProjectDirectory(candidate, root)
+                if (candidate !== session) return@launch
+                if (root == null) projects.clearProject()
+                _state.update { state ->
+                    val next = if (root == null) state.withoutProject() else state
+                    next.copy(isRunning = false, status = if (root == null) "Project closed" else "Session reset")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (candidate !== session) return@launch
+                // On reset the new session is still at the app root. Keep
+                // the persisted URI for a later retry, not a stale UI root.
+                if (root != null) _state.update { it.withoutProject() }
+                markError(error.message ?: error.javaClass.simpleName)
+            }
+        }
+    }
+
+    private suspend fun setProjectDirectory(candidate: RSession, root: String?) {
+        withContext(Dispatchers.IO) {
+            candidate.evalResult(projectDirectoryCommand(root, context.filesDir.absolutePath))
         }
     }
 
@@ -1011,6 +1035,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 status = "Session reset",
             )
         }
+        _state.value.projectRoot?.let { switchProjectDirectory(it) }
         refreshEnvironment()
         refreshPackages()
     }
@@ -1071,9 +1096,9 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun activateProject(project: WorkspaceProject) {
-        withContext(Dispatchers.IO) {
-            session.evalResult("setwd(\"${escapeRString(project.localRoot)}\")")
-        }
+        val candidate = session
+        setProjectDirectory(candidate, project.localRoot)
+        if (candidate !== session) return
         _state.update {
             it.copy(
                 projectName = project.name,
@@ -1449,6 +1474,12 @@ private fun safeName(name: String): String {
     val prefixed = if (cleaned.firstOrNull()?.isLetter() == true || cleaned.startsWith(".")) cleaned else "data_$cleaned"
     return prefixed.ifBlank { "imported_csv" }
 }
+
+internal fun RStudioUiState.withoutProject(): RStudioUiState =
+    copy(projectName = null, projectTreeUri = null, projectRoot = null, projectFiles = emptyList())
+
+internal fun projectDirectoryCommand(projectRoot: String?, appFilesDir: String): String =
+    "base::setwd(\"${escapeRString(projectRoot ?: appFilesDir)}\")"
 
 private fun escapeRString(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")

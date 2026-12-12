@@ -12,6 +12,29 @@ class EditorStateTransitionsTest {
     private val second = EditorDocument("b", "b.R", "b <- 1", "content://b", "/b.R")
 
     @Test
+    fun sessionResetReselectsMirrorAndClosingProjectRestoresAppRootWithoutLosingDrafts() {
+        val active = RStudioUiState(
+            projectName = "Example",
+            projectTreeUri = "content://example",
+            projectRoot = "/files/projects/example",
+            projectFiles = listOf(ProjectFile("content://a", "a.R", "a.R", "/a.R", null, false, 1)),
+            documents = listOf(first.copy(isDirty = true), second),
+            activeDocumentId = first.id,
+            isDirty = true,
+        )
+        assertEquals("base::setwd(\"/files/projects/example\")", projectDirectoryCommand(active.projectRoot, "/files"))
+        val closed = active.withoutProject()
+        assertEquals("base::setwd(\"/files\")", projectDirectoryCommand(closed.projectRoot, "/files"))
+        assertNull(closed.projectName)
+        assertNull(closed.projectTreeUri)
+        assertNull(closed.projectRoot)
+        assertTrue(closed.projectFiles.isEmpty())
+        assertEquals(active.documents, closed.documents)
+        assertEquals(first.id, closed.activeDocumentId)
+        assertTrue(closed.isDirty)
+    }
+
+    @Test
     fun invalidPersistedActiveIdFallsBackConsistently() {
         val restored = restoredEditorState(listOf(first, second), "missing", listOf("x"), null)
 

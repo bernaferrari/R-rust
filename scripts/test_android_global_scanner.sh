@@ -120,4 +120,5 @@ if check > "$fixture/output" 2>&1 || ! rg -q 'source symlink requires review' "$
     echo 'Scanner followed a crate source root outside the inventory' >&2; exit 1
 fi
 python3 scripts/test_android_linked_globals.py
+python3 scripts/test_android_mir_globals.py
 printf 'Android global declaration scanner coverage passed.\n'

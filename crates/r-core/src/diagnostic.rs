@@ -59,6 +59,7 @@ pub fn checked_message(
     let mut text = String::new();
     text.try_reserve_exact(len)
         .map_err(|_| crate::eval::EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(text.capacity(), 1)?;
     for part in parts {
         text.push_str(part);
     }

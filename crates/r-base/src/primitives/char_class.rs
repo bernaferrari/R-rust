@@ -32,14 +32,14 @@ fn invalid_class(heap: &mut Heap, interner: &mut SymbolInterner, id: InternedStr
         ],
         limit,
     );
-    let len = parts.iter().map(|s| s.len()).sum::<usize>();
-    // The signal and the session's errbuf coexist while handlers run.
-    let growth = heap.error_message_growth(len);
-    if let Err(err) = heap.check_allocation(len + growth, 1) {
-        return err;
-    }
     let message = match r_core::diagnostic::checked_message(heap, parts) {
         Ok(text) => text,
+        Err(error) => return error,
+    };
+    // Keep the signal's actual allocation admitted while the errbuf
+    // acquires its own copy (or reuses its existing backing).
+    let _source = match heap.reserve_diagnostic(message.capacity()) {
+        Ok(charge) => charge,
         Err(error) => return error,
     };
     if let Err(error) = heap.retain_error_message(message.as_bytes()) {

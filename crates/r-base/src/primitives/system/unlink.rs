@@ -204,6 +204,7 @@ fn remove_one(heap: &mut Heap, path: &str, recursive: bool, dir_only: bool) -> i
     };
     if policy.is_some_and(|p| {
         Path::new(&p.virtual_root).starts_with(target)
+            || Path::new(p.working_directory()).starts_with(target)
             || p.allowed_roots
                 .iter()
                 .any(|root| Path::new(root).starts_with(target))

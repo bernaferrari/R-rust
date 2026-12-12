@@ -7,8 +7,7 @@ sessionized, so each discovered declaration must be classified in
 allowlist was removed; it never approved individual declarations.
 
 Every reviewed declaration records its source file's SHA-256; editing that file
-invalidates its classifications until reviewed again. This does not track changes
-in external type definitions or macro expansions.
+invalidates its classifications until reviewed again. The source pass alone cannot observe external type definitions or macro expansion.
 
 This check verifies that declarations are inventoried. A passing inventory does
 not approve `sessionize` or `platform-replace` entries as safe. The active interpreter owns
@@ -66,6 +65,44 @@ scripts/check_android_globals.sh
 If a new mutable global appears, classify that declaration in the TSV and either move it into
 session state, gate it out of Android, or document why it is immutable/test-only.
 
+## Compiler inventory
+
+Run `scripts/android_artifact_size.sh --check` with the Android NDK installed.
+The arm64 release build used by the release gate and artifact bundle emits
+MIR alongside ordinary Rust outputs for workspace libraries. Cargo's JSON
+artifact messages select the exact units. Each MIR and library must share a
+rustc dep-info rule input list. Their combined local Rust sources must equal
+the final Cargo graph. The checker rejects missing units, duplicate artifacts,
+unexpected inputs and unsupported production targets.
+
+Rustc emits static initializers after resolving modules, expanding macros and
+selecting conditional code. The checker compares each static's mutability
+and resolved storage type with `docs/android-platform-global-types.tsv`.
+Changing an imported alias to a different storage type therefore requires
+review even if its declaration file did not change. Rustc can abbreviate
+paths, so a suffix must identify exactly one approved declaration in its
+crate. Unknown, duplicated, missing, ambiguous or retyped statics fail.
+Only the three runtime allow policies can satisfy a production declaration.
+A pending migration or test classification does not approve a runtime static.
+The checksum-pinned UniFFI macros also emit interface metadata. Each metadata
+array must be immutable `[u8; N]` with a read-only exported symbol of exactly
+`N` bytes. The callback pointer still requires its own reviewed type.
+
+Review type changes in the generated MIR and the declaration's source and
+dependencies. Update the corresponding type and declaration entries only
+after review. Run `scripts/test_android_global_scanner.sh` for isolated
+controls, including a proc macro generated in a temporary directory.
+
+MIR text is a compiler diagnostic format. Unsupported headers and malformed
+static records are errors. A toolchain update can require a parser or type
+inventory change. This check trusts the compiler, Cargo build cache, dependency
+lock and local build environment. It covers the workspace libraries of the
+arm64 release configuration. It does not inspect arbitrary C code, vendored
+implementations, dependency internals or the contents of an unchanged named
+struct. A storage type cannot establish whether its callers preserve session
+isolation. Test concurrent sessions and review changes to the implementations
+of shared resources separately.
+
 ## Linked globals diagnostic
 
 After building the unstripped Android library, run the following with the NDK
@@ -82,7 +119,7 @@ names. It reports unclassified named data even when no macro invocation
 contains a literal `static`. Run the source check first to validate every
 manifest row, including declarations absent from this configuration.
 
-This diagnostic runs separately from release approval. It covers named
+Running this diagnostic without Cargo compiler evidence checks linked data only. It covers named
 `r_*` symbols retained by the linker. It cannot establish the absence of
 anonymous, stripped, optimized-out, renamed or third-party state. The
 dep-info check covers local Rust source paths reported by Cargo and excludes

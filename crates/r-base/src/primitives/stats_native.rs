@@ -991,15 +991,16 @@ pub(super) fn named_list_element(
     value: ValueId,
     name: &str,
 ) -> Option<ValueId> {
-    let items = match heap.object(value) {
-        Some(RObject::List(items)) => items.clone(),
-        _ => return None,
+    let RObject::List(items) = heap.object(value)? else {
+        return None;
     };
     let names_value = get_attrib(heap, interner, value, "names")?;
-    let names = string_vec(heap, interner, names_value);
+    let RObject::String(names) = heap.object(names_value)? else {
+        return None;
+    };
     names
         .iter()
-        .position(|candidate| candidate == name)
+        .position(|&candidate| interner.string_text(candidate) == name)
         .and_then(|index| items.get(index).copied())
 }
 

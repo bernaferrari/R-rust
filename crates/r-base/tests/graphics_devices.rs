@@ -163,3 +163,36 @@ fn scene_overflow_is_recoverable_without_a_truncated_page() {
         .unwrap();
     assert!(!session.heap.graphics.scene().operations().is_empty());
 }
+
+#[test]
+fn ask_new_page_shares_per_device_state_with_par() {
+    let mut session = Session::new();
+    session.eval_script(r#"
+        graphics.off()
+        options(device=function(...) pdf(NULL),device.ask.default=FALSE)
+        ask <- grDevices::devAskNewPage
+        stopifnot(identical(withVisible(ask()),list(value=FALSE,visible=TRUE)),
+                  dev.cur()>1L, identical(withVisible(ask(TRUE)),list(value=FALSE,visible=FALSE)),
+                  par("ask"))
+        a <- dev.cur()
+        pdf(NULL)
+        stopifnot(!ask(), !ask("T"), ask(), ask(0), !par("ask"))
+        for (x in list(NA,logical(),"wat",list(TRUE))) {
+          stopifnot(identical(tryCatch(ask(x),error=conditionMessage),"invalid 'ask' argument"), !ask())
+        }
+        stopifnot(!ask(1:2), ask(1i), ask(as.raw(0)), !ask())
+        invisible(dev.off())
+        stopifnot(identical(dev.cur(),a), ask())
+        invisible(par(ask=FALSE))
+        stopifnot(!ask())
+        options(device.ask.default=TRUE)
+        pdf(NULL)
+        stopifnot(ask(), par("ask"))
+        invisible(dev.off())
+        stopifnot(!ask())
+        options(device.ask.default=NA)
+        msg <- tryCatch(pdf(NULL),warning=conditionMessage)
+        stopifnot(identical(msg,'invalid value for "device.ask.default", using FALSE'))
+        graphics.off()
+    "#).unwrap();
+}

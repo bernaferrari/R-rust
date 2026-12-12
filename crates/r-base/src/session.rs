@@ -23,6 +23,13 @@ struct ProjectedError {
 }
 
 impl ProjectedError {
+    fn literal(text: &'static str) -> Self {
+        Self {
+            text: std::borrow::Cow::Borrowed(text),
+            _charge: None,
+        }
+    }
+
     fn denied(heap: &mut Heap) -> Self {
         heap.deny_uncaught_error();
         Self {
@@ -56,12 +63,109 @@ impl std::fmt::Display for SessionError {
     }
 }
 
+// Return an admitted source buffer by move whenever possible. Only the
+// formatted and escaped cases need additional storage alongside the source.
+fn project_signal(
+    heap: &mut Heap,
+    signal: RSignal,
+    source: Option<r_core::heap::DiagnosticCharge>,
+) -> ProjectedError {
+    use r_core::diagnostic::{
+        checked_escape_diagnostic_bytes, checked_message, missing_argument, unbound_function,
+        unbound_variable,
+    };
+    use std::borrow::Cow;
+    let transfer = |text| ProjectedError {
+        text: Cow::Owned(text),
+        _charge: source,
+    };
+    let rendered = match signal {
+        RSignal::Error(EvalError::Condition(text)) => return transfer(text),
+        RSignal::Error(EvalError::ByteCondition(bytes)) => match String::from_utf8(bytes) {
+            Ok(text) => return transfer(text),
+            Err(error) => checked_escape_diagnostic_bytes(heap, error.as_bytes()),
+        },
+        RSignal::Error(EvalError::UnboundVariable(name)) => {
+            checked_message(heap, unbound_variable(&name))
+        }
+        RSignal::Error(EvalError::UnboundFunction(name)) => {
+            checked_message(heap, unbound_function(&name))
+        }
+        RSignal::Error(EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name)) => {
+            checked_message(heap, missing_argument(&name))
+        }
+        RSignal::Error(EvalError::UnsupportedForm(form)) => {
+            checked_message(heap, ["unsupported form: ", form, ""])
+        }
+        RSignal::Error(EvalError::TypeError(text)) => return ProjectedError::literal(text),
+        other => Ok(render_eval_error(&other)),
+    };
+    rendered
+        .and_then(|text| {
+            let charge = heap.reserve_diagnostic(text.capacity())?;
+            Ok(ProjectedError::owned(text, charge))
+        })
+        .unwrap_or_else(|_| ProjectedError::literal("memory limit exceeded"))
+}
+
+#[derive(Default)]
+struct FinalizerErrors {
+    lines: Vec<ProjectedError>,
+    storage: Option<r_core::heap::DiagnosticCharge>,
+    denied: usize,
+}
+
+impl FinalizerErrors {
+    // At most one error per queued finalizer. Reserve lazily, so successful
+    // drains never allocate a diagnostic table. Failure cannot stop cleanup.
+    fn admit_table(&mut self, heap: &mut Heap, count: usize) -> Result<(), EvalError> {
+        heap.check_allocation(count, size_of::<ProjectedError>())?;
+        let mut lines = Vec::new();
+        lines
+            .try_reserve_exact(count)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        let charge = heap.reserve_diagnostic(lines.capacity() * size_of::<ProjectedError>())?;
+        self.lines = lines;
+        self.storage = Some(charge);
+        Ok(())
+    }
+
+    fn record(&mut self, heap: &mut Heap, count: usize, signal: RSignal) {
+        let mut outcome = Err(signal);
+        let source = heap.hold_pending_error(&mut outcome);
+        if self.denied != 0 || (self.storage.is_none() && self.admit_table(heap, count).is_err()) {
+            self.denied += 1;
+            return;
+        }
+        let message = project_signal(heap, outcome.expect_err("finalizer failed"), source);
+        let line = r_core::diagnostic::checked_message(
+            heap,
+            ["Error in finalizer: ", &message.text, "\n"],
+        )
+        .and_then(|text| {
+            let charge = heap.reserve_diagnostic(text.capacity())?;
+            Ok(ProjectedError::owned(text, charge))
+        })
+        .unwrap_or_else(|_| ProjectedError::literal(Self::DENIED));
+        self.lines.push(line);
+    }
+
+    const DENIED: &'static str = "Error in finalizer: memory limit exceeded\n";
+
+    fn lines(&self) -> impl Iterator<Item = &str> {
+        self.lines
+            .iter()
+            .map(|line| line.text.as_ref())
+            .chain(std::iter::repeat_n(Self::DENIED, self.denied))
+    }
+}
+
 /// The nonfatal diagnostics one boundary finalizer drain produced. Output
 /// written by the finalizers themselves stays in the heap output buffer;
 /// these are the channels GNU separates from user output.
 #[derive(Default)]
 struct FinalizerDrain {
-    errors: Vec<String>,
+    errors: FinalizerErrors,
     warnings: Option<String>,
 }
 
@@ -203,9 +307,8 @@ impl Session {
         // An error that reached the top level leaves no raising call
         // behind — the channel belongs to the error in flight only.
         self.heap.conditions.error_call = r_core::id::ValueId::NIL;
-        self.heap.conditions.error_traceback.clear();
+        self.heap.conditions.error_traceback = Default::default();
         self.heap.conditions.error_before_entry = false;
-        self.heap.conditions.error_traceback_calls.clear();
         let pressured = self.heap.gc_pressure() || self.heap.arena.gc_requested;
         self.heap.arena.gc_requested = false;
         let capped =
@@ -294,7 +397,8 @@ impl Session {
             drain_roots.protect(*key);
         }
 
-        let mut errors = Vec::new();
+        let mut errors = FinalizerErrors::default();
+        let count = records.len();
         for (_weakref, finalizer, key) in records {
             let closure = match self.heap.object(finalizer) {
                 Some(r_core::object::RObject::Closure { formals, body, env }) => {
@@ -327,7 +431,10 @@ impl Session {
                 // not abort the originating statement, and later finalizers
                 // still run. The pure session records the contained error
                 // for the caller's nonfatal diagnostic channel.
-                errors.push(render_eval_error(&signal));
+                errors.record(&mut self.heap, count, signal);
+                self.heap.conditions.error_call = ValueId::NIL;
+                self.heap.conditions.error_traceback = Default::default();
+                self.heap.conditions.error_before_entry = false;
             }
         }
         drop(drain_roots);
@@ -364,11 +471,8 @@ impl Session {
     /// finalizer warnings, matching GNU's observed stderr ordering.
     fn drain_finalizers_into_output(&mut self) {
         let drain = self.drain_pending_finalizers();
-        for error in drain.errors {
-            self.heap
-                .io
-                .output
-                .push_str(&format!("Error in finalizer: {error}\n"));
+        for line in drain.errors.lines() {
+            self.heap.io.output.push_str(line);
         }
         if let Some(warnings) = drain.warnings {
             self.heap.io.output.push_str(&warnings);
@@ -400,9 +504,8 @@ impl Session {
     fn drain_finalizers_into_full(&mut self, full: &mut FullEval) {
         let drain = self.drain_pending_finalizers();
         append_capture_to_full(full, self.take_output_capture());
-        for error in drain.errors {
-            let line = format!("Error in finalizer: {error}\n");
-            full.append_diagnostic(&line, &mut self.heap.io);
+        for line in drain.errors.lines() {
+            full.append_diagnostic(line, &mut self.heap.io);
         }
         if let Some(warnings) = drain.warnings {
             full.append_diagnostic(&warnings, &mut self.heap.io);
@@ -476,6 +579,9 @@ impl Session {
             checked_message, missing_argument, unbound_function, unbound_variable,
         };
         use std::borrow::Cow;
+        if self.heap.conditions.error_traceback.denied() {
+            return Err(EvalError::TypeError("memory limit exceeded"));
+        }
         let message_bytes: Cow<'_, [u8]> = match signal {
             RSignal::Error(EvalError::ByteCondition(bytes)) => Cow::Borrowed(bytes),
             RSignal::Error(EvalError::Condition(text)) => Cow::Borrowed(text.as_bytes()),
@@ -535,7 +641,23 @@ impl Session {
         let deparsed = if bare {
             String::new()
         } else {
-            r_core::print::deparse(&self.heap, &self.interner, call)
+            // A denied call rendering must follow the same memory fallback
+            // as a denied message. Preserve the conventional ellipsis for
+            // recursive or otherwise unprintable calls.
+            match r_core::print::try_deparse_with_control(
+                &self.heap,
+                &self.interner,
+                call,
+                r_core::print::DEFAULT_DEPARSE_OPTS,
+            ) {
+                Ok(text) => text,
+                Err(
+                    error @ EvalError::TypeError(
+                        "memory limit exceeded" | "allocation is too large",
+                    ),
+                ) => return Err(error),
+                Err(_) => "...".into(),
+            }
         };
         let call_charge = self.heap.reserve_diagnostic(deparsed.capacity())?;
         let dcall_text = deparsed.split('\n').next().unwrap_or("");
@@ -573,19 +695,12 @@ impl Session {
                 .unwrap_or("")
         });
         let traceback = &self.heap.conditions.error_traceback;
+        let heads = || traceback.names(&self.interner);
         let append_head = !self.heap.conditions.error_before_entry
             && !error_head.is_empty()
-            && traceback.last().map(String::as_str) != Some(error_head)
-            && !self
-                .heap
-                .conditions
-                .error_traceback_calls
-                .iter()
-                .any(|&(frame, _)| frame == call);
-        let trace = !bare
-            && show_calls
-            && !traceback.is_empty()
-            && !(traceback.len() == 1 && traceback[0] == error_head);
+            && heads().next_back() != Some(error_head)
+            && !traceback.calls().any(|(frame, _)| frame == call);
+        let trace = !bare && show_calls && heads().next().is_some() && !heads().eq([error_head]);
         // Count and write exactly the same pieces. In particular, never
         // clone the entire traceback or allocate a joined copy of it.
         let emit = |write: &mut dyn FnMut(&[u8])| {
@@ -605,7 +720,7 @@ impl Session {
             }
             if trace {
                 write(b"Calls: ");
-                for (i, entry) in traceback.iter().enumerate() {
+                for (i, entry) in heads().enumerate() {
                     if i > 0 {
                         write(b" -> ");
                     }
@@ -661,7 +776,7 @@ impl Session {
         let Some(base) = self.heap.packages.base_env_id else {
             return;
         };
-        let len = self.heap.conditions.error_traceback_calls.len();
+        let len = self.heap.conditions.error_traceback.calls().count();
         if len == 0
             || self
                 .heap
@@ -680,7 +795,7 @@ impl Session {
         else {
             return;
         };
-        entries.extend_from_slice(&self.heap.conditions.error_traceback_calls);
+        entries.extend(self.heap.conditions.error_traceback.calls());
         if let Ok(tb) = crate::primitives::build_traceback_pairlist(
             &mut self.heap,
             &mut self.interner,
@@ -1061,7 +1176,7 @@ impl Session {
         full: &mut FullEval,
         signal: &RSignal,
         pending: &[ValueId],
-    ) -> String {
+    ) -> ProjectedError {
         let composed = self.compose_uncaught_error(signal);
         let _ = self.boundary_maintenance(ValueId::NIL, pending);
         append_capture_to_full(full, self.take_output_capture());
@@ -1076,7 +1191,7 @@ impl Session {
             let block = format_warning_block(&warnings, self.heap.warning_limit());
             full.append_diagnostic(&block, &mut self.heap.io);
         }
-        composed.text.into_owned()
+        composed
     }
 
     /// Evaluate R source into the comprehensive result the host facade
@@ -1155,7 +1270,7 @@ impl Session {
                         if self.catch_script_errors_enabled() {
                             continue;
                         }
-                        full.error = Some(composed);
+                        full.error = Some(composed.text.into_owned());
                         return full;
                     }
                     append_capture_to_full(&mut full, self.take_output_capture());
@@ -1176,7 +1291,7 @@ impl Session {
                     full.visible = visible;
                 }
                 Err(signal) => {
-                    let (signal, _source) = self.hold_uncaught(signal);
+                    let (signal, source) = self.hold_uncaught(signal);
                     self.report_statement_error(&mut full, &signal, &script.initial);
                     // GNU's non-interactive REPL jumps back to top level after
                     // rendering the error. catch.script.errors=TRUE keeps the
@@ -1187,14 +1302,11 @@ impl Session {
                     }
                     // Transfer owned text to the caller. The session only
                     // retains the independently admitted diagnostic above.
-                    full.error = Some(match signal {
-                        RSignal::Error(EvalError::Condition(text)) => text,
-                        RSignal::Error(EvalError::ByteCondition(bytes)) => String::from_utf8(bytes)
-                            .unwrap_or_else(|error| {
-                                r_core::diagnostic::escape_diagnostic_bytes(error.as_bytes())
-                            }),
-                        other => render_eval_error(&other),
-                    });
+                    full.error = Some(
+                        project_signal(&mut self.heap, signal, source)
+                            .text
+                            .into_owned(),
+                    );
                     return full;
                 }
             }
@@ -6598,6 +6710,73 @@ mod projected_error_tests {
         drop(source);
         assert_eq!(session.heap.payload_bytes(), held - display.len() - 3);
         assert_eq!(session.uncaught_error_text(), Some(display));
+    }
+
+    #[test]
+    fn denied_call_rendering_reports_memory_limit_and_recovers() {
+        let mut session = Session::new();
+        let input = format!("f(\"{}\")", "x".repeat(2048));
+        let call =
+            parse_native_expressions(&input, &mut session.heap, &mut session.interner).unwrap()[0];
+        session.heap.conditions.error_call = call;
+        let base = session.heap.payload_bytes();
+        session.heap.limits.memory_cap_bytes = Some(base + 256);
+        let signal = RSignal::Error(EvalError::TypeError("problem"));
+        let failure = session.compose_uncaught_error(&signal);
+        assert_eq!(failure.text, "Error: memory limit exceeded\n");
+        assert_eq!(session.heap.payload_bytes(), base);
+        assert!(!session.heap.limits.memory_cap_tripped);
+        session.heap.limits.memory_cap_bytes = None;
+        let recovered = session.compose_uncaught_error(&signal);
+        assert!(recovered.text.starts_with("Error in f("));
+        assert!(recovered.text.ends_with("problem\n"));
+    }
+
+    #[test]
+    fn host_escape_checks_the_raw_buffer_and_returned_projection_together() {
+        let mut session = Session::new();
+        let base = session.heap.payload_bytes();
+        for (available, expected) in [(9, "memory limit exceeded"), (10, "\\xff\\xff")] {
+            session.heap.limits.memory_cap_bytes = Some(base + available);
+            let (signal, source) =
+                session.hold_uncaught(EvalError::ByteCondition(vec![255, 255]).into());
+            let projected = project_signal(&mut session.heap, signal, source);
+            assert_eq!(projected.text, expected);
+            assert_eq!(
+                session.heap.payload_bytes(),
+                base + if available == 10 { 8 } else { 0 }
+            );
+            drop(projected);
+            assert_eq!(session.heap.payload_bytes(), base);
+        }
+    }
+
+    #[test]
+    fn finalizer_diagnostic_and_table_survive_gc_or_report_denial_without_storage() {
+        let mut session = Session::new();
+        let mut errors = FinalizerErrors::default();
+        let base = session.heap.payload_bytes();
+        session.heap.limits.memory_cap_bytes = Some(base);
+        for _ in 0..2 {
+            errors.record(&mut session.heap, 2, EvalError::TypeError("failed").into());
+        }
+        assert!(errors.lines().eq([FinalizerErrors::DENIED; 2]));
+        assert_eq!(session.heap.payload_bytes(), base);
+        assert!(!session.heap.limits.memory_cap_tripped);
+        let mut errors = FinalizerErrors::default();
+        session.heap.limits.memory_cap_bytes = Some(base + 4096);
+        errors.record(
+            &mut session.heap,
+            1,
+            EvalError::Condition("failed".into()).into(),
+        );
+        session.boundary_maintenance(ValueId::NIL, &[]).unwrap();
+        assert!(errors.lines().eq(["Error in finalizer: failed\n"]));
+        let cost =
+            errors.lines.capacity() * size_of::<ProjectedError>() + errors.lines[0].text.len();
+        let held = session.heap.payload_bytes();
+        drop(errors);
+        assert_eq!(session.heap.payload_bytes(), held - cost);
     }
 
     #[test]

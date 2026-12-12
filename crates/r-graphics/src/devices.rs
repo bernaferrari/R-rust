@@ -108,6 +108,59 @@ pub fn device_capabilities(
     Ok(heap.alloc(RObject::List(fields)))
 }
 
+// The device's ask flag is shared with par("ask"). A newly opened
+// device snapshots the option once. Switching back to a banked device
+// restores its own flag instead of re-reading the session option.
+fn set_ask(heap: &mut Heap, ask: bool) -> Result<(), RSignal> {
+    use r_core::graphics::layout::ParValue;
+    heap.graphics
+        .apply("ask", &ParValue::Logical(vec![i32::from(ask)]))
+        .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
+    Ok(())
+}
+
+fn initialize_device(heap: &mut Heap, interner: &mut SymbolInterner) -> Result<(), RSignal> {
+    sync_device_bindings(heap, interner);
+    if let Some((_, value)) = heap
+        .eval
+        .options
+        .iter()
+        .find(|(key, _)| key == "device.ask.default")
+    {
+        let ask = r_core::prim::scalar_as_logical(heap, interner, *value);
+        if ask == r_core::object::NA_INTEGER {
+            crate::par_specify::warn(
+                heap,
+                r#"invalid value for "device.ask.default", using FALSE"#.to_owned(),
+            );
+        } else if ask != 0 {
+            set_ask(heap, true)?;
+        }
+    }
+    Ok(())
+}
+
+/// grDevices/src/stubs.c devAskNewPage. Resolve the current device after
+/// forcing the argument, which can itself switch or close devices.
+pub fn dev_ask_new_page(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    ask: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    ensure_page_device(heap, interner, caller_env)?;
+    let old = heap.graphics.logical_override("ask");
+    if ask != ValueId::NIL {
+        let value = r_core::prim::scalar_as_logical(heap, interner, ask);
+        if value == r_core::object::NA_INTEGER {
+            return Err(EvalError::TypeError("invalid 'ask' argument").into());
+        }
+        set_ask(heap, value != 0)?;
+    }
+    heap.eval.visible = ask == ValueId::NIL;
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(old)])))
+}
+
 /// Activate the session surface for the portable default. Explicit
 /// device options retain their own startup and failure semantics.
 pub(crate) fn ensure_page_device(
@@ -135,7 +188,7 @@ pub(crate) fn ensure_page_device(
     let Some(value) = value.filter(|value| Some(*value) != portable) else {
         check_device_binding(heap, interner)?;
         heap.graphics.activate_default_surface();
-        sync_device_bindings(heap, interner);
+        initialize_device(heap, interner)?;
         return Ok(());
     };
     let invalid =
@@ -240,7 +293,7 @@ pub fn svg_primitive(
         height_in * 72.0,
         r_core::graphics::state::DeviceKind::Svg,
     );
-    sync_device_bindings(heap, interner);
+    initialize_device(heap, interner)?;
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -288,7 +341,7 @@ pub fn png_primitive(
         height,
         r_core::graphics::state::DeviceKind::Png,
     );
-    sync_device_bindings(heap, interner);
+    initialize_device(heap, interner)?;
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -461,7 +514,7 @@ fn open_pdf(
     heap.graphics
         .layout
         .set_pdf_region(left, bottom, width * 72.0, height * 72.0);
-    sync_device_bindings(heap, interner);
+    initialize_device(heap, interner)?;
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -711,7 +764,7 @@ fn open_postscript(
             title,
         },
     );
-    sync_device_bindings(heap, interner);
+    initialize_device(heap, interner)?;
     heap.graphics.set_device_pointsize(ps_pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)

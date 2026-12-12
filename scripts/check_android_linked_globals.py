@@ -10,6 +10,10 @@ import subprocess
 import sys
 import tomllib
 
+from android_mir_globals import (
+    check_declarations, compiler_units, immutable_metadata, reviewed_types, rule_output,
+)
+
 
 # Cargo.lock identities for the reviewed callback generator and pointer storage.
 UNIFFI = {
@@ -30,11 +34,12 @@ def source_graph(root, artifact, depfile):
     output, sep, deps = depfile.read_text().strip().partition(": ")
     if not sep or "\n" in deps:
         raise ValueError("unexpected Cargo dep-info rule for this artifact")
-    if shlex.split(output) != [str(artifact)]:
+    declared = rule_output(output)
+    if declared != artifact:
         # Cargo emits a single transitive rule for a target with both
         # crate types. Verify rustc emitted both files in the same unit.
         sibling = artifact.with_suffix(".rlib")
-        if shlex.split(output) != [str(sibling)] or artifact.suffix != ".so":
+        if declared != sibling or artifact.suffix != ".so":
             raise ValueError("unexpected Cargo dep-info rule for this artifact")
         unit = artifact.parent / "deps"
         rules = (unit / "r_uniffi.d").read_text().splitlines()
@@ -46,7 +51,7 @@ def source_graph(root, artifact, depfile):
             matches = []
             for line in rules:
                 lhs, separator, rhs = line.partition(": ")
-                if separator and shlex.split(lhs) == [str(built)]:
+                if separator and rule_output(lhs) == built:
                     matches.append(rhs)
             if len(matches) != 1 or not matches[0]:
                 raise ValueError(f"missing compiler rule for {file.name}")
@@ -55,9 +60,15 @@ def source_graph(root, artifact, depfile):
             raise ValueError("different compiler inputs for the two crate types")
     sources = set()
     for raw in shlex.split(deps):
-        path = (root / raw).resolve(strict=True)
+        # Cargo also lists build-script watch paths, including deleted
+        # non-Rust assets. Only Rust inputs must resolve to scanned source.
+        path = (root / raw).resolve(strict=raw.endswith(".rs"))
         if path.suffix != ".rs":
+            if raw.endswith(".rs"):
+                raise ValueError(f"unexpected Rust input alias: {raw}")
             continue
+        if not path.is_file():
+            raise ValueError(f"missing Rust input: {path}")
         relative = path.relative_to(root)
         if relative.parts[0] == "vendor":
             continue  # Separate third-party policy.
@@ -91,7 +102,10 @@ def identities(root, sources, manifest):
         # #[path = "tztables.rs"] mod tables in strptime.rs.
         if path == "crates/r-base/src/tztables.rs":
             module = ["strptime", "tables"]
-        approved.add("::".join([package.replace("-", "_"), *module, name.split("@")[0]]))
+        identity = "::".join([package.replace("-", "_"), *module, name.split("@")[0]])
+        if identity in approved:
+            raise ValueError(f"ambiguous production declaration: {identity}")
+        approved.add(identity)
     return approved
 
 
@@ -122,6 +136,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path)
     parser.add_argument("--nm", default="llvm-nm")
+    parser.add_argument("--compiler-artifacts", type=Path,
+                        help="also require post-expansion Android compiler evidence")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     artifact = args.artifact.resolve(strict=True)
@@ -132,7 +148,18 @@ def main():
         [args.nm, "--format=posix", "--demangle", "--defined-only", artifact],
         text=True,
     )
-    symbols = check_symbols(output, identities(root, sources, manifest))
+    approved = identities(root, sources, manifest)
+    symbols = check_symbols(output, approved)
+    if args.compiler_artifacts:
+        if artifact.parent.name != "release" or artifact.parent.parent.name != "aarch64-linux-android":
+            raise ValueError("no reviewed production inventory for this target/profile")
+        with args.compiler_artifacts.open() as messages:
+            units = compiler_units(root, artifact, messages, sources)
+        reviewed = reviewed_types((root / "docs/android-platform-global-types.tsv").read_text())
+        check_declarations(units, approved, reviewed, immutable_metadata(output))
+        print(f"Checked Android MIR storage for {len(approved)} declarations across {len(units)} units.")
+    else:
+        print("Linked diagnostic only. No compiler evidence was checked.")
     print(f"{len(sources)} Rust inputs, {len(symbols)} named runtime data symbols")
     for symbol in symbols:
         print(symbol)

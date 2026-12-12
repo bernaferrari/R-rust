@@ -2508,17 +2508,17 @@ pub fn plot_primitive(
         }
         (lo, hi)
     };
-    let xs = coords.x.clone();
-    let ys = coords.y.clone();
+    let xs = &coords.x;
+    let ys = &coords.y;
     let both = |i: usize| xs[i].is_finite() && ys.get(i).is_some_and(|y| y.is_finite());
     let explicit = |slot: Option<ValueId>| slot.filter(|v| *v != ValueId::NIL);
     let xlim = match explicit(slots[3]) {
         Some(v) => v,
         None => {
             let (lo, hi) = if lim2 {
-                range_of(&xs, &both)
+                range_of(xs, &both)
             } else {
-                range_of(&xs, &|i| xs[i].is_finite())
+                range_of(xs, &|i| xs[i].is_finite())
             };
             if lo > hi {
                 for name in ["min", "max"] {
@@ -2539,9 +2539,9 @@ pub fn plot_primitive(
         Some(v) => v,
         None => {
             let (lo, hi) = if lim2 {
-                range_of(&ys, &|i| both(i))
+                range_of(ys, &|i| both(i))
             } else {
-                range_of(&ys, &|i| ys[i].is_finite())
+                range_of(ys, &|i| ys[i].is_finite())
             };
             if lo > hi {
                 for name in ["min", "max"] {
@@ -2618,15 +2618,137 @@ pub fn plot_primitive(
     roots.protect(xv);
     let yv = heap.alloc(RObject::Real(coords.y));
     roots.protect(yv);
+    draw_xy(heap, interner, caller_env, &plot_type, [xv, yv], &dots)?;
+    // panel.last
+    if let Some(expr) = panels[1] {
+        let value = eval(heap, interner, expr, caller_env)?;
+        force_if_promise(heap, interner, value)?;
+    }
+    if axes {
+        for (side, gap_slot) in [(1.0, slots[15]), (2.0, slots[16])] {
+            let side_value = heap.alloc(RObject::Real(vec![side]));
+            roots.protect(side_value);
+            let gap = match gap_slot {
+                Some(v) => v,
+                None => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
+            };
+            roots.protect(gap);
+            let named = local_named(vec![("side", side_value), ("gap.axis", gap)]);
+            let axis_args = call_args(heap, interner, &[], &named);
+            roots.protect(axis_args);
+            axis_primitive(heap, interner, axis_args, caller_env)?;
+        }
+    }
+    if frame_plot {
+        let named = local_named(vec![]);
+        let box_args = call_args(heap, interner, &[], &named);
+        roots.protect(box_args);
+        box_primitive(heap, interner, box_args, caller_env)?;
+    }
+    // title(main, sub, xlab, ylab) after the axes and box exactly as
+    // plot.default. Missing axis labels take xy.coords' labels.
+    if ann {
+        let xlab_value = slots[9]
+            .filter(|v| *v != ValueId::NIL)
+            .unwrap_or(coords.xlab);
+        let ylab_value = slots[10]
+            .filter(|v| *v != ValueId::NIL)
+            .unwrap_or(coords.ylab);
+        // These formals have already been evaluated. A quoted label
+        // is mathematical data, never a second call to evaluate.
+        crate::drawing::draw_title_values(
+            heap,
+            interner,
+            [slots[7], slots[8], Some(xlab_value), Some(ylab_value)],
+        )?;
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
+fn condition_error(message: &str) -> RSignal {
+    RSignal::Error(EvalError::Condition(message.to_string()))
+}
+
+/// The registered plot.xy entry adds a layer to the current window.
+/// Its list already contains normalized, double precision xy.coords data.
+pub fn plot_xy_external(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    if args.len() < 7 {
+        return Err(EvalError::TypeError("too few arguments").into());
+    }
+    let [x, y] = match heap.object(args[0]) {
+        Some(RObject::List(v)) if v.len() >= 2 => [v[0], v[1]],
+        Some(RObject::Pairlist { car, cdr, .. }) => {
+            let (y, _, _) = pairlist_parts(heap, *cdr)
+                .ok_or(EvalError::TypeError("invalid plotting structure"))?;
+            [*car, y]
+        }
+        _ => return Err(EvalError::TypeError("invalid plotting structure").into()),
+    };
+    let roots = heap.eval.eval_roots.frame();
+    let x = roots.protect(r_core::prim::materialize_operand(heap, x)?);
+    let y = roots.protect(r_core::prim::materialize_operand(heap, y)?);
+    let kind = r_core::prim::string_operand(heap, interner, args[1])
+        .and_then(|s| s.chars().next())
+        .ok_or(EvalError::TypeError("invalid plot type"))?;
+    let mut dots = Vec::new();
+    for (&name, &value) in ["pch", "lty", "col", "bg", "cex", "lwd"]
+        .iter()
+        .zip(&args[2..])
+    {
+        if value == ValueId::NIL {
+            continue;
+        }
+        if !matches!(
+            heap.object(value),
+            Some(RObject::String(_) | RObject::Integer(_) | RObject::Real(_) | RObject::Logical(_))
+        ) {
+            return Err(EvalError::TypeError("invalid graphical parameter").into());
+        }
+        dots.push((Some(name.to_owned()), value));
+    }
+    heap.graphics.begin_drawing();
+    draw_xy(heap, interner, caller_env, &kind.to_string(), [x, y], &dots)?;
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
+fn draw_xy(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    plot_type: &str,
+    [xv, yv]: [ValueId; 2],
+    dots: &[(Option<String>, ValueId)],
+) -> Result<(), RSignal> {
+    let roots = heap.eval.eval_roots.frame();
+    let (Some(RObject::Real(xs)), Some(RObject::Real(ys))) = (heap.object(xv), heap.object(yv))
+    else {
+        return Err(EvalError::TypeError("invalid type passed to graphics function").into());
+    };
+    if xs.len() != ys.len() {
+        return Err(EvalError::TypeError("'x' and 'y' lengths differ in plot.xy()").into());
+    }
+    if !matches!(
+        plot_type,
+        "p" | "l" | "b" | "o" | "c" | "s" | "S" | "h" | "n"
+    ) {
+        return Err(EvalError::Condition(format!("invalid plot type '{plot_type}'")).into());
+    }
     let mut point_named: Vec<(&str, ValueId)> = Vec::new();
     for name in ["pch", "col", "cex"] {
-        if let Some(value) = dots_value(&dots, name) {
+        if let Some(value) = dots_value(dots, name) {
             point_named.push((name, value));
         }
     }
     let mut line_named: Vec<(&str, ValueId)> = Vec::new();
     for name in ["lty", "lwd", "col"] {
-        if let Some(value) = dots_value(&dots, name) {
+        if let Some(value) = dots_value(dots, name) {
             line_named.push((name, value));
         }
     }
@@ -2636,7 +2758,7 @@ pub fn plot_primitive(
         .zip(ys.iter().copied())
         .filter(|(x, y)| x.is_finite() && y.is_finite())
         .collect();
-    match plot_type.as_str() {
+    match plot_type {
         "l" | "c" => {
             let xy_args = graphics_call_args(heap, interner, &[xv, yv], &line_named);
             lines_primitive(heap, interner, xy_args, caller_env)?;
@@ -2712,53 +2834,5 @@ pub fn plot_primitive(
             }
         }
     }
-    // panel.last
-    if let Some(expr) = panels[1] {
-        let value = eval(heap, interner, expr, caller_env)?;
-        force_if_promise(heap, interner, value)?;
-    }
-    if axes {
-        for (side, gap_slot) in [(1.0, slots[15]), (2.0, slots[16])] {
-            let side_value = heap.alloc(RObject::Real(vec![side]));
-            roots.protect(side_value);
-            let gap = match gap_slot {
-                Some(v) => v,
-                None => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
-            };
-            roots.protect(gap);
-            let named = local_named(vec![("side", side_value), ("gap.axis", gap)]);
-            let axis_args = call_args(heap, interner, &[], &named);
-            roots.protect(axis_args);
-            axis_primitive(heap, interner, axis_args, caller_env)?;
-        }
-    }
-    if frame_plot {
-        let named = local_named(vec![]);
-        let box_args = call_args(heap, interner, &[], &named);
-        roots.protect(box_args);
-        box_primitive(heap, interner, box_args, caller_env)?;
-    }
-    // title(main, sub, xlab, ylab) after the axes and box exactly as
-    // plot.default. Missing axis labels take xy.coords' labels.
-    if ann {
-        let xlab_value = slots[9]
-            .filter(|v| *v != ValueId::NIL)
-            .unwrap_or(coords.xlab);
-        let ylab_value = slots[10]
-            .filter(|v| *v != ValueId::NIL)
-            .unwrap_or(coords.ylab);
-        // These formals have already been evaluated. A quoted label
-        // is mathematical data, never a second call to evaluate.
-        crate::drawing::draw_title_values(
-            heap,
-            interner,
-            [slots[7], slots[8], Some(xlab_value), Some(ylab_value)],
-        )?;
-    }
-    heap.eval.visible = false;
-    Ok(ValueId::NIL)
-}
-
-fn condition_error(message: &str) -> RSignal {
-    RSignal::Error(EvalError::Condition(message.to_string()))
+    Ok(())
 }

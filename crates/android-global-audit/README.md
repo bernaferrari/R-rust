@@ -13,21 +13,14 @@ linked into the embedded runtime — skipping build-output `target`
 directories. It excludes conditions requiring `test`; other configuration
 conditions are recorded rather than evaluated.
 
-The Android release gate compares this inventory with the declaration-level
-manifest. Each classification carries the source-file fingerprint reviewed; a
-change to any byte in that file requires re-review. This does not detect changes
-in imported types or macro definitions elsewhere. Classification is an inventory, not an approval of session isolation. It detects mutable
-statics (including immutable and foreign declarations) and declarations inside
-`thread_local!` and `lazy_static!`. It also models the atomic callback vtable cells generated
-by UniFFI foreign trait exports. All immutable statics need review because
-type aliases and wrappers can hide interior mutability; their inventory kind is
-not a claim that the value is safe. It does not expand arbitrary macros or follow module inclusion to determine
-whether a file is compiled. A macro can generate state without spelling a
-literal declaration in its body. Those limitations require further review before
-the inventory can replace the Android release check.
 
+The source ratchet compares this inventory with a declaration manifest.
+Changing a declaring file invalidates its review. It records every immutable,
+mutable and foreign static, including aliases and opaque wrappers, plus
+`thread_local!`, `lazy_static!` and UniFFI foreign callback vtables.
 
-For a separate check of linked state, see the [Android platform global
-policy](../../docs/android-platform-globals.md#linked-globals-diagnostic).
-The diagnostic checks the actual Cargo input graph and named data symbols
-retained in an unstripped library, including globals produced by macros.
+Run `scripts/android_artifact_size.sh --check` for the production arm64 check.
+It complements this syntax pass with rustc's post-expansion MIR from the
+actual Android build and an independent check of named linked data. See the
+[compiler inventory and its limits](../../docs/android-platform-globals.md#compiler-inventory).
+A matching inventory does not establish isolation between sessions.

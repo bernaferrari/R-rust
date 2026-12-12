@@ -1288,7 +1288,7 @@ pub(super) fn condition_message_builtin(
 
 fn is_condition(heap: &Heap, names: &SymbolInterner, value: ValueId) -> bool {
     get_attrib(heap, names, value, "class")
-        .is_some_and(|c| string_vec(heap, names, c).iter().any(|s| s == "condition"))
+        .is_some_and(|id| matches!(heap.object(id), Some(RObject::String(classes)) if classes.iter().any(|&class| names.string_text(class) == "condition")))
 }
 
 fn condition_text(heap: &Heap, names: &SymbolInterner, value: ValueId) -> String {
@@ -1297,19 +1297,42 @@ fn condition_text(heap: &Heap, names: &SymbolInterner, value: ValueId) -> String
         .unwrap_or_default()
 }
 
-/// The byte-oriented message extraction exactly as GNU's
-/// conditionMessage-arranged errbuf content carries it: the condition's
-/// own bytes verbatim, invalid UTF-8 included — never the lossy display
-/// projection.
-fn condition_message_bytes(heap: &Heap, names: &SymbolInterner, value: ValueId) -> Vec<u8> {
-    stats_native::named_list_element(heap, names, value, "message")
-        .and_then(|v| match heap.object(v) {
-            Some(RObject::String(vals)) if !vals.is_empty() => {
-                Some(names.string_bytes(vals[0]).to_vec())
-            }
+// Exiting handlers receive the existing condition object. Preserve its
+// original message ID across calling handlers and GC, then copy the bytes
+// only if the signal must continue unwinding as an owned EvalError.
+fn stop_condition(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    value: ValueId,
+    env: ValueId,
+) -> EvalResult {
+    let message = stats_native::named_list_element(heap, names, value, "message").and_then(|v| {
+        match heap.object(v) {
+            Some(RObject::String(vals)) => vals.first().copied(),
             _ => None,
-        })
-        .unwrap_or_default()
+        }
+    });
+    // GNU stop(condition) attributes the condition's own call, including
+    // the deliberately call-less NULL case.
+    match stats_native::named_list_element(heap, names, value, "call") {
+        Some(call)
+            if call != ValueId::NIL && !matches!(heap.object(call), Some(RObject::Nil) | None) =>
+        {
+            r_core::eval::set_error_call(heap, names, call);
+        }
+        _ => heap.conditions.error_call = ValueId::NO_CALL,
+    }
+    r_core::apply::signal_condition(heap, names, value, env)?;
+    heap.conditions.error_signaled = true;
+    let source = message.map(|id| names.string_bytes(id)).unwrap_or_default();
+    heap.check_allocation(source.len(), 1)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(source.len())
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(bytes.capacity(), 1)?;
+    bytes.extend_from_slice(source);
+    Err(stop_error_signal(bytes).into())
 }
 
 /// GNU's error-object channel exactly: valid UTF-8 messages ride the text
@@ -1330,7 +1353,6 @@ pub(super) fn stop_builtin(
     env: ValueId,
     internal: bool,
 ) -> EvalResult {
-    let mut text_bytes: Vec<u8> = Vec::new();
     let mut show_call = true;
     let roots = heap.eval.eval_roots.frame();
     let mut args = raw_args_tagged(heap, args);
@@ -1349,25 +1371,7 @@ pub(super) fn stop_builtin(
             continue;
         }
         if is_condition(heap, names, value) {
-            let bytes = condition_message_bytes(heap, names, value);
-            // GNU's stop closure forwards conditionCall to .dfltStop
-            // exactly: the uncaught rendering attributes the condition's
-            // own call rather than the stop invocation, a NULL call
-            // settling the deliberately call-less form. The settlement
-            // precedes the unwind so the frame scan never re-attributes
-            // the user's own condition.
-            match stats_native::named_list_element(heap, names, value, "call") {
-                Some(call)
-                    if call != ValueId::NIL
-                        && !matches!(heap.object(call), Some(RObject::Nil) | None) =>
-                {
-                    r_core::eval::set_error_call(heap, names, call);
-                }
-                _ => heap.conditions.error_call = ValueId::NO_CALL,
-            }
-            r_core::apply::signal_condition(heap, names, value, env)?;
-            heap.conditions.error_signaled = true;
-            return Err(stop_error_signal(bytes).into());
+            return stop_condition(heap, names, value, env);
         }
         *expr = roots.protect(coercion::coerce_character(heap, names, value)?);
     }
@@ -1380,45 +1384,56 @@ pub(super) fn stop_builtin(
     } else {
         false
     };
-    for (value, _) in args {
-        if value == ValueId::MISSING {
-            continue;
-        }
-        let value = if keep_vectors && vector_length(heap, value) != Some(1) {
-            let list = heap.alloc(RObject::List(vec![value]));
-            coercion::coerce_character(heap, names, list)?
-        } else {
-            value
-        };
-        if let Some(RObject::String(parts)) = heap.object(value) {
-            // GNU do_stop leaves 8190 payload bytes. Keep one extra
-            // byte to detect truncation even across argument boundaries.
-            for &part in parts {
-                let bytes = names.string_bytes(part);
-                let bytes = if bytes == b"\0NA" {
-                    b"NA".as_slice()
-                } else {
-                    bytes
-                };
-                let take = bytes.len().min(8191 - text_bytes.len());
-                if text_bytes.len() == 8191 {
-                    break;
-                }
-                heap.check_allocation(text_bytes.len() + take, 1)?;
-                text_bytes
-                    .try_reserve_exact(take)
-                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-                text_bytes.extend_from_slice(&bytes[..take]);
+    if keep_vectors {
+        for (value, _) in &mut args {
+            if *value != ValueId::MISSING && vector_length(heap, *value) != Some(1) {
+                let list = roots.protect(heap.alloc(RObject::List(vec![*value])));
+                *value = roots.protect(coercion::coerce_character(heap, names, list)?);
             }
         }
     }
+    // GNU do_stop leaves 8190 payload bytes. Measure and copy the same
+    // bounded prefix, plus one byte to detect overflow across arguments.
+    // No message buffer is live while coercion may re-enter R.
+    let visit = |write: &mut dyn FnMut(&[u8])| {
+        let mut remaining = 8191;
+        for &(value, _) in &args {
+            if value == ValueId::MISSING {
+                continue;
+            }
+            if let Some(RObject::String(parts)) = heap.object(value) {
+                for &part in parts {
+                    let bytes = names.string_bytes(part);
+                    let bytes = if bytes == b"\0NA" {
+                        b"NA".as_slice()
+                    } else {
+                        bytes
+                    };
+                    let take = bytes.len().min(remaining);
+                    write(&bytes[..take]);
+                    remaining -= take;
+                    if remaining == 0 {
+                        return;
+                    }
+                }
+            }
+        }
+    };
+    let mut len = 0;
+    visit(&mut |bytes| len += bytes.len());
+    heap.check_allocation(len, 1)?;
+    let mut text_bytes = Vec::new();
+    text_bytes
+        .try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(text_bytes.capacity(), 1)?;
+    visit(&mut |bytes| text_bytes.extend_from_slice(bytes));
     if text_bytes.len() > 8190 {
         text_bytes.truncate(r_core::diagnostic::mbcs_truncate_tail_len(
             &text_bytes[..8190],
         ));
     }
-    let growth = heap.error_message_growth(text_bytes.len());
-    heap.check_allocation(text_bytes.capacity() + growth, 1)?;
+    let _pending = heap.reserve_diagnostic(text_bytes.capacity())?;
     heap.retain_error_message(&text_bytes)?;
     // GNU's do_stop attribution exactly: the condition carries the
     // innermost closure's call when call. affirms, the deliberately
@@ -1440,22 +1455,19 @@ pub(super) fn stop_builtin(
         } else {
             scanned
         };
-        r_core::eval::set_error_call(heap, names, call);
-        if !internal && heap.eval.primitive_call != ValueId::NIL {
-            // A literal stop() is hidden by the concise traceback rules,
-            // but a renamed or qualified invocation still adds a frame.
-            if let Some(name) =
-                r_core::eval::concise_traceback_name(heap, names, heap.eval.primitive_call)
-            {
-                heap.conditions.error_traceback.push(name);
-            }
-            heap.conditions
-                .error_traceback_calls
-                .insert(0, (heap.eval.primitive_call, heap.eval.current_srcref));
-        }
+        let frame = if internal {
+            None
+        } else {
+            r_core::eval::TraceFrame::from_call(
+                heap,
+                names,
+                heap.eval.primitive_call,
+                heap.eval.current_srcref,
+            )
+        };
+        r_core::eval::set_error_call_with_frames(heap, names, call, frame.as_slice());
     }
     if r_core::apply::has_condition_handlers(heap) {
-        let _pending = heap.reserve_diagnostic(text_bytes.capacity())?;
         let call = if show_call {
             r_core::apply::condition_call(heap, names)
         } else {
@@ -1654,6 +1666,56 @@ mod attribution_tests {
     use super::*;
     use r_core::gc::{RootSet, collect};
     use r_core::roots::{RootStack, RootTable};
+
+    #[test]
+    fn stop_condition_copies_only_for_unhandled_errors_after_admission() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let bytes = vec![0xff; 4096];
+        let condition = r_core::apply::make_condition_bytes(
+            &mut heap,
+            &mut names,
+            &bytes,
+            ValueId::NIL,
+            &["error", "condition"],
+            None,
+        )
+        .unwrap();
+        heap.conditions
+            .calling_handlers
+            .push(r_core::heap::CallingHandlerEntry {
+                exit: Some(7),
+                context_depth: 0,
+                call: ValueId::NIL,
+                class_name: names.intern_string("error"),
+                handler: ValueId::NIL,
+            });
+        let base = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(base);
+        assert!(matches!(
+            stop_condition(&mut heap, &mut names, condition, ValueId::NIL),
+            Err(RSignal::RestartInvoke { id: 7, args }) if args == [condition]
+        ));
+        heap.conditions.calling_handlers.clear();
+        heap.limits.memory_cap_bytes = Some(base + bytes.len() - 1);
+        assert!(matches!(
+            stop_condition(&mut heap, &mut names, condition, ValueId::NIL),
+            Err(RSignal::Error(EvalError::TypeError(
+                "memory limit exceeded"
+            )))
+        ));
+        assert_eq!(heap.payload_bytes(), base);
+        assert!(!heap.limits.memory_cap_tripped);
+        heap.limits.memory_cap_bytes = Some(base + bytes.len());
+        let mut result = stop_condition(&mut heap, &mut names, condition, ValueId::NIL);
+        let charge = heap.hold_pending_error(&mut result).unwrap();
+        assert_eq!(heap.payload_bytes(), base + bytes.len());
+        assert!(
+            matches!(result, Err(RSignal::Error(EvalError::ByteCondition(raw))) if raw == bytes)
+        );
+        drop(charge);
+        assert_eq!(heap.payload_bytes(), base);
+    }
 
     #[test]
     fn warning_snapshot_is_owned_and_releases_call() {

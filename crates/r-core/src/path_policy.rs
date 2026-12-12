@@ -8,6 +8,8 @@
 pub struct PathPolicy {
     pub allowed_roots: Vec<String>,
     pub virtual_root: String,
+    // Never promote a directory selected by R to a trusted root.
+    working_directory: Option<String>,
     /// Optional bundled package tree. It can be read, never replaced.
     pub read_only_root: Option<String>,
 }
@@ -17,8 +19,33 @@ impl PathPolicy {
         PathPolicy {
             allowed_roots,
             virtual_root: virtual_root.into(),
+            working_directory: None,
             read_only_root: None,
         }
+    }
+
+    pub fn working_directory(&self) -> &str {
+        self.working_directory
+            .as_deref()
+            .unwrap_or(&self.virtual_root)
+    }
+
+    /// Change only this session's relative path base. Other absolute grants
+    /// (such as the app cache) must not extend the relative path boundary.
+    pub fn set_working_directory(&mut self, path: &str) -> std::io::Result<String> {
+        let root = std::path::Path::new(&self.virtual_root);
+        if path.is_empty() || !root.is_absolute() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let resolved = gate_host_path(Some(self), path)?;
+        let next = std::path::Path::new(&resolved);
+        if !next.starts_with(root) || !next.is_dir() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(self
+            .working_directory
+            .replace(resolved)
+            .unwrap_or_else(|| self.virtual_root.clone()))
     }
 
     /// Normalize one path lexically: `.` segments drop, `..` pops the
@@ -80,9 +107,8 @@ impl PathPolicy {
             }
             return Err("path outside the session's permitted roots".into());
         }
-        let (absolute, segments) = PathPolicy::normalize(path);
-        let normalized = segments.join("/");
-        if absolute {
+        if path.starts_with('/') {
+            let normalized = PathPolicy::normalize(path).1.join("/");
             let full = format!("/{normalized}");
             for root in &self.allowed_roots {
                 let root_norm = {
@@ -100,9 +126,20 @@ impl PathPolicy {
         if self.virtual_root.is_empty() {
             return Err("no host working directory has been configured".to_string());
         }
+        let combined;
+        let path = if let Some(cwd) = &self.working_directory {
+            let offset = std::path::Path::new(cwd)
+                .strip_prefix(&self.virtual_root)
+                .map_err(|_| "working directory outside the virtual root")?;
+            combined = format!("{}/{path}", offset.display());
+            &combined
+        } else {
+            path
+        };
         if PathPolicy::escapes(path) {
             return Err(format!("path '{path}' escapes the session's virtual root"));
         }
+        let normalized = PathPolicy::normalize(path).1.join("/");
         let root = self.virtual_root.trim_end_matches('/');
         if normalized.is_empty() {
             Ok(root.to_string())

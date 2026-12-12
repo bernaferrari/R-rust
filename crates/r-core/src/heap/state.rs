@@ -370,16 +370,12 @@ pub struct ConditionState {
     /// error unwinds outward, cleared when the condition is handled or
     /// reaches the top level. NIL means no error in flight.
     pub error_call: crate::id::ValueId,
-    /// Outer-to-inner closure names captured when the error first receives
-    /// its call attribution — the transient data GNU reads from its context
-    /// stack to render the concise `Calls:` traceback. Strings are copied so
-    /// unwinding and collection never invalidate the traceback.
-    pub error_traceback: Vec<String>,
+    /// The admitted stack snapshot belongs to this error, including
+    /// while its closure frames unwind and collections run.
+    pub error_traceback: crate::eval::ErrorTraceback,
     /// Failed argument matching and genuine primitive calls have a diagnostic
     /// call but no additional closure frame for the concise traceback.
     pub error_before_entry: bool,
-    /// Inner-to-outer `(call, srcref)` pairs captured on error for `.Traceback`.
-    pub error_traceback_calls: Vec<(ValueId, ValueId)>,
     /// The dynamic restart registry — withRestarts frames push entries,
     /// invokeRestart unwinds to them. Innermost last exactly as GNU.
     pub restart_stack: Vec<RestartEntry>,

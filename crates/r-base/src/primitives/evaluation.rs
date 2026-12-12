@@ -1002,7 +1002,7 @@ pub(crate) fn make_srcfilecopy(
     let wd = if heap.io.browser_files_enabled {
         r_core::vfile::browser_getwd(heap)
     } else if let Some(policy) = &heap.io.path_policy {
-        policy.virtual_root.clone()
+        policy.working_directory().to_owned()
     } else {
         std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())

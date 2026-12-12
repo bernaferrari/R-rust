@@ -11,7 +11,9 @@
 
 pub mod jit;
 mod match_call;
+mod traceback;
 pub use match_call::{MATCH_CALL_FORMALS, match_fixed_arguments, reconstruct_call};
+pub use traceback::{ErrorTraceback, TraceFrame, set_error_call, set_error_call_with_frames};
 
 use crate::env;
 use crate::heap::{ContextFrame, Heap};
@@ -545,7 +547,7 @@ fn eval_symbol(
                 let call = lexical_error_call(heap, env_id);
                 set_error_call(heap, interner, call);
                 return Err(RSignal::from(EvalError::MissingArgument(
-                    interner.symbol_name(sym).to_owned(),
+                    crate::diagnostic::checked_message(heap, ["", interner.symbol_name(sym), ""])?,
                 )));
             }
             if binding.active {
@@ -578,10 +580,10 @@ fn eval_symbol(
             }
         }
         None => {
-            let label = interner.symbol_name(sym).to_owned();
+            let label = interner.symbol_name(sym);
             // `..N` reads the Nth dots element directly — GNU's
             // positional dots access resolved at lookup time.
-            if let Some(index) = parse_dotdot_index(&label) {
+            if let Some(index) = parse_dotdot_index(label) {
                 // GNU's ddfindInFrame lattice exactly — a non-positive
                 // index, an absent dots context, and a short dots list
                 // each carry their own diagnostic exactly as envir.c
@@ -613,7 +615,9 @@ fn eval_symbol(
             }
             let call = lexical_error_call(heap, env_id);
             set_error_call(heap, interner, call);
-            Err(RSignal::from(EvalError::UnboundVariable(label)))
+            Err(RSignal::from(EvalError::UnboundVariable(
+                crate::diagnostic::checked_message(heap, ["", label, ""])?,
+            )))
         }
     }
 }
@@ -628,13 +632,15 @@ fn resolve_call_head(
     sym: SymId,
     expr: ValueId,
 ) -> EvalResult {
-    lookup_callable(heap, interner, env, sym)?.ok_or_else(|| {
-        if heap.conditions.error_call == ValueId::NIL {
-            set_error_call(heap, interner, expr);
-            heap.conditions.error_before_entry = true;
-        }
-        EvalError::UnboundFunction(interner.symbol_name(sym).to_owned()).into()
-    })
+    if let Some(function) = lookup_callable(heap, interner, env, sym)? {
+        return Ok(function);
+    }
+    if heap.conditions.error_call == ValueId::NIL {
+        set_error_call(heap, interner, expr);
+        heap.conditions.error_before_entry = true;
+    }
+    let name = crate::diagnostic::checked_message(heap, ["", interner.symbol_name(sym), ""])?;
+    Err(EvalError::UnboundFunction(name).into())
 }
 
 /// Language-node evaluation — the call dispatch half of the evaluator's
@@ -1620,76 +1626,6 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
     set_error_call(heap, interner, call);
 }
 
-/// Both real closure frames and native implementations of R wrappers
-/// use the call's original head when producing the concise traceback.
-pub fn concise_traceback_name(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    call: ValueId,
-) -> Option<String> {
-    let RObject::Language { car, .. } = heap.object(call)? else {
-        return None;
-    };
-    match heap.object(*car)? {
-        RObject::Closure { .. } | RObject::Language { .. } => Some("<Anonymous>".to_owned()),
-        RObject::Symbol { name, .. } => {
-            let name = interner.symbol_name(*name);
-            if name.starts_with(".rbg_")
-                || name.starts_with(".rport")
-                || matches!(
-                    name,
-                    "stop" | "warning" | "suppressWarnings" | ".signalSimpleWarning"
-                )
-            {
-                None
-            } else {
-                Some(name.to_owned())
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Set `error_call` and capture the concise traceback from the active closure
-/// contexts. Native S3/helper fast paths call this when attributing an error
-/// to their GNU R method or helper invocation.
-pub fn set_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueId) {
-    if call == ValueId::NIL {
-        return;
-    }
-    heap.conditions.error_call = call;
-    heap.conditions.error_before_entry = false;
-    // Capture the concise traceback while the closure contexts are still on
-    // the stack. They pop as the error unwinds, but GNU's rendering reads
-    // this same outer-to-inner function chain at the top level.
-    heap.conditions.error_traceback = heap
-        .eval
-        .contexts
-        .iter()
-        .filter_map(|ctx| concise_traceback_name(heap, interner, ctx.call))
-        .collect();
-    heap.conditions.error_traceback_calls = heap
-        .eval
-        .contexts
-        .iter()
-        .rev()
-        .filter_map(|ctx| {
-            if ctx.call == ValueId::NIL {
-                return None;
-            }
-            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
-                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
-            {
-                let name = interner.symbol_name(*name);
-                if name.starts_with(".rbg_") || name.starts_with(".rport") {
-                    return None;
-                }
-            }
-            Some((ctx.call, ctx.srcref))
-        })
-        .collect();
-}
-
 /// Rebuild a language call with its head symbol replaced by `method_name` —
 /// matching GNU's S3 method call attribution for native fast paths such as
 /// `[.data.frame`, `text.default`, `seq.default`, and `merge.data.frame`.
@@ -2374,6 +2310,34 @@ mod tests {
     use crate::altrep::CompactSeq;
     use crate::object::AltrepProvider;
     use std::rc::Rc;
+
+    #[test]
+    fn lookup_errors_admit_the_source_symbol_before_copying() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let label = "名".repeat(128);
+        let sym = names.intern_symbol(&label);
+        let env = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let denied = Err(RSignal::Error(EvalError::TypeError(
+            "memory limit exceeded",
+        )));
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + label.len() - 1);
+        assert_eq!(eval_symbol(&mut heap, &mut names, sym, env), denied);
+        assert_eq!(
+            resolve_call_head(&mut heap, &mut names, env, sym, ValueId::NO_CALL),
+            denied
+        );
+        heap.limits.memory_cap_bytes = None;
+        env::define(&mut heap, env, sym, ValueId::MISSING).unwrap();
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + label.len() - 1);
+        assert_eq!(eval_symbol(&mut heap, &mut names, sym, env), denied);
+        assert!(!heap.limits.memory_cap_tripped);
+        heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + label.len());
+        assert_eq!(
+            eval_symbol(&mut heap, &mut names, sym, env),
+            Err(RSignal::Error(EvalError::MissingArgument(label)))
+        );
+    }
 
     #[test]
     fn expression_limit_respects_both_session_and_embedder() {

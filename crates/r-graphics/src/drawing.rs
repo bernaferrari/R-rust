@@ -346,6 +346,22 @@ fn stroke_with_line_style(
     stroke
 }
 
+/// Apply the line type supplied by the registered graphics path entry.
+pub fn path_stroke(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    color: r_graphics_engine::Color,
+    lty: ValueId,
+) -> Result<r_graphics_engine::Stroke, RSignal> {
+    if lty == ValueId::NIL
+        || matches!(heap.object(lty),Some(RObject::Integer(v)|RObject::Logical(v)) if v.first()==Some(&i32::MIN))
+    {
+        return Ok(par_stroke(heap, color));
+    }
+    let style = crate::par_specify::lty_name(heap, interner, lty)?;
+    Ok(stroke_with_line_style(heap, color, None, Some(style)))
+}
+
 /// Build the stroke GNU's lwd/lty cascade specifies exactly: lwd
 /// scales the base width, lty maps both its numeric and string forms
 /// onto GNU's dash intervals in units of the width — dashed 4,4,

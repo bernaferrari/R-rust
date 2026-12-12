@@ -16,7 +16,7 @@ artifacts to target/performance.
 
 Options:
   --output-dir DIR  Write report artifacts to DIR.
-  --check           Fail if the shared library exceeds the configured threshold.
+  --check           Check production arm64 globals and enforce the size threshold.
   -h, --help        Show this help.
 
 Environment:
@@ -85,12 +85,28 @@ for tool in llvm-ar "${TARGET}21-clang"; do
     fi
 done
 
-env RUSTFLAGS="${RUSTFLAGS:-}" "$ROOT_DIR/scripts/cargo_dev.sh" build --release --target "$TARGET" -p r-uniffi
+build=(build --release --target "$TARGET" -p r-uniffi)
+if [[ "$CHECK" -eq 1 ]]; then
+    if [[ -n "${RUSTC_WORKSPACE_WRAPPER:-}" ]]; then
+        echo "Android compiler audit requires its own workspace wrapper" >&2
+        exit 1
+    fi
+    receipt="$(mktemp)"
+    trap 'rm -f "$receipt"' EXIT
+    env RUSTFLAGS="${RUSTFLAGS:-}" RUSTC_WORKSPACE_WRAPPER="$ROOT_DIR/scripts/android_mir_rustc.py" \
+        "$ROOT_DIR/scripts/cargo_dev.sh" "${build[@]}" --message-format=json-render-diagnostics > "$receipt"
+else
+    env RUSTFLAGS="${RUSTFLAGS:-}" "$ROOT_DIR/scripts/cargo_dev.sh" "${build[@]}"
+fi
 
 artifact="$ROOT_DIR/target/$TARGET/release/libr_uniffi.so"
 if [[ ! -f "$artifact" ]]; then
     echo "Missing Android artifact: $artifact" >&2
     exit 1
+fi
+
+if [[ "$CHECK" -eq 1 ]]; then
+    python3 scripts/check_android_linked_globals.py "$artifact" --compiler-artifacts "$receipt"
 fi
 
 size_bytes="$(wc -c < "$artifact" | tr -d '[:space:]')"

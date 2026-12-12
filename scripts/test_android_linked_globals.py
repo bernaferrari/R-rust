@@ -37,6 +37,11 @@ class LinkedGlobals(unittest.TestCase):
             rule = f"{artifact}: " + " ".join(paths)
             deps.write_text(rule)
             self.assertEqual(source_graph(root, artifact, deps), set(paths))
+            deps.write_text(rule + " removed-build-watch.R")
+            self.assertEqual(source_graph(root, artifact, deps), set(paths))
+            deps.write_text(rule + " missing.rs")
+            with self.assertRaises(FileNotFoundError):
+                source_graph(root, artifact, deps)
             deps.write_text(rule + " generated.rs")
             with self.assertRaisesRegex(ValueError, "outside scanner coverage"):
                 source_graph(root, artifact, deps)
@@ -64,6 +69,15 @@ class LinkedGlobals(unittest.TestCase):
             rules = unit / "r_uniffi.d"
             rules.write_text("".join(f"{unit / file.name}: {paths[0]}\n" for file in files))
             self.assertEqual(source_graph(root, so, deps), set(paths))
+            alias = root / "target"
+            alias.symlink_to(root, target_is_directory=True)
+            deps.write_text(f"{alias / rlib.name}: " + " ".join(paths))
+            rules.write_text("".join(f"{alias / 'deps' / file.name}: {paths[0]}\n" for file in files))
+            self.assertEqual(source_graph(root, so, deps), set(paths))
+            deps.write_text(f"{alias / 'other.rlib'}: " + " ".join(paths))
+            with self.assertRaisesRegex(ValueError, "unexpected Cargo dep-info"):
+                source_graph(root, so, deps)
+            deps.write_text(f"{rlib}: " + " ".join(paths))
             so.write_bytes(b"unrelated")
             with self.assertRaisesRegex(ValueError, "does not match"):
                 source_graph(root, so, deps)

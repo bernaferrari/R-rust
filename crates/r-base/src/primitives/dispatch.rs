@@ -261,18 +261,27 @@ pub(super) fn attribute_native_method_error(
     error: RSignal,
 ) -> RSignal {
     if heap.conditions.error_call == ValueId::NIL && heap.eval.primitive_call != ValueId::NIL {
-        let name = format!("{generic}.{class}");
+        let mut pending = Err(error);
+        let _source = heap.hold_pending_error(&mut pending);
+        let name = match r_core::diagnostic::checked_message(heap, [generic, ".", class]) {
+            Ok(text) => text,
+            Err(denied) => return denied.into(),
+        };
+        let _charge = match heap.reserve_diagnostic(name.capacity()) {
+            Ok(charge) => charge,
+            Err(denied) => return denied.into(),
+        };
         let method_call =
             r_core::eval::rewrite_call_head(heap, interner, heap.eval.primitive_call, &name);
-        r_core::eval::set_error_call(heap, interner, method_call);
-        heap.conditions.error_traceback.push(generic.to_owned());
-        heap.conditions.error_traceback.push(name);
-        heap.conditions
-            .error_traceback_calls
-            .insert(0, (heap.eval.primitive_call, ValueId::NIL));
-        heap.conditions
-            .error_traceback_calls
-            .insert(0, (method_call, ValueId::NIL));
+        let frames = [
+            r_core::eval::TraceFrame::named(
+                interner.intern_symbol(generic),
+                heap.eval.primitive_call,
+            ),
+            r_core::eval::TraceFrame::named(interner.intern_symbol(&name), method_call),
+        ];
+        r_core::eval::set_error_call_with_frames(heap, interner, method_call, &frames);
+        return pending.expect_err("attributing an error cannot make it a success");
     }
     error
 }
@@ -1241,8 +1250,9 @@ fn plot_xy_type(
     if valid {
         return Ok(kind.chars().take(1).collect());
     }
-    r_core::eval::set_error_call(heap, interner, call);
-    heap.conditions.error_traceback.push("plot.default".into());
+    let frame =
+        r_core::eval::TraceFrame::named(interner.intern_symbol("plot.default"), ValueId::NIL);
+    r_core::eval::set_error_call_with_frames(heap, interner, call, &[frame]);
     let message = match first {
         None => "invalid plot type".to_string(),
         Some(c) => format!("invalid plot type '{c}'"),

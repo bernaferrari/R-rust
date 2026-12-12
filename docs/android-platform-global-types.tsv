@@ -1,0 +1,21 @@
+r_base::packages::PACKAGE_ASSETS	&[packages::PackageAsset]
+r_base::primitives::connections::host_copy_create_staged::NEXT	std::sync::atomic::Atomic<u64>
+r_base::primitives::iconv::mappings::MAPPINGS	&[(&str, [u16; 128])]
+r_base::primitives::system::tempfile_primitive::COUNTER	std::sync::atomic::Atomic<u32>
+r_base::strptime::tables::TABLES	&[(&[strptime::TzEra], strptime::Tail)]
+r_core::print::deparse::GNU_PRIMITIVE_NAMES	&[&str]
+r_core::support::colors::database::COLOR_DATA_BASE	&[support::colors::database::ColorDataBaseEntry]
+r_graphics_engine::afm::courier_font::FONTS	[std::sync::OnceLock<afm::AfmFont>; 4]
+r_graphics_engine::afm::encoding_names::ENCODING	std::sync::OnceLock<[&str; 256]>
+r_graphics_engine::afm::helvetica_font::FONTS	[std::sync::OnceLock<afm::AfmFont>; 4]
+r_graphics_engine::afm::latin1_positions::POSITIONS	std::sync::OnceLock<std::collections::BTreeMap<&str, std::vec::Vec<u8>>>
+r_graphics_engine::afm::symbol_font::FONT	std::sync::OnceLock<afm::AfmFont>
+r_graphics_engine::afm::times_font::FONTS	[std::sync::OnceLock<afm::AfmFont>; 4]
+r_graphics_engine::afm::zapf_dingbats_font::FONT	std::sync::OnceLock<afm::AfmFont>
+r_graphics_engine::font::default_font_book::FONT	std::sync::OnceLock<font::FontBook>
+r_math::dist::exponential::exp_rand::Q	[f64; 16]
+r_math::special::mlutils::NA_REAL	f64
+r_math::special::mlutils::R_NegInf	f64
+r_math::special::mlutils::R_PosInf	f64
+r_runtime::host::pure_session::session::NEXT_PURE_SESSION_ID	std::sync::atomic::Atomic<u64>
+r_uniffi::uniffi::worker::UNIFFI_TRAIT_CELL_SESSIONCALLBACK	uniffi::UniffiForeignPointerCell<uniffi::worker::UniFfiTraitVtableSessionCallback>

@@ -1,5 +1,5 @@
 use super::{condition_frame_call, promise_args};
-use crate::attrib::{get_attrib, string_vec};
+use crate::attrib::get_attrib;
 use crate::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use crate::heap::{CallingHandlerEntry, Heap};
 use crate::id::ValueId;
@@ -137,6 +137,21 @@ pub fn make_condition_bytes(
     )
 }
 
+// The formatted text and the interner's retained copy are live at
+// the same time. Keep both admitted until the temporary is dropped.
+fn formatted_condition(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    parts: [&str; 3],
+    call: ValueId,
+    classes: &[&str],
+    lookup: (&str, Option<&str>),
+) -> EvalResult {
+    let text = crate::diagnostic::checked_message(heap, parts)?;
+    let id = names.intern_owned_text(heap, text)?;
+    make_condition_with_message_id(heap, names, id, call, classes, Some(lookup))
+}
+
 fn missing_argument_condition(
     heap: &mut Heap,
     names: &mut SymbolInterner,
@@ -144,16 +159,13 @@ fn missing_argument_condition(
     name: &str,
     class: &str,
 ) -> EvalResult {
-    let message =
-        crate::diagnostic::checked_message(heap, crate::diagnostic::missing_argument(name))?;
-    let id = names.intern_retained_bytes(heap, message.as_bytes())?;
-    make_condition_with_message_id(
+    formatted_condition(
         heap,
         names,
-        id,
+        crate::diagnostic::missing_argument(name),
         call,
         &[class, "missingArgError", "error", "condition"],
-        Some((name, None)),
+        (name, None),
     )
 }
 
@@ -218,9 +230,9 @@ pub fn signal_condition(
 ) -> Result<(), RSignal> {
     let root = heap.eval.eval_roots.frame();
     root.protect(condition);
-    let classes = get_attrib(heap, names, condition, "class")
-        .map(|v| string_vec(heap, names, v))
-        .unwrap_or_default();
+    // Keep the original class vector across callbacks without copying
+    // arbitrary class names into an uncharged temporary.
+    let classes = get_attrib(heap, names, condition, "class").map(|id| root.protect(id));
     let mut local = std::mem::take(&mut heap.conditions.calling_handlers);
     let mut global = std::mem::take(&mut heap.conditions.global_handlers);
     for entry in local.iter().chain(&global) {
@@ -235,9 +247,8 @@ pub fn signal_condition(
         } else {
             local[cursor - global.len()]
         };
-        if !classes
-            .iter()
-            .any(|c| c == names.string_text(entry.class_name))
+        if !matches!(classes.and_then(|id| heap.object(id)), Some(RObject::String(ids))
+            if ids.iter().any(|&id| names.string_text(id) == names.string_text(entry.class_name)))
         {
             continue;
         }
@@ -375,10 +386,10 @@ pub(crate) fn signal_eval_error(
             &[class, "stackOverflowError", "error", "condition"],
             None,
         )?,
-        EvalError::UnboundFunction(name) => make_condition(
+        EvalError::UnboundFunction(name) => formatted_condition(
             heap,
             names,
-            &crate::diagnostic::checked_message(heap, crate::diagnostic::unbound_function(name))?,
+            crate::diagnostic::unbound_function(name),
             call,
             &[
                 "functionNotFoundError",
@@ -386,15 +397,15 @@ pub(crate) fn signal_eval_error(
                 "error",
                 "condition",
             ],
-            Some((name, "function")),
+            (name, Some("function")),
         )?,
-        EvalError::UnboundVariable(name) => make_condition(
+        EvalError::UnboundVariable(name) => formatted_condition(
             heap,
             names,
-            &crate::diagnostic::checked_message(heap, crate::diagnostic::unbound_variable(name))?,
+            crate::diagnostic::unbound_variable(name),
             call,
             &["objectNotFoundError", "error", "condition"],
-            Some((name, "any")),
+            (name, Some("any")),
         )?,
         EvalError::MissingArgument(name) => {
             missing_argument_condition(heap, names, call, name, "evalError")?
@@ -417,6 +428,7 @@ pub(crate) fn signal_eval_error(
         }
         other => {
             let fallback;
+            let _rendering;
             let message: &str = match other {
                 EvalError::Condition(text) => text,
                 EvalError::TypeError(text) => text,
@@ -424,6 +436,7 @@ pub(crate) fn signal_eval_error(
                 EvalError::RecursiveForcing => crate::diagnostic::RECURSIVE_FORCING,
                 other => {
                     fallback = format!("{other:?}");
+                    _rendering = heap.reserve_diagnostic(fallback.capacity())?;
                     &fallback
                 }
             };
@@ -450,4 +463,55 @@ pub(crate) fn signal_eval_error(
     outcome?;
     heap.conditions.error_signaled = true;
     Err(error.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_diagnostics_admit_source_format_and_interned_text_together() {
+        let name = "名".repeat(128);
+        for (error, parts) in [
+            (
+                EvalError::UnboundVariable(name.clone()),
+                crate::diagnostic::unbound_variable(&name),
+            ),
+            (
+                EvalError::UnboundFunction(name.clone()),
+                crate::diagnostic::unbound_function(&name),
+            ),
+            (
+                EvalError::MissingArgument(name.clone()),
+                crate::diagnostic::missing_argument(&name),
+            ),
+            (
+                EvalError::GetMissingArgument(name.clone()),
+                crate::diagnostic::missing_argument(&name),
+            ),
+        ] {
+            let mut heap = Heap::new();
+            let mut names = SymbolInterner::new();
+            heap.conditions.error_call = ValueId::NO_CALL;
+            let base = heap.payload_bytes();
+            let len = parts.concat().len();
+            heap.limits.memory_cap_bytes = Some(base + error.dynamic_capacity() + 2 * len - 1);
+            let result = signal_eval_error(&mut heap, &mut names, error, ValueId::NIL);
+            assert!(matches!(
+                result,
+                Err(RSignal::Error(EvalError::TypeError(
+                    "memory limit exceeded"
+                )))
+            ));
+            assert_eq!(heap.payload_bytes(), base);
+            assert!(!heap.limits.memory_cap_tripped);
+            heap.limits.memory_cap_bytes = Some(base + 2 * len);
+            let text = crate::diagnostic::checked_message(&heap, parts).unwrap();
+            let id = names.intern_owned_text(&mut heap, text).unwrap();
+            assert_eq!(names.string_text(id), parts.concat());
+            assert_eq!(heap.payload_bytes(), base + len);
+            drop(names);
+            assert_eq!(heap.payload_bytes(), base);
+        }
+    }
 }

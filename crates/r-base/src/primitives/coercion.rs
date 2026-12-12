@@ -50,61 +50,7 @@ pub(super) fn vector_size(
     Ok(size as i64)
 }
 
-/// GNU asLogical uses only the first element, including for partial
-/// matching flags and the na.rm argument of matrix reductions.
-pub(super) fn scalar_as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
-    if value == ValueId::MISSING {
-        return r_core::object::NA_INTEGER;
-    }
-    match heap.object(value) {
-        Some(
-            obj @ (RObject::Logical(_)
-            | RObject::Integer(_)
-            | RObject::Real(_)
-            | RObject::Altrep(_)),
-        ) => {
-            if let Some(value) = r_core::altrep::int_elt(obj, 0) {
-                return value;
-            }
-            r_core::altrep::real_elt(obj, 0)
-                .map(|value| {
-                    if value.is_nan() {
-                        r_core::object::NA_INTEGER
-                    } else if value == 0.0 {
-                        0
-                    } else {
-                        1
-                    }
-                })
-                .unwrap_or(r_core::object::NA_INTEGER)
-        }
-        Some(RObject::Complex(values)) => values
-            .first()
-            .map(|value| {
-                if value.r.is_nan() || value.i.is_nan() {
-                    r_core::object::NA_INTEGER
-                } else if value.r == 0.0 && value.i == 0.0 {
-                    0
-                } else {
-                    1
-                }
-            })
-            .unwrap_or(r_core::object::NA_INTEGER),
-        Some(RObject::Raw(values)) => values
-            .first()
-            .map(|value| if *value == 0 { 0 } else { 1 })
-            .unwrap_or(r_core::object::NA_INTEGER),
-        Some(RObject::String(values)) => values
-            .first()
-            .map(|value| match interner.string_text(*value) {
-                "TRUE" | "True" | "true" | "T" => 1,
-                "FALSE" | "False" | "false" | "F" => 0,
-                _ => r_core::object::NA_INTEGER,
-            })
-            .unwrap_or(r_core::object::NA_INTEGER),
-        _ => r_core::object::NA_INTEGER,
-    }
-}
+pub(super) use r_core::prim::scalar_as_logical;
 
 pub(super) fn as_character_factor_internal(
     heap: &mut Heap,

@@ -1,6 +1,7 @@
 use super::*;
 
 mod ar;
+mod input;
 mod linpack;
 mod registration;
 pub(super) use ar::{acf, ar2ma, burg};
@@ -2458,7 +2459,21 @@ fn dispatch_foreign(
                 roots.protect(value);
                 values.push(value);
             }
+            // .External2 has GNU's PRIMPRINT=2. As in eval.c, initialize
+            // visibility after evaluating the arguments. The native entry
+            // can then make its own result invisible.
+            heap.eval.visible = true;
             return match (registration.package, registration.symbol) {
+                ("grDevices", "devAskNewPage") => {
+                    let &[ask] = values.as_slice() else {
+                        return Err(incorrect_foreign_count(
+                            registration.symbol,
+                            values.len(),
+                            1,
+                        ));
+                    };
+                    r_graphics::dev_ask_new_page(heap, interner, ask, caller_env)
+                }
                 ("grDevices", "contourLines") => {
                     if values.len() != 4 {
                         return Err(incorrect_foreign_count(
@@ -2468,6 +2483,9 @@ fn dispatch_foreign(
                         ));
                     }
                     super::contour_grid(heap, interner, &values, caller_env, false)
+                }
+                ("graphics", "C_locator" | "C_identify") => {
+                    input::query(heap, interner, registration.symbol, &values, caller_env)
                 }
                 ("graphics", "C_plot_new") => {
                     if !values.is_empty() {
