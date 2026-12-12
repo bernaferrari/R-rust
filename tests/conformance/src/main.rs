@@ -35,7 +35,12 @@ fn main() {
     // string. The byte lane preserves invalid native bytes in their exact
     // chronological position while `full.output` remains the lossy embedder
     // projection.
-    let emitted = io::stdout().lock().write_all(&full.output_bytes);
+    let shutdown = session.run_exit_finalizers_full();
+    let mut out = io::stdout().lock();
+    let emitted = out
+        .write_all(&full.output_bytes)
+        .and_then(|()| out.write_all(&shutdown.output_bytes))
+        .and_then(|()| out.flush());
     if let Err(error) = emitted {
         eprintln!("failed to write conformance output: {error}");
         std::process::exit(2);

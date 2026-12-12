@@ -23,7 +23,7 @@ pub use grid::grid_device;
 pub use par::*;
 pub use plots::*;
 pub use pretty::*;
-pub use raster::raster_image_primitive;
+pub use raster::{raster_image_primitive, registered_raster};
 
 /// Labels and ticks may extend into the current figure's margins. Record
 /// both clip changes so replay and export use the same bounds as the device.

@@ -2352,6 +2352,11 @@ fn dispatch_foreign(
                         registration.symbol == "PDF",
                     );
                 }
+                if registration.package == "grDevices" && registration.symbol == "devsize" {
+                    // registration::invoke has already forced any extra actuals
+                    // and checked the registered zero arity.
+                    return r_graphics::device_size_external(heap, interner, caller_env);
+                }
                 if registration.package == "grDevices" && registration.symbol == "devcap" {
                     if operands.len() != 2 {
                         return Err(incorrect_foreign_count("devcap", operands.len() - 1, 1));

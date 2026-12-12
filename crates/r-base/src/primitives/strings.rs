@@ -277,6 +277,27 @@ pub fn paste_primitive(
     Ok(heap.alloc(RObject::String(out)))
 }
 
+/// Convert unknown native bytes in a C-locale UTF-8 paste. A diagnostic
+/// may stop partway through an expansion at its fixed errbuf boundary.
+pub(super) fn visit_ascii_as_utf8(bytes: &[u8], mut emit: impl FnMut(&[u8]) -> bool) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in bytes {
+        let keep = if byte.is_ascii() {
+            emit(std::slice::from_ref(byte))
+        } else {
+            emit(&[
+                b'<',
+                HEX[(byte >> 4) as usize],
+                HEX[(byte & 15) as usize],
+                b'>',
+            ])
+        };
+        if !keep {
+            break;
+        }
+    }
+}
+
 /// GNU `translateCharUTF8` as a byte operation. Unknown native text in a
 /// UTF-8 locale passes through byte-for-byte — including invalid bytes —
 /// while latin1 input uses the pinned CP1252 supplement. The two non-UTF-8
@@ -301,13 +322,10 @@ fn paste_translate_utf8(
             NativeEncoding::Latin1 => Ok(r_core::intern::latin1_bytes_text(bytes).into_bytes()),
             NativeEncoding::Ascii => {
                 let mut out = Vec::with_capacity(bytes.len());
-                for &byte in bytes {
-                    if byte < 0x80 {
-                        out.push(byte);
-                    } else {
-                        out.extend_from_slice(format!("<{byte:02x}>").as_bytes());
-                    }
-                }
+                visit_ascii_as_utf8(bytes, |piece| {
+                    out.extend_from_slice(piece);
+                    true
+                });
                 Ok(out)
             }
         },
@@ -2620,12 +2638,18 @@ pub(super) fn substr_builtin(
     if raw.len() < 2 || raw.len() > 3 {
         return Err(EvalError::UnsupportedForm("wrong argument count").into());
     }
+    use r_core::intern::{EncMark, InternedStr};
+    use r_core::locale::NativeEncoding;
+    let roots = heap.eval.eval_roots.frame();
     let mut operands = Vec::new();
     for expr in &raw {
-        let v = eval(heap, interner, *expr, caller_env)?;
-        operands.push(force_if_promise(heap, interner, v)?);
+        let v = roots.protect(eval(heap, interner, *expr, caller_env)?);
+        operands.push(roots.protect(force_if_promise(heap, interner, v)?));
     }
-    let texts = string_vec(heap, interner, operands[0]);
+    let count = match heap.object(operands[0]) {
+        Some(RObject::String(ids)) => ids.len(),
+        _ => 0,
+    };
     let starts = numerics_of(heap, operands[1]).map_err(RSignal::from)?;
     // GNU drops a NULL stop in the closure; the two-argument
     // internal form uses INT_MAX as the end exactly as do_substr.
@@ -2634,103 +2658,91 @@ pub(super) fn substr_builtin(
     } else {
         vec![i32::MAX as f64]
     };
-    // GNU's byte-coordinate arrangement exactly: elements carrying
-    // the bytes encoding extract by byte positions rather than
-    // character positions — the per-element CHARSXP marks reading
-    // straight from the interner exactly as GNU's mkChar lattice.
-    let source_ids: Vec<r_core::intern::InternedStr> = match heap.object(operands[0]) {
-        Some(RObject::String(ids)) => ids.clone(),
-        _ => Vec::new(),
-    };
-    // GNU's empty-bound arrangement exactly — zero-length start
-    // or stop vectors are the invalid-arguments error.
     if starts.is_empty() || stops.is_empty() {
-        return Err(EvalError::Condition("invalid substring arguments".to_string()).into());
+        return Err(EvalError::TypeError("invalid substring arguments").into());
     }
-    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-    let mut out_enc: Vec<String> = Vec::new();
-    let na_str = interner.intern_string("\0NA");
-    for (index, text) in texts.iter().enumerate() {
-        let start = if starts.is_empty() {
-            1.0
-        } else {
-            starts[index % starts.len()]
+    let too_large = |_| EvalError::TypeError("allocation is too large");
+    heap.check_allocation(count, size_of::<InternedStr>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).map_err(too_large)?;
+    let shape = heap.reserve_diagnostic(out.capacity() * size_of::<InternedStr>())?;
+    let na = interner.intern_string("\0NA");
+    let limit = lookup_option(heap, interner, "warning.length")
+        .and_then(|v| match heap.object(v) {
+            Some(RObject::Integer(v)) => v.first().copied(),
+            _ => None,
+        })
+        .unwrap_or(1000)
+        .clamp(100, 8170) as usize
+        - 1;
+    for index in 0..count {
+        let Some(RObject::String(ids)) = heap.object(operands[0]) else {
+            unreachable!()
         };
-        let stop = if stops.is_empty() {
-            text.len() as f64
-        } else {
-            stops[index % stops.len()]
-        };
-        // GNU's missing-bound arrangement exactly: an NA string, start, or
-        // stop answers the NA string regardless of positions.
-        if text == "\0NA" || start.is_nan() || stop.is_nan() {
-            out.push(na_str);
-            out_enc.push("unknown".to_string());
+        let id = ids[index];
+        let start = starts[index % starts.len()];
+        let stop = stops[index % stops.len()];
+        if id == na || start.is_nan() || stop.is_nan() {
+            out.push(na);
             continue;
         }
-        let start = start as isize;
-        let stop = stop as isize;
-        // GNU validates the entire marked string before extracting a
-        // non-reversed range, even if the requested bytes are in bounds.
-        if start.max(1) <= stop
-            && source_ids.get(index).is_some_and(|&id| {
-                interner.enc_mark(id) == r_core::intern::EncMark::Utf8
-                    && !interner.string_is_valid_utf8(id)
-            })
-        {
-            return Err(EvalError::Condition(format!(
-                "invalid multibyte string, element {}",
-                index + 1
-            ))
-            .into());
+        let lo = (start as usize).saturating_sub(1);
+        let hi = stop as usize;
+        if lo >= hi {
+            out.push(interner.intern_string(""));
+            continue;
         }
-        // Bytes and latin1 strings are single-byte encodings: character
-        // positions are byte positions, and the piece keeps the mark.
-        let single_byte_mark = source_ids
-            .get(index)
-            .map(|id| interner.enc_mark(*id))
-            .filter(|mark| {
-                matches!(
-                    mark,
-                    r_core::intern::EncMark::Bytes | r_core::intern::EncMark::Latin1
-                )
-            });
-        let byte_mode = single_byte_mark.is_some();
-        if byte_mode {
-            let source_bytes: Vec<u8> = source_ids
-                .get(index)
-                .map(|id| interner.string_bytes(*id).to_vec())
-                .unwrap_or_else(|| text.as_bytes().to_vec());
-            let bytes: &[u8] = &source_bytes;
-            let lo = (start.max(1) - 1).max(0) as usize;
-            let hi = (stop.max(0) as usize).min(bytes.len());
-            let piece: Vec<u8> = if lo >= hi || lo >= bytes.len() {
-                Vec::new()
-            } else {
-                bytes[lo..hi].to_vec()
+        let mark = interner.enc_mark(id);
+        let bytes = interner.string_bytes(id);
+        // regmatches uses these offsets to feed gregexec. In a single-byte
+        // locale an unmarked native string is indexed by byte even when its
+        // storage also happens to be valid UTF-8.
+        let multibyte = mark == EncMark::Utf8
+            || (mark == EncMark::Unknown && heap.io.native_encoding == NativeEncoding::Utf8);
+        let slice = if multibyte {
+            let text = match std::str::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(_) if mark == EncMark::Utf8 => {
+                    return Err(EvalError::Condition(format!(
+                        "invalid multibyte string, element {}",
+                        index + 1
+                    ))
+                    .into());
+                }
+                Err(_) => {
+                    let first = bytes
+                        .utf8_chunks()
+                        .next()
+                        .expect("invalid UTF-8 has a chunk")
+                        .valid();
+                    if first.chars().count() < hi {
+                        return Err(strtrim::malformed(heap, &bytes[first.len()..], limit).into());
+                    }
+                    first
+                }
             };
-            // GNU's byte extraction exactly — the piece retains
-            // verbatim bytes, the bytes marking preserved whenever
-            // non-ASCII bytes survive (ASCII normalizing to
-            // unknown inside the interner exactly as GNU).
-            out_enc.push("unknown".to_string());
-            out.push(interner.intern_bytes_marked(
-                &piece,
-                single_byte_mark.unwrap_or(r_core::intern::EncMark::Bytes),
-            ));
+            let boundary = |n| {
+                text.char_indices()
+                    .nth(n)
+                    .map_or(text.len(), |(offset, _)| offset)
+            };
+            &bytes[boundary(lo)..boundary(hi)]
         } else {
-            let chars: Vec<char> = text.chars().collect();
-            let lo = (start.max(1) - 1).max(0) as usize;
-            let hi = (stop.max(0) as usize).min(chars.len());
-            let piece: String = if lo >= hi || lo >= chars.len() {
-                String::new()
-            } else {
-                chars[lo..hi].iter().collect()
-            };
-            out_enc.push("unknown".to_string());
-            out.push(interner.intern_string(&piece));
+            &bytes[lo.min(bytes.len())..hi.min(bytes.len())]
+        };
+        if slice.len() == bytes.len() {
+            out.push(id);
+            continue;
         }
+        // Only copy the selected span, never the whole source or a vector
+        // of every character. Admit the copy while the interner retains it.
+        heap.check_allocation(slice.len(), 1)?;
+        let mut piece = Vec::new();
+        piece.try_reserve_exact(slice.len()).map_err(too_large)?;
+        piece.extend_from_slice(slice);
+        out.push(interner.intern_bytes_marked_checked(heap, &piece, mark, piece.capacity())?);
     }
+    drop(shape);
     let mut result = heap.alloc(RObject::String(out));
     // GNU's attribute propagation exactly — the whole attribute
     // chain rides the extraction untouched, the encoding marks

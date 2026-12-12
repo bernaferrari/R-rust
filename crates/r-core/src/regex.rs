@@ -6,6 +6,8 @@
 //! semantics exactly as POSIX requires for grep/regexpr.
 
 mod approx;
+mod classes;
+pub(crate) use classes::Classes;
 mod owned;
 pub use approx::ApproxPattern;
 pub use owned::SessionPattern;
@@ -17,6 +19,7 @@ pub(crate) enum Node {
     Any,
     Class {
         negate: bool,
+        classes: Classes,
         ranges: Vec<(char, char)>,
         chars: Vec<char>,
     },
@@ -30,8 +33,57 @@ pub(crate) enum Node {
     /// A capturing group. The index is the POSIX subexpression number,
     /// assigned in opening-parenthesis order; index zero is the whole match.
     Group(Box<Node>, usize),
-    AnchorStart,
-    AnchorEnd,
+    Anchor(Anchor),
+}
+
+/// Zero-width assertions may share an epsilon path in the tagged NFA.
+/// Each variant contributes one independent requirement to that path.
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub(crate) enum Anchor {
+    Start = 1,
+    End = 2,
+    WordStart = 4,
+    WordEnd = 8,
+    Boundary = 16,
+    Interior = 32,
+}
+
+impl Anchor {
+    pub(crate) fn accepts(mask: u8, previous: Option<char>, next: Option<char>) -> bool {
+        let requires = |anchor: Self| mask & anchor as u8 != 0;
+        if (requires(Self::Start) && previous.is_some()) || (requires(Self::End) && next.is_some())
+        {
+            return false;
+        }
+        if mask & !(Self::Start as u8 | Self::End as u8) == 0 {
+            return true;
+        }
+        let word = |ch| ch == '_' || crate::support::identifier::identifier_alnum(ch);
+        let left = previous.is_some_and(word);
+        let right = next.is_some_and(word);
+        // TRE treats both subject edges as boundaries even beside punctuation.
+        let boundary = previous.is_none() || next.is_none() || left != right;
+        (!requires(Self::WordStart) || (!left && right))
+            && (!requires(Self::WordEnd) || (left && !right))
+            && (!requires(Self::Boundary) || boundary)
+            && (!requires(Self::Interior) || !boundary)
+    }
+
+    pub(crate) fn at(mask: u8, chars: &[char], pos: usize, offset: usize) -> bool {
+        // Repeated TRE searches restart on a suffix with REG_NOTBOL.
+        // Word assertions see the new edge, while ^ still tests absolute zero.
+        if pos == offset && offset != 0 {
+            return mask & Self::Start as u8 == 0
+                && Self::accepts(mask, None, chars.get(pos).copied());
+        }
+        mask == 0
+            || Self::accepts(
+                mask,
+                pos.checked_sub(1).and_then(|i| chars.get(i)).copied(),
+                chars.get(pos).copied(),
+            )
+    }
 }
 
 /// Parse a pattern string into the node tree, returning the tree and the
@@ -46,7 +98,7 @@ fn parse_pattern(pattern: &str) -> (Node, usize) {
 
 #[cfg(test)]
 pub(crate) fn parse_pattern_for_tnfa(pattern: &str) -> (Node, usize) {
-    parse_pattern(&expand_posix_classes(pattern))
+    parse_pattern(pattern)
 }
 
 fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
@@ -174,6 +226,7 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
             }
             let mut ranges = Vec::new();
             let mut class_chars = Vec::new();
+            let mut classes = Classes::default();
             // A leading ] is a literal exactly as POSIX.
             if *pos < chars.len() && chars[*pos] == ']' {
                 class_chars.push(']');
@@ -184,6 +237,8 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
                 if *pos + 2 < chars.len() && chars[*pos + 1] == '-' && chars[*pos + 2] != ']' {
                     ranges.push((c, chars[*pos + 2]));
                     *pos += 3;
+                } else if let Some(len) = classes.consume(&chars[*pos..]) {
+                    *pos += len;
                 } else {
                     class_chars.push(c);
                     *pos += 1;
@@ -196,6 +251,7 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
                 negate,
                 ranges,
                 chars: class_chars,
+                classes,
             }
         }
         '.' => {
@@ -204,11 +260,11 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
         }
         '^' => {
             *pos += 1;
-            Node::AnchorStart
+            Node::Anchor(Anchor::Start)
         }
         '$' => {
             *pos += 1;
-            Node::AnchorEnd
+            Node::Anchor(Anchor::End)
         }
         '\\' => {
             *pos += 1;
@@ -218,35 +274,23 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
                 // TRE's class escapes exactly as GNU compiles them — the
                 // whitespace, digit and word lattices R's patterns read.
                 match c {
-                    's' => Node::Class {
-                        negate: false,
+                    '<' => Node::Anchor(Anchor::WordStart),
+                    '>' => Node::Anchor(Anchor::WordEnd),
+                    'b' => Node::Anchor(Anchor::Boundary),
+                    'B' => Node::Anchor(Anchor::Interior),
+                    's' | 'S' | 'd' | 'D' | 'w' | 'W' => Node::Class {
+                        negate: c.is_ascii_uppercase(),
+                        classes: Classes::single(match c {
+                            's' | 'S' => "space",
+                            'd' | 'D' => "digit",
+                            _ => "alnum",
+                        }),
                         ranges: vec![],
-                        chars: vec![' ', '\t', '\n', '\r', '\x0b', '\x0c'],
-                    },
-                    'S' => Node::Class {
-                        negate: true,
-                        ranges: vec![],
-                        chars: vec![' ', '\t', '\n', '\r', '\x0b', '\x0c'],
-                    },
-                    'd' => Node::Class {
-                        negate: false,
-                        ranges: vec![('0', '9')],
-                        chars: vec![],
-                    },
-                    'D' => Node::Class {
-                        negate: true,
-                        ranges: vec![('0', '9')],
-                        chars: vec![],
-                    },
-                    'w' => Node::Class {
-                        negate: false,
-                        ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9')],
-                        chars: vec!['_'],
-                    },
-                    'W' => Node::Class {
-                        negate: true,
-                        ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9')],
-                        chars: vec!['_'],
+                        chars: if matches!(c, 'w' | 'W') {
+                            vec!['_']
+                        } else {
+                            vec![]
+                        },
                     },
                     't' => Node::Char('\t'),
                     'n' => Node::Char('\n'),
@@ -267,12 +311,8 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
     }
 }
 
-/// Leftmost search: the longest match at the leftmost starting position —
-/// POSIX semantics. Returns (start, end) byte-free char positions when found.
-/// POSIX class expansion exactly as TRE arranges — the `[:name:]` tokens
-/// inside bracket expressions expanding to their character arrangements
-/// exactly as POSIX arranges, composing correctly whether standing alone
-/// or nested inside larger classes.
+/// Legacy ASCII substitutions for the non-TRE fallback. The native
+/// pattern parser recognizes classes only inside bracket expressions.
 pub fn expand_posix_classes(pattern: &str) -> String {
     let expansions: &[(&str, &str)] = &[
         ("alnum", "A-Za-z0-9"),
@@ -317,6 +357,9 @@ pub(crate) fn atom_runs(nodes: &[Node]) -> impl Iterator<Item = &[Node]> {
 
 fn needs_repetition_tags(node: &Node, grouped: bool) -> bool {
     match node {
+        Node::Anchor(Anchor::WordStart | Anchor::WordEnd | Anchor::Boundary | Anchor::Interior) => {
+            true
+        }
         Node::Group(inner, _) => needs_repetition_tags(inner, true),
         Node::Opt(inner) | Node::Repeat(inner, ..) => {
             grouped || matches!(**inner, Node::Group(..)) || needs_repetition_tags(inner, grouped)
@@ -364,8 +407,7 @@ pub struct PosixPattern {
 
 impl PosixPattern {
     pub fn new(pattern: &str) -> Self {
-        let expanded = expand_posix_classes(pattern);
-        let (node, group_count) = parse_pattern(&expanded);
+        let (node, group_count) = parse_pattern(pattern);
         let tagged_search = needs_repetition_tags(&node, false);
         Self {
             node,
@@ -501,33 +543,20 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
             negate,
             ranges,
             chars: class_chars,
+            classes,
         } => {
             if pos >= chars.len() {
                 return None;
             }
             let c = chars[pos];
-            let inside =
-                class_chars.contains(&c) || ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
+            let inside = classes.matches(c, ranges, class_chars);
             if inside != *negate {
                 Some(pos + 1)
             } else {
                 None
             }
         }
-        Node::AnchorStart => {
-            if pos == 0 {
-                Some(pos)
-            } else {
-                None
-            }
-        }
-        Node::AnchorEnd => {
-            if pos == chars.len() {
-                Some(pos)
-            } else {
-                None
-            }
-        }
+        Node::Anchor(anchor) => Anchor::at(*anchor as u8, chars, pos, 0).then_some(pos),
         Node::Group(inner, _) => match_at(inner, chars, pos),
         Node::Alt(branches) => {
             let mut best: Option<usize> = None;
@@ -718,7 +747,7 @@ impl PosixRegexError {
 pub fn validate_posix_ere(pattern: &str) -> Result<(), PosixRegexError> {
     validate_bounded(pattern, MAX_GROUP_DEPTH)?;
     if pattern.contains(['(', '*', '+', '?', '{']) {
-        let (node, _) = parse_pattern(&expand_posix_classes(pattern));
+        let (node, _) = parse_pattern(pattern);
         if needs_repetition_tags(&node, false) && !crate::regex_tnfa::fits_workspace(&node) {
             return Err(PosixRegexError::Space);
         }
@@ -929,21 +958,7 @@ impl TreSyntaxParser<'_> {
                     return Err(PosixRegexError::CType);
                 }
                 let name: String = self.chars[self.pos + 2..end].iter().collect();
-                if !matches!(
-                    name.as_str(),
-                    "alnum"
-                        | "alpha"
-                        | "blank"
-                        | "cntrl"
-                        | "digit"
-                        | "graph"
-                        | "lower"
-                        | "print"
-                        | "punct"
-                        | "space"
-                        | "upper"
-                        | "xdigit"
-                ) {
+                if crate::support::wctype::predicate(&name).is_none() {
                     return Err(PosixRegexError::CType);
                 }
                 if end + 2 > self.chars.len() {

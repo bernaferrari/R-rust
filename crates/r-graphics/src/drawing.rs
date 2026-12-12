@@ -4,6 +4,8 @@
 //! and `engine.c` drawing machinery.
 
 mod contour;
+mod margin;
+pub use margin::draw_margin_text;
 mod plotmath;
 pub use contour::ContourGrid;
 
@@ -752,6 +754,71 @@ pub fn points_primitive(
     Ok(ValueId::NIL)
 }
 
+// Keep interned strings shared while recycling. Repeated large labels
+// must not multiply the input's string storage before scene admission.
+enum Labels {
+    Interned(Vec<r_core::intern::InternedStr>),
+    Strings(Vec<Option<String>>),
+    Math(Vec<ValueId>),
+}
+impl Labels {
+    fn new(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Result<Self, RSignal> {
+        Ok(match heap.object(value) {
+            Some(RObject::String(v)) => Self::Interned(v.clone()),
+            Some(RObject::Expression(v)) => Self::Math(v.clone()),
+            Some(RObject::Language { .. } | RObject::Symbol { .. }) => Self::Math(vec![value]),
+            _ => Self::Strings(crate::axis::label_strings(heap, interner, value)?),
+        })
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Interned(v) => v.len(),
+            Self::Strings(v) => v.len(),
+            Self::Math(v) => v.len(),
+        }
+    }
+    fn text<'a>(&'a self, interner: &'a SymbolInterner, i: usize) -> Option<&'a str> {
+        match self {
+            Self::Interned(v) => {
+                let text = interner.string_text(v[i % v.len()]);
+                (text != "\0NA").then_some(text)
+            }
+            Self::Strings(v) => v[i % v.len()].as_deref(),
+            Self::Math(_) => None,
+        }
+    }
+    fn emit(
+        &self,
+        heap: &mut Heap,
+        interner: &SymbolInterner,
+        i: usize,
+        position: r_graphics_engine::Point,
+        params: r_graphics_engine::PlotParameters,
+    ) -> Result<(), RSignal> {
+        match self {
+            Self::Interned(_) | Self::Strings(_) => {
+                if let Some(text) = self.text(interner, i)
+                    && !text.is_empty()
+                {
+                    heap.graphics
+                        .scene_mut()
+                        .push(r_graphics_engine::DrawOperation::Text {
+                            text: text.to_owned(),
+                            position,
+                            params,
+                        });
+                }
+            }
+            Self::Math(v) => {
+                let label = plotmath::label(heap, interner, v[i % v.len()])?;
+                let layout = label.layout(heap.graphics.scene(), &params);
+                layout.draw(heap.graphics.scene_mut(), position, &params);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// text(x, y, labels) — GNU's C_text adjustment lattice: continuous
 /// two-dimensional adj, pos/offset placement, multi-line leading, cex/font
 /// recycling, and rotated exact-centering corrections.  Horizontal
@@ -763,7 +830,6 @@ pub fn text_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, FontFace, PlotParameters, Point, TextAnchor};
     let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
@@ -773,26 +839,28 @@ pub fn text_primitive(
             "x", "y", "labels", "adj", "pos", "offset", "vfont", "cex", "col", "font",
         ],
     )?;
+    draw_text(heap, interner, &slots, &dots)
+}
+
+pub fn draw_text(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    slots: &[Option<ValueId>],
+    dots: &[(Option<String>, ValueId)],
+) -> EvalResult {
+    if slots.len() != 10 {
+        return Err(EvalError::TypeError("invalid text arguments").into());
+    }
+    use r_graphics_engine::{Color, DrawOperation, FontFace, PlotParameters, Point, TextAnchor};
     let xs = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default();
     let ys = slots[1]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default();
-    let labels: Vec<String> = match slots[2].and_then(|v| match heap.object(v) {
-        Some(RObject::String(values)) => Some(
-            values
-                .iter()
-                .map(|s| interner.string_text(*s).to_string())
-                .collect(),
-        ),
-        _ => None,
-    }) {
-        Some(values) => values,
-        None => return Ok(ValueId::NIL),
-    };
+    let labels = Labels::new(heap, interner, slots[2].unwrap_or(ValueId::NIL))?;
     let count = xs.len().max(ys.len()).max(labels.len());
-    if count == 0 || xs.is_empty() || ys.is_empty() || labels.is_empty() {
+    if count == 0 || xs.is_empty() || ys.is_empty() || labels.len() == 0 {
         return Ok(ValueId::NIL);
     }
 
@@ -853,12 +921,12 @@ pub fn text_primitive(
     let cexbase = par_real("cex", 1.0);
     let pointsize = par_real("ps", 12.0);
     let lineheight = par_real("lheight", 1.0);
-    let rotation = crate::par::dots_value(&dots, "srt")
+    let rotation = crate::par::dots_value(dots, "srt")
         .and_then(|value| reals_of_value(heap, value).ok())
         .and_then(|values| values.first().copied())
         .unwrap_or_else(|| par_real("srt", 0.0));
     let par_font = par_int("font", 1);
-    let family_request = crate::par::dots_value(&dots, "family")
+    let family_request = crate::par::dots_value(dots, "family")
         .and_then(|value| string_operand(heap, interner, value))
         .or_else(|| match heap.graphics.query("family") {
             Some(r_core::graphics::layout::ParValue::String(value)) => Some(value),
@@ -921,13 +989,15 @@ pub fn text_primitive(
 
     heap.graphics.begin_drawing();
     for i in 0..count {
+        if i.is_multiple_of(1024) {
+            heap.check_numerical_limits()?;
+        }
+        if heap.graphics.scene().overflowed() {
+            return Err(EvalError::TypeError("retained graphics scene exceeds byte limit").into());
+        }
         let x = xs[i % xs.len()];
         let y = ys[i % ys.len()];
         if !x.is_finite() || !y.is_finite() {
-            continue;
-        }
-        let text = labels[i % labels.len()].clone();
-        if text.is_empty() {
             continue;
         }
         let color = match slots[8] {
@@ -993,6 +1063,33 @@ pub fn text_primitive(
             }
         }
 
+        if !dx.is_finite() || !dy.is_finite() {
+            continue;
+        }
+        if matches!(&labels, Labels::Math(_)) {
+            labels.emit(
+                heap,
+                interner,
+                i,
+                Point { x: dx, y: dy },
+                PlotParameters {
+                    font_face,
+                    font_size,
+                    text_color: color,
+                    dpi: 72.,
+                    text_anchor: TextAnchor::Adjust(xc_label as f32),
+                    text_angle: rotation as f32,
+                    font_family: text_family,
+                },
+            )?;
+            continue;
+        };
+        let Some(text) = labels.text(interner, i) else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
         let base_family = text_family.unwrap_or(device_family);
         let metric_family = if font_number == 5 {
             PostScriptFamily::Symbol
@@ -1397,8 +1494,7 @@ pub fn mtext_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
-    let (slots, _dots) = eval_matched_args_dots(
+    let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
@@ -1407,81 +1503,9 @@ pub fn mtext_primitive(
             "text", "side", "line", "outer", "at", "adj", "padj", "cex", "col", "font",
         ],
     )?;
-    // C_mtext restores new only when every label targets an outer margin.
-    let outer_only = if let Some(value) = slots[3] {
-        let outer = crate::par_specify::integers(heap, interner, value);
-        if outer.is_empty() {
-            return Err(EvalError::Condition("zero-length 'outer' specified".into()).into());
-        }
-        outer
-            .iter()
-            .all(|&x| x != 0 && x != r_core::object::NA_INTEGER)
-    } else {
-        false
-    };
-    if !outer_only {
-        heap.graphics.begin_drawing();
-    }
-    let text = slots[0].and_then(|v| match heap.object(v) {
-        Some(RObject::String(values)) => {
-            values.first().map(|s| interner.string_text(*s).to_string())
-        }
-        _ => None,
-    });
-    let text = match text {
-        Some(t) if !t.is_empty() => t,
-        _ => {
-            heap.eval.visible = false;
-            return Ok(ValueId::NIL);
-        }
-    };
-    let side = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(3.0) as i32;
-    let line = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(0.0) as f32;
-    let cex = slots[7]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(1.0);
-    let base_cex = match heap.graphics.query("cex") {
-        Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0],
-        _ => 1.0,
-    };
-    let font = (12.0 * base_cex * cex) as f32;
-    let col = slots[8].and_then(|v| resolve_rcolor(heap, interner, v, 0));
-    let line_height = 14.4f32;
-    let plot = heap.graphics.layout.regions().plot;
-    let center_x = (plot[0] + plot[2]) as f32 / 2.0;
-    let center_y = (plot[1] + plot[3]) as f32 / 2.0;
-    // Each side anchors its line outward from the plot edge exactly as
-    // GNU's margin-line addressing — line 0 butting the edge.
-    let (x, y) = match side {
-        1 => (center_x, plot[3] as f32 + (line + 0.8) * line_height),
-        2 => (plot[0] as f32 - (line + 0.8) * line_height, center_y),
-        4 => (plot[2] as f32 + (line + 0.8) * line_height, center_y),
-        _ => (center_x, plot[1] as f32 - (line + 0.4) * line_height),
-    };
-    let color = col.unwrap_or(Color::BLACK);
-    crate::draw_in_margins(
-        heap,
-        [DrawOperation::Text {
-            text,
-            position: Point { x, y },
-            params: PlotParameters {
-                font_size: font,
-                text_color: color,
-                dpi: 72.0,
-                text_anchor: TextAnchor::Middle,
-                ..Default::default()
-            },
-        }],
-    );
+    let result = draw_margin_text(heap, interner, &slots, &dots)?;
     heap.eval.visible = false;
-    Ok(ValueId::NIL)
+    Ok(result)
 }
 
 /// arrows(x0, y0, x1, y1, length, angle, code) — GNU's segments plus
@@ -1494,7 +1518,6 @@ pub fn arrows_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{DrawOperation, PathCommand};
     let (mut slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
@@ -1509,6 +1532,18 @@ pub fn arrows_primitive(
     }
     slots[2] = slots[2].or(slots[0]);
     slots[3] = slots[3].or(slots[1]);
+    draw_arrows(heap, interner, &slots)
+}
+
+pub fn draw_arrows(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    slots: &[Option<ValueId>],
+) -> EvalResult {
+    if slots.len() != 10 {
+        return Err(EvalError::TypeError("invalid arrow arguments").into());
+    }
+    use r_graphics_engine::{DrawOperation, PathCommand};
     let reals_at = |index: usize| -> Vec<f64> {
         slots[index]
             .and_then(|v| reals_of_value(heap, v).ok())
@@ -1522,43 +1557,42 @@ pub fn arrows_primitive(
     if n == 0 {
         return Ok(ValueId::NIL);
     }
-    let length_in = reals_at(4).first().copied().unwrap_or(0.25);
-    let angle_deg = reals_at(5).first().copied().unwrap_or(30.0);
-    let code = reals_at(6).first().copied().unwrap_or(2.0) as i32;
+    let real = |i: usize, default| {
+        slots[i]
+            .map(|v| crate::par_specify::as_real(heap, interner, v))
+            .unwrap_or(default)
+    };
+    let length = real(4, 0.25);
+    if !length.is_finite() || length < 0. {
+        return Err(EvalError::TypeError("invalid arrow head length").into());
+    }
+    let angle = real(5, 30.);
+    if !angle.is_finite() {
+        return Err(EvalError::TypeError("invalid arrow head angle").into());
+    }
+    let code = slots[6]
+        .map(|v| crate::par_specify::as_integer(heap, interner, v))
+        .unwrap_or(2);
+    if !(0..=3).contains(&code) {
+        return Err(EvalError::TypeError("invalid arrow head specification").into());
+    }
     let styles = LineStyles::new(heap, interner, slots[8], slots[9])?;
     heap.graphics.begin_drawing();
-    // Precompute geometry before emission exactly as the other
-    // primitives — no borrows across scene mutation.
-    let mut segments: Vec<(usize, f64, f64, f64, f64)> = Vec::new();
-    let head_len = length_in * 72.0;
-    let half_angle = angle_deg.to_radians();
+    let length = length * 72.;
+    let angle = angle.to_radians();
     for i in 0..n {
-        let x0 = x0s[i % x0s.len()];
-        let y0 = y0s[i % y0s.len()];
-        let x1 = x1s[i % x1s.len()];
-        let y1 = y1s[i % y1s.len()];
-        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+        if i.is_multiple_of(1024) {
+            heap.check_numerical_limits()?;
+        }
+        let (x0, y0) = heap
+            .graphics
+            .user_to_device(x0s[i % x0s.len()], y0s[i % y0s.len()]);
+        let (x1, y1) = heap
+            .graphics
+            .user_to_device(x1s[i % x1s.len()], y1s[i % y1s.len()]);
+        if ![x0, y0, x1, y1].into_iter().all(f32::is_finite) {
             continue;
         }
-        segments.push((i, x0, y0, x1, y1));
-        // Head geometry in user space approximates GNU's device-space
-        // rotation — the shaft angle plus/minus the head angle.
-        let shaft = (y1 - y0).atan2(x1 - x0);
-        if code == 2 || code == 3 {
-            for sign in [1.0f64, -1.0] {
-                let a = shaft + std::f64::consts::PI + sign * half_angle;
-                segments.push((i, x1, y1, x1 + head_len * a.cos(), y1 + head_len * a.sin()));
-            }
-        }
-        if code == 1 || code == 3 {
-            for sign in [1.0f64, -1.0] {
-                let a = shaft + sign * half_angle;
-                segments.push((i, x0, y0, x0 + head_len * a.cos(), y0 + head_len * a.sin()));
-            }
-        }
-    }
-    use r_graphics_engine::Path;
-    for (i, x0, y0, x1, y1) in segments {
         let col = line_color(heap, interner, slots[7], i);
         if col.a == 0 {
             continue;
@@ -1567,14 +1601,54 @@ pub fn arrows_primitive(
         if stroke.color.a == 0 {
             continue;
         }
-        let (dx0, dy0) = heap.graphics.user_to_device(x0, y0);
-        let (dx1, dy1) = heap.graphics.user_to_device(x1, y1);
-        heap.graphics.scene_mut().push(DrawOperation::Path(Path {
-            commands: vec![PathCommand::MoveTo(dx0, dy0), PathCommand::LineTo(dx1, dy1)],
-            stroke,
-            anti_alias: true,
-            ..Default::default()
-        }));
+        // GArrow measures both direction and head length in inches.
+        // The retained device has square raster units and a downward y axis.
+        let mut commands = vec![PathCommand::MoveTo(x0, y0), PathCommand::LineTo(x1, y1)];
+        if code != 0 && length != 0. {
+            let dx = f64::from(x1) - f64::from(x0);
+            let dy = f64::from(y1) - f64::from(y0);
+            if dx.hypot(dy) < 0.001 * 72. {
+                crate::par_specify::warn(
+                    heap,
+                    "zero-length arrow is of indeterminate angle and so skipped".into(),
+                );
+            } else {
+                for (bit, x, y, rotation) in
+                    [(1, x0, y0, dy.atan2(dx)), (2, x1, y1, (-dy).atan2(-dx))]
+                {
+                    if code & bit == 0 {
+                        continue;
+                    }
+                    let endpoint = |a: f64| {
+                        (
+                            (f64::from(x) + length * a.cos()) as f32,
+                            (f64::from(y) + length * a.sin()) as f32,
+                        )
+                    };
+                    let (a, b) = endpoint(rotation - angle);
+                    let (c, d) = endpoint(rotation + angle);
+                    if ![a, b, c, d].into_iter().all(f32::is_finite) {
+                        return Err(EvalError::TypeError("invalid arrow head length").into());
+                    }
+                    commands.extend([
+                        PathCommand::MoveTo(a, b),
+                        PathCommand::LineTo(x, y),
+                        PathCommand::LineTo(c, d),
+                    ]);
+                }
+            }
+        }
+        heap.graphics
+            .scene_mut()
+            .push(DrawOperation::Path(r_graphics_engine::Path {
+                commands,
+                stroke,
+                anti_alias: true,
+                ..Default::default()
+            }));
+        if heap.graphics.scene().overflowed() {
+            return Err(EvalError::TypeError("retained graphics scene exceeds byte limit").into());
+        }
     }
     Ok(ValueId::NIL)
 }

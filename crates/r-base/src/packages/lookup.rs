@@ -185,6 +185,26 @@ pub(crate) fn routines(
     Ok(copy_with_attrib(heap, interner, list, "names", names)?)
 }
 
+/// Use the same namespace, DLL reference and address checks as a session.
+/// A declaration in init.c alone cannot establish that a symbol is live.
+#[cfg(test)]
+pub(crate) fn authenticated_inventory(heap: &Heap) -> Vec<NativeRoutineRegistration> {
+    let mut out = Vec::new();
+    for package in heap.packages.package_registry.keys() {
+        let Some(first) = entries(heap, package).into_iter().next() else {
+            continue;
+        };
+        let reference = list_item(heap, first.dll, 4).expect("missing DLLInfoReference");
+        for entry in provider(heap, reference).expect("unresolvable installed provider") {
+            let address = list_item(heap, entry.object, 1).expect("missing routine address");
+            let declaration = registration(heap, address).expect("unresolvable routine address");
+            assert_eq!(declaration.package, package);
+            out.push(declaration);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

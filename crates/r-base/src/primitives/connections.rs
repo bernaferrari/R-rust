@@ -27,7 +27,9 @@ pub fn cat_internal_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 6)?;
+    use std::borrow::Cow;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 6, &roots)?;
     let objs = operands[0];
     let file = operands[1];
     let sepr = operands[2];
@@ -39,14 +41,13 @@ pub fn cat_internal_primitive(
         Some(RObject::List(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let seps: Vec<String> = match heap.object(sepr) {
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
+    let seps = match heap.object(sepr) {
+        Some(RObject::String(vals)) => vals.clone(),
         _ => return Err(EvalError::Condition("invalid 'sep' specification".to_string()).into()),
     };
-    let nlsep = seps.iter().any(|s| s.contains('\n'));
+    let nlsep = seps
+        .iter()
+        .any(|&id| interner.string_bytes(id).contains(&b'\n'));
 
     let mut pwidth = usize::MAX;
     let mut fill_positive = false;
@@ -81,7 +82,7 @@ pub fn cat_internal_primitive(
         }
         Some(RObject::Real(vals)) if vals.len() == 1 => {
             let n = vals[0];
-            if !n.is_finite() || n <= 0.0 {
+            if !(1.0..(f64::from(i32::MAX) + 1.0)).contains(&n) {
                 signal_warning(
                     heap,
                     interner,
@@ -96,12 +97,9 @@ pub fn cat_internal_primitive(
         _ => return Err(EvalError::Condition("invalid 'fill' argument".to_string()).into()),
     }
 
-    let label_texts: Vec<String> = match heap.object(labels) {
+    let label_ids = match heap.object(labels) {
         Some(RObject::Nil) | None => Vec::new(),
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
+        Some(RObject::String(vals)) => vals.clone(),
         _ => return Err(EvalError::Condition("invalid 'labels' argument".to_string()).into()),
     };
     if matches!(heap.object(append_v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == r_core::object::NA_INTEGER)
@@ -149,27 +147,112 @@ pub fn cat_internal_primitive(
         .map(|v| first_as_integer(heap, v))
         .filter(|&v| v != i32::MIN)
         .unwrap_or(0);
-    let sep_at = |ntot: isize| -> &str {
-        if seps.is_empty() {
-            ""
+    let native = heap.io.native_encoding;
+    let put = |heap: &Heap, output: &mut Vec<u8>, part: &[u8]| -> Result<(), EvalError> {
+        if part.len() > output.capacity() - output.len() {
+            heap.check_allocation(output.len().saturating_add(part.len()), 1)?;
+            output
+                .try_reserve(part.len())
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            heap.check_allocation(output.capacity(), 1)?;
+        }
+        output.extend_from_slice(part);
+        Ok(())
+    };
+    let render = |heap: &Heap, id| -> Result<Cow<'_, [u8]>, EvalError> {
+        use r_core::intern::EncMark;
+        let bytes = interner.string_bytes(id);
+        if bytes == b"\0NA" {
+            return Ok(Cow::Borrowed(b"NA"));
+        }
+        let mark = interner.enc_mark(id);
+        if mark == EncMark::Unknown
+            || (mark == EncMark::Utf8 && native == r_core::locale::NativeEncoding::Utf8)
+        {
+            return Ok(Cow::Borrowed(bytes));
+        }
+        if mark == EncMark::Bytes {
+            let mut out = Vec::new();
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            for &b in bytes {
+                if (32..=127).contains(&b) {
+                    put(heap, &mut out, &[b])?;
+                } else {
+                    put(
+                        heap,
+                        &mut out,
+                        &[b'\\', b'x', HEX[(b >> 4) as usize], HEX[(b & 15) as usize]],
+                    )?;
+                }
+            }
+            return Ok(Cow::Owned(out));
+        }
+        let mut out = Vec::new();
+        let mut status = Ok(());
+        r_core::locale::visit_native_bytes(bytes, mark, native, |part| {
+            status = put(heap, &mut out, part);
+            status.is_ok()
+        })
+        .map_err(EvalError::TypeError)?;
+        status?;
+        Ok(Cow::Owned(out))
+    };
+    // GNU measures separators and labels with Rstrlen, but uses the
+    // translated byte length (strlen) of each data element.
+    let columns = |id| {
+        let bytes = interner.string_bytes(id);
+        if bytes
+            .iter()
+            .all(|&b| (b' '..=b'~').contains(&b) && b != b'\\')
+        {
+            bytes.len()
         } else {
-            seps[(ntot.max(0) as usize) % seps.len()].as_str()
+            r_core::print::encode_string_field(interner, id, None, native).2
         }
     };
-    let sep_width = |ntot: isize| -> usize { sep_at(ntot).chars().count() };
-    let mut output = String::new();
+    heap.check_allocation(seps.len(), size_of::<(Cow<'_, [u8]>, usize)>())?;
+    let mut separators = Vec::new();
+    separators
+        .try_reserve_exact(seps.len())
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    for id in seps {
+        let text = render(heap, id)?;
+        let width = if fill_positive { columns(id) } else { 0 };
+        separators.push((text, width));
+    }
+    let sep_at = |ntot: isize| -> (&[u8], usize) {
+        if separators.is_empty() {
+            (b"", 0)
+        } else {
+            let (text, width) = &separators[(ntot.max(0) as usize) % separators.len()];
+            (text, *width)
+        }
+    };
+    let mut output = Vec::new();
     let mut width = 0usize;
     let mut ntot = 0isize;
     let mut nlines = 0usize;
-    let newline = |output: &mut String, width: &mut usize, nlines: usize| {
-        output.push('\n');
+    let newline = |heap: &Heap,
+                   output: &mut Vec<u8>,
+                   width: &mut usize,
+                   nlines: usize|
+     -> Result<(), EvalError> {
+        put(heap, output, b"\n")?;
         *width = 0;
-        if fill_positive && !label_texts.is_empty() {
-            let label = &label_texts[nlines % label_texts.len()];
-            output.push_str(label);
-            output.push(' ');
-            *width += label.chars().count() + 1;
+        // Only the first label uses trChar. cat_newline calls
+        // EncodeString with a minimum width of one and left adjustment.
+        if fill_positive && !label_ids.is_empty() {
+            let id = label_ids[nlines % label_ids.len()];
+            let (label, field_width) =
+                r_core::print::encode_character_field(interner, id, None, native);
+            put(heap, output, label.as_bytes())?;
+            if field_width == 0 {
+                put(heap, output, b" ")?;
+            }
+            put(heap, output, b" ")?;
+            *width = columns(id) + 1;
         }
+        Ok(())
     };
 
     let mut invalid = None;
@@ -178,7 +261,7 @@ pub fn cat_internal_primitive(
         let is_null =
             object_id == ValueId::NIL || matches!(heap.object(object_id), Some(RObject::Nil));
         if iobj != 0 && !is_null {
-            output.push_str(sep_at(ntot));
+            put(heap, &mut output, sep_at(ntot).0)?;
             ntot += 1;
         }
         // cat skips empty objects, including empty environments. A closure
@@ -187,11 +270,11 @@ pub fn cat_internal_primitive(
         if n == 0 {
             continue;
         }
-        if !label_texts.is_empty() && iobj == 0 && fill_positive {
-            let label = &label_texts[nlines % label_texts.len()];
-            output.push_str(label);
-            output.push(' ');
-            width += label.chars().count() + 1;
+        if !label_ids.is_empty() && iobj == 0 && fill_positive {
+            let id = label_ids[0];
+            put(heap, &mut output, &render(heap, id)?)?;
+            put(heap, &mut output, b" ")?;
+            width += columns(id) + 1;
             nlines += 1;
         }
         let Some(object) = heap.object(object_id) else {
@@ -217,49 +300,35 @@ pub fn cat_internal_primitive(
             )));
             break;
         }
-        let cat_element = |object: &RObject, idx: usize| -> Result<String, EvalError> {
+        let cat_element = |object: &RObject, idx: usize| -> Result<Cow<'_, [u8]>, EvalError> {
             if let RObject::String(values) = object {
-                let id = values[idx];
-                let bytes = interner.string_bytes(id);
-                if bytes == b"\0NA" {
-                    return Ok("NA".to_string());
-                }
-                let mark = interner.enc_mark(id);
-                if matches!(
-                    mark,
-                    r_core::intern::EncMark::Utf8 | r_core::intern::EncMark::Latin1
-                ) {
-                    let translated = r_core::locale::translate_char_to_native(
-                        bytes,
-                        mark,
-                        heap.io.native_encoding,
-                    )
-                    .map_err(EvalError::TypeError)?;
-                    return Ok(String::from_utf8_lossy(&translated).into_owned());
-                }
+                return render(heap, values[idx]);
             }
-            Ok(r_core::print::format_cat_element_with_scipen(
-                interner, object, idx, digits, scipen,
+            Ok(Cow::Owned(
+                r_core::print::format_cat_element_with_scipen(
+                    interner, object, idx, digits, scipen,
+                )
+                .into_bytes(),
             ))
         };
         let mut p = cat_element(object, 0).map_err(RSignal::from)?;
-        let mut w = p.chars().count();
-        let mut sepw = sep_width(ntot);
+        let mut w = p.len();
+        let mut sepw = sep_at(ntot).1;
         if iobj > 0 && width + w + sepw > pwidth {
-            newline(&mut output, &mut width, nlines);
+            newline(heap, &mut output, &mut width, nlines)?;
             nlines += 1;
         }
         let mut i = 0usize;
         while i < n {
-            output.push_str(&p);
+            put(heap, &mut output, &p)?;
             width += w + sepw;
             if i + 1 < n {
-                output.push_str(sep_at(ntot));
+                put(heap, &mut output, sep_at(ntot).0)?;
                 p = cat_element(object, i + 1).map_err(RSignal::from)?;
-                w = p.chars().count();
-                sepw = sep_width(ntot);
+                w = p.len();
+                sepw = sep_at(ntot).1;
                 if width + w + sepw > pwidth {
-                    newline(&mut output, &mut width, nlines);
+                    newline(heap, &mut output, &mut width, nlines)?;
                     nlines += 1;
                 }
             } else {
@@ -270,10 +339,10 @@ pub fn cat_internal_primitive(
         }
     }
     if invalid.is_none() && (pwidth != usize::MAX || nlsep) {
-        output.push('\n');
+        put(heap, &mut output, b"\n")?;
     }
 
-    connection_write(heap, interner, file, output.as_bytes()).map_err(RSignal::from)?;
+    connection_write(heap, interner, file, &output).map_err(RSignal::from)?;
     if !wasopen && connection_index(heap, file).is_some_and(|index| index >= 3) {
         // cat's private cleanup closes the stream without unregistering the
         // connection object — unlike close(), the closed object remains a
@@ -2750,11 +2819,17 @@ fn write_payload(
     if let Some(index) = connection_index(heap, con) {
         match index {
             1 => {
-                heap.emit(&String::from_utf8_lossy(bytes));
+                match std::str::from_utf8(bytes) {
+                    Ok(text) => heap.emit(text),
+                    Err(_) => heap.io.emit_bytes(bytes),
+                }
                 return Ok(());
             }
             2 => {
-                heap.io.emit_message(&String::from_utf8_lossy(bytes));
+                match std::str::from_utf8(bytes) {
+                    Ok(text) => heap.io.emit_message(text),
+                    Err(_) => heap.io.emit_message_bytes(bytes),
+                }
                 return Ok(());
             }
             0 => return Err(EvalError::TypeError("cannot write to this connection")),

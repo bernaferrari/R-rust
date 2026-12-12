@@ -28,23 +28,25 @@ impl CliSession {
         self.session.is_input_complete(code)
     }
     fn eval_cancellable(&mut self, code: &str, token: &CancellationToken) -> io::Result<bool> {
-        self.session
-            .eval_streaming(code, token, |diagnostic, bytes| {
-                if diagnostic {
-                    let mut out = io::stderr().lock();
-                    out.write_all(bytes)?;
-                    out.flush()
-                } else {
-                    let mut out = io::stdout().lock();
-                    out.write_all(bytes)?;
-                    out.flush()
-                }
-            })
+        self.session.eval_streaming(code, token, write_console)
     }
-    fn close(&mut self) {
-        self.session.close();
+    fn close(&mut self) -> io::Result<()> {
+        self.session.close_streaming(write_console)
     }
 }
+
+fn write_console(diagnostic: bool, bytes: &[u8]) -> io::Result<()> {
+    if diagnostic {
+        let mut out = io::stderr().lock();
+        out.write_all(bytes)?;
+        out.flush()
+    } else {
+        let mut out = io::stdout().lock();
+        out.write_all(bytes)?;
+        out.flush()
+    }
+}
+
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::{Arc, Mutex};
 
@@ -563,7 +565,7 @@ fn invocation() -> Result<Option<Invocation>> {
 }
 
 fn main() -> Result<()> {
-    let Some(Invocation { argv, mut input }) = invocation()? else {
+    let Some(Invocation { argv, input }) = invocation()? else {
         return Ok(());
     };
     let interactive = input.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
@@ -580,6 +582,20 @@ fn main() -> Result<()> {
     session.session.set_interactive(interactive);
     session.session.set_command_args(argv);
 
+    let outcome = run_commands(&mut session, &interrupts, interactive, input);
+    session.close()?;
+    if !outcome? {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn run_commands(
+    session: &mut CliSession,
+    interrupts: &Interrupts,
+    interactive: bool,
+    mut input: Option<Box<dyn BufRead>>,
+) -> Result<bool> {
     // Backing store for `history()`: the Rust-side list is authoritative and
     // mirrored into the session after every executed command.
     let mut history: Vec<String> = Vec::new();
@@ -679,10 +695,9 @@ fn main() -> Result<()> {
         interrupts.finish();
 
         if !result? && !interactive {
-            session.close();
-            // GNU's non-interactive top-level error epilogue.
+            // Rscript emits the failure epilogue before exit callbacks.
             eprintln!("Execution halted");
-            std::process::exit(1);
+            return Ok(false);
         }
 
         // Batch scripts do not need an ever-growing R copy of their source.
@@ -701,8 +716,7 @@ fn main() -> Result<()> {
         line_num += 1;
     }
 
-    session.close();
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

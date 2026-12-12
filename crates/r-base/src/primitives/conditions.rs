@@ -1392,10 +1392,17 @@ pub(super) fn stop_builtin(
             }
         }
     }
+    // paste() promotes the entire row when any element is marked UTF-8.
+    // In a C locale this substitutes unrepresentable native bytes before
+    // do_stop converts the joined message back to the native encoding.
+    use r_core::intern::EncMark;
+    let promote_ascii = heap.io.native_encoding == r_core::locale::NativeEncoding::Ascii
+        && args.iter().any(|&(value, _)| value != ValueId::MISSING &&
+            matches!(heap.object(value), Some(RObject::String(parts)) if parts.iter().any(|&id| names.enc_mark(id) == EncMark::Utf8)));
     // GNU do_stop leaves 8190 payload bytes. Measure and copy the same
     // bounded prefix, plus one byte to detect overflow across arguments.
     // No message buffer is live while coercion may re-enter R.
-    let visit = |write: &mut dyn FnMut(&[u8])| {
+    let visit = |write: &mut dyn FnMut(&[u8])| -> Result<(), EvalError> {
         let mut remaining = 8191;
         for &(value, _) in &args {
             if value == ValueId::MISSING {
@@ -1409,25 +1416,41 @@ pub(super) fn stop_builtin(
                     } else {
                         bytes
                     };
-                    let take = bytes.len().min(remaining);
-                    write(&bytes[..take]);
-                    remaining -= take;
+                    let emit = |chunk: &[u8]| {
+                        let take = chunk.len().min(remaining);
+                        write(&chunk[..take]);
+                        remaining -= take;
+                        remaining != 0
+                    };
+                    let mark = names.enc_mark(part);
+                    if promote_ascii && mark == EncMark::Unknown {
+                        strings::visit_ascii_as_utf8(bytes, emit);
+                    } else {
+                        r_core::locale::visit_native_bytes(
+                            bytes,
+                            mark,
+                            heap.io.native_encoding,
+                            emit,
+                        )
+                        .map_err(EvalError::TypeError)?;
+                    }
                     if remaining == 0 {
-                        return;
+                        return Ok(());
                     }
                 }
             }
         }
+        Ok(())
     };
     let mut len = 0;
-    visit(&mut |bytes| len += bytes.len());
+    visit(&mut |bytes| len += bytes.len())?;
     heap.check_allocation(len, 1)?;
     let mut text_bytes = Vec::new();
     text_bytes
         .try_reserve_exact(len)
         .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     heap.check_allocation(text_bytes.capacity(), 1)?;
-    visit(&mut |bytes| text_bytes.extend_from_slice(bytes));
+    visit(&mut |bytes| text_bytes.extend_from_slice(bytes))?;
     if text_bytes.len() > 8190 {
         text_bytes.truncate(r_core::diagnostic::mbcs_truncate_tail_len(
             &text_bytes[..8190],

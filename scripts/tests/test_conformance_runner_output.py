@@ -28,9 +28,9 @@ pub mod value {
             pub error: Option<()>,
             pub output_bytes: Vec<u8>,
         }
-        pub struct Session { trusted: bool }
+        pub struct Session { trusted: bool, shutdown: Vec<u8> }
         impl Session {
-            pub fn new() -> Self { Self { trusted: false } }
+            pub fn new() -> Self { Self { trusted: false, shutdown: vec![] } }
             pub fn enable_host_process_capabilities(&mut self) { self.trusted = true; }
             pub fn eval_full(&mut self, code: &str) -> Full {
                 assert!(self.trusted, "conformance scripts need explicit host opt-in");
@@ -38,9 +38,20 @@ pub mod value {
                     Some(bytes) => (Some(()), bytes),
                     None => (None, code),
                 };
+                let transcript = match transcript.split_once("|EXIT|") {
+                    Some((body, shutdown)) => {
+                        self.shutdown = shutdown.as_bytes().to_vec();
+                        self.shutdown.push(254);
+                        body
+                    }
+                    None => transcript,
+                };
                 let mut output_bytes = transcript.as_bytes().to_vec();
                 if error.is_some() { output_bytes.insert(0, 255); }
                 Full { error, output_bytes }
+            }
+            pub fn run_exit_finalizers_full(&mut self) -> Full {
+                Full { error: None, output_bytes: std::mem::take(&mut self.shutdown) }
             }
         }
     }
@@ -77,6 +88,14 @@ pub mod value {
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"\xff" + transcript)
         self.assertEqual(result.stderr, b"")
+
+    def test_shutdown_follows_the_transcript_and_preserves_script_status(self):
+        for prefix, code, marker in [(b"", 0, b""), (b"ERROR:", 1, b"\xff")]:
+            with self.subTest(status=code):
+                result = self.invoke(prefix + b"body|EXIT|shutdown")
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(result.stdout, marker + b"bodyshutdown\xfe")
+                self.assertEqual(result.stderr, b"")
 
     def test_missing_case_argument_is_a_usage_error(self):
         result = subprocess.run([str(self.binary)], capture_output=True, check=False)

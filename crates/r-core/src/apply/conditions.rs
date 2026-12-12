@@ -126,7 +126,10 @@ pub fn make_condition_bytes(
     classes: &[&str],
     lookup: Option<(&str, &str)>,
 ) -> EvalResult {
-    let message_id = names.intern_retained_bytes(heap, bytes)?;
+    // GNU builds the diagnostic from the native errbuf with mkChar.
+    // Valid UTF-8 bytes do not imply an explicit UTF-8 mark.
+    let message_id =
+        names.intern_bytes_marked_checked(heap, bytes, crate::intern::EncMark::Unknown, 0)?;
     make_condition_with_message_id(
         heap,
         names,
@@ -413,14 +416,15 @@ pub(crate) fn signal_eval_error(
         EvalError::GetMissingArgument(name) => {
             missing_argument_condition(heap, names, call, name, "getMissingError")?
         }
-        EvalError::ByteCondition(_) => {
-            let bytes = message_bytes.unwrap_or_default();
-            names.intern_retained_bytes(heap, bytes)?;
-            let message_id = names.intern_bytes_marked(bytes, crate::intern::EncMark::Unknown);
-            make_condition_with_message_id(
+        EvalError::ByteCondition(_) | EvalError::Condition(_) => {
+            let bytes = match &error {
+                EvalError::Condition(text) => text.as_bytes(),
+                _ => message_bytes.unwrap_or_default(),
+            };
+            make_condition_bytes(
                 heap,
                 names,
-                message_id,
+                bytes,
                 call,
                 &["simpleError", "error", "condition"],
                 None,
@@ -430,7 +434,6 @@ pub(crate) fn signal_eval_error(
             let fallback;
             let _rendering;
             let message: &str = match other {
-                EvalError::Condition(text) => text,
                 EvalError::TypeError(text) => text,
                 EvalError::NotCallable => crate::diagnostic::NOT_CALLABLE,
                 EvalError::RecursiveForcing => crate::diagnostic::RECURSIVE_FORCING,

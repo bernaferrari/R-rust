@@ -84,7 +84,7 @@ class PackageBrowserAccessibilityTest {
     }
 
     @Test fun keyboardTabCanReachAndActivateContextualLoad() {
-        val loads = mutableListOf<String>()
+        val loads = java.util.concurrent.CopyOnWriteArrayList<String>()
         compose.setContent { MaterialTheme { PackageBrowser(listOf(beta), emptySet(), {}, { loads += it }) } }
         val load = compose.onNodeWithContentDescription("Load beta")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -97,6 +97,9 @@ class PackageBrowserAccessibilityTest {
         }
         assertTrue("Hardware Tab navigation must reach package Load", reached)
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        // InputDispatcher can deliver Enter after the first idle frame.
+        // Wait for delivery without injecting a second activation.
+        compose.waitUntil(5000) { loads.isNotEmpty() }
         compose.runOnIdle { assertEquals(listOf("beta"), loads) }
     }
 }

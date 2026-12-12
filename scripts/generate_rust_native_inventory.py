@@ -56,6 +56,9 @@ def source_files(source: Path) -> list[Path]:
     required = [source / name for name in ["Cargo.toml", "Cargo.lock"]]
     required += list((source / "crates").glob("*/Cargo.toml"))
     required += list((source / "crates").rglob("*.rs"))
+    # Session bootstrap and provider registration also use embedded R sources.
+    assets = source / "crates/r-base/src/assets"
+    required.extend(path for path in assets.rglob("*") if path.is_file())
     for name in [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]:
         if (source / name).exists():
             required.append(source / name)

@@ -140,6 +140,18 @@ fn initialize_device(heap: &mut Heap, interner: &mut SymbolInterner) -> Result<(
     Ok(())
 }
 
+/// grDevices/src/devices.c devsize. Opening the default device may
+/// reenter R, so read its live drawable region only after startup.
+pub fn device_size_external(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+) -> EvalResult {
+    ensure_page_device(heap, interner, caller_env)?;
+    let (width, height) = heap.graphics.layout.device_size();
+    Ok(heap.alloc(RObject::Real(vec![width.abs(), height.abs()])))
+}
+
 /// grDevices/src/stubs.c devAskNewPage. Resolve the current device after
 /// forcing the argument, which can itself switch or close devices.
 pub fn dev_ask_new_page(

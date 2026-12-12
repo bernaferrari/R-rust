@@ -123,12 +123,12 @@ runtime or GNU behavior proof.
 
 ## Reproducing the Rust resolver inventory
 
-The post-split producer is current again. It compiles only the ignored
-`native_inventory_export::export_native_registration_inventory` unit test in
-`r-base`, whose static registration inventory comes from the vendored GNU
-registration tables. The exporter records descriptor availability without
-invoking handlers; it does not claim behavior, safety, or dynamic C-ABI
-compatibility. The commands below are the evidence-production contract.
+The exporter starts an R session and loads the bundled grid and splines
+namespaces. It enumerates the installed providers, checks each DLL reference
+and authenticates each routine address against its original namespace binding.
+This includes base registrations outside package init tables. A declaration
+missing from the active namespaces stays unsupported even if it appears in a
+source table. Resolution alone establishes neither behavior nor ABI safety.
 
 Generate the resolver artifact directly from a validated census:
 
@@ -145,8 +145,8 @@ out preserves the caller's `CARGO_TARGET_DIR` and Cargo configuration. Compiler
 flags, toolchain selection and profile settings are inherited without changes.
 The timeout must be positive and finite; its default is 600 seconds. The existing
 `run_parity_case.py` runner owns the POSIX process group and deadline cleanup.
-The producer neither removes the target directory nor invokes registered native
-handlers or R session startup.
+The producer reuses the target directory. Census names are lookup keys only.
+The exporter never executes a routine on the basis of a census row.
 
 The producer authenticates all census inputs, writes the exporter's exact four
 input columns, and runs only the ignored
@@ -167,7 +167,7 @@ also retains the runner's marker. Invalid input admission can fail before the
 output directory is created.
 
 The source archive includes workspace Cargo files, every crate manifest and
-Rust input under `crates/`, available workspace Cargo configuration and Rust
+Rust input under `crates/`, embedded assets under `crates/r-base/src/assets/`, available workspace Cargo configuration and Rust
 toolchain selectors. Existing ancestor/Cargo-home configurations are hashed
 separately. The profile records actual Cargo artifact features and compiler
 profile, the selected target, inherited build environment and configuration

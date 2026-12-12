@@ -8,10 +8,7 @@
 //! number order; preserving that distinction is what makes adjacent
 //! alternation boundaries agree with the GNU/TRE oracle.
 
-use crate::regex::{CaptureSpans, Node, PosixCaptureMatch};
-
-const ASSERT_BOL: u8 = 1;
-const ASSERT_EOL: u8 = 2;
+use crate::regex::{Anchor, CaptureSpans, Classes, Node, PosixCaptureMatch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TaggedSymbol {
@@ -19,6 +16,7 @@ enum TaggedSymbol {
     Any,
     Class {
         negate: bool,
+        classes: Classes,
         ranges: Vec<(char, char)>,
         chars: Vec<char>,
     },
@@ -43,9 +41,9 @@ impl TaggedSymbol {
                 negate,
                 ranges,
                 chars,
+                classes,
             } => {
-                let inside =
-                    chars.contains(&c) || ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
+                let inside = classes.matches(c, ranges, chars);
                 inside != *negate
             }
             Self::Final => false,
@@ -275,8 +273,9 @@ impl Size {
                 negate,
                 ranges,
                 chars,
+                ..
             } => Self::leaf((chars.len() + ranges.len() + if *negate { 2 } else { 0 }).max(1)),
-            Node::AnchorStart | Node::AnchorEnd => Self::leaf(0),
+            Node::Anchor(_) => Self::leaf(0),
             Node::Group(inner, _) => {
                 let mut s = Self::measure(inner);
                 s.tags = s.tags.saturating_add(2);
@@ -387,6 +386,7 @@ impl TreeBuilder {
                 TaggedSymbol::Char(lo)
             } else {
                 TaggedSymbol::Class {
+                    classes: Classes::default(),
                     negate: false,
                     ranges: vec![(lo, hi)],
                     chars: vec![],
@@ -469,6 +469,7 @@ impl TreeBuilder {
             // occupied, as TRE's dummy class literal does.
             return self.symbol_at(
                 TaggedSymbol::Class {
+                    classes: Classes::default(),
                     negate: false,
                     ranges: vec![],
                     chars: vec![],
@@ -491,11 +492,24 @@ impl TreeBuilder {
                 negate,
                 ranges,
                 chars,
-            } => self.class_node(*negate, ranges, chars),
-            Node::AnchorStart => {
-                self.push(TaggedKind::Literal(TaggedLiteral::Assertion(ASSERT_BOL)))
+                classes,
+            } => {
+                if *classes == Classes::default() {
+                    self.class_node(*negate, ranges, chars)
+                } else {
+                    // Keep mixed and negated classes as a single predicate.
+                    // Materializing the Unicode complement is unnecessary.
+                    self.symbol(TaggedSymbol::Class {
+                        negate: *negate,
+                        classes: *classes,
+                        ranges: ranges.clone(),
+                        chars: chars.clone(),
+                    })
+                }
             }
-            Node::AnchorEnd => self.push(TaggedKind::Literal(TaggedLiteral::Assertion(ASSERT_EOL))),
+            Node::Anchor(anchor) => {
+                self.push(TaggedKind::Literal(TaggedLiteral::Assertion(*anchor as u8)))
+            }
             Node::Concat(parts) => {
                 if parts.is_empty() {
                     return self.push(TaggedKind::Literal(TaggedLiteral::Empty));
@@ -1432,11 +1446,6 @@ impl TaggedNfa {
         ))
     }
 
-    fn assertions_pass(assertions: u8, position: usize, len: usize) -> bool {
-        (assertions & ASSERT_BOL == 0 || position == 0)
-            && (assertions & ASSERT_EOL == 0 || position == len)
-    }
-
     pub(crate) fn find(&self, chars: &[char], offset: usize) -> Option<PosixCaptureMatch> {
         let mut pos = offset;
         let mut reach: Vec<(usize, Vec<isize>)> = Vec::new();
@@ -1449,7 +1458,7 @@ impl TaggedNfa {
             if match_end.is_none() {
                 for initial in &self.initial {
                     if state_indices.contains_key(&initial.position)
-                        || !Self::assertions_pass(initial.assertions, pos, chars.len())
+                        || !Anchor::at(initial.assertions, chars, pos, offset)
                     {
                         continue;
                     }
@@ -1495,7 +1504,7 @@ impl TaggedNfa {
             for (state, tags) in &reach {
                 for transition in &self.transitions[*state] {
                     if !transition.symbol.matches(input)
-                        || !Self::assertions_pass(transition.assertions, end_pos, chars.len())
+                        || !Anchor::at(transition.assertions, chars, end_pos, offset)
                     {
                         continue;
                     }

@@ -3,6 +3,9 @@ use super::{flags::Flags, tables};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Kind {
+    Horizontal,
+    Vertical,
+    Cased,
     Word,
     Digit,
     Space,
@@ -40,6 +43,8 @@ impl Kind {
     }
     pub(super) fn escape(byte: u8) -> Option<(Self, bool)> {
         Some(match byte {
+            b'h' | b'H' => (Self::Horizontal, byte == b'H'),
+            b'v' | b'V' => (Self::Vertical, byte == b'V'),
             b'w' => (Self::Word, false),
             b'W' => (Self::Word, true),
             b'd' => (Self::Digit, false),
@@ -51,6 +56,7 @@ impl Kind {
     }
     fn ascii(self, caseless: bool) -> &'static str {
         match self {
+            Self::Horizontal | Self::Vertical | Self::Cased => self.unicode(),
             Self::Word => "[A-Za-z0-9_]",
             Self::Digit => "[0-9]",
             Self::Space => r"[\x09-\x0d\x20]",
@@ -75,7 +81,9 @@ impl Kind {
             Self::Space => r"[\p{Z}\x09-\x0d\x85\x{180e}]",
             Self::Alpha => r"[\p{L}]",
             Self::Alnum => r"[\p{L}\p{N}]",
-            Self::Blank => {
+            Self::Vertical => r"[\x0a-\x0d\x85\x{2028}\x{2029}]",
+            Self::Cased => r"[\p{Lu}\p{Ll}\p{Lt}]",
+            Self::Horizontal | Self::Blank => {
                 r"[\x09\x20\xa0\x{1680}\x{180e}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}]"
             }
             Self::Control => r"[\p{Cc}]",

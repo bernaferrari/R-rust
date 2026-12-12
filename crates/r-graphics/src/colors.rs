@@ -463,6 +463,10 @@ pub fn color_channels(
         }
         _ => return Err(EvalError::TypeError("invalid color vector")),
     };
+    palette_channels(heap, index)
+}
+
+pub(crate) fn palette_channels(heap: &Heap, index: i32) -> Result<[i32; 4], EvalError> {
     match index {
         0 | i32::MIN => Ok([255, 255, 255, 0]),
         ..0 => Err(EvalError::Condition(format!(

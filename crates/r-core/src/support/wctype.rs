@@ -11,23 +11,39 @@ fn contains(table: &[(u32, u32)], ch: char) -> bool {
     table.get(i).is_some_and(|&(first, _)| first <= code)
 }
 
+/// TRE only adds case counterparts for upper/lower pattern members.
+/// Titlecase characters may have both mappings without being in either class.
+pub(crate) fn is_cased(ch: char) -> bool {
+    contains(tables::UPPER, ch) || contains(tables::LOWER, ch)
+}
+
+type Predicate = fn(char) -> bool;
+
+/// Shared by charClass and TRE. A regex stores a mask of table indices,
+/// never an expanded copy of thousands of Unicode intervals.
+pub(crate) const CLASSES: &[(&str, Predicate)] = &[
+    ("alpha", identifier_alpha),
+    ("alnum", identifier_alnum),
+    ("digit", |ch| ch.is_ascii_digit()),
+    ("upper", |ch| contains(tables::UPPER, ch)),
+    ("lower", |ch| contains(tables::LOWER, ch)),
+    ("xdigit", |ch| contains(tables::XDIGIT, ch)),
+    ("space", |ch| contains(tables::SPACE, ch)),
+    ("print", |ch| contains(tables::PRINT, ch)),
+    ("graph", |ch| {
+        contains(tables::PRINT, ch) && !contains(tables::SPACE, ch)
+    }),
+    ("blank", |ch| contains(tables::BLANK, ch)),
+    ("cntrl", |ch| contains(tables::CNTRL, ch)),
+    ("punct", |ch| contains(tables::PUNCT, ch)),
+];
+
 /// Resolve a wctype name once, before walking a string or vector of code points.
-pub fn predicate(name: &str) -> Option<fn(char) -> bool> {
-    Some(match name {
-        "alpha" => identifier_alpha,
-        "alnum" => identifier_alnum,
-        "digit" => |ch| ch.is_ascii_digit(),
-        "upper" => |ch| contains(tables::UPPER, ch),
-        "lower" => |ch| contains(tables::LOWER, ch),
-        "xdigit" => |ch| contains(tables::XDIGIT, ch),
-        "space" => |ch| contains(tables::SPACE, ch),
-        "print" => |ch| contains(tables::PRINT, ch),
-        "graph" => |ch| contains(tables::PRINT, ch) && !contains(tables::SPACE, ch),
-        "blank" => |ch| contains(tables::BLANK, ch),
-        "cntrl" => |ch| contains(tables::CNTRL, ch),
-        "punct" => |ch| contains(tables::PUNCT, ch),
-        _ => return None,
-    })
+pub fn predicate(name: &str) -> Option<Predicate> {
+    CLASSES
+        .iter()
+        .find(|&&(class, _)| class == name)
+        .map(|&(_, test)| test)
 }
 
 #[cfg(test)]

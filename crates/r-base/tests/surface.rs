@@ -71,6 +71,11 @@ stopifnot(identical(msg(fc(x=0)),"insufficient 'x' or 'y' values"),
           identical(msg(xy(z=list(c(1),c(0,1)))),"'x' and 'y' lengths differ in plot.xy()"),
           identical(msg(xy(type="q")),"invalid plot type 'q'"),
           identical(msg(.External.graphics(graphics:::C_persp,1)),"too few parameters"))
+style <- function(pch=1L,lty=1L,col="blue",bg=NA) .External.graphics(graphics:::C_plotXY,list(.2,.1),"p",pch,lty,col,bg,1,1)
+stopifnot(identical(msg(style(col=c("blue","badColor"))),"invalid color name 'badColor'"),
+          identical(msg(style(bg="badColor")),"invalid color name 'badColor'"),
+          identical(msg(style(lty="bad")),"invalid line type: must be length 2, 4, 6 or 8"),
+          identical(msg(style(pch=c(NA,TRUE))),"only NA allowed in logical plotting symbol"))
 # The stock image wrapper guards its native pointer lengths. A direct call also
 # needs a checked product before accessing cells in the portable renderer.
 stopifnot(identical(msg(.External.graphics(graphics:::C_image,0:2,0:2,0L,"red")),"dimension mismatch"))

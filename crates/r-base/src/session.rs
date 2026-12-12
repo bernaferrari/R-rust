@@ -360,7 +360,7 @@ impl Session {
     /// finalizer cannot sweep a later finalizer's argument. Weakref fields
     /// are cleared before invocation exactly as GNU arranges, making the
     /// exactly-once guarantee independent of errors or resurrection.
-    fn drain_pending_finalizers(&mut self) -> FinalizerDrain {
+    fn drain_pending_finalizers(&mut self, mut shutdown: Option<&mut FullEval>) -> FinalizerDrain {
         if self.heap.arena.pending_finalizers.is_empty() {
             return FinalizerDrain::default();
         }
@@ -417,21 +417,42 @@ impl Session {
                 tag: ValueId::NIL,
             });
             drain_roots.protect(args);
-            if let Err(signal) = r_core::eval::apply_closure_public(
-                &mut self.heap,
-                &mut self.interner,
-                closure.0,
-                closure.1,
-                closure.2,
-                args,
-                self.global_env,
-            ) {
-                // GNU isolates finalizers in their own top-level context:
-                // the diagnostic is emitted, the failing finalizer does
-                // not abort the originating statement, and later finalizers
-                // still run. The pure session records the contained error
-                // for the caller's nonfatal diagnostic channel.
-                errors.record(&mut self.heap, count, signal);
+            let result = if shutdown.is_some() {
+                // R invokes the closure itself as the head of an anonymous
+                // call. Keeping that call also gives sys.call() and the
+                // normal error composer the actual callback signature.
+                let call = drain_roots.protect(self.heap.alloc(RObject::Language {
+                    car: finalizer,
+                    cdr: args,
+                    tag: ValueId::NIL,
+                }));
+                eval(&mut self.heap, &mut self.interner, call, self.global_env)
+            } else {
+                r_core::eval::apply_closure_public(
+                    &mut self.heap,
+                    &mut self.interner,
+                    closure.0,
+                    closure.1,
+                    closure.2,
+                    args,
+                    self.global_env,
+                )
+            };
+            if let Err(signal) = result {
+                if let Some(full) = shutdown.as_deref_mut() {
+                    // A contained error precedes the next callback's output.
+                    // No further user code runs until its bytes are delivered.
+                    let (signal, _charge) = self.hold_uncaught(signal);
+                    let diagnostic = self.compose_uncaught_error(&signal);
+                    append_capture_to_full(full, self.take_output_capture());
+                    full.append_diagnostic(&diagnostic.text, &mut self.heap.io);
+                    if let Some(warnings) = self.take_finalizer_warnings() {
+                        full.append_diagnostic("In addition: ", &mut self.heap.io);
+                        full.append_diagnostic(&warnings, &mut self.heap.io);
+                    }
+                } else {
+                    errors.record(&mut self.heap, count, signal);
+                }
                 self.heap.conditions.error_call = ValueId::NIL;
                 self.heap.conditions.error_traceback = Default::default();
                 self.heap.conditions.error_before_entry = false;
@@ -439,14 +460,20 @@ impl Session {
         }
         drop(drain_roots);
 
-        let warnings = if self.heap.conditions.pending_warnings.is_empty() {
+        FinalizerDrain {
+            errors,
+            warnings: self.take_finalizer_warnings(),
+        }
+    }
+
+    fn take_finalizer_warnings(&mut self) -> Option<String> {
+        if self.heap.conditions.pending_warnings.is_empty() {
             None
         } else {
             let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
             save_last_warning(&mut self.heap, &mut self.interner, &pending);
             Some(format_warning_block(&pending, self.heap.warning_limit()))
-        };
-        FinalizerDrain { errors, warnings }
+        }
     }
 
     /// GNU's R_RunExitFinalizers equivalent: at session teardown every
@@ -455,6 +482,14 @@ impl Session {
     /// collector uses. Returns the merged finalizer output and contained
     /// diagnostics; hosts decide what their teardown output channel is.
     pub fn run_exit_finalizers(&mut self) -> String {
+        self.run_exit_finalizers_full().output
+    }
+
+    /// Drain shutdown callbacks into ordered native stdout and stderr lanes.
+    /// A callback error is visible but cannot fail the user's script.
+    pub fn run_exit_finalizers_full(&mut self) -> FullEval {
+        // Discard any projections left behind by a text-only evaluation.
+        drop(self.take_output_capture());
         let queued = self.heap.armed_exit_finalizers_newest_first();
         for (weakref, _key, finalizer) in queued {
             self.heap
@@ -462,15 +497,20 @@ impl Session {
                 .pending_finalizers
                 .push((weakref, finalizer));
         }
-        self.drain_finalizers_into_output();
-        self.take_output_capture().stdout
+        let mut full = FullEval::default();
+        let drain = self.drain_pending_finalizers(Some(&mut full));
+        append_capture_to_full(&mut full, self.take_output_capture());
+        if let Some(warnings) = drain.warnings {
+            full.append_diagnostic(&warnings, &mut self.heap.io);
+        }
+        full
     }
 
     /// Drain finalizers into the merged output contract used by eval_script
     /// and eval_value. Nonfatal finalizer errors precede the grouped
     /// finalizer warnings, matching GNU's observed stderr ordering.
     fn drain_finalizers_into_output(&mut self) {
-        let drain = self.drain_pending_finalizers();
+        let drain = self.drain_pending_finalizers(None);
         for line in drain.errors.lines() {
             self.heap.io.output.push_str(line);
         }
@@ -502,7 +542,7 @@ impl Session {
     /// stdout remains stdout; contained errors and warnings are nonfatal
     /// stderr diagnostics rather than evaluation failure.
     fn drain_finalizers_into_full(&mut self, full: &mut FullEval) {
-        let drain = self.drain_pending_finalizers();
+        let drain = self.drain_pending_finalizers(None);
         append_capture_to_full(full, self.take_output_capture());
         for line in drain.errors.lines() {
             full.append_diagnostic(line, &mut self.heap.io);
@@ -3848,11 +3888,12 @@ stopifnot(identical(err, "caught"))
                  reg.finalizer(e, function(x) stop('boom'), onexit=TRUE)",
             )
             .expect("registrations");
-        let output = session.run_exit_finalizers();
-        assert!(
-            output.contains("ok\n") && output.contains("Error in finalizer: boom"),
-            "contained error plus later finalizer output: {output:?}"
-        );
+        let result = session.run_exit_finalizers_full();
+        assert_eq!(result.stdout_bytes, b"ok\n");
+        assert_eq!(result.stderr, "Error in (function (x)  : boom\n");
+        assert_eq!(result.output_bytes, b"Error in (function (x)  : boom\nok\n");
+        assert!(result.error.is_none());
+        assert!(session.run_exit_finalizers_full().output_bytes.is_empty());
     }
 
     #[test]

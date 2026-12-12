@@ -756,25 +756,55 @@ impl IoState {
     /// exactly for native hosts; the legacy String lane receives the same
     /// lossy projection embedders can represent.
     pub fn emit_bytes(&mut self, bytes: &[u8]) {
-        if self.output_diversions.is_empty() {
-            let remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
-                cap.saturating_sub(self.output_bytes_emitted)
-            });
-            let end = bytes.len().min(remaining);
-            if end < bytes.len() {
-                self.output_capture_truncated = true;
-            }
-            self.output_bytes_emitted += end;
-            let bytes = &bytes[..end];
-            self.console_stream.send(false, bytes);
-            self.output_bytes.extend_from_slice(bytes);
-            self.transcript_bytes.extend_from_slice(bytes);
-            let projected = String::from_utf8_lossy(bytes);
-            self.output.push_str(&projected);
-            self.transcript.push_str(&projected);
+        self.emit_native(bytes, false);
+    }
+
+    pub fn emit_message_bytes(&mut self, bytes: &[u8]) {
+        self.emit_native(bytes, true);
+    }
+
+    fn emit_native(&mut self, bytes: &[u8], message: bool) {
+        let diverted = if message {
+            self.message_diversion.is_some()
+        } else {
+            !self.output_diversions.is_empty()
+        };
+        if diverted {
+            // Text sinks retain their existing Unicode projection.
+            self.emit_channel(&String::from_utf8_lossy(bytes), message);
             return;
         }
-        self.emit(&String::from_utf8_lossy(bytes));
+        let remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
+            cap.saturating_sub(self.output_bytes_emitted)
+        });
+        let end = bytes.len().min(remaining);
+        self.output_capture_truncated |= end < bytes.len();
+        self.output_bytes_emitted += end;
+        let bytes = &bytes[..end];
+        self.console_stream.send(message, bytes);
+        let projected = String::from_utf8_lossy(bytes);
+        if message {
+            self.message_output.push_str(&projected);
+            Self::record_message(&mut self.message_ranges, self.transcript_bytes.len(), end);
+        } else {
+            self.output_bytes.extend_from_slice(bytes);
+            self.output.push_str(&projected);
+        }
+        self.transcript_bytes.extend_from_slice(bytes);
+        self.transcript.push_str(&projected);
+    }
+
+    fn record_message(ranges: &mut Option<Vec<std::ops::Range<usize>>>, start: usize, len: usize) {
+        if len != 0
+            && let Some(ranges) = ranges
+        {
+            let end = start + len;
+            if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
+                last.end = end;
+            } else {
+                ranges.push(start..end);
+            }
+        }
     }
 
     fn emit_channel(&mut self, text: &str, message: bool) {
@@ -802,17 +832,11 @@ impl IoState {
                 append(&mut self.message_output);
                 let added = &self.message_output[before..];
                 self.console_stream.send(true, added.as_bytes());
-                if !added.is_empty()
-                    && let Some(ranges) = &mut self.message_ranges
-                {
-                    let start = self.transcript_bytes.len();
-                    let end = start + added.len();
-                    if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
-                        last.end = end;
-                    } else {
-                        ranges.push(start..end);
-                    }
-                }
+                Self::record_message(
+                    &mut self.message_ranges,
+                    self.transcript_bytes.len(),
+                    added.len(),
+                );
                 self.transcript_bytes.extend_from_slice(added.as_bytes());
                 self.transcript.push_str(added);
             }

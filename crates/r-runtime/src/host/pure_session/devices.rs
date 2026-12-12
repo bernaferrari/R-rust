@@ -232,17 +232,25 @@ impl PureSession {
         u64::from(self.session.heap.graphics.page_count())
     }
 
-    /// Session teardown exactly as GNU's: an open file device is closed
-    /// with its pending output flushed at the device's own geometry —
-    /// the plot the user opened a device for must not die silently with
-    /// the session.
+    /// Deliver shutdown output to the same kind of observer as eval_streaming.
+    /// A writer failure cannot prevent cleanup or suppress later callbacks.
+    pub fn close_streaming(
+        &mut self,
+        listener: impl FnMut(bool, &[u8]) -> std::io::Result<()> + 'static,
+    ) -> std::io::Result<()> {
+        self.session.heap.io.start_console_stream(listener);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.close()));
+        let written = self.session.heap.io.finish_console_stream();
+        match result {
+            Ok(()) => written,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    /// Run on-exit callbacks before closing the last file device. Hosts
+    /// that need their output can install an observer via close_streaming.
     pub fn close(&mut self) {
-        // GNU's R_RunExitFinalizers teardown: onexit registrations run
-        // before the session dies. Teardown has no output channel exactly
-        // as process exit has no embedder callback, so the merged
-        // finalizer transcript is drained and discarded here — finalizer
-        // side effects are the observable contract.
-        let _ = self.session.run_exit_finalizers();
+        self.session.run_exit_finalizers_full();
         if let Some(device) = r_core::graphics::state::take_file_device(&mut self.session.heap) {
             // Teardown has no error channel exactly as process exit does
             // not: the close contract is to make the same best-effort

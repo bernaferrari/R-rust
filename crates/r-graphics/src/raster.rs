@@ -32,6 +32,23 @@ pub fn raster_image_primitive(
             "interpolate",
         ],
     )?;
+    draw_raster(heap, interner, &slots, false)
+}
+
+pub fn registered_raster(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    slots: &[Option<ValueId>; 10],
+) -> EvalResult {
+    draw_raster(heap, interner, slots, true)
+}
+
+fn draw_raster(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    slots: &[Option<ValueId>],
+    registered: bool,
+) -> EvalResult {
     let image = slots[0].ok_or(EvalError::TypeError("invalid raster image"))?;
     let coord = |index: usize| reals_of_value(heap, slots[index].unwrap_or(ValueId::NIL));
     let coordinates = [coord(1)?, coord(2)?, coord(3)?, coord(4)?];
@@ -53,7 +70,7 @@ pub fn raster_image_primitive(
         .filter(|values| !values.is_empty())
         .unwrap_or(&[1.0]);
     let count = coordinates.iter().map(Vec::len).max().unwrap_or(0);
-    let image = decode_raster(heap, interner, image, count)?;
+    let image = decode_raster(heap, interner, image, count, registered)?;
     let mut transforms = Vec::with_capacity(count);
     for index in 0..count {
         let [left, bottom, right, top] = coordinates
@@ -72,23 +89,29 @@ pub fn raster_image_primitive(
         .iter()
         .all(|x| x.is_finite())
         {
+            if registered && angle.is_finite() {
+                continue;
+            }
             return Err(EvalError::TypeError("non-finite rasterImage placement").into());
         }
         let height = f64::from(image.height());
         let sx = (f64::from(right) - f64::from(x)) / f64::from(image.width());
         let sy = (f64::from(y) - f64::from(top)) / height;
         let (sin, cos) = angle.to_radians().sin_cos();
-        transforms.push([
-            cos * sx,
-            -sin * sx,
-            sin * sy,
-            cos * sy,
-            f64::from(x) - sin * sy * height,
-            f64::from(y) - cos * sy * height,
-        ]);
+        transforms.push((
+            index,
+            [
+                cos * sx,
+                -sin * sx,
+                sin * sy,
+                cos * sy,
+                f64::from(x) - sin * sy * height,
+                f64::from(y) - cos * sy * height,
+            ],
+        ));
     }
     heap.graphics.begin_drawing();
-    for (index, transform) in transforms.into_iter().enumerate() {
+    for (index, transform) in transforms {
         heap.graphics.scene_mut().draw_image(
             &image,
             transform,
@@ -107,6 +130,7 @@ fn decode_raster(
     interner: &SymbolInterner,
     image: ValueId,
     placements: usize,
+    registered: bool,
 ) -> Result<RasterImage, EvalError> {
     let dimensions = get_attrib(heap, interner, image, "dim").and_then(|dim| heap.object(dim));
     let Some(RObject::Integer(dimensions)) = dimensions else {
@@ -145,7 +169,7 @@ fn decode_raster(
         })
     };
     let packed = inherits("nativeRaster");
-    let row_major = packed || inherits("raster");
+    let row_major = registered || packed || inherits("raster");
     let mut pixels = Vec::new();
     pixels
         .try_reserve_exact(length * 4)
@@ -162,6 +186,23 @@ fn decode_raster(
             };
             let rgba = match object {
                 RObject::Integer(values) if packed => (values[index] as u32).to_le_bytes(),
+                RObject::String(_) | RObject::Integer(_) if registered => {
+                    crate::color_channels(heap, interner, image, index)?.map(|c| c as u8)
+                }
+                // RGBpar3 treats native numeric inputs as palette indices.
+                // Public rasterImage converts ordinary matrices to grayscale.
+                RObject::Logical(values) if registered => {
+                    crate::colors::palette_channels(heap, values[index])?.map(|c| c as u8)
+                }
+                RObject::Real(values) if registered => {
+                    let value = values[index];
+                    let key = if value.is_finite() && value.abs() < 2147483648. {
+                        value as i32
+                    } else {
+                        NA_INTEGER
+                    };
+                    crate::colors::palette_channels(heap, key)?.map(|c| c as u8)
+                }
                 RObject::Integer(values) | RObject::Logical(values) => {
                     if values[index] == NA_INTEGER {
                         [0; 4]

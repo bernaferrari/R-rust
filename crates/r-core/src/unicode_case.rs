@@ -3012,6 +3012,22 @@ fn lookup(table: &[(u32, u32)], c: char) -> char {
     }
 }
 
+/// TRE adds the opposite case of each *pattern* member. Folding the
+/// subject instead is not equivalent: both ς and σ uppercase to Σ.
+/// Scan only mapped members, independent of the Unicode interval width.
+pub(crate) fn mapped_range_contains(lo: char, hi: char, ch: char) -> bool {
+    [&TOUPPER[..], &TOLOWER[..]].iter().any(|table| {
+        let first = table.partition_point(|&(from, _)| from < lo as u32);
+        table[first..]
+            .iter()
+            .take_while(|&&(from, _)| from <= hi as u32)
+            .any(|&(from, to)| {
+                to == ch as u32
+                    && char::from_u32(from).is_some_and(crate::support::wctype::is_cased)
+            })
+    })
+}
+
 /// GNU `Ri18n_towupper`: the simple uppercase mapping, or the input
 /// unchanged when Unicode defines no one-to-one mapping.
 pub fn simple_uppercase(c: char) -> char {

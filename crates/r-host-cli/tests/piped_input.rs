@@ -198,3 +198,22 @@ fn file_and_version_options_do_not_read_the_prompt() {
             .success()
     );
 }
+
+#[test]
+fn shutdown_finalizers_have_separate_channels_and_preserve_exit_status() {
+    let script = r#"e <- new.env()
+invisible(reg.finalizer(e, function(x) {invisible(gc());cat("later\n")}, onexit=TRUE))
+invisible(reg.finalizer(e, function(x) stop("boom"), onexit=TRUE))
+"#;
+    let ok = run_script(script.as_bytes());
+    assert!(ok.status.success());
+    assert_eq!(ok.stdout, b"later\n");
+    assert_eq!(ok.stderr, b"Error in (function (x)  : boom\n");
+    let failed = run_script(format!("{script}stop('fatal')\n").as_bytes());
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(failed.stdout, b"later\n");
+    assert_eq!(
+        failed.stderr,
+        b"Error: fatal\nExecution halted\nError in (function (x)  : boom\n"
+    );
+}

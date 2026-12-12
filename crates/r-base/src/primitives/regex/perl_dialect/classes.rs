@@ -2,7 +2,7 @@
 use super::{
     charset::{Kind, set},
     flags::Flags,
-    lexical::{letter_property, quote_end, quoted, scalar_end},
+    lexical::{property_set, quote_end, quoted, scalar_end},
 };
 
 fn literal_class(source: &str, quoted_text: bool, more: bool, emit: &mut impl FnMut(&str)) {
@@ -22,6 +22,10 @@ fn literal_class(source: &str, quoted_text: bool, more: bool, emit: &mut impl Fn
             }
             let end = scalar_end(source, at);
             if source.as_bytes()[at] == b'\\' && end < source.len() {
+                if let Some(next) = super::lexical::scalar_escape(source, at, emit) {
+                    at = next;
+                    continue;
+                }
                 let escaped_end = scalar_end(source, end);
                 if source.as_bytes()[end] == b'b' {
                     emit(r"\x08");
@@ -131,8 +135,8 @@ pub(super) fn class(
                     run = at;
                     continue;
                 }
-                if let Some((end, negative)) = letter_property(source, at) {
-                    special = Some((Kind::Alpha, negative));
+                if let Some((end, kind, negative)) = property_set(source, at) {
+                    special = Some((kind, negative));
                     explicit_unicode = true;
                     next = end;
                 } else {

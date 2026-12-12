@@ -25,6 +25,9 @@ class ProducerAdmissionTests(unittest.TestCase):
         self.output = self.root / "generated"
         self.tools = self.root / "tools"
         self.tools.mkdir()
+        asset = self.source / "crates/r-base/src/assets/splines.R"
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_text("test <- function() 1L\n")
         self.make_executable(self.tools / "git", "import sys\nprint('a'*40 if sys.argv[1] == 'rev-parse' else '')\n")
         self.make_executable(self.tools / "rustc", "print('rustc synthetic\\nhost: synthetic-target')\n")
         (self.source / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "synthetic"\n')
@@ -56,6 +59,7 @@ class ProducerAdmissionTests(unittest.TestCase):
         provenance = self.run_producer()
         self.assertTrue(provenance["execution_complete"])
         self.assertIn("rust-toolchain.toml", provenance["source_files_sha256"])
+        self.assertIn("crates/r-base/src/assets/splines.R", provenance["source_files_sha256"])
         self.assertEqual(provenance["source_revision"], "a" * 40)
         result = joiner.join(self.census, self.output, self.root / "joined-generated",
                              self.fixture.manifest_path, self.output / "source",

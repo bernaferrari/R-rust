@@ -5,12 +5,13 @@ mod charset;
 mod classes;
 pub(super) mod control;
 mod flags;
+pub(super) mod layout;
 mod lexical;
 mod tables;
 use charset::{Kind, boundary, set};
 use classes::class;
 use flags::{Flags, flags_text, parse_flags};
-use lexical::{letter_property, quote_end, quoted, scalar_end};
+use lexical::{property_set, quote_end, quoted, scalar_end};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Newline {
@@ -271,6 +272,19 @@ fn final_end(newline: Newline) -> &'static str {
     }
 }
 
+/// PCRE2 grapheme clusters are atomic. Put CRLF and controls first,
+/// then prepend characters, regional-indicator pairs, emoji ZWJ
+/// sequences and Hangul syllables before the general scalar fallback.
+/// Extend, ZWJ and spacing marks remain attached to the same cluster.
+const GRAPHEME: &str = concat!(
+    r"(?>\r\n|[\r\n\p{gcb=Control}]|\p{gcb=Prepend}*(?:",
+    r"\p{gcb=Regional_Indicator}{2}|",
+    r"\p{Extended_Pictographic}(?:\p{gcb=Extend}*\u{200d}\p{Extended_Pictographic})*|",
+    r"\p{gcb=L}*(?:(?:\p{gcb=LV}|\p{gcb=V})\p{gcb=V}*|\p{gcb=LVT})\p{gcb=T}*|",
+    r"\p{gcb=L}+|\p{gcb=T}+|[^\r\n\p{gcb=Control}])",
+    r"[\p{gcb=Extend}\p{gcb=SpacingMark}\u{200d}]*)",
+);
+
 fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), &'static str> {
     let mut flags = Flags::new(caseless);
     let mut stack = Vec::new();
@@ -317,9 +331,13 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
                 let Some(&escape) = bytes.get(at + 1) else {
                     return Err("trailing pattern escape");
                 };
-                if let Some((end, negative)) = letter_property(source, at) {
-                    set(Kind::Alpha, negative, true, flags, &mut emit);
+                if let Some((end, kind, negative)) = property_set(source, at) {
+                    set(kind, negative, true, flags, &mut emit);
                     at = end;
+                    continue;
+                }
+                if let Some(next) = lexical::scalar_escape(source, at, &mut emit) {
+                    at = next;
                     continue;
                 }
                 if escape == b'Q' {
@@ -332,7 +350,13 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
                     at = next;
                     continue;
                 }
-                if escape == b'R' {
+                if escape == b'X' {
+                    emit(GRAPHEME);
+                } else if escape == b'N' {
+                    emit("(?-s:");
+                    emit(dot_atom(newline));
+                    emit(")");
+                } else if escape == b'R' {
                     if startup.backslash_r_anycrlf {
                         emit(r"(?>\r\n|[\r\n])");
                     } else {
@@ -454,7 +478,10 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                     just_quantified = false;
                     continue;
                 }
-                if e.is_ascii_digit() && e != b'0' {
+                if e.is_ascii_digit()
+                    && e != b'0'
+                    && !(e <= b'7' && bytes.get(i + 2).is_some_and(u8::is_ascii_digit))
+                {
                     backrefs.push((e - b'0') as usize);
                 }
                 // `\x{...}` consumes its whole braced scalar; malformed or
@@ -652,23 +679,21 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                         just_quantified = false;
                         continue;
                     }
-                    if bytes[i..].starts_with(b"?=") || bytes[i..].starts_with(b"?!") {
-                        depth += 1;
-                        i += 2;
-                    } else if bytes[i..].starts_with(b"?<=") || bytes[i..].starts_with(b"?<!") {
-                        depth += 1;
+                    let tail = &bytes[i + 1..];
+                    if tail.starts_with(b"?<=") || tail.starts_with(b"?<!") {
+                        i += 4;
+                    } else if tail.starts_with(b"?=") || tail.starts_with(b"?!") {
                         i += 3;
-                    } else if bytes[i..].starts_with(b"?<")
-                        || bytes[i..].starts_with(b"?P<")
-                        || bytes[i..].starts_with(b"?'")
-                    {
-                        captures += 1;
-                        depth += 1;
-                        i += 2;
                     } else {
-                        depth += 1;
+                        if tail.starts_with(b"?<")
+                            || tail.starts_with(b"?P<")
+                            || tail.starts_with(b"?'")
+                        {
+                            captures += 1;
+                        }
                         i += 2;
                     }
+                    depth += 1;
                 } else {
                     captures += 1;
                     depth += 1;
@@ -741,13 +766,29 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
         }
     }
     if depth != 0 {
+        if let Err(err) = layout::check(source) {
+            return Some(err);
+        }
         return Some(("missing closing parenthesis".into(), len));
     }
     if let Some(&bad) = backrefs.iter().find(|&&n| n > captures) {
         let _ = bad;
         return Some(("reference to non-existent subpattern".into(), len));
     }
-    None
+    layout::check(source).err()
+}
+
+fn escape_error(byte: u8, offset: usize) -> Option<(String, usize)> {
+    let reason = match byte {
+        b'F' | b'L' | b'l' | b'U' | b'u' => {
+            r"PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u"
+        }
+        b'i' | b'j' | b'm' | b'q' | b'y' | b'I' | b'J' | b'M' | b'O' | b'T' | b'Y' => {
+            r"unrecognized character follows \"
+        }
+        _ => return None,
+    };
+    Some((reason.into(), offset))
 }
 
 fn parse_braced_quantifier(bytes: &[u8], start: usize) -> Option<(usize, u32, Option<u32>)> {
@@ -789,7 +830,19 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
     }
     while i < len {
         match bytes[i] {
-            b'\\' => i = (i + 2).min(len),
+            b'\\' => {
+                if bytes.get(i + 1) == Some(&b'Q') {
+                    i += 2;
+                    while i + 1 < len && !bytes[i..].starts_with(br"\E") {
+                        i += 1;
+                    }
+                } else if let Some(&e) = bytes.get(i + 1)
+                    && let Some(err) = escape_error(e, i + 2)
+                {
+                    return Err(err);
+                }
+                i = (i + 2).min(len);
+            }
             b']' => return Ok(i + 1),
             b'[' if bytes.get(i + 1) == Some(&b':') => {
                 let mut end = i + 2;

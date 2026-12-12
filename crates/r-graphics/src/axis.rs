@@ -22,7 +22,7 @@ fn condition(message: String) -> RSignal {
     RSignal::Error(EvalError::Condition(message))
 }
 
-fn par_real(heap: &Heap, name: &str, fallback: f64) -> f64 {
+pub(crate) fn par_real(heap: &Heap, name: &str, fallback: f64) -> f64 {
     match heap.graphics.query(name) {
         Some(ParValue::Real(v)) if !v.is_empty() => v[0],
         Some(ParValue::Integer(v)) if !v.is_empty() && v[0] != NA_INTEGER => f64::from(v[0]),
@@ -30,7 +30,7 @@ fn par_real(heap: &Heap, name: &str, fallback: f64) -> f64 {
     }
 }
 
-fn par_int(heap: &Heap, name: &str, fallback: i32) -> i32 {
+pub(crate) fn par_int(heap: &Heap, name: &str, fallback: i32) -> i32 {
     match heap.graphics.query(name) {
         Some(ParValue::Integer(v) | ParValue::Logical(v)) if !v.is_empty() => v[0],
         Some(ParValue::Real(v)) if !v.is_empty() && v[0].is_finite() => v[0] as i32,
@@ -38,7 +38,7 @@ fn par_int(heap: &Heap, name: &str, fallback: i32) -> i32 {
     }
 }
 
-fn par_text(heap: &Heap, name: &str, fallback: &str) -> String {
+pub(crate) fn par_text(heap: &Heap, name: &str, fallback: &str) -> String {
     match heap.graphics.query(name) {
         Some(ParValue::String(text)) => text,
         _ => fallback.to_owned(),
@@ -66,7 +66,7 @@ pub(crate) fn color_of_name(name: &str) -> Color {
     }
 }
 
-fn font_face(font: i32) -> FontFace {
+pub(crate) fn font_face(font: i32) -> FontFace {
     match font {
         2 => FontFace::Bold,
         3 => FontFace::Italic,
@@ -86,7 +86,7 @@ fn labelformat_reals(values: &[f64]) -> Vec<String> {
 }
 
 /// `coerceVector(labels, STRSXP)` after `as.graphicsAnnot`.
-fn label_strings(
+pub(crate) fn label_strings(
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -188,7 +188,7 @@ fn get_axis_limits(left: f64, right: f64, logflag: bool) -> (f64, f64) {
 }
 
 /// ComputePAdjValue (plot.c).
-fn compute_padj(padj: f64, side: i32, las: i32) -> f64 {
+pub(crate) fn compute_padj(padj: f64, side: i32, las: i32) -> f64 {
     if padj.is_finite() {
         return padj;
     }

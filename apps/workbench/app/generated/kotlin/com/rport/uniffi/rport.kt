@@ -2939,7 +2939,7 @@ sealed class OperationStatus {
 
     /**
      * The operation completed but its result is no longer retained:
-     * it was FIFO-evicted after [`RETAINED_COMPLETED`] newer completions,
+     * it was FIFO-evicted at the completion count or byte limit,
      * or already consumed by `take_result`.
      */
     object Expired : OperationStatus()

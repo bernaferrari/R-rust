@@ -3,6 +3,7 @@ use super::charset::Kind;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Flags {
+    pub(super) duplicate_names: bool,
     i: bool,
     m: bool,
     s: bool,
@@ -83,6 +84,7 @@ pub(super) fn parse_flags(
             flags.ungreedy = false;
         } else {
             match byte {
+                b'J' => flags.duplicate_names = enabled,
                 b'i' => flags.i = enabled,
                 b'm' => flags.m = enabled,
                 b's' => flags.s = enabled,

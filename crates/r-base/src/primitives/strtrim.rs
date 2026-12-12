@@ -3,7 +3,7 @@ use super::*;
 use r_core::intern::{EncMark, InternedStr};
 use r_core::locale::{NativeEncoding, decode_utf8_unit_strict, visit_native_bytes};
 
-fn malformed(heap: &Heap, suffix: &[u8], limit: usize) -> EvalError {
+pub(super) fn malformed(heap: &Heap, suffix: &[u8], limit: usize) -> EvalError {
     const PREFIX: &str = "invalid multibyte string at '";
     let len = suffix
         .utf8_chunks()

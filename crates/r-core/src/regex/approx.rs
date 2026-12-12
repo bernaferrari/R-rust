@@ -3,7 +3,7 @@
 //! the existing expression tree into a Thompson graph and advance two
 //! frontiers, charging edits only on character transitions.
 
-use super::{Node, expand_posix_classes, parse_pattern, validate_bounded};
+use super::{Anchor, Node, parse_pattern, validate_bounded};
 use std::collections::VecDeque;
 
 // Keep the parser stack shallow on Wasm, and charge every expanded node,
@@ -15,8 +15,7 @@ const TOO_LARGE: &str = "approximate regular expression is too complex";
 
 enum State {
     Accept,
-    Begin(usize),
-    End(usize),
+    Assert(Anchor, usize),
     Split(usize, usize),
     Consume(Node, usize),
 }
@@ -55,8 +54,7 @@ impl Program {
                 self.charge(class_size(node))?;
                 self.push(State::Consume(node.clone(), exit))
             }
-            Node::AnchorStart => self.push(State::Begin(exit)),
-            Node::AnchorEnd => self.push(State::End(exit)),
+            Node::Anchor(anchor) => self.push(State::Assert(*anchor, exit)),
             Node::Group(inner, _) => self.compile(inner, exit),
             Node::Concat(parts) => parts
                 .iter()
@@ -112,24 +110,27 @@ fn class_size(atom: &Node) -> usize {
 }
 
 fn accepts(atom: &Node, ch: char, ignore_case: bool) -> bool {
-    let (negate, matches) = match atom {
-        Node::Any => return true,
+    match atom {
+        Node::Any => true,
         Node::Char(expected) => {
-            return *expected == ch
-                || (ignore_case && expected.to_lowercase().eq(ch.to_lowercase()));
+            *expected == ch
+                || (ignore_case
+                    && crate::support::wctype::is_cased(*expected)
+                    && (crate::unicode_case::simple_lowercase(*expected) == ch
+                        || crate::unicode_case::simple_uppercase(*expected) == ch))
         }
         Node::Class {
             negate,
             ranges,
             chars,
-        } => (*negate, |c| {
-            chars.contains(&c) || ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi)
-        }),
+            classes,
+        } => {
+            let mut tests = *classes;
+            tests.ignore_case = ignore_case;
+            tests.matches(ch, ranges, chars) != *negate
+        }
         _ => unreachable!("only character nodes consume input"),
-    };
-    let inside = matches(ch)
-        || (ignore_case && (ch.to_lowercase().any(matches) || ch.to_uppercase().any(matches)));
-    inside != negate
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -255,6 +256,24 @@ impl ApproxPattern {
         costs: [u32; 3],
         bounds: [f64; 5],
     ) -> Result<Self, String> {
+        Self::new_in_locale(
+            pattern,
+            fixed,
+            ignore_case,
+            costs,
+            bounds,
+            crate::locale::NativeEncoding::Utf8,
+        )
+    }
+
+    pub fn new_in_locale(
+        pattern: &str,
+        fixed: bool,
+        ignore_case: bool,
+        costs: [u32; 3],
+        bounds: [f64; 5],
+        native: crate::locale::NativeEncoding,
+    ) -> Result<Self, String> {
         let len = pattern.chars().take(MAX_PROGRAM + 1).count();
         if len == 0 {
             return Err("'pattern' must be a non-empty character string".into());
@@ -272,11 +291,13 @@ impl ApproxPattern {
         } else {
             // Run this guard before either recursive parser. It counts an
             // opening group even inside unsupported extension syntax.
-            let expanded = expand_posix_classes(pattern);
-            check_depth(&expanded)?;
+            check_depth(pattern)?;
             backrefs = validate_bounded(pattern, MAX_DEPTH as i32)
                 .map_err(|error| format!("regcomp error:  '{}'", error.reason()))?;
-            let (tree, _) = parse_pattern(&expanded);
+            let (mut tree, _) = parse_pattern(pattern);
+            if native != crate::locale::NativeEncoding::Utf8 {
+                tree.configure_classes(false, true);
+            }
             program.compile(&tree, accept)?
         };
         let limit = |value: f64, scale: f64| {
@@ -339,7 +360,8 @@ impl ApproxPattern {
         self.next.clear();
         // Restart at each offset for unanchored substring searches. The
         // last offset still needs the deletion and end-assertion closure.
-        for (offset, input) in subject.map(Some).chain([None]).enumerate() {
+        let mut previous = None;
+        for input in subject.map(Some).chain([None]) {
             self.current.offer(self.start, Score::default());
             while let Some(id) = self.current.pending.pop_front() {
                 self.current.queued[id] = false;
@@ -347,9 +369,11 @@ impl ApproxPattern {
                 let score = self.current.best[id].expect("a queued state has a score");
                 match &self.program.states[id] {
                     State::Accept => return Ok(true),
-                    State::Begin(to) if offset == 0 => self.current.offer(*to, score),
-                    State::End(to) if input.is_none() => self.current.offer(*to, score),
-                    State::Begin(_) | State::End(_) => {}
+                    State::Assert(anchor, to) => {
+                        if Anchor::accepts(*anchor as u8, previous, input) {
+                            self.current.offer(*to, score);
+                        }
+                    }
                     State::Split(left, right) => {
                         self.current.offer(*left, score);
                         self.current.offer(*right, score);
@@ -374,6 +398,7 @@ impl ApproxPattern {
                     }
                 }
             }
+            previous = input;
             self.current.clear();
             std::mem::swap(&mut self.current, &mut self.next);
         }

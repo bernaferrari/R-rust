@@ -236,6 +236,8 @@ def checked_resolver(directory: Path, census: Path, manifest: dict[str, Any], ma
     required.update(path.relative_to(source_root).as_posix() for path in (source_root / "crates").glob("*/Cargo.toml"))
     required.update(path.relative_to(source_root).as_posix() for path in (source_root / "crates").rglob("*.rs")
                     if "target" not in path.relative_to(source_root / "crates").parts)
+    assets = source_root / "crates/r-base/src/assets"
+    required.update(path.relative_to(source_root).as_posix() for path in assets.rglob("*") if path.is_file())
     require(required.issubset(sources), "resolver source manifest omits compiled crate/Cargo inputs")
     expected_artifact = hex_digest(provenance.get("compiled_artifact_sha256"), "compiled artifact")
     if artifact is not None:

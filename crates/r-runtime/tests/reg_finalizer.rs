@@ -77,3 +77,38 @@ fn exit_finalizers_run_at_session_close() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn close_streaming_orders_shutdown_diagnostics_and_disarms_callbacks() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut session = PureSession::new();
+    session
+        .eval_output(
+            r#"e <- new.env()
+invisible(reg.finalizer(e,function(x) {invisible(gc());cat("last\n")},onexit=TRUE))
+invisible(reg.finalizer(e,function(x) {cat("first\n");stop("boom")},onexit=TRUE))
+"#,
+        )
+        .unwrap();
+    let bytes = Rc::new(RefCell::new(Vec::new()));
+    let sink = bytes.clone();
+    session
+        .close_streaming(move |stderr, chunk| {
+            sink.borrow_mut()
+                .extend(chunk.iter().map(|&byte| (stderr, byte)));
+            Ok(())
+        })
+        .unwrap();
+    let expected = [
+        (false, "first\n"),
+        (true, "Error in (function (x)  : boom\n"),
+        (false, "last\n"),
+    ]
+    .into_iter()
+    .flat_map(|(stderr, text)| text.bytes().map(move |byte| (stderr, byte)))
+    .collect::<Vec<_>>();
+    assert_eq!(*bytes.borrow(), expected);
+    session
+        .close_streaming(|_, _| panic!("callback ran twice"))
+        .unwrap();
+}

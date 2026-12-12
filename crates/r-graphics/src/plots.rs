@@ -2693,6 +2693,7 @@ pub fn plot_xy_external(
     let roots = heap.eval.eval_roots.frame();
     let x = roots.protect(r_core::prim::materialize_operand(heap, x)?);
     let y = roots.protect(r_core::prim::materialize_operand(heap, y)?);
+    checked_xy(heap, x, y)?;
     let kind = r_core::prim::string_operand(heap, interner, args[1])
         .and_then(|s| s.chars().next())
         .ok_or(EvalError::TypeError("invalid plot type"))?;
@@ -2710,12 +2711,59 @@ pub fn plot_xy_external(
         ) {
             return Err(EvalError::TypeError("invalid graphical parameter").into());
         }
+        // plot.c fixes up all graphical vectors before GMode, even
+        // styles unused by this type or by the first drawable point.
+        let n = r_core::prim::vector_length(heap, value).unwrap_or(0);
+        match (name, heap.object(value)) {
+            ("pch", Some(RObject::Logical(v))) if v.iter().any(|&x| x != i32::MIN) => {
+                return Err(
+                    EvalError::TypeError("only NA allowed in logical plotting symbol").into(),
+                );
+            }
+            ("lty", Some(RObject::Logical(_))) if n > 0 => {
+                return Err(EvalError::TypeError("invalid line type").into());
+            }
+            ("lty", _) => {
+                for index in 0..n {
+                    crate::par_specify::lty_at(heap, interner, value, index)?;
+                }
+            }
+            ("col" | "bg", Some(RObject::Real(v))) => {
+                for &x in v {
+                    if x.is_finite() && x < 0. && x > i32::MIN as f64 {
+                        crate::colors::palette_channels(heap, x as i32)?;
+                    }
+                }
+            }
+            ("col" | "bg", Some(RObject::Logical(_))) => (),
+            ("col" | "bg", _) => {
+                for index in 0..n {
+                    crate::color_channels(heap, interner, value, index)?;
+                }
+            }
+            _ => (),
+        }
         dots.push((Some(name.to_owned()), value));
     }
-    heap.graphics.begin_drawing();
     draw_xy(heap, interner, caller_env, &kind.to_string(), [x, y], &dots)?;
+    heap.graphics.begin_drawing();
     heap.eval.visible = false;
     Ok(ValueId::NIL)
+}
+
+fn checked_xy(heap: &Heap, xv: ValueId, yv: ValueId) -> Result<(&[f64], &[f64]), EvalError> {
+    let (Some(RObject::Real(xs)), Some(RObject::Real(ys))) = (heap.object(xv), heap.object(yv))
+    else {
+        return Err(EvalError::TypeError(
+            "invalid type passed to graphics function",
+        ));
+    };
+    if xs.len() != ys.len() {
+        return Err(EvalError::TypeError(
+            "'x' and 'y' lengths differ in plot.xy()",
+        ));
+    }
+    Ok((xs, ys))
 }
 
 fn draw_xy(
@@ -2727,13 +2775,7 @@ fn draw_xy(
     dots: &[(Option<String>, ValueId)],
 ) -> Result<(), RSignal> {
     let roots = heap.eval.eval_roots.frame();
-    let (Some(RObject::Real(xs)), Some(RObject::Real(ys))) = (heap.object(xv), heap.object(yv))
-    else {
-        return Err(EvalError::TypeError("invalid type passed to graphics function").into());
-    };
-    if xs.len() != ys.len() {
-        return Err(EvalError::TypeError("'x' and 'y' lengths differ in plot.xy()").into());
-    }
+    let (xs, ys) = checked_xy(heap, xv, yv)?;
     if !matches!(
         plot_type,
         "p" | "l" | "b" | "o" | "c" | "s" | "S" | "h" | "n"

@@ -1,5 +1,6 @@
 //! Registered graphics/src/plot.c operations taking already evaluated arguments.
 mod dend;
+mod registered;
 mod spline;
 mod symbols;
 use super::*;
@@ -48,6 +49,9 @@ pub(super) fn draw(
 ) -> EvalResult {
     let device = heap.graphics.current_device_number();
     let op = match (symbol, v) {
+        ("C_text" | "C_mtext" | "C_arrows" | "C_raster", _) => {
+            return registered::draw(heap, interner, symbol, v, rest, env);
+        }
         ("C_dend" | "C_dendwindow", _) => {
             return dend::draw(heap, interner, symbol == "C_dendwindow", v, rest, env);
         }

@@ -2,8 +2,8 @@
 //! fully compiled before a subject is examined, so allocation failures
 //! cannot be confused with a search that found no match.
 use super::{
-    CaptureSearchOverflow, Node, PosixCaptureMatch, PosixPattern, expand_posix_classes,
-    needs_repetition_tags, parse_pattern,
+    CaptureSearchOverflow, Node, PosixCaptureMatch, PosixPattern, needs_repetition_tags,
+    parse_pattern,
 };
 use crate::{
     eval::EvalError,
@@ -37,20 +37,40 @@ fn tree_bytes(node: &Node) -> usize {
 
 impl SessionPattern {
     pub fn search(heap: &mut Heap, pattern: &str) -> Result<Self, EvalError> {
-        Self::compile(heap, pattern, false)
+        Self::search_with_case(heap, pattern, false)
     }
 
     pub fn captures(heap: &mut Heap, pattern: &str) -> Result<Self, EvalError> {
-        Self::compile(heap, pattern, true)
+        Self::captures_with_case(heap, pattern, false)
     }
 
-    fn compile(heap: &mut Heap, pattern: &str, captures: bool) -> Result<Self, EvalError> {
-        let expanded = expand_posix_classes(pattern);
+    pub fn search_with_case(
+        heap: &mut Heap,
+        pattern: &str,
+        ignore_case: bool,
+    ) -> Result<Self, EvalError> {
+        Self::compile(heap, pattern, false, ignore_case)
+    }
+
+    pub fn captures_with_case(
+        heap: &mut Heap,
+        pattern: &str,
+        ignore_case: bool,
+    ) -> Result<Self, EvalError> {
+        Self::compile(heap, pattern, true, ignore_case)
+    }
+
+    fn compile(
+        heap: &mut Heap,
+        pattern: &str,
+        captures: bool,
+        ignore_case: bool,
+    ) -> Result<Self, EvalError> {
         // Every retained concat consumes at least two atoms. Each '|' adds
         // at most two branch entries, and every box consumes an operator.
         // With geometric vector growth this bounds node capacity by four
         // per scalar, plus class intervals and the parser's wide input.
-        let count = expanded.chars().count();
+        let count = pattern.chars().count();
         let descriptor = size_of::<PosixPattern>();
         let budget = count
             .saturating_mul(
@@ -58,7 +78,11 @@ impl SessionPattern {
             )
             .saturating_add(descriptor);
         let mut syntax = heap.reserve_workspace(budget)?;
-        let (node, group_count) = parse_pattern(&expanded);
+        let (mut node, group_count) = parse_pattern(pattern);
+        let single_byte = heap.io.native_encoding != crate::locale::NativeEncoding::Utf8;
+        if ignore_case || single_byte {
+            node.configure_classes(ignore_case, single_byte);
+        }
         let tagged_search = needs_repetition_tags(&node, false);
         let mut compiled = Box::new(PosixPattern {
             node,

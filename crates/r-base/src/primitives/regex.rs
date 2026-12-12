@@ -40,7 +40,10 @@ pub(super) fn validate_tre_pattern(
 
 /// Compiled Perl matcher plus the startup-verb match-time arrangement that
 /// fancy-regex cannot encode in the pattern itself.
+type GroupMap = std::rc::Rc<perl_dialect::layout::Groups>;
+
 struct Backend {
+    groups: Option<GroupMap>,
     regex: fancy_regex::Regex,
     control: Option<CompiledControl>,
     not_empty_atstart: bool,
@@ -52,6 +55,31 @@ struct CompiledControl {
 }
 
 impl Backend {
+    fn wrap<'t>(&self, caps: fancy_regex::Captures<'t, str>) -> PerlCaptures<'t> {
+        PerlCaptures::Backend(caps, self.groups.clone())
+    }
+
+    /// Probe the interior byte only at its requested position. If that
+    /// fails, dropping the proxy restores the original lookbehind context
+    /// for matches at later character boundaries.
+    fn at_continuation<'t>(
+        &self,
+        proxy: &'t str,
+        text: &'t str,
+        at: usize,
+    ) -> fancy_regex::Result<(Option<PerlCaptures<'t>>, bool)> {
+        let input = fancy_regex::RegexInput::new(proxy)
+            .from_pos(at)
+            .anchored(true);
+        if let Some(current) = self.regex.captures_input(input)?
+            && (!self.not_empty_atstart || current.get(0).is_some_and(|m| m.start() != m.end()))
+        {
+            return Ok((Some(self.wrap(current)), true));
+        }
+        let next = self.regex.captures_from_pos(text, at)?;
+        Ok((next.map(|caps| self.wrap(caps)), false))
+    }
+
     fn next_position(text: &str, pos: usize) -> Option<usize> {
         text[pos..].chars().next().map(|ch| pos + ch.len_utf8())
     }
@@ -158,15 +186,24 @@ impl<'t> PerlMatch<'t> {
 }
 
 enum PerlCaptures<'t> {
-    Backend(fancy_regex::Captures<'t, str>),
+    Backend(fancy_regex::Captures<'t, str>, Option<GroupMap>),
     Control(&'t str, Vec<(usize, usize)>),
 }
 
 impl<'t> PerlCaptures<'t> {
     fn get(&self, group: usize) -> Option<PerlMatch<'t>> {
         match self {
-            Self::Backend(caps) => {
-                let m = caps.get(group)?;
+            Self::Backend(caps, groups) => {
+                let m = if let Some(groups) = groups {
+                    groups
+                        .slots
+                        .get(group)?
+                        .iter()
+                        .filter_map(|&i| caps.get(i))
+                        .max_by_key(|m| m.end())?
+                } else {
+                    caps.get(group)?
+                };
                 Some(PerlMatch {
                     text: m.as_str(),
                     start: m.start(),
@@ -185,7 +222,9 @@ impl<'t> PerlCaptures<'t> {
     }
     fn len(&self) -> usize {
         match self {
-            Self::Backend(caps) => caps.len(),
+            Self::Backend(caps, groups) => groups
+                .as_ref()
+                .map_or_else(|| caps.len(), |map| map.slots.len()),
             Self::Control(_, spans) => spans.len(),
         }
     }
@@ -200,7 +239,7 @@ impl PerlRegex {
         match &self.0 {
             Engine::Backend(re) => re
                 .captures_from_pos(text, pos)
-                .map(|c| c.map(PerlCaptures::Backend))
+                .map(|c| c.map(|caps| re.wrap(caps)))
                 .map_err(|e| e.to_string()),
             Engine::Control(re) => re
                 .run(text, pos)
@@ -249,7 +288,13 @@ impl PerlRegex {
     }
     fn capture_names(&self) -> Box<dyn Iterator<Item = Option<&str>> + '_> {
         match &self.0 {
-            Engine::Backend(re) => Box::new(re.regex.capture_names()),
+            Engine::Backend(re) => {
+                if let Some(groups) = &re.groups {
+                    Box::new(groups.names.iter().map(Option::as_deref))
+                } else {
+                    Box::new(re.regex.capture_names())
+                }
+            }
             Engine::Control(re) => Box::new(re.names.iter().map(Option::as_deref)),
         }
     }
@@ -265,16 +310,25 @@ pub(super) fn compile_perl_with_report(
     ignore_case: bool,
     caller_env: ValueId,
 ) -> Result<PerlRegex, RSignal> {
-    if let Some((reason, offset)) = perl_dialect::diagnose(pattern) {
+    regex_workspace_guard(pattern)?;
+    let diagnostic = {
+        let _scan = perl_dialect::layout::reserve_scan(heap, pattern, false)?;
+        perl_dialect::diagnose(pattern)
+    };
+    if let Some((reason, offset)) = diagnostic {
         let at = pattern.get(offset..).unwrap_or("");
         let warning = format!("PCRE pattern compilation error\n\t'{reason}'\n\tat '{at}'");
         signal_warning(heap, interner, &warning, caller_env)?;
         return Err(EvalError::Condition(format!("invalid regular expression '{pattern}'")).into());
     }
-    compile_perl(pattern, ignore_case)
+    compile_perl(heap, pattern, ignore_case)
 }
 
-pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex, RSignal> {
+pub(super) fn compile_perl(
+    heap: &mut Heap,
+    pattern: &str,
+    ignore_case: bool,
+) -> Result<PerlRegex, RSignal> {
     regex_workspace_guard(pattern)?;
     let invalid = || EvalError::Condition(format!("invalid regular expression '{pattern}'"));
     let rewritten = perl_dialect::rewrite_controls(pattern);
@@ -296,7 +350,13 @@ pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex
             }
         })
     };
-    let source = prepare_source(rewritten_source)?;
+    let grouped = perl_dialect::layout::groups(heap, rewritten_source, ignore_case, invalid)?;
+    let source = prepare_source(
+        grouped
+            .as_ref()
+            .map_or(rewritten_source, |mapped| mapped.source.as_str()),
+    )?;
+    let groups = grouped.map(|mapped| mapped.groups);
     let build = |source: &str, not_empty: bool| {
         let mut builder = fancy_regex::RegexBuilder::new(source);
         builder.case_insensitive(ignore_case);
@@ -342,6 +402,7 @@ pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex
         .map(|regex| {
             PerlRegex(Engine::Backend(Box::new(Backend {
                 regex,
+                groups,
                 control,
                 not_empty_atstart: perl_dialect::not_empty_atstart(pattern),
             })))
@@ -373,35 +434,6 @@ pub fn regex_workspace_guard(pattern: &str) -> Result<(), RSignal> {
         )));
     }
     Ok(())
-}
-
-/// Read the scalar pattern/replacement control exactly as grep.c does:
-/// a character vector of length zero is invalid, length greater than one
-/// warns and uses the first element, and the NA sentinel remains visible
-/// so the regex family can apply GNU's per-operation missing lattice.
-fn regex_scalar_operand(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    value: ValueId,
-    label: &str,
-    caller_env: ValueId,
-) -> Result<String, RSignal> {
-    let vals = match heap.object(value) {
-        Some(RObject::String(vals)) => vals.clone(),
-        _ => Vec::new(),
-    };
-    if vals.is_empty() {
-        return Err(EvalError::Condition(format!("invalid '{label}' argument")).into());
-    }
-    if vals.len() > 1 {
-        signal_warning(
-            heap,
-            interner,
-            &format!("argument '{label}' has length > 1 and only the first element will be used"),
-            caller_env,
-        )?;
-    }
-    Ok(interner.utf8_text(vals[0]).into_owned())
 }
 
 fn regex_subject_ids(heap: &Heap, value: ValueId) -> &[r_core::intern::InternedStr] {
@@ -517,52 +549,40 @@ pub fn grep_primitive(
     };
     let invalid = |interner: &SymbolInterner, id| {
         !use_bytes
-            && !interner.string_is_valid_utf8(id)
-            && (interner.enc_mark(id) == EncMark::Utf8
-                || (interner.enc_mark(id) == EncMark::Unknown && native == NativeEncoding::Utf8))
+            && tre_wide_substitution(interner, id, native)
+                .is_some_and(|mode| wide || matches!(mode, WideSubstitution::Utf8))
     };
-    let wide_warning =
-        |heap: &mut Heap, interner: &mut SymbolInterner, id| -> Result<(), RSignal> {
-            if wide {
-                let shown = strings::utf8_byte_substitute(interner.string_bytes(id));
-                signal_warning(
-                    heap,
-                    interner,
-                    &format!("unable to translate '{shown}' to a wide string"),
-                    caller_env,
-                )?;
-            }
-            Ok(())
-        };
     if invalid(interner, pattern_id) {
-        wide_warning(heap, interner, pattern_id)?;
+        if wide {
+            invalid_wide_input(heap, interner, pattern_id, caller_env)?;
+        }
         return Err(EvalError::Condition(format!("regular expression is {reason}")).into());
     }
-    let decode = |interner: &SymbolInterner, id| {
-        if use_bytes {
-            bytes_as_regex_text(interner.string_bytes(id))
-        } else {
-            interner.utf8_text(id).into_owned()
-        }
-    };
-    let pattern_raw = decode(interner, pattern_id);
-    let pattern = if ignore_case && !perl {
-        pattern_raw.to_lowercase()
-    } else {
-        pattern_raw.clone()
-    };
+    // Without a marked argument or multibyte locale, GNU calls
+    // tre_regcompb/tre_regexecb on the original native bytes.
+    let tre_bytes = !fixed && !perl && !wide;
+    let pattern = position_text(heap, interner, pattern_id, use_bytes || tre_bytes)?;
     if !fixed && !perl {
         regex_workspace_guard(&pattern)?;
-        validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
+        validate_tre_pattern(heap, interner, &pattern, caller_env)?;
     }
-    let posix = (!fixed && !perl)
-        .then(|| r_core::regex::SessionPattern::search(heap, &pattern))
+    let extensions = !fixed && !perl && !r_core::regex::capture_engine_supports(&pattern);
+    let extended = if extensions {
+        fancy_regex::RegexBuilder::new(&r_core::regex::expand_posix_classes(&pattern))
+            .case_insensitive(ignore_case)
+            .build()
+            .ok()
+    } else {
+        None
+    };
+    let posix = (!fixed && !perl && extended.is_none())
+        .then(|| r_core::regex::SessionPattern::search_with_case(heap, &pattern, ignore_case))
         .transpose()?;
     let compiled = if perl && !fixed {
         Some(compile_perl_with_report(
             heap,
             interner,
-            &pattern_raw,
+            &pattern,
             ignore_case,
             caller_env,
         )?)
@@ -573,7 +593,9 @@ pub fn grep_primitive(
     let mut matches = Vec::with_capacity(subjects.len());
     for (i, &id) in subjects.iter().enumerate() {
         if invalid(interner, id) {
-            wide_warning(heap, interner, id)?;
+            if wide {
+                invalid_wide_input(heap, interner, id, caller_env)?;
+            }
             if warnings < 5 {
                 signal_warning(
                     heap,
@@ -590,30 +612,19 @@ pub fn grep_primitive(
             matches.push(invert);
             continue;
         }
-        let text = decode(interner, id);
-        let haystack = if ignore_case && !perl {
-            text.to_lowercase()
-        } else {
-            text
-        };
+        let haystack = position_text(heap, interner, id, use_bytes || tre_bytes)?;
         let found = if fixed {
             haystack.contains(&pattern)
         } else if let Some(re) = &compiled {
             re.reported(&haystack, 0, i, heap, interner, caller_env)?
                 .is_some()
+        } else if let Some(re) = &extended {
+            re.find(&haystack).ok().flatten().is_some()
         } else {
-            let primary = posix
+            heap.check_allocation(haystack.chars().count(), size_of::<char>())?;
+            posix
                 .as_ref()
-                .is_some_and(|re| re.find(&haystack.chars().collect::<Vec<_>>(), 0).is_some());
-            if primary {
-                true
-            } else {
-                let expanded = r_core::regex::expand_posix_classes(&pattern);
-                fancy_regex::Regex::new(&expanded)
-                    .ok()
-                    .and_then(|re| re.find(&haystack).ok().flatten())
-                    .is_some()
-            }
+                .is_some_and(|re| re.find(&haystack.chars().collect::<Vec<_>>(), 0).is_some())
         };
         matches.push(found != invert);
     }
@@ -651,12 +662,153 @@ pub fn grep_primitive(
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
-fn regex_text(text: &str, bytes: bool) -> std::borrow::Cow<'_, str> {
-    if bytes && !text.is_ascii() {
-        text.bytes().map(char::from).collect::<String>().into()
-    } else {
-        text.into()
+/// grep.c selects a single encoding for the pattern and the entire
+/// subject vector. Never pass byte-marked strings through a lossy UTF-8
+/// conversion. A mapped scalar represents exactly one original byte.
+struct PositionInputs {
+    pattern: String,
+    subjects: Vec<r_core::intern::InternedStr>,
+    bytes: bool,
+    wide: bool,
+    label: Option<&'static str>,
+}
+
+// GNU grep rejects a failed wtransChar2 conversion with a diagnostic,
+// whereas agrep uses wtransChar and matches its byte substitutions.
+enum WideSubstitution {
+    Ascii,
+    Utf8,
+}
+
+impl WideSubstitution {
+    fn render(self, heap: &Heap, raw: &[u8]) -> Result<String, EvalError> {
+        heap.check_allocation(raw.len(), 4)?;
+        match self {
+            Self::Ascii => {
+                let mut out = String::new();
+                strings::visit_ascii_as_utf8(raw, |piece| {
+                    out.extend(piece.iter().copied().map(char::from));
+                    true
+                });
+                Ok(out)
+            }
+            Self::Utf8 => Ok(strings::utf8_byte_substitute(raw)),
+        }
     }
+}
+
+fn tre_wide_substitution(
+    names: &SymbolInterner,
+    id: r_core::intern::InternedStr,
+    native: r_core::locale::NativeEncoding,
+) -> Option<WideSubstitution> {
+    use r_core::{intern::EncMark, locale::NativeEncoding};
+    match (names.enc_mark(id), native) {
+        (EncMark::Unknown, NativeEncoding::Ascii) if !names.string_bytes(id).is_ascii() => {
+            Some(WideSubstitution::Ascii)
+        }
+        (EncMark::Utf8, _) | (EncMark::Unknown, NativeEncoding::Utf8)
+            if !names.string_is_valid_utf8(id) =>
+        {
+            Some(WideSubstitution::Utf8)
+        }
+        _ => None,
+    }
+}
+
+fn invalid_wide_input(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    id: r_core::intern::InternedStr,
+    env: ValueId,
+) -> Result<bool, RSignal> {
+    let Some(substitute) = tre_wide_substitution(names, id, heap.io.native_encoding) else {
+        return Ok(false);
+    };
+    let shown = substitute.render(heap, names.string_bytes(id))?;
+    signal_warning(
+        heap,
+        names,
+        &format!("unable to translate '{shown}' to a wide string"),
+        env,
+    )?;
+    Ok(true)
+}
+
+fn position_text(
+    heap: &Heap,
+    names: &SymbolInterner,
+    id: r_core::intern::InternedStr,
+    bytes: bool,
+) -> Result<String, EvalError> {
+    let raw = names.string_bytes(id);
+    if bytes {
+        heap.check_allocation(raw.len(), 2)?;
+        Ok(bytes_as_regex_text(raw))
+    } else {
+        heap.check_allocation(
+            raw.len(),
+            if names.enc_mark(id) == r_core::intern::EncMark::Latin1 {
+                4
+            } else {
+                1
+            },
+        )?;
+        Ok(names.utf8_text(id).into_owned())
+    }
+}
+
+fn position_inputs(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    pattern: ValueId,
+    subjects: ValueId,
+    bytes: bool,
+    tre: bool,
+    env: ValueId,
+) -> Result<PositionInputs, RSignal> {
+    let pattern = regex_scalar_operand_id(heap, names, pattern, "pattern", env)?;
+    if names.string_bytes(pattern) == b"\0NA" {
+        return Err(EvalError::TypeError("invalid 'pattern' argument").into());
+    }
+    let ids = regex_subject_ids(heap, subjects);
+    heap.check_allocation(ids.len(), size_of::<r_core::intern::InternedStr>())?;
+    let mut all = std::iter::once(&pattern).chain(ids);
+    let bytes = bytes
+        || all
+            .clone()
+            .any(|&id| names.enc_mark(id) == r_core::intern::EncMark::Bytes);
+    // An unmarked single-byte locale also uses byte-sized matching units.
+    // Keep index.type and useBytes tied to the original input contract.
+    let native = heap.io.native_encoding;
+    let wide = tre
+        && !bytes
+        && (native == r_core::locale::NativeEncoding::Utf8
+            || all.clone().any(|&id| {
+                names.enc_mark(id) == r_core::intern::EncMark::Utf8
+                    || (native != r_core::locale::NativeEncoding::Latin1
+                        && names.enc_mark(id) == r_core::intern::EncMark::Latin1)
+            }));
+    let label = if bytes {
+        Some("bytes")
+    } else if all.all(|&id| names.string_bytes(id).is_ascii()) {
+        Some("chars")
+    } else {
+        None
+    };
+    if wide && invalid_wide_input(heap, names, pattern, env)? {
+        return Err(EvalError::TypeError("regular expression is invalid").into());
+    }
+    let bytes = bytes || tre && !wide;
+    let pattern = position_text(heap, names, pattern, bytes)?;
+    regex_workspace_guard(&pattern)?;
+    Ok(PositionInputs {
+        pattern,
+        subjects: regex_subject_ids(heap, subjects).to_vec(),
+        bytes,
+        wide,
+        label,
+    })
 }
 
 #[derive(Default)]
@@ -664,12 +816,54 @@ struct MatchRows {
     positions: Vec<i32>,
     lengths: Vec<i32>,
     captures: Vec<(i32, i32)>,
+    position_charge: Option<r_core::heap::DiagnosticCharge>,
+    length_charge: Option<r_core::heap::DiagnosticCharge>,
+    capture_charge: Option<r_core::heap::DiagnosticCharge>,
 }
 
 impl MatchRows {
-    fn push(&mut self, position: i32, len: i32) {
+    // Admit the replacement alongside the old buffer. Keep each charge
+    // until its vector is dropped or moves into the R heap.
+    fn grow<T>(
+        heap: &mut Heap,
+        buffer: &mut Vec<T>,
+        charge: &mut Option<r_core::heap::DiagnosticCharge>,
+        required: usize,
+    ) -> Result<(), EvalError> {
+        if required > buffer.capacity() {
+            let capacity = required.max(buffer.capacity().saturating_mul(2));
+            heap.check_allocation(capacity, size_of::<T>())?;
+            let mut next = Vec::new();
+            next.try_reserve_exact(capacity)
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            let ticket = heap.reserve_diagnostic(next.capacity() * size_of::<T>())?;
+            next.append(buffer);
+            *buffer = next;
+            *charge = Some(ticket);
+        }
+        Ok(())
+    }
+
+    fn reserve(&mut self, heap: &mut Heap, count: usize, groups: usize) -> Result<(), EvalError> {
+        let cells = count
+            .checked_mul(groups)
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        Self::grow(heap, &mut self.positions, &mut self.position_charge, count)?;
+        Self::grow(heap, &mut self.lengths, &mut self.length_charge, count)?;
+        Self::grow(heap, &mut self.captures, &mut self.capture_charge, cells)
+    }
+
+    fn push(
+        &mut self,
+        heap: &mut Heap,
+        position: i32,
+        len: i32,
+        groups: usize,
+    ) -> Result<(), EvalError> {
+        self.reserve(heap, self.positions.len() + 1, groups)?;
         self.positions.push(position);
         self.lengths.push(len);
+        Ok(())
     }
 
     fn into_value(
@@ -680,7 +874,9 @@ impl MatchRows {
         index_type: Option<&str>,
     ) -> EvalResult {
         let n = self.positions.len();
+        drop(self.position_charge);
         let start = heap.alloc(RObject::Integer(self.positions));
+        drop(self.length_charge);
         let len = heap.alloc(RObject::Integer(self.lengths));
         let mut result = copy_with_attrib(heap, interner, start, "match.length", len)?;
         if let Some(label) = index_type {
@@ -700,7 +896,16 @@ impl MatchRows {
             let dim = heap.alloc(RObject::Integer(vec![n as i32, g as i32]));
             let dimnames = heap.alloc(RObject::List(vec![ValueId::NIL, names]));
             for (which, name) in ["capture.start", "capture.length"].into_iter().enumerate() {
-                let mut values = Vec::with_capacity(n * g);
+                // The row-major pairs stay live until both column-major
+                // matrices have been published. The second overlaps the first.
+                let cells = n
+                    .checked_mul(g)
+                    .ok_or(EvalError::TypeError("allocation is too large"))?;
+                heap.check_allocation(cells, size_of::<i32>())?;
+                let mut values = Vec::new();
+                values
+                    .try_reserve_exact(cells)
+                    .map_err(|_| EvalError::TypeError("allocation is too large"))?;
                 for col in 0..g {
                     for row in 0..n {
                         let (pos, len) = self.captures[row * g + col];
@@ -981,10 +1186,10 @@ pub fn grep_raw_primitive(
     // Regex lattice — the POSIX ERE machinery matches over the byte text
     // mapped through latin1 exactly as GNU's byte-oriented regexec
     // arranges positions.
-    let pattern_text = String::from_utf8_lossy(&pattern).to_string();
+    let pattern_text = bytes_as_regex_text(&pattern);
     validate_tre_pattern(heap, interner, &pattern_text, caller_env)?;
     let text_chars: Vec<char> = text.iter().map(|&b| b as char).collect();
-    let posix = r_core::regex::SessionPattern::search(heap, &pattern_text)?;
+    let posix = r_core::regex::SessionPattern::search_with_case(heap, &pattern_text, ignore_case)?;
     let mut positions: Vec<(usize, usize)> = Vec::new();
     let mut cursor = start;
     while cursor <= text_chars.len() {
@@ -1058,6 +1263,96 @@ pub fn gregexpr_primitive(
     match_positions(heap, interner, args, caller_env, true)
 }
 
+/// PCRE2's start bitmap only contains leading UTF-8 bytes. A pattern
+/// with a mandatory literal or simple class at the start of every
+/// alternative therefore skips a continuation byte, even when inside
+/// a positive lookahead. For nullable branches, unknown syntax and
+/// Unicode properties no such deduction is safe.
+fn has_start_bitmap(pattern: &str) -> bool {
+    use fancy_regex::{Expr, LookAround};
+
+    fn known(expr: &Expr, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let child = |expr: &Expr| known(expr, depth - 1);
+        match expr {
+            Expr::Literal { val, .. } => !val.is_empty(),
+            Expr::Delegate { inner, .. } => {
+                matches!(
+                    inner.as_str(),
+                    r"\w" | r"\W" | r"\s" | r"\S" | r"\d" | r"\D"
+                ) || (inner.starts_with('[')
+                    && !inner.starts_with("[^")
+                    && !inner.contains(r"\p")
+                    && !inner.contains(r"\P"))
+            }
+            Expr::Concat(nodes) => nodes.first().is_some_and(child),
+            Expr::Alt(nodes) => nodes.iter().all(child),
+            Expr::Group(node) => child(node),
+            Expr::AtomicGroup(node) | Expr::LookAround(node, LookAround::LookAhead) => child(node),
+            Expr::Repeat {
+                child: node, lo, ..
+            } => *lo != 0 && child(node),
+            _ => false,
+        }
+    }
+
+    let pattern = pattern.strip_prefix("(*NO_JIT)").unwrap_or(pattern);
+    pattern.len() <= 32 * 1024
+        && !pattern.starts_with("(*")
+        && Expr::parse_tree(pattern).is_ok_and(|tree| known(&tree.expr, 32))
+}
+
+/// R_pcre2_gregexpr advances by *one byte* after an empty match, even
+/// inside a UTF-8 scalar. Our matcher requires valid str boundaries.
+/// Keep a two-byte gap just after the scalar: a continuation byte is
+/// represented there by its U+0080..U+00BF value. The intact prefix is
+/// available for lookbehind. Moving this gap only visits each scalar once.
+struct ContinuationView {
+    text: String,
+    gap: usize,
+    _charge: r_core::heap::DiagnosticCharge,
+}
+
+impl ContinuationView {
+    fn new(heap: &mut Heap, text: &str) -> Result<Self, EvalError> {
+        let len = text.len().saturating_add(2);
+        heap.check_allocation(len, 1)?;
+        let mut view = String::new();
+        view.try_reserve_exact(len)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        let charge = heap.reserve_diagnostic(view.capacity())?;
+        view.push('\u{80}');
+        view.push_str(text);
+        Ok(Self {
+            text: view,
+            gap: 0,
+            _charge: charge,
+        })
+    }
+
+    fn resume(&mut self, text: &str, cursor: usize, end: usize) -> &str {
+        let proxy = char::from(text.as_bytes()[cursor]);
+        debug_assert_eq!(proxy.len_utf8(), 2);
+        let mut buf = [0; 6];
+        if end == self.gap {
+            self.text
+                .replace_range(end..end + 2, proxy.encode_utf8(&mut buf));
+        } else {
+            for ch in text[self.gap..end].chars() {
+                let n = ch.encode_utf8(&mut buf).len();
+                proxy.encode_utf8(&mut buf[n..]);
+                let replacement = std::str::from_utf8(&buf[..n + 2]).expect("two encoded scalars");
+                self.text
+                    .replace_range(self.gap..self.gap + n + 2, replacement);
+                self.gap += n;
+            }
+        }
+        &self.text
+    }
+}
+
 fn match_positions(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1067,44 +1362,38 @@ fn match_positions(
 ) -> EvalResult {
     let roots = heap.eval.eval_roots.frame();
     let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 6, &roots)?;
-    let pattern = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
-    if pattern == "\0NA" {
-        return Err(EvalError::TypeError("invalid 'pattern' argument").into());
-    }
-    let texts = regex_subjects(heap, interner, operands[1]);
     let ignore = gnu_boolean_scalar(heap, interner, operands[2])?;
     let perl = gnu_boolean_scalar(heap, interner, operands[3])?;
     let fixed = gnu_boolean_scalar(heap, interner, operands[4])?;
     let bytes = gnu_boolean_scalar(heap, interner, operands[5])?;
-    let label = if bytes {
-        Some("bytes")
-    } else if pattern.is_ascii() && texts.iter().all(|s| s.is_ascii()) {
-        Some("chars")
-    } else {
-        None
-    };
-    let pattern = regex_text(&pattern, bytes);
-    regex_workspace_guard(&pattern)?;
-    let compiled = if perl && !fixed {
+    let (ignore, perl) = fixed_flags(heap, interner, caller_env, fixed, ignore, perl)?;
+    let PositionInputs {
+        pattern,
+        subjects,
+        bytes,
+        wide,
+        label,
+    } = position_inputs(
+        heap,
+        interner,
+        operands[0],
+        operands[1],
+        bytes,
+        !fixed && !perl,
+        caller_env,
+    )?;
+    let compiled = if perl {
         Some(compile_perl_with_report(
             heap, interner, &pattern, ignore, caller_env,
         )?)
     } else {
         None
     };
-    // GNU validates and reports the user's original bytes; case folding is a
-    // compilation convenience after diagnostics, never part of the message.
-    let original_pattern = pattern.clone();
-    let pattern = if ignore && !perl && !fixed {
-        pattern.to_lowercase().into()
-    } else {
-        pattern
-    };
     if !fixed && !perl {
-        validate_tre_pattern(heap, interner, &original_pattern, caller_env)?;
+        validate_tre_pattern(heap, interner, &pattern, caller_env)?;
     }
     let posix = (!fixed && !perl)
-        .then(|| r_core::regex::SessionPattern::search(heap, &pattern))
+        .then(|| r_core::regex::SessionPattern::search_with_case(heap, &pattern, ignore))
         .transpose()?;
     let groups: Vec<_> = compiled
         .iter()
@@ -1114,17 +1403,35 @@ fn match_positions(
                 .map(|n| n.unwrap_or("").to_owned())
         })
         .collect();
+    let mut bitmap = None;
+    let keep_start = perl && global && pattern.contains(r"\G");
     let mut rows = MatchRows::default();
+    if !global {
+        // Every subject contributes a row, including NA and no match.
+        rows.reserve(heap, subjects.len(), groups.len())?;
+    }
     let mut results = Vec::new();
-    for (element, original) in texts.into_iter().enumerate() {
-        let missing = original == "\0NA";
-        if !missing {
-            let text = regex_text(&original, bytes);
-            let text = if ignore && !perl && !fixed {
-                text.to_lowercase().into()
-            } else {
-                text
-            };
+    let mut warnings = 0;
+    for (element, id) in subjects.into_iter().enumerate() {
+        let missing = interner.string_bytes(id) == b"\0NA";
+        if wide && invalid_wide_input(heap, interner, id, caller_env)? {
+            if warnings < 5 {
+                signal_warning(
+                    heap,
+                    interner,
+                    &format!("input string {} is invalid", element + 1),
+                    caller_env,
+                )?;
+                warnings += 1;
+            }
+            rows.push(heap, -1, -1, groups.len())?;
+        } else if !missing {
+            let original_len = interner.string_bytes(id).len();
+            let text = position_text(heap, interner, id, bytes)?;
+            heap.check_allocation(
+                text.chars().count().saturating_add(1),
+                size_of::<usize>() + size_of::<char>(),
+            )?;
             let offsets: Vec<_> = text
                 .char_indices()
                 .map(|(i, _)| i)
@@ -1138,53 +1445,108 @@ fn match_positions(
             let position = |i: usize| offsets.partition_point(|&b| b < i);
             let start_rows = rows.positions.len();
             let mut cursor = 0;
+            let mut continuation = None;
             if global && pattern.is_empty() && (fixed || perl) {
                 // GNU's empty fixed/Perl fast paths advance one input byte.
-                for i in 0..original.len().max(1) {
+                let count = (if bytes { original_len } else { text.len() }).max(1);
+                rows.reserve(heap, count, 0)?;
+                for i in 0..count {
+                    if i.is_multiple_of(512) {
+                        heap.check_numerical_limits()?;
+                    }
                     let pos = if !bytes && perl && !fixed {
                         position(i)
                     } else {
                         i
                     };
-                    rows.push(pos as i32 + 1, 0);
+                    rows.push(heap, pos as i32 + 1, 0, 0)?;
                 }
             } else {
-                while cursor < text.len() || (!global && cursor == 0) {
+                // Unlike TRE, PCRE attempts the initial match on an empty subject.
+                while cursor < text.len() || (cursor == 0 && (!global || perl)) {
+                    if rows.positions.len().is_multiple_of(512) {
+                        heap.check_numerical_limits()?;
+                    }
+                    let project = |start: usize, end: usize| {
+                        let first = position(start);
+                        let mut length = position(end).saturating_sub(first);
+                        // GNU's getNc counts the prefix and the matched
+                        // substring independently. A partial leading scalar
+                        // contributes one unit per remaining continuation byte.
+                        if end > start && !text.is_char_boundary(start) {
+                            length += offsets[first] - start;
+                        }
+                        (first as i32 + 1, length as i32)
+                    };
                     let span = if let Some(re) = &compiled {
-                        let caps = re.reported(
-                            text.as_ref(),
-                            cursor,
-                            element,
-                            heap,
-                            interner,
-                            caller_env,
-                        )?;
+                        let inside = !text.is_char_boundary(cursor);
+                        let at = if inside {
+                            offsets[position(cursor)]
+                        } else {
+                            cursor
+                        };
+                        let inside =
+                            inside && !*bitmap.get_or_insert_with(|| has_start_bitmap(&pattern));
+                        let subject = if inside {
+                            let view = match &mut continuation {
+                                Some(view) => view,
+                                None => continuation.insert(ContinuationView::new(heap, &text)?),
+                            };
+                            view.resume(&text, cursor, at)
+                        } else {
+                            text.as_str()
+                        };
+                        let (caps, projected) = if inside
+                            && let Engine::Backend(backend) = &re.0
+                            && backend.control.is_none()
+                            && !keep_start
+                        {
+                            backend
+                                .at_continuation(subject, &text, at)
+                                .map_err(|e| EvalError::Condition(e.to_string()))?
+                        } else {
+                            (
+                                re.reported(subject, at, element, heap, interner, caller_env)?,
+                                inside,
+                            )
+                        };
+                        let original = |index: usize| {
+                            if !projected || index < at {
+                                index
+                            } else if index == at {
+                                cursor
+                            } else {
+                                index - 2
+                            }
+                        };
                         let Some(caps) = caps else { break };
+                        rows.reserve(heap, rows.positions.len() + 1, groups.len())?;
                         for g in 1..=groups.len() {
                             rows.captures.push(caps.get(g).map_or((0, 0), |m| {
-                                (
-                                    (position(m.start()) + 1) as i32,
-                                    (position(m.end()) - position(m.start())) as i32,
-                                )
+                                project(original(m.start()), original(m.end()))
                             }));
                         }
-                        caps.get(0).map(|m| (m.start(), m.end()))
+                        caps.get(0)
+                            .map(|m| (original(m.start()), original(m.end())))
                     } else if let Some(re) = &posix {
                         re.find(&chars, position(cursor))
                             .map(|(a, b)| (offsets[a], offsets[b]))
                     } else {
                         text[cursor..]
-                            .find(pattern.as_ref())
+                            .find(pattern.as_str())
                             .map(|a| (cursor + a, cursor + a + pattern.len()))
                     };
                     let Some((a, b)) = span else { break };
-                    rows.push(position(a) as i32 + 1, (position(b) - position(a)) as i32);
+                    let (start, len) = project(a, b);
+                    rows.push(heap, start, len, groups.len())?;
                     if !global {
                         break;
                     }
-                    if a != b {
+                    if a != b && b > cursor {
                         cursor = b
-                    } else if let Some(next) = offsets.get(position(b) + 1) {
+                    } else if perl && !bytes {
+                        cursor = b.max(cursor) + 1;
+                    } else if let Some(next) = offsets.get(position(b.max(cursor)) + 1) {
                         cursor = *next
                     } else {
                         break;
@@ -1192,13 +1554,13 @@ fn match_positions(
                 }
             }
             if rows.positions.len() == start_rows {
-                rows.push(-1, -1);
+                rows.push(heap, -1, -1, groups.len())?;
                 rows.captures
                     .extend(std::iter::repeat_n((-1, -1), groups.len()));
             }
         } else {
             let na = r_core::object::NA_INTEGER;
-            rows.push(na, na);
+            rows.push(heap, na, na, if global { 0 } else { groups.len() })?;
             if !global {
                 rows.captures
                     .extend(std::iter::repeat_n((na, na), groups.len()));
@@ -1242,213 +1604,137 @@ pub fn regexec_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 5)?;
-    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
-    if pattern_raw == "\0NA" {
-        return Err(EvalError::Condition("invalid 'pattern' argument".to_string()).into());
-    }
-    let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
-    let fixed = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
-    let use_bytes_flag0 = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
-    let perl_flag = false;
-    let pattern = if ignore_case {
-        pattern_raw.to_lowercase()
-    } else {
-        pattern_raw
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 5, &roots)?;
+    // Unlike regexpr, do_regexec treats NA logical controls as false.
+    let flag = |arg| {
+        !matches!(
+            coercion::scalar_as_logical(heap, interner, arg),
+            0 | r_core::object::NA_INTEGER
+        )
     };
-    let texts: Vec<String> = regex_subjects(heap, interner, operands[1])
-        .iter()
-        .map(|text| {
-            if ignore_case && *text != "\0NA" {
-                text.to_lowercase()
-            } else {
-                text.clone()
-            }
-        })
-        .collect();
-    // GNU's internal arrangement exactly — byte matching engages whenever
-    // the flag sets or every input is pure ASCII, the attribute reporting
-    // the effective arrangement rather than the flag.
-    let all_ascii = pattern.is_ascii() && texts.iter().all(|t| t.is_ascii());
-    let use_bytes_flag = use_bytes_flag0 || all_ascii;
+    let ignore = flag(operands[2]);
+    let fixed = flag(operands[3]);
+    let bytes = flag(operands[4]);
+    let (ignore, _) = fixed_flags(heap, interner, caller_env, fixed, ignore, false)?;
+    let PositionInputs {
+        pattern,
+        subjects,
+        bytes,
+        wide,
+        label,
+    } = position_inputs(
+        heap,
+        interner,
+        operands[0],
+        operands[1],
+        bytes,
+        !fixed,
+        caller_env,
+    )?;
     if !fixed && let Err(error) = r_core::regex::validate_posix_ere(&pattern) {
         return Err(EvalError::Condition(format!("regcomp error: '{}'", error.reason())).into());
     }
-    let escaped_pattern = if fixed {
-        pattern
-            .chars()
-            .flat_map(|ch| {
-                if "\\.+*?()|[]{}^$#&-~".contains(ch) {
-                    vec!['\\', ch]
-                } else {
-                    vec![ch]
-                }
-            })
-            .collect::<String>()
-    } else {
-        pattern.clone()
-    };
-    let compiled = fancy_regex::Regex::new(&escaped_pattern).ok();
-    // POSIX capture positions are a leftmost-longest property, not merely a
-    // leftmost-first search artifact. Use the capture-instrumented POSIX
-    // engine for the syntax it implements; the fancy engine remains the
-    // compatibility fallback for TRE extensions and for defensive matcher
-    // state overflow.
-    let posix = (!fixed
-        && r_core::regex::capture_engine_supports(&pattern)
-        && !(use_bytes_flag0 && !all_ascii))
-        .then(|| r_core::regex::SessionPattern::captures(heap, &pattern))
+    let posix = (!fixed && r_core::regex::capture_engine_supports(&pattern))
+        .then(|| r_core::regex::SessionPattern::captures_with_case(heap, &pattern, ignore))
         .transpose()?;
-    let mut entries: Vec<ValueId> = Vec::new();
-    for text in &texts {
-        if text == "\0NA" {
-            let entry = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
-            let length_obj = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
-            let entry = copy_with_attrib(heap, interner, entry, "match.length", length_obj)
-                .map_err(RSignal::from)?;
-            entries.push(entry);
-            continue;
+    let mut compiled = None;
+    let mut entries = Vec::new();
+    for (element, id) in subjects.into_iter().enumerate() {
+        if wide && invalid_wide_input(heap, interner, id, caller_env)? {
+            return Err(EvalError::Condition(format!(
+                "input string {} is invalid in this locale",
+                element + 1
+            ))
+            .into());
         }
-        // GNU's arrangement exactly — capture groups riding the whole
-        // match through capture.start and capture.length, positions
-        // answering in the coordinate system useBytes selects.
-        // fancy-regex positions are byte offsets; the char conversion
-        // walks the prefix table element by element.
-        let chars: Vec<char> = text.chars().collect();
-        let mut byte_prefix: Vec<usize> = vec![0usize];
-        for ch in &chars {
-            byte_prefix.push(byte_prefix.last().unwrap() + ch.len_utf8());
-        }
-        // char index for a byte offset — the inverse direction.
-        let byte_to_char = |boff: usize| -> usize {
-            byte_prefix
-                .iter()
-                .position(|b| *b >= boff)
-                .unwrap_or(chars.len())
-        };
-        // Normalize both engines to byte-offset capture spans. The POSIX
-        // matcher reports character positions; the byte prefix table is the
-        // exact inverse in either reporting mode.
-        let mut capture_spans: Option<Vec<Option<(usize, usize)>>> = None;
-        let mut use_fancy = posix.is_none();
-        if let Some(re) = &posix {
-            match re.find_captures(&chars, 0) {
-                Ok(Some(found)) => {
-                    let mut spans = Vec::with_capacity(found.captures.len());
-                    for span in found.captures {
-                        spans.push(span.map(|(start, end)| (byte_prefix[start], byte_prefix[end])));
-                    }
-                    capture_spans = Some(spans);
-                }
-                Ok(None) => {}
-                Err(_) => use_fancy = true,
-            }
-        }
-        if use_fancy {
-            capture_spans = compiled
-                .as_ref()
-                .and_then(|re| re.captures(text).ok().flatten())
-                .map(|caps| {
-                    (0..caps.len())
-                        .map(|g| caps.get(g).map(|m| (m.start(), m.end())))
-                        .collect()
-                });
-        }
-        let group_count = capture_spans
-            .as_ref()
-            .map(|c| c.len().saturating_sub(1))
-            .unwrap_or(0);
-        let convert = |byte_start: usize, byte_end: usize| -> (i32, i32) {
-            if use_bytes_flag {
-                (byte_start as i32 + 1, (byte_end - byte_start) as i32)
-            } else {
-                let cs = byte_to_char(byte_start);
-                let ce = byte_to_char(byte_end);
-                (cs as i32 + 1, (ce - cs) as i32)
-            }
-        };
-        let (pos, len, mut cap_starts, mut cap_lens) = match &capture_spans {
-            Some(caps) => {
-                let whole = caps.first().copied().flatten().unwrap_or((0, 0));
-                let (pos, len) = convert(whole.0, whole.1);
-                let mut cs: Vec<i32> = Vec::new();
-                let mut cl: Vec<i32> = Vec::new();
-                for g in 1..=group_count {
-                    match caps.get(g).copied().flatten() {
-                        Some((start, end)) => {
-                            let (gp, gl) = convert(start, end);
-                            cs.push(gp);
-                            cl.push(gl);
-                        }
-                        None => {
-                            // GNU's unmatched-group arrangement exactly —
-                            // zero position and length rather than NA, the
-                            // extraction answering the empty string.
-                            cs.push(0);
-                            cl.push(0);
-                        }
-                    }
-                }
-                (pos, len, cs, cl)
-            }
-            None => (-1, -1, Vec::new(), Vec::new()),
-        };
-        let _ = (&mut cap_starts, &mut cap_lens);
-        // GNU's vector lattice exactly — the capture positions riding the
-        // whole-match position inside the result vector itself exactly as
-        // regexec arranges, lengths parallel exactly as the arrangement.
-        let mut position_vec = vec![pos];
-        position_vec.extend(cap_starts.iter().copied());
-        let mut length_vec = vec![len];
-        length_vec.extend(cap_lens.iter().copied());
-        let entry = heap.alloc(RObject::Integer(position_vec));
-        let length_obj = heap.alloc(RObject::Integer(length_vec));
-        let entry = copy_with_attrib(heap, interner, entry, "match.length", length_obj)
-            .map_err(RSignal::from)?;
-        // GNU's reporting lattice exactly — the byte arrangement reports
-        // only when the explicit flag engaged it or the all-ASCII
-        // optimization applied, the attribute ordering perl-dependent
-        // exactly as do_regexec arranges.
-        let report_bytes = use_bytes_flag0 || all_ascii;
-        let mut entry = entry;
-        if report_bytes {
-            let use_bytes = heap.alloc(RObject::Logical(vec![1]));
-            let label = if use_bytes_flag0 { "bytes" } else { "chars" };
-            let index_type = heap.alloc(RObject::String(vec![interner.intern_string(label)]));
-            entry = if perl_flag {
-                let entry = copy_with_attrib(heap, interner, entry, "useBytes", use_bytes)
-                    .map_err(RSignal::from)?;
-                copy_with_attrib(heap, interner, entry, "index.type", index_type)
-                    .map_err(RSignal::from)?
-            } else {
-                let entry = copy_with_attrib(heap, interner, entry, "index.type", index_type)
-                    .map_err(RSignal::from)?;
-                copy_with_attrib(heap, interner, entry, "useBytes", use_bytes)
-                    .map_err(RSignal::from)?
+        let mut positions = Vec::new();
+        let mut lengths = Vec::new();
+        let missing = interner.string_bytes(id) == b"\0NA";
+        if !missing {
+            let text = position_text(heap, interner, id, bytes)?;
+            // Each matcher reports in the units of the mapped subject.
+            // Only the literal and extension paths return UTF-8 offsets.
+            let span = |start: usize, end: usize| {
+                (text[..start].chars().count(), text[..end].chars().count())
             };
-        }
-        if group_count > 0 {
-            // GNU's arrangement exactly — the position vector carries the
-            // capture names directly, an empty string leading for the
-            // whole match and unnamed groups blank, the attribute only
-            // attaching when any group is named.
-            if let Some(re) = &compiled {
-                let mut names: Vec<String> = vec![String::new()];
-                names.extend(
-                    re.capture_names()
-                        .skip(1)
-                        .map(|n| n.unwrap_or("").to_string()),
-                );
-                if names.iter().any(|n| !n.is_empty()) {
-                    let name_obj = heap.alloc(RObject::String(
-                        names.iter().map(|n| interner.intern_string(n)).collect(),
-                    ));
-                    entry = copy_with_attrib(heap, interner, entry, "names", name_obj)
-                        .map_err(RSignal::from)?;
+            let mut push = |matched: Option<(usize, usize)>| {
+                let (position, len) = matched.map_or((0, 0), |(start, end)| {
+                    (start as i32 + 1, (end - start) as i32)
+                });
+                positions.push(position);
+                lengths.push(len);
+            };
+            if fixed {
+                if let Some(start) = text.find(&pattern) {
+                    push(Some(span(start, start + pattern.len())));
+                }
+            } else {
+                let fallback = if let Some(re) = &posix {
+                    heap.check_allocation(text.chars().count(), size_of::<char>())?;
+                    match re.find_captures(&text.chars().collect::<Vec<_>>(), 0) {
+                        Ok(Some(found)) => {
+                            for capture in found.captures {
+                                push(capture);
+                            }
+                            false
+                        }
+                        Ok(None) => false,
+                        Err(_) => true,
+                    }
+                } else {
+                    true
+                };
+                if fallback {
+                    let re = compiled.get_or_insert_with(|| {
+                        fancy_regex::RegexBuilder::new(&pattern)
+                            .case_insensitive(ignore)
+                            .build()
+                            .ok()
+                    });
+                    if let Some(caps) = re.as_ref().and_then(|r| r.captures(&text).ok().flatten()) {
+                        for capture in caps.iter() {
+                            push(capture.map(|m| span(m.start(), m.end())));
+                        }
+                    }
                 }
             }
         }
-        entries.push(entry);
+        if positions.is_empty() {
+            let value = if missing {
+                r_core::object::NA_INTEGER
+            } else {
+                -1
+            };
+            positions.push(value);
+            lengths.push(value);
+        }
+        let local = heap.eval.eval_roots.frame();
+        let entry = local.protect(heap.alloc(RObject::Integer(positions)));
+        let lengths = local.protect(heap.alloc(RObject::Integer(lengths)));
+        let mut entry = local.protect(copy_with_attrib(
+            heap,
+            interner,
+            entry,
+            "match.length",
+            lengths,
+        )?);
+        if !missing && let Some(label) = label {
+            let index =
+                local.protect(heap.alloc(RObject::String(vec![interner.intern_string(label)])));
+            entry = local.protect(copy_with_attrib(
+                heap,
+                interner,
+                entry,
+                "index.type",
+                index,
+            )?);
+            let use_bytes = local.protect(heap.alloc(RObject::Logical(vec![1])));
+            entry = local.protect(copy_with_attrib(
+                heap, interner, entry, "useBytes", use_bytes,
+            )?);
+        }
+        entries.push(roots.protect(entry));
     }
     Ok(heap.alloc(RObject::List(entries)))
 }
@@ -1580,12 +1866,14 @@ fn posix_bytes_substitute(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     pattern_bytes: &[u8],
+    ignore_case: bool,
     replacement_id: r_core::intern::InternedStr,
     originals: &[r_core::intern::InternedStr],
     op: PrimitiveId,
 ) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
     let pattern_text = bytes_as_regex_text(pattern_bytes);
-    let regex = r_core::regex::SessionPattern::captures(heap, &pattern_text)?;
+    let regex =
+        r_core::regex::SessionPattern::captures_with_case(heap, &pattern_text, ignore_case)?;
     let replacement = interner.string_bytes(replacement_id).to_vec();
     let replacement_missing = replacement == b"\0NA";
     let mut out = Vec::with_capacity(originals.len());
@@ -1869,13 +2157,13 @@ pub fn gsub_primitive(
         let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
         let literal_regex = if fixed {
             Some(escape_literal_bytes_regex(&pattern_bytes))
-        } else if bytes_regex_is_literal(&pattern_bytes) {
+        } else if !ignore_case && bytes_regex_is_literal(&pattern_bytes) {
             Some(bytes_as_regex_text(&pattern_bytes))
         } else {
             None
         };
         if let Some(regex_text) = literal_regex {
-            let re = compile_perl(&regex_text, ignore_case)?;
+            let re = compile_perl(heap, &regex_text, ignore_case)?;
             let mode = if fixed {
                 BytesReplacementMode::Fixed
             } else {
@@ -1897,9 +2185,8 @@ pub fn gsub_primitive(
         // Anchored/repeated EREs such as summary.data.frame's `^ +` are
         // not literals, yet GNU still scans them byte-wise under useBytes.
         // The tagged-NFA POSIX engine covers that lattice directly in the
-        // byte-mapped coordinate system. Case-folded matching remains on
-        // the older path until its ASCII-only folding lattice is ported.
-        if !fixed && !ignore_case {
+        // byte-mapped coordinate system, including case variants.
+        if !fixed {
             let regex_text = bytes_as_regex_text(&pattern_bytes);
             validate_tre_pattern(heap, interner, &regex_text, caller_env)?;
             if r_core::regex::capture_engine_supports(&regex_text) {
@@ -1907,6 +2194,7 @@ pub fn gsub_primitive(
                     heap,
                     interner,
                     &pattern_bytes,
+                    ignore_case,
                     replacement_id,
                     &originals,
                     op,
@@ -2050,10 +2338,22 @@ pub fn gsub_primitive(
     // POSIX alternatives compete for the longest match at the first
     // matching position. Keep the tagged engine's capture boundaries for
     // replacement references, including when the prefix is multibyte.
-    let alternatives =
-        !fixed && pattern.contains('|') && r_core::regex::capture_engine_supports(&pattern);
+    // The fallback engine uses Unicode decimal digits and whitespace.
+    // TRE's class escapes follow GNU's locale-specific wctype tables.
+    let class_escape = pattern_raw.as_bytes().windows(2).any(|pair| {
+        matches!(
+            pair,
+            [
+                b'\\',
+                b'd' | b'D' | b'w' | b'W' | b's' | b'S' | b'<' | b'>' | b'b' | b'B'
+            ]
+        )
+    });
+    let tagged = !fixed
+        && (pattern_raw.contains('|') || pattern_raw.contains("[:") || class_escape || ignore_case)
+        && r_core::regex::capture_engine_supports(&pattern_raw);
     let ascii_fold = ignore_case && use_bytes;
-    let fancy = if fixed || alternatives {
+    let fancy = if fixed || tagged {
         None
     } else {
         let source = translate_posix_classes(if ascii_fold { &pattern } else { &pattern_raw });
@@ -2063,10 +2363,10 @@ pub fn gsub_primitive(
     };
     let fallback = (!fixed && fancy.is_none())
         .then(|| {
-            if alternatives {
-                r_core::regex::SessionPattern::captures(heap, &pattern)
+            if tagged {
+                r_core::regex::SessionPattern::captures_with_case(heap, &pattern_raw, ignore_case)
             } else {
-                r_core::regex::SessionPattern::search(heap, &pattern)
+                r_core::regex::SessionPattern::search_with_case(heap, &pattern_raw, ignore_case)
             }
         })
         .transpose()?;
@@ -2084,17 +2384,9 @@ pub fn gsub_primitive(
             text.as_str()
         };
         let mapped = fallback.as_ref().map(|_| {
-            // Fold one scalar at a time to keep capture offsets in the
-            // original string even when full lowercasing would expand it.
-            let chars: Vec<char> = if ignore_case && !ascii_fold {
-                hay.chars()
-                    .map(|c| c.to_lowercase().next().unwrap_or(c))
-                    .collect()
-            } else {
-                hay.chars().collect()
-            };
-            let mut offsets: Vec<usize> = hay.char_indices().map(|(i, _)| i).collect();
-            offsets.push(hay.len());
+            let chars: Vec<char> = text.chars().collect();
+            let mut offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            offsets.push(text.len());
             (chars, offsets)
         });
         let mut result = Vec::new();
@@ -2121,7 +2413,7 @@ pub fn gsub_primitive(
                 bounds
             } else if let (Some(re), Some((chars, offsets))) = (&fallback, &mapped) {
                 let from = offsets.partition_point(|&x| x < cursor);
-                let (start, end) = if alternatives {
+                let (start, end) = if tagged {
                     let Some(found) = re
                         .find_captures(chars, from)
                         .map_err(|_| EvalError::TypeError("regular expression is too complex"))?
@@ -2295,17 +2587,15 @@ pub(super) fn agrep_builtin(
         use_bytes || interner.enc_mark(pattern_id) == EncMark::Latin1,
     )
     .map_err(EvalError::TypeError)?;
-    let names = if id != AGREPL && value_form {
-        get_attrib(heap, interner, operands[1], "names").map(|value| regex_subject_ids(heap, value))
-    } else {
-        None
-    };
-    let decode = |id| {
+    let decode = |heap: &Heap, id| {
         let bytes = interner.string_bytes(id);
         if use_bytes {
             heap.check_allocation(bytes.len(), 2)?;
             Ok::<_, EvalError>(std::borrow::Cow::Owned(bytes_as_regex_text(bytes)))
         } else {
+            if let Some(substitute) = tre_wide_substitution(interner, id, heap.io.native_encoding) {
+                return Ok(std::borrow::Cow::Owned(substitute.render(heap, bytes)?));
+            }
             if interner.enc_mark(id) == EncMark::Latin1 {
                 // Undefined CP1252 bytes become four ASCII characters: <xx>.
                 heap.check_allocation(bytes.len(), 4)?;
@@ -2313,11 +2603,24 @@ pub(super) fn agrep_builtin(
             Ok(interner.utf8_text(id))
         }
     };
-    let pattern = decode(pattern_id)?;
-    let mut matcher = ApproxPattern::new(&pattern, fixed, ignore_case, costs, bounds)
-        .map_err(EvalError::Condition)?;
+    let pattern = decode(heap, pattern_id)?;
+    let mut matcher = ApproxPattern::new_in_locale(
+        &pattern,
+        fixed,
+        ignore_case,
+        costs,
+        bounds,
+        heap.io.native_encoding,
+    )
+    .map_err(EvalError::Condition)?;
     let exact = if matcher.needs_exact_captures() {
-        Some(compile_perl(&pattern, ignore_case)?)
+        Some(compile_perl(heap, &pattern, ignore_case)?)
+    } else {
+        None
+    };
+    let texts = regex_subject_ids(heap, operands[1]);
+    let names = if id != AGREPL && value_form {
+        get_attrib(heap, interner, operands[1], "names").map(|value| regex_subject_ids(heap, value))
     } else {
         None
     };
@@ -2336,7 +2639,7 @@ pub(super) fn agrep_builtin(
             false
         } else if let Some(regex) = &exact {
             regex
-                .is_match(&decode(text)?)
+                .is_match(&decode(heap, text)?)
                 .map_err(|error| EvalError::Condition(error.to_string()))?
         } else if use_bytes {
             matcher
@@ -2344,7 +2647,7 @@ pub(super) fn agrep_builtin(
                 .map_err(EvalError::TypeError)?
         } else {
             matcher
-                .is_match(&decode(text)?)
+                .is_match(&decode(heap, text)?)
                 .map_err(EvalError::TypeError)?
         };
         if id == AGREPL {
