@@ -104,6 +104,30 @@ pub fn decode_utf8_unit_strict(bytes: &[u8], pos: usize) -> Option<(u32, usize)>
 /// renders invalid string fields.
 pub fn escape_diagnostic_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
+    write_escaped(bytes, &mut out);
+    out
+}
+
+/// The raw errbuf and its projection can coexist during evaluator reentry.
+/// Count invalid bytes, not invalid chunks: each byte becomes four ASCII bytes.
+pub fn checked_escape_diagnostic_bytes(
+    heap: &crate::heap::Heap,
+    bytes: &[u8],
+) -> Result<String, crate::eval::EvalError> {
+    let len = bytes.utf8_chunks().fold(bytes.len(), |n, chunk| {
+        n.saturating_add(chunk.invalid().len().saturating_mul(3))
+    });
+    heap.check_allocation(len, 1)?;
+    let mut out = String::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| crate::eval::EvalError::TypeError("allocation is too large"))?;
+    heap.check_allocation(out.capacity(), 1)?;
+    write_escaped(bytes, &mut out);
+    debug_assert_eq!(out.len(), len);
+    Ok(out)
+}
+
+fn write_escaped(bytes: &[u8], out: &mut String) {
     let mut pos = 0;
     while pos < bytes.len() {
         if let Some((scalar, len)) = decode_utf8_unit_strict(bytes, pos) {
@@ -114,7 +138,6 @@ pub fn escape_diagnostic_bytes(bytes: &[u8]) -> String {
             pos += 1;
         }
     }
-    out
 }
 
 /// util.c mbcsTruncateToValid over the UTF-8 locale exactly: a no-op when
@@ -149,13 +172,18 @@ pub fn mbcs_truncate_tail_len(bytes: &[u8]) -> usize {
 /// would-be length reaching the size). Content that fits passes verbatim,
 /// invalid bytes included.
 pub fn vsnprintf_sized_bytes(bytes: &[u8], size: usize) -> Vec<u8> {
+    vsnprintf_prefix(bytes, size).to_vec()
+}
+
+/// Borrow the same bounded message without allocating a temporary copy.
+pub fn vsnprintf_prefix(bytes: &[u8], size: usize) -> &[u8] {
     if bytes.len() >= size {
         let end = size.saturating_sub(1).min(bytes.len());
         let truncated = &bytes[..end];
         let stripped = mbcs_truncate_tail_len(truncated);
-        truncated[..stripped].to_vec()
+        &truncated[..stripped]
     } else {
-        bytes.to_vec()
+        bytes
     }
 }
 

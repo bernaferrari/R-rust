@@ -1548,6 +1548,36 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
     set_error_call(heap, interner, call);
 }
 
+/// Both real closure frames and native implementations of R wrappers
+/// use the call's original head when producing the concise traceback.
+pub fn concise_traceback_name(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    call: ValueId,
+) -> Option<String> {
+    let RObject::Language { car, .. } = heap.object(call)? else {
+        return None;
+    };
+    match heap.object(*car)? {
+        RObject::Closure { .. } | RObject::Language { .. } => Some("<Anonymous>".to_owned()),
+        RObject::Symbol { name, .. } => {
+            let name = interner.symbol_name(*name);
+            if name.starts_with(".rbg_")
+                || name.starts_with(".rport")
+                || matches!(
+                    name,
+                    "stop" | "warning" | "suppressWarnings" | ".signalSimpleWarning"
+                )
+            {
+                None
+            } else {
+                Some(name.to_owned())
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Set `error_call` and capture the concise traceback from the active closure
 /// contexts. Native S3/helper fast paths call this when attributing an error
 /// to their GNU R method or helper invocation.
@@ -1564,30 +1594,7 @@ pub fn set_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueId)
         .eval
         .contexts
         .iter()
-        .filter_map(|ctx| {
-            // A call can carry its closure directly, including the S4
-            // generic and method frames created by automatic printing.
-            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
-                && matches!(heap.object(*car), Some(RObject::Closure { .. }))
-            {
-                return Some("<Anonymous>".to_owned());
-            }
-            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
-                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
-            {
-                let name = interner.symbol_name(*name);
-                if !name.starts_with(".rbg_")
-                    && !name.starts_with(".rport")
-                    && !matches!(
-                        name,
-                        "stop" | "warning" | "suppressWarnings" | ".signalSimpleWarning"
-                    )
-                {
-                    return Some(name.to_string());
-                }
-            }
-            None
-        })
+        .filter_map(|ctx| concise_traceback_name(heap, interner, ctx.call))
         .collect();
     heap.conditions.error_traceback_calls = heap
         .eval

@@ -37,3 +37,46 @@ fn returned_messages_survive_catches_replacement_and_owner_drop() {
     assert_eq!(first.stderr, "Error: first\n");
     assert!(parse.error.is_some());
 }
+
+#[test]
+fn expression_heads_keep_calls_but_use_anonymous_closure_frames() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        bad <- strrep("本",10000L)
+        options(warning.length=100L)
+        outer <- function() inner()
+        inner <- function() utils::charClass(65L,bad)
+        fs <- list(bad=function() stop("bad"))
+        member <- function() fs$bad()
+        qualified <- function() base::stop("bad")
+        alias <- stop
+        renamed <- function() alias("bad")
+        plain <- function() stop("bad")
+        primitive <- function() base::sqrt("bad")
+    "#,
+        )
+        .unwrap();
+    let out = session.eval_full("outer()");
+    assert!(
+        out.stderr
+            .starts_with("Error in utils::charClass(65L, bad) : ")
+    );
+    assert!(
+        out.stderr
+            .ends_with("Calls: outer -> inner -> <Anonymous>\n"),
+        "{}",
+        out.stderr
+    );
+    for (expr, expected) in [
+        ("member()", "Calls: member -> <Anonymous>\n"),
+        ("qualified()", "Calls: qualified -> <Anonymous>\n"),
+        ("renamed()", "Calls: renamed -> alias\n"),
+        ("plain()", "Error in plain() : bad\n"),
+        ("primitive()", "Calls: primitive\n"),
+    ] {
+        let out = session.eval_full(expr);
+        assert!(out.stderr.ends_with(expected), "{}", out.stderr);
+    }
+}

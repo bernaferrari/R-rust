@@ -1,5 +1,4 @@
 # Print raw bytes so invalid Unicode is never interpreted by the log transport.
-cat("iconv-platform", R.version$platform, extSoftVersion()[["iconv"]], "\n")
 hex <- function(x) {
     if (is.null(x)) return("NULL")
     if (!length(x)) return("-")

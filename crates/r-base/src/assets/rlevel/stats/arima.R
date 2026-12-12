@@ -1,6 +1,6 @@
-# GNU's arima exactly — the C cores ported verbatim into pure R: TSconv
-# polynomial convolution, transPars seasonal multiplication lattice, the
-# CSS recursion, and the orchestration exactly as arima.R arranges.
+# ARIMA model setup and optimization. Both conditional sum-of-squares
+# paths call the registered C_ARIMA_CSS implementation, including the
+# preliminary fit used to initialize maximum likelihood.
 .arima_tsconv <- function(a, b) {
     nab <- length(a) + length(b) - 1
     ab <- numeric(nab)
@@ -85,47 +85,6 @@
         }
     }
     new
-}
-
-# GNU's ARIMA_CSS exactly — the conditional sum of squares recursion.
-.arima_css <- function(y, arma, phi, theta, ncond) {
-    n <- length(y)
-    p <- length(phi)
-    q <- length(theta)
-    w <- y
-    # differencing exactly as the C arranges: d ordinary then D seasonal
-    for (i in seq_len(arma[6])) {
-        for (l in n:2) w[l] <- w[l] - w[l - 1]
-    }
-    ns <- arma[5]
-    for (i in seq_len(arma[7])) {
-        if (ns >= 1) {
-            for (l in n:(ns + 1)) {
-                if (l > ns) w[l] <- w[l] - w[l - ns]
-            }
-        }
-    }
-    resid <- numeric(n)
-    ssq <- 0
-    nu <- 0
-    for (l in (ncond + 1):n) {
-        if (l <= n) {
-            tmp <- w[l]
-            if (p > 0) {
-                for (j in 1:p) tmp <- tmp - phi[j] * w[l - j]
-            }
-            upper <- min(l - ncond - 1, q)
-            if (upper >= 1) {
-                for (j in 1:upper) tmp <- tmp - theta[j] * resid[l - j]
-            }
-            resid[l] <- tmp
-            if (!is.na(tmp)) {
-                nu <- nu + 1
-                ssq <- ssq + tmp * tmp
-            }
-        }
-    }
-    list(ssq / nu, resid)
 }
 
 # GNU's arima exactly — the orchestration ported for the oracle lattice.
@@ -214,7 +173,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         optim.control$parscale <- parscale[mask]
     }
     coef <- as.double(fixed)
-    if (method == "CSS") {
+    if (method != "ML") {
         armaCSS <- function(pp) {
             par <- as.double(fixed)
             par[mask] <- pp
@@ -224,11 +183,16 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             res <- .Call(C_ARIMA_CSS, xx, arma, trarma[[1L]], trarma[[2L]], ncond, FALSE)
             0.5 * log(res)
         }
+    }
+    if (method == "CSS") {
         res <- if (no.optim) {
-            list(convergence = 0, par = numeric(0), value = armaCSS(numeric(0)))
+            list(convergence = 0L, par = numeric(0L), value = armaCSS(numeric(0L)))
         } else {
-            optim(init[mask], armaCSS, method = optim.method, control = optim.control)
+            optim(init[mask], armaCSS, method = optim.method, hessian = TRUE, control = optim.control)
         }
+        if (res$convergence > 0L)
+            warning(gettextf("possible convergence problem: optim gave code = %d",
+                             res$convergence), domain = NA)
         coef[mask] <- res$par
         trarma <- .Call(C_ARIMA_transPars, coef, arma, FALSE)
         # GNU's prediction lattice exactly — the state-space model assembles
@@ -239,7 +203,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         .Call(C_ARIMA_Like, xx, mod, 0L, TRUE)
         val <- .Call(C_ARIMA_CSS, xx, arma, trarma[[1L]], trarma[[2L]], ncond, TRUE)
         sigma2 <- val[[1L]]
-        var <- matrix(0, 0, 0)
+        var <- if (no.optim) numeric() else solve(res$hessian * n.used)
         resid <- val[[2L]]
         value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
         aic <- NA
@@ -247,19 +211,10 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         # the ML path exactly as GNU arranges — the Kalman objective over
         # the transformed parameter lattice
         if (method == "CSS-ML") {
-            armaCSSinit <- function(pp) {
-                par <- as.double(fixed)
-                par[mask] <- pp
-                trarma <- .Call(C_ARIMA_transPars, par, arma, FALSE)
-                xx <- x
-                if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
-                res <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
-                0.5 * log(res[[1]])
-            }
             res0 <- if (no.optim) {
-                list(convergence = 0, par = numeric(0), value = armaCSSinit(numeric(0)))
+                list(convergence = 0L, par = numeric(), value = armaCSS(numeric()))
             } else {
-                optim(init[mask], armaCSSinit, method = optim.method)
+                optim(init[mask], armaCSS, method = optim.method, hessian = FALSE, control = optim.control)
             }
             if (res0$convergence == 0) init[mask] <- res0$par
             ncond <- 0
@@ -307,6 +262,9 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         } else {
             optim(init[mask], armafn, method = optim.method, hessian = TRUE, control = optim.control, trans = as.logical(transform.pars))
         }
+        if (res$convergence > 0L)
+            warning(gettextf("possible convergence problem: optim gave code = %d",
+                             res$convergence), domain = NA)
         coef[mask] <- res$par
         if (transform.pars) {
             ## enforce invertibility
@@ -353,6 +311,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     if (arma[4] > 0) nm <- c(nm, paste0("sma", 1:arma[4]))
     if (ncxreg > 0) nm <- c(nm, colnames(xreg))
     names(coef) <- nm
+    if (!no.optim) dimnames(var) <- list(nm[mask], nm[mask])
     tsp(resid) <- xtsp
     class(resid) <- "ts"
     structure(list(coef = coef, sigma2 = sigma2, var.coef = var, mask = mask,

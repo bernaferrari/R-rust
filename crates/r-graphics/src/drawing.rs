@@ -1649,6 +1649,11 @@ pub fn abline_primitive(
         caller_env,
         &["a", "b", "h", "v", "col", "lty", "lwd"],
     )?;
+    // graphics.c checks the device after evaluating the call but
+    // before validating the intercept and slope, even for empty lines.
+    if !heap.graphics.frame_started() {
+        return Err(EvalError::TypeError("plot.new has not been called yet").into());
+    }
     let usr = match heap.graphics.query("usr") {
         Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => u,
         _ => vec![0.0, 1.0, 0.0, 1.0],

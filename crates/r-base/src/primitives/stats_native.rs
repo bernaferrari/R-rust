@@ -529,7 +529,7 @@ pub(super) fn cfilter_native_adapter(
                     bad = true;
                     break;
                 }
-                z = filter[j as usize].mul_add(tmp, z);
+                z = r_stats::blas_madd(filter[j as usize], tmp, z);
             }
             if !bad {
                 out[i as usize] = z;
@@ -553,7 +553,7 @@ pub(super) fn cfilter_native_adapter(
                     bad = true;
                     break;
                 }
-                z = filter[j as usize].mul_add(tmp, z);
+                z = r_stats::blas_madd(filter[j as usize], tmp, z);
             }
             if !bad {
                 out[i as usize] = z;
@@ -604,7 +604,7 @@ pub(super) fn rfilter_native_adapter(
                 bad = true;
                 break;
             }
-            sum = tmp.mul_add(filter[j], sum);
+            sum = r_stats::blas_madd(tmp, filter[j], sum);
         }
         if !bad {
             out[nf + i] = sum;

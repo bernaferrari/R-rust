@@ -2087,7 +2087,7 @@ pub fn margin_summary_impl(
     let values = reals_of_value(heap, x).map_err(RSignal::from)?;
     let mut out = vec![0.0f64; kept_len];
     let mut poisoned = vec![false; kept_len];
-    let mut counts = vec![summed_len; kept_len];
+    use r_core::support::extended::{Extended, USE_EXTENDED};
     for kept_pos in 0..kept_len {
         // Kept coordinate tuple column-major over kept dims in INDEX ORDER.
         let mut coords = vec![0usize; n];
@@ -2098,6 +2098,7 @@ pub fn margin_summary_impl(
             rem /= size.max(1);
         }
         let mut sum = 0.0f64;
+        let mut wide = Extended::default();
         let mut count = 0usize;
         for sum_pos in 0..summed_len {
             let mut sub = sum_pos;
@@ -2118,21 +2119,25 @@ pub fn margin_summary_impl(
                 }
                 poisoned[kept_pos] = true;
             } else {
-                sum += v;
+                if USE_EXTENDED && v.is_finite() {
+                    wide.add_finite(v);
+                } else {
+                    sum += v;
+                }
                 count += 1;
             }
         }
-        let denom = if is_mean {
-            if na_rm {
-                count.max(1)
+        out[kept_pos] = if USE_EXTENDED && sum == 0.0 {
+            if is_mean {
+                wide.mean(count)
             } else {
-                summed_len.max(1)
+                wide.to_f64(false)
             }
+        } else if is_mean {
+            sum / count as f64
         } else {
-            1
+            sum
         };
-        out[kept_pos] = sum / denom as f64;
-        counts[kept_pos] = count;
     }
     for (pos, poison) in poisoned.iter().enumerate() {
         if *poison {

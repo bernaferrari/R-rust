@@ -144,6 +144,8 @@ pub(super) fn match_arguments(
 }
 
 /// Match arguments to fixed formal names before evaluating any of them.
+/// An optional `...` slot receives a pairlist of the remaining unevaluated
+/// arguments in call order. Protect it before evaluating other operands.
 pub fn match_fixed_arguments<const N: usize>(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -154,6 +156,14 @@ pub fn match_fixed_arguments<const N: usize>(
     let actuals = collect_args(heap, args);
     let matches = match_arguments(heap, interner, &formals, &actuals)?;
     Ok(std::array::from_fn(|i| {
+        if matches.dots_position == Some(i) {
+            let rest: Vec<_> = actuals
+                .iter()
+                .zip(&matches.used_args)
+                .filter_map(|(&entry, &used)| (used == 0).then_some(entry))
+                .collect();
+            return Some(pairlist(heap, &rest));
+        }
         matches.matched[i]
             .map(|index| actuals[index].1)
             .filter(|value| *value != ValueId::MISSING)

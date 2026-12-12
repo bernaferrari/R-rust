@@ -426,6 +426,8 @@ pub struct IoState {
     pub env_vars: std::collections::HashMap<String, Option<String>>,
     /// gram.y latches pipe binding after its first successful feature check.
     pub pipebind_enabled: bool,
+    /// GNU coerce.c caches this setting on the first same-mode list or expression conversion.
+    pub as_vector_experiments: Option<bool>,
     /// Output capture — print/cat append GNU-formatted text here. Session
     /// output state lives with the runtime state for the migration slice;
     /// the console/connection subsystem migration owns the final shape.

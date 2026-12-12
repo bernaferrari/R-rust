@@ -216,6 +216,66 @@ impl Extended {
         }
     }
 
+    fn divided_by_count(self, count: usize) -> Self {
+        if count == 0 {
+            return Self::NAN;
+        }
+        let mut result = self.abs().quotient(Self::from_unsigned(count as f64));
+        result.significand *= self.significand.signum();
+        result
+    }
+
+    /// GNU array.c divides its LDOUBLE margin total before conversion.
+    pub fn mean(self, count: usize) -> f64 {
+        self.divided_by_count(count).to_f64(false)
+    }
+
+    /// GNU summary.c real_mean performs the correction in LDOUBLE too.
+    /// Leave non-finite inputs to the caller's ordered NaN handling.
+    pub fn corrected_mean(values: &[f64]) -> Option<f64> {
+        let n = values.len();
+        if n == 0 {
+            return Some(f64::NAN);
+        }
+        let mut total = Self::default();
+        for &value in values {
+            if !value.is_finite() {
+                return None;
+            }
+            total.add_finite(value);
+        }
+        let rescale = !total.to_f64(false).is_finite();
+        let mut mean = if rescale {
+            let mut scaled = Self::default();
+            for &value in values {
+                scaled.add_finite(value / n as f64);
+            }
+            scaled
+        } else {
+            total.divided_by_count(n)
+        };
+        if mean.to_f64(false).is_finite() {
+            let mut negative_mean = mean;
+            negative_mean.significand = -negative_mean.significand;
+            let mut correction = Self::default();
+            for &value in values {
+                let mut delta = negative_mean;
+                delta.add_finite(value);
+                correction.add_extended(if rescale {
+                    delta.divided_by_count(n)
+                } else {
+                    delta
+                });
+            }
+            mean.add_extended(if rescale {
+                correction
+            } else {
+                correction.divided_by_count(n)
+            });
+        }
+        Some(mean.to_f64(false))
+    }
+
     fn abs(mut self) -> Self {
         self.significand = self.significand.abs();
         self
@@ -272,8 +332,25 @@ fn round_shift(magnitude: u128, shift: u32) -> u128 {
 }
 
 #[cfg(test)]
-mod corrected_division_tests {
+mod tests {
     use super::Extended;
+
+    #[test]
+    fn means_retain_extended_precision_until_conversion() {
+        let x = [1.2, 2.1, 1.7, 2.8, 3.2, 2.6, 3.4, 2.9, 3.8, 3.1];
+        assert_eq!(Extended::corrected_mean(&x), Some(2.68));
+        for v in [f64::MAX, -f64::MAX] {
+            assert_eq!(Extended::corrected_mean(&[v, v]), Some(v));
+        }
+        assert_eq!(Extended::corrected_mean(&[f64::INFINITY]), None);
+        assert_eq!(Extended::corrected_mean(&[f64::NAN]), None);
+        let mut total = Extended::default();
+        for value in [1e16, 1., -1e16] {
+            total.add_finite(value);
+        }
+        assert_eq!(total.mean(3), 1. / 3.);
+        assert!(total.mean(0).is_nan());
+    }
 
     #[test]
     fn rounded_products_and_negative_corrections_use_x87_precision() {

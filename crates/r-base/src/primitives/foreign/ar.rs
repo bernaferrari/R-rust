@@ -284,7 +284,7 @@ pub(in crate::primitives) fn acf(
                     let a = x[rows * u + i + lag];
                     let b = x[rows * v + i];
                     if !a.is_nan() && !b.is_nan() {
-                        sum = a.mul_add(b, sum);
+                        sum = r_stats::blas_madd(a, b, sum);
                         count += 1;
                     }
                 }

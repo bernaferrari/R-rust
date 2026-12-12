@@ -259,9 +259,9 @@ jobs:
         if: matrix.shard == 0
         run: Rscript --vanilla scripts/numerical_oracle.R
 
-      - name: Record GNU UTF-32 conversion policy
+      - name: Record the GNU character conversion backend
         if: matrix.shard == 0
-        run: Rscript --vanilla scripts/iconv_oracle.R
+        run: Rscript --vanilla -e 'print(extSoftVersion()[["iconv"]])'
 
       - name: Exact-oracle conformance parity
         env:

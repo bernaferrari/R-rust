@@ -18,14 +18,22 @@ cat('preddim',paste(dim(xpred),collapse=','),'range',format(range(xpred),digits=
 "#,
         )
         .expect("multivariate ar probe");
-    assert_eq!(
-        output,
+    // The two exact GNU transcripts exercise different rounding of the
+    // normal inversion polynomial. See scripts/numerical_oracle.R.
+    let expected = if r_core::support::extended::USE_EXTENDED {
+        concat!(
+            "order 2 dimar 2,2,2 series y method Yule-Walker \n",
+            "coef 0.854788380640956 0.691908417005473 -0.0837182185163846 \n",
+            "preddim 100,2 range -0.507693822682630  0.996869625090948 ok TRUE \n",
+        )
+    } else {
         concat!(
             "order 2 dimar 2,2,2 series y method Yule-Walker \n",
             "coef 0.854788380640956 0.691908417005471 -0.0837182185163846 \n",
             "preddim 100,2 range -0.507693822682630  0.996869625090949 ok TRUE \n",
         )
-    );
+    };
+    assert_eq!(output, expected);
 }
 
 #[test]

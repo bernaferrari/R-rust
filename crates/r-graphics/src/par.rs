@@ -295,13 +295,27 @@ pub fn par_primitive(
             out.push((tag, old));
         } else if let Some(RObject::String(values)) = heap.object(val)
             && let Some(&first) = values.first()
-            && !interner.string_text(first).is_empty()
         {
-            let name = interner.string_text(first).to_owned();
-            let old = crate::par_specify::query(heap, interner, &name);
+            let name = match interner.string_text(first) {
+                "\0NA" => "NA",
+                text => text,
+            }
+            .to_owned();
+            let old = if name.is_empty() {
+                ValueId::NIL
+            } else {
+                crate::par_specify::query(heap, interner, &name)
+            };
             roots.protect(old);
             out.push((name, old));
         } else {
+            crate::par_specify::warn(
+                heap,
+                format!(
+                    "argument {} does not name a graphical parameter",
+                    out.len() + 1
+                ),
+            );
             out.push((String::new(), ValueId::NIL));
         }
     }

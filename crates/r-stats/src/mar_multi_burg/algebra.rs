@@ -82,7 +82,7 @@ impl Matrix {
                     } else {
                         other.get(k, j)
                     };
-                    sum = left.mul_add(right, sum);
+                    sum = crate::blas_madd(left, right, sum);
                 }
                 result.set(i, j, sum);
             }

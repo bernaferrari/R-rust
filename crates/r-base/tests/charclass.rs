@@ -59,3 +59,31 @@ fn charclass_records_bounded_errors_across_handler_gc() {
         stopifnot(identical(x,geterrmessage()))
     "#).unwrap();
 }
+
+#[test]
+fn bounded_character_class_matches_caught_and_top_level_paths() {
+    let mut session = Session::new();
+    session
+        .eval_script(include_str!("fixtures/charclass-bounded.R"))
+        .unwrap();
+    session
+        .eval_script(r#"options(warning.length=100L);bad <- strrep("本",10000L)"#)
+        .unwrap();
+    let expr = "utils::charClass(65L,bad)";
+    let full = session.eval_full(expr);
+    let body = format!("character class \"{}", "本".repeat(27));
+    let rendered = format!(
+        "Error in utils::charClass(65L, bad) : \n  character class \"{}\n",
+        "本".repeat(24)
+    );
+    assert_eq!(full.error.as_deref(), Some(body.as_str()));
+    assert_eq!(full.stderr, rendered);
+    assert_eq!(session.heap.error_message_bytes(), rendered.as_bytes());
+    assert!(session.eval_value(expr).is_err());
+    assert_eq!(session.uncaught_error_text(), Some(rendered.as_str()));
+    assert!(session.eval_script(expr).is_err());
+    assert_eq!(session.uncaught_error_text(), Some(rendered.as_str()));
+    session
+        .eval_script("invisible(gc()); stopifnot(identical(utils::charClass(65L,'upper'),TRUE))")
+        .unwrap();
+}

@@ -404,7 +404,7 @@ pub fn arima_css(
         resid[l] = tmp;
         if !tmp.is_nan() {
             nu += 1.0;
-            ssq += tmp * tmp;
+            ssq = crate::blas_madd(tmp, tmp, ssq);
         }
     }
     (ssq / nu, resid)

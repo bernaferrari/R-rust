@@ -3541,6 +3541,9 @@ pub fn numerics_of(heap: &Heap, value: ValueId) -> Result<Vec<f64>, EvalError> {
 /// reference macOS/Linux aarch64 lattice): first-pass mean, overflow
 /// rescaling, then the mean-centered correction pass.
 fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
+    if USE_EXTENDED && let Some(mean) = Extended::corrected_mean(xs) {
+        return mean;
+    }
     // GNU's two-pass real mean discards a non-finite first pass and then
     // rescans with scaled terms. That makes the first NaN-payload input
     // decisive: an R NA must survive as the NA payload rather than being

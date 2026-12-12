@@ -2280,49 +2280,48 @@ pub(super) fn vapply_builtin(
     // the template's type, and the results always combine into a
     // template-typed vector — GNU's type-safe apply exactly.
     let roots = heap.eval.eval_roots.frame();
-    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 3, &roots)?;
-    let fun = roots.protect(r_core::apply::resolve_apply_function(
+    let [x, fun, template, dots, names] = r_core::eval::match_fixed_arguments(
         heap,
         interner,
-        operands[1],
-        caller_env,
+        args,
+        ["X", "FUN", "FUN.VALUE", "...", "USE.NAMES"],
+    )?;
+    let mut cursor = roots.protect(dots.unwrap_or(ValueId::NIL));
+    let force = |heap: &mut Heap,
+                 interner: &mut SymbolInterner,
+                 expr: Option<ValueId>,
+                 name: &str|
+     -> EvalResult {
+        let expr = expr.ok_or_else(|| {
+            EvalError::Condition(format!("argument \"{name}\" is missing, with no default"))
+        })?;
+        let evaluated = eval(heap, interner, expr, caller_env)?;
+        let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
+        r_core::prim::materialize_operand(heap, value)
+    };
+    let fun = force(heap, interner, fun, "FUN")?;
+    let fun = roots.protect(r_core::apply::resolve_apply_function(
+        heap, interner, fun, caller_env,
     )?);
-    let x = roots.protect(r_core::apply::apply_input(heap, interner, operands[0])?);
-    let template = operands[2];
-    // GNU's variadic forwarding exactly — every argument past the
-    // template rides into each application with its tag preserved.
-    // GNU's ... forwarding exactly: extras stay unforced shared
-    // promises tagged as supplied, riding into each application —
-    // a stop() in an unused extra never fires. USE.NAMES is
-    // vapply's own trailing formal: consumed here, never forwarded.
-    let mut extras: Vec<(ValueId, ValueId)> = Vec::new();
-    let mut use_names = true;
-    {
-        let mut cursor = args;
-        let mut position = 0usize;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            position += 1;
-            if position > 3 {
-                let tag_name = match heap.object(tag) {
-                    Some(RObject::Symbol { name, .. }) => {
-                        Some(interner.symbol_name(*name).to_string())
-                    }
-                    _ => None,
-                };
-                if tag_name.as_deref() == Some("USE.NAMES") {
-                    let v = eval(heap, interner, car, caller_env)?;
-                    let v = force_if_promise(heap, interner, v)?;
-                    use_names = !matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 0);
-                } else {
-                    let lazy = r_core::eval::new_promise(heap, car, caller_env);
-                    extras.push((roots.protect(lazy), tag));
-                }
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
+    let x = force(heap, interner, x, "X")?;
+    let x = roots.protect(r_core::apply::apply_input(heap, interner, x)?);
+    let template = force(heap, interner, template, "FUN.VALUE")?;
+    let use_names = if names.is_some() {
+        let value = force(heap, interner, names, "USE.NAMES")?;
+        !matches!(heap.object(value), Some(RObject::Logical(vals)) if vals.first() == Some(&0))
+    } else {
+        true
+    };
+    // Share extra promises across callbacks without forcing unused arguments.
+    let mut extras = Vec::new();
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let lazy = if matches!(heap.object(car), Some(RObject::Promise { .. })) {
+            car
+        } else {
+            r_core::eval::new_promise(heap, car, caller_env)
+        };
+        extras.push((roots.protect(lazy), tag));
+        cursor = cdr;
     }
     let (mut plan, count) = r_core::apply::ApplyElements::prepare(heap, interner, x, &roots)?;
     let mut results: Vec<ValueId> = Vec::with_capacity(count);

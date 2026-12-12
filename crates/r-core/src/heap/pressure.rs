@@ -88,6 +88,17 @@ impl Heap {
         }
     }
 
+    /// Use the static fallback when even the temporary projection cannot
+    /// be admitted. Leave the last successfully stored errbuf intact.
+    pub fn deny_uncaught_error(&mut self) {
+        let old = std::mem::replace(&mut self.arena.uncaught, Uncaught::Denied);
+        if let Uncaught::Owned(bytes) = old {
+            let capacity = bytes.capacity();
+            drop(bytes);
+            self.dec_payload(capacity);
+        }
+    }
+
     /// Cache the host projection without retaining any host-owned buffer.
     /// A parse diagnostic has no replacement errbuf. Escaped bytes or text
     /// beyond the errbuf limit require a separate, independently charged copy.
@@ -96,12 +107,7 @@ impl Heap {
         raw: Option<&[u8]>,
         text: &str,
     ) -> Result<(), EvalError> {
-        let old = std::mem::replace(&mut self.arena.uncaught, Uncaught::Denied);
-        if let Uncaught::Owned(bytes) = old {
-            let capacity = bytes.capacity();
-            drop(bytes);
-            self.dec_payload(capacity);
-        }
+        self.deny_uncaught_error();
         if let Some(raw) = raw {
             self.retain_error_message(raw)?;
         }

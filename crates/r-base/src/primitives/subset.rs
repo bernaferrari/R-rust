@@ -1765,123 +1765,8 @@ pub fn subset_impl(
         /// Positions to exclude (0-based, no duplicates required).
         Excluding(Vec<usize>),
     }
-    // GNU's matrix-index coordinate subsetting exactly: an index matrix
-    // whose column count matches the array's dimensionality treats each
-    // row as coordinates — numeric entries stride column-major, character
-    // entries matching the dimnames per margin, NA propagating in either
-    // form, unmatched characters raising the subscript error.
-    // GNU's coordinate discipline exactly — the matrix-index reading is
-    // numeric or character only; a logical matrix is the linear logical
-    // mask over elements exactly as the logical lattice arranges.
-    let index_is_coord_type = matches!(
-        heap.object(index),
-        Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::String(_))
-    );
-    if index_is_coord_type
-        && let Some(idim) = get_attrib(heap, interner, index, "dim")
-        && let Some(sdim) = get_attrib(heap, interner, source, "dim")
-    {
-        let index_dims: Vec<usize> = match heap.object(idim) {
-            Some(RObject::Integer(v)) => v.iter().map(|x| (*x).max(0) as usize).collect(),
-            _ => Vec::new(),
-        };
-        let source_dims: Vec<usize> = match heap.object(sdim) {
-            Some(RObject::Integer(v)) => v.iter().map(|x| (*x).max(0) as usize).collect(),
-            _ => Vec::new(),
-        };
-        if index_dims.len() == 2 && !source_dims.is_empty() && index_dims[1] == source_dims.len() {
-            let nrows = index_dims[0];
-            let ncols = index_dims[1];
-            let strides: Vec<usize> = {
-                let mut st = Vec::with_capacity(source_dims.len());
-                let mut acc = 1usize;
-                for d in &source_dims {
-                    st.push(acc);
-                    acc *= d;
-                }
-                st
-            };
-            // Dimnames per margin for character resolution.
-            let dimnames_parts: Vec<Vec<String>> =
-                match get_attrib(heap, interner, source, "dimnames") {
-                    Some(dn) => match heap.object(dn) {
-                        Some(RObject::List(parts)) => parts
-                            .iter()
-                            .map(|part| match heap.object(*part) {
-                                Some(RObject::String(entries)) => entries
-                                    .iter()
-                                    .map(|e| interner.string_text(*e).to_string())
-                                    .collect(),
-                                _ => Vec::new(),
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    },
-                    None => Vec::new(),
-                };
-            let is_char = matches!(heap.object(index), Some(RObject::String(_)));
-            let mut positions: Vec<usize> = Vec::with_capacity(nrows);
-            for r in 0..nrows {
-                let mut linear: usize = 0;
-                let mut row_na = false;
-                for k in 0..ncols {
-                    let cell_flat = k * nrows + r;
-                    if is_char {
-                        let text = match heap.object(index) {
-                            Some(RObject::String(vals)) => vals
-                                .get(cell_flat)
-                                .map(|v| interner.string_text(*v).to_string())
-                                .unwrap_or_default(),
-                            _ => String::new(),
-                        };
-                        if text == "\0NA" {
-                            row_na = true;
-                            break;
-                        }
-                        let names = dimnames_parts.get(k).cloned().unwrap_or_default();
-                        if names.is_empty() {
-                            return Err(EvalError::TypeError("subscript out of bounds").into());
-                        }
-                        match names.iter().position(|n| *n == text && !n.is_empty()) {
-                            Some(pos) => linear += pos * strides[k],
-                            // NA dimnames never match exactly as GNU.
-                            None => {
-                                return Err(EvalError::TypeError("subscript out of bounds").into());
-                            }
-                        }
-                    } else {
-                        let raw = match heap.object(index) {
-                            Some(RObject::Integer(vals)) => {
-                                vals.get(cell_flat).copied().map(|v| v as i64)
-                            }
-                            Some(RObject::Real(vals)) => vals
-                                .get(cell_flat)
-                                .copied()
-                                .map(|v| if v.is_nan() { i64::MIN } else { v as i64 }),
-                            _ => None,
-                        };
-                        match raw {
-                            Some(v) if v == i64::MIN || v == r_core::object::NA_INTEGER as i64 => {
-                                row_na = true;
-                                break;
-                            }
-                            Some(v) if v >= 1 => {
-                                let coord = (v - 1) as usize;
-                                if coord >= source_dims[k] {
-                                    return Err(
-                                        EvalError::TypeError("subscript out of bounds").into()
-                                    );
-                                }
-                                linear += coord * strides[k];
-                            }
-                            _ => return Err(EvalError::TypeError("subscript out of bounds").into()),
-                        }
-                    }
-                }
-                positions.push(if row_na { usize::MAX } else { linear });
-            }
-            return extract_elements(heap, interner, source, &positions).map_err(RSignal::from);
-        }
+    if let Some(positions) = coordinate_positions(heap, interner, source, index)? {
+        return extract_elements(heap, interner, source, &positions).map_err(RSignal::from);
     }
     // GNU's `[.data.frame` matrix escape exactly — a matrix single index
     // never selects columns but coerces the frame through as.matrix and
@@ -3426,58 +3311,53 @@ pub fn coordinate_positions(
     }
     let nrows = index_dims[0];
     let ncols = index_dims[1];
-    let strides: Vec<usize> = {
-        let mut st = Vec::with_capacity(source_dims.len());
-        let mut acc = 1usize;
-        for d in &source_dims {
-            st.push(acc);
-            acc *= d;
-        }
-        st
+    // GNU strmat2intmat rejects missing dimnames before reading even
+    // a zero-row index. A missing margin inside a dimnames list is
+    // different: non-NA entries there fail ordinary bounds checking.
+    let labels = if let Some(RObject::String(values)) = heap.object(index) {
+        let Some(RObject::List(parts)) =
+            get_attrib(heap, interner, source, "dimnames").and_then(|names| heap.object(names))
+        else {
+            return Err(EvalError::Condition("no 'dimnames' attribute for array".into()).into());
+        };
+        Some((values, parts))
+    } else {
+        None
     };
-    let dimnames_parts: Vec<Vec<String>> = match get_attrib(heap, interner, source, "dimnames") {
-        Some(dn) => match heap.object(dn) {
-            Some(RObject::List(parts)) => parts
-                .iter()
-                .map(|part| match heap.object(*part) {
-                    Some(RObject::String(entries)) => entries
-                        .iter()
-                        .map(|e| interner.string_text(*e).to_string())
-                        .collect(),
-                    _ => Vec::new(),
-                })
-                .collect(),
-            _ => Vec::new(),
-        },
-        None => Vec::new(),
-    };
-    let is_char = matches!(heap.object(index), Some(RObject::String(_)));
+    let mut strides = Vec::with_capacity(ncols);
+    let mut stride = 1usize;
+    for &d in &source_dims {
+        strides.push(stride);
+        stride = stride
+            .checked_mul(d)
+            .ok_or(EvalError::TypeError("invalid dimensions"))?;
+    }
+    heap.check_allocation(nrows, size_of::<usize>())?;
     let mut positions: Vec<usize> = Vec::with_capacity(nrows);
     for r in 0..nrows {
         let mut linear: usize = 0;
         let mut row_na = false;
         for k in 0..ncols {
             let cell_flat = k * nrows + r;
-            if is_char {
-                let text = match heap.object(index) {
-                    Some(RObject::String(vals)) => vals
-                        .get(cell_flat)
-                        .map(|v| interner.string_text(*v).to_string())
-                        .unwrap_or_default(),
-                    _ => String::new(),
-                };
+            if let Some((values, parts)) = labels {
+                let text = values
+                    .get(cell_flat)
+                    .map(|v| interner.string_text(*v))
+                    .unwrap_or_default();
                 if text == "\0NA" {
                     row_na = true;
                     break;
                 }
-                let names = dimnames_parts.get(k).cloned().unwrap_or_default();
-                if names.is_empty() {
+                let Some(RObject::String(names)) = parts.get(k).and_then(|part| heap.object(*part))
+                else {
                     return Err(EvalError::TypeError("subscript out of bounds").into());
-                }
-                match names.iter().position(|n| *n == text && !n.is_empty()) {
-                    Some(pos) => linear += pos * strides[k],
-                    None => return Err(EvalError::TypeError("subscript out of bounds").into()),
-                }
+                };
+                let pos = names
+                    .iter()
+                    .position(|name| !text.is_empty() && interner.string_text(*name) == text)
+                    .filter(|pos| *pos < source_dims[k])
+                    .ok_or(EvalError::TypeError("subscript out of bounds"))?;
+                linear += pos * strides[k];
             } else {
                 let raw = match heap.object(index) {
                     Some(RObject::Integer(vals)) => vals.get(cell_flat).copied().map(|v| v as i64),

@@ -1287,12 +1287,9 @@ fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> 
     match heap.object(v) {
         Some(RObject::List(_)) => Ok(v),
         Some(RObject::Expression(items)) => {
-            let cloned: Vec<ValueId> = items.clone();
-            let result = heap.alloc(RObject::List(cloned));
-            if let Some(names_id) = get_attrib(heap, interner, v, "names") {
-                return copy_with_attrib(heap, interner, result, "names", names_id)
-                    .map_err(Into::into);
-            }
+            heap.check_allocation(items.len(), size_of::<ValueId>())?;
+            let result = heap.alloc(RObject::List(items.clone()));
+            copy_shallow_attributes(heap, v, result);
             Ok(result)
         }
         _ => {
@@ -1321,8 +1318,6 @@ pub(super) fn as_vector_builtin(
     if let Some(dispatched) = probe.dispatched {
         return Ok(dispatched);
     }
-    // as.vector strips every attribute — the bare vector remains.
-    // The optional mode argument coerces exactly as GNU.
     let roots = heap.eval.eval_roots.frame();
     roots.protect(probe.promised_args);
     let raw = raw_args(heap, probe.promised_args);
@@ -1359,6 +1354,41 @@ pub(super) fn as_vector_builtin(
         Some("complex") => return coerce_complex(heap, interner, first, caller_env),
         _ => {}
     }
+    // GNU do_asvector keeps list/expression attributes when no storage
+    // conversion is requested. The optional experiment drops all but names
+    // for non-object vectors, without changing the original object.
+    if matches!(
+        (heap.object(first), mode.as_deref()),
+        (Some(RObject::List(_)), None | Some("any" | "list"))
+            | (
+                Some(RObject::Expression(_)),
+                None | Some("any" | "expression")
+            )
+    ) {
+        let experiment = match heap.io.as_vector_experiments {
+            Some(flag) => flag,
+            None => {
+                let flag = matches!(
+                    heap.io
+                        .environment_value("_R_IS_AS_VECTOR_EXPERIMENTS_")
+                        .as_deref(),
+                    Some("T" | "True" | "TRUE" | "true")
+                );
+                heap.io.as_vector_experiments = Some(flag);
+                flag
+            }
+        };
+        if !experiment || get_attrib(heap, interner, first, "class").is_some() {
+            return Ok(first);
+        }
+        let names = get_attrib(heap, interner, first, "names");
+        let bare = strip_all_attributes(heap, first);
+        return if let Some(names) = names {
+            copy_with_attrib(heap, interner, bare, "names", names).map_err(Into::into)
+        } else {
+            Ok(bare)
+        };
+    }
     if mode.as_deref() == Some("list") {
         let type_name = match heap.object(first) {
             Some(RObject::Closure { .. }) => Some("closure"),
@@ -1391,7 +1421,11 @@ pub(super) fn as_vector_builtin(
             Some(RObject::Nil) | None => Vec::new(),
             _ => vec![first],
         };
-        return Ok(heap.alloc(RObject::Expression(items)));
+        let result = heap.alloc(RObject::Expression(items));
+        if matches!(heap.object(first), Some(RObject::List(_))) {
+            copy_shallow_attributes(heap, first, result);
+        }
+        return Ok(result);
     }
     let stripped = match heap.object(first) {
         Some(RObject::Nil) | None => ValueId::NIL,

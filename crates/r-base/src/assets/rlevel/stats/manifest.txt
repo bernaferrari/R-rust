@@ -6,7 +6,6 @@ loess.R
 nafns.part01.R
 ARMAtheory.R
 identify.hclust.R
-qqnorm.R
 monthplot.R
 loess.part02.R
 interaction.plot.R
@@ -191,7 +190,6 @@ ppoints.R
 diffinv.part02.R
 mahalanobis.R
 contr.poly.part02.R
-qqnorm.part02.R
 cov.wt.R
 tukeyline.R
 distn.part02.R

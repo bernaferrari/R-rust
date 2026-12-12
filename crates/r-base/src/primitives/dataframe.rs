@@ -3378,6 +3378,7 @@ pub fn bind_internal(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     op: PrimitiveId,
+    inner_call: ValueId,
     inner_args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -3405,6 +3406,7 @@ pub fn bind_internal(
         data_args,
         caller_env,
         Some((deparse_level, dl_missing)),
+        inner_call,
     )?;
     // GNU do_bind returns visibly exactly — assignment operands
     // clearing the flag along the way never sticking past the call.
@@ -3422,7 +3424,15 @@ pub fn bind_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let result = bind_primitive_with_deparse_level(heap, interner, op, args, caller_env, None)?;
+    let result = bind_primitive_with_deparse_level(
+        heap,
+        interner,
+        op,
+        args,
+        caller_env,
+        None,
+        heap.eval.primitive_call,
+    )?;
     heap.eval.visible = true;
     Ok(result)
 }
@@ -3434,6 +3444,7 @@ fn bind_primitive_with_deparse_level(
     args: ValueId,
     caller_env: ValueId,
     explicit_dl: Option<(i32, bool)>,
+    method_call: ValueId,
 ) -> EvalResult {
     // GNU exposes cbind/rbind as function(..., deparse.level = 1). Because
     // the control formal follows dots, match.c consumes exact deparse.level
@@ -3605,7 +3616,7 @@ fn bind_primitive_with_deparse_level(
                 call_args,
                 caller_env,
                 method,
-                heap.eval.primitive_call,
+                method_call,
             );
         }
     }
@@ -3780,7 +3791,7 @@ fn bind_primitive_with_deparse_level(
                     call_args,
                     caller_env,
                     method,
-                    heap.eval.primitive_call,
+                    method_call,
                 );
             }
         }
@@ -4100,6 +4111,9 @@ fn bind_primitive_with_deparse_level(
                 ),
                 caller_env,
             )?;
+            // GNU bind.c warns once per matrix bind. rbind.data.frame
+            // emits its own warning for each mismatched argument.
+            break;
         }
     }
     let (nrow, ncol) = if op == CBIND {

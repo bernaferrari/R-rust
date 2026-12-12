@@ -15,6 +15,30 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::parser::{ParseError, parse_native_expressions};
 
+/// Until the host takes the text, it may remain live across traceback
+/// construction, boundary collection and finalizers.
+struct ProjectedError {
+    text: std::borrow::Cow<'static, str>,
+    _charge: Option<r_core::heap::DiagnosticCharge>,
+}
+
+impl ProjectedError {
+    fn denied(heap: &mut Heap) -> Self {
+        heap.deny_uncaught_error();
+        Self {
+            text: std::borrow::Cow::Borrowed("Error: memory limit exceeded\n"),
+            _charge: None,
+        }
+    }
+
+    fn owned(text: String, charge: r_core::heap::DiagnosticCharge) -> Self {
+        Self {
+            text: std::borrow::Cow::Owned(text),
+            _charge: Some(charge),
+        }
+    }
+}
+
 /// A script evaluation failure — parse errors surface upstream-rendered,
 /// evaluation errors as the evaluator's structured conditions.
 #[derive(Debug)]
@@ -402,6 +426,22 @@ impl Session {
             .is_some_and(|value| value != 0 && value != r_core::object::NA_INTEGER)
     }
 
+    /// The source signal belongs to this runtime until it is returned
+    /// to the host. On denial drop its dynamic text before running cleanup.
+    fn hold_uncaught(
+        &mut self,
+        signal: RSignal,
+    ) -> (RSignal, Option<r_core::heap::DiagnosticCharge>) {
+        let mut outcome = Err(signal);
+        let charge = self.heap.hold_pending_error(&mut outcome);
+        (outcome.expect_err("an error remains an error"), charge)
+    }
+
+    fn compose_uncaught_error(&mut self, signal: &RSignal) -> ProjectedError {
+        self.try_compose_uncaught_error(signal)
+            .unwrap_or_else(|_| ProjectedError::denied(&mut self.heap))
+    }
+
     /// GNU's verrorcall_dflt composition exactly: an uncaught error
     /// renders `Error in <deparse1s> : <message>` when a raising call
     /// attached — the one-line deparse at cutoff sixty exactly as
@@ -419,14 +459,44 @@ impl Session {
     /// where geterrmessage reads them. The returned text is the host
     /// Unicode projection of those bytes — invalid bytes escape as
     /// literal `\xNN` sequences rather than replacement characters.
-    fn compose_uncaught_error(&mut self, signal: &RSignal) -> String {
+    fn try_compose_uncaught_error(
+        &mut self,
+        signal: &RSignal,
+    ) -> Result<ProjectedError, EvalError> {
+        use r_core::diagnostic::{
+            checked_message, missing_argument, unbound_function, unbound_variable,
+        };
         use std::borrow::Cow;
         let message_bytes: Cow<'_, [u8]> = match signal {
-            RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => Cow::Borrowed(bytes),
-            RSignal::Error(r_core::eval::EvalError::Condition(text)) => {
-                Cow::Borrowed(text.as_bytes())
+            RSignal::Error(EvalError::ByteCondition(bytes)) => Cow::Borrowed(bytes),
+            RSignal::Error(EvalError::Condition(text)) => Cow::Borrowed(text.as_bytes()),
+            RSignal::Error(EvalError::TypeError(text)) => Cow::Borrowed(text.as_bytes()),
+            RSignal::Error(EvalError::UnboundVariable(name)) => {
+                Cow::Owned(checked_message(&self.heap, unbound_variable(name))?.into_bytes())
+            }
+            RSignal::Error(EvalError::UnboundFunction(name)) => {
+                Cow::Owned(checked_message(&self.heap, unbound_function(name))?.into_bytes())
+            }
+            RSignal::Error(
+                EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name),
+            ) => Cow::Owned(checked_message(&self.heap, missing_argument(name))?.into_bytes()),
+            RSignal::Error(EvalError::UnsupportedForm(form)) => Cow::Owned(
+                checked_message(&self.heap, ["unsupported form: ", form, ""])?.into_bytes(),
+            ),
+            RSignal::Error(EvalError::NotCallable) => {
+                Cow::Borrowed(r_core::diagnostic::NOT_CALLABLE.as_bytes())
+            }
+            RSignal::Error(EvalError::RecursiveForcing) => {
+                Cow::Borrowed(r_core::diagnostic::RECURSIVE_FORCING.as_bytes())
+            }
+            RSignal::Error(error) if let Some((_, message)) = error.stack_overflow() => {
+                Cow::Borrowed(message.as_bytes())
             }
             _ => Cow::Owned(render_eval_error(signal).into_bytes()),
+        };
+        let formatted = match &message_bytes {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(bytes) => Some(self.heap.reserve_diagnostic(bytes.capacity())?),
         };
         let call = self.heap.conditions.error_call;
         // GNU's prebuilt stack conditions carry no call. Deparsing a deeply
@@ -452,35 +522,20 @@ impl Session {
         let msg_len = warning_length.min(8192) + 1;
         let head_len = if bare { 7 } else { 9 };
         let size = msg_len.saturating_sub(head_len);
-        let message = r_core::diagnostic::vsnprintf_sized_bytes(&message_bytes, size);
-        let mut composed: Vec<u8> = Vec::new();
-        let mut dcall_text = String::new();
-        if bare {
-            composed.extend_from_slice(b"Error: ");
+        let message = r_core::diagnostic::vsnprintf_prefix(&message_bytes, size);
+        let deparsed = if bare {
+            String::new()
         } else {
-            // deparse1s is the first line of the cutoff-sixty deparse, not the
-            // whole multiline rendering. This is why long calls lose arguments
-            // after the first line break in GNU's attribution.
-            let deparsed = r_core::print::deparse(&self.heap, &self.interner, call);
-            dcall_text = deparsed.split('\n').next().unwrap_or("").to_string();
-            composed.extend_from_slice(format!("Error in {dcall_text} : ").as_bytes());
-            // errors.c measures the first line through wd() in a multibyte
-            // locale: invalid bytes fail mbstowcs wholesale, answering -1,
-            // so a message carrying them never triggers the wrap.
-            let first_end = message
-                .iter()
-                .position(|&byte| byte == b'\n')
-                .unwrap_or(message.len());
-            let msgline1 = r_core::diagnostic::gnu_diagnostic_width(&message[..first_end]);
-            let dwidth = r_core::diagnostic::gnu_diagnostic_width(dcall_text.as_bytes());
-            if 14 + dwidth + msgline1 > 75 {
-                composed.extend_from_slice(b"\n  ");
-            }
-        }
-        composed.extend_from_slice(&message);
-        if composed.last() != Some(&b'\n') {
-            composed.push(b'\n');
-        }
+            r_core::print::deparse(&self.heap, &self.interner, call)
+        };
+        let call_charge = self.heap.reserve_diagnostic(deparsed.capacity())?;
+        let dcall_text = deparsed.split('\n').next().unwrap_or("");
+        let first = message.split(|&b| b == b'\n').next().unwrap_or_default();
+        let wrap = !bare
+            && 14
+                + r_core::diagnostic::gnu_diagnostic_width(dcall_text.as_bytes())
+                + r_core::diagnostic::gnu_diagnostic_width(first)
+                > 75;
         // R_ConciseTraceback joins the errbuf only when showErrorCalls
         // affirms exactly as errors.c gates the append; the option
         // defaults affirmative exactly as GNU's startup arrangement.
@@ -492,76 +547,191 @@ impl Session {
                 })
                 .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
                 .unwrap_or(true);
-        if !bare && show_calls {
-            // GNU prints a quoted method in the diagnostic, but the
-            // concise traceback uses the underlying symbol name.
-            let error_head = match self.heap.object(call) {
-                Some(RObject::Language { car, .. }) => match self.heap.object(*car) {
-                    Some(RObject::Symbol { name, .. }) => Some(self.interner.symbol_name(*name)),
-                    Some(RObject::Closure { .. }) => Some("<Anonymous>"),
-                    _ => None,
-                },
+        // GNU prints a quoted method in the diagnostic, but the
+        // concise traceback uses the underlying symbol name.
+        let error_head = match self.heap.object(call) {
+            Some(RObject::Language { car, .. }) => match self.heap.object(*car) {
+                Some(RObject::Symbol { name, .. }) => Some(self.interner.symbol_name(*name)),
+                Some(RObject::Language { .. }) if self.qualified_base_primitive(*car) => Some(""),
+                Some(RObject::Closure { .. } | RObject::Language { .. }) => Some("<Anonymous>"),
                 _ => None,
-            }
-            .unwrap_or_else(|| {
-                dcall_text
-                    .split(|c: char| c == '(' || c.is_whitespace())
-                    .next()
-                    .unwrap_or("")
-            });
-            let mut traceback = self.heap.conditions.error_traceback.clone();
-            if !self.heap.conditions.error_before_entry
-                && !error_head.is_empty()
-                && traceback.last().map(String::as_str) != Some(error_head)
-            {
-                traceback.push(error_head.to_string());
-            }
-            if !traceback.is_empty() && !(traceback.len() == 1 && traceback[0] == error_head) {
-                composed.extend_from_slice(b"Calls: ");
-                composed.extend_from_slice(traceback.join(" -> ").as_bytes());
-                composed.push(b'\n');
-            }
+            },
+            _ => None,
         }
-        // GNU's uncaught rendering writes back over the errbuf exactly as
-        // verrorcall_dflt arranges — geterrmessage answers the composed
-        // bytes, call attribution and traceback included.
-        // When the cap prevents publication, report the original failure to
-        // the host without overwriting the last admitted message.
+        .unwrap_or_else(|| {
+            dcall_text
+                .split(|c: char| c == '(' || c.is_whitespace())
+                .next()
+                .unwrap_or("")
+        });
+        let traceback = &self.heap.conditions.error_traceback;
+        let append_head = !self.heap.conditions.error_before_entry
+            && !error_head.is_empty()
+            && traceback.last().map(String::as_str) != Some(error_head)
+            && !self
+                .heap
+                .conditions
+                .error_traceback_calls
+                .iter()
+                .any(|&(frame, _)| frame == call);
+        let trace = !bare
+            && show_calls
+            && !traceback.is_empty()
+            && !(traceback.len() == 1 && traceback[0] == error_head);
+        // Count and write exactly the same pieces. In particular, never
+        // clone the entire traceback or allocate a joined copy of it.
+        let emit = |write: &mut dyn FnMut(&[u8])| {
+            if bare {
+                write(b"Error: ");
+            } else {
+                write(b"Error in ");
+                write(dcall_text.as_bytes());
+                write(b" : ");
+                if wrap {
+                    write(b"\n  ");
+                }
+            }
+            write(message);
+            if !message.ends_with(b"\n") {
+                write(b"\n");
+            }
+            if trace {
+                write(b"Calls: ");
+                for (i, entry) in traceback.iter().enumerate() {
+                    if i > 0 {
+                        write(b" -> ");
+                    }
+                    write(entry.as_bytes());
+                }
+                if append_head {
+                    write(b" -> ");
+                    write(error_head.as_bytes());
+                }
+                write(b"\n");
+            }
+        };
+        let mut len = 0usize;
+        emit(&mut |bytes| len = len.saturating_add(bytes.len()));
+        self.heap.check_allocation(len, 1)?;
+        let mut composed = Vec::new();
+        composed
+            .try_reserve_exact(len)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        self.heap.check_allocation(composed.capacity(), 1)?;
+        emit(&mut |bytes| composed.extend_from_slice(bytes));
+        let raw_charge = self.heap.reserve_diagnostic(composed.capacity())?;
         let rendered = match String::from_utf8(composed) {
             Ok(text) => {
                 let _ = self
                     .heap
                     .retain_uncaught_error(Some(text.as_bytes()), &text);
-                text
+                ProjectedError::owned(text, raw_charge)
             }
             Err(error) => {
-                let text = r_core::diagnostic::escape_diagnostic_bytes(error.as_bytes());
+                let text = r_core::diagnostic::checked_escape_diagnostic_bytes(
+                    &self.heap,
+                    error.as_bytes(),
+                )?;
+                let display_charge = self.heap.reserve_diagnostic(text.capacity())?;
                 let _ = self
                     .heap
                     .retain_uncaught_error(Some(error.as_bytes()), &text);
-                text
+                drop(error);
+                drop(raw_charge);
+                ProjectedError::owned(text, display_charge)
             }
         };
-        if let Some(base) = self.heap.packages.base_env_id {
-            let entries = self.heap.conditions.error_traceback_calls.clone();
-            if !entries.is_empty()
-                && let Ok(tb) = crate::primitives::build_traceback_pairlist(
-                    &mut self.heap,
-                    &mut self.interner,
-                    &entries,
-                )
-            {
-                let tb_sym = self.interner.intern_symbol(".Traceback");
-                let _ = env::define_unlocked_internal(&mut self.heap, base, tb_sym, tb);
-            }
-        }
-        rendered
+        drop(deparsed);
+        drop(call_charge);
+        drop(message_bytes);
+        drop(formatted);
+        self.publish_traceback();
+        Ok(rendered)
     }
 
-    fn render_parse_error(&mut self, error: &ParseError) -> String {
-        let text = format!("Error: {error}\n");
-        let _ = self.heap.retain_uncaught_error(None, &text);
-        text
+    /// A qualified primitive does not add a closure frame. Inspect only
+    /// the installed base binding, without evaluating the call a second time.
+    fn qualified_base_primitive(&self, head: ValueId) -> bool {
+        let Some(RObject::Language { car, cdr, .. }) = self.heap.object(head) else {
+            return false;
+        };
+        let Some(RObject::Symbol { name, .. }) = self.heap.object(*car) else {
+            return false;
+        };
+        if !matches!(self.interner.symbol_name(*name), "::" | ":::") {
+            return false;
+        }
+        let Some(RObject::Pairlist {
+            car: package,
+            cdr: tail,
+            ..
+        }) = self.heap.object(*cdr)
+        else {
+            return false;
+        };
+        let Some(RObject::Symbol { name: pkg, .. }) = self.heap.object(*package) else {
+            return false;
+        };
+        let Some(RObject::Pairlist { car: target, .. }) = self.heap.object(*tail) else {
+            return false;
+        };
+        let Some(RObject::Symbol { name: symbol, .. }) = self.heap.object(*target) else {
+            return false;
+        };
+        self.interner.symbol_name(*pkg) == "base"
+            && self
+                .heap
+                .packages
+                .base_env_id
+                .and_then(|base| env::lookup_in_frame(&self.heap, base, *symbol))
+                .is_some_and(|binding| {
+                    matches!(self.heap.object(binding.value), Some(RObject::Primitive(_)))
+                })
+    }
+
+    fn publish_traceback(&mut self) {
+        let Some(base) = self.heap.packages.base_env_id else {
+            return;
+        };
+        let len = self.heap.conditions.error_traceback_calls.len();
+        if len == 0
+            || self
+                .heap
+                .check_allocation(len, size_of::<(ValueId, ValueId)>())
+                .is_err()
+        {
+            return;
+        }
+        let mut entries = Vec::new();
+        if entries.try_reserve_exact(len).is_err() {
+            return;
+        }
+        let Ok(_charge) = self
+            .heap
+            .reserve_diagnostic(entries.capacity() * size_of::<(ValueId, ValueId)>())
+        else {
+            return;
+        };
+        entries.extend_from_slice(&self.heap.conditions.error_traceback_calls);
+        if let Ok(tb) = crate::primitives::build_traceback_pairlist(
+            &mut self.heap,
+            &mut self.interner,
+            &entries,
+        ) {
+            let tb_sym = self.interner.intern_symbol(".Traceback");
+            let _ = env::define_unlocked_internal(&mut self.heap, base, tb_sym, tb);
+        }
+    }
+
+    fn render_parse_error(&mut self, error: &ParseError) -> ProjectedError {
+        let project = |heap: &mut Heap| -> Result<ProjectedError, EvalError> {
+            let _source = heap.reserve_diagnostic(error.0.capacity())?;
+            let text = r_core::diagnostic::checked_message(heap, ["Error: ", &error.0, "\n"])?;
+            let charge = heap.reserve_diagnostic(text.capacity())?;
+            let _ = heap.retain_uncaught_error(None, &text);
+            Ok(ProjectedError::owned(text, charge))
+        };
+        project(&mut self.heap).unwrap_or_else(|_| ProjectedError::denied(&mut self.heap))
     }
 
     fn run_task_callbacks(&mut self, expr: ValueId, value: ValueId, ok: bool, visible: bool) {
@@ -784,6 +954,7 @@ impl Session {
                     // clear exactly as GNU's errbuf arrangement renders
                     // before the jump — error_call still naming the
                     // raising frame.
+                    let (signal, _source) = self.hold_uncaught(signal);
                     self.compose_uncaught_error(&signal);
                     // The error path still collects — reclaiming the
                     // unwound garbage is what lets the next expression
@@ -810,6 +981,7 @@ impl Session {
             if self.heap.eval.visible
                 && let Err(signal) = self.auto_print_value(value)
             {
+                let (signal, _source) = self.hold_uncaught(signal);
                 self.compose_uncaught_error(&signal);
                 let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                 self.drain_finalizers_into_output();
@@ -871,6 +1043,7 @@ impl Session {
             last = match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
+                    let (signal, _source) = self.hold_uncaught(signal);
                     self.compose_uncaught_error(&signal);
                     let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                     self.drain_finalizers_into_output();
@@ -926,7 +1099,7 @@ impl Session {
         let _ = self.boundary_maintenance(ValueId::NIL, pending);
         append_capture_to_full(full, self.take_output_capture());
         self.drain_finalizers_into_full(full);
-        full.append_diagnostic(&composed);
+        full.append_diagnostic(&composed.text);
         if !self.heap.conditions.pending_warnings.is_empty() {
             let warnings = std::mem::take(&mut self.heap.conditions.pending_warnings);
             save_last_warning(&mut self.heap, &mut self.interner, &warnings);
@@ -936,7 +1109,7 @@ impl Session {
             );
             full.append_diagnostic(&block);
         }
-        composed
+        composed.text.into_owned()
     }
 
     /// Evaluate R source into the comprehensive result the host facade
@@ -954,7 +1127,7 @@ impl Session {
         let mut script = match Script::new(self, source) {
             Ok(expressions) => expressions,
             Err(error) => {
-                full.append_diagnostic(&self.render_parse_error(&error));
+                full.append_diagnostic(&self.render_parse_error(&error).text);
                 full.error = Some(error.0);
                 return full;
             }
@@ -963,7 +1136,7 @@ impl Session {
             let expr = match script.expression(self, expr_index) {
                 Ok(id) => id,
                 Err(error) => {
-                    full.append_diagnostic(&self.render_parse_error(&error));
+                    full.append_diagnostic(&self.render_parse_error(&error).text);
                     full.error = Some(error.0);
                     return full;
                 }
@@ -1004,6 +1177,7 @@ impl Session {
                         None
                     };
                     if let Some(signal) = print_signal {
+                        let (signal, _source) = self.hold_uncaught(signal);
                         let composed =
                             self.report_statement_error(&mut full, &signal, &script.initial);
                         if self.catch_script_errors_enabled() {
@@ -1031,6 +1205,7 @@ impl Session {
                     full.visible = visible;
                 }
                 Err(signal) => {
+                    let (signal, _source) = self.hold_uncaught(signal);
                     self.report_statement_error(&mut full, &signal, &script.initial);
                     // GNU's non-interactive REPL jumps back to top level after
                     // rendering the error. catch.script.errors=TRUE keeps the
@@ -3200,6 +3375,37 @@ stopifnot(max(abs(coef(f) - c(.79833864714102210,-.30734519545435335,2.546267922
     #[test]
     fn stats_optimizer_arima_oracle_regression() {
         let mut session = Session::new();
+        // Exact platform-specific GNU results from scripts/numerical_oracle.R.
+        // Linux x86-64 rounds AS 241 products separately and accumulates
+        // the corrected sample mean in extended precision.
+        let expected = if r_core::support::extended::USE_EXTENDED {
+            r#"
+sad.par <- c("-1.1080277926925184", " 1.2581308947870837")
+sad.value <- "4.5362294344596465"
+quantiles <- c("-0.84162123357291418", " 0.00000000000000000", " 0.84162123357291441",
+               " 7.03448691004783555", "-6.36134090240405570", "-4.26489079392282555")
+draws <- c("-0.560475646552212603", "-0.230177489483279957", " 1.558708314149124030",
+           " 0.070508391424576003", " 0.129287735160946243", " 1.715064986883281017",
+           " 0.460916205989202299", "-1.265061234606533969", "-0.686852851893526073",
+           "-0.445661970099958060")
+corrected.mean <- 0x1.570a3d70a3d71p+1
+"#
+        } else {
+            r#"
+sad.par <- c("-1.1080277926925179", " 1.2581308947870831")
+sad.value <- "4.536229434459643"
+quantiles <- c("-0.84162123357291418", " 0.00000000000000000", " 0.84162123357291441",
+               " 7.03448691004783555", "-6.36134090240405659", "-4.26489079392282466")
+draws <- c("-0.560475646552212603", "-0.230177489483279984", " 1.558708314149124030",
+           " 0.070508391424575989", " 0.129287735160946243", " 1.715064986883281239",
+           " 0.460916205989202410", "-1.265061234606533747", "-0.686852851893525962",
+           "-0.445661970099958116")
+corrected.mean <- 0x1.570a3d70a3d7p+1
+"#
+        };
+        session
+            .eval_script(expected)
+            .expect("GNU numerical references");
         let script = r#"
 ## factanal independent covariance oracle (GNU R 4.x, tol 1e-5).
 S <- matrix(c(1,.56,.42,.35,.56,1,.48,.4,.42,.48,1,.3,.35,.4,.3,1), 4)
@@ -3277,25 +3483,18 @@ stopifnot(identical(format(runif(1), digits = 17), "0.59414202044717968"))
 set.seed(123)
 sad <- optim(c(-1.2, 1), fr, method = "SANN",
              control = list(maxit = 200, temp = 10, tmax = 10))
-stopifnot(identical(format(sad$par, digits = 17),
-                    c("-1.1080277926925179", " 1.2581308947870831")))
-stopifnot(identical(format(sad$value, digits = 17), "4.536229434459643"))
+stopifnot(identical(format(sad$par, digits = 17), sad.par))
+stopifnot(identical(format(sad$value, digits = 17), sad.value))
 stopifnot(identical(as.integer(sad$counts), c(200L, NA_integer_)), identical(sad$convergence, 0L))
 stopifnot(identical(format(runif(1), digits = 17), "0.45787679706700146"))
 ## qnorm's AS241 central and tail rational ladders use GNU floating
 ## contraction exactly, making the inversion stream bit-exact.
-stopifnot(identical(format(qnorm(c(.2, .5, .8, .999999999999, 1e-10, 1e-5)), digits = 17),
-                    c("-0.84162123357291418", " 0.00000000000000000", " 0.84162123357291441",
-                      " 7.03448691004783555", "-6.36134090240405659", "-4.26489079392282466")))
+stopifnot(identical(format(qnorm(c(.2, .5, .8, .999999999999, 1e-10, 1e-5)), digits = 17), quantiles))
 set.seed(123)
-stopifnot(identical(format(rnorm(10), digits = 17),
-                    c("-0.560475646552212603", "-0.230177489483279984", " 1.558708314149124030",
-                      " 0.070508391424575989", " 0.129287735160946243", " 1.715064986883281239",
-                      " 0.460916205989202410", "-1.265061234606533747", "-0.686852851893525962",
-                      "-0.445661970099958116")))
+stopifnot(identical(format(rnorm(10), digits = 17), draws))
 ## GNU's mean correction pass is observable for ordinary decimal series.
 ymeancheck <- c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9,3.8,3.1)
-stopifnot(identical(mean(ymeancheck), 2.6799999999999997))
+stopifnot(identical(mean(ymeancheck), corrected.mean))
 stopifnot(identical(sum(ymeancheck)/10, 2.6800000000000002))
 ## arima0 oracle data exactly (GNU R, tol 1e-5).
 xx <- c(2,1,3,1,4,5,8,4,6,4,7,1,3,5,4,7,6,3,8,4,3,1)
@@ -6296,5 +6495,64 @@ ccf(z[,1], z[,2], na.action=na.pass, plot=FALSE)
                 && finalizer_output < finalizer_warning,
             "unexpected ordering: {output:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod projected_error_tests {
+    use super::*;
+
+    #[test]
+    fn raw_and_escaped_projection_charge_their_owner_through_collection() {
+        let mut session = Session::new();
+        session.heap.conditions.error_call = ValueId::NO_CALL;
+        let base = session.heap.payload_bytes();
+        let raw = b"Error: \xff\xe2\x82\n";
+        let display = "Error: \\xff\\xe2\\x82\n";
+        let (signal, source) =
+            session.hold_uncaught(EvalError::ByteCondition(vec![0xff, 0xe2, 0x82]).into());
+        assert_eq!(session.heap.payload_bytes(), base + 3);
+        session.heap.limits.memory_cap_bytes = Some(base + 3 + raw.len() + display.len() - 1);
+        let rejected = session.compose_uncaught_error(&signal);
+        assert_eq!(rejected.text, "Error: memory limit exceeded\n");
+        assert_eq!(session.heap.payload_bytes(), base + 3);
+        assert!(!session.heap.limits.memory_cap_tripped);
+
+        session.heap.limits.memory_cap_bytes = Some(base + 3 + 2 * (raw.len() + display.len()));
+        let rendered = session.compose_uncaught_error(&signal);
+        assert_eq!(rendered.text, display);
+        assert_eq!(session.heap.error_message_bytes(), raw);
+        assert_eq!(session.uncaught_error_text(), Some(display));
+        let collections = session.heap.collection_count();
+        session.boundary_maintenance(ValueId::NIL, &[]).unwrap();
+        assert!(session.heap.collection_count() > collections);
+        let held = session.heap.payload_bytes();
+        drop(rendered);
+        assert_eq!(session.heap.payload_bytes(), held - display.len());
+        drop(signal);
+        drop(source);
+        assert_eq!(session.heap.payload_bytes(), held - display.len() - 3);
+        assert_eq!(session.uncaught_error_text(), Some(display));
+    }
+
+    #[test]
+    fn parse_projection_admits_source_capacity_and_rendering_together() {
+        let mut session = Session::new();
+        let mut text = String::with_capacity(4096);
+        text.push_str("bad");
+        let error = ParseError(text, None);
+        let base = session.heap.payload_bytes();
+        let rendered = "Error: bad\n";
+        session.heap.limits.memory_cap_bytes = Some(base + error.0.capacity() + rendered.len() - 1);
+        assert_eq!(
+            session.render_parse_error(&error).text,
+            "Error: memory limit exceeded\n"
+        );
+        assert_eq!(session.heap.payload_bytes(), base);
+        assert!(!session.heap.limits.memory_cap_tripped);
+        session.heap.limits.memory_cap_bytes = Some(base + error.0.capacity() + 2 * rendered.len());
+        assert_eq!(session.render_parse_error(&error).text, rendered);
+        assert_eq!(session.uncaught_error_text(), Some(rendered));
+        assert_eq!(session.heap.payload_bytes(), base + rendered.len());
     }
 }

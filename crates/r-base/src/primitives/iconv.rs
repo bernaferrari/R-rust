@@ -21,6 +21,8 @@ enum Codec {
     Utf16BE,
     Utf32LE,
     Utf32BE,
+    Ucs4LE,
+    Ucs4BE,
 }
 
 /// Normalize an encoding name exactly as GNU's aliases arrange — "UTF8"
@@ -48,8 +50,10 @@ fn normalize_codec(name: &str, native: NativeEncoding) -> Option<Codec> {
         "ascii//translit" | "us-ascii//translit" => Some(Codec::AsciiTranslit),
         "utf-16le" | "utf16le" | "ucs-2le" => Some(Codec::Utf16LE),
         "utf-16be" | "utf16be" | "ucs-2be" => Some(Codec::Utf16BE),
-        "utf-32le" | "utf32le" | "ucs-4le" => Some(Codec::Utf32LE),
-        "utf-32be" | "utf32be" | "ucs-4be" => Some(Codec::Utf32BE),
+        "utf-32le" | "utf32le" => Some(Codec::Utf32LE),
+        "utf-32be" | "utf32be" => Some(Codec::Utf32BE),
+        "ucs-4le" => Some(Codec::Ucs4LE),
+        "ucs-4be" => Some(Codec::Ucs4BE),
         _ => None,
     }
 }
@@ -59,7 +63,7 @@ fn normalize_codec(name: &str, native: NativeEncoding) -> Option<Codec> {
 fn input_unit_size(codec: Codec) -> usize {
     match codec {
         Codec::Utf16LE | Codec::Utf16BE => 2,
-        Codec::Utf32LE | Codec::Utf32BE => 4,
+        Codec::Utf32LE | Codec::Utf32BE | Codec::Ucs4LE | Codec::Ucs4BE => 4,
         _ => 1,
     }
 }
@@ -100,19 +104,30 @@ fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
                 Some((first, 2))
             }
         }
-        Codec::Utf32LE | Codec::Utf32BE => {
+        Codec::Utf32LE | Codec::Utf32BE | Codec::Ucs4LE | Codec::Ucs4BE => {
             let b0 = *bytes.get(pos)? as u32;
             let b1 = *bytes.get(pos + 1)? as u32;
             let b2 = *bytes.get(pos + 2)? as u32;
             let b3 = *bytes.get(pos + 3)? as u32;
-            let value = if codec == Codec::Utf32LE {
+            let value = if matches!(codec, Codec::Utf32LE | Codec::Ucs4LE) {
                 b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
             } else {
                 (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
             };
-            // Browser byte contracts use the pinned macOS oracle's historical
-            // UTF-32 ranges. Keep the wire values as integers, never as char.
-            if (0xD800..0xE000).contains(&value) || (!EXTENDED_UTF32 && value > 0x1FFFFF) {
+            // The pinned glibc converter rejects non-scalars on UTF-32
+            // input, even for a UTF-32 destination. Preserve the previous
+            // UCS-4 range separately. Browser contracts follow the pinned
+            // macOS oracle's extended wire forms, represented as integers.
+            let ceiling = match codec {
+                Codec::Utf32LE | Codec::Utf32BE
+                    if cfg!(all(target_os = "linux", target_env = "gnu")) =>
+                {
+                    0x10FFFF
+                }
+                _ if EXTENDED_UTF32 => u32::MAX,
+                _ => 0x1FFFFF,
+            };
+            if (0xD800..0xE000).contains(&value) || value > ceiling {
                 None
             } else {
                 Some((value, 4))
@@ -346,8 +361,8 @@ fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
                 false
             }
         }
-        Codec::Utf32LE | Codec::Utf32BE => {
-            if codec == Codec::Utf32LE {
+        Codec::Utf32LE | Codec::Utf32BE | Codec::Ucs4LE | Codec::Ucs4BE => {
+            if matches!(codec, Codec::Utf32LE | Codec::Ucs4LE) {
                 out.extend_from_slice(&scalar.to_le_bytes());
             } else {
                 out.extend_from_slice(&scalar.to_be_bytes());

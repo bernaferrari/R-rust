@@ -234,6 +234,15 @@ if [[ "$MODE" != "--regen-goldens" ]]; then
         sed 's/^/  rustc | /' "$RUNNER_TMP_DIR/rustc.log"
         exit 1
     fi
+    # The GNU converter's invalid-input policy differs by platform.
+    # Compare both interpreters on this host without normalizing the bytes.
+    if [[ "$SHARD_INDEX" == 0 && "${RPORT_REQUIRE_PINNED_ORACLE:-0}" == 1 ]]; then
+        probe="$ROOT_DIR/scripts/iconv_oracle.R"
+        Rscript --vanilla "$probe" >"$RUNNER_TMP_DIR/iconv.gnu"
+        "$RUST_BIN" "$probe" >"$RUNNER_TMP_DIR/iconv.rust"
+        diff -u "$RUNNER_TMP_DIR/iconv.gnu" "$RUNNER_TMP_DIR/iconv.rust"
+        echo "UTF-32 conversion matched the pinned oracle."
+    fi
 fi
 
 normalize_output() {

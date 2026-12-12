@@ -2102,7 +2102,7 @@ fn call_primitive_cold(
                                 "cbind" | "rbind" => {
                                     let op = if head == "cbind" { CBIND } else { RBIND };
                                     return dataframe::bind_internal(
-                                        heap, interner, op, inner_args, caller_env,
+                                        heap, interner, op, *expr, inner_args, caller_env,
                                     );
                                 }
                                 "asCharacterFactor" => {

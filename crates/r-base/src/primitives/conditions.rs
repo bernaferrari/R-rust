@@ -1368,6 +1368,13 @@ pub(super) fn stop_builtin(
         };
         r_core::eval::set_error_call(heap, names, call);
         if !internal && heap.eval.primitive_call != ValueId::NIL {
+            // A literal stop() is hidden by the concise traceback rules,
+            // but a renamed or qualified invocation still adds a frame.
+            if let Some(name) =
+                r_core::eval::concise_traceback_name(heap, names, heap.eval.primitive_call)
+            {
+                heap.conditions.error_traceback.push(name);
+            }
             heap.conditions
                 .error_traceback_calls
                 .insert(0, (heap.eval.primitive_call, heap.eval.current_srcref));
@@ -1403,6 +1410,17 @@ pub(super) fn global_handlers(
     let Some(RObject::List(values)) = heap.object(list) else {
         return Err(EvalError::TypeError("expected a handler list").into());
     };
+    // GNU do_addGlobHands only changes the top-level stack when no
+    // local calling or exiting handlers would restore an older stack.
+    let check_stack = |heap: &Heap| {
+        if heap.conditions.calling_handlers.is_empty() {
+            Ok(())
+        } else {
+            Err(EvalError::TypeError(
+                "should not be called with handlers on the stack",
+            ))
+        }
+    };
     let clear = values.as_slice() == [ValueId::NIL];
     if values.is_empty() || clear {
         let entries = &heap.conditions.global_handlers;
@@ -1418,6 +1436,7 @@ pub(super) fn global_handlers(
             result = copy_with_attrib(heap, names, result, "names", labels)?;
         }
         if clear {
+            check_stack(heap)?;
             heap.conditions.global_handlers.clear();
         }
         heap.eval.visible = !clear;
@@ -1446,36 +1465,34 @@ pub(super) fn global_handlers(
     }) {
         return Err(EvalError::TypeError("condition handlers must be functions").into());
     }
+    // Keep the installed stack intact during duplicate-handler messages.
+    // A message handler may unwind before the replacement is committed.
+    let mut pending = heap.conditions.global_handlers.clone();
     let mut duplicate_classes: Vec<String> = Vec::new();
     for (class, handler) in labels.iter().zip(values).rev() {
         let class_name = names.intern_string(class);
-        let duplicate = heap.conditions.global_handlers.iter().any(|e| {
+        let duplicate = pending.iter().any(|e| {
             e.class_name == class_name
                 && crate::primitives::types::default_identical(heap, names, e.handler, handler)
         });
         if duplicate && !duplicate_classes.iter().any(|known| known == class) {
             duplicate_classes.push(class.clone());
         }
-        let retained: Vec<_> = heap
-            .conditions
-            .global_handlers
-            .iter()
-            .copied()
-            .filter(|e| {
-                e.class_name != class_name
-                    || !crate::primitives::types::default_identical(heap, names, e.handler, handler)
-            })
-            .collect();
-        heap.conditions.global_handlers = retained;
-        heap.conditions
-            .global_handlers
-            .push(r_core::heap::CallingHandlerEntry {
-                exit: None,
-                context_depth: 0,
-                call: ValueId::NIL,
-                handler,
-                class_name,
-            });
+        pending.retain(|e| {
+            e.class_name != class_name
+                || !crate::primitives::types::default_identical(heap, names, e.handler, handler)
+        });
+        pending.push(r_core::heap::CallingHandlerEntry {
+            exit: None,
+            context_depth: 0,
+            call: ValueId::NIL,
+            handler,
+            class_name,
+        });
+    }
+    let roots = heap.eval.eval_roots.frame();
+    for entry in &pending {
+        roots.protect(entry.handler);
     }
     // GNU emits one simpleMessage for each class whose older duplicate was
     // discarded while rebuilding the global stack (conditions.R:401-426).
@@ -1494,6 +1511,8 @@ pub(super) fn global_handlers(
             emitted_classes.push(class.clone());
         }
     }
+    check_stack(heap)?;
+    heap.conditions.global_handlers = pending;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }

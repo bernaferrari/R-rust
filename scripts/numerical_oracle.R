@@ -37,3 +37,37 @@ source("scripts/number_oracle.R", local = TRUE)
 x <- matrix(c(0, 0, 0, 1, 2, 3), 3, 2)
 z <- .Call(stats:::C_Cdqrls, x, c(1, 2, 3), 1e-7, FALSE)
 cat("Cdqrls coefficients, residuals", sprintf("%a", c(z$coefficients, z$residuals)), "\n")
+
+# These exact, seeded tests share the AS 241 normal generator. Record both
+# the draws and downstream stages to separate optimizer and filter rounding.
+local({
+    cat("AS241 quantiles", format(qnorm(c(.2, .5, .8, .999999999999, 1e-10, 1e-5)), digits = 17), "\n")
+    set.seed(123)
+    cat("Inversion draws", format(rnorm(10), digits = 17), "\n")
+    fr <- function(p) 100 * (p[2] - p[1]^2)^2 + (1 - p[1])^2
+    set.seed(123)
+    sad <- optim(c(-1.2, 1), fr, method = "SANN",
+                 control = list(maxit = 200, temp = 10, tmax = 10))
+    cat("SANN default", format(sad$par, digits = 17), format(sad$value, digits = 17),
+        sad$counts, sad$convergence, format(runif(1), digits = 17), "\n")
+    z <- c(1.2, 2.1, 1.7, 2.8, 3.2, 2.6, 3.4, 2.9, 3.8, 3.1)
+    cat("Optimizer mean, sum/n", sprintf("%a", c(mean(z), sum(z)/10)), "\n")
+
+    set.seed(42)
+    w <- rWishart(2, 5, diag(3))
+    cat("Wishart first column", sprintf("%.17g", w[,1,1]), "\n")
+    set.seed(42)
+    u <- matrix(rnorm(200), 100, 2)
+    y <- filter(u, filter = 0.8, "recursive")
+    est <- ar(y, aic = FALSE, order.max = 2)
+    xpred <- predict(est, n.ahead = 100, se.fit = FALSE)
+    cat("VAR innovations", sprintf("%a", u), "\n")
+    cat("VAR first filter samples, means", sprintf("%a", c(y[1:6, ], est$x.mean)), "\n")
+    centered <- sweep(as.matrix(y), 2L, colMeans(y), check.margin = FALSE)
+    covariance <- acf(centered, type = "cov", plot = FALSE, lag.max = 2, na.action = na.pass)
+    cat("VAR covariance", sprintf("%a", aperm(covariance$acf, 3:1)), "\n")
+    cat("VAR coefficients", sprintf("%a", est$ar), "\n")
+    cat("VAR regression", format(est$ar[1,1,1], digits = 15),
+        format(est$ar[1,2,2], digits = 15), format(est$ar[2,1,1], digits = 15),
+        format(range(xpred), digits = 15), "\n")
+})
