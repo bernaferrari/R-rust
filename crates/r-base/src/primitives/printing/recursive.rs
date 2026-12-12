@@ -142,6 +142,23 @@ fn label(i: usize, name: Option<&str>) -> String {
     }
 }
 
+// PrintGenericVector translates scalar character cells before max.print
+// or quoting. Longer character vectors contribute only a type/length label.
+fn has_byte_string_cell(heap: &Heap, names: &SymbolInterner, value: ValueId) -> bool {
+    let Some(RObject::List(items)) = heap.object(value) else {
+        return false;
+    };
+    if !matches!(get_attrib(heap, names, value, "dim").and_then(|dim| heap.object(dim)),
+        Some(RObject::Integer(dims)) if dims.len() > 1)
+    {
+        return false;
+    }
+    items.iter().any(|&item| {
+        matches!(heap.object(item), Some(RObject::String(v)) if v.len() == 1
+            && names.enc_mark(v[0]) == r_core::intern::EncMark::Bytes)
+    })
+}
+
 fn needs_dispatch(
     heap: &Heap,
     names: &mut SymbolInterner,
@@ -151,6 +168,11 @@ fn needs_dispatch(
 ) -> bool {
     if !seen.insert(value) {
         return false;
+    }
+    if has_byte_string_cell(heap, names, value) {
+        // Use the fallible renderer for this branch, so preceding siblings
+        // and user-defined print methods still run in their original order.
+        return true;
     }
     attributes(heap, names, value)
         .into_iter()
@@ -227,6 +249,12 @@ fn render_node(
         });
         eval(heap, names, call, env)?;
         return Ok(());
+    }
+    if has_byte_string_cell(heap, names, value) {
+        return Err(EvalError::TypeError(
+            "translating strings with \"bytes\" encoding is not allowed",
+        )
+        .into());
     }
     let attrs = attributes(heap, names, value);
     for (_, v) in &attrs {

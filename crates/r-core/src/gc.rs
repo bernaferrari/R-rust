@@ -134,6 +134,17 @@ impl PackageReachability {
 /// by the caller until the primitive returns. This is a read-only trace:
 /// no sweeping or finalization, and no changes to evaluation roots.
 pub(crate) fn detached_after_assignment(heap: &mut Heap, old: ValueId, result: ValueId) -> bool {
+    detached_except(heap, old, result, None)
+}
+
+/// Check reachability as if one binding had already been replaced.
+/// The live environment is never modified while tracing.
+pub(crate) fn detached_except(
+    heap: &mut Heap,
+    old: ValueId,
+    result: ValueId,
+    except: Option<(ValueId, crate::intern::SymId)>,
+) -> bool {
     let count = heap.arena.slots.len();
     if heap.check_allocation(count, size_of::<u32>()).is_err() {
         return false;
@@ -146,6 +157,23 @@ pub(crate) fn detached_after_assignment(heap: &mut Heap, old: ValueId, result: V
     let mut worklist = vec![result];
     heap.extend_intrinsic_roots(&mut worklist);
     PackageReachability::extend(heap, &mut marks, &mut worklist);
+    if let Some((env, sym)) = except {
+        let Some(slot) = heap.get(env) else {
+            return false;
+        };
+        let RObject::Environment { frame, enclos } = &slot.body else {
+            return false;
+        };
+        let Some(index) = env.slot_index() else {
+            return false;
+        };
+        if Some(env) != heap.packages.global_env_id || marks[index] != 0 {
+            return false;
+        }
+        marks[index] = env.generation();
+        frame.trace_except(sym, &mut worklist);
+        worklist.extend([*enclos, slot.attrib]);
+    }
     let mut weak_edges = Vec::new();
     mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
         false

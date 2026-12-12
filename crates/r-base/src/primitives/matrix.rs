@@ -56,11 +56,12 @@ fn matrix_extent(
         && (x <= i32::MIN as f64 || x > i32::MAX as f64)
         && matches!(heap.object(value), Some(RObject::Real(_)))
     {
-        signal_warning(
+        signal_warning_with_call(
             heap,
             interner,
             "NAs introduced by coercion to integer range",
             caller_env,
+            heap.eval.primitive_call,
         )?;
     }
     if !x.is_finite() || x <= i32::MIN as f64 || x > i32::MAX as f64 {
@@ -195,11 +196,12 @@ pub fn matrix_primitive(
     };
     let count = nrow as u64 * ncol as u64;
     if data_len > 1 && count == 0 {
-        signal_warning(
+        signal_warning_with_call(
             heap,
             interner,
             "non-empty data for zero-extent matrix",
             caller_env,
+            heap.eval.primitive_call,
         )?;
     } else if data_len > 1 && !count.is_multiple_of(data_len as u64) {
         let mismatch =
@@ -225,7 +227,7 @@ pub fn matrix_primitive(
             }
             msg
         };
-        signal_warning(heap, interner, &msg, caller_env)?;
+        signal_warning_with_call(heap, interner, &msg, caller_env, heap.eval.primitive_call)?;
     }
     let limit = if usize::BITS > 32 {
         1_u64 << 52

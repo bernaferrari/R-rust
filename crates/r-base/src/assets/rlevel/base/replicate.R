@@ -6,6 +6,22 @@
 replicate <- function(n, expr, simplify = "array")
     sapply(integer(n), eval.parent(substitute(function(...) expr)), simplify = simplify)
 
+## As in base/R/lapply.R, keep the matched arguments in real R frames.
+## The native loops evaluate FUN(X[[i]], ...) in these environments.
+lapply <- function(X, FUN, ...)
+{
+    FUN <- match.fun(FUN)
+    if(!is.vector(X) || is.object(X)) X <- as.list(X)
+    .Internal(lapply(X, FUN))
+}
+
+vapply <- function(X, FUN, FUN.VALUE, ..., USE.NAMES = TRUE)
+{
+    FUN <- match.fun(FUN)
+    if(!is.vector(X) || is.object(X)) X <- as.list(X)
+    .Internal(vapply(X, FUN, FUN.VALUE, USE.NAMES))
+}
+
 sapply <- function(X, FUN, ..., simplify = TRUE, USE.NAMES = TRUE)
 {
     FUN <- match.fun(FUN)

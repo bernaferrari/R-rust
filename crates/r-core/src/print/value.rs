@@ -48,6 +48,52 @@ fn format_element(heap: &Heap, interner: &SymbolInterner, value: &RObject, index
     }
 }
 
+/// PrintGenericVector limits a string cell by its translated byte
+/// length, before the character matrix printer escapes the cell. Read
+/// only enough input to decide truncation, even for a very long string.
+fn list_matrix_string(
+    interner: &SymbolInterner,
+    id: InternedStr,
+    native: NativeEncoding,
+) -> String {
+    const LIMIT: usize = 100;
+    if string_is_na(interner.string_text(id)) {
+        return "\"NA\"".to_owned();
+    }
+    let bytes = interner.string_bytes(id);
+    let mark = interner.enc_mark(id);
+    let mut prefix = Vec::with_capacity(LIMIT);
+    if mark == EncMark::Bytes {
+        // Keep the non-fallible formatter's byte projection bounded too.
+        prefix = bytes_print_projection(&bytes[..bytes.len().min(LIMIT)]);
+    } else {
+        crate::locale::visit_native_bytes(bytes, mark, native, |chunk| {
+            let take = chunk.len().min(LIMIT - prefix.len());
+            prefix.extend_from_slice(&chunk[..take]);
+            prefix.len() < LIMIT
+        })
+        .expect("byte-marked input was handled separately");
+    }
+    let truncated = prefix.len() >= LIMIT;
+    if truncated {
+        // The opening quote occupies one byte in Rsnprintf_mbcs.
+        prefix.truncate(LIMIT - 1);
+        if native == NativeEncoding::Utf8
+            && let Err(error) = std::str::from_utf8(&prefix)
+            && error.error_len().is_none()
+        {
+            prefix.truncate(error.valid_up_to());
+        }
+    }
+    let mut cell = String::from("\"");
+    write_native_print_bytes(&mut cell, &prefix, native, None, false);
+    cell.push('"');
+    if truncated {
+        cell.push_str(" [truncated]");
+    }
+    cell
+}
+
 /// One cell of GNU PrintGenericVector's array-like-list conversion. Each
 /// cell becomes the compact scalar spelling when possible; non-scalar or
 /// unprintable payloads fall back to their `type,length` or `?` summary.
@@ -99,7 +145,7 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
         }
         RObject::String(values) => {
             if values.len() == 1 {
-                encode_character_field(interner, values[0], Some('"'), heap.io.native_encoding).0
+                list_matrix_string(interner, values[0], heap.io.native_encoding)
             } else {
                 format!("character,{}", values.len())
             }
@@ -155,12 +201,15 @@ fn format_list_matrix(
                 .unwrap_or_else(|| format!("[,{}]", j + 1))
         })
         .collect();
-    let rlabw = row_labels
-        .iter()
-        .map(|label| display_width(label))
-        .max()
-        .unwrap_or(0)
-        .max(index_width(nrow + 1) + 3);
+    let rlabw = if row_names.is_some() {
+        row_labels
+            .iter()
+            .map(|label| display_width(label))
+            .max()
+            .unwrap_or(0)
+    } else {
+        index_width(nrow + 1) + 3
+    };
     let widths: Vec<usize> = (0..ncol)
         .map(|j| {
             let data = (0..nrow)

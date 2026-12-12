@@ -2060,25 +2060,48 @@ impl Repetition {
     }
 
     fn expand<T: Copy>(&self, heap: &Heap, values: &[T]) -> Result<Vec<T>, RSignal> {
-        heap.check_allocation(self.len, size_of::<T>())?;
+        if self.len > 0 && (values.is_empty() || self.each == 0) {
+            return Err(EvalError::TypeError("invalid 'each' argument").into());
+        }
+        let counts_bytes = self.counts.as_ref().map_or(0, |counts| {
+            counts.capacity().saturating_mul(size_of::<usize>())
+        });
+        let bytes = self
+            .len
+            .checked_mul(size_of::<T>())
+            .and_then(|bytes| bytes.checked_add(counts_bytes))
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        heap.check_allocation(bytes, 1)?;
+        heap.check_numerical_limits()?;
         let mut out = Vec::new();
         out.try_reserve_exact(self.len)
             .map_err(|_| EvalError::TypeError("allocation is too large"))?;
         if self.len == 0 {
             return Ok(out);
         }
-        if values.is_empty() || self.each == 0 {
-            return Err(EvalError::TypeError("invalid 'each' argument").into());
-        }
+        const BATCH: usize = 8192;
         if let Some(counts) = &self.counts {
             if counts.len() != values.len() {
                 return Err(EvalError::TypeError("invalid 'times' argument").into());
             }
-            for (value, count) in values.iter().zip(counts) {
-                out.extend(std::iter::repeat_n(*value, *count));
+            for (i, (value, count)) in values.iter().zip(counts).enumerate() {
+                if i.is_multiple_of(BATCH) {
+                    heap.check_numerical_limits()?;
+                }
+                let mut remaining = *count;
+                while remaining > BATCH {
+                    heap.check_numerical_limits()?;
+                    out.extend(std::iter::repeat_n(*value, BATCH));
+                    remaining -= BATCH;
+                }
+                out.extend(std::iter::repeat_n(*value, remaining));
             }
         } else {
-            out.extend((0..self.len).map(|i| values[(i / self.each) % values.len()]));
+            for start in (0..self.len).step_by(BATCH) {
+                heap.check_numerical_limits()?;
+                let end = self.len.min(start.saturating_add(BATCH));
+                out.extend((start..end).map(|i| values[(i / self.each) % values.len()]));
+            }
         }
         Ok(out)
     }
@@ -2093,7 +2116,7 @@ impl Repetition {
             Some(RObject::String(x)) => RObject::String(self.expand(heap, x)?),
             Some(RObject::List(x)) => RObject::List(self.expand(heap, x)?),
             Some(RObject::Expression(x)) => RObject::Expression(self.expand(heap, x)?),
-            _ => return Err(EvalError::TypeError("rep requires a vector").into()),
+            _ => return Err(replication_error(heap, source)),
         };
         Ok(heap.alloc(result))
     }
@@ -2177,12 +2200,52 @@ fn repetition_count(
     Ok(Some(raw as usize))
 }
 
+fn repetition_type(heap: &Heap, source: ValueId) -> &'static str {
+    match heap.object(source) {
+        _ if source == ValueId::MISSING => "symbol",
+        Some(RObject::Primitive(id)) if id.is_special() => "special",
+        _ => r_core::prim::type_name(heap, source),
+    }
+}
+
+fn replication_error(heap: &Heap, source: ValueId) -> RSignal {
+    let kind = repetition_type(heap, source);
+    EvalError::Condition(format!("attempt to replicate an object of type '{kind}'")).into()
+}
+
+fn repetition_vector(heap: &Heap, source: ValueId) -> bool {
+    matches!(
+        heap.object(source),
+        Some(
+            RObject::Integer(_)
+                | RObject::Logical(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_)
+                | RObject::List(_)
+                | RObject::Expression(_)
+        )
+    )
+}
+
 pub fn rep_dispatch_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // The dispatch operand is evaluated before matching. An empty first
+    // operand is distinct from leaving x unspecified in a named call.
+    if args == ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
+    if matches!(heap.object(args), Some(RObject::Pairlist { car, .. }) if *car == ValueId::MISSING)
+    {
+        return Err(r_core::eval::unnamed_missing_argument(
+            heap, interner, caller_env,
+        ));
+    }
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
     roots.protect(caller_env);
@@ -2208,7 +2271,10 @@ pub fn rep_dispatch_inner(
         cursor = cdr;
     }
     let arg = |i: usize| slots[i].filter(|&v| v != ValueId::MISSING);
-    let source = arg(0).ok_or(EvalError::TypeError("rep requires input"))?;
+    let source = arg(0).unwrap_or(ValueId::MISSING);
+    if matches!(heap.object(source), Some(RObject::Pairlist { .. })) {
+        return Err(EvalError::TypeError("replication of pairlists is defunct").into());
+    }
     let length = repetition_count(heap, interner, arg(2), caller_env, "length.out")?;
     let each = repetition_count(heap, interner, arg(3), caller_env, "each")?.unwrap_or(1);
     if source == ValueId::NIL {
@@ -2222,6 +2288,21 @@ pub fn rep_dispatch_inner(
             )?;
         }
         return Ok(source);
+    }
+    // GNU checks length.out and each before rejecting non-vectors.
+    // A zero-length environment follows the ordinary empty-input path.
+    if !repetition_vector(heap, source) {
+        if (source == ValueId::EMPTY_ENV
+            || matches!(heap.object(source), Some(RObject::Environment { .. })))
+            && storage_length(heap, source)? == 0
+        {
+            return if length.unwrap_or(0) == 0 {
+                Ok(source)
+            } else {
+                Err(EvalError::TypeError("cannot set length of non-(vector or list)").into())
+            };
+        }
+        return Err(replication_error(heap, source));
     }
     let n = storage_length(heap, source)?;
     if n == 0 {
@@ -2741,16 +2822,48 @@ pub fn rep_int_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let result = rep_int_inner(heap, interner, args, caller_env)?;
-    // GNU's do_rep_int factor stamping exactly — a factor source re-wraps
-    // the repeated payload in the factor (or ordered/factor) class and the
-    // original levels lattice, while non-factor attributes never carry.
-    let Ok(operands) = eval_args(heap, interner, args, caller_env, 2) else {
-        return Ok(result);
-    };
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
     let source = operands[0];
-    if !is_factor(heap, interner, source) {
-        return Ok(result);
+    let times = operands[1];
+    let factor = is_factor(heap, interner, source);
+    if !factor && get_attrib(heap, interner, source, "class").is_some() {
+        // rep.int is strict. Preserve the values already forced in the
+        // wrapper while letting rep methods see their original syntax.
+        let mut promised = ValueId::NIL;
+        let mut cursor = args;
+        let mut cells = Vec::with_capacity(2);
+        for value in operands {
+            let Some((expr, tail, tag)) = pairlist_parts(heap, cursor) else {
+                return Err(EvalError::TypeError("invalid rep.int call").into());
+            };
+            let promise = roots.protect(heap.alloc(RObject::Promise {
+                expr,
+                env: caller_env,
+                value,
+            }));
+            cells.push((promise, tag));
+            cursor = tail;
+        }
+        for (car, tag) in cells.into_iter().rev() {
+            promised = heap.alloc(RObject::Pairlist {
+                car,
+                tag,
+                cdr: promised,
+            });
+        }
+        roots.protect(promised);
+        if let Some(result) =
+            dispatch_or_eval_probe(heap, interner, "rep", promised, caller_env)?.dispatched
+        {
+            return Ok(result);
+        }
+    }
+    let result = roots.protect(rep_int_inner(heap, interner, source, times, caller_env)?);
+    if !factor {
+        return copy_rep_class(heap, interner, source, result);
     }
     let ordered = matches!(
         get_attrib(heap, interner, source, "class"),
@@ -2781,98 +2894,95 @@ pub fn rep_int_primitive(
 fn rep_int_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    args: ValueId,
+    source: ValueId,
+    times: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    // GNU's times admission exactly: a numeric vector — non-vector input
-    // names its type in the error; empty, NA, or negative elements are
-    // invalid outright. Scalar times repeats the whole input; a times
-    // vector matching the input length repeats elementwise.
-    let times_vals: Vec<i64> = match heap.object(operands[1]) {
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-            vals.iter().map(|&v| v as i64).collect()
-        }
-        Some(RObject::Real(vals)) => vals.iter().map(|&v| v as i64).collect(),
-        // GNU's list arrangement exactly — a list-valued times unlists
-        // elementwise exactly as replicate.c's numeric coercion arranges,
-        // list(3) answering as the scalar 3 and list(2,1) as c(2,1).
-        Some(RObject::List(items)) => {
-            let mut out: Vec<i64> = Vec::new();
-            let mut atomic = true;
-            for item in items.clone() {
-                match heap.object(item) {
-                    Some(RObject::Integer(v)) | Some(RObject::Logical(v)) if v.len() == 1 => {
-                        out.push(v[0] as i64)
-                    }
-                    Some(RObject::Real(v)) if v.len() == 1 => out.push(v[0] as i64),
-                    _ => {
-                        atomic = false;
-                        break;
-                    }
-                }
-            }
-            if atomic {
-                out
-            } else {
-                return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
-            }
-        }
-        Some(RObject::Environment { .. }) => {
-            return Err(EvalError::Condition(
-                "invalid type (environment) for 'times' (must be a vector)".to_string(),
-            )
-            .into());
-        }
-        _ => {
-            return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
-        }
-    };
-    if times_vals.is_empty()
-        || times_vals
-            .iter()
-            .any(|&t| t < 0 || t == r_core::object::NA_INTEGER as i64)
-    {
-        return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
-    }
-    // The input-type admission — environments and other non-vector forms
-    // name their type exactly as GNU's replicate.c reports.
-    if let Some(RObject::Environment { .. }) = heap.object(operands[0]) {
-        return Err(EvalError::Condition(
-            "attempt to replicate an object of type 'environment'".to_string(),
-        )
+    let invalid = EvalError::TypeError("invalid 'times' value");
+    if !repetition_vector(heap, times) {
+        let kind = repetition_type(heap, times);
+        return Err(EvalError::Condition(format!(
+            "invalid type ({kind}) for 'times' (must be a vector)"
+        ))
         .into());
     }
-    if times_vals.len() == 1 {
-        return repeat_elements(heap, interner, operands[0], times_vals[0], true);
+    if source != ValueId::NIL && !repetition_vector(heap, source) {
+        return Err(replication_error(heap, source));
     }
-    // Elementwise repetition — each element repeating its own count,
-    // zipped exactly as GNU's times-vector lattice.
-    macro_rules! elementwise {
-        ($vals:expr, $variant:expr) => {{
-            let vals = $vals;
-            if times_vals.len() != vals.len() {
-                return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
+    let n = storage_length(heap, source)?;
+    let size = storage_length(heap, times)?;
+    let scheduled = n == size;
+    if !scheduled && size != 1 {
+        return Err(invalid.into());
+    }
+    // The scalar case uses asReal; a schedule is coerced as a vector.
+    let roots = heap.eval.eval_roots.frame();
+    let counts = match heap.object(times) {
+        Some(RObject::Integer(_) | RObject::Logical(_) | RObject::Real(_)) => times,
+        Some(RObject::Raw(_)) if !scheduled => {
+            return Err(EvalError::TypeError("unimplemented type 'raw' in 'asReal'\n").into());
+        }
+        Some(RObject::Expression(_) | RObject::List(_)) if !scheduled => return Err(invalid.into()),
+        _ => {
+            heap.check_allocation(size, size_of::<f64>())?;
+            roots.protect(coercion::coerce_double(
+                heap,
+                interner,
+                times,
+                Some(caller_env),
+            )?)
+        }
+    };
+    let count = |i: usize| -> Result<usize, EvalError> {
+        let raw = match heap.object(counts) {
+            Some(RObject::Integer(v) | RObject::Logical(v)) => v.get(i).copied().map(f64::from),
+            Some(RObject::Real(v)) => v.get(i).copied(),
+            _ => None,
+        }
+        .ok_or(EvalError::TypeError("invalid 'times' value"))?
+        .trunc();
+        if !(0.0..=4_503_599_627_370_496.0).contains(&raw) {
+            return Err(EvalError::TypeError("invalid 'times' value"));
+        }
+        if raw > usize::MAX as f64 {
+            return Err(EvalError::TypeError("allocation is too large"));
+        }
+        Ok(raw as usize)
+    };
+    let pattern = if scheduled {
+        heap.check_allocation(size, size_of::<usize>())?;
+        let mut schedule = Vec::new();
+        schedule
+            .try_reserve_exact(size)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        let mut len = 0usize;
+        for i in 0..size {
+            if i.is_multiple_of(8192) {
+                heap.check_numerical_limits()?;
             }
-            let mut out = Vec::new();
-            for (i, &count) in times_vals.iter().enumerate() {
-                for _ in 0..count.max(0) as usize {
-                    out.push(vals[i].clone());
-                }
-            }
-            return Ok(heap.alloc($variant(out)));
-        }};
+            let repeat = count(i)?;
+            len = len
+                .checked_add(repeat)
+                .ok_or(EvalError::TypeError("allocation is too large"))?;
+            schedule.push(repeat);
+        }
+        Repetition {
+            len,
+            each: 1,
+            counts: Some(schedule),
+        }
+    } else {
+        Repetition::regular(n, count(0)?, 1)?
+    };
+    if source == ValueId::NIL {
+        return Err(EvalError::TypeError(if scheduled {
+            "unimplemented type 'NULL' in 'rep2'\n"
+        } else {
+            "unimplemented type 'NULL' in 'rep3'\n"
+        })
+        .into());
     }
-    match heap.object(operands[0]).cloned() {
-        Some(RObject::Integer(vals)) => elementwise!(vals, RObject::Integer),
-        Some(RObject::Logical(vals)) => elementwise!(vals, RObject::Logical),
-        Some(RObject::Real(vals)) => elementwise!(vals, RObject::Real),
-        Some(RObject::String(vals)) => elementwise!(vals, RObject::String),
-        Some(RObject::Raw(vals)) => elementwise!(vals, RObject::Raw),
-        Some(RObject::Complex(vals)) => elementwise!(vals, RObject::Complex),
-        Some(RObject::List(vals)) => elementwise!(vals, RObject::List),
-        _ => Err(EvalError::Condition("invalid 'times' value".to_string()).into()),
-    }
+    pattern.apply(heap, source)
 }
 
 /// rep_len(x, length.out) — recycle or pad to the exact output length;
@@ -3027,70 +3137,18 @@ pub fn rep_len_primitive(
     }
 }
 
-/// Elementwise pairwise repetition shared by rep.int — names dropped when
-/// drop_names exactly as GNU's internal form.
+/// Whole-vector replication for existing Rust callers. The returned
+/// payload has no names or class, just like the rep.int default.
 pub fn repeat_elements(
     heap: &mut Heap,
-    interner: &mut SymbolInterner,
+    _interner: &mut SymbolInterner,
     value: ValueId,
     times: i64,
-    drop_names: bool,
+    _drop_names: bool,
 ) -> EvalResult {
-    let _ = interner;
-    let _ = drop_names;
-    let times = times.max(0) as usize;
-    match heap.object(value).cloned() {
-        Some(RObject::Integer(vals)) => {
-            let mut out = Vec::with_capacity(vals.len() * times);
-            for _ in 0..times {
-                out.extend_from_slice(&vals);
-            }
-            Ok(heap.alloc(RObject::Integer(out)))
-        }
-        Some(RObject::Logical(vals)) => {
-            let mut out = Vec::with_capacity(vals.len() * times);
-            for _ in 0..times {
-                out.extend_from_slice(&vals);
-            }
-            Ok(heap.alloc(RObject::Logical(out)))
-        }
-        Some(RObject::Real(vals)) => {
-            let mut out = Vec::with_capacity(vals.len() * times);
-            for _ in 0..times {
-                out.extend_from_slice(&vals);
-            }
-            Ok(heap.alloc(RObject::Real(out)))
-        }
-        Some(RObject::String(vals)) => {
-            let mut out = Vec::with_capacity(vals.len() * times);
-            for _ in 0..times {
-                out.extend_from_slice(&vals);
-            }
-            Ok(heap.alloc(RObject::String(out)))
-        }
-        Some(RObject::Raw(vals)) => {
-            let mut out = Vec::with_capacity(vals.len() * times);
-            for _ in 0..times {
-                out.extend_from_slice(&vals);
-            }
-            Ok(heap.alloc(RObject::Raw(out)))
-        }
-        Some(RObject::Complex(vals)) => {
-            let mut out = Vec::with_capacity(vals.len() * times);
-            for _ in 0..times {
-                out.extend_from_slice(&vals);
-            }
-            Ok(heap.alloc(RObject::Complex(out)))
-        }
-        Some(RObject::List(vals)) => {
-            let mut out = Vec::with_capacity(vals.len() * times);
-            for _ in 0..times {
-                out.extend_from_slice(&vals);
-            }
-            Ok(heap.alloc(RObject::List(out)))
-        }
-        _ => Ok(heap.alloc(RObject::Integer(Vec::new()))),
-    }
+    let times =
+        usize::try_from(times).map_err(|_| EvalError::TypeError("invalid 'times' value"))?;
+    rep_each(heap, value, times, 1)
 }
 
 /// Reverse any vector or list elementwise exactly as GNU's rev — names

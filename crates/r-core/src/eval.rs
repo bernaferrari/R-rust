@@ -522,6 +522,18 @@ fn lexical_error_call(heap: &Heap, env_id: ValueId) -> ValueId {
         .unwrap_or(ValueId::NO_CALL)
 }
 
+/// A directly evaluated missing operand has no formal argument name.
+/// Attribute it to the lexical caller just like a missing symbol lookup.
+pub fn unnamed_missing_argument(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    env: ValueId,
+) -> RSignal {
+    let call = lexical_error_call(heap, env);
+    set_error_call(heap, interner, call);
+    EvalError::MissingArgument(String::new()).into()
+}
+
 /// Symbol resolution exactly as the evaluator's single arm arranges —
 /// outlined so the lookup and active-binding machinery's slots weigh only
 /// the symbol evaluations that need them, never the dispatch frame every
@@ -533,6 +545,18 @@ fn eval_symbol(
     env_id: ValueId,
 ) -> EvalResult {
     heap.eval.visible = true;
+    // A DOTSXP is only consumed by argument forwarding or by forms
+    // inspecting syntax. Even a bound, nonempty ... is never a value.
+    if interner.symbol_name(sym) == "..." {
+        let context = crate::apply::condition_call(heap, interner);
+        let call = if context == ValueId::NIL {
+            ValueId::NO_CALL
+        } else {
+            context
+        };
+        set_error_call(heap, interner, call);
+        return Err(EvalError::TypeError("'...' used in an incorrect context").into());
+    }
     match env::lookup(heap, env_id, sym) {
         Some((_, binding)) => {
             // GNU eval()'s SYMSXP arm: any symbol bound directly to
@@ -551,30 +575,7 @@ fn eval_symbol(
                 )));
             }
             if binding.active {
-                // GNU's active-binding read: the stored closure fires
-                // with zero arguments and its result is the value.
-                match heap.object(binding.value).cloned() {
-                    Some(RObject::Closure {
-                        formals,
-                        body,
-                        env: clos_env,
-                    }) => {
-                        let applied = apply_closure(
-                            heap,
-                            interner,
-                            formals,
-                            body,
-                            clos_env,
-                            ValueId::NIL,
-                            env_id,
-                            ValueId::NIL,
-                            binding.value,
-                            None,
-                        )?;
-                        force_if_promise(heap, interner, applied)
-                    }
-                    _ => force_if_promise(heap, interner, binding.value),
-                }
+                read_active_binding(heap, interner, binding.value)
             } else {
                 force_if_promise(heap, interner, binding.value)
             }
@@ -609,9 +610,6 @@ fn eval_symbol(
                         ))))
                     }
                 };
-            }
-            if label == "..." {
-                return Err(EvalError::TypeError("'...' used in an incorrect context").into());
             }
             let call = lexical_error_call(heap, env_id);
             set_error_call(heap, interner, call);
@@ -851,10 +849,19 @@ pub(crate) fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &Eva
     heap.note_mid_eval_collection();
 }
 
-// A bounded session can exhaust its byte budget in a straight-line block
+// A bounded session can exhaust its budget in a straight-line block
 // before reaching a loop. Discarded values are dead at this boundary.
 fn collect_between_statements(heap: &mut Heap) {
-    if heap.limits.memory_cap_bytes.is_some() || heap.arena.gctorture_gap > 0 {
+    if heap.opaque_primitive_active() {
+        return;
+    }
+    if heap.statement_node_pressure() {
+        heap.arena.gc_requested = true;
+    }
+    if heap.limits.node_cap.is_some()
+        || heap.limits.memory_cap_bytes.is_some()
+        || heap.arena.gctorture_gap > 0
+    {
         maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
     }
 }
@@ -1235,10 +1242,21 @@ pub fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, 
     Ok(elements.into_iter().map(|body| heap.alloc(body)).collect())
 }
 
-/// GNU's `findFun`: walk the enclosure chain for a callable binding,
-/// skipping frames whose binding for the symbol is not a function. A
-/// promise binding is forced before inspection exactly as GNU; active
-/// bindings are skipped — GNU never fires them in function position.
+/// GNU evaluates an active binding as a zero-argument call in the global
+/// environment, for both symbol values and function-position lookup.
+fn read_active_binding(heap: &mut Heap, interner: &mut SymbolInterner, fun: ValueId) -> EvalResult {
+    let global = heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV);
+    let invocation = heap.alloc(RObject::Language {
+        car: fun,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let result = eval(heap, interner, invocation, global)?;
+    force_if_promise(heap, interner, result)
+}
+
+/// GNU's `findFun` walks the enclosure chain, reading active bindings
+/// and forcing promises before deciding whether to continue.
 pub(crate) fn lookup_callable(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1253,29 +1271,32 @@ pub(crate) fn lookup_callable(
         let Some((binding, mut parent)) = env::lookup_step(heap, cursor, sym) else {
             return Ok(None);
         };
-        if let Some(binding) = binding
-            && !binding.active
-        {
-            let candidate = match heap.object(binding.value) {
-                Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => Some(binding.value),
-                Some(RObject::Promise { .. }) => {
-                    let forced = force_if_promise(heap, interner, binding.value)?;
-                    match heap.object(forced) {
-                        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => Some(forced),
-                        _ => {
-                            // A forced promise can change the enclosure.
-                            let Some(next) = env::enclosure_of(heap, cursor) else {
-                                return Ok(None);
-                            };
-                            parent = next;
-                            None
-                        }
-                    }
+        if let Some(binding) = binding {
+            let dynamic = binding.active
+                || matches!(heap.object(binding.value), Some(RObject::Promise { .. }));
+            let candidate = if dynamic {
+                // The callback may detach this frame, reparent it or collect.
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(cursor);
+                if binding.active {
+                    read_active_binding(heap, interner, binding.value)?
+                } else {
+                    force_if_promise(heap, interner, binding.value)?
                 }
-                _ => None,
+            } else {
+                binding.value
             };
-            if let Some(value) = candidate {
-                return Ok(Some(value));
+            if matches!(
+                heap.object(candidate),
+                Some(RObject::Closure { .. } | RObject::Primitive(_))
+            ) {
+                return Ok(Some(candidate));
+            }
+            if dynamic {
+                let Some(next) = env::enclosure_of(heap, cursor) else {
+                    return Ok(None);
+                };
+                parent = next;
             }
         }
         cursor = parent;
@@ -1365,21 +1386,20 @@ fn args_have_dots(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool
     false
 }
 
-/// Only the do.call bridge delegates evaluation of a complete, rooted
-/// call here. Other .Internal implementations still need the outer veto.
-fn internal_do_call(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool {
+/// Only internal drivers with scoped roots may collect during callbacks.
+fn transparent_internal(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool {
     let Some(RObject::Pairlist { car: expr, .. }) = heap.object(args) else {
         return false;
     };
     let Some(RObject::Language { car: head, .. }) = heap.object(*expr) else {
         return false;
     };
-    matches!(heap.object(*head), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "do.call")
+    matches!(heap.object(*head), Some(RObject::Symbol { name, .. }) if matches!(interner.symbol_name(*name), "do.call" | "lapply" | "vapply"))
 }
 
 /// Call a resolved callee with an argument pairlist in the caller's
 /// environment.
-fn call(
+pub(crate) fn call(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     callee: ValueId,
@@ -1390,37 +1410,36 @@ fn call(
     // Dots forwarding: a bare `...` argument splices the caller's dots
     // pairlist into the call exactly as GNU — promises carried intact so
     // downstream forcing shares the original cells.
-    // `$` and `@` read their second operand as a literal name exactly as
-    // GNU — a bare `...` there is the name of an element, never a splice.
-    let literal_name_callee = match heap.object(callee) {
-        Some(RObject::Primitive(id)) => {
-            matches!(
-                *id,
-                crate::primitive_ids::DOLLAR
-                    | crate::primitive_ids::DOLLAR_ASSIGN
-                    | crate::primitive_ids::AT_OP
-                    | crate::primitive_ids::AT_ASSIGN
-            )
-        }
-        _ => false,
-    };
-    // missing(...) inspects the dots symbol itself exactly as GNU's special
-    // primitive arrangement — the splice never consumes it.
-    let missing_callee = match heap.object(callee) {
-        Some(RObject::Primitive(id)) => *id == crate::primitive_ids::MISSING_FN,
-        _ => false,
-    };
-    let quoted = matches!(
+    // Control forms and syntax-capturing primitives inspect the original
+    // operands, including bare ... in an unselected branch or literal
+    // name. Other specials such as switch and [ consume argument lists.
+    use crate::primitive_ids as p;
+    let raw_operands = matches!(
         heap.object(callee),
         Some(RObject::Primitive(
-            crate::primitive_ids::PrimitiveId::QUOTE | crate::primitive_ids::SUBSTITUTE_FN
+            p::DOLLAR
+                | p::DOLLAR_ASSIGN
+                | p::AT_OP
+                | p::AT_ASSIGN
+                | p::MISSING_FN
+                | p::QUOTE
+                | p::SUBSTITUTE_FN
+                | p::EXPRESSION_FN
+                | p::TILDE
+                | p::FUNCTION
+                | p::ASSIGN
+                | p::SUPERASSIGN
+                | p::BRACE
+                | p::IF
+                | p::WHILE
+                | p::FOR
+                | p::REPEAT
+                | p::SHORT_AND
+                | p::SHORT_OR
+                | p::RETURN
         ))
     );
-    let args = if !literal_name_callee
-        && !quoted
-        && !missing_callee
-        && args_have_dots(heap, interner, args)
-    {
+    let args = if !raw_operands && args_have_dots(heap, interner, args) {
         splice_dots(heap, interner, args, caller_env)
     } else {
         args
@@ -1524,7 +1543,7 @@ fn call(
                             | crate::primitive_ids::SERIALIZE
                             | crate::primitive_ids::DO_CALL
                     ) || (id == crate::primitive_ids::INTERNAL
-                        && internal_do_call(heap, interner, args));
+                        && transparent_internal(heap, interner, args));
                     let roots = transparent.then(|| heap.eval.eval_roots.frame());
                     if let Some(roots) = &roots {
                         roots.protect_all(&[saved_call, call_expr, args, caller_env]);
@@ -1602,7 +1621,6 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
                     | ".C"
                     | ".Call"
                     | ".Fortran"
-                    | ".Primitive"
                     | "{"
                     | "("
                     | "if"

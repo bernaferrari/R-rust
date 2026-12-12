@@ -13,6 +13,7 @@ use crate::primitive_ids::{self as ids, PrimitiveId};
 
 mod imported;
 mod scalar;
+pub use scalar::replacement::write_global_scalar;
 
 pub(crate) use scalar::NumericCallback;
 

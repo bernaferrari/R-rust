@@ -2547,6 +2547,42 @@ fn dispatch_foreign(
                     return edit_native_adapter(heap, interner, &values);
                 }
                 ("tools", "parseRd") => rd::parse_rd_external(heap, interner, &values, caller_env),
+                ("stats", "modelmatrix") => {
+                    // The terms object is language. Pass the already evaluated
+                    // arguments as values and resolve the private implementation
+                    // in stats, even if a caller masks its name.
+                    let ns = roots.protect(load_namespace_impl(heap, interner, "stats")?);
+                    let symbol = interner.intern_symbol(".mm.build");
+                    let binding = r_core::env::lookup_in_frame(heap, ns, symbol)
+                        .ok_or(EvalError::NotCallable)?;
+                    let fun = roots.protect(force_if_promise(heap, interner, binding.value)?);
+                    let Some(RObject::Closure { formals, body, env }) = heap.object(fun).cloned()
+                    else {
+                        return Err(EvalError::NotCallable.into());
+                    };
+                    // model.c runs in the active R caller. Evaluate the
+                    // private algorithm with its own lexical bindings but
+                    // without adding a second caller to warnings or traceback.
+                    // Both registered arguments are required and already forced.
+                    let frame = roots.protect(r_core::env::new_environment(heap, env));
+                    let mut params = formals;
+                    for &value in &values {
+                        let Some((_, next, tag)) = pairlist_parts(heap, params) else {
+                            return Err(EvalError::NotCallable.into());
+                        };
+                        let Some(RObject::Symbol { name, .. }) = heap.object(tag) else {
+                            return Err(EvalError::NotCallable.into());
+                        };
+                        let symbol = *name;
+                        r_core::env::define(heap, frame, symbol, value)
+                            .map_err(|_| EvalError::NotCallable)?;
+                        params = next;
+                    }
+                    if params != ValueId::NIL {
+                        return Err(EvalError::NotCallable.into());
+                    }
+                    eval(heap, interner, body, frame)
+                }
                 ("stats", "nlm") if values.len() == 11 => {
                     let call_args = value_pairlist(heap, &values);
                     nlm_fit_primitive(heap, interner, call_args, caller_env)

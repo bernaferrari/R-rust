@@ -429,11 +429,13 @@ pub fn lgammafn_with_warnings(x: f64, warnings: &mut WarningSink) -> f64 {
         // i.e. y = x > 10
         if x > 1e17 {
             return x * (log(x) - 1.0);
-        } else if x > 4934720.0 {
-            return M_LN_SQRT_2PI + (x - 0.5) * log(x) - x;
-        } else {
-            return M_LN_SQRT_2PI + (x - 0.5) * log(x) - x + lgammacor(x);
         }
+        let leading = nmath_madd(x - 0.5, log(x), M_LN_SQRT_2PI) - x;
+        return if x > 4934720.0 {
+            leading
+        } else {
+            leading + lgammacor(x)
+        };
     }
     // else: x < -10; y = -x > 10
     let sinpiy = fabs(sinpi(y));

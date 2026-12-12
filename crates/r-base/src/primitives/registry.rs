@@ -629,7 +629,6 @@ pub fn primitive_names() -> &'static [&'static str] {
         "match.arg",
         "char.expand",
         "data.matrix",
-        "Map",
         "expand.grid",
         "findInterval",
         "make.names",
@@ -1055,7 +1054,6 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "quantile" => Some(QUANTILE),
         "mad" => Some(MAD),
         "weighted.mean" => Some(WEIGHTED_MEAN),
-        "Map" => Some(MAP_FN),
         "expand.grid" => Some(EXPAND_GRID),
         "findInterval" => Some(FINDINTERVAL),
         "make.names" => Some(MAKE_NAMES),
@@ -1514,6 +1512,8 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
 /// .Internal can resolve them through the table, but .Primitive cannot
 /// materialize them as user-visible builtin objects.
 const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
+    "lapply",
+    "vapply",
     "stop",
     "warning",
     "gettext",

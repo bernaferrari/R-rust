@@ -1706,7 +1706,7 @@ pub fn as_data_frame_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     // Capture the raw expression first — GNU names the single-column
-    // frame after deparse(substitute(x)) exactly as as.data.frame.default.
+    // frame after deparse1(substitute(x)) in as.data.frame.vector.
     let Some((raw, _, _)) = pairlist_parts(heap, args) else {
         return Err(EvalError::UnsupportedForm("wrong argument count").into());
     };
@@ -1995,13 +1995,31 @@ pub fn as_data_frame_primitive(
         let col_names = if optional && nm_override.is_none() {
             vec![String::new()]
         } else {
-            let mut column_name = nm_override.unwrap_or_else(|| {
-                if raw != ValueId::NIL {
-                    r_core::print::deparse(heap, interner, raw)
-                } else {
-                    "x".to_string()
+            let mut column_name = if let Some(name) = nm_override {
+                name
+            } else if raw == ValueId::NIL {
+                "x".to_string()
+            } else {
+                // deparse1 defaults to width.cutoff = 500 and joins even
+                // explicit block lines with one space. Keep the full name
+                // in one allocation when flattening multiline expressions.
+                let backtick = !matches!(heap.object(raw), Some(RObject::Symbol { .. }));
+                let name = r_core::print::try_deparse_with_width_control(
+                    heap,
+                    interner,
+                    raw,
+                    backtick,
+                    500,
+                    r_core::print::DEFAULT_DEPARSE_OPTS,
+                )?;
+                let mut bytes = name.into_bytes();
+                for byte in &mut bytes {
+                    if *byte == b'\n' {
+                        *byte = b' ';
+                    }
                 }
-            });
+                String::from_utf8(bytes).expect("replacing ASCII line breaks preserves UTF-8")
+            };
             if column_name.is_empty() {
                 column_name = "x".to_string();
             }

@@ -415,6 +415,12 @@ pub fn assign_replacement(
     // happening before even the first left-hand extraction.
     let rhs_value = eval(heap, interner, rhs, caller_env)?;
     let rhs_value = force_if_promise(heap, interner, rhs_value)?;
+    if !outer
+        && r_core::eval::jit::write_global_scalar(heap, interner, caller_env, target, rhs_value)
+            .is_some()
+    {
+        return Ok(rhs_value);
+    }
     let rhs_promise = heap.alloc(RObject::Promise {
         expr: rhs,
         env: caller_env,
@@ -523,9 +529,11 @@ fn array_write_candidate(
     let RObject::Symbol { name: op, .. } = heap.object(*car)? else {
         return None;
     };
-    if interner.symbol_name(*op) != "[" {
-        return None;
-    }
+    let (setter, expected) = match interner.symbol_name(*op) {
+        "[" => ("[<-", PrimitiveId::SUBSET_ASSIGN),
+        "[[" => ("[[<-", PrimitiveId::SUBSET2_ASSIGN),
+        _ => return None,
+    };
     let (x, _, _) = pairlist_parts(heap, *cdr)?;
     let RObject::Symbol { name, .. } = heap.object(x)? else {
         return None;
@@ -538,17 +546,16 @@ fn array_write_candidate(
             heap.object(old),
             Some(RObject::Integer(_) | RObject::Real(_))
         )
-        || get_attrib(heap, interner, old, "class").is_some()
         || get_attrib(heap, interner, old, "dim").is_none()
+        || get_attrib(heap, interner, old, "class").is_some()
     {
         return None;
     }
-    let setter = interner.intern_symbol("[<-");
+    let setter = interner.intern_symbol(setter);
     let (_, method) = r_core::env::lookup(heap, env, setter)?;
-    if !matches!(
-        heap.object(method.value),
-        Some(RObject::Primitive(PrimitiveId::SUBSET_ASSIGN))
-    ) {
+    if method.active
+        || !matches!(heap.object(method.value), Some(RObject::Primitive(id)) if *id == expected)
+    {
         return None;
     }
     Some((*name, old))
@@ -562,6 +569,7 @@ fn array_write_candidate(
 pub fn replace_s3_dispatch(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
+    args: ValueId,
     raw: &[ValueId],
     caller_env: ValueId,
     prefix: &str,
@@ -578,9 +586,7 @@ pub fn replace_s3_dispatch(
     for (index, cls) in classes.iter().enumerate() {
         let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
-        if let Some((method, lexical)) =
-            dispatch::resolve_s3_method(heap, interner, caller_env, sym)?
-        {
+        if let Some((method, _)) = dispatch::resolve_s3_method(heap, interner, caller_env, sym)? {
             {
                 // GNU's replacement-time internal genericity exactly — the
                 // method runs with the same dispatch state UseMethod would
@@ -623,44 +629,59 @@ pub fn replace_s3_dispatch(
                     }
                     operands
                 };
-                let value_tag = heap.alloc(RObject::Symbol {
-                    name: interner.intern_symbol("value"),
-                    value: ValueId::UNBOUND,
-                    internal: ValueId::UNBOUND,
-                });
+                // Keep the evaluated argument list separate from the call
+                // seen by sys.call and conditions. A registered method need
+                // not have a binding under its name in the caller's scope.
+                let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned()
+                else {
+                    return Err(EvalError::NotCallable.into());
+                };
                 let mut node = ValueId::NIL;
-                for (position, operand) in operands.iter().enumerate().rev() {
-                    // GNU's replacement lattice exactly — the value argument
-                    // carries its tag through the dispatch exactly as
-                    // do_subassign arranges the method call.
-                    let tag = if position + 1 == operands.len() {
-                        value_tag
-                    } else {
-                        ValueId::NIL
-                    };
+                let mut displayed = ValueId::NIL;
+                let cells = pairlist_cells(heap, args);
+                for (position, (&operand, &(original, tag))) in
+                    operands.iter().zip(&cells).enumerate().rev()
+                {
                     node = heap.alloc(RObject::Pairlist {
-                        car: *operand,
+                        car: operand,
                         cdr: node,
                         tag,
                     });
+                    // GNU deparses the already forced replacement promise
+                    // by value, while substitute(value) reads its original
+                    // expression. An explicit call keeps its unevaluated RHS.
+                    let car = if position + 1 == operands.len()
+                        && let Some(RObject::Promise { value, .. }) = heap.object(original)
+                        && *value != ValueId::UNBOUND
+                    {
+                        let value = *value;
+                        heap.alloc(RObject::Promise {
+                            expr: value,
+                            env: ValueId::NIL,
+                            value,
+                        })
+                    } else if position == 0 {
+                        original
+                    } else {
+                        operand
+                    };
+                    displayed = heap.alloc(RObject::Pairlist {
+                        car,
+                        cdr: displayed,
+                        tag,
+                    });
                 }
-                let head = if lexical {
-                    heap.alloc(RObject::Symbol {
-                        name: sym,
-                        value: ValueId::NIL,
-                        internal: ValueId::NIL,
-                    })
-                } else {
-                    method
-                };
-                let call = heap.alloc(RObject::Language {
+                roots.protect(node);
+                let head = symbol_object(heap, sym);
+                let call = roots.protect(heap.alloc(RObject::Language {
                     car: head,
-                    cdr: node,
+                    cdr: displayed,
                     tag: ValueId::NIL,
-                });
-                roots.protect(call);
+                }));
                 heap.eval.s3_dispatch.push((generic, source, remaining));
-                let result = eval(heap, interner, call, caller_env);
+                let result = r_core::eval::apply_closure_dispatched(
+                    heap, interner, formals, body, env, node, caller_env, method, call,
+                );
                 heap.eval.s3_dispatch.pop();
                 return Ok(Some(force_if_promise(heap, interner, result?)?));
             }
@@ -895,15 +916,18 @@ fn array_margin_replacement(
 
     // MatrixAssign rejects NA before checking recycling. ArrayAssign
     // checks the full Cartesian extent first, including NA positions.
-    let n = vector_length(heap, value).unwrap_or(1);
-    let ambiguous = n > 1 && margins.iter().any(|m| m.contains(&None));
+    // MatrixAssign and ArrayAssign check the RHS vector extent
+    // before type promotion. Non-vectors cannot supply a recycling
+    // length, even when length() would report one (e.g. a closure).
+    let n = heap.object(value).and_then(r_core::altrep::vector_len);
+    let ambiguous = !matches!(n, Some(0 | 1)) && margins.iter().any(|m| m.contains(&None));
     if dims.len() == 2 && ambiguous {
         return Err(EvalError::TypeError(NA_ASSIGNMENT).into());
     }
-    if combinations != 0 && n == 0 {
+    if combinations != 0 && n == Some(0) {
         return Err(EvalError::TypeError("replacement has length zero").into());
     }
-    if combinations != 0 && !combinations.is_multiple_of(n) {
+    if combinations != 0 && !n.is_some_and(|length| combinations.is_multiple_of(length)) {
         return Err(EvalError::TypeError(
             "number of items to replace is not a multiple of replacement length",
         )
@@ -911,6 +935,24 @@ fn array_margin_replacement(
     }
     if ambiguous {
         return Err(EvalError::TypeError(NA_ASSIGNMENT).into());
+    }
+    // SubassignTypeFix permits expressions, but MatrixAssign and
+    // ArrayAssign have no expression write loop. An empty selection
+    // returns before that loop. List targets take the expression cells.
+    let rhs_expression = matches!(heap.object(value), Some(RObject::Expression(_)));
+    if combinations != 0
+        && (matches!(heap.object(object), Some(RObject::Expression(_)))
+            || (rhs_expression && promoted_container(heap, object, value)))
+    {
+        if matches!(heap.object(value), Some(RObject::Raw(_))) {
+            return incompatible_assignment(heap, object, value).map(Some);
+        }
+        let rhs = if rhs_expression { "expression" } else { "list" };
+        let kind = if dims.len() == 2 { "matrix" } else { "array" };
+        return Err(EvalError::Condition(format!(
+            "incompatible types (from expression to {rhs}) in {kind} subset assignment"
+        ))
+        .into());
     }
     heap.check_allocation(combinations, size_of::<i32>())?;
     let mut flat: Vec<i32> = Vec::with_capacity(combinations);
@@ -934,7 +976,9 @@ fn array_margin_replacement(
     let replaced = subset_replace(heap, interner, object, index_obj, value, caller_env)?;
     // Array margins never extend the source. Keep the original attribute
     // order too, including tsp before class on multivariate time series.
-    copy_shallow_attributes(heap, object, replaced);
+    if !promoted_container(heap, object, replaced) {
+        copy_shallow_attributes(heap, object, replaced);
+    }
     Ok(Some(replaced))
 }
 
@@ -948,7 +992,8 @@ pub fn subset_assign_primitive(
     // `[<-.class` method before the default arrangement applies.
     let raw = raw_args(heap, args);
     if raw.len() >= 3
-        && let Some(dispatched) = replace_s3_dispatch(heap, interner, &raw, caller_env, "[<-.")?
+        && let Some(dispatched) =
+            replace_s3_dispatch(heap, interner, args, &raw, caller_env, "[<-.")?
     {
         return Ok(dispatched);
     }
@@ -1023,19 +1068,7 @@ pub(super) fn subset_assign_default(
     let value = eval(heap, interner, raw[2], caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
     let value = materialize_operand(heap, value)?;
-    let result = subset_replace(heap, interner, object, index, value, caller_env)?;
-    // GNU's class preservation exactly — the object's class and levels
-    // ride the replacement result unchanged, the factor lattice surviving
-    // element assignment exactly as do_subassign arranges.
-    let mut out = result;
-    for aname in ["levels", "class", "tsp"] {
-        if get_attrib(heap, interner, out, aname).is_none()
-            && let Some(avalue) = get_attrib(heap, interner, object, aname)
-        {
-            out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
-        }
-    }
-    Ok(out)
+    subset_replace(heap, interner, object, index, value, caller_env)
 }
 
 /// `[[<-(x, index, value)` — GNU's single-element replacement: lists replace,
@@ -1054,7 +1087,8 @@ pub fn subset2_assign_primitive(
     // its `[[<-.class` method before the default arrangement applies.
     let raw = raw_args(heap, args);
     if raw.len() >= 3
-        && let Some(dispatched) = replace_s3_dispatch(heap, interner, &raw, caller_env, "[[<-.")?
+        && let Some(dispatched) =
+            replace_s3_dispatch(heap, interner, args, &raw, caller_env, "[[<-.")?
     {
         return Ok(dispatched);
     }
@@ -1668,16 +1702,28 @@ fn single_bracket_replacement_element(heap: &Heap, value: ValueId) -> ValueId {
     value
 }
 
-/// The replacement core: copy the object with positions replaced by the
-/// recycled value. Positive out-of-range indices extend the vector with NA
-/// padding exactly as GNU. Negative indices replace everything but the
-/// excluded positions. Logical indices select replacement positions. The
-/// slice requires the value's type match the object's — type promotion in
-/// replacement is documented as future work.
-/// `subset_replace` — the shared replacement core plus GNU's class
-/// preservation exactly: the object's class and levels ride the result
-/// unchanged, the factor lattice surviving element assignment exactly as
-/// do_subassign arranges.
+/// GNU converts an atomic vector to a list or expression before writing.
+/// Only list conversion retains names. Neither restores dimensions, class
+/// or other attributes from the source vector.
+fn promoted_container(heap: &Heap, source: ValueId, result: ValueId) -> bool {
+    matches!(
+        heap.object(result),
+        Some(RObject::List(_) | RObject::Expression(_))
+    ) && matches!(
+        heap.object(source),
+        Some(
+            RObject::Logical(_)
+                | RObject::Integer(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_)
+                | RObject::Altrep(_)
+        )
+    )
+}
+
+/// Perform linear replacement and preserve attributes on ordinary vector writes.
 pub fn subset_replace(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1706,6 +1752,9 @@ pub fn subset_replace(
     roots.protect(index);
     roots.protect(value);
     let mut out = subset_replace_core(heap, interner, object, index, value, caller_env)?;
+    if promoted_container(heap, object, out) {
+        return Ok(out);
+    }
     // Extending a vector through a linear subscript invalidates both
     // array attributes. Copy dimensions only for shape-preserving writes.
     let same_length = vector_length(heap, out) == vector_length(heap, object);
@@ -2039,30 +2088,60 @@ fn subset_replace_core(
         _ => return Err(EvalError::TypeError("unsupported replacement index").into()),
     };
     let Positions::Replace(positions, minimum_length) = positions;
-    if positions.is_empty() {
-        // GNU PR#17314 / R 3.5+: 0-length subassignment still coerces an atomic
-        // target up to an atomic replacement's type (e.g. `numeric()[] <- character()`
-        // yields `character()`), while leaving atomic targets unchanged when
-        // replaced with 0-length list/expression/NULL.
-        if let (Some(a), Some(b)) = (
-            match heap.object(object) {
-                Some(RObject::Logical(_)) => Some(0u8),
-                Some(RObject::Integer(_)) => Some(1),
-                Some(RObject::Real(_)) => Some(2),
-                Some(RObject::Complex(_)) => Some(3),
-                Some(RObject::String(_)) => Some(4),
-                _ => None,
+    if positions.is_empty() && !promoted_container(heap, object, value) {
+        // Empty selections skip recycling but still reach SubassignTypeFix.
+        // A list coerces the RHS to a list, even when it needs no cells.
+        let empty_rank = |id| match heap.object(id) {
+            Some(RObject::Altrep(provider)) => match provider.logical_type() {
+                r_core::object::AltrepLogicalType::Logical => Some(0),
+                r_core::object::AltrepLogicalType::Integer => Some(1),
+                r_core::object::AltrepLogicalType::Real => Some(2),
+                r_core::object::AltrepLogicalType::Unknown => None,
             },
-            match heap.object(value) {
-                Some(RObject::Logical(_)) => Some(0u8),
-                Some(RObject::Integer(_)) => Some(1),
-                Some(RObject::Real(_)) => Some(2),
-                Some(RObject::Complex(_)) => Some(3),
-                Some(RObject::String(_)) => Some(4),
-                _ => None,
-            },
-        ) && b > a
-        {
+            _ => rank(heap, id),
+        };
+        match (heap.object(object), heap.object(value)) {
+            (Some(RObject::List(_) | RObject::Expression(_)), Some(RObject::Symbol { .. })) => {
+                return Err(EvalError::TypeError(
+                    "'symbol' object cannot be coerced to type 'list'",
+                )
+                .into());
+            }
+            (
+                Some(RObject::List(_)),
+                Some(
+                    RObject::Closure { .. }
+                    | RObject::Primitive(_)
+                    | RObject::WeakRef { .. }
+                    | RObject::External(_),
+                ),
+            ) => {
+                let source = assignment_type(heap, value);
+                return Err(EvalError::Condition(format!(
+                    "cannot coerce type '{source}' to vector of type 'list'"
+                ))
+                .into());
+            }
+            (Some(RObject::List(_)), _) if types::type_name(heap, value) == "environment" => {
+                return Err(
+                    EvalError::TypeError("environments cannot be coerced to other types").into(),
+                );
+            }
+            (Some(RObject::List(_)), _)
+            | (_, Some(RObject::List(_) | RObject::Expression(_) | RObject::Nil))
+            | (Some(RObject::Raw(_)), Some(RObject::Raw(_)))
+            | (
+                Some(RObject::Expression(_)),
+                Some(RObject::Language { .. } | RObject::Pairlist { .. } | RObject::S4Object),
+            ) => return Ok(object),
+            (Some(RObject::Expression(_)), _) if empty_rank(value).is_some() => return Ok(object),
+            _ if value == ValueId::NIL => return Ok(object),
+            _ => {}
+        }
+        let (Some(a), Some(b)) = (empty_rank(object), empty_rank(value)) else {
+            return incompatible_assignment(heap, object, value);
+        };
+        if b > a {
             let coerced = match b {
                 1 => coerce_integer(heap, interner, object, caller_env),
                 2 => coerce_real(heap, interner, object),
@@ -2102,7 +2181,7 @@ fn subset_replace_core(
 
     // With actual slots to replace, an empty vector cannot be recycled.
     // NULL has separate deletion semantics for lists and expressions.
-    if value != ValueId::NIL && vector_length(heap, value) == Some(0) {
+    if !positions.is_empty() && value != ValueId::NIL && vector_length(heap, value) == Some(0) {
         return Err(EvalError::TypeError("replacement has length zero").into());
     }
 
@@ -2298,6 +2377,47 @@ fn subset_replace_core(
             "number of items to replace is not a multiple of replacement length",
             caller_env,
         )?;
+    }
+
+    if promoted_container(heap, object, value) {
+        let expression = matches!(heap.object(value), Some(RObject::Expression(_)));
+        let names = if expression {
+            None
+        } else {
+            get_attrib(heap, interner, object, "names")
+        };
+        let mut out = coercion::scalar_items(heap, object, names.is_some())?;
+        let required = positions
+            .iter()
+            .max()
+            .map_or(0, |m| m + 1)
+            .max(minimum_length);
+        let name_bytes = if names.is_some() {
+            size_of::<r_core::intern::InternedStr>()
+        } else {
+            0
+        };
+        grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
+        if let Some(RObject::List(items) | RObject::Expression(items)) = heap.object(value) {
+            for (pos, item) in positions.iter().zip(items.iter().cycle()) {
+                out[*pos] = *item;
+            }
+        }
+        if expression {
+            return Ok(heap.alloc(RObject::Expression(out)));
+        }
+        let result = heap.alloc(RObject::List(out));
+        if let Some(mut names) = names {
+            if let Some(RObject::String(entries)) = heap.object(names)
+                && entries.len() < required
+            {
+                let mut entries = entries.clone();
+                grow_replacement(heap, &mut entries, required, interner.intern_string(""), 0)?;
+                names = heap.alloc(RObject::String(entries));
+            }
+            return copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from);
+        }
+        return Ok(result);
     }
 
     // GNU's attribute fidelity exactly: replacement preserves the
@@ -2577,7 +2697,7 @@ fn subset_replace_core(
             return Ok(result);
         }
         let elements: Vec<ValueId> = match heap.object(value) {
-            Some(RObject::List(items)) => items.clone(),
+            Some(RObject::List(items) | RObject::Expression(items)) => items.clone(),
             _ => {
                 let vlen = vector_length(heap, value).unwrap_or(0);
                 if vlen == 0 {
@@ -2698,102 +2818,27 @@ fn subset_replace_core(
             return Ok(result);
         }
     }
-    // GNU promotes an atomic vector to a list when subassigned with a list
-    // value (e.g. `names(x)[1:2] <- lapply(...)`), EXCEPT a 0-length atomic
-    // target with a 0-length list/expression replacement stays atomic.
-    if let Some(RObject::List(items)) = heap.object(value).cloned()
-        && let Some(len) = vector_length(heap, object)
-        && !matches!(heap.object(object), Some(RObject::List(_)))
-    {
-        if items.is_empty() && len == 0 {
-            return Ok(object);
-        }
-        let mut out = Vec::with_capacity(len);
-        for i in 0..len {
-            out.push(
-                extract_elements(heap, interner, object, &[i])
-                    .map_err(|_e| EvalError::TypeError("element extract"))?,
-            );
-        }
-        let required = positions
-            .iter()
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0)
-            .max(minimum_length);
-        grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
-        if !items.is_empty() {
-            for (n, pos) in positions.iter().enumerate() {
-                out[*pos] = items[n % items.len()];
-            }
-        }
-        let result = heap.alloc(RObject::List(out));
-        if let Some(entries) = &source_name_entries {
-            let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            grow_replacement(
-                heap,
-                &mut name_texts,
-                required,
-                interner.intern_string(""),
-                0,
-            )?;
-            let names_vec = heap.alloc(RObject::String(name_texts));
-            return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(RSignal::from);
-        }
-        return Ok(result);
-    }
-    // GNU promotes an atomic vector to an expression when subassigned with an
-    // expression value (e.g. `e <- 1:10; e[2] <- expression(e)`), EXCEPT a
-    // 0-length atomic target with a 0-length expression stays atomic.
-    if let Some(RObject::Expression(items)) = heap.object(value).cloned()
-        && let Some(len) = vector_length(heap, object)
-        && !matches!(heap.object(object), Some(RObject::Expression(_)))
-    {
-        if items.is_empty() && len == 0 {
-            return Ok(object);
-        }
-        let mut out = Vec::with_capacity(len);
-        for i in 0..len {
-            out.push(
-                extract_elements(heap, interner, object, &[i])
-                    .map_err(|_e| EvalError::TypeError("element extract"))?,
-            );
-        }
-        let required = positions
-            .iter()
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0)
-            .max(minimum_length);
-        grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
-        if !items.is_empty() {
-            for (n, pos) in positions.iter().enumerate() {
-                out[*pos] = items[n % items.len()];
-            }
-        }
-        let result = heap.alloc(RObject::Expression(out));
-        if let Some(entries) = &source_name_entries {
-            let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            grow_replacement(
-                heap,
-                &mut name_texts,
-                required,
-                interner.intern_string(""),
-                0,
-            )?;
-            let names_vec = heap.alloc(RObject::String(name_texts));
-            return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(RSignal::from);
-        }
-        return Ok(result);
-    }
     // Atomic vectors cannot store a NULL element. Once a genuine position
     // was selected, GNU reports the zero-length replacement rather than
     // the type-promotion fallback.
     if value == ValueId::NIL && !positions.is_empty() {
         return Err(EvalError::TypeError("replacement has length zero").into());
     }
-    // Integer object with real value: GNU widens the whole vector to real.
-    Err(EvalError::TypeError("replacement type mismatch").into())
+    incompatible_assignment(heap, object, value)
+}
+
+fn assignment_type(heap: &Heap, id: ValueId) -> &'static str {
+    match heap.object(id) {
+        Some(RObject::Primitive(op)) if op.is_special() => "special",
+        _ => types::type_name(heap, id),
+    }
+}
+
+fn incompatible_assignment(heap: &Heap, object: ValueId, value: ValueId) -> EvalResult {
+    Err(EvalError::Condition(format!(
+        "incompatible types (from {} to {}) in subassignment type fix",
+        assignment_type(heap, object),
+        assignment_type(heap, value)
+    ))
+    .into())
 }

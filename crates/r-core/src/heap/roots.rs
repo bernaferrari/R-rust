@@ -42,12 +42,16 @@ impl Heap {
         self.eval.opaque_primitive_depth.get() > 0
     }
 
+    pub(crate) fn sole_opaque_primitive(&self) -> bool {
+        self.eval.opaque_primitive_depth.get() == 1
+    }
+
     /// Commit a same-shape numeric array replacement into the old slot
     /// when the write has detached it from every observable root. Only
     /// the assignment itself may be opaque: an enclosing primitive could
     /// still be holding the old value in an untraced local.
     pub fn reuse_detached_array(&mut self, old: ValueId, new: ValueId, result: ValueId) -> bool {
-        if old == new || self.eval.opaque_primitive_depth.get() != 1 {
+        if old == new || !self.sole_opaque_primitive() {
             return false;
         }
         let (Some(before), Some(after)) = (self.get(old), self.get(new)) else {

@@ -248,13 +248,26 @@ pub(super) fn namespace_member(
     };
     match binding {
         Some(binding) => force_if_promise(heap, interner, binding.value),
-        None if allow_private => {
-            Err(EvalError::Condition(format!("object '{member}' not found")).into())
+        // Base has no export indirection. Missing base and private
+        // bindings signal an ordinary lookup error in the active closure.
+        None if allow_private || pkg_name == "base" => {
+            let call = r_core::apply::condition_call(heap, interner);
+            let call = if call == ValueId::NIL {
+                ValueId::NO_CALL
+            } else {
+                call
+            };
+            r_core::eval::set_error_call(heap, interner, call);
+            Err(EvalError::UnboundVariable(member).into())
         }
-        None => Err(EvalError::Condition(format!(
-            "'{member}' is not an exported object from 'namespace:{pkg_name}'"
-        ))
-        .into()),
+        None => {
+            // A failed public export lookup uses GNU errorcall(NULL).
+            r_core::eval::set_error_call(heap, interner, ValueId::NO_CALL);
+            Err(EvalError::Condition(format!(
+                "'{member}' is not an exported object from 'namespace:{pkg_name}'"
+            ))
+            .into())
+        }
     }
 }
 

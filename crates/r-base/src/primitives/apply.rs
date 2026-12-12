@@ -616,8 +616,20 @@ fn mapply_input_length(
     caller_env: ValueId,
     roots: &r_core::roots::RootFrame,
 ) -> Result<usize, RSignal> {
+    // do_mapply measures already evaluated data. Calls and symbols are
+    // values here, including when a class requests length dispatch.
+    if get_attrib(heap, interner, value, "class").is_none()
+        && !heap.get(value).is_some_and(|slot| slot.flags.s4)
+    {
+        return vectors::storage_length(heap, value);
+    }
+    let argument = heap.alloc(RObject::Promise {
+        expr: value,
+        env: caller_env,
+        value,
+    });
     let length_args = heap.alloc(RObject::Pairlist {
-        car: value,
+        car: argument,
         cdr: ValueId::NIL,
         tag: ValueId::NIL,
     });
@@ -661,147 +673,112 @@ fn bracket2_call(
     })
 }
 
-/// mapply(f, ..., SIMPLIFY) — GNU's parallel map exactly: arguments
-/// recycle to the longest, f applies positionally, and simplification
-/// follows sapply's rule. USE.NAMES rides the first argument's names
-/// in the full implementation; the core composition first.
+/// Build argument tags from the names carried on dots or MoreArgs.
+fn mapply_tag(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    names: Option<ValueId>,
+    index: usize,
+    caller_env: ValueId,
+) -> EvalResult {
+    let label = match names.and_then(|id| heap.object(id)) {
+        Some(RObject::String(labels)) => labels.get(index).copied(),
+        _ => None,
+    };
+    if let Some(label) = label.filter(|&s| !interner.string_bytes(s).is_empty()) {
+        let sym = attributes::install_tag(heap, interner, label, caller_env)?;
+        Ok(evaluation::name_sym_obj(heap, interner, sym))
+    } else {
+        Ok(ValueId::NIL)
+    }
+}
+
+/// GNU do_mapply receives the matched function, list of varying arguments
+/// and constants. The wrapper owns matching, naming and simplification.
 pub fn mapply_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Manual positional walk — the trailing SIMPLIFY/USE.NAMES are
-    // named-only exactly as GNU's signature.
     let roots = heap.eval.eval_roots.frame();
-    let mut fun = None;
-    let mut tags = Vec::new();
-    let mut extra = Vec::new();
-    let mut positional: Vec<ValueId> = Vec::new();
-    let mut simplify = true;
-    let mut use_names = true;
-    let mut cursor = args;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tag_name = if tag == ValueId::NIL {
-            String::new()
-        } else {
-            match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-                _ => String::new(),
-            }
-        };
-        let value = eval(heap, interner, car, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
-        roots.protect(value);
-        match tag_name.as_str() {
-            "SIMPLIFY" => {
-                simplify = match heap.object(value) {
-                    Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
-                        values.first().is_some_and(|x| *x != 0)
-                    }
-                    _ => true,
-                };
-            }
-            "USE.NAMES" => {
-                use_names = match heap.object(value) {
-                    Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
-                        values.first().is_some_and(|x| *x != 0)
-                    }
-                    _ => true,
-                };
-            }
-            "FUN" => {
-                fun = Some(value);
-            }
-            "MoreArgs" if value != ValueId::NIL => {
-                let Some(RObject::List(items)) = heap.object(value).cloned() else {
-                    return Err(EvalError::TypeError("'MoreArgs' must be a list").into());
-                };
-                let names = get_attrib(heap, interner, value, "names")
-                    .map(|n| string_vec(heap, interner, n))
-                    .unwrap_or_default();
-                for (i, item) in items.into_iter().enumerate() {
-                    let tag = names
-                        .get(i)
-                        .filter(|n| !n.is_empty())
-                        .map(|n| {
-                            let s = interner.intern_symbol(n);
-                            evaluation::name_sym_obj(heap, interner, s)
-                        })
-                        .unwrap_or(ValueId::NIL);
-                    roots.protect(tag);
-                    extra.push((item, tag));
-                }
-            }
-            "MoreArgs" => {}
-            _ => {
-                positional.push(value);
-                tags.push(tag);
-            }
-        }
-        cursor = next;
-    }
-    let fun = match fun {
-        Some(fun) => fun,
-        None if !positional.is_empty() => {
-            tags.remove(0);
-            positional.remove(0)
-        }
-        _ => return Err(EvalError::TypeError("argument 'FUN' is missing").into()),
+    let operands = eval_args_rooted(heap, interner, args, caller_env, 3, &roots)?;
+    let fun = operands[0];
+    let dots = match heap.object(operands[1]) {
+        Some(RObject::List(_)) => operands[1],
+        _ => roots.protect(coercion::as_list_value(heap, interner, operands[1])?),
     };
-    // GNU's mapply closure applies match.fun before entering its internal
-    // parallel-map lattice.  Character callbacks therefore resolve through
-    // the caller's enclosure chain here, skipping non-function bindings
-    // exactly as findFun arranges; without this, the string itself became
-    // the language head and the eventual application failed as a
-    // non-function call.
-    let fun = r_core::apply::resolve_apply_function(heap, interner, fun, caller_env)?;
-    roots.protect(fun);
-    if positional.is_empty() {
-        return Ok(heap.alloc(RObject::List(Vec::new())));
-    }
-    // do_mapply runs inside base's mapply closure frame: dots is local to
-    // that frame, while the base namespace (and then the caller-visible
-    // search lattice through GNU's method lookup) remains the enclosure.
-    // A small environment with the same shape lets the synthetic
-    // dots[[j]][[i]] expressions carry GNU's substitution surface instead
-    // of expanding every input before the first callback.
-    let base_home = heap
-        .packages
-        .base_namespace_id
-        .or(heap.packages.base_env_id)
-        .unwrap_or(caller_env);
-    let mapply_env = roots.protect(r_core::env::new_environment(heap, base_home));
-    let dots = roots.protect(heap.alloc(RObject::List(positional.clone())));
+    let value = operands[2];
+    let count = vector_length(heap, dots).unwrap_or(0);
+    let names = get_attrib(heap, interner, dots, "names");
     let dots_sym = interner.intern_symbol("dots");
-    let _ = r_core::env::define(heap, mapply_env, dots_sym, dots);
     let dots_expr = roots.protect(evaluation::name_sym_obj(heap, interner, dots_sym));
 
-    let mut lengths = Vec::with_capacity(positional.len());
+    // Keep the parallel metadata and per-call argument buffers charged
+    // while callbacks can re-enter the evaluator.
+    let _metadata = heap.reserve_diagnostic(
+        count.saturating_mul(2 * size_of::<usize>() + 4 * size_of::<ValueId>()),
+    )?;
+    let mut tags = Vec::with_capacity(count);
+    let mut lengths = Vec::with_capacity(count);
     let mut longest = 0usize;
     let mut zero = false;
-    for value in &positional {
-        let length = mapply_input_length(heap, interner, *value, mapply_env, &roots)?;
+    for i in 0..count {
+        let item = match heap.object(dots) {
+            Some(RObject::List(items)) => items.get(i).copied(),
+            _ => None,
+        }
+        .ok_or(EvalError::TypeError("invalid varying arguments"))?;
+        let length = mapply_input_length(heap, interner, item, caller_env, &roots)?;
         lengths.push(length);
         zero |= length == 0;
         longest = longest.max(length);
         if zero && longest != 0 {
-            // No FUN calls, but the R wrapper still assigns names.
-            longest = 0;
-            break;
+            return Ok(heap.alloc(RObject::List(Vec::new())));
         }
+        tags.push(roots.protect(mapply_tag(heap, interner, names, i, caller_env)?));
     }
 
+    // GNU do_mapply returns on mixed zero and nonzero lengths before
+    // checking MoreArgs. Only vector lists contribute constant arguments;
+    // pairlists and calls pass the type check without extending the call.
+    let mut extra = Vec::new();
+    let _constants;
+    if value != ValueId::NIL {
+        let count = match heap.object(value) {
+            Some(RObject::List(items) | RObject::Expression(items)) => items.len(),
+            Some(RObject::Pairlist { .. } | RObject::Language { .. } | RObject::Nil) => 0,
+            _ => {
+                return Err(EvalError::TypeError(
+                    "argument 'MoreArgs' of 'mapply' is not a list or pairlist",
+                )
+                .into());
+            }
+        };
+        _constants =
+            heap.reserve_diagnostic(count.saturating_mul(2 * size_of::<(ValueId, ValueId)>()))?;
+        extra
+            .try_reserve_exact(count)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        let names = get_attrib(heap, interner, value, "names");
+        for i in 0..count {
+            let item = match heap.object(value) {
+                Some(RObject::List(items) | RObject::Expression(items)) => items.get(i).copied(),
+                _ => None,
+            }
+            .ok_or(EvalError::TypeError("invalid 'MoreArgs'"))?;
+            let tag = roots.protect(mapply_tag(heap, interner, names, i, caller_env)?);
+            extra.push((item, tag));
+        }
+    }
     let real_indices = longest > i32::MAX as usize;
-    let mut counters = vec![0usize; positional.len()];
-    let mut results = Vec::with_capacity(longest);
+    let mut counters = vec![0usize; count];
+    heap.check_allocation(longest, size_of::<ValueId>())?;
+    let mut results = Vec::new();
+    results
+        .try_reserve_exact(longest)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    let workspace = heap.reserve_diagnostic(results.capacity() * size_of::<ValueId>())?;
     for _ in 0..longest {
         for (counter, length) in counters.iter_mut().zip(&lengths) {
             *counter += 1;
@@ -811,8 +788,8 @@ pub fn mapply_primitive(
         }
 
         let iteration_roots = heap.eval.eval_roots.frame();
-        let mut cells: Vec<(ValueId, ValueId)> = Vec::with_capacity(positional.len() + extra.len());
-        let mut varying_promises = Vec::with_capacity(positional.len());
+        let mut cells: Vec<(ValueId, ValueId)> = Vec::with_capacity(count + extra.len());
+        let mut varying_promises = Vec::with_capacity(count);
         for (position, (&counter, &tag)) in counters.iter().zip(&tags).enumerate() {
             let varying_index = heap.alloc(RObject::Integer(vec![position as i32 + 1]));
             let element_index = if real_indices {
@@ -822,7 +799,7 @@ pub fn mapply_primitive(
             };
             let varying = bracket2_call(heap, interner, dots_expr, varying_index);
             let element = bracket2_call(heap, interner, varying, element_index);
-            let promise = r_core::eval::new_promise(heap, element, mapply_env);
+            let promise = r_core::eval::new_promise(heap, element, caller_env);
             iteration_roots.protect(promise);
             varying_promises.push(promise);
             cells.push((promise, tag));
@@ -852,7 +829,7 @@ pub fn mapply_primitive(
         for promise in &varying_promises {
             force_if_promise(heap, interner, *promise)?;
         }
-        let applied = eval(heap, interner, call, mapply_env)?;
+        let applied = eval(heap, interner, call, caller_env)?;
         let value = force_if_promise(heap, interner, applied)?;
         roots.protect(value);
         results.push(value);
@@ -863,97 +840,15 @@ pub fn mapply_primitive(
             .zip(&counters)
             .any(|(length, counter)| counter != length)
     {
-        signal_warning_with_call(
+        signal_warning(
             heap,
             interner,
             "longer argument not a multiple of length of shorter",
-            mapply_env,
-            heap.eval.primitive_call,
+            caller_env,
         )?;
     }
-    let result_count = results.len();
-    let result = if simplify {
-        simplify_sapply(heap, interner, results)?
-    } else {
-        heap.alloc(RObject::List(results))
-    };
-    if !use_names {
-        return Ok(result);
-    }
-    // GNU mapply reads names(dots[[1L]]) after the last call to FUN.
-    // Only an unnamed character argument provides implicit labels. In
-    // particular a zero-length answer receives character(0), not NULL.
-    roots.protect(result);
-    let source = positional[0];
-    let index = heap.alloc(RObject::Integer(vec![1]));
-    let first = bracket2_call(heap, interner, dots_expr, index);
-    let names_args = roots.protect(heap.alloc(RObject::Pairlist {
-        car: first,
-        cdr: ValueId::NIL,
-        tag: ValueId::NIL,
-    }));
-    let mut names = attributes::names_primitive(heap, interner, names_args, mapply_env)?;
-    if names == ValueId::NIL {
-        if !matches!(heap.object(source), Some(RObject::String(_))) {
-            return Ok(result);
-        }
-        names = if result_count == 0 {
-            heap.alloc(RObject::String(Vec::new()))
-        } else {
-            source
-        };
-    }
-    roots.protect(names);
-    let names = attributes::pad_or_check_names(heap, interner, names, result_count)?;
-    if get_attrib(heap, interner, result, "dim").is_some() {
-        let dimnames = heap.alloc(RObject::List(vec![ValueId::NIL, names]));
-        return copy_with_attrib(heap, interner, result, "dimnames", dimnames)
-            .map_err(RSignal::from);
-    }
-    copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
-}
-
-/// Map(f, ...) — GNU's mapply without simplification exactly: the
-/// list-shaped answer every time.
-pub fn map_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // Compose over mapply's machinery by evaluating mapply with
-    // SIMPLIFY=FALSE — rewrapping the argument chain with the two extra
-    // tagged nodes exactly as GNU's Map definition does in R code.
-    let mut chain = args;
-    let mut nodes: Vec<(ValueId, ValueId)> = Vec::new();
-    for _ in 0..100_000 {
-        if chain == ValueId::NIL {
-            break;
-        }
-        match heap.object(chain) {
-            Some(RObject::Pairlist { car, cdr, tag }) => {
-                nodes.push((*car, *tag));
-                chain = *cdr;
-            }
-            _ => break,
-        }
-    }
-    let false_val = heap.alloc(RObject::Logical(vec![0]));
-    let simplify_tag = heap.alloc(RObject::Symbol {
-        name: interner.intern_symbol("SIMPLIFY"),
-        value: ValueId::UNBOUND,
-        internal: ValueId::UNBOUND,
-    });
-    nodes.push((false_val, simplify_tag));
-    let mut rebuilt = ValueId::NIL;
-    for (car, tag) in nodes.into_iter().rev() {
-        rebuilt = heap.alloc(RObject::Pairlist {
-            car,
-            cdr: rebuilt,
-            tag,
-        });
-    }
-    mapply_primitive(heap, interner, rebuilt, caller_env)
+    drop(workspace);
+    Ok(heap.alloc(RObject::List(results)))
 }
 
 /// Negate(f) — GNU's function-transformer exactly: a closure whose body
@@ -1619,55 +1514,26 @@ pub(super) fn vapply_builtin(
     // the template's type, and the results always combine into a
     // template-typed vector — GNU's type-safe apply exactly.
     let roots = heap.eval.eval_roots.frame();
-    let [x, fun, template, dots, names] = r_core::eval::match_fixed_arguments(
-        heap,
-        interner,
-        args,
-        ["X", "FUN", "FUN.VALUE", "...", "USE.NAMES"],
-    )?;
-    let mut cursor = roots.protect(dots.unwrap_or(ValueId::NIL));
-    let force = |heap: &mut Heap,
-                 interner: &mut SymbolInterner,
-                 expr: Option<ValueId>,
-                 name: &str|
-     -> EvalResult {
-        let expr = expr.ok_or_else(|| {
-            EvalError::Condition(format!("argument \"{name}\" is missing, with no default"))
-        })?;
-        let evaluated = eval(heap, interner, expr, caller_env)?;
-        let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
-        r_core::prim::materialize_operand(heap, value)
+    roots.protect(args);
+    let actuals = raw_args(heap, args);
+    let [input, fun, template, names] = actuals.as_slice() else {
+        return Err(EvalError::TypeError("invalid vapply arguments").into());
     };
-    let fun = force(heap, interner, fun, "FUN")?;
-    let fun = roots.protect(r_core::apply::resolve_apply_function(
-        heap, interner, fun, caller_env,
-    )?);
-    let x = force(heap, interner, x, "X")?;
-    let x = roots.protect(r_core::apply::apply_input(heap, interner, x)?);
-    let template = force(heap, interner, template, "FUN.VALUE")?;
-    let use_names = if names.is_some() {
-        let value = force(heap, interner, names, "USE.NAMES")?;
-        match coercion::scalar_as_logical(heap, interner, value) {
-            r_core::object::NA_INTEGER => {
-                return Err(EvalError::TypeError("invalid 'USE.NAMES' value").into());
-            }
-            i => i != 0,
+    let (mut driver, count) =
+        r_core::apply::ApplyLoop::prepare(heap, interner, *input, *fun, caller_env, &roots)?;
+    let x = driver.source();
+    let template = eval(heap, interner, *template, caller_env)?;
+    let template = roots.protect(force_if_promise(heap, interner, template)?);
+    materialize_operand(heap, template)?;
+    let names = eval(heap, interner, *names, caller_env)?;
+    let names = roots.protect(force_if_promise(heap, interner, names)?);
+    materialize_operand(heap, names)?;
+    let use_names = match coercion::scalar_as_logical(heap, interner, names) {
+        r_core::object::NA_INTEGER => {
+            return Err(EvalError::TypeError("invalid 'USE.NAMES' value").into());
         }
-    } else {
-        true
+        i => i != 0,
     };
-    // Share extra promises across callbacks without forcing unused arguments.
-    let mut extras = Vec::new();
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let lazy = if matches!(heap.object(car), Some(RObject::Promise { .. })) {
-            car
-        } else {
-            r_core::eval::new_promise(heap, car, caller_env)
-        };
-        extras.push((roots.protect(lazy), tag));
-        cursor = cdr;
-    }
-    let (mut plan, count) = r_core::apply::ApplyElements::prepare(heap, interner, x, &roots)?;
     let template_len = heap
         .object(template)
         .and_then(r_core::altrep::vector_len)
@@ -1691,11 +1557,14 @@ pub(super) fn vapply_builtin(
     } else {
         None
     };
+    driver.bind_vapply_index(heap, &roots)?;
     for pos in 0..count {
-        let element = plan.extract(heap, interner, pos)?;
-        let result = roots.protect(apply_fun_to_extra(
-            heap, interner, fun, element, &extras, caller_env,
-        )?);
+        let result = driver.apply(heap, interner, pos)?;
+        // Atomic values are copied before the next callback. Keep list
+        // elements and names alive while later callbacks can collect.
+        if matches!(output, RObject::List(_)) {
+            roots.protect(result);
+        }
         let len = match heap.object(result) {
             Some(RObject::Nil) => 0,
             Some(RObject::Pairlist { .. }) => raw_args(heap, result).len(),
@@ -1720,7 +1589,7 @@ pub(super) fn vapply_builtin(
             .into());
         }
         if pos == 0 && use_names && rows.is_none() {
-            rows = get_attrib(heap, interner, value, rows_attr);
+            rows = get_attrib(heap, interner, value, rows_attr).map(|id| roots.protect(id));
         }
     }
     let cols = if use_names {

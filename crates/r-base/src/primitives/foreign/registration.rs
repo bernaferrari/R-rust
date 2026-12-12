@@ -156,6 +156,14 @@ fn trim_buffers(
     Ok(keep)
 }
 
+// dotcode.c uses errorcall for call shape, address and arity. Argument
+// evaluation and PACKAGE validation keep their own diagnostic context.
+fn registration_error(heap: &mut Heap, interner: &SymbolInterner, error: RSignal) -> RSignal {
+    let call = heap.eval.primitive_call;
+    r_core::eval::set_error_call(heap, interner, call);
+    error
+}
+
 // Resolve the first expression exactly once. Pass the authenticated address
 // itself to adapters, never the list that user code can mutate while forcing
 // a later argument.
@@ -168,10 +176,14 @@ pub(super) fn invoke(
     dispatch: impl FnOnce(&mut Heap, &mut SymbolInterner, ValueId) -> EvalResult,
 ) -> EvalResult {
     let Some((expr, rest, tag)) = pairlist_parts(heap, args) else {
-        return Err(EvalError::TypeError("'.NAME' is missing").into());
+        return Err(registration_error(
+            heap,
+            interner,
+            EvalError::TypeError("'.NAME' is missing").into(),
+        ));
     };
     if expr == ValueId::MISSING {
-        return Err(empty_argument(1));
+        return Err(registration_error(heap, interner, empty_argument(1)));
     }
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
@@ -183,12 +195,20 @@ pub(super) fn invoke(
         // GNU evaluates actuals from left to right before check1arg2.
         for (index, (expr, _)) in tagged.iter().enumerate() {
             if *expr == ValueId::MISSING {
-                return Err(empty_argument(index + 2));
+                return Err(registration_error(
+                    heap,
+                    interner,
+                    empty_argument(index + 2),
+                ));
             }
             let v = eval(heap, interner, *expr, caller_env)?;
             roots.protect(force_if_promise(heap, interner, v)?);
         }
-        return Err(EvalError::TypeError("the first argument should not be named").into());
+        return Err(registration_error(
+            heap,
+            interner,
+            EvalError::TypeError("the first argument should not be named").into(),
+        ));
     }
     let address = match heap.object(first) {
         Some(RObject::List(items)) => items.get(1).copied().unwrap_or(ValueId::NIL),
@@ -244,7 +264,8 @@ pub(super) fn invoke(
             trim_package(heap, interner, &mut evaluated, caller_env)?;
             evaluated.len()
         };
-        check_registration(heap, address, interface, actual)?;
+        check_registration(heap, address, interface, actual)
+            .map_err(|error| registration_error(heap, interner, error))?;
         rest = ValueId::NIL;
         for (expr, tag, value) in evaluated.into_iter().rev() {
             let car = heap.alloc(RObject::Promise {

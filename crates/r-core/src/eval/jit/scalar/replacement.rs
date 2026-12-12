@@ -10,6 +10,88 @@ use crate::intern::{SymId, SymbolInterner};
 use crate::object::RObject;
 use crate::primitive_ids as ids;
 
+/// A direct global write with a literal index can bypass the full setter
+/// only when no other reachable edge can observe the change. All checks
+/// precede the write. A miss leaves the ordinary evaluator in charge.
+pub fn write_global_scalar(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    frame: ValueId,
+    lhs: ValueId,
+    rhs: ValueId,
+) -> Option<()> {
+    if Some(frame) != heap.packages.global_env_id
+        || !heap.sole_opaque_primitive()
+        || !heap.eval.contexts.is_empty()
+        || !heap.eval.loop_frames.is_empty()
+        || !heap.eval.jit.uses_base_dispatch(heap)
+        || heap.arena.gctorture_gap > 0
+        || heap.arena.gc_requested
+        || heap.limits.eval_depth + 6 > eval_depth_ceiling(heap)
+        || env::is_locked(heap, frame)
+        || env::lookup_in_frame(heap, frame, names.intern_symbol("*tmp*")).is_some()
+    {
+        return None;
+    }
+    let RObject::Language { car, cdr, .. } = heap.object(lhs)? else {
+        return None;
+    };
+    let [object, index] = operands(heap, *cdr)?;
+    let RObject::Symbol { name: getter, .. } = heap.object(*car)? else {
+        return None;
+    };
+    let (setter, id) = match names.symbol_name(*getter) {
+        "[" => ("[<-", ids::SUBSET_ASSIGN),
+        "[[" => ("[[<-", ids::SUBSET2_ASSIGN),
+        _ => return None,
+    };
+    if !has_primitive(heap, frame, names.intern_symbol(setter), id) {
+        return None;
+    }
+    let RObject::Symbol { name, .. } = heap.object(object)? else {
+        return None;
+    };
+    let name = *name;
+    let binding = env::lookup_in_frame(heap, frame, name)?;
+    if !ordinary(names, name) || binding.locked || binding.active || binding.omitted {
+        return None;
+    }
+    let old = binding.value;
+    for v in [old, rhs, index] {
+        let slot = heap.get(v)?;
+        if slot.attrib != ValueId::NIL || slot.flags.s4 {
+            return None;
+        }
+    }
+    let i = match heap.object(index)? {
+        RObject::Integer(v) if v.len() == 1 => usize::try_from(v[0]).ok()?.checked_sub(1)?,
+        RObject::Real(v) if v.len() == 1 && v[0].fract() == 0.0 => {
+            (v[0] as usize).checked_sub(1)?
+        }
+        _ => return None,
+    };
+    enum Scalar {
+        Int(i32),
+        Real(f64),
+    }
+    let value = match (heap.object(old)?, heap.object(rhs)?) {
+        (RObject::Integer(x), RObject::Integer(v)) if i < x.len() && v.len() == 1 => {
+            Scalar::Int(v[0])
+        }
+        (RObject::Real(x), RObject::Real(v)) if i < x.len() && v.len() == 1 => Scalar::Real(v[0]),
+        _ => return None,
+    };
+    if !crate::gc::detached_except(heap, old, rhs, Some((frame, name))) {
+        return None;
+    }
+    match (&mut heap.get_mut(old)?.body, value) {
+        (RObject::Integer(x), Scalar::Int(n)) => x[i] = n,
+        (RObject::Real(x), Scalar::Real(n)) => x[i] = n,
+        _ => return None,
+    }
+    Some(())
+}
+
 enum Input {
     Counter,
     Constant(i32),

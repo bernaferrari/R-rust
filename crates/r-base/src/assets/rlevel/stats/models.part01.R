@@ -56,9 +56,9 @@ model.matrix <- function(object, ...) UseMethod("model.matrix")
 ## constituent columns pairwise in that order, and column names assemble
 ## through the same indx decomposition the C naming loop arranges.
 .mm.build <- function(t, data) {
-    intrcept <- as.logical(attr(t, "intercept"))
+    intrcept <- as.logical(attr(t, "intercept"))[1L]
     if (is.na(intrcept)) intrcept <- FALSE
-    risponse <- as.logical(attr(t, "response"))
+    risponse <- as.logical(attr(t, "response"))[1L]
     if (is.na(risponse)) risponse <- FALSE
 
     factors <- attr(t, "factors")
@@ -66,14 +66,21 @@ model.matrix <- function(object, ...) UseMethod("model.matrix")
         nVar <- 1L
         nterms <- 0L
     } else {
+        if (!is.integer(factors) || !is.matrix(factors))
+            stop("invalid 'terms' argument")
         nVar <- nrow(factors)
         nterms <- ncol(factors)
+        if (!length(dimnames(factors)) ||
+            (nVar > intrcept && !is.character(rownames(factors))))
+            stop("invalid 'terms' argument")
     }
     vnames <- if (length(factors) > 0L) rownames(factors) else character(0)
 
-    vars <- as.list(data)
+    if (typeof(data) != "list" || length(data) < nVar)
+        stop("invalid model frame")
+    vars <- unclass(data)
     n <- NROW(vars[[1L]])
-    rnames <- row.names(data)
+    rnames <- attr(data, "row.names", exact = TRUE)
 
     ## Variable classification exactly as the C scan arranges — ordered
     ## and unordered factors carry their level counts, logicals code as
@@ -84,8 +91,13 @@ model.matrix <- function(object, ...) UseMethod("model.matrix")
     variable <- vector("list", nVar)
     for (i in seq_len(nVar)) {
         var_i <- vars[[i]]
+        ## model.c inspects numeric storage without dispatching is.numeric
+        ## or as.double on classed predictors. Preserve matrix dimensions.
+        if (is.object(var_i) && !is.factor(var_i) &&
+            typeof(var_i) %in% c("integer", "double"))
+            var_i <- unclass(var_i)
         if (NROW(var_i) != n)
-            stop(gettextf("variable lengths differ (found for variable %d)", i), domain = NA)
+            stop(gettextf("variable lengths differ (found for variable %d)", i - 1L), domain = NA)
         variable[[i]] <- var_i
         if (is.ordered(var_i)) {
             ordered[i] <- TRUE
@@ -101,8 +113,6 @@ model.matrix <- function(object, ...) UseMethod("model.matrix")
         } else if (is.logical(var_i)) {
             nlevs[i] <- 2L
             columns[i] <- ncol(var_i) %||% 1L
-        } else if (is.numeric(var_i)) {
-            columns[i] <- ncol(var_i) %||% 1L
         } else {
             columns[i] <- ncol(var_i) %||% 1L
         }
@@ -115,7 +125,8 @@ model.matrix <- function(object, ...) UseMethod("model.matrix")
         done <- FALSE
         for (j in seq_len(nterms)) {
             if (done) break
-            for (i in seq.int(if (risponse) 2L else 1L, nVar)) {
+            for (i in seq_len(nVar)) {
+                if (risponse && i == 1L) next
                 if (nlevs[i] > 1L && factors[i, j] > 0L) {
                     factors[i, j] <- 2L
                     done <- TRUE
@@ -355,8 +366,7 @@ model.matrix <- function(object, ...) UseMethod("model.matrix")
 
 # GNU's model.matrix.default exactly — the frame arrangement, character
 # conversion, contrast assignment, and contrasts.arg lattice exactly as
-# stats arranges, the design itself building through .mm.build exactly as
-# C_modelmatrix arranges.
+# stats arranges, delegating design construction to the registered routine.
 model.matrix.default <- function(object, data = environment(object),
                                  contrasts.arg = NULL, xlev = NULL, ...) {
     t <- if (missing(data)) terms(object) else terms(object, data = data)
@@ -406,7 +416,7 @@ model.matrix.default <- function(object, data = environment(object),
         isF <- FALSE
         data[["x"]] <- raw(nrow(data))
     }
-    ans <- .mm.build(t, data)
+    ans <- .External2(C_modelmatrix, t, data)
     if (any(isF))
         attr(ans, "contrasts") <- lapply(data[isF], attr, "contrasts")
     ans

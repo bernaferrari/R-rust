@@ -12,8 +12,9 @@ pub(super) fn metadata_operand(
     if expr == ValueId::MISSING {
         return Err(EvalError::Condition("argument 1 is empty".into()).into());
     }
-    let value = eval(heap, interner, expr, caller_env)?;
-    force_if_promise(heap, interner, value)
+    // Evaluation already forces a formal argument. An extracted call element
+    // can itself be a promise, whose type must remain observable.
+    eval(heap, interner, expr, caller_env)
 }
 
 /// GNU's cheap typeof predicates — direct type matches without method

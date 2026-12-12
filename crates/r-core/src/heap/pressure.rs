@@ -326,6 +326,26 @@ impl Heap {
             })
     }
 
+    /// A new statement can enter a primitive which must defer GC until
+    /// all its Rust-local operands are safe. When most slots survived the
+    /// last sweep, reserve extra headroom for such a burst. At or below
+    /// half capacity the ordinary half-free-space threshold still applies.
+    pub(crate) fn statement_node_pressure(&self) -> bool {
+        let Some(cap) = self.limits.node_cap else {
+            return false;
+        };
+        let allocated = self.arena.allocations_since_gc;
+        let survivors = self.live_count().saturating_sub(allocated);
+        let free = cap.saturating_sub(survivors);
+        if survivors <= free {
+            return false;
+        }
+        // Scale the allocation interval by the ratio of total to free
+        // slots. Retain the same floor as the ordinary pressure check.
+        let scale = cap / free.max(1);
+        allocated >= (free / 2 / scale.max(1)).max(1024)
+    }
+
     pub fn note_collection(&mut self, surviving: usize) {
         self.arena.allocations_since_gc = 0;
         self.arena.collection_count += 1;

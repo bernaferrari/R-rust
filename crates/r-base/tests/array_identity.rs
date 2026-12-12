@@ -43,3 +43,81 @@ stopifnot(identical(z[1,1], 3L))
         )
         .unwrap();
 }
+
+#[test]
+fn numeric_writes_preserve_private_identity_and_detach_aliases() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- numeric(5)
+a <- .Internal(address(x))
+stopifnot(typeof(a)=="externalptr",identical(a,.Internal(address(x))))
+x[2L] <- 3
+b <- .Internal(address(x))
+x[[3L]] <- 4
+stopifnot(identical(a,b), identical(b,.Internal(address(x))))
+alias <- x
+x[[3L]] <- 8
+stopifnot(!identical(b,.Internal(address(x))), identical(alias,c(0,3,4,0,0)))
+x <- c(1,2)
+x[{z <- x;1L}] <- 4
+stopifnot(identical(z,c(1,2)))
+x <- c(1,2)
+stopifnot(identical(c(x, {x[1L] <- 9; x}),c(1,2,9,2)))
+x <- c(1L,2L)
+a <- .Internal(address(x))
+x[[1L]] <- 9L
+stopifnot(identical(a,.Internal(address(x))))
+x[3L] <- 2L
+stopifnot(!identical(a,.Internal(address(x))))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn scalar_writes_keep_nested_references_locks_and_custom_setters() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- c(1,2,3)
+alias <- list(list(x))
+x[2L] <- 4
+stopifnot(identical(alias[[1]][[1]], c(1,2,3)))
+x <- c(1,2,3)
+f <- local({saved <- x; function() saved})
+x[[1]] <- 5
+stopifnot(identical(f(),c(1,2,3)))
+x <- c(1,2,3)
+x[1] <- { y <- x; 11 }
+stopifnot(identical(y,c(1,2,3)))
+x <- c(1,2,3)
+before <- x
+lockBinding("x",.GlobalEnv)
+stopifnot(inherits(try(x[2L] <- 99,silent=TRUE),"try-error"))
+unlockBinding("x",.GlobalEnv)
+stopifnot(identical(x,before))
+x <- c(1,2,3)
+called <- FALSE
+`[<-` <- function(x,i,value){called <<- TRUE; 5}
+x[1] <- 7
+rm(`[<-`)
+stopifnot(called,identical(x,5))
+x <- 1:2
+x[2] <- 4.5
+stopifnot(identical(x, c(1,4.5)))
+x <- c(5,6)
+stopifnot(identical((x[[1]] <- 4),4), identical(x,c(4,6)))
+x <- c(1,2)
+x[-1] <- 4
+stopifnot(identical(x,c(1,4)))
+x <- c(1,2)
+x[1.5] <- 8
+stopifnot(identical(x,c(8,2)))
+x <- c(1,2)
+x[[2]] <- x[1]
+stopifnot(identical(x,c(1,1)))
+"#,
+        )
+        .unwrap();
+}

@@ -130,7 +130,11 @@ pub fn return_form(
             let value = eval(heap, interner, parts[0], caller_env)?;
             force_if_promise(heap, interner, value)?
         }
-        _ => return Err(EvalError::TypeError("multi-argument returns are not permitted").into()),
+        _ => {
+            let call = heap.eval.primitive_call;
+            r_core::eval::set_error_call(heap, interner, call);
+            return Err(EvalError::TypeError("multi-argument returns are not permitted").into());
+        }
     };
     if !heap
         .eval
@@ -1526,88 +1530,116 @@ pub(super) fn missing_builtin(
     // that default supplies a promise, which may itself point to a missing
     // argument. Inspect the chain without forcing it.
     let raw = raw_args(heap, args);
+    let [first] = raw.as_slice() else {
+        return Err(EvalError::Condition(format!(
+            "{} arguments passed to 'missing' which requires 1",
+            raw.len()
+        ))
+        .into());
+    };
+    let sym = match heap.object(*first) {
+        Some(RObject::Symbol { name, .. }) => *name,
+        Some(RObject::String(values)) if values.len() == 1 => {
+            if interner.string_text(values[0]).is_empty() {
+                let call = r_core::apply::condition_call(heap, interner);
+                r_core::eval::set_error_call(heap, interner, call);
+                return Err(
+                    EvalError::TypeError("attempt to use zero-length variable name").into(),
+                );
+            }
+            interner.intern_native_symbol(values[0])
+        }
+        _ => return Err(EvalError::TypeError("invalid use of 'missing'").into()),
+    };
+    let dots = interner.intern_symbol("...");
+    let lookup = if r_core::eval::parse_dotdot_index(interner.symbol_name(sym)).is_some() {
+        dots
+    } else {
+        sym
+    };
+    if r_core::env::lookup_in_frame(heap, caller_env, lookup).is_none() {
+        let call = r_core::apply::condition_call(heap, interner);
+        r_core::eval::set_error_call(heap, interner, call);
+        return Err(EvalError::Condition(r_core::diagnostic::checked_message(
+            heap,
+            [
+                "'missing(",
+                interner.symbol_name(lookup),
+                ")' did not find an argument",
+            ],
+        )?)
+        .into());
+    }
     let mut missing = false;
-    if let Some(first) = raw.first()
-        && let Some(RObject::Symbol { name, .. }) = heap.object(*first)
-    {
-        let sym = *name;
-        let dots = interner.intern_symbol("...");
-        let mut frame = caller_env;
-        let mut name = sym;
-        let mut visited = std::collections::HashSet::new();
-        while visited.insert((frame, name)) {
-            let value = if let Some(index) =
-                r_core::eval::parse_dotdot_index(interner.symbol_name(name))
-                    .and_then(|n| n.checked_sub(1))
-            {
-                let Some(binding) = r_core::env::lookup_in_frame(heap, frame, dots) else {
-                    if (frame, name) == (caller_env, sym) {
-                        return Err(EvalError::Condition(
-                            "'missing(...)' did not find an argument".into(),
-                        )
-                        .into());
-                    }
-                    break;
-                };
-                let first = pairlist_parts(heap, binding.value);
-                std::iter::successors(first, |(_, tail, _)| pairlist_parts(heap, *tail))
-                    .nth(index)
-                    .map_or(ValueId::MISSING, |(argument, _, _)| argument)
-            } else if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) {
-                if binding.omitted && (frame, name) == (caller_env, sym) {
-                    missing = true;
-                    break;
-                }
-                binding.value
-            } else {
+    let mut frame = caller_env;
+    let mut name = sym;
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert((frame, name)) {
+        let value = if let Some(index) =
+            r_core::eval::parse_dotdot_index(interner.symbol_name(name))
+                .and_then(|n| n.checked_sub(1))
+        {
+            let Some(binding) = r_core::env::lookup_in_frame(heap, frame, dots) else {
                 break;
             };
-            // GNU's R_MissingArg lattice exactly — the empty-name
-            // symbol itself counting as missing wherever it lands,
-            // directly or inside an already-forced promise, exactly
-            // as methods::elNamed surfacing formals without defaults.
-            let value_is_missing = |value: ValueId| {
-                if value == ValueId::MISSING {
-                    return true;
-                }
-                if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
-                {
-                    return true;
-                }
-                if let Some(RObject::Promise { value: pval, .. }) = heap.object(value)
-                    && *pval != ValueId::UNBOUND
-                {
-                    return *pval == ValueId::MISSING
-                        || matches!(heap.object(*pval), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
-                }
-                false
-            };
-            if value_is_missing(value) {
+            let first = pairlist_parts(heap, binding.value);
+            std::iter::successors(first, |(_, tail, _)| pairlist_parts(heap, *tail))
+                .nth(index)
+                .map_or(ValueId::MISSING, |(argument, _, _)| argument)
+        } else if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) {
+            if binding.omitted && (frame, name) == (caller_env, sym) {
                 missing = true;
                 break;
             }
-            let Some(RObject::Promise { expr, env, value }) = heap.object(value) else {
-                break;
-            };
-            if *value != ValueId::UNBOUND {
-                break;
+            binding.value
+        } else {
+            break;
+        };
+        // GNU's R_MissingArg lattice exactly — the empty-name
+        // symbol itself counting as missing wherever it lands,
+        // directly or inside an already-forced promise, exactly
+        // as methods::elNamed surfacing formals without defaults.
+        let value_is_missing = |value: ValueId| {
+            if value == ValueId::MISSING {
+                return true;
             }
-            let Some(RObject::Symbol { name: next, .. }) = heap.object(*expr) else {
-                break;
-            };
-            frame = *env;
-            name = *next;
+            if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+            {
+                return true;
+            }
+            if let Some(RObject::Promise { value: pval, .. }) = heap.object(value)
+                && *pval != ValueId::UNBOUND
+            {
+                return *pval == ValueId::MISSING
+                    || matches!(heap.object(*pval), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
+            }
+            false
+        };
+        if value_is_missing(value) {
+            missing = true;
+            break;
         }
-        // GNU's missing(...) lattice exactly — TRUE exactly when
-        // the frame's dots pairlist carries no arguments.
-        if sym == dots {
-            // GNU's missing(...) exactly — the dots cells empty
-            // exactly as the frame arrangement arranges.
-            missing = match r_core::eval::dots_cells(heap, interner, caller_env) {
-                Some(cells) => cells.is_empty(),
-                None => true,
-            };
+        let Some(RObject::Promise { expr, env, value }) = heap.object(value) else {
+            break;
+        };
+        if *value != ValueId::UNBOUND {
+            break;
         }
+        let Some(RObject::Symbol { name: next, .. }) = heap.object(*expr) else {
+            break;
+        };
+        frame = *env;
+        name = *next;
+    }
+    // GNU's missing(...) lattice exactly — TRUE exactly when
+    // the frame's dots pairlist carries no arguments.
+    if sym == dots {
+        // GNU's missing(...) exactly — the dots cells empty
+        // exactly as the frame arrangement arranges.
+        missing = match r_core::eval::dots_cells(heap, interner, caller_env) {
+            Some(cells) => cells.is_empty(),
+            None => true,
+        };
     }
     Ok(heap.alloc(RObject::Logical(vec![missing as i32])))
 }

@@ -104,3 +104,95 @@ probe(6,seq(-1e100))
 probe(8,seq(by=NA_integer_,length.out=3))
 probe(8,seq(by=NA,length.out=3))
 probe(10,seq(NA_integer_))
+
+# reg-tests-1a: condition calls must survive forcing in another function.
+report <- function(e) {
+    print(conditionCall(e))
+    print(conditionMessage(e))
+}
+test <- 1:10
+tryCatch(test[2:4] <- ls, error=report)
+tryCatch(test[2:4] <- sum, error=report)
+tryCatch(test[2:4] <- quote, error=report)
+tryCatch(test[2:4] <- new.env(), error=report)
+stopifnot(identical(test,1:10), !exists("*tmp*", where=1))
+pass <- function(value) force(value)
+x <- matrix(1:4,2)
+withCallingHandlers({
+    print(pass(seq_len(dim(x))))
+    tryCatch(seq_len(integer()), error=report)
+    print(dim(pass(matrix(1:5,5,0))))
+    print(dim(pass(matrix(1:3,2,2))))
+}, warning=function(w) {
+    report(w)
+    invokeRestart("muffleWarning")
+})
+
+# First-element coercion and matrix recycling diagnostics.
+withCallingHandlers({
+    print(seq_len(c("2","bad")))
+    print(seq_len(3+1i))
+    tryCatch(seq_len("bad"), error=report)
+}, warning=function(w) {
+    print(conditionMessage(w))
+    invokeRestart("muffleWarning")
+})
+mat <- matrix(1:4, 2)
+tryCatch(mat[1,1] <- ls, error=report)
+tryCatch(mat[NA,1] <- ls, error=report)
+tryCatch(mat[1,1] <- integer(), error=report)
+tryCatch(mat[1,1] <- new.env(), error=report)
+ary <- array(1:8, c(2,2,2))
+tryCatch(ary[1,1,1] <- sum, error=report)
+stopifnot(identical(mat,matrix(1:4,2)), identical(ary,array(1:8,c(2,2,2))))
+
+# Even an empty selection must check replacement types.
+tryCatch(mat[FALSE,1] <- ls, error=report)
+tryCatch(ary[FALSE,1,1] <- ls, error=report)
+tryCatch(mat[FALSE] <- raw(), error=report)
+lst <- list(1L)
+tryCatch(lst[FALSE] <- sum, error=report)
+tryCatch(lst[FALSE] <- quote(a), error=report)
+tryCatch(lst[FALSE] <- new.env(), error=report)
+stopifnot(identical(mat,matrix(1:4,2)), identical(ary,array(1:8,c(2,2,2))), identical(lst,list(1L)))
+
+# SubassignTypeFix promotes atomic vectors even when no index is selected.
+for (rhs in list(list(), expression())) {
+    z <- numeric()
+    z[FALSE] <- rhs
+    stopifnot(identical(z, numeric()))
+}
+z <- numeric()
+z[FALSE] <- list(1L)
+stopifnot(identical(z, list(NULL)))
+z <- numeric()
+z[FALSE] <- expression(1L)
+stopifnot(identical(z, expression(NULL)))
+z <- structure(1:2, names=c("a", "b"), note="old")
+z[FALSE] <- list()
+stopifnot(identical(z, list(a=1L,b=2L)))
+z <- structure(1:2, names=c("a", "b"), note="old")
+z[FALSE] <- expression()
+stopifnot(identical(z, expression(1L,2L)))
+z <- matrix(1:4, 2)
+z[FALSE,1] <- list()
+stopifnot(identical(z, as.list(1:4)))
+z <- matrix(1:4, 2)
+z[1,1] <- list(9L)
+stopifnot(identical(z, list(9L,2L,3L,4L)))
+z <- 1:2
+z[c(FALSE,FALSE,FALSE)] <- list(1L)
+stopifnot(identical(z, list(1L,2L,NULL)))
+
+# Matrix and array writes reject expressions only after type promotion.
+z <- matrix(1:4, 2)
+tryCatch(z[1,1] <- expression(x), error=report)
+z[FALSE,1] <- expression(x)
+stopifnot(identical(z, expression(1L,2L,3L,4L)))
+dim(z) <- c(2L,2L,1L)
+tryCatch(z[1,1,1] <- list(1), error=report)
+tryCatch(z[1,1,1] <- expression(x), error=report)
+tryCatch(z[1,1,1] <- as.raw(1), error=report)
+z <- list(1,2)
+z[1:2] <- expression(a,b)
+stopifnot(identical(z,list(quote(a),quote(b))))

@@ -1301,7 +1301,11 @@ pub(super) fn as_list_builtin(
     as_list_value(heap, interner, operands[0])
 }
 
-fn as_list_value(heap: &mut Heap, interner: &mut SymbolInterner, v: ValueId) -> EvalResult {
+pub(super) fn as_list_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    v: ValueId,
+) -> EvalResult {
     if heap.is_dots(v) {
         return Err(
             EvalError::TypeError("cannot coerce type '...' to vector of type 'list'").into(),

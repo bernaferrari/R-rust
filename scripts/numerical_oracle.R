@@ -71,3 +71,15 @@ local({
         format(est$ar[1,2,2], digits = 15), format(est$ar[2,1,1], digits = 15),
         format(range(xpred), digits = 15), "\n")
 })
+
+# Studentized range. Separate log weights from the infinite-df integral.
+local({
+    df <- c(3, 10, 50, 200, 10000, 1e6)
+    cat("Tukey lgamma", sprintf("%.17g", lgamma(df / 2)), "\n")
+    for (n in c(2, 5, 15)) {
+        for (d in df) {
+            cat("Tukey p", n, d, sprintf("%.17g", ptukey(c(.2, 1, 3, 5, 8), n, d)), "\n")
+            cat("Tukey q", n, d, sprintf("%.17g", qtukey(c(.25, .5, .95, .99), n, d)), "\n")
+        }
+    }
+})

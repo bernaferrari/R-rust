@@ -127,6 +127,7 @@ datetime.part11.R
 stop.part02.R
 kronecker.R
 match.fun.R
+mapply.R
 sample.R
 funprog.R
 dataframe.R

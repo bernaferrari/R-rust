@@ -185,11 +185,18 @@ fn make_condition_with_message_id(
     let mut values = vec![message, call];
     if let Some((name, mode)) = lookup {
         fields.push("name");
-        values.push(heap.alloc(RObject::Symbol {
-            name: names.intern_symbol(name),
-            value: ValueId::NIL,
-            internal: ValueId::NIL,
-        }));
+        // Unlike a named absent formal, an evaluated empty operand
+        // carries a NULL name, not a symbol with an empty print name.
+        let symbol = if mode.is_none() && name.is_empty() {
+            ValueId::NIL
+        } else {
+            heap.alloc(RObject::Symbol {
+                name: names.intern_symbol(name),
+                value: ValueId::NIL,
+                internal: ValueId::NIL,
+            })
+        };
+        values.push(symbol);
         if let Some(mode) = mode {
             fields.push("mode");
             values.push(heap.alloc(RObject::String(vec![names.intern_string(mode)])));

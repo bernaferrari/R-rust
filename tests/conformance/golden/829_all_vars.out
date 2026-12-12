@@ -20,3 +20,18 @@ invalid: ERROR invalid 'rle' structure
 trim: "a\tb"
 descend: 15L
 no descend: ERROR found non-function '42'
+na-functions: c("x", "x")
+na-limit: character(0)
+negative-limit: character(0)
+na-unique: "x"
+controls: "x"
+coerced: c("f", "x")
+unique-limit: c("f", "g", "x", "y")
+internal: c("f", "x")
+arity: ERROR 1 argument passed to .Internal(all.names) which requires 4
+expression: c("f", "a", "g", "b", "h", "a")
+ordinary: character(0)
+pairlist: character(0)
+raw-empty: character(0)
+compact-limit: c("f", "x")
+compact-real: c("f", "x")

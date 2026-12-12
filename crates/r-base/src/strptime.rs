@@ -109,10 +109,21 @@ fn read_int(input: &[u8], pos: usize, max_digits: usize) -> Option<(i64, usize)>
 /// Scan one input string against the format exactly as glibc's directive
 /// loop arranges. None answers the all-NA row.
 fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
-    let inp = input.as_bytes();
-    let fmt = format.as_bytes();
+    if input == "\0NA" {
+        return None;
+    }
     let mut raw = Raw::default();
-    let mut ip = 0usize;
+    scan_fields(input.as_bytes(), format.as_bytes(), 0, &mut raw, warnings)?;
+    Some(raw)
+}
+
+fn scan_fields(
+    inp: &[u8],
+    fmt: &[u8],
+    mut ip: usize,
+    raw: &mut Raw,
+    warnings: &mut Vec<String>,
+) -> Option<usize> {
     let mut fp = 0usize;
     while fp < fmt.len() {
         let c = fmt[fp];
@@ -130,12 +141,21 @@ fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
                 if fp < fmt.len() && fmt[fp].is_ascii_digit() {
                     fp += 1;
                 }
-                scan_os_sec(inp, &mut ip, &mut raw);
+                scan_os_sec(inp, &mut ip, raw);
                 continue;
             }
             let d = fmt[fp];
             fp += 1;
+            if matches!(d, b'Y' | b'y' | b'm' | b'd' | b'e') {
+                while inp.get(ip) == Some(&b' ') {
+                    ip += 1;
+                }
+            }
             match d {
+                // Rstrptime.h expands %F as a fixed subformat, leaving
+                // the input cursor ready for any following directives.
+                b'F' => ip = scan_fields(inp, b"%Y-%m-%d", ip, raw, warnings)?,
+
                 b'%' => {
                     if ip >= inp.len() || inp[ip] != b'%' {
                         return None;
@@ -145,9 +165,6 @@ fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
                 b'Y' => {
                     // Rstrptime.h reads at most four year digits, including
                     // in separator-free dates such as %Y%m%d.
-                    while inp.get(ip) == Some(&b' ') {
-                        ip += 1;
-                    }
                     let (v, n) = read_int(inp, ip, 4)?;
                     raw.year = Some(v);
                     ip += n;
@@ -164,9 +181,6 @@ fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
                     ip += n;
                 }
                 b'd' | b'e' => {
-                    if d == b'e' && ip < inp.len() && inp[ip] == b' ' {
-                        ip += 1;
-                    }
                     let (v, n) = read_int(inp, ip, 2)?;
                     raw.mday = Some(v);
                     ip += n;
@@ -187,7 +201,7 @@ fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
                     ip += 1;
                     raw.hour = Some(hour);
                     raw.min = Some(minute);
-                    scan_sec(inp, &mut ip, &mut raw, None)?;
+                    scan_sec(inp, &mut ip, raw, None)?;
                 }
                 b'H' => {
                     let (v, n) = read_int(inp, ip, 2)?;
@@ -200,7 +214,7 @@ fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
                     ip += n;
                 }
                 b'S' => {
-                    scan_sec(inp, &mut ip, &mut raw, None)?;
+                    scan_sec(inp, &mut ip, raw, None)?;
                 }
                 b'w' => {
                     let (v, n) = read_int(inp, ip, 1)?;
@@ -319,7 +333,7 @@ fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
     // than failing when input remains after the final directive. R's
     // strptime/as.Date lattice ignores that trailing suffix, so a date
     // prefix followed by a time or other bytes still parses its date.
-    Some(raw)
+    Some(ip)
 }
 
 /// Seconds scanning with fraction exactly as %OS arranges — the bare "Inf"
@@ -497,11 +511,8 @@ const NA_I: i64 = i64::MIN;
 // payload exactly as the bit lattice arranges, NaN remaining distinct.
 const NA_F: f64 = f64::from_bits(r_core::object::NA_REAL_BITS);
 
-/// Reconcile one row exactly as GNU's post-scan logic arranges: range
-/// validation, %j filling, week reconciliation, weekday/day-of-year
-/// derivation, and the zone-offset conversion.
-fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> Broken {
-    let mut invalid = Broken {
+fn invalid_row() -> Broken {
+    Broken {
         sec: NA_F,
         min: NA_I,
         hour: NA_I,
@@ -515,7 +526,14 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         zone_override: None,
         valid: false,
         has_date: false,
-    };
+    }
+}
+
+/// Reconcile one row exactly as GNU's post-scan logic arranges: range
+/// validation, %j filling, week reconciliation, weekday/day-of-year
+/// derivation, and the zone-offset conversion.
+fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> Broken {
+    let mut invalid = invalid_row();
     // Inf seconds stand alone exactly as the r90409 shape arranges — the
     // parse succeeds with every other field untouched and isdst at -1.
     if raw.inf_sec {
@@ -615,69 +633,65 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         }
     }
 
-    // Week reconciliation exactly as GNU arranges: %U counts Sunday-first
-    // weeks, %W Monday-first, the weekday pinning the day inside the week.
-    if let (Some(y), Some(wd)) = (year, raw.wday) {
-        if let Some(w) = raw.week_u {
-            if !(0..=53).contains(&w) {
+    // Rstrptime.h computes the week before glibc_fix fills the year.
+    // With no year day_of_the_week leaves the supplied weekday intact.
+    if let Some(week) = raw.week_u.or(raw.week_w) {
+        if !(0..=53).contains(&week) {
+            return invalid;
+        }
+        if let Some(wd) = raw.wday
+            && raw.yday.is_none()
+            && (mon.is_none() || mday.is_none())
+        {
+            let calendar = raw
+                .year
+                .unwrap_or(i64::from(r_core::object::NA_INTEGER) + 1900);
+            let jan1 = r_core::civil::days_from_civil(calendar, 1, 1);
+            let first = if raw.year.is_some() {
+                r_core::civil::weekday_of(jan1) as i64
+            } else {
+                wd
+            };
+            let offset = i64::from(raw.week_u.is_none());
+            let mut ordinal = (7 - first + offset) % 7 + (week - 1) * 7 + wd - offset;
+            if ordinal < 0 {
+                ordinal += 7;
+            }
+            if ordinal < 0 {
                 return invalid;
             }
-            let jan1 = r_core::civil::days_from_civil(y, 1, 1);
-            let jan1_wd = r_core::civil::weekday_of(jan1) as i64; // 0 = Sunday exactly as weekday_of arranges
-            // first Sunday's 0-based yday: days ahead of Jan 1.
-            let first_sun = (7 - jan1_wd) % 7;
-            let mut yday0 = first_sun + (w - 1) * 7 + wd;
-            if yday0 < 0 {
-                yday0 += 7;
-            }
-            if yday0 >= 0 && yday0 < days_in_year(y) {
-                let days = jan1 + yday0;
-                let (_, m, d) = r_core::civil::civil_from_days(days);
-                mon = Some(m as i64);
-                mday = Some(d as i64);
-            }
-        } else if let Some(w) = raw.week_w {
-            if !(0..=53).contains(&w) {
+            if ordinal >= days_in_year(calendar) {
+                warnings.push(format!(
+                    "(0-based) yday {ordinal} in year {calendar} is invalid"
+                ));
                 return invalid;
             }
-            let jan1 = r_core::civil::days_from_civil(y, 1, 1);
-            let jan1_wd = r_core::civil::weekday_of(jan1) as i64;
-            // first Monday's 0-based yday.
-            let first_mon = (8 - jan1_wd) % 7;
-            let mut yday0 = first_mon + (w - 1) * 7 + wd - 1;
-            if yday0 < 0 {
-                yday0 += 7;
-            }
-            if yday0 >= 0 && yday0 < days_in_year(y) {
-                let days = jan1 + yday0;
-                let (_, m, d) = r_core::civil::civil_from_days(days);
-                mon = Some(m as i64);
-                mday = Some(d as i64);
-            }
+            let (_, m, d) = r_core::civil::civil_from_days(jan1 + ordinal);
+            mon.get_or_insert(i64::from(m));
+            mday.get_or_insert(i64::from(d));
         }
     }
 
-    // GNU's current-date fill exactly as glibc's untouched-fields
-    // arrangement composes — a parse carrying only clock components
-    // reading today's date exactly as R's strptime arranges.
-    let mut year = year;
-    let has_time =
-        raw.hour.is_some() || raw.min.is_some() || raw.sec.is_some() || raw.hour12.is_some();
-    if year.is_none()
-        && mon.is_none()
-        && mday.is_none()
-        && raw.yday.is_none()
-        && raw.week_u.is_none()
-        && raw.week_w.is_none()
-        && has_time
-    {
-        let (cy, cm, cd) = r_core::civil::civil_from_days(today);
-        year = Some(cy);
-        mon = Some(cm as i64);
-        mday = Some(cd as i64);
+    // datetime.c::glibc_fix applies only after a successful scan. A
+    // month on its own is ambiguous, but a day can borrow today's month.
+    if mon.is_some() && mday.is_none() {
+        return invalid;
     }
-
-    let has_date = year.is_some() && mon.is_some() && mday.is_some();
+    let (year, mon, mday) = match (year, mon, mday) {
+        (Some(y), Some(m), Some(d)) => (y, m as u32, d as u32),
+        _ => {
+            let (y, m, d) = r_core::civil::civil_from_days(today);
+            (
+                year.unwrap_or(y),
+                mon.map_or(m, |v| v as u32),
+                mday.map_or(d, |v| v as u32),
+            )
+        }
+    };
+    let days = r_core::civil::days_from_civil(year, mon, mday);
+    if r_core::civil::civil_from_days(days) != (year, mon, mday) {
+        return invalid;
+    }
 
     // Hour reconciliation: %I with %p exactly as glibc arranges — 12 AM
     // midnight, 12 PM noon.
@@ -708,39 +722,17 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         sec,
         min,
         hour,
-        mday: mday.unwrap_or(0),
-        mon: mon.map(|m| m - 1).unwrap_or(0),
-        year: year.map(|y| y - 1900).unwrap_or(0),
-        wday: NA_I,
-        yday: NA_I,
-        isdst: if has_date { 0 } else { -1 },
+        mday: i64::from(mday),
+        mon: i64::from(mon) - 1,
+        year: year - 1900,
+        wday: r_core::civil::weekday_of(days) as i64,
+        yday: days - r_core::civil::days_from_civil(year, 1, 1),
+        isdst: 0,
         gmtoff: 0.0,
         zone_override: None,
         valid: true,
-        has_date,
+        has_date: true,
     };
-
-    if has_date {
-        let days = r_core::civil::days_from_civil(
-            year.unwrap(),
-            mon.unwrap() as u32,
-            mday.unwrap() as u32,
-        );
-        if r_core::civil::civil_from_days(days)
-            != (year.unwrap(), mon.unwrap() as u32, mday.unwrap() as u32)
-        {
-            return invalid;
-        }
-        out.wday = r_core::civil::weekday_of(days) as i64;
-        let jan1 = r_core::civil::days_from_civil(year.unwrap(), 1, 1);
-        out.yday = days - jan1;
-    } else {
-        out.wday = raw.wday.unwrap_or(NA_I);
-        if out.wday == NA_I && raw.wday.is_none() {
-            out.wday = NA_I;
-        }
-        out.yday = NA_I;
-    }
 
     // %z conversion exactly as GNU arranges: the parsed time reads as local
     // at the parsed offset, the instant then re-derived in the target zone —
@@ -748,31 +740,24 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     // the element's integer gmtoff, while a non-UTC target leaves the zone
     // component empty exactly as GNU's strptime lattice arranges.
     if let Some(off) = raw.gmtoff {
-        if has_date {
-            let days = r_core::civil::days_from_civil(
-                year.unwrap(),
-                mon.unwrap() as u32,
-                mday.unwrap() as u32,
-            );
-            let fraction = sec - sec.trunc();
-            let local = days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64;
-            let instant = local - off;
-            let target_offset = tz_offset_at(zone, instant as f64 + fraction) as i64;
-            let total = instant + target_offset;
-            let ndays = total.div_euclid(86400);
-            let rem = total.rem_euclid(86400);
-            let (ny, nm, nd) = r_core::civil::civil_from_days(ndays);
-            out.year = ny - 1900;
-            out.mon = nm as i64 - 1;
-            out.mday = nd as i64;
-            out.hour = rem / 3600;
-            out.min = (rem % 3600) / 60;
-            out.sec = (rem % 60) as f64 + fraction;
-            out.wday = r_core::civil::weekday_of(ndays) as i64;
-            let jan1 = r_core::civil::days_from_civil(ny, 1, 1);
-            out.yday = ndays - jan1;
-            out.isdst = i64::from(zone_isdst_at(zone, instant as f64 + fraction));
-        }
+        let fraction = sec - sec.trunc();
+        let local = days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64;
+        let instant = local - off;
+        let target_offset = tz_offset_at(zone, instant as f64 + fraction) as i64;
+        let total = instant + target_offset;
+        let ndays = total.div_euclid(86400);
+        let rem = total.rem_euclid(86400);
+        let (ny, nm, nd) = r_core::civil::civil_from_days(ndays);
+        out.year = ny - 1900;
+        out.mon = nm as i64 - 1;
+        out.mday = nd as i64;
+        out.hour = rem / 3600;
+        out.min = (rem % 3600) / 60;
+        out.sec = (rem % 60) as f64 + fraction;
+        out.wday = r_core::civil::weekday_of(ndays) as i64;
+        let jan1 = r_core::civil::days_from_civil(ny, 1, 1);
+        out.yday = ndays - jan1;
+        out.isdst = i64::from(zone_isdst_at(zone, instant as f64 + fraction));
         out.zone_override = Some(if exact_scalar_zero_zone(zone) {
             zone.to_string()
         } else {
@@ -783,15 +768,10 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         } else {
             off as f64
         };
-    } else if has_date {
+    } else {
         // Without %z GNU leaves gmtoff unknown for the zoneinfo lattice —
         // even though the seasonal isdst flag and zone abbreviation are
         // known — while the exact UTC/GMT spellings carry their zero offset.
-        let days = r_core::civil::days_from_civil(
-            year.unwrap(),
-            mon.unwrap() as u32,
-            mday.unwrap() as u32,
-        );
         let local_epoch = (days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64) as f64;
         out.isdst = i64::from(zone_isdst_at(zone, local_epoch));
         out.gmtoff = if exact_scalar_zero_zone(zone) {
@@ -809,20 +789,6 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         }
     }
 
-    if year.is_none()
-        && mon.is_none()
-        && mday.is_none()
-        && raw.yday.is_none()
-        && raw.week_u.is_none()
-        && raw.week_w.is_none()
-        && raw.sec.is_none()
-        && raw.hour.is_none()
-        && raw.hour12.is_none()
-    {
-        // Nothing parsed at all — the row is NA exactly as GNU arranges.
-        return invalid;
-    }
-    out.valid = true;
     out
 }
 
@@ -1012,7 +978,48 @@ pub fn tz_offset_at(zone: &str, epoch: f64) -> f64 {
     )
 }
 
+// After a failed TZif lookup, R's bundled tzcode tries a POSIX TZ
+// specification, then falls back to GMT. Cover its fixed-offset form
+// here. A trailing DST name or transition rule is not a fixed offset.
+fn fixed_posix_zone(zone: &str) -> Option<(&str, i32)> {
+    if zone.starts_with(':') {
+        return None;
+    }
+    let (name, offset) = if let Some(quoted) = zone.strip_prefix('<') {
+        quoted.split_once('>')?
+    } else {
+        let end = zone.find(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | ','))?;
+        zone.split_at(end)
+    };
+    if name.len() > 100 {
+        return None;
+    }
+    // POSIX specifies the seconds to add to local time to obtain UTC.
+    let (sign, digits) = match offset.as_bytes().first()? {
+        b'-' => (1, &offset[1..]),
+        b'+' => (-1, &offset[1..]),
+        _ => (-1, offset),
+    };
+    let number = |text: &str, max: i32| {
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<i32>().ok().filter(|&n| n <= max)
+    };
+    let mut parts = digits.split(':');
+    let hours = number(parts.next()?, 167)?;
+    let minutes = number(parts.next().unwrap_or("0"), 59)?;
+    let seconds = number(parts.next().unwrap_or("0"), 60)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((name, sign * (hours * 3600 + minutes * 60 + seconds)))
+}
+
 pub fn tz_offset_seconds(zone: &str) -> f64 {
+    if !GLIBC_TIME && !has_zone(zone) {
+        return fixed_posix_zone(zone).map_or(0.0, |(_, offset)| f64::from(offset));
+    }
     match zone {
         "" | "UTC" | "GMT" | "UCT" | "Etc/UTC" | "Etc/GMT" | "Etc/Universal" | "Etc/Zulu"
         | "Zulu" | "Universal" => 0.0,
@@ -1058,6 +1065,23 @@ fn zone_abbrev_pair(zone: &str) -> Option<(String, String)> {
                 (ab.to_string(), hist_dst.to_string())
             }
         });
+    }
+    if !GLIBC_TIME {
+        // localtime.c::settzname scrubs bytes outside TZ_ABBR_CHAR_SET
+        // and limits the visible abbreviation to TZ_ABBR_MAX_LEN bytes.
+        let name = fixed_posix_zone(zone).map_or("GMT", |(name, _)| name);
+        let standard = name
+            .bytes()
+            .take(16)
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b" :+-._".contains(&b) {
+                    char::from(b)
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        return Some((standard, "   ".to_string()));
     }
     None
 }
@@ -1195,7 +1219,7 @@ fn zone_abbrev_for_isdst(zone: &str, isdst: i64) -> String {
 
 /// GNU's tzone attribute shape: UTC and GMT themselves stay scalar, the
 /// zoneinfo lattice carries c(zone, standard abbreviation, DST
-/// abbreviation), and unknown names fall back to the scalar spelling.
+/// abbreviation). Bundled tzcode also supplies this pair for unknown zones.
 fn tzone_attr_values(zone: &str) -> Vec<String> {
     if exact_scalar_zero_zone(zone) {
         return vec![zone.to_string()];
@@ -1481,7 +1505,7 @@ pub fn strptime_rows_collect(
             let fmt = &formats[i % formats.len()];
             let row = match scan(text, fmt, warnings) {
                 Some(raw) => reconcile(&raw, today, warnings, zone),
-                None => reconcile(&Raw::default(), today, warnings, zone),
+                None => invalid_row(),
             };
             // do_strptime fills the zone and offset even on invalid
             // input for exact UTC/GMT. Other zones have no local era.
@@ -1540,6 +1564,60 @@ mod tests {
                 Some(observed),
                 "{zone}"
             );
+        }
+    }
+
+    #[test]
+    fn partial_dates_use_the_civil_day_and_revalidate_the_calendar() {
+        let parse = |text: &str, fmt: &str, today: i64| {
+            let raw = scan(text, fmt, &mut Vec::new()).unwrap();
+            reconcile(&raw, today, &mut Vec::new(), "GMT")
+        };
+        let leap = r_core::civil::days_from_civil(2024, 2, 29);
+        let jan = r_core::civil::days_from_civil(2025, 1, 31);
+        for (text, fmt, today, expected) in [
+            ("2001", "%Y", jan, (101, 0, 31)),
+            ("04", "%y", leap, (104, 1, 29)),
+            ("03", "%d", leap, (124, 1, 3)),
+            ("12-31", "%m-%d", leap, (124, 11, 31)),
+            ("02 1", "%U %w", jan, (125, 0, 15)),
+            ("Saturday", "%A", jan, (125, 0, 31)),
+            ("%F", "%%F", leap, (124, 1, 29)),
+            ("", "", leap, (124, 1, 29)),
+        ] {
+            let row = parse(text, fmt, today);
+            assert!(row.valid && row.has_date);
+            assert_eq!((row.year, row.mon, row.mday), expected, "{fmt}");
+        }
+        for (text, fmt) in [
+            ("2001", "%Y"),
+            ("31", "%d"),
+            ("01", "%m"),
+            ("2024-01", "%Y-%m"),
+        ] {
+            assert!(!parse(text, fmt, leap).valid, "{fmt}");
+        }
+        let missing = strptime_rows(
+            &["bad".into(), "\0NA".into()],
+            &["%Y".into(), "".into()],
+            "GMT",
+        );
+        assert!(missing.iter().all(|row| !row.valid));
+    }
+
+    #[test]
+    fn iso_date_retains_following_time_and_seasonal_abbreviation() {
+        for fmt in ["%F %T", "%Y-%m-%d %T"] {
+            let rows = strptime_rows(
+                &["2024- 7- 2 04:05:06".into()],
+                &[fmt.into()],
+                "America/New_York",
+            );
+            let row = &rows[0];
+            assert!(row.valid);
+            assert_eq!((row.year, row.mon, row.mday), (124, 6, 2));
+            assert_eq!((row.hour, row.min, row.sec), (4, 5, 6.0));
+            assert_eq!(row.zone_override.as_deref(), Some("EDT"));
         }
     }
 

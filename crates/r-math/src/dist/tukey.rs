@@ -223,7 +223,9 @@ pub fn ptukey_inner_with_warnings(
 
     // calculate leading constant
     let f2 = df * 0.5;
-    let mut f2lf = (f2 * log(df)) - (df * M_LN2) - lgammafn_with_warnings(f2, warnings);
+    // Follow the target's NMath contraction policy in the log weights.
+    // Near the mode these large terms almost cancel.
+    let mut f2lf = nmath_madd(f2, log(df), -df * M_LN2) - lgammafn_with_warnings(f2, warnings);
     let f21 = f2 - 1.0;
 
     // integral is divided into unit, half-unit, quarter-unit, or
@@ -255,19 +257,17 @@ pub fn ptukey_inner_with_warnings(
         for jj in 1..=NLEGQ {
             let j = if IHALFQ < jj { jj - IHALFQ - 1 } else { jj - 1 };
 
-            let t1 = if IHALFQ < jj {
-                (f2lf + (f21 * log(twa1 + (XLEGQ[j] * ulen)))) - (((XLEGQ[j] * ulen) + twa1) * ff4)
+            let offset = XLEGQ[j] * ulen;
+            let node = if IHALFQ < jj {
+                twa1 + offset
             } else {
-                (f2lf + (f21 * log(twa1 - (XLEGQ[j] * ulen)))) + (((XLEGQ[j] * ulen) - twa1) * ff4)
+                twa1 - offset
             };
+            let t1 = nmath_madd(-node, ff4, nmath_madd(f21, log(node), f2lf));
 
             // if exp(t1) < 9e-14, then doesn't contribute to integral
             if t1 >= EPS1 {
-                let qsqz = if IHALFQ < jj {
-                    q * sqrt(((XLEGQ[j] * ulen) + twa1) * 0.5)
-                } else {
-                    q * sqrt(((-(XLEGQ[j] * ulen)) + twa1) * 0.5)
-                };
+                let qsqz = q * sqrt(node * 0.5);
 
                 // call wprob to find integral of range portion
                 let wprb = wprob(qsqz, nranges, nmeans);
@@ -322,17 +322,19 @@ fn qinv(p: f64, c: f64, v: f64) -> f64 {
 
     let ps = 0.5 - 0.5 * p;
     let yi = sqrt(log(1.0 / (ps * ps)));
-    let mut t = yi
-        + ((((yi * P4 + P3) * yi + P2) * yi + P1) * yi + P0)
-            / ((((yi * Q4 + Q3) * yi + Q2) * yi + Q1) * yi + Q0);
+    let horner = |initial: f64, rest: [f64; 4]| {
+        rest.into_iter()
+            .fold(initial, |acc, coef| nmath_madd(acc, yi, coef))
+    };
+    let mut t = yi + horner(P4, [P3, P2, P1, P0]) / horner(Q4, [Q3, Q2, Q1, Q0]);
     if v < VMAX {
-        t += (t * t * t + t) / v / 4.0;
+        t += nmath_madd(t * t, t, t) / v / 4.0;
     }
-    let mut q_val = C1 - C2 * t;
+    let mut q_val = nmath_madd(-C2, t, C1);
     if v < VMAX {
         q_val += -C3 / v + C4 * t / v;
     }
-    t * (q_val * log(c - 1.0) + C5)
+    t * nmath_madd(q_val, log(c - 1.0), C5)
 }
 
 // =====================================================================

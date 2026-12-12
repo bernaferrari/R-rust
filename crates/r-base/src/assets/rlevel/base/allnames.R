@@ -1,31 +1,23 @@
-# GNU's all.vars/all.names exactly — the expression walk collecting
-# variable symbols or every name exactly as the traversal lattice arranges.
-# A call's function position is a function name rather than a variable when
-# functions=FALSE; operands walk recursively either way. Expression vectors
-# traverse elementwise, while ordinary lists and pairlists are not expression
-# objects in GNU's internal lattice.
-all.vars <- function(expr, functions = FALSE, max.names = -1L, unique = TRUE)
-    all.names(expr, functions, max.names, unique)
+#  File src/library/base/R/allnames.R
+#  Part of the R package, https://www.R-project.org
+#
+#  Copyright (C) 1995-2012 The R Core Team
+#
+#  This program is free software; you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation; either version 2 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  A copy of the GNU General Public License is available at
+#  https://www.R-project.org/Licenses/
 
-all.names <- function(expr, functions = TRUE, max.names = -1L, unique = FALSE) {
-    out <- character(0)
-    walk <- function(node) {
-        if (max.names >= 0L && length(out) >= max.names) return(invisible(NULL))
-        if (is.symbol(node)) {
-            txt <- as.character(node)
-            if (!length(txt) || !nzchar(txt)) return(invisible(NULL))
-            if (!unique || !(txt %in% out)) out <<- c(out, txt)
-        } else if (is.call(node)) {
-            if (functions && length(node) >= 1L) walk(node[[1L]])
-            if (length(node) >= 2L) {
-                for (i in 2L:length(node)) walk(node[[i]])
-            }
-        } else if (is.expression(node)) {
-            for (i in seq_along(node)) walk(node[[i]])
-        }
-        invisible(NULL)
-    }
-    walk(expr)
-    if (max.names >= 0L && length(out) > max.names) out <- out[seq_len(max.names)]
-    out
-}
+all.names <- function(expr, functions = TRUE, max.names = -1L, unique = FALSE)
+    .Internal(all.names(expr, functions, max.names, unique))
+
+all.vars <- function(expr, functions = FALSE, max.names = -1L, unique = TRUE)
+    .Internal(all.names(expr, functions, max.names, unique))

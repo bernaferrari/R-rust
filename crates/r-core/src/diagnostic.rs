@@ -41,6 +41,9 @@ pub fn unbound_function(name: &str) -> [&str; 3] {
 }
 
 pub fn missing_argument(name: &str) -> [&str; 3] {
+    if name.is_empty() {
+        return ["argument is missing, with no default", "", ""];
+    }
     bounded_parts(
         ["argument \"", name, "\" is missing, with no default"],
         8191,

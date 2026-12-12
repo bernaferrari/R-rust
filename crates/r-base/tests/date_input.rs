@@ -51,3 +51,32 @@ stopifnot(identical(msg("Bad/Zone"), "unknown timezone 'Bad/Zone'"),
         )
         .unwrap();
 }
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[test]
+fn bundled_unknown_zones_use_posix_fixed_offsets_or_gmt() {
+    Session::new()
+        .eval_script(
+            r#"
+check <- function(tz, abbr, offset) {
+    x <- suppressWarnings(strptime("2024-01-01", "%F", tz))
+    y <- suppressWarnings(strptime("2024-01-01", "%Y-%m-%d", tz))
+    stopifnot(identical(x,y), identical(attr(x,"tzone"), c(tz,abbr,"   ")),
+              identical(x$zone, abbr), is.na(x$gmtoff))
+    lt <- suppressWarnings(as.POSIXlt(.POSIXct(0, "UTC"), tz=tz))
+    stopifnot(identical(lt$zone, abbr), lt$gmtoff == offset,
+              suppressWarnings(as.numeric(as.POSIXct(x, tz=tz))) == 1704067200 - offset)
+}
+check("Europa/Bad","GMT",0)
+check("ABC3","ABC",-10800)
+check("GMT+5","GMT",-18000)
+check("UTC-04","UTC",14400)
+check("<+07>-7","+07",25200)
+check("XXX01:02:03","XXX",-3723)
+check("XYZ168","GMT",0)
+check("XYZ3:60","GMT",0)
+check("Bad/Zone+1","Bad_Zone",-3600)
+"#,
+        )
+        .unwrap();
+}

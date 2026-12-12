@@ -116,3 +116,22 @@ fn inspection_is_shallow_and_tracing_reports_unsupported() {
         .unwrap();
     assert_eq!(output, "rport <integer> (len=3)\n");
 }
+
+#[test]
+fn crowded_arena_collects_between_statements_before_an_opaque_operand() {
+    let mut session = Session::new();
+    session.eval_script("invisible(lapply(1:2, abs))").unwrap();
+    let live = session.heap.live_count();
+    session.heap.limits.node_cap = Some(live + 30_000);
+    session.heap.reset_peak_live_count();
+    let before = session.heap.mid_eval_collection_count();
+    // Under the ordinary half-free-space trigger this block would not
+    // sweep. The discarded list and call temporaries can be reclaimed
+    // before the second expression enters a primitive.
+    let output = session
+        .eval_script("{ lapply(1:1500, abs); identical(1L, 1L) }")
+        .unwrap();
+    assert_eq!(output, "[1] TRUE\n");
+    assert!(session.heap.mid_eval_collection_count() > before);
+    assert!(session.heap.peak_live_count() < live + 15_000);
+}

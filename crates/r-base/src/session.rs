@@ -256,6 +256,18 @@ impl Default for Session {
     }
 }
 
+// Trusted startup sources need the same stack for installation and for
+// independent namespace verification. Leave user evaluation limits intact.
+fn with_bootstrap_stack<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        const STACK: usize = r_core::eval::DEFAULT_EVAL_STACK_BUDGET * 2;
+        stacker::maybe_grow(STACK / 2, STACK, run)
+    }
+    #[cfg(target_arch = "wasm32")]
+    run()
+}
+
 impl Session {
     pub fn new() -> Self {
         let mut heap = Heap::new();
@@ -265,16 +277,7 @@ impl Session {
         heap.eval.warning_dispatcher = Some(crate::primitives::signal_warning_with_call);
         heap.eval.primitive_lookup = Some(crate::primitives::primitive_id_for_name);
         let mut interner = SymbolInterner::new();
-        // A small host stack can trip the evaluator guard while installing
-        // base functions, silently leaving a partial namespace. Give only
-        // trusted startup code a separate stack when the host needs it.
-        #[cfg(not(target_arch = "wasm32"))]
-        let global_env = {
-            const STACK: usize = r_core::eval::DEFAULT_EVAL_STACK_BUDGET * 2;
-            stacker::maybe_grow(STACK / 2, STACK, || bootstrap_env(&mut heap, &mut interner))
-        };
-        #[cfg(target_arch = "wasm32")]
-        let global_env = bootstrap_env(&mut heap, &mut interner);
+        let global_env = with_bootstrap_stack(|| bootstrap_env(&mut heap, &mut interner));
         let mut session = Self {
             heap,
             interner,
@@ -2360,9 +2363,10 @@ mod tests {
         let (_, source) = crate::assets::namespace_sources()
             .find(|(name, _)| *name == "base")
             .unwrap();
-        let assignments =
+        let assignments = super::with_bootstrap_stack(|| {
             parse_native_expressions(&source, &mut session.heap, &mut session.interner)
-                .expect("embedded base source must parse");
+        })
+        .expect("embedded base source must parse");
         let heap = &session.heap;
         let mut missing = Vec::new();
         let mut checked = 0;

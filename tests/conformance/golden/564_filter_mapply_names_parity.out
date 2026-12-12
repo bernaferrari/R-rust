@@ -6,3 +6,29 @@ b
 a=10b=20
 k 2m 4
 2|TRUE|
+mapply(rep, times = 1:4, MoreArgs = 42)
+[1] "argument 'MoreArgs' of 'mapply' is not a list or pairlist"
+list()
+mapply(sum, integer(), integer(), MoreArgs = 42)
+[1] "argument 'MoreArgs' of 'mapply' is not a list or pairlist"
+[1]  8  9 10
+[1]  8  9 10
+[1] 11 12 13
+[1] 11 12 13
+mapply(f, 1:3, MoreArgs = 1, MoreArgs = 2)
+[1] "formal argument \"MoreArgs\" matched by multiple actual arguments"
+get(as.character(FUN), mode = "function", envir = envir)
+[1] "object 'missing_callback' of mode 'function' was not found"
+get(as.character(FUN), mode = "function", envir = envir)
+[1] "object 'missing_callback' of mode 'function' was not found"
+[1] 1 2 3
+[1] 2 3 4
+[[1]]
+[1] 4
+
+[[2]]
+[1] 6
+
+  u v
+a 1 2
+b 2 3

@@ -340,53 +340,6 @@ fn iteration_names_impl(
     }
 }
 
-/// Apply one element to a non-closure FUN exactly as the registry's
-/// `apply_fun_to_extra` arranges: the element rides as a pre-forced
-/// promise, extras follow promise-wrapped behind it with their tags
-/// preserved, and primitive functions dispatch through the central
-/// dispatcher. The primitive application is itself an opaque extent —
-/// arbitrary registry temporaries — so it enters the guard exactly as the
-/// evaluator's own primitive dispatch does; the enclosing lapply extent
-/// stays transparent either way.
-fn apply_fun_to_extra(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    fun: ValueId,
-    arg: ValueId,
-    extra_tail: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let forced = heap.alloc(RObject::Promise {
-        expr: arg,
-        env: caller_env,
-        value: arg,
-    });
-    let arg_node = heap.alloc(RObject::Pairlist {
-        car: forced,
-        cdr: extra_tail,
-        tag: ValueId::NIL,
-    });
-    match heap.object(fun).cloned() {
-        Some(RObject::Closure { formals, body, env }) => {
-            let applied =
-                apply_closure_public(heap, interner, formals, body, env, arg_node, caller_env)?;
-            force_if_promise(heap, interner, applied)
-        }
-        Some(RObject::Primitive(builtin)) => {
-            let opaque = heap.enter_opaque_primitive();
-            let dispatched = match heap.eval.primitive_dispatcher {
-                Some(dispatch) => dispatch(heap, interner, builtin, arg_node, caller_env),
-                None => Err(RSignal::Error(EvalError::TypeError(
-                    "primitive dispatcher not installed",
-                ))),
-            };
-            drop(opaque);
-            dispatched
-        }
-        _ => Err(EvalError::NotCallable.into()),
-    }
-}
-
 /// `lapply(X, FUN, ...)` — the evaluator-transparent port of the registry's
 /// apply-family driver, byte-exact in every user-visible arrangement and
 /// transparent to the loop-safepoint collector throughout its extent.
@@ -424,16 +377,7 @@ pub fn lapply_form(
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    // The mathlib warning attribution contract exactly as the opaque
-    // dispatch arranged it: while lapply's extent runs, primitive_call is
-    // the user's own lapply invocation — per-element primitive applications
-    // (lapply(x, sqrt)) attribute through it byte-identically. Replace and
-    // restore across the form exactly as the dispatch lattice does.
-    let saved_call = heap.eval.primitive_call;
-    heap.eval.primitive_call = call_expr;
-    let result = lapply_extent(heap, interner, args, caller_env, &frame);
-    heap.eval.primitive_call = saved_call;
-    result
+    lapply_extent(heap, interner, args, caller_env, &frame)
 }
 
 /// Keep the local environment, expressions and suspended exit handlers
@@ -531,51 +475,6 @@ pub fn resolve_apply_function(
     }
 }
 
-/// GNU's apply wrappers convert objects and non-vector inputs through
-/// as.list before iteration. Calls and pairlists carry names on their nodes.
-/// Keep the lazy extraction plan for ordinary vectors.
-pub fn apply_input(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -> EvalResult {
-    if !matches!(
-        heap.object(x),
-        Some(RObject::Language { .. } | RObject::Pairlist { .. } | RObject::Environment { .. })
-    ) && crate::attrib::get_attrib(heap, interner, x, "class").is_none()
-    {
-        return Ok(x);
-    }
-
-    // Evaluate as.list(X) in a base closure frame. The temporary binding
-    // avoids evaluating X twice, preserves substitute(x) and keeps a masked
-    // workspace generic from replacing base's generic.
-    let roots = heap.eval.eval_roots.frame();
-    roots.protect(x);
-    let base = heap
-        .packages
-        .base_namespace_id
-        .or(heap.packages.base_env_id)
-        .ok_or_else(|| EvalError::UnboundFunction("as.list".into()))?;
-    let env = roots.protect(crate::env::new_environment(heap, base));
-    let name = interner.intern_symbol("X");
-    crate::env::define(heap, env, name, x).map_err(|_| EvalError::UnboundVariable("X".into()))?;
-    let input = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
-    let head = heap.install_symbol_object(
-        interner.intern_symbol("as.list"),
-        ValueId::NIL,
-        ValueId::NIL,
-    );
-    let args = heap.alloc(RObject::Pairlist {
-        car: input,
-        cdr: ValueId::NIL,
-        tag: ValueId::NIL,
-    });
-    let call = roots.protect(heap.alloc(RObject::Language {
-        car: head,
-        cdr: args,
-        tag: ValueId::NIL,
-    }));
-    let result = eval(heap, interner, call, env)?;
-    force_if_promise(heap, interner, result)
-}
-
 /// After as.list(), a classed list may still provide its own [[ method.
 /// Iterate over the storage length, evaluating X[[i]] before each callback
 /// so side effects and failures have the same order as in GNU apply.c.
@@ -618,6 +517,16 @@ impl ApplyElements {
         let index = interner.intern_symbol("i");
         crate::env::define(heap, env, name, x)
             .map_err(|_| EvalError::UnboundVariable("X".into()))?;
+        let call = roots.protect(Self::subscript_expr(heap, interner, name, index));
+        Ok((call, env, index))
+    }
+
+    fn subscript_expr(
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        name: crate::intern::SymId,
+        index: crate::intern::SymId,
+    ) -> ValueId {
         let mut args = ValueId::NIL;
         for sym in [index, name] {
             let car = heap.install_symbol_object(sym, ValueId::NIL, ValueId::NIL);
@@ -629,12 +538,11 @@ impl ApplyElements {
         }
         let head =
             heap.install_symbol_object(interner.intern_symbol("[["), ValueId::NIL, ValueId::NIL);
-        let call = roots.protect(heap.alloc(RObject::Language {
+        heap.alloc(RObject::Language {
             car: head,
             cdr: args,
             tag: ValueId::NIL,
-        }));
-        Ok((call, env, index))
+        })
     }
 
     // A callback can retain i or replace its binding, so always bind a
@@ -669,94 +577,61 @@ impl ApplyElements {
     }
 }
 
-/// The lapply extent proper — outlined from the attribution wrapper so the
-/// restore discipline reads exactly as the dispatch lattice's own.
-fn lapply_extent(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-    frame: &crate::roots::RootFrame,
-) -> EvalResult {
-    // Match all tags before forcing either operand. GNU's wrapper resolves
-    // FUN first, then coerces X, sharing each extra promise across calls.
-    let [x, fun, dots] =
-        crate::eval::match_fixed_arguments(heap, interner, args, ["X", "FUN", "..."])?;
-    let mut cursor = frame.protect(dots.unwrap_or(ValueId::NIL));
-    let force = |heap: &mut Heap,
-                 interner: &mut SymbolInterner,
-                 expr: Option<ValueId>,
-                 name: &str|
-     -> EvalResult {
-        let expr = expr.ok_or_else(|| {
-            EvalError::Condition(format!("argument \"{name}\" is missing, with no default"))
-        })?;
-        let evaluated = eval(heap, interner, expr, caller_env)?;
-        let value = frame.protect(force_if_promise(heap, interner, evaluated)?);
-        crate::prim::materialize_operand(heap, value)
-    };
-    let fun = force(heap, interner, fun, "FUN")?;
-    let fun = frame.protect(resolve_apply_function(heap, interner, fun, caller_env)?);
-    let x = force(heap, interner, x, "X")?;
-    let x = frame.protect(apply_input(heap, interner, x)?);
-    let mut extra_nodes = Vec::new();
-    while let Some(&RObject::Pairlist { car, tag, cdr }) = heap.object(cursor) {
-        let promise = if matches!(heap.object(car), Some(RObject::Promise { .. })) {
-            car
-        } else {
-            crate::eval::new_promise(heap, car, caller_env)
+/// Both apply wrappers run FUN(X[[i]], ...) in their own closure frame.
+/// Keep the original length and naming input, but resolve the bindings anew:
+/// user code can modify X or FUN through parent.frame() between iterations.
+pub struct ApplyLoop {
+    env: ValueId,
+    source: ValueId,
+    x_name: crate::intern::SymId,
+    fun_name: crate::intern::SymId,
+    dots_name: crate::intern::SymId,
+    index_name: crate::intern::SymId,
+    expr: ValueId,
+    call: ValueId,
+    plan: ElementPlan,
+    direct: bool,
+    numeric: Option<crate::eval::jit::NumericCallback>,
+    shared_index: Option<ValueId>,
+    count: usize,
+}
+
+impl ApplyLoop {
+    /// The wrapper has already matched the arguments, resolved FUN, and
+    /// converted X with as.list. The supplied roots must outlive the loop.
+    pub fn prepare(
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        input: ValueId,
+        fun: ValueId,
+        env: ValueId,
+        roots: &crate::roots::RootFrame,
+    ) -> Result<(Self, usize), RSignal> {
+        let (
+            Some(RObject::Symbol { name: x_name, .. }),
+            Some(RObject::Symbol { name: fun_name, .. }),
+        ) = (heap.object(input), heap.object(fun))
+        else {
+            return Err(EvalError::TypeError("invalid apply arguments").into());
         };
-        extra_nodes.push((frame.protect(promise), tag));
-        cursor = cdr;
-    }
-    // Each callback gets its own primary argument. The forwarded tag
-    // cells and promises are shared across iterations.
-    let mut extra_tail = ValueId::NIL;
-    for (promise, tag) in extra_nodes.into_iter().rev() {
-        extra_tail = heap.alloc(RObject::Pairlist {
-            car: promise,
-            cdr: extra_tail,
-            tag,
-        });
-    }
-    frame.protect(extra_tail);
-    // Validate and measure the input upfront — the type error fires before
-    // any application exactly as the eager lattice arranged — then extract
-    // lazily per element.
-    let (mut plan, count) = ApplyElements::prepare(heap, interner, x, frame)?;
-    // Primitives and closures both apply through the shared value passing
-    // machinery exactly as GNU's lapplyFUN dispatches.
-    let closure_parts = match heap.object(fun) {
-        Some(RObject::Closure { formals, body, env }) => Some((*formals, *body, *env)),
-        _ => None,
-    };
-    let callback = if let Some((formals, body, closure_env)) = closure_parts {
-        frame.protect(formals);
-        frame.protect(body);
-        frame.protect(closure_env);
-        // GNU calls FUN(X[[i]], ...) in the lapply frame. Keep the
-        // expression available to substitute() even for direct reads.
-        let (expr, env, sym) = match plan.subscript {
-            Some(parts) => parts,
-            None => ApplyElements::subscript_frame(heap, interner, x, frame)?,
-        };
-        let name = interner.intern_symbol("FUN");
-        crate::env::define(heap, env, name, fun)
-            .map_err(|_| EvalError::UnboundVariable("FUN".into()))?;
-        let head = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
-        // match.call() expands the call's dots in this frame. Bind
-        // the same tagged promises as those passed to the callback.
+        let (x_name, fun_name) = (*x_name, *fun_name);
+        roots.protect_all(&[input, fun, env]);
+        let evaluated = eval(heap, interner, input, env)?;
+        let source = roots.protect(force_if_promise(heap, interner, evaluated)?);
+        crate::prim::materialize_operand(heap, source)?;
+        let (plan, count) = ElementPlan::analyze(heap, source)?;
+        let direct = crate::attrib::get_attrib(heap, interner, source, "class").is_none()
+            && !matches!(
+                plan,
+                ElementPlan::Pairlist { .. }
+                    | ElementPlan::ClosureFormals { .. }
+                    | ElementPlan::PrimitiveBody
+            );
+        let index_name = interner.intern_symbol("i");
+        let expr = roots.protect(ApplyElements::subscript_expr(
+            heap, interner, x_name, index_name,
+        ));
         let dots_name = interner.intern_symbol("...");
-        let binding = if extra_tail == ValueId::NIL {
-            ValueId::MISSING
-        } else {
-            if let Some(head) = heap.get_mut(extra_tail) {
-                head.flags.dots = true;
-            }
-            extra_tail
-        };
-        crate::env::define(heap, env, dots_name, binding)
-            .map_err(|_| EvalError::UnboundVariable("...".into()))?;
         let dots = heap.install_symbol_object(dots_name, ValueId::NIL, ValueId::NIL);
         let mut args = ValueId::NIL;
         for car in [dots, expr] {
@@ -766,73 +641,194 @@ fn lapply_extent(
                 tag: ValueId::NIL,
             });
         }
-        let call = frame.protect(heap.alloc(RObject::Language {
-            car: head,
+        let call = roots.protect(heap.alloc(RObject::Language {
+            car: fun,
             cdr: args,
             tag: ValueId::NIL,
         }));
-        Some((formals, body, closure_env, expr, env, sym, call))
-    } else {
-        None
-    };
-    // GNU's arrangement exactly: the result list exists before iteration
-    // and fills slot by slot, so accumulated results are heap-reachable
-    // through the rooted head from the moment each application returns.
-    let results_list = heap.alloc(RObject::List(vec![ValueId::NIL; count]));
-    frame.protect(results_list);
-    let mut numeric_callback = None;
-    for index in 0..count {
-        // Give the ordinary activation its first call, including promise
-        // forcing, before reading the bindings for the batch.
-        if index == 1
-            && plan.subscript.is_none()
-            && matches!(
-                plan.plan,
-                ElementPlan::AtomicInteger(_) | ElementPlan::AtomicReal(_)
-            )
-        {
-            numeric_callback =
-                crate::eval::jit::NumericCallback::prepare(heap, interner, fun, extra_tail);
-        }
-        let applied = if let Some(result) = numeric_callback
-            .as_ref()
-            .and_then(|callback| callback.execute(heap, x, index))
-        {
-            result
+        Ok((
+            Self {
+                env,
+                source,
+                x_name,
+                fun_name,
+                dots_name,
+                index_name,
+                expr,
+                call,
+                plan,
+                direct,
+                numeric: None,
+                shared_index: None,
+                count,
+            },
+            count,
+        ))
+    }
+
+    pub fn source(&self) -> ValueId {
+        self.source
+    }
+
+    /// GNU vapply uses a dedicated scalar for i throughout the loop.
+    /// Retaining it observes later increments. Replacing the binding
+    /// detaches it: the new i is read by X[[i]] and must never be mutated.
+    pub fn bind_vapply_index(
+        &mut self,
+        heap: &mut Heap,
+        roots: &crate::roots::RootFrame,
+    ) -> Result<(), RSignal> {
+        let cell = roots.protect(if self.count <= i32::MAX as usize {
+            heap.alloc(RObject::Integer(vec![0]))
         } else {
-            // The fallback can run user code and change any guarded binding.
-            numeric_callback = None;
-            let element = plan.extract(heap, interner, index)?;
-            if let Some((formals, body, closure_env, expr, env, sym, call)) = callback {
-                if plan.subscript.is_none() {
-                    ApplyElements::bind_index(heap, env, sym, index)?;
-                }
-                let forced = heap.alloc(RObject::Promise {
-                    expr,
-                    env,
-                    value: element,
-                });
-                let arg_node = heap.alloc(RObject::Pairlist {
-                    car: forced,
-                    cdr: extra_tail,
-                    tag: ValueId::NIL,
-                });
-                let applied = crate::eval::apply_closure_dispatched(
-                    heap,
-                    interner,
-                    formals,
-                    body,
-                    closure_env,
-                    arg_node,
-                    env,
-                    fun,
-                    call,
-                )?;
-                force_if_promise(heap, interner, applied)?
-            } else {
-                apply_fun_to_extra(heap, interner, fun, element, extra_tail, caller_env)?
+            heap.alloc(RObject::Real(vec![0.0]))
+        });
+        crate::env::define(heap, self.env, self.index_name, cell)
+            .map_err(|e| EvalError::Condition(e.message("i")))?;
+        self.shared_index = Some(cell);
+        Ok(())
+    }
+
+    fn advance(&self, heap: &mut Heap, index: usize) -> Result<bool, RSignal> {
+        if let Some(cell) = self.shared_index {
+            match heap.object_mut(cell) {
+                Some(RObject::Integer(n)) if n.len() == 1 => n[0] = (index + 1) as i32,
+                Some(RObject::Real(n)) if n.len() == 1 => n[0] = (index + 1) as f64,
+                _ => return Err(EvalError::TypeError("invalid vapply index").into()),
             }
+            return Ok(crate::env::lookup_in_frame(heap, self.env, self.index_name)
+                .is_some_and(|b| !b.active && b.value == cell));
+        }
+        if crate::env::binding_is_locked(heap, self.env, self.index_name) {
+            return Err(
+                EvalError::TypeError("cannot change value of locked binding for 'i'").into(),
+            );
+        }
+        ApplyElements::bind_index(heap, self.env, self.index_name, index)?;
+        Ok(true)
+    }
+
+    fn unchanged_input(&self, heap: &Heap) -> bool {
+        let Some(binding) = crate::env::lookup_in_frame(heap, self.env, self.x_name) else {
+            return false;
         };
+        self.direct
+            && !binding.active
+            && (binding.value == self.source
+                || matches!(heap.object(binding.value), Some(RObject::Promise { value, .. }) if *value == self.source))
+    }
+
+    pub fn apply(
+        &mut self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        index: usize,
+    ) -> EvalResult {
+        // vapply retains only list results and first-result names between
+        // calls. Atomic answers have already been copied into its buffer.
+        if self.shared_index.is_some() && index != 0 {
+            crate::eval::maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
+        }
+        heap.check_numerical_limits()?;
+        // Successful numeric batches cannot invoke user code. If one falls
+        // back, invalidate it before any further evaluation.
+        if let Some(result) = self
+            .numeric
+            .as_ref()
+            .and_then(|cb| cb.execute(heap, self.source, index))
+        {
+            // No callback can observe intermediate indices in this batch.
+            // A retained frame must still report the final i.
+            if index + 1 == self.count {
+                self.advance(heap, index)?;
+            }
+            return Ok(result);
+        }
+        self.numeric = None;
+        let direct_index = self.advance(heap, index)?;
+        let step = heap.eval.eval_roots.frame();
+        let Some(fun) = crate::eval::lookup_callable(heap, interner, self.env, self.fun_name)?
+        else {
+            return Err(
+                EvalError::UnboundFunction(interner.symbol_name(self.fun_name).to_owned()).into(),
+            );
+        };
+        step.protect(fun);
+        // Specials inspect the actual syntax. Ordinary builtins can
+        // share the same forced input and source call as closures.
+        if matches!(heap.object(fun), Some(RObject::Primitive(id)) if id.is_special()) {
+            // Re-evaluating the head here would fire an active FUN twice.
+            let Some(&RObject::Language { cdr, .. }) = heap.object(self.call) else {
+                return Err(EvalError::TypeError("invalid apply call").into());
+            };
+            return crate::eval::call(heap, interner, fun, cdr, self.env, self.call);
+        }
+        let tail = crate::env::lookup_in_frame(heap, self.env, self.dots_name)
+            .filter(|b| matches!(heap.object(b.value), Some(RObject::Pairlist { .. })))
+            .map_or(ValueId::NIL, |b| b.value);
+        step.protect(tail);
+        let element = if direct_index && self.unchanged_input(heap) {
+            // Match the scalar fast path only after normal promise forcing.
+            // Even a pure numeric closure may have been supplied by an
+            // active binding that must be read again on the next iteration.
+            if index == 1
+                && crate::env::lookup_in_frame(heap, self.env, self.fun_name)
+                    .is_some_and(|b| !b.active && b.value == fun)
+                && matches!(
+                    self.plan,
+                    ElementPlan::AtomicInteger(_) | ElementPlan::AtomicReal(_)
+                )
+            {
+                self.numeric =
+                    crate::eval::jit::NumericCallback::prepare(heap, interner, fun, tail);
+                if let Some(result) = self
+                    .numeric
+                    .as_ref()
+                    .and_then(|cb| cb.execute(heap, self.source, index))
+                {
+                    return Ok(result);
+                }
+                self.numeric = None;
+            }
+            self.plan.extract(heap, interner, index)
+        } else {
+            let value = eval(heap, interner, self.expr, self.env)?;
+            force_if_promise(heap, interner, value)?
+        };
+        // GNU forces the varying argument before entry, even if unused.
+        // Its promise retains the original expression for substitute().
+        let forced = heap.alloc(RObject::Promise {
+            expr: self.expr,
+            env: self.env,
+            value: element,
+        });
+        let args = heap.alloc(RObject::Pairlist {
+            car: forced,
+            cdr: tail,
+            tag: ValueId::NIL,
+        });
+        let applied = crate::eval::call(heap, interner, fun, args, self.env, self.call)?;
+        force_if_promise(heap, interner, applied)
+    }
+}
+
+fn lapply_extent(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    frame: &crate::roots::RootFrame,
+) -> EvalResult {
+    let actuals = crate::prim::raw_args(heap, args);
+    let [input, fun] = actuals.as_slice() else {
+        return Err(EvalError::TypeError("invalid lapply arguments").into());
+    };
+    let (mut driver, count) = ApplyLoop::prepare(heap, interner, *input, *fun, caller_env, frame)?;
+    let x = driver.source();
+    heap.check_allocation(count, size_of::<ValueId>())?;
+    let results_list = frame.protect(heap.alloc(RObject::List(vec![ValueId::NIL; count])));
+    for index in 0..count {
+        let applied = driver.apply(heap, interner, index)?;
         // The store lands before the safepoint exactly as the rooting
         // contract requires: after this write the result is heap-reachable
         // through the rooted list, so the iteration boundary carries no
@@ -1540,6 +1536,9 @@ fn eval_extent(
             }
             res
         }
+        _ if operands[0] == ValueId::MISSING => Err(crate::eval::unnamed_missing_argument(
+            heap, interner, eval_env,
+        )),
         _ => eval(heap, interner, operands[0], eval_env),
     };
     heap.eval.current_srcref = wrapper.srcref;

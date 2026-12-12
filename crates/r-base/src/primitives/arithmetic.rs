@@ -3160,12 +3160,8 @@ pub fn math_unary(
     Ok(shallow_duplicate_attrib(heap, result, input))
 }
 
-/// GNU's mathlib warning discipline exactly: a NaN produced from
-/// non-NaN input signals "NaNs produced" through the condition system
-/// immediately — calling handlers and tryCatch observe it exactly as
-/// the oracle arranges — the condition's call and deferred attribution
-/// reading the primitive's own invocation reconstructed from its raw
-/// argument syntax exactly as findCall answers it.
+/// Retain the original call, including aliases and unexpanded dots.
+/// Internal adapters without a public call still need a synthetic head.
 fn signal_nans_produced(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -3173,16 +3169,24 @@ fn signal_nans_produced(
     args: ValueId,
     caller_env: ValueId,
 ) -> Result<(), RSignal> {
-    let fname_sym = heap.alloc(RObject::Symbol {
-        name: interner.intern_symbol(fname),
-        value: ValueId::NIL,
-        internal: ValueId::NIL,
-    });
-    let call = heap.alloc(RObject::Language {
-        car: fname_sym,
-        cdr: args,
-        tag: ValueId::NIL,
-    });
+    let current = heap.eval.primitive_call;
+    let call = match heap.object(current) {
+        Some(RObject::Language { car, .. })
+            if !matches!(heap.object(*car),
+            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal") =>
+        {
+            current
+        }
+        _ => {
+            let name = interner.intern_symbol(fname);
+            let car = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+            heap.alloc(RObject::Language {
+                car,
+                cdr: args,
+                tag: ValueId::NIL,
+            })
+        }
+    };
     crate::primitives::conditions::signal_warning_with_call(
         heap,
         interner,

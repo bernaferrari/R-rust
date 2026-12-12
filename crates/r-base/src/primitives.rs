@@ -3,11 +3,12 @@
 //! Domain modules implement the builtins. The registry maps their R names
 //! to the identities used by both the evaluator and the dispatcher.
 
+mod allnames;
 mod apply;
 pub use apply::{
     apply_family, apply_fun_multi, apply_fun_to, apply_fun_to_extra, apply_sequence_elements,
-    asplit_impl, filter_primitive, map_primitive, mapply_primitive, negate_primitive,
-    negation_body, simplify_sapply,
+    asplit_impl, filter_primitive, mapply_primitive, negate_primitive, negation_body,
+    simplify_sapply,
 };
 
 mod arithmetic;
@@ -353,31 +354,31 @@ use primitive_ids::{
     LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS, LIBRARY, LINES_FN, LIST, LIST_DIRS, LIST_FILES,
     LIST2ENV, LOAD, LOCAL_FN, LOCK_BINDING, LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P, LOG2, LOG10,
     LOGICAL_CTOR, LOGLIN_FIT, LOWESS, LS, LT, MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES, MAKE_UNIQUE,
-    MAP_FN, MAPPLY, MATCH, MATCHARG, MATCHCALL, MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN,
-    MEDIAN, MEM_COMPRESS, MEM_DECOMPRESS, MEMORY_PROFILE, MERGE_DF, MESSAGE_FN, METHODS, MIN,
-    MISSING_FN, MOD, MOD_C, MODE_FN, MTEXT, MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS,
-    NCHAR, NCOL, NCOL_FN, NE, NEGATE, NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT,
-    NORMALIZE_PATH, NOT, NROW, NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS,
-    OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT, OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, PAIRLIST_CTOR,
-    PALETTE_FN, PANSARI, PAR, PAREN, PARENT_ENV, PARENT_ENV_SET, PARENT_FRAME, PARSE_FN, PASTE,
-    PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN, PEXP, PF, PGAMMA,
-    PGEOM, PIE_FN, PIPE_FN, PLOT_FN, PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX, PMIN, PNBINOM, PNG_FN,
-    PNORM, POINTS_FN, POLYGON_FN, POLYROOT, POS_TO_ENV, POSTSCRIPT_FN, POW, PPOIS, PREDICT_FN,
-    PRETTY_FN, PRETTYNUM, PRIMITIVE_FN, PRIMTRACE, PRIMUNTRACE, PRINT, PRINT_DEFERRED_WARNINGS,
-    PROC_TIME, PROD, PROP_TABLE, PSIGAMMA, PSORT, PT, PTUKEY, PUNIF, PUSH_BACK_LENGTH, PWEIBULL,
-    QBETA, QBINOM, QCAUCHY, QCHISQ, QEXP, QF, QGAMMA, QGEOM, QNBINOM, QNORM, QPOIS, QR_APPLY,
-    QR_FACTOR, QSORT, QT, QUANTILE, QUNIF, QUOTE, QWEIBULL, R_VERSION_FN, R2DTABLE, RADIXSORT,
-    RAINBOW, RANGE_FN, RANK_FN, RASTER_IMAGE, RAW_CTOR, RAWCONNECTION, RAWCONNECTION_VALUE,
-    RAWTOCHAR, RBETA, RBIND, RBINOM, RCAUCHY, RCHISQ, RE_C, READ_RDS, READBIN, READCHAR, READLINES,
-    RECT_FN, REG_FINALIZER, REGEXEC, REGEXPR, RELEVEL, REP, REP_INT, REP_LEN, REPEAT, REQUIRE,
-    RESTART_DESCRIPTION, RETRACEMEM, RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM,
-    RHYPER, RLNORM, RLOGIS, RM, RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET,
-    ROWMEANS, ROWNAMES, ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE,
-    RPORT_ISNAMESPACELOADED, RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION,
-    RSMIRNOV, RT, RUG_FN, RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN,
-    SEARCHPATHS, SEGMENTS_FN, SEQ, SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE, SET_SEED,
-    SETCLASS, SETDIFF, SETEQUAL, SETERRMESSAGE, SETNAMES, SETWD, SHORT_AND, SHORT_OR, SIGN, SIGNIF,
-    SIN, SINGLE, SINH, SINK, SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST,
+    MAPPLY, MATCH, MATCHARG, MATCHCALL, MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN, MEDIAN,
+    MEM_COMPRESS, MEM_DECOMPRESS, MEMORY_PROFILE, MERGE_DF, MESSAGE_FN, METHODS, MIN, MISSING_FN,
+    MOD, MOD_C, MODE_FN, MTEXT, MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS, NCHAR, NCOL,
+    NCOL_FN, NE, NEGATE, NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT,
+    NROW, NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES,
+    ON_EXIT, OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN,
+    PARENT_ENV, PARENT_ENV_SET, PARENT_FRAME, PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM,
+    PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN, PEXP, PF, PGAMMA, PGEOM, PIE_FN, PIPE_FN, PLOT_FN,
+    PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX, PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN, POLYGON_FN,
+    POLYROOT, POS_TO_ENV, POSTSCRIPT_FN, POW, PPOIS, PREDICT_FN, PRETTY_FN, PRETTYNUM,
+    PRIMITIVE_FN, PRIMTRACE, PRIMUNTRACE, PRINT, PRINT_DEFERRED_WARNINGS, PROC_TIME, PROD,
+    PROP_TABLE, PSIGAMMA, PSORT, PT, PTUKEY, PUNIF, PUSH_BACK_LENGTH, PWEIBULL, QBETA, QBINOM,
+    QCAUCHY, QCHISQ, QEXP, QF, QGAMMA, QGEOM, QNBINOM, QNORM, QPOIS, QR_APPLY, QR_FACTOR, QSORT,
+    QT, QUANTILE, QUNIF, QUOTE, QWEIBULL, R_VERSION_FN, R2DTABLE, RADIXSORT, RAINBOW, RANGE_FN,
+    RANK_FN, RASTER_IMAGE, RAW_CTOR, RAWCONNECTION, RAWCONNECTION_VALUE, RAWTOCHAR, RBETA, RBIND,
+    RBINOM, RCAUCHY, RCHISQ, RE_C, READ_RDS, READBIN, READCHAR, READLINES, RECT_FN, REG_FINALIZER,
+    REGEXEC, REGEXPR, RELEVEL, REP, REP_INT, REP_LEN, REPEAT, REQUIRE, RESTART_DESCRIPTION,
+    RETRACEMEM, RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM, RHYPER, RLNORM, RLOGIS,
+    RM, RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET, ROWMEANS, ROWNAMES,
+    ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE, RPORT_ISNAMESPACELOADED,
+    RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION, RSMIRNOV, RT, RUG_FN,
+    RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN, SEARCHPATHS,
+    SEGMENTS_FN, SEQ, SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE, SET_SEED, SETCLASS,
+    SETDIFF, SETEQUAL, SETERRMESSAGE, SETNAMES, SETWD, SHORT_AND, SHORT_OR, SIGN, SIGNIF, SIN,
+    SINGLE, SINH, SINK, SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST,
     SORTED_FPASS, SOURCE, SPLINE_EVAL, SPLINE_FIT, SPLIT, SPRINTF, SQRT, STANDARDGENERIC,
     STARTSWITH, STDERR_CONN, STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP, STOPIFNOT, STORAGE_MODE,
     STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRWRAP, SUB, SUB_FN, SUBSET,
@@ -948,6 +949,26 @@ fn call_delegated_primitive(
         NAMES => names_primitive(heap, interner, args, caller_env),
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         DOLLAR => dollar_primitive(heap, interner, args, caller_env),
+        // Keep both the wrapper and its loop out of the large cold
+        // dispatcher. Nested callbacks otherwise retain two cold frames
+        // per vapply level. Preserve the normal inner primitive boundary.
+        INTERNAL => {
+            let (expr, _, _) = pairlist_parts(heap, args)?;
+            let &RObject::Language { car, cdr, .. } = heap.object(expr)? else {
+                return None;
+            };
+            let &RObject::Symbol { name, .. } = heap.object(car)? else {
+                return None;
+            };
+            let inner = match interner.symbol_name(name) {
+                "lapply" => LAPPLY,
+                "vapply" => VAPPLY,
+                _ => return None,
+            };
+            let inner_args = splice_internal_dots(heap, interner, cdr, caller_env);
+            call_primitive(heap, interner, inner, inner_args, caller_env)
+        }
+        VAPPLY => apply::vapply_builtin(heap, interner, args, caller_env),
         LAPPLY => apply_family(heap, interner, args, caller_env),
         SEQ => seq_primitive_attributed(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
@@ -1134,7 +1155,6 @@ fn call_delegated_primitive(
         QUANTILE => quantile_primitive(heap, interner, args, caller_env),
         MAD => mad_primitive(heap, interner, args, caller_env),
         WEIGHTED_MEAN => weighted_mean_primitive(heap, interner, args, caller_env),
-        MAP_FN => map_primitive(heap, interner, args, caller_env),
         NEGATE => negate_primitive(heap, interner, args, caller_env),
         EXPAND_GRID => expand_grid_primitive(heap, interner, args, caller_env),
         FINDINTERVAL => find_interval_primitive(heap, interner, args, caller_env),
@@ -1697,37 +1717,56 @@ fn call_primitive_cold(
             .into())
         }
         SEQ_LEN => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            // GNU's do_seq_len: asXLength answers -999 for empty, NA,
-            // non-finite or negative lengths, all one error.
+            let roots = heap.eval.eval_roots.frame();
+            let operands = eval_args_rooted(heap, interner, args, caller_env, 1, &roots)?;
             let coerce_error = || -> RSignal {
                 EvalError::Condition(
                     "argument must be coercible to non-negative integer".to_string(),
                 )
                 .into()
             };
-            if vector_length(heap, operands[0]).unwrap_or(0) != 1
-                && vector_length(heap, operands[0]).unwrap_or(0) > 0
-            {
-                conditions::signal_warning(
+            let length = match heap.object(operands[0]) {
+                Some(RObject::Pairlist { .. }) => {
+                    attributes::names_target_length(heap, operands[0])?
+                }
+                Some(RObject::Nil) | None if operands[0] != ValueId::EMPTY_ENV => 0,
+                _ => vector_length(heap, operands[0]).unwrap_or(1),
+            };
+            if length != 1 {
+                conditions::signal_warning_with_call(
                     heap,
                     interner,
                     "first element used of 'length.out' argument",
                     caller_env,
+                    heap.eval.primitive_call,
                 )?;
             }
-            let n = match heap.object(operands[0]) {
-                Some(RObject::Integer(v) | RObject::Logical(v)) if !v.is_empty() => {
-                    if v[0] == r_core::object::NA_INTEGER {
-                        return Err(coerce_error());
-                    }
-                    v[0] as f64
+            // do_seq_len calls asReal, so an ignored tail cannot produce
+            // coercion warnings or change the result.
+            let scalar = match heap.object(operands[0]) {
+                _ if length == 0 => return Err(coerce_error()),
+                Some(RObject::String(_) | RObject::Complex(_)) => {
+                    let first = roots.protect(subset::extract_element_at(heap, operands[0], 0)?);
+                    coercion::coerce_double(heap, interner, first, Some(caller_env))?
                 }
-                _ if vector_length(heap, operands[0]).unwrap_or(0) == 0 => {
-                    return Err(coerce_error());
+                Some(RObject::Raw(_)) => {
+                    let call = r_core::apply::condition_call(heap, interner);
+                    r_core::eval::set_error_call(
+                        heap,
+                        interner,
+                        if call == ValueId::NIL {
+                            ValueId::NO_CALL
+                        } else {
+                            call
+                        },
+                    );
+                    return Err(
+                        EvalError::TypeError("unimplemented type 'raw' in 'asReal'\n").into(),
+                    );
                 }
-                _ => first_real(heap, operands[0]).map_err(|_| coerce_error())?,
+                _ => operands[0],
             };
+            let n = first_real(heap, scalar).map_err(|_| coerce_error())?;
             if !n.is_finite() || n < 0.0 || n > i32::MAX as f64 {
                 return Err(coerce_error());
             }
@@ -2017,14 +2056,9 @@ fn call_primitive_cold(
                                     return Ok(heap.alloc(RObject::Integer(vec![1])));
                                 }
                                 "address" => {
-                                    let target =
-                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
-                                    let bits = ((target.slot_index().unwrap_or(0) as u64) << 32)
-                                        | u64::from(target.generation());
-                                    let addr = format!("0x{bits:x}");
-                                    return Ok(heap.alloc(RObject::String(vec![
-                                        interner.intern_string(&addr),
-                                    ])));
+                                    return evaluation::address_builtin(
+                                        heap, interner, inner_args, caller_env,
+                                    );
                                 }
                                 "sys.calls" => {
                                     return Ok(evaluation::sys_stack(heap, caller_env, false));
@@ -2220,6 +2254,11 @@ fn call_primitive_cold(
                                     };
                                     let old = r_core::eval::jit::set_level(heap, level);
                                     return Ok(heap.alloc(RObject::Integer(vec![old])));
+                                }
+                                "all.names" => {
+                                    return allnames::internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
                                 }
                                 "strtrim" => {
                                     return strtrim::internal(
@@ -3315,7 +3354,6 @@ fn call_primitive_cold(
         QUANTILE => quantile_primitive(heap, interner, args, caller_env),
         MAD => mad_primitive(heap, interner, args, caller_env),
         WEIGHTED_MEAN => weighted_mean_primitive(heap, interner, args, caller_env),
-        MAP_FN => map_primitive(heap, interner, args, caller_env),
         NEGATE => negate_primitive(heap, interner, args, caller_env),
         EXPAND_GRID => expand_grid_primitive(heap, interner, args, caller_env),
         FINDINTERVAL => find_interval_primitive(heap, interner, args, caller_env),
