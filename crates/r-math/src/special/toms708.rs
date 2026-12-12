@@ -32,6 +32,8 @@ use crate::diagnostics::{General, Text};
 use crate::dpq::*;
 use crate::sysmath::*;
 use crate::utils::*;
+#[cfg(target_arch = "wasm32")]
+use crate::wasm_real::{exp, log};
 use core::fmt::Write;
 // Note: gammafn/lgammafn are available from crate::special::gamma if needed in future
 // but the TOMS 708 implementation uses its own gamln/gamln1 internally.
@@ -1139,7 +1141,7 @@ fn brcmp1(mu: i32, a: f64, b: f64, x: f64, y: f64, give_log: bool) -> f64 {
         }
 
         // L20:
-        let mut z = a * lnx + b * lny;
+        let mut z = c_madd(a, lnx, b * lny);
         if a0 >= 1.0 {
             z -= betaln(a, b);
             return esum(mu, z, give_log);
@@ -1896,6 +1898,15 @@ fn erfc1(ind: i32, x: f64) -> f64 {
     ret_val
 }
 
+// Evaluate the coefficient arrays in the order of TOMS 708's
+// nested polynomials, including the pinned arm64 contraction.
+fn horner(x: f64, coefficients: &[f64]) -> f64 {
+    coefficients
+        .iter()
+        .rev()
+        .fold(0.0, |value, &c| c_madd(value, x, c))
+}
+
 fn gam1(a: f64) -> f64 {
     // COMPUTATION OF 1/GAMMA(A+1) - 1  FOR -0.5 <= A <= 1.5
 
@@ -1922,12 +1933,8 @@ fn gam1(a: f64) -> f64 {
         let s1 = 0.273076135303957_f64;
         let s2 = 0.0559398236957378_f64;
 
-        top = (((((((r[8] * t + r[7]) * t + r[6]) * t + r[5]) * t + r[4]) * t + r[3]) * t + r[2])
-            * t
-            + r[1])
-            * t
-            + r[0];
-        bot = (s2 * t + s1) * t + 1.0;
+        top = horner(t, &r);
+        bot = horner(t, &[1.0, s1, s2]);
         w = top / bot;
         if d > 0.0 {
             t * w / a
@@ -1956,8 +1963,8 @@ fn gam1(a: f64) -> f64 {
             0.00423244297896961_f64,
         ];
 
-        top = (((((p[6] * t + p[5]) * t + p[4]) * t + p[3]) * t + p[2]) * t + p[1]) * t + p[0];
-        bot = (((q[4] * t + q[3]) * t + q[2]) * t + q[1]) * t + 1.0;
+        top = horner(t, &p);
+        bot = horner(t, &q);
         w = top / bot;
         if d > 0.0 {
             // L21:

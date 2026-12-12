@@ -15,7 +15,11 @@ rmultinom <- function(n, size, prob) {
     if (K < 1L) stop("no positive probabilities")
     if (any(!is.finite(prob))) stop("NA in probability vector")
     if (any(prob < 0)) stop("negative probability")
-    s <- sum(prob)
+    ## FixupProb accumulates in double precision even when the platform
+    ## uses a wider accumulator for sum(). An ulp here can change which
+    ## side of 0.5 a conditional binomial probability falls on.
+    s <- 0
+    for (k in seq_len(K)) s <- s + prob[k]
     if (s <= 0) stop("no positive probabilities")
     prob <- prob / s
 

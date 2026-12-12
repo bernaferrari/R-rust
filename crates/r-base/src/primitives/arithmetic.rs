@@ -1105,56 +1105,7 @@ pub enum Numeric {
     Real(Vec<f64>),
 }
 
-/// GNU's strtod hex lattice exactly — the 0x prefix scanning hex digits
-/// with the optional fraction and binary exponent exactly as C99 strtod
-/// arranges, falling back to the decimal parse exactly as the lattice arranges.
-pub fn parse_gnu_double(text: &str) -> Option<f64> {
-    let t = text.trim();
-    let (neg, body) = if let Some(rest) = t.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = t.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, t)
-    };
-    let hexbody = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X"));
-    if let Some(h) = hexbody {
-        let (mantissa_text, exponent) = match h.find(['p', 'P']) {
-            Some(pos) => {
-                let (m, e) = h.split_at(pos);
-                (m, e[1..].parse::<i32>().unwrap_or(0))
-            }
-            None => (h, 0),
-        };
-        if mantissa_text.is_empty() {
-            return None;
-        }
-        let (int_text, frac_text) = match mantissa_text.find('.') {
-            Some(pos) => {
-                let (i, f) = mantissa_text.split_at(pos);
-                (i, &f[1..])
-            }
-            None => (mantissa_text, ""),
-        };
-        if int_text.is_empty() && frac_text.is_empty() {
-            return None;
-        }
-        let mut mantissa = 0.0f64;
-        let mut any = false;
-        for ch in int_text.chars().chain(frac_text.chars()) {
-            let digit = ch.to_digit(16)?;
-            mantissa = mantissa * 16.0 + digit as f64;
-            any = true;
-        }
-        if !any {
-            return None;
-        }
-        let frac_scale = 16f64.powi(frac_text.len() as i32);
-        let value = mantissa / frac_scale * 2f64.powi(exponent);
-        return Some(if neg { -value } else { value });
-    }
-    t.parse::<f64>().ok()
-}
+pub use r_core::support::number_parse::parse_double_str as parse_gnu_double;
 
 enum NumericInput<'a> {
     Integer(&'a [i32]),
@@ -1249,6 +1200,11 @@ fn r_pow_gnu(x: f64, y: f64) -> f64 {
         }
     }
     if x.is_finite() && y.is_finite() {
+        // Wasm pow loses a bit for some binary fractional exponents.
+        // exp2 handles this base directly without taking a logarithm.
+        if cfg!(target_arch = "wasm32") && x == 2.0 {
+            return y.exp2();
+        }
         return x.powf(y);
     }
     if x.is_nan() || y.is_nan() {
@@ -3304,6 +3260,9 @@ fn math_unary_inner(
             } else {
                 match op {
                     SQRT => v.sqrt(),
+                    #[cfg(target_arch = "wasm32")]
+                    EXP => r_math::wasm_real::exp(*v),
+                    #[cfg(not(target_arch = "wasm32"))]
                     EXP => v.exp(),
                     LOG => v.ln(),
                     FLOOR => v.floor(),
@@ -3838,44 +3797,34 @@ pub fn is_na_primitive(
     Ok(result)
 }
 
-/// Promote any arithmetic input to its complex vector form exactly as
-/// GNU's type lattice — integer/logical/real gain a zero imaginary part,
-/// NA propagating into both parts as GNU's complex NA does.
+/// Numeric inputs gain an imaginary zero, including missing real values.
 pub fn as_complex_vec(
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
 ) -> Result<Vec<r_core::object::RComplex>, EvalError> {
+    as_complex_vec_checked(heap, interner, value, &mut false)
+}
+
+pub(super) fn as_complex_vec_checked(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    invalid: &mut bool,
+) -> Result<Vec<r_core::object::RComplex>, EvalError> {
     use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
     match heap.object(value) {
         Some(RObject::Complex(vals)) => Ok(vals.clone()),
-        Some(RObject::Real(vals)) => Ok(vals
+        Some(RObject::Real(vals)) => Ok(vals.iter().map(|&r| RComplex { r, i: 0.0 }).collect()),
+        Some(RObject::Integer(vals) | RObject::Logical(vals)) => Ok(vals
             .iter()
-            .map(|v| {
-                if v.to_bits() == NA_REAL_BITS {
-                    RComplex {
-                        r: f64::from_bits(NA_REAL_BITS),
-                        i: f64::from_bits(NA_REAL_BITS),
-                    }
+            .map(|&n| RComplex {
+                r: if n == NA_INTEGER {
+                    f64::from_bits(NA_REAL_BITS)
                 } else {
-                    RComplex { r: *v, i: 0.0 }
-                }
-            })
-            .collect()),
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => Ok(vals
-            .iter()
-            .map(|&v| {
-                if v == NA_INTEGER {
-                    RComplex {
-                        r: f64::from_bits(NA_REAL_BITS),
-                        i: f64::from_bits(NA_REAL_BITS),
-                    }
-                } else {
-                    RComplex {
-                        r: v as f64,
-                        i: 0.0,
-                    }
-                }
+                    f64::from(n)
+                },
+                i: 0.0,
             })
             .collect()),
         Some(RObject::Raw(vals)) => Ok(vals
@@ -3887,45 +3836,13 @@ pub fn as_complex_vec(
             .collect()),
         Some(RObject::String(vals)) => Ok(vals
             .iter()
-            .map(|&v| {
-                // GNU's character coercion exactly: numeric text parses,
-                // NaN reads as NaN+0i — distinct from NA_complex — and
-                // the NUL-prefixed sentinel carries NA through.
-                let text = interner.string_text(v).to_string();
-                if text == "\0NA" {
-                    RComplex {
-                        r: f64::from_bits(NA_REAL_BITS),
-                        i: f64::from_bits(NA_REAL_BITS),
-                    }
-                } else {
-                    let trimmed = text.trim();
-                    if trimmed.eq_ignore_ascii_case("nan") {
-                        RComplex {
-                            r: f64::NAN,
-                            i: 0.0,
-                        }
-                    } else if trimmed == "NA" {
-                        RComplex {
-                            r: f64::from_bits(NA_REAL_BITS),
-                            i: f64::from_bits(NA_REAL_BITS),
-                        }
-                    } else {
-                        match trimmed.parse::<f64>() {
-                            Ok(x) => RComplex { r: x, i: 0.0 },
-                            Err(_) => RComplex {
-                                r: f64::from_bits(NA_REAL_BITS),
-                                i: f64::from_bits(NA_REAL_BITS),
-                            },
-                        }
-                    }
-                }
-            })
+            .map(|&v| coercion::complex_from_text(interner.string_text(v), invalid))
             .collect()),
         Some(RObject::Nil) => Ok(Vec::new()),
         Some(RObject::List(items)) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                let sub = as_complex_vec(heap, interner, *item)?;
+                let sub = as_complex_vec_checked(heap, interner, *item, invalid)?;
                 if sub.len() != 1 {
                     return Err(EvalError::Condition(
                         "'list' object cannot be coerced to type 'complex'".to_string(),

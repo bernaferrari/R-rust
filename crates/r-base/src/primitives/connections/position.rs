@@ -7,6 +7,7 @@ pub(in crate::primitives) fn seek(
     caller: ValueId,
 ) -> EvalResult {
     let args = eval_args(heap, interner, args, caller, 4)?;
+    sink::flush_pending(heap, interner, args[0])?;
     let scalar = |value| {
         r_core::prim::reals_of_value(heap, value)?
             .first()

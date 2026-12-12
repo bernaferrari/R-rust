@@ -80,6 +80,25 @@ fn module_paths(meta: &Meta, paths: &mut Vec<String>) -> Result<(), ()> {
         _ => Ok(()),
     }
 }
+// UniFFI 0.32 export/callback_interface.rs emits an AtomicPtr-backed
+// vtable cell for foreign traits. Match the flags rather than a particular
+// import spelling so a renamed export attribute still gets inventoried.
+fn foreign_callback(meta: &Meta) -> bool {
+    let Meta::List(list) = meta else { return false };
+    if list.path.is_ident("cfg_attr") {
+        use syn::parse::Parser;
+        let parser = syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated;
+        return parser
+            .parse2(list.tokens.clone())
+            .is_ok_and(|items| items.iter().skip(1).any(foreign_callback));
+    }
+    !list.path.is_ident("cfg")
+        && list.tokens.clone().into_iter().any(|token| {
+            matches!(token, proc_macro2::TokenTree::Ident(name)
+            if name == "foreign" || name == "callback_interface" || name == "with_foreign")
+        })
+}
+
 fn cfgs(attrs: &[Attribute]) -> Vec<String> {
     attrs
         .iter()
@@ -295,6 +314,17 @@ impl<'a> Visit<'a> for Scanner {
             visit::visit_impl_item_const(s, item)
         });
     }
+    fn visit_item_trait(&mut self, item: &'a syn::ItemTrait) {
+        use syn::ext::IdentExt;
+        if item.attrs.iter().any(|attr| foreign_callback(&attr.meta)) {
+            let name = item.ident.unraw().to_string().to_uppercase();
+            let cell = quote::format_ident!("UNIFFI_TRAIT_CELL_{}", name);
+            self.record("uniffi-callback", &cell, &item.attrs);
+        }
+        self.scoped(&item.attrs, Some(item.ident.to_string()), |s| {
+            visit::visit_item_trait(s, item)
+        });
+    }
     fn visit_trait_item_fn(&mut self, item: &'a syn::TraitItemFn) {
         self.scoped(&item.attrs, Some(item.sig.ident.to_string()), |s| {
             visit::visit_trait_item_fn(s, item)
@@ -411,6 +441,12 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
 // never sources; crate directories without a `src` tree ship no Rust code.
 fn scan_roots(root: &Path) -> Result<Vec<PathBuf>, String> {
     let crates = root.join("crates");
+    if crates.is_symlink() {
+        return Err(format!(
+            "{}: source symlink requires review",
+            crates.display()
+        ));
+    }
     let mut roots = vec![];
     for entry in fs::read_dir(&crates).map_err(|e| format!("{}: {e}", crates.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -426,8 +462,14 @@ fn scan_roots(root: &Path) -> Result<Vec<PathBuf>, String> {
         }
         if file_type.is_dir() && entry.file_name() != "target" {
             let src = path.join("src");
-            if src.is_dir() {
-                roots.push(src);
+            match fs::symlink_metadata(&src) {
+                Ok(meta) if meta.is_symlink() => {
+                    return Err(format!("{}: source symlink requires review", src.display()));
+                }
+                Ok(meta) if meta.is_dir() => roots.push(src),
+                Ok(_) => return Err(format!("{}: expected a source directory", src.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", src.display())),
             }
         }
     }
@@ -512,6 +554,7 @@ fn check_manifest(keys: &[Key], manifest: &str) -> Result<(), String> {
                 | "sync-static"
                 | "immutable-static"
                 | "foreign-static"
+                | "uniffi-callback"
                 | "thread-local"
                 | "lazy-static"
         ) {
@@ -652,6 +695,34 @@ mod tests {
         ] {
             assert!(names.contains(&name), "missing {name}: {names:?}");
         }
+    }
+
+    #[test]
+    fn tracks_uniffi_callback_cells_even_under_renaming_and_cfg_attr() {
+        let scanner = inventory(
+            r#"
+            #[uniffi::export(callback_interface)] trait SessionCallback {}
+            #[alias(rust, foreign)] trait Both {}
+            #[cfg_attr(target_os="android", uniffi::export(with_foreign))] trait Legacy {}
+            #[uniffi::export(foreign)] trait r#type {}
+            #[uniffi::export(rust)] trait RustOnly {}
+            #[cfg(test)] #[uniffi::export(foreign)] trait Tests {}
+        "#,
+        );
+        assert!(scanner.errors.is_empty());
+        let keys: Vec<_> = scanner.found.into_keys().collect();
+        assert_eq!(keys.len(), 4);
+        for suffix in ["SESSIONCALLBACK", "BOTH", "LEGACY", "TYPE"] {
+            assert!(
+                keys.iter().any(|k| k.kind == "uniffi-callback"
+                    && k.name == format!("UNIFFI_TRAIT_CELL_{suffix}"))
+            );
+        }
+        assert!(
+            check_manifest(&keys, "")
+                .unwrap_err()
+                .contains("unclassified declaration")
+        );
     }
 
     #[test]

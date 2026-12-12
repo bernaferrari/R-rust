@@ -18,9 +18,16 @@ manifest. Each classification carries the source-file fingerprint reviewed; a
 change to any byte in that file requires re-review. This does not detect changes
 in imported types or macro definitions elsewhere. Classification is an inventory, not an approval of session isolation. It detects mutable
 statics (including immutable and foreign declarations) and declarations inside
-`thread_local!` and `lazy_static!`. All immutable statics need review because
+`thread_local!` and `lazy_static!`. It also models the atomic callback vtable cells generated
+by UniFFI foreign trait exports. All immutable statics need review because
 type aliases and wrappers can hide interior mutability; their inventory kind is
 not a claim that the value is safe. It does not expand arbitrary macros or follow module inclusion to determine
 whether a file is compiled. A macro can generate state without spelling a
 literal declaration in its body. Those limitations require further review before
 the inventory can replace the Android release check.
+
+
+For a separate check of linked state, see the [Android platform global
+policy](../../docs/android-platform-globals.md#linked-globals-diagnostic).
+The diagnostic checks the actual Cargo input graph and named data symbols
+retained in an unstripped library, including globals produced by macros.

@@ -10,6 +10,7 @@ impl Runtime {
             self.io
                 .output_diversions
                 .iter()
+                .chain(&self.io.message_diversion)
                 .map(|destination| destination.connection),
         );
         out.extend(self.io.connection_table.iter().flatten().copied());

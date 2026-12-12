@@ -2071,6 +2071,33 @@ pub fn foreign_interface_stub(
                         registration.symbol == "C_convertX",
                     );
                 }
+                if registration.package == "grDevices"
+                    && registration.interface == "External"
+                    && matches!(registration.symbol, "PDF" | "PostScript")
+                {
+                    let roots = heap.eval.eval_roots.frame();
+                    roots.protect(args);
+                    roots.protect(caller_env);
+                    let (_, rest, _) =
+                        pairlist_parts(heap, args).expect("routine argument evaluated");
+                    let actual = operands.len() - 1;
+                    let values = r_core::prim::eval_args_rooted(
+                        heap, interner, rest, caller_env, actual, &roots,
+                    )?;
+                    if actual != registration.arity as usize {
+                        return Err(incorrect_foreign_count(
+                            registration.symbol,
+                            actual,
+                            registration.arity as usize,
+                        ));
+                    }
+                    return r_graphics::vector_device_external(
+                        heap,
+                        interner,
+                        &values,
+                        registration.symbol == "PDF",
+                    );
+                }
                 if registration.package == "grDevices" && registration.symbol == "devcap" {
                     if operands.len() != 2 {
                         return Err(incorrect_foreign_count("devcap", operands.len() - 1, 1));

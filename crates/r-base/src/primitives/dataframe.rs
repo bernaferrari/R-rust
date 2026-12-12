@@ -59,10 +59,14 @@ pub(super) fn prepare_df_column(
     interner: &mut SymbolInterner,
     value: ValueId,
     nr: usize,
+    caller_env: ValueId,
 ) -> Result<ValueId, RSignal> {
     if value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil)) {
         return Ok(ValueId::NIL);
     }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    let classed = get_attrib(heap, interner, value, "class").is_some();
     let dim_attr = get_attrib(heap, interner, value, "dim");
     let is_frame = data_frame_shape(heap, interner, value).is_some();
     let ndim = if is_frame {
@@ -84,6 +88,24 @@ pub(super) fn prepare_df_column(
                 })
                 .unwrap_or_else(|| vector_length(heap, value).unwrap_or(0))
         }
+    } else if classed
+        && let Some(length) = try_method_dispatch_evaluated(
+            heap,
+            interner,
+            "length",
+            ValueId::NIL,
+            &[value],
+            caller_env,
+        )?
+    {
+        // Classed lists can store one component per field, not per row.
+        match heap.object(length) {
+            Some(RObject::Integer(v)) if v.len() == 1 && v[0] >= 0 => v[0] as usize,
+            Some(RObject::Real(v)) if v.len() == 1 && v[0].is_finite() && v[0] >= 0.0 => {
+                v[0] as usize
+            }
+            _ => return Err(EvalError::TypeError("invalid length").into()),
+        }
     } else {
         vector_length(heap, value).unwrap_or(0)
     };
@@ -93,8 +115,33 @@ pub(super) fn prepare_df_column(
             EvalError::Condition(format!("replacement has {n} {rows}, data has {nr}")).into(),
         );
     }
+    let recycled = if n < nr && classed {
+        let size = roots.protect(heap.alloc(RObject::Integer(
+            vec![nr.try_into().map_err(|_| EvalError::TypeError("invalid length"))?],
+        )));
+        let tag = heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol("length.out"),
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        });
+        let tail = heap.alloc(RObject::Pairlist {
+            car: size,
+            cdr: ValueId::NIL,
+            tag,
+        });
+        let args = roots.protect(heap.alloc(RObject::Pairlist {
+            car: value,
+            cdr: tail,
+            tag: ValueId::NIL,
+        }));
+        try_method_dispatch_evaluated(heap, interner, "rep", args, &[value, size], caller_env)?
+    } else {
+        None
+    };
     let mut result = value;
-    if n < nr {
+    if let Some(column) = recycled {
+        result = roots.protect(column);
+    } else if n < nr {
         // GNU's divisor recycling exactly — the positions cycling modulo
         // the replacement length through the shared extraction lattice.
         let positions: Vec<f64> = (0..nr).map(|i| (i % n + 1) as f64).collect();
@@ -896,7 +943,7 @@ pub fn data_frame_primitive(
     };
     for (column, n) in columns.iter_mut().zip(rows) {
         let _ = n;
-        *column = prepare_df_column(heap, interner, *column, nrows)?;
+        *column = prepare_df_column(heap, interner, *column, nrows, caller_env)?;
         roots.protect(*column);
     }
     let frame = build_data_frame(heap, interner, columns, unique_names)?;

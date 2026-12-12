@@ -234,10 +234,11 @@ pub fn pf_inner_with_warnings(
         return crate::dist::chisq::pchisq_inner(df2 / x, df2, !lower_tail, log_p);
     }
 
+    let denominator = c_madd(df1, x, df2);
     /* Avoid squeezing pbeta's first parameter against 1 : */
     if df1 * x > df2 {
         x = crate::dist::beta::pbeta_inner_with_warnings(
-            df2 / (df2 + df1 * x),
+            df2 / denominator,
             df2 / 2.0,
             df1 / 2.0,
             !lower_tail,
@@ -246,7 +247,7 @@ pub fn pf_inner_with_warnings(
         );
     } else {
         x = crate::dist::beta::pbeta_inner_with_warnings(
-            df1 * x / (df2 + df1 * x),
+            df1 * x / denominator,
             df1 / 2.0,
             df2 / 2.0,
             lower_tail,

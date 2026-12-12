@@ -1049,7 +1049,9 @@ pub fn subset2_assign_primitive(
     let is_null_value = value == ValueId::NIL;
     let value = if !is_null_value && let Some((nrow, _)) = data_frame_shape(heap, interner, object)
     {
-        prepare_df_column(heap, interner, value, nrow)?
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(object);
+        prepare_df_column(heap, interner, value, nrow, caller_env)?
     } else {
         value
     };

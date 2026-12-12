@@ -5,10 +5,11 @@
 //! C99 strtod: GNU accepts repeated hexadecimal points and has distinct
 //! intermediate-underflow behavior. No full cross-platform precision claim is
 //! implied by matching this target's independently captured numerical controls.
-// NA constants pinned to the same bit patterns the pure world uses
-// (value::object::NA_REAL_BITS) — no old-world dependency.
+// R_strtod5 returns a quiet NA for rejected tokens and explicit NA.
+// Public character coercion separately constructs a signalling NA when
+// the entire string cannot be converted.
 const NA_INTEGER: i32 = i32::MIN;
-const NA_REAL: f64 = f64::from_bits(0x7FF00000000007A2);
+const NA_REAL: f64 = f64::from_bits(0x7ff8_0000_0000_07a2);
 
 #[derive(Clone, Copy, Debug)]
 pub struct ParsedNumber {
@@ -179,7 +180,12 @@ fn parse_with<T: Mantissa>(input: &[u8], decimal: u8, allow_na: bool, exact: i32
     ] {
         if starts_case_insensitive(input, cursor, word) {
             return ParsedNumber {
-                value: sign * value,
+                // The NaN token is unsigned, even with a leading minus.
+                value: if value.is_nan() {
+                    f64::NAN
+                } else {
+                    sign * value
+                },
                 consumed: cursor + word.len(),
                 accuracy_loss: false,
             };
@@ -321,6 +327,19 @@ mod tests {
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
     }
+    #[test]
+    fn gnu_number_prefix_preserves_abi_nan_payloads() {
+        for (text, consumed) in [("", 0), ("1e+", 0), ("-.", 0), ("NA", 2)] {
+            let parsed = parse_number(text.as_bytes(), b'.', true, 0);
+            assert_eq!(parsed.consumed, consumed);
+            assert_eq!(parsed.value.to_bits(), 0x7ff8_0000_0000_07a2);
+        }
+        assert_eq!(
+            parse_number(b"-NaN", b'.', false, 0).value.to_bits(),
+            0x7ff8_0000_0000_0000
+        );
+    }
+
     #[test]
     fn bounded_gnu_parser_matches_independent_double_coercion_table() {
         for row in include_str!("fixtures/number-coercion.tsv").lines() {

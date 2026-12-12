@@ -105,4 +105,19 @@ RUST
 if check > "$fixture/output" 2>&1 || ! rg -q 'module nested::inner has an unresolved path override' "$fixture/output"; then
     echo 'Scanner accepted an ambiguous nested source path' >&2; exit 1
 fi
+rm -f "$fixture/crates/alpha/src/path.rs"
+cat > "$fixture/crates/alpha/src/callback.rs" <<'RUST'
+#[uniffi::export(callback_interface)]
+pub trait Listener {}
+RUST
+if check > "$fixture/output" 2>&1 || ! rg -q 'unclassified declaration: .*uniffi-callback.*UNIFFI_TRAIT_CELL_LISTENER' "$fixture/output"; then
+    echo 'Scanner missed a generated UniFFI callback pointer' >&2; exit 1
+fi
+rm -f "$fixture/crates/alpha/src/callback.rs"
+mkdir -p "$fixture/crates/escaped" "$fixture/external"
+ln -s "$fixture/external" "$fixture/crates/escaped/src"
+if check > "$fixture/output" 2>&1 || ! rg -q 'source symlink requires review' "$fixture/output"; then
+    echo 'Scanner followed a crate source root outside the inventory' >&2; exit 1
+fi
+python3 scripts/test_android_linked_globals.py
 printf 'Android global declaration scanner coverage passed.\n'

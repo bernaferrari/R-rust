@@ -126,6 +126,8 @@ pub enum DeviceKind {
     Svg,
     Png,
     Pdf {
+        family: String,
+        use_kerning: bool,
         compress: bool,
         discard: bool,
         /// `onefile = FALSE` writes each page to its own %d-expanded file.
@@ -133,6 +135,9 @@ pub enum DeviceKind {
     },
     PostScript {
         family: PostScriptFamily,
+        /// Keep the declared spellings: aliases can share metrics without
+        /// admitting one another on a PostScript device.
+        family_names: Vec<String>,
         /// Additional device-admitted Type 1 families in constructor order.
         fonts: Vec<PostScriptFamily>,
         horizontal: bool,
@@ -1139,6 +1144,15 @@ impl GraphicsParState {
                 pending_mfg_before_first_plot: pending,
             },
         )
+    }
+
+    /// Check the candidate before consuming a page or advancing a panel.
+    pub fn validate_plot_figure(&self, transition: &PlotFigureTransition) -> LayoutResult<()> {
+        transition
+            .layout
+            .as_ref()
+            .unwrap_or(&self.layout)
+            .validate_plot()
     }
 
     /// Commit after the candidate regions validate — the frame has

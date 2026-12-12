@@ -251,6 +251,17 @@ pub fn fdim(x: f64, y: f64) -> f64 {
 pub fn fma(x: f64, y: f64, z: f64) -> f64 {
     x.mul_add(y, z)
 }
+/// Round a C multiply followed by an addition as the pinned C compiler does.
+/// Explicit calls to fma retain their single-rounding contract on all targets.
+#[inline]
+pub(crate) fn c_madd(x: f64, y: f64, z: f64) -> f64 {
+    if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        fma(x, y, z)
+    } else {
+        x * y + z
+    }
+}
+
 #[inline]
 pub fn hypot(x: f64, y: f64) -> f64 {
     x.hypot(y)

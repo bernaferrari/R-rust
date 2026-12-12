@@ -506,6 +506,151 @@ pub(super) fn coerce_character_storage(
     Ok(heap.alloc(RObject::String(out)))
 }
 
+// GNU accepts trailing wide spaces, but C numeric conversion itself
+// consumes only leading ASCII whitespace. Nonbreaking spaces are data.
+fn numeric_text(text: &str) -> &str {
+    text.trim_end_matches(|c: char| {
+        c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}')
+    })
+}
+
+pub(super) fn complex_from_text(text: &str, invalid: &mut bool) -> r_core::object::RComplex {
+    use r_core::object::{NA_REAL_BITS, RComplex};
+    use r_core::support::number_parse::parse_number;
+    let na = f64::from_bits(NA_REAL_BITS);
+    let text = numeric_text(text);
+    if text != "\0NA" && !text.is_empty() {
+        let bytes = text.as_bytes();
+        let first = parse_number(bytes, b'.', false, 0);
+        let rest = &bytes[first.consumed..];
+        match rest {
+            [] => {
+                return RComplex {
+                    r: first.value,
+                    i: 0.0,
+                };
+            }
+            // A lone i retains the rejected prefix's quiet NA payload.
+            b"i" => {
+                return RComplex {
+                    r: 0.0,
+                    i: first.value,
+                };
+            }
+            [b'+' | b'-', ..] if first.consumed > 0 => {
+                let second = parse_number(rest, b'.', false, 0);
+                if &rest[second.consumed..] == b"i" {
+                    return RComplex {
+                        r: first.value,
+                        i: second.value,
+                    };
+                }
+            }
+            _ => {}
+        }
+        *invalid = true;
+    }
+    RComplex { r: na, i: na }
+}
+
+/// coerceVectorList validates every element before converting any of
+/// them. Each scalar conversion can call an R warning handler, so keep
+/// the list rooted and release the borrow before delivering the warning.
+fn numeric_list<T: Copy>(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    target: &str,
+    missing: T,
+    mut convert: impl FnMut(&mut Heap, &mut SymbolInterner, ValueId) -> Result<T, RSignal>,
+) -> Result<Vec<T>, RSignal> {
+    let incompatible = || {
+        EvalError::Condition(format!(
+            "'list' object cannot be coerced to type '{target}'"
+        ))
+    };
+    let Some(RObject::List(items)) = heap.object(value) else {
+        return Err(incompatible().into());
+    };
+    if !items.iter().all(|&id| {
+        matches!(
+            heap.object(id).and_then(r_core::altrep::vector_len),
+            Some(0 | 1)
+        )
+    }) {
+        return Err(incompatible().into());
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    let count = items.len();
+    heap.check_allocation(count, size_of::<T>())?;
+    let mut values = Vec::with_capacity(count);
+    for i in 0..count {
+        let Some(RObject::List(items)) = heap.object(value) else {
+            return Err(incompatible().into());
+        };
+        let id = items.get(i).copied().ok_or_else(incompatible)?;
+        let body = heap.object(id);
+        let scalar = match body.and_then(r_core::altrep::vector_len) {
+            Some(0) => missing,
+            Some(1) if matches!(body, Some(RObject::List(_) | RObject::Expression(_))) => missing,
+            Some(1) => {
+                r_core::prim::materialize_operand(heap, id)?;
+                if vector_length(heap, id) != Some(1) {
+                    return Err(incompatible().into());
+                }
+                convert(heap, interner, id)?
+            }
+            _ => return Err(incompatible().into()),
+        };
+        values.push(scalar);
+    }
+    Ok(values)
+}
+
+pub(super) fn coerce_complex(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    if matches!(
+        heap.object(value),
+        Some(RObject::List(_) | RObject::Expression(_))
+    ) {
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let missing = r_core::object::RComplex { r: na, i: na };
+        let vals = numeric_list(
+            heap,
+            interner,
+            value,
+            "complex",
+            missing,
+            |heap, interner, id| {
+                if matches!(heap.object(id), Some(RObject::Raw(_))) {
+                    return Err(
+                        EvalError::TypeError("unimplemented type 'raw' in 'asComplex'\n").into(),
+                    );
+                }
+                let mut invalid = false;
+                let vals =
+                    super::arithmetic::as_complex_vec_checked(heap, interner, id, &mut invalid)?;
+                if invalid {
+                    signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
+                }
+                Ok(vals.first().copied().unwrap_or(missing))
+            },
+        )?;
+        return Ok(heap.alloc(RObject::Complex(vals)));
+    }
+    let mut invalid = false;
+    let vals = super::arithmetic::as_complex_vec_checked(heap, interner, value, &mut invalid)?;
+    if invalid {
+        signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
+    }
+    Ok(heap.alloc(RObject::Complex(vals)))
+}
+
 /// as.integer coercion — GNU's IntegerFromReal/Complex/String lattice exactly:
 /// NaN collapses to NA silently, magnitudes at or beyond INT_MAX+1 (and any
 /// value at or below INT_MIN, which is NA_integer_ itself) collapse with the
@@ -523,6 +668,36 @@ pub fn coerce_integer(
     const WARN_NA: u32 = 1;
     const WARN_INT_NA: u32 = 2;
     const WARN_IMAG: u32 = 4;
+    let emit_warnings =
+        |heap: &mut Heap, interner: &mut SymbolInterner, warn: u32| -> Result<(), RSignal> {
+            // CoercionWarning's emission order exactly: the plain coercion warning
+            // first, integer-range second, imaginary parts last.
+            if warn & WARN_NA != 0 {
+                crate::primitives::conditions::signal_warning(
+                    heap,
+                    interner,
+                    "NAs introduced by coercion",
+                    caller_env,
+                )?;
+            }
+            if warn & WARN_INT_NA != 0 {
+                crate::primitives::conditions::signal_warning(
+                    heap,
+                    interner,
+                    "NAs introduced by coercion to integer range",
+                    caller_env,
+                )?;
+            }
+            if warn & WARN_IMAG != 0 {
+                crate::primitives::conditions::signal_warning(
+                    heap,
+                    interner,
+                    "imaginary parts discarded in coercion",
+                    caller_env,
+                )?;
+            }
+            Ok(())
+        };
     let mut warn: u32 = 0;
     // GNU tests the untruncated magnitude exactly as IntegerFromReal arranges:
     // 2147483647.99 stays in range and truncates in, while 2147483648.0 and
@@ -538,13 +713,22 @@ pub fn coerce_integer(
         }
         v.trunc() as i32
     };
-    let string_to_int = |v, warn: &mut u32| {
-        let text = interner.string_text(v);
-        if text == "\0NA" || text.trim().is_empty() {
+    let string_to_int = |interner: &SymbolInterner, v, warn: &mut u32| {
+        let text = numeric_text(interner.string_text(v));
+        if text == "\0NA" || text.is_empty() {
             return r_core::object::NA_INTEGER;
         }
         match parse_gnu_double(text) {
-            Some(x) if !x.is_nan() => double_to_int(x, warn),
+            // IntegerFromString casts a parsed NaN without warning.
+            // The pinned arm64 build returns zero, unlike an input NA.
+            Some(x) if x.is_nan() => {
+                if cfg!(target_arch = "x86_64") {
+                    r_core::object::NA_INTEGER
+                } else {
+                    0
+                }
+            }
+            Some(x) => double_to_int(x, warn),
             _ => {
                 *warn |= WARN_NA;
                 r_core::object::NA_INTEGER
@@ -569,82 +753,53 @@ pub fn coerce_integer(
             .collect(),
         Some(RObject::String(values)) => values
             .iter()
-            .map(|v| string_to_int(*v, &mut warn))
+            .map(|v| string_to_int(interner, *v, &mut warn))
             .collect(),
         Some(RObject::Raw(values)) => values.iter().map(|v| *v as i32).collect(),
         Some(RObject::Complex(values)) => values
             .iter()
             .map(|z| complex_to_int(*z, &mut warn))
             .collect(),
-        Some(RObject::List(items)) => {
-            heap.check_allocation(items.len(), size_of::<i32>())?;
-            let mut out = Vec::with_capacity(items.len());
-            for &item in items {
-                let body = heap.object(item);
-                let n = match body.and_then(r_core::altrep::vector_len) {
-                    Some(0) => r_core::object::NA_INTEGER,
-                    Some(1) => match body {
-                        Some(RObject::Integer(v) | RObject::Logical(v)) => v[0],
-                        Some(RObject::Real(v)) => double_to_int(v[0], &mut warn),
-                        Some(RObject::Complex(v)) => complex_to_int(v[0], &mut warn),
-                        Some(RObject::String(v)) => string_to_int(v[0], &mut warn),
-                        Some(RObject::Raw(v)) => i32::from(v[0]),
-                        Some(RObject::Altrep(provider)) => provider
-                            .elt_int(0)
-                            .or_else(|| provider.elt_real(0).map(|x| double_to_int(x, &mut warn)))
-                            .unwrap_or(r_core::object::NA_INTEGER),
-                        _ => r_core::object::NA_INTEGER,
-                    },
-                    _ => {
-                        return Err(EvalError::TypeError(
-                            "'list' object cannot be coerced to type 'integer'",
-                        )
-                        .into());
-                    }
+        Some(RObject::List(_) | RObject::Expression(_)) => numeric_list(
+            heap,
+            interner,
+            value,
+            "integer",
+            r_core::object::NA_INTEGER,
+            |heap, interner, id| {
+                let mut warn = 0;
+                let val = match heap.object(id) {
+                    Some(RObject::Integer(v) | RObject::Logical(v)) => v[0],
+                    Some(RObject::Real(v)) => double_to_int(v[0], &mut warn),
+                    Some(RObject::Complex(v)) => complex_to_int(v[0], &mut warn),
+                    Some(RObject::String(v)) => string_to_int(interner, v[0], &mut warn),
+                    Some(RObject::Raw(v)) => i32::from(v[0]),
+                    _ => r_core::object::NA_INTEGER,
                 };
-                out.push(n);
-            }
-            out
-        }
-        Some(RObject::Expression(_)) => {
-            return Err(
-                EvalError::TypeError("'list' object cannot be coerced to type 'integer'").into(),
-            );
-        }
+                emit_warnings(heap, interner, warn)?;
+                Ok(val)
+            },
+        )?,
         _ => Vec::new(),
     };
-    // CoercionWarning's emission order exactly: the plain coercion warning
-    // first, integer-range second, imaginary parts last.
-    if warn & WARN_NA != 0 {
-        crate::primitives::conditions::signal_warning(
-            heap,
-            interner,
-            "NAs introduced by coercion",
-            caller_env,
-        )?;
-    }
-    if warn & WARN_INT_NA != 0 {
-        crate::primitives::conditions::signal_warning(
-            heap,
-            interner,
-            "NAs introduced by coercion to integer range",
-            caller_env,
-        )?;
-    }
-    if warn & WARN_IMAG != 0 {
-        crate::primitives::conditions::signal_warning(
-            heap,
-            interner,
-            "imaginary parts discarded in coercion",
-            caller_env,
-        )?;
-    }
+    emit_warnings(heap, interner, warn)?;
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
 /// as.numeric/as.double coercion — the real lattice exactly as GNU: logical
 /// and integer lift directly, strings parse with NA fallback.
 pub fn coerce_real(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> EvalResult {
+    coerce_double(heap, interner, value, None)
+}
+
+pub(super) fn coerce_double(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: Option<ValueId>,
+) -> EvalResult {
+    let mut invalid = false;
+    let mut imaginary = false;
     if let Some(result) = heap.widen_known_sequence(value)? {
         return Ok(result);
     }
@@ -663,12 +818,14 @@ pub fn coerce_real(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueI
         Some(RObject::String(values)) => values
             .iter()
             .map(|v| {
-                let text = interner.string_text(*v);
-                if text == "\0NA" {
+                let text = numeric_text(interner.string_text(*v));
+                if text == "\0NA" || text.is_empty() {
                     f64::from_bits(r_core::object::NA_REAL_BITS)
                 } else {
-                    parse_gnu_double(text)
-                        .unwrap_or_else(|| f64::from_bits(r_core::object::NA_REAL_BITS))
+                    parse_gnu_double(text).unwrap_or_else(|| {
+                        invalid = true;
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    })
                 }
             })
             .collect(),
@@ -676,29 +833,39 @@ pub fn coerce_real(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueI
         Some(RObject::Complex(values)) => values
             .iter()
             .map(|z| {
-                if z.r.to_bits() == r_core::object::NA_REAL_BITS
-                    || z.i.to_bits() == r_core::object::NA_REAL_BITS
-                {
+                if z.r.is_nan() || z.i.is_nan() {
                     f64::from_bits(r_core::object::NA_REAL_BITS)
                 } else {
+                    imaginary |= z.i != 0.0;
                     z.r
                 }
             })
             .collect(),
-        // GNU's list coercion exactly — elements convert one by one
-        // through the same lattice exactly as as.double arranges.
-        Some(RObject::List(items)) => {
-            let mut gathered = Vec::new();
-            for item in items.clone() {
-                let entries = coerce_real(heap, interner, item)?;
-                if let Some(RObject::Real(vals)) = heap.object(entries) {
-                    gathered.extend(vals.iter());
+        Some(RObject::List(_) | RObject::Expression(_)) => {
+            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+            numeric_list(heap, interner, value, "double", na, |heap, interner, id| {
+                if matches!(heap.object(id), Some(RObject::Raw(_))) {
+                    return Err(
+                        EvalError::TypeError("unimplemented type 'raw' in 'asReal'\n").into(),
+                    );
                 }
-            }
-            return Ok(heap.alloc(RObject::Real(gathered)));
+                let entries = coerce_double(heap, interner, id, caller_env)?;
+                match heap.object(entries) {
+                    Some(RObject::Real(v)) => Ok(v.first().copied().unwrap_or(na)),
+                    _ => Ok(na),
+                }
+            })?
         }
         _ => Vec::new(),
     };
+    if let Some(env) = caller_env {
+        if invalid {
+            signal_warning(heap, interner, "NAs introduced by coercion", env)?;
+        }
+        if imaginary {
+            signal_warning(heap, interner, "imaginary parts discarded in coercion", env)?;
+        }
+    }
     Ok(heap.alloc(RObject::Real(out)))
 }
 

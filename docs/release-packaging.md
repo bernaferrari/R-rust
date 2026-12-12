@@ -1,7 +1,7 @@
 # Release Packaging
 
-Release artifacts are local, reproducible bundles. The project is not published
-from this repository by default.
+The packaging script creates a local bundle and records the build time in
+its manifest. Publishing the bundle is a separate step.
 
 
 ## Build A Bundle
@@ -24,9 +24,10 @@ target/release-artifacts/rport-<version>/
   NOTICE.md
   LICENSE
   COPYING
+  oracle/r-oracle.json
   docs/
   docs/licenses/DejaVu-LICENSE.txt
-  bindings/kotlin/
+  bindings/kotlin/com/rport/uniffi/rport.kt
   android/jniLibs/arm64-v8a/libr_uniffi.so
   reports/android-artifact-size.md
   reports/android-artifact-size.json
@@ -58,13 +59,23 @@ This mirrors the Gradle/Android source-set layout used by the Compose sample.
 
 ## Checks
 
-`scripts/package_release_artifacts.sh --check` verifies that:
+`scripts/package_release_artifacts.sh --check` builds the bundle and requires
+nonempty regular files for the generated Kotlin binding, Android library,
+reports, oracle metadata, documentation, licenses and manifests. It rejects
+symbolic links and special files. It recomputes the SHA-256 digest of every
+file except `manifest.sha256` and compares the complete sorted inventory with
+that manifest. Missing, extra or modified files cause verification to fail.
 
-- Kotlin UniFFI bindings were generated.
-- The Android shared library exists and is non-empty.
-- changelog, notice, README, license texts, provenance documentation, and core
-  docs are included.
-- the manifest and SHA-256 checksum file are non-empty.
+Verify a previously built bundle without rebuilding it. Replace the path
+with the directory containing its manifests.
+
+```bash
+scripts/package_release_artifacts.sh --verify path/to/rport-version
+```
+
+These checks detect changes relative to the supplied manifest. Authenticate
+that manifest separately if the bundle comes from another party.
 
 Run `scripts/generate_uniffi_bindings.sh --check` independently when changing
-the UniFFI API surface.
+the UniFFI API surface. It compares freshly generated bindings against the
+checked-in Kotlin sources.

@@ -1,11 +1,11 @@
-## GNU's cmdscale exactly as stats/R/cmdscale.R — the classical
-## multidimensional scaling arrangement, the double-centering riding the
-## R-level helper exactly as the C arrangement computes.
+# GNU dblcen.c accumulates each row and then each column in double.
+# Dot products with ones keep the same order and avoid sum's wider
+# intermediate precision on platforms where LDOUBLE is extended.
 .cmdscale_centre <- function(x) {
     n <- nrow(x)
-    for (i in seq_len(n)) x[i, ] <- x[i, ] - sum(x[i, ]) / n
-    for (j in seq_len(n)) x[, j] <- x[, j] - sum(x[, j]) / n
-    x
+    ones <- rep(1, n)
+    x <- x - drop(x %*% ones) / n
+    x - rep(drop(crossprod(x, ones)) / n, each = n)
 }
 
 cmdscale <- function (d, k = 2, eig = FALSE, add = FALSE, x.ret = FALSE,

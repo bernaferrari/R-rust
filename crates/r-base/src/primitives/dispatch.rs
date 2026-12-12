@@ -465,6 +465,47 @@ pub fn try_method_dispatch_evaluated(
     Ok(None)
 }
 
+/// Formal classes registered during startup do not necessarily have a
+/// cached S3 chain yet. Ask methods for the same inheritance chain that
+/// cache_class installs when a class is defined interactively.
+pub(super) fn dispatch_classes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+) -> Result<Vec<String>, RSignal> {
+    let classes = class_vector(heap, interner, object);
+    if heap.eval.methods_dispatch_disabled || !heap.get(object).is_some_and(|slot| slot.flags.s4) {
+        return Ok(classes);
+    }
+    let Some(name) = classes.first() else {
+        return Ok(classes);
+    };
+    if let Some(chain) = heap.eval.s4_s3_extends.get(name) {
+        return Ok(chain.clone());
+    }
+    let Some(namespace) = heap.packages.package_registry.get("methods").copied() else {
+        return Ok(classes);
+    };
+    let Some(class) = get_attrib(heap, interner, object, "class") else {
+        return Ok(classes);
+    };
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(object);
+    roots.protect(class);
+    let symbol = interner.intern_symbol(".extendsForS3");
+    let Some(binding) = r_core::env::lookup_in_frame(heap, namespace, symbol) else {
+        return Ok(classes);
+    };
+    let fun = roots.protect(force_if_promise(heap, interner, binding.value)?);
+    let chain = apply_fun_to(heap, interner, fun, class, namespace)?;
+    let chain = string_vec(heap, interner, chain);
+    if chain.is_empty() {
+        return Ok(classes);
+    }
+    heap.eval.s4_s3_extends.insert(name.clone(), chain.clone());
+    Ok(chain)
+}
+
 /// The class attribute as a vector of class names — empty when unclassed.
 pub fn class_vector(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
     match get_attrib(heap, interner, value, "class") {
@@ -741,6 +782,28 @@ fn s3_apply_args_named_with_call(
     call_override: Option<ValueId>,
     callenv_override: Option<ValueId>,
 ) -> EvalResult {
+    let original_call = call_override.unwrap_or_else(|| {
+        heap.eval
+            .contexts
+            .last()
+            .map(|ctx| ctx.call)
+            .unwrap_or(ValueId::NIL)
+    });
+    let dispatch_call = match (method_name, heap.object(original_call).cloned()) {
+        (Some(name), Some(RObject::Language { cdr, tag, .. })) => {
+            let head = heap.alloc(RObject::Symbol {
+                name,
+                value: ValueId::UNBOUND,
+                internal: ValueId::NIL,
+            });
+            heap.alloc(RObject::Language {
+                car: head,
+                cdr,
+                tag,
+            })
+        }
+        _ => original_call,
+    };
     match heap.object(method).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
             // GNU's dispatch lattice exactly — the method's context
@@ -751,28 +814,6 @@ fn s3_apply_args_named_with_call(
             // parent.frame() inside the method resolving exactly where
             // the user invoked the generic, argument promises still
             // forcing in the generic's frame exactly as GNU arranges.
-            let original_call = call_override.unwrap_or_else(|| {
-                heap.eval
-                    .contexts
-                    .last()
-                    .map(|ctx| ctx.call)
-                    .unwrap_or(ValueId::NIL)
-            });
-            let dispatch_call = match (method_name, heap.object(original_call).cloned()) {
-                (Some(name), Some(RObject::Language { cdr, tag, .. })) => {
-                    let head = heap.alloc(RObject::Symbol {
-                        name,
-                        value: ValueId::UNBOUND,
-                        internal: ValueId::NIL,
-                    });
-                    heap.alloc(RObject::Language {
-                        car: head,
-                        cdr,
-                        tag,
-                    })
-                }
-                _ => original_call,
-            };
             let generic_callenv = callenv_override.or_else(|| {
                 heap.eval
                     .contexts
@@ -834,7 +875,12 @@ fn s3_apply_args_named_with_call(
             force_if_promise(heap, interner, applied)
         }
         Some(RObject::Primitive(builtin)) => {
-            call_primitive(heap, interner, builtin, arg_node, caller_env)
+            let roots = heap.eval.eval_roots.frame();
+            let saved = roots.protect(heap.eval.primitive_call);
+            heap.eval.primitive_call = roots.protect(dispatch_call);
+            let result = call_primitive(heap, interner, builtin, arg_node, caller_env);
+            heap.eval.primitive_call = saved;
+            result
         }
         _ => Err(EvalError::NotCallable.into()),
     }
@@ -1330,13 +1376,7 @@ pub fn usemethod_primitive(
                 ))?
         }
     };
-    let mut classes = class_vector(heap, interner, object);
-    if heap.get(object).is_some_and(|s| s.flags.s4)
-        && let Some(first) = classes.first()
-        && let Some(cached) = heap.eval.s4_s3_extends.get(first)
-    {
-        classes = cached.clone();
-    }
+    let classes = dispatch_classes(heap, interner, object)?;
     let mut candidates: Vec<String> = classes.clone();
     candidates.push("default".to_string());
     // UseMethod executes inside the generic's freshly created frame. Method

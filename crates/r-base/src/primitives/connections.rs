@@ -1341,85 +1341,9 @@ pub fn file_path_primitive(
     Ok(heap.alloc(RObject::String(paths)))
 }
 
-/// sink — output diversion. sink(file) opens the diversion; sink() with no
-/// arguments restores the capture buffer.
-pub fn sink_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let operands = bind_formals(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &["file", "append", "type", "split"],
-    )?;
-    let file = operands[0].unwrap_or(ValueId::NIL);
-    let append = operands[1].is_some_and(|arg| logical_scalar(heap, arg));
-    let split = operands[3].is_some_and(|arg| logical_scalar(heap, arg));
-    if file == ValueId::NIL {
-        if heap
-            .io
-            .output_diversions
-            .last()
-            .is_some_and(|out| out.connection != ValueId::NIL)
-        {
-            let destination = heap.io.output_diversions.pop().unwrap();
-            heap.io.sink_depth -= 1;
-            connection_write(
-                heap,
-                interner,
-                destination.connection,
-                destination.text.as_bytes(),
-            )?;
-        } else {
-            heap.io.sink_file = None;
-            heap.io.sink_depth = 0;
-        }
-        heap.eval.visible = false;
-        return Ok(ValueId::NIL);
-    }
-    if is_connection(heap, file) || heap.io.browser_files_enabled {
-        let file = if is_connection(heap, file) {
-            file
-        } else {
-            let path = string_operand(heap, interner, file)
-                .ok_or(EvalError::TypeError("invalid sink file"))?;
-            open_file_connection(
-                heap,
-                interner,
-                path,
-                if append { "a" } else { "w" }.into(),
-                "file",
-            )?
-        };
-        heap.io
-            .output_diversions
-            .push(r_core::heap::OutputDiversion {
-                connection: file,
-                text: String::new(),
-                split,
-            });
-        heap.io.sink_depth += 1;
-        heap.eval.visible = false;
-        return Ok(ValueId::NIL);
-    }
-    let path = string_operand(heap, interner, file).unwrap_or_default();
-    let path = r_core::path_policy::gate_host_write_path(heap.io.path_policy.as_ref(), &path)
-        .map_err(|_| EvalError::TypeError("cannot open sink file"))?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(append)
-        .truncate(!append)
-        .open(&path)
-        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open sink file: {e}"))))?;
-    heap.io.sink_file = Some(file);
-    heap.io.sink_depth = 1;
-    Ok(ValueId::NIL)
-}
+mod sink;
+pub use sink::sink_primitive;
+pub(super) use sink::{capture_output_builtin, sink_number};
 
 mod scan;
 pub use scan::scan_primitive;
@@ -1752,6 +1676,7 @@ pub fn flush_primitive(
 ) -> EvalResult {
     use std::io::Write;
     let con = eval_args(heap, interner, args, caller_env, 1)?[0];
+    sink::flush_pending(heap, interner, con)?;
     if let Some(Err(err)) =
         with_conn(heap, con, |state| state.device.as_mut().map(Write::flush)).flatten()
     {
@@ -2399,15 +2324,25 @@ pub fn close_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    if let Some(index) = connection_index(heap, operands[0])
+    sink::flush_pending(heap, interner, operands[0])?;
+    close_connection(heap, interner, operands[0], caller_env)
+}
+
+fn close_connection(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    con: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    if let Some(index) = connection_index(heap, con)
         && index < 3
     {
         return Err(EvalError::Condition("cannot close standard connections".to_string()).into());
     }
-    if let Some(index) = connection_index(heap, operands[0])
+    if let Some(index) = connection_index(heap, con)
         && let Some((env, sym)) = heap.io.text_connection_targets.get(&index).copied()
     {
-        let value = text_connection_value(heap, interner, operands[0], true)?;
+        let value = text_connection_value(heap, interner, con, true)?;
         r_core::env::mutate_binding_public(heap, env, sym, |b| {
             b.value = value;
             b.locked = false;
@@ -2415,8 +2350,8 @@ pub fn close_primitive(
         .map_err(|_| EvalError::TypeError("invalid text connection binding"))?;
         heap.io.text_connection_targets.remove(&index);
     }
-    finish_compressed_write(heap, operands[0])?;
-    let outcome = with_conn(heap, operands[0], |state| {
+    finish_compressed_write(heap, con)?;
+    let outcome = with_conn(heap, con, |state| {
         state.open = false;
         let pipe_write = if state.kind == ConnKind::Pipe && !state.readable {
             Some((
@@ -2455,7 +2390,7 @@ pub fn close_primitive(
                     }
                 }
             }
-            if let Some(index) = connection_index(heap, operands[0])
+            if let Some(index) = connection_index(heap, con)
                 && index >= 3
                 && index < heap.io.connection_table.len()
             {
@@ -2586,6 +2521,10 @@ pub fn open_connection_internal(
         .get(1)
         .and_then(|v| string_operand(heap, interner, *v))
         .unwrap_or_else(|| "r".to_string());
+    open_connection(heap, con, mode_arg)
+}
+
+fn open_connection(heap: &mut Heap, con: ValueId, mode_arg: String) -> EvalResult {
     let Some((already_open, kind, path, compressed_flavor)) = with_conn(heap, con, |state| {
         (
             state.open,
@@ -2725,6 +2664,16 @@ pub(super) fn connection_write_text(
     con: ValueId,
     text: &str,
 ) -> Result<(), EvalError> {
+    sink::flush_pending(heap, interner, con)?;
+    write_text_payload(heap, interner, con, text)
+}
+
+fn write_text_payload(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    con: ValueId,
+    text: &str,
+) -> Result<(), EvalError> {
     if with_conn(heap, con, |state| state.latin1_text && !state.binary()).unwrap_or(false)
         && !text.is_ascii()
     {
@@ -2734,13 +2683,23 @@ pub(super) fn connection_write_text(
             r_core::locale::NativeEncoding::Latin1,
         )
         .map_err(EvalError::TypeError)?;
-        connection_write(heap, interner, con, &bytes)
+        write_payload(heap, interner, con, &bytes)
     } else {
-        connection_write(heap, interner, con, text.as_bytes())
+        write_payload(heap, interner, con, text.as_bytes())
     }
 }
 
 pub fn connection_write(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    con: ValueId,
+    bytes: &[u8],
+) -> Result<(), EvalError> {
+    sink::flush_pending(heap, interner, con)?;
+    write_payload(heap, interner, con, bytes)
+}
+
+fn write_payload(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     con: ValueId,
@@ -2871,7 +2830,7 @@ pub fn connection_write(
     if let Some(index) = connection_index(heap, con)
         && let Some((env, sym)) = heap.io.text_connection_targets.get(&index).copied()
     {
-        let value = text_connection_value(heap, interner, con, false)?;
+        let value = text_snapshot(heap, interner, con, false)?;
         r_core::env::mutate_binding_public(heap, env, sym, |b| b.value = value)
             .map_err(|_| EvalError::TypeError("invalid text connection binding"))?;
     }
@@ -3031,6 +2990,7 @@ pub fn rawconnectionvalue_primitive(
         NotRaw,
         ReadMode,
     }
+    sink::flush_pending(heap, interner, operands[0])?;
     let outcome = with_conn(heap, operands[0], |state| {
         if !state.open {
             return Outcome::Closed;
@@ -3133,105 +3093,6 @@ pub(super) use position::{
     connection_summary, get_all_connections, get_connection, is_seekable, seek,
 };
 
-pub(super) fn capture_output_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // Each argument evaluates in order; everything the evaluation
-    // writes to the output buffer drains into the result as one
-    // element per line exactly as GNU's sink capture.
-    let roots = heap.eval.eval_roots.frame();
-    let mut exprs = Vec::new();
-    let mut messages = false;
-    let mut file = ValueId::NIL;
-    let mut append = false;
-    let mut split = false;
-    for (expr, tag) in raw_args_tagged(heap, args) {
-        match pairlist_tag_text(heap, interner, tag).as_str() {
-            "type" => {
-                let kind = force_arg(heap, interner, expr, caller_env)?;
-                let kind = string_operand(heap, interner, kind).unwrap_or_default();
-                if !matches!(kind.as_str(), "output" | "message") {
-                    return Err(EvalError::TypeError("invalid capture type").into());
-                }
-                messages = kind == "message";
-            }
-            "file" => {
-                file = force_arg(heap, interner, expr, caller_env)?;
-                roots.protect(file);
-            }
-            "append" => {
-                let flag = force_arg(heap, interner, expr, caller_env)?;
-                append = logical_scalar(heap, flag);
-            }
-            "split" => {
-                let flag = force_arg(heap, interner, expr, caller_env)?;
-                split = logical_scalar(heap, flag);
-            }
-            _ => exprs.push(expr),
-        }
-    }
-    let index = if messages {
-        let index = heap.io.message_captures.len();
-        heap.io.message_captures.push(String::new());
-        index
-    } else {
-        let index = heap.io.output_diversions.len();
-        heap.io
-            .output_diversions
-            .push(r_core::heap::OutputDiversion {
-                connection: ValueId::NIL,
-                text: String::new(),
-                split,
-            });
-        index
-    };
-    let result = (|| -> Result<(), RSignal> {
-        for arg in exprs {
-            let value = eval(heap, interner, arg, caller_env)?;
-            if heap.eval.visible {
-                printing::print_value_through_base_print(heap, interner, value, caller_env)?;
-            }
-        }
-        Ok(())
-    })();
-    let captured = if messages {
-        heap.io.message_captures.remove(index)
-    } else if index < heap.io.output_diversions.len() {
-        heap.io.output_diversions.remove(index).text
-    } else {
-        String::new()
-    };
-    if file != ValueId::NIL {
-        let written = if is_connection(heap, file) {
-            connection_write(heap, interner, file, captured.as_bytes())
-        } else if let Some(path) = string_operand(heap, interner, file) {
-            let written = if append {
-                r_core::vfile::write_file_at(heap, &path, 0, true, captured.as_bytes()).map(|_| ())
-            } else {
-                r_core::vfile::write_file(heap, &path, captured.as_bytes())
-            };
-            written.map_err(|error| EvalError::Condition(format!("cannot open sink file: {error}")))
-        } else {
-            Err(EvalError::TypeError(
-                "'file' must be NULL, a character string or a connection",
-            ))
-        };
-        result?;
-        written?;
-        heap.eval.visible = false;
-        return Ok(ValueId::NIL);
-    }
-    result?;
-    let lines: Vec<r_core::intern::InternedStr> = captured
-        .lines()
-        .map(|l| interner.intern_string(l))
-        .collect();
-    Ok(heap.alloc(RObject::String(lines)))
-}
-
 pub(super) fn text_connection(
     heap: &mut Heap,
     names: &mut SymbolInterner,
@@ -3263,6 +3124,18 @@ pub(super) fn text_connection(
     } else {
         return Err(EvalError::TypeError("invalid 'open' argument").into());
     };
+    make_text_connection(heap, names, description, mode, lines, target)
+}
+
+fn make_text_connection(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    description: String,
+    mode: String,
+    lines: Vec<String>,
+    target: Option<(ValueId, r_core::intern::SymId)>,
+) -> EvalResult {
+    let readable = mode.is_empty() || mode.starts_with('r');
     let mut bytes = Vec::new();
     for line in lines {
         bytes.extend(line.as_bytes());
@@ -3312,6 +3185,16 @@ pub(super) fn text_connection(
 }
 
 pub(super) fn text_connection_value(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    con: ValueId,
+    flush: bool,
+) -> Result<ValueId, EvalError> {
+    sink::flush_pending(heap, names, con)?;
+    text_snapshot(heap, names, con, flush)
+}
+
+fn text_snapshot(
     heap: &mut Heap,
     names: &mut SymbolInterner,
     con: ValueId,

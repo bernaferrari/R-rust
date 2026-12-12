@@ -13,7 +13,7 @@ mod roots;
 mod state;
 pub use state::{
     Arena, ConditionState, EvalState, IoState, OutputDiversion, PackageState, ResourceLimits,
-    SessionClock, StatsFortranCommon, TaskCallbackEntry,
+    SessionClock, SinkOwnership, StatsFortranCommon, TaskCallbackEntry,
 };
 
 pub use alloc::payload_estimate;

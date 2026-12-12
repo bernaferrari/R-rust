@@ -34,8 +34,9 @@ The checked policy is:
 - `disabled-android`: desktop, fork, Tcl/Tk, X11, or process-startup code that
   is outside the Android embedding surface.
 
-The syntax-based scanner ignores declarations under conditions requiring
-`test` and the legacy `src/support/` mirror. It records each recognized
+The syntax-based scanner visits every crate source tree, including support
+modules. It skips declarations under conditions requiring `test` and rejects
+symlinks at and below the crates directory. It records each recognized
 `static mut`, immutable and foreign statics, `thread_local!`, and `lazy_static!`.
 Immutable statics require review even when their type is an alias or an opaque
 wrapper; their name does not establish the absence of interior mutability. Conditions and enclosing
@@ -49,10 +50,13 @@ when every literal path, including those nested in `cfg_attr`, resolves to a
 file in the scanned set. Overrides in nested scopes remain rejected until their
 module paths can be verified.
 
-The declaration-level manifest starts unclassified: existing file-level policy
-entries must be reviewed for each declaration rather than automatically copied.
-The release check will fail until that review is complete. The PPR settings and
-native LOESS prediction state now live in their original runtime.
+UniFFI 0.32 emits a process-wide atomic pointer for each foreign trait.
+For example, `#[uniffi::export(callback_interface)]` on `SessionCallback`
+emits `UNIFFI_TRAIT_CELL_SESSIONCALLBACK`. It stores the host's callback
+vtable. Individual handles and operation data live with the callback objects.
+The scanner records the generated cell as `uniffi-callback` and fingerprints
+the defining Rust source. It recognizes renamed attributes by their foreign
+trait flags, including `with_foreign` and `rust, foreign`.
 
 Run the ratchet with:
 
@@ -63,3 +67,26 @@ scripts/check_android_globals.sh
 `scripts/android_toolchain_check.sh` runs the same check before cross-compiling.
 If a new mutable global appears, classify that declaration in the TSV and either move it into
 session state, gate it out of Android, or document why it is immutable/test-only.
+
+## Linked globals diagnostic
+
+After building the unstripped Android library, run the following with the NDK
+LLVM tools on PATH. Keep the matching Cargo dep-info file alongside the library.
+
+```bash
+python3 scripts/check_android_linked_globals.py target/aarch64-linux-android/release/libr_uniffi.so
+```
+
+The diagnostic checks the locked UniFFI macro and core checksums, inspects the
+final Cargo dep-info for local Rust modules outside the audited source trees,
+and compares demangled runtime data symbols with full module and declaration
+names. It reports unclassified named data even when no macro invocation
+contains a literal `static`. Run the source check first to validate every
+manifest row, including declarations absent from this configuration.
+
+This diagnostic runs separately from release approval. It covers named
+`r_*` symbols retained by the linker. It cannot establish the absence of
+anonymous, stripped, optimized-out, renamed or third-party state. The
+dep-info check covers local Rust source paths reported by Cargo and excludes
+vendored dependencies and host build scripts. It cannot prove that an
+imported alias retained its behavior or that sessions are isolated.

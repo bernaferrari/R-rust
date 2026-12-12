@@ -53,12 +53,12 @@ impl AfmFont {
     }
 
     /// Width in em units of one already device-encoded byte string.
-    fn encoded_width(&self, bytes: &[u8], use_kerning: bool) -> i32 {
-        let mut sum = 0i32;
+    fn encoded_width(&self, bytes: &[u8], use_kerning: bool) -> i64 {
+        let mut sum = 0i64;
         for (index, &byte) in bytes.iter().enumerate() {
             let width = self.glyph(byte).width;
             if width != NA_SHORT {
-                sum += i32::from(width);
+                sum += i64::from(width);
             }
             if use_kerning && index + 1 < bytes.len() {
                 let next = bytes[index + 1];
@@ -67,7 +67,7 @@ impl AfmFont {
                     .iter()
                     .find(|pair| pair.first == byte && pair.second == next)
                 {
-                    sum += i32::from(pair.kern);
+                    sum += i64::from(pair.kern);
                 }
             }
         }
@@ -251,6 +251,28 @@ fn symbol_font() -> &'static AfmFont {
 fn zapf_dingbats_font() -> &'static AfmFont {
     static FONT: OnceLock<AfmFont> = OnceLock::new();
     FONT.get_or_init(|| parse_afm(include_str!("../assets/afm/ZapfDingbats.afm"), false))
+}
+
+/// R's public numeric queries retain double precision. Raster text uses
+/// TextMetrics (f32) only at the draw boundary.
+pub fn postscript_dimensions(
+    text: &str,
+    family: PostScriptFamily,
+    face: FontFace,
+    size: f64,
+    use_kerning: bool,
+) -> (f64, f64) {
+    let font = family.face_font(face);
+    let width = text
+        .split('\n')
+        .map(|line| font.encoded_width(&encode_latin1(line), use_kerning))
+        .max()
+        .unwrap_or(0);
+    let ascent = font.glyph(b'M').bbox[3];
+    (
+        size * width as f64 / 1000.0,
+        size * f64::from(ascent) / 1000.0,
+    )
 }
 
 /// Measure device text with Adobe metrics.  Face 5 in R is the Symbol face;

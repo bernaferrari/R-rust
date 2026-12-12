@@ -9,7 +9,7 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::sysmath::{exp, expm1, fabs, fma, log, log1p, pow, sqrt, trunc};
+use crate::sysmath::{c_madd, exp, expm1, fabs, fma, log, log1p, pow, sqrt, trunc};
 use crate::utils::{fmax2, fmin2};
 
 const M_LN_2PI: f64 = 1.837877066409345483560659472811;
@@ -339,6 +339,8 @@ fn qbeta_raw(
     n_n: usize,
     warnings: &mut WarningSink,
 ) -> [f64; 2] {
+    #[cfg(target_arch = "wasm32")]
+    use crate::wasm_real::{exp, log};
     // qb[0:1] = { qbeta(), 1 - qbeta() }
     let mut qb = [ML_NAN, ML_NAN];
 
@@ -530,7 +532,7 @@ fn qbeta_raw(
                 // use the original AS 64 proposal, Scheffe-Tukey and Wilson-Hilferty
                 let r = qq + qq;
                 let t = 1.0 / (3.0 * sqrt(qq));
-                let t = r * crate::special::mlutils::R_pow_di(1.0 + t * (-t + yv), 3);
+                let t = r * crate::special::mlutils::R_pow_di(c_madd(t, -t + yv, 1.0), 3);
                 let s = 4.0 * pp + r - 2.0;
 
                 if t == 0.0 || (t < 0.0 && s >= t) {
@@ -868,6 +870,8 @@ fn qbeta_L_return(
     log_p: bool,
     warnings: &mut WarningSink,
 ) -> [f64; 2] {
+    #[cfg(target_arch = "wasm32")]
+    use crate::wasm_real::{exp, log};
     let mut qb = [0.0, 0.0];
     let r = 1.0 - pp;
     let t = 1.0 - qq;

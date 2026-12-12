@@ -85,7 +85,7 @@ for tool in llvm-ar "${TARGET}21-clang"; do
     fi
 done
 
-env RUSTFLAGS="${RUSTFLAGS:-}" cargo build --release --target "$TARGET" -p r-uniffi
+env RUSTFLAGS="${RUSTFLAGS:-}" "$ROOT_DIR/scripts/cargo_dev.sh" build --release --target "$TARGET" -p r-uniffi
 
 artifact="$ROOT_DIR/target/$TARGET/release/libr_uniffi.so"
 if [[ ! -f "$artifact" ]]; then

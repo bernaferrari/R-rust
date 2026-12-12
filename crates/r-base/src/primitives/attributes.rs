@@ -1819,21 +1819,7 @@ pub(super) fn dot_class2_builtin(
     // GNU's class inspection: explicit class attribute wins,
     // unclassed atoms report their implicit class pair.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let mut classes: Vec<String> = match get_attrib(heap, interner, operands[0], "class") {
-        Some(c) => string_vec(heap, interner, c),
-        None => Vec::new(),
-    };
-    if heap.get(operands[0]).is_some_and(|s| s.flags.s4)
-        && let Some(first) = classes.first()
-        && let Some(cached) = heap.eval.s4_s3_extends.get(first)
-    {
-        classes = cached.clone();
-    }
-    if classes.is_empty() {
-        // GNU's R_data_class2: the implicit class lattice with the
-        // matrix/array prefix and the double/integer + numeric tail.
-        classes = dispatch::implicit_class_vector(heap, interner, operands[0]);
-    }
+    let classes = dispatch::dispatch_classes(heap, interner, operands[0])?;
     let interned: Vec<_> = classes.iter().map(|c| interner.intern_string(c)).collect();
     Ok(heap.alloc(RObject::String(interned)))
 }

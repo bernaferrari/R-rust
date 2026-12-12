@@ -379,9 +379,18 @@ pub struct ConditionState {
     pub message_suppressed: i32,
 }
 
-/// Session console, connections, filesystem and process environment.
+/// Lifecycle of a connection after it stops being an output sink.
+#[derive(Debug, Default)]
+pub enum SinkOwnership {
+    #[default]
+    Borrowed,
+    Opened,
+    Created,
+}
+
 #[derive(Debug, Default)]
 pub struct OutputDiversion {
+    pub ownership: SinkOwnership,
     pub connection: ValueId,
     pub text: String,
     pub split: bool,
@@ -429,13 +438,10 @@ pub struct IoState {
     pub locale_collate: String,
     /// The session's native codeset family for translateChar/mkChar semantics.
     pub native_encoding: crate::locale::NativeEncoding,
-    /// Output diversion: while a sink file is active every emitted byte
-    /// lands there instead of the capture buffer, exactly as GNU's sink().
-    pub sink_file: Option<std::fs::File>,
+    /// Output sinks stack and may split into their predecessor. The
+    /// independently replaceable message channel never splits.
     pub output_diversions: Vec<OutputDiversion>,
-    pub message_captures: Vec<String>,
-    /// Sink depth counter backing sink.number().
-    pub sink_depth: i32,
+    pub message_diversion: Option<OutputDiversion>,
     /// GNU's integer-indexed user-connection table. Entries hold the
     /// connection-identity external object; indexes 0 through 2 are the
     /// standard terminal connections and never appear here.
@@ -622,7 +628,7 @@ impl IoState {
     /// exactly for native hosts; the legacy String lane receives the same
     /// lossy projection embedders can represent.
     pub fn emit_bytes(&mut self, bytes: &[u8]) {
-        if self.output_diversions.is_empty() && self.sink_file.is_none() {
+        if self.output_diversions.is_empty() {
             let remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
                 cap.saturating_sub(self.output_bytes_emitted)
             });
@@ -660,8 +666,8 @@ impl IoState {
             dest.push_str(&text[..end]);
         };
         if message {
-            if let Some(capture) = self.message_captures.last_mut() {
-                append(capture);
+            if let Some(capture) = &mut self.message_diversion {
+                append(&mut capture.text);
             } else {
                 let before = self.message_output.len();
                 append(&mut self.message_output);
@@ -688,18 +694,11 @@ impl IoState {
                 return;
             }
         }
-        if let Some(file) = &mut self.sink_file {
-            use std::io::Write;
-            let _ = file.write_all(text.as_bytes());
-        } else {
-            let before = self.output.len();
-            append(&mut self.output);
-            if !message {
-                let added = &self.output.as_bytes()[before..];
-                self.output_bytes.extend_from_slice(added);
-                self.transcript_bytes.extend_from_slice(added);
-                self.transcript.push_str(&self.output[before..]);
-            }
-        }
+        let before = self.output.len();
+        append(&mut self.output);
+        let added = &self.output.as_bytes()[before..];
+        self.output_bytes.extend_from_slice(added);
+        self.transcript_bytes.extend_from_slice(added);
+        self.transcript.push_str(&self.output[before..]);
     }
 }

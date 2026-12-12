@@ -277,6 +277,39 @@ pub fn png_primitive(
     Ok(ValueId::NIL)
 }
 
+/// Registered grDevices routines take positional arguments in devPS.c
+/// order. Reorder already-forced values once, then share the complete
+/// public constructors, including validation, device state and output.
+pub fn vector_device_external(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    pdf: bool,
+) -> EvalResult {
+    // PDF passes the major/minor version separately. The public constructor
+    // uses a single version slot, which the portable PDF 1.4 writer ignores.
+    let order: &[usize] = if pdf {
+        &[
+            0, 6, 7, 9, 2, 11, 12, 13, 1, 3, 4, 5, 8, 10, 15, 16, 17, 18, 19, 20, 21, 22,
+        ]
+    } else {
+        &[
+            0, 10, 2, 14, 15, 3, 4, 5, 6, 7, 8, 9, 1, 11, 12, 13, 16, 17, 18,
+        ]
+    };
+    let slots = order
+        .iter()
+        .map(|&index| values.get(index).copied())
+        .collect::<Option<Vec<_>>>()
+        .ok_or(EvalError::TypeError("invalid vector device arguments"))?;
+    let slots: Vec<_> = slots.into_iter().map(Some).collect();
+    if pdf {
+        open_pdf(heap, interner, &slots)
+    } else {
+        open_postscript(heap, interner, &slots)
+    }
+}
+
 /// pdf() — opens the vector document device exactly as GNU's pdf
 /// device, the scene flushing as a PDF 1.4 document at dev.off.
 pub fn pdf_primitive(
@@ -285,7 +318,10 @@ pub fn pdf_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let slots = r_core::prim::eval_matched_args_rooted(
         heap,
         interner,
         args,
@@ -314,23 +350,72 @@ pub fn pdf_primitive(
             "producer",
             "author",
         ],
+        &roots,
     )?;
+    open_pdf(heap, interner, &slots)
+}
+
+fn open_pdf(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    slots: &[Option<ValueId>],
+) -> EvalResult {
     let filename = slots[0]
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_else(|| "Rplots.pdf".to_string());
+    let family = vector_family(heap, interner, slots[4])?;
+    let use_kerning = slots[16]
+        .and_then(|value| logical_or_na(heap, value))
+        .unwrap_or(true);
+    if let Some(fonts) = slots[6].filter(|value| *value != ValueId::NIL)
+        && !matches!(heap.object(fonts), Some(RObject::String(_)))
+    {
+        return Err(EvalError::TypeError("invalid 'fonts' parameter in PDF").into());
+    }
     let discard = slots[0] == Some(ValueId::NIL);
-    // GNU's page geometry in inches at 72 points exactly as the device
-    // contract pins — the defaults are the 7x7 inch device square.
-    let width = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(7.0)
-        * 72.0;
-    let height = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(7.0)
-        * 72.0;
+    // devPS.c: the PDF MediaBox is the whole sheet, while par("din")
+    // measures only the drawable rectangle within that sheet.
+    use r_graphics_engine::ps::PostScriptPaper;
+    let mut width = device_number(heap, slots[1], 7.0);
+    let mut height = device_number(heap, slots[2], 7.0);
+    let mut paper = slots[8]
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_else(|| "special".to_owned());
+    if matches!(paper.as_str(), "default" | "Default") {
+        paper = heap
+            .eval
+            .options
+            .iter()
+            .find(|(name, _)| name == "papersize")
+            .and_then(|(_, value)| string_operand(heap, interner, *value))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "a4".to_owned());
+    }
+    let (page_width, page_height) = match paper.as_str() {
+        "special" => (width, height),
+        "A4r" | "a4r" => {
+            let (w, h) = PostScriptPaper::A4.dimensions_inches();
+            (h, w)
+        }
+        "USr" | "usr" => (11.0, 8.5),
+        name => PostScriptPaper::parse(name)
+            .ok_or_else(|| EvalError::Condition(format!("invalid paper type '{name}' (pdf)")))?
+            .dimensions_inches(),
+    };
+    if paper != "special" {
+        fit_to_paper(&mut width, page_width);
+        fit_to_paper(&mut height, page_height);
+    }
+    let centre = slots[13]
+        .map(|value| logical_or_na(heap, value).unwrap_or(true))
+        .unwrap_or(true);
+    let (left, bottom) = if centre {
+        ((page_width - width) * 36.0, (page_height - height) * 36.0)
+    } else {
+        (0.0, 0.0)
+    };
+    let media_width = (72.0 * page_width).trunc();
+    let media_height = (72.0 * page_height).trunc();
     let compress = slots[18]
         .filter(|&value| matches!(heap.object(value), Some(RObject::Logical(v)) if v.len() == 1))
         .map(|value| {
@@ -342,18 +427,23 @@ pub fn pdf_primitive(
     let onefile = slots[3]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
-    let pointsize = slot_pointsize(heap, slots[12]);
+    let pointsize = vector_pointsize(heap, slots[12], media_width.max(media_height));
     check_device_binding(heap, interner)?;
     heap.graphics.open_file_device(
         filename,
-        width,
-        height,
+        media_width,
+        media_height,
         DeviceKind::Pdf {
+            family,
+            use_kerning,
             compress,
             discard,
             onefile,
         },
     );
+    heap.graphics
+        .layout
+        .set_pdf_region(left, bottom, width * 72.0, height * 72.0);
     sync_device_bindings(heap, interner);
     heap.graphics.set_device_pointsize(pointsize);
     heap.eval.visible = false;
@@ -370,9 +460,10 @@ pub fn postscript_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::afm::PostScriptFamily;
-    use r_graphics_engine::ps::{PostScriptColorModel, PostScriptPaper};
-    let slots = eval_matched_args(
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let slots = r_core::prim::eval_matched_args_rooted(
         heap,
         interner,
         args,
@@ -398,14 +489,23 @@ pub fn postscript_primitive(
             "useKerning",
             "fillOddEven",
         ],
+        &roots,
     )?;
+    open_postscript(heap, interner, &slots)
+}
+
+fn open_postscript(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    slots: &[Option<ValueId>],
+) -> EvalResult {
+    use r_graphics_engine::afm::PostScriptFamily;
+    use r_graphics_engine::ps::{PostScriptColorModel, PostScriptPaper};
     let onefile = slots[1]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
-    let ps_pointsize = slot_pointsize(heap, slots[11]);
-    let family_name = slots[2]
-        .and_then(|value| string_operand(heap, interner, value))
-        .unwrap_or_else(|| "Helvetica".to_string());
+    let family_name = vector_family(heap, interner, slots[2])?;
+    let mut family_names = vec![family_name.clone()];
     let family = PostScriptFamily::parse(&family_name)
         .ok_or_else(|| EvalError::Condition(format!("unknown family '{family_name}'")))?;
     let mut admitted_fonts: Vec<PostScriptFamily> = Vec::new();
@@ -415,6 +515,7 @@ pub fn postscript_primitive(
                 for name in names.clone() {
                     let name = interner.string_text(name).to_string();
                     if let Some(font_family) = PostScriptFamily::parse(&name) {
+                        family_names.push(name);
                         if font_family != family && !admitted_fonts.contains(&font_family) {
                             admitted_fonts.push(font_family);
                         }
@@ -543,12 +644,8 @@ pub fn postscript_primitive(
         std::mem::swap(&mut pagewidth, &mut pageheight);
     }
     if paper != PostScriptPaper::Special {
-        if width < 0.1 || width > pagewidth - 0.5 {
-            width = pagewidth - 0.5;
-        }
-        if height < 0.1 || height > pageheight - 0.5 {
-            height = pageheight - 0.5;
-        }
+        fit_to_paper(&mut width, pagewidth);
+        fit_to_paper(&mut height, pageheight);
     }
     let (xoff, yoff) = if pagecentre {
         ((pagewidth - width) / 2.0, (pageheight - height) / 2.0)
@@ -567,6 +664,7 @@ pub fn postscript_primitive(
     let device_width = width * 72.0;
     let device_height = height * 72.0;
     let max_point_size = (72.0 * pageheight.max(pagewidth)) as i32;
+    let ps_pointsize = vector_pointsize(heap, slots[11], f64::from(max_point_size));
     check_device_binding(heap, interner)?;
     heap.graphics.open_file_device(
         filename,
@@ -574,6 +672,7 @@ pub fn postscript_primitive(
         device_height,
         DeviceKind::PostScript {
             family,
+            family_names,
             fonts: admitted_fonts,
             horizontal,
             onefile,
@@ -599,6 +698,53 @@ pub fn postscript_primitive(
     heap.graphics.set_device_pointsize(ps_pointsize);
     heap.eval.visible = false;
     Ok(ValueId::NIL)
+}
+
+fn vector_family(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    slot: Option<ValueId>,
+) -> Result<String, EvalError> {
+    let Some(value) = slot else {
+        return Ok("Helvetica".to_owned());
+    };
+    let Some(RObject::String(names)) = heap.object(value) else {
+        return Err(EvalError::TypeError("invalid 'family' argument"));
+    };
+    let [name] = names.as_slice() else {
+        return Err(EvalError::TypeError("invalid 'family' argument"));
+    };
+    let name = interner.string_text(*name);
+    if name != "Japan1" && r_graphics_engine::afm::PostScriptFamily::parse(name).is_none() {
+        return Err(EvalError::Condition(format!("unknown family '{name}'")));
+    }
+    Ok(name.to_owned())
+}
+
+fn device_number(heap: &Heap, slot: Option<ValueId>, default: f64) -> f64 {
+    slot.and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(default)
+}
+
+/// Fixed paper reserves a quarter inch on each edge for both vector drivers.
+fn fit_to_paper(length: &mut f64, page: f64) {
+    if *length < 0.1 || *length > page - 0.5 {
+        *length = page - 0.5;
+    }
+}
+
+/// Both vector drivers floor ps before applying the minimum and then the
+/// paper-dependent upper limit. Ordered comparisons preserve missing ps.
+fn vector_pointsize(heap: &Heap, slot: Option<ValueId>, maximum: f64) -> f64 {
+    let mut ps = device_number(heap, slot, 12.0).floor();
+    if ps < 6.0 {
+        ps = 6.0;
+    }
+    if ps > maximum {
+        ps = maximum;
+    }
+    ps
 }
 
 /// A device constructor's `pointsize` argument (default 12).
@@ -740,7 +886,12 @@ pub fn encode_file_device(
             .map(Some)
             .ok_or_else(|| "png rasterization failed".into()),
         DeviceKind::Pdf { discard: true, .. } => Ok(None),
-        DeviceKind::Pdf { compress, .. } => {
+        DeviceKind::Pdf {
+            compress,
+            family,
+            use_kerning,
+            ..
+        } => {
             let mut bytes = Vec::new();
             let pages;
             let to_write = if previous_pages.is_empty() {
@@ -753,8 +904,21 @@ pub fn encode_file_device(
                     .collect::<Vec<_>>();
                 &pages
             };
-            r_graphics_engine::write_pdf_with_compression(to_write, &mut bytes, compress)
-                .map_err(|error| error.to_string())?;
+            let selected = if family == "Japan1" {
+                r_graphics_engine::PdfFamily::Japan1(r_core::unicode_width::display_width)
+            } else {
+                let family = r_graphics_engine::afm::PostScriptFamily::parse(&family)
+                    .ok_or_else(|| format!("unknown family '{family}'"))?;
+                r_graphics_engine::PdfFamily::Type1(family)
+            };
+            r_graphics_engine::write_device_pdf(
+                to_write,
+                &mut bytes,
+                compress,
+                selected,
+                use_kerning,
+            )
+            .map_err(|error| error.to_string())?;
             Ok(Some(bytes))
         }
         DeviceKind::PostScript {

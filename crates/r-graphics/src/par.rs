@@ -383,16 +383,9 @@ pub fn plot_new_primitive(
 ) -> EvalResult {
     crate::devices::ensure_page_device(heap, interner, caller_env)?;
     let (regions, clear, transition) = heap.graphics.prepare_plot_figure();
-    // GNU's figure-margins validation — a nonpositive plot region in
-    // either dimension rejects the frame exactly as
-    // "figure margins too large"; nothing commits on failure.
-    let plot_width = regions.plot[2] - regions.plot[0];
-    let plot_height = regions.plot[3] - regions.plot[1];
-    if transition_would_commit(heap) && (plot_width <= 0.0 || plot_height <= 0.0) {
-        return Err(RSignal::Error(EvalError::Condition(
-            "figure margins too large".to_string(),
-        )));
-    }
+    heap.graphics
+        .validate_plot_figure(&transition)
+        .map_err(EvalError::Condition)?;
     heap.graphics.commit_plot_figure(transition);
     // C_plot_new: linear axes and the unit window on both axes.
     for name in ["xlog", "ylog"] {
@@ -411,7 +404,7 @@ pub fn plot_new_primitive(
     // GClip installs the current plot region as the base clipping path on
     // every new plot frame.  Scene rectangles keep the portable y-down
     // device coordinates; vector backends perform their own inversion.
-    let plot = heap.graphics.layout.regions().plot;
+    let plot = regions.plot;
     heap.graphics
         .scene_mut()
         .push(r_graphics_engine::DrawOperation::Clip(Some([
@@ -421,13 +414,6 @@ pub fn plot_new_primitive(
             plot[3] as f32,
         ])));
     Ok(ValueId::NIL)
-}
-
-/// Whether the prepared transition advances the frame — the reuse
-/// path carries no layout clone.
-pub fn transition_would_commit(heap: &Heap) -> bool {
-    let _ = heap;
-    true
 }
 
 /// GScale for one axis against the live par state: `lab`, `[xy]axs` and

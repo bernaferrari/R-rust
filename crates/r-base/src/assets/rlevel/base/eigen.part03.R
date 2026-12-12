@@ -1,12 +1,13 @@
-# GNU's symmetric eigendecomposition exactly — cyclic Jacobi rotations
-# accumulating the eigenvector matrix exactly as the arrangement arranges.
+# Cyclic Jacobi rotations accumulate the eigenvectors. Like GNU La_rs
+# (DSYEVR with UPLO = "L"), use only the supplied lower triangle.
 .eigen_symmetric <- function(A) {
     n <- nrow(A)
     if (n == 1L) {
         return(list(values = as.double(A[1L, 1L]), vectors = matrix(1, 1L, 1L)))
     }
-    a <- matrix(0, n, n)
-    for (i in 1:n) for (j in 1:n) a[i, j] <- A[i, j]
+    a <- A
+    upper <- upper.tri(a)
+    a[upper] <- t(A)[upper]
     V <- diag(n)
     scale <- max(abs(a))
     if (scale == 0) {

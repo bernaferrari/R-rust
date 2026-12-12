@@ -849,12 +849,17 @@ pub fn text_primitive(
     use r_graphics_engine::afm::{
         PostScriptFamily, measure_postscript_text, measure_symbol_text, postscript_vertical_extents,
     };
-    let (device_family, admitted_fonts): (PostScriptFamily, Vec<PostScriptFamily>) =
-        match &heap.graphics.device_kind {
-            DeviceKind::PostScript { family, fonts, .. } => (*family, fonts.clone()),
-            _ => (PostScriptFamily::Helvetica, Vec::new()),
-        };
-    let text_family = if family_request.is_empty() {
+    let device_family = match &heap.graphics.device_kind {
+        DeviceKind::PostScript { family, .. } => *family,
+        DeviceKind::Pdf { family, .. } => {
+            PostScriptFamily::parse(family).unwrap_or(PostScriptFamily::Helvetica)
+        }
+        _ => PostScriptFamily::Helvetica,
+    };
+    let pdf = matches!(heap.graphics.device_kind, DeviceKind::Pdf { .. });
+    let cid = matches!(&heap.graphics.device_kind, DeviceKind::Pdf { family, .. } if family == "Japan1")
+        && matches!(family_request.as_str(), "" | "Japan1");
+    let text_family = if family_request.is_empty() || cid {
         None
     } else {
         let set_text_default_call = |heap: &mut Heap, interner: &mut SymbolInterner| {
@@ -878,8 +883,9 @@ pub fn text_primitive(
             ))
             .into());
         };
-        let admitted = resolved == device_family || admitted_fonts.contains(&resolved);
-        if matches!(heap.graphics.device_kind, DeviceKind::PostScript { .. }) && !admitted {
+        if let DeviceKind::PostScript { family_names, .. } = &heap.graphics.device_kind
+            && !family_names.contains(&family_request)
+        {
             set_text_default_call(heap, interner);
             return Err(EvalError::Condition(format!(
                 "family '{family_request}' not included in postscript() device"
@@ -1005,7 +1011,15 @@ pub fn text_primitive(
                 if !xc.is_finite() {
                     xc = 0.5;
                 }
-                let (height, yc_used) = if !yc.is_finite() {
+                let (height, yc_used) = if cid && font_number != 5 {
+                    // Japan1 design metrics: ascent .880, descent -.120.
+                    let em = f64::from(rounded_size);
+                    if !yc.is_finite() && line_count == 1 {
+                        (em, 0.5)
+                    } else {
+                        (0.88 * em, if yc.is_finite() { yc } else { 0.3333 })
+                    }
+                } else if !yc.is_finite() {
                     if line_count == 1 {
                         let (ascent, depth) = postscript_vertical_extents(
                             line,
@@ -1057,7 +1071,11 @@ pub fn text_primitive(
                     dpi: 72.0,
                     text_anchor: TextAnchor::Adjust(hadj as f32),
                     text_angle: rotation as f32,
-                    font_family: text_family,
+                    font_family: if pdf && font_number == 5 {
+                        Some(PostScriptFamily::Symbol)
+                    } else {
+                        text_family
+                    },
                 },
             });
         }
@@ -1089,8 +1107,9 @@ pub fn text_extent_with_family(
     horizontal: bool,
 ) -> EvalResult {
     use r_core::graphics::layout::ParValue;
+    use r_core::graphics::state::DeviceKind;
     use r_graphics_engine::FontFace;
-    use r_graphics_engine::afm::{PostScriptFamily, measure_postscript_text, measure_symbol_text};
+    use r_graphics_engine::afm::{PostScriptFamily, postscript_dimensions};
 
     let [labels, units, cex, font, vfont, ..] = operands else {
         return Err(EvalError::TypeError("invalid text measurement arguments").into());
@@ -1117,13 +1136,23 @@ pub fn text_extent_with_family(
         Some(ParValue::Integer(values)) => values.first().map(|value| f64::from(*value)),
         _ => None,
     };
-    let cex = first(*cex)
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .or_else(|| dimension("cex"))
-        .unwrap_or(1.0);
+    if first(*units) == Some(1.0) && !heap.graphics.frame_started() {
+        return Err(EvalError::TypeError("plot.new has not been called yet").into());
+    }
+    let base_cex = dimension("cex").unwrap_or(1.0);
+    let cex = if *cex == ValueId::NIL {
+        base_cex
+    } else {
+        let scale = first(*cex)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or(EvalError::TypeError("invalid 'cex' value"))?;
+        base_cex * scale
+    };
     let pointsize = dimension("ps").unwrap_or(12.0);
-    let size = (pointsize * cex) as f32;
-    let font_number = first(*font).unwrap_or_else(|| dimension("font").unwrap_or(1.0)) as i32;
+    let size = (pointsize * cex + 0.5).floor();
+    let font_number = first(*font)
+        .filter(|n| n.is_finite())
+        .unwrap_or_else(|| dimension("font").unwrap_or(1.0)) as i32;
     if !(1..=5).contains(&font_number) {
         return Err(EvalError::TypeError("unsupported font for portable string metrics").into());
     }
@@ -1133,25 +1162,54 @@ pub fn text_extent_with_family(
         4 => FontFace::BoldItalic,
         _ => FontFace::Plain,
     };
-    let family_name = family_override
+    let requested = family_override
         .filter(|value| *value != ValueId::NIL)
         .and_then(|value| string_operand(heap, interner, value))
         .or_else(|| match heap.graphics.query("family") {
             Some(ParValue::String(text)) => Some(text),
             _ => None,
         })
-        .unwrap_or_else(|| "Helvetica".to_string());
-    let family = if font_number == 5 {
-        PostScriptFamily::Symbol
+        .unwrap_or_default();
+    // devPS uses the device's default for an empty family. PDF may load
+    // another family on demand; PostScript must have declared it at open.
+    let (default, use_kerning) = match &heap.graphics.device_kind {
+        DeviceKind::Pdf {
+            family,
+            use_kerning,
+            ..
+        } => (family.as_str(), *use_kerning),
+        DeviceKind::PostScript {
+            family_names,
+            use_kerning,
+            ..
+        } => {
+            if !requested.is_empty() && requested != "Japan1" && !family_names.contains(&requested)
+            {
+                return Err(EvalError::Condition(format!(
+                    "family '{requested}' not included in postscript() device"
+                ))
+                .into());
+            }
+            (
+                family_names.first().map_or("Helvetica", String::as_str),
+                *use_kerning,
+            )
+        }
+        _ => ("Helvetica", true),
+    };
+    let name = if requested.is_empty() {
+        default
     } else {
-        let normalized = if family_name.is_empty() {
-            "Helvetica"
-        } else {
-            family_name.as_str()
-        };
-        PostScriptFamily::parse(normalized).ok_or(EvalError::TypeError(
+        requested.as_str()
+    };
+    let family = if font_number == 5 {
+        Some(PostScriptFamily::Symbol)
+    } else if name == "Japan1" {
+        None
+    } else {
+        Some(PostScriptFamily::parse(name).ok_or(EvalError::TypeError(
             "unsupported font family for portable string metrics",
-        ))?
+        ))?)
     };
     let axis = usize::from(!horizontal);
     let regions = heap.graphics.layout.regions();
@@ -1176,19 +1234,25 @@ pub fn text_extent_with_family(
         .iter()
         .map(|&label| {
             let label = interner.utf8_text(label);
-            if label.is_empty() || label == " NA" {
+            if label == "\0NA" {
                 return 0.0;
             }
-            let metrics = if font_number == 5 {
-                measure_symbol_text(&label, size)
+            let (width, ascent) = if let Some(family) = family {
+                postscript_dimensions(&label, family, face, size, use_kerning && font_number != 5)
             } else {
-                measure_postscript_text(&label, family, face, size, true)
+                // PostScriptCIDMetricInfo uses half an em per display column.
+                let columns = label
+                    .split('\n')
+                    .map(r_core::unicode_width::display_width)
+                    .max()
+                    .unwrap_or(0);
+                (size * 0.5 * columns as f64, size * 0.880)
             };
             let points = if horizontal {
-                f64::from(metrics.width)
+                width
             } else {
                 let lines = label.bytes().filter(|byte| *byte == b'\n').count() as f64;
-                f64::from(metrics.ascent) + lines * extra_line
+                ascent + lines * extra_line
             };
             points * unit_scale
         })

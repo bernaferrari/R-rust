@@ -481,7 +481,7 @@ mod pdf;
 mod scene;
 mod svg;
 
-pub use pdf::{write_pdf, write_pdf_with_compression};
+pub use pdf::{PdfFamily, write_device_pdf, write_pdf, write_pdf_with_compression};
 pub use scene::{DisplayList, DrawOperation, Scene};
 pub use svg::scene_to_svg;
 

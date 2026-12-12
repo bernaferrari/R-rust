@@ -603,6 +603,7 @@ pub fn call_primitive(
         && id != DENSITY_FN
         && id != GRID_FN
         && id != RUG_FN
+        && id != CAPTURE_OUTPUT
         && id != TRYCATCH
         && id != WITH
     {
@@ -1306,7 +1307,7 @@ fn call_delegated_primitive(
         STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id, args, caller_env),
         SINGLE => single_primitive(heap, interner, args, caller_env),
         SINK => sink_primitive(heap, interner, args, caller_env),
-        SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.io.sink_depth]))),
+        SINK_NUMBER => connections::sink_number(heap, interner, args, caller_env),
         SORT_LIST => sort_list_primitive(heap, interner, args, caller_env),
         SOURCE => source_primitive(heap, interner, args, caller_env, false),
         SYS_SOURCE => source_primitive(heap, interner, args, caller_env, true),
@@ -2613,7 +2614,7 @@ fn call_primitive_cold(
             {
                 return Ok(dispatched);
             }
-            coerce_real(heap, interner, operands[0])
+            coercion::coerce_double(heap, interner, operands[0], Some(caller_env))
         }
         STOPIFNOT => stopifnot_primitive(heap, interner, args, caller_env),
         SEQUENCE => sequence_primitive(heap, interner, args, caller_env),
@@ -4003,7 +4004,7 @@ fn call_primitive_cold(
         STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id, args, caller_env),
         SINGLE => single_primitive(heap, interner, args, caller_env),
         SINK => sink_primitive(heap, interner, args, caller_env),
-        SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.io.sink_depth]))),
+        SINK_NUMBER => connections::sink_number(heap, interner, args, caller_env),
         SORT_LIST => sort_list_primitive(heap, interner, args, caller_env),
         SOURCE => source_primitive(heap, interner, args, caller_env, false),
         SYS_SOURCE => source_primitive(heap, interner, args, caller_env, true),
@@ -4175,8 +4176,7 @@ fn call_primitive_cold(
             )? {
                 return Ok(dispatched);
             }
-            let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
-            Ok(heap.alloc(RObject::Complex(vals)))
+            coercion::coerce_complex(heap, interner, operands[0], caller_env)
         }
         RE_C | IM_C | MOD_C | ARG_C => {
             arithmetic::re_c_builtin(heap, interner, id, args, caller_env)
@@ -4230,6 +4230,9 @@ fn call_primitive_cold(
                 // interface; `family` arrives through the trailing dots as a
                 // tagged graphics parameter.  Preserve that tag instead of
                 // truncating the external argument window.
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(rest);
+                roots.protect(caller_env);
                 let mut operands = Vec::new();
                 let mut family = None;
                 let mut cursor = rest;
@@ -4239,6 +4242,7 @@ fn call_primitive_cold(
                     }
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let value = force_if_promise(heap, interner, evaluated)?;
+                    roots.protect(value);
                     let tagged_family = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "family");
                     if tagged_family {
                         family = Some(value);

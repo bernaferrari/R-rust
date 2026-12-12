@@ -29,3 +29,11 @@ storage.mode(air) <- "double"
 vx <- var(air, na.rm = TRUE) / 100
 fit <- StructTS(AirPassengers, type = "BSM", init = rep(1, 4) * vx)
 cat("BSM scale, coefficients, loglik", sprintf("%.17g", c(vx, fit$coef, fit$loglik)), "\n")
+
+source("scripts/number_oracle.R", local = TRUE)
+
+# Rank-deficient LINPACK fit from cdqrls_lm_oracle_regression. A single
+# multiply-add contraction changes the residuals of this exact fit.
+x <- matrix(c(0, 0, 0, 1, 2, 3), 3, 2)
+z <- .Call(stats:::C_Cdqrls, x, c(1, 2, 3), 1e-7, FALSE)
+cat("Cdqrls coefficients, residuals", sprintf("%a", c(z$coefficients, z$residuals)), "\n")

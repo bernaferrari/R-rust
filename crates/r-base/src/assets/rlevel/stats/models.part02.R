@@ -60,7 +60,11 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
         }
         variables <- c(variables, extras)
     }
-    nr_vars <- if (length(variables)) max(vapply(variables, NROW, integer(1L))) else 0L
+    nr_vars <- if (length(variables))
+        max(vapply(variables, NROW, integer(1L)))
+    else if (is.data.frame(data))
+        .row_names_info(data, 2L)
+    else 0L
     rn_vars <- if (is.data.frame(data) && .row_names_info(data, 1L) > 0L && .row_names_info(data, 2L) == nr_vars) {
         attr(data, "row.names")
     } else {

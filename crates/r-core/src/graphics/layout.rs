@@ -82,6 +82,8 @@ pub struct LayoutState {
     height: f64,
     x_origin: f64,
     y_origin: f64,
+    // PDF may use a sheet taller than its drawable device.
+    sheet_height: Option<f64>,
     // mapNDC2Dev yardsticks captured at the last reset.
     x_ndc_per_inch: f64,
     y_ndc_per_inch: f64,
@@ -140,6 +142,7 @@ impl Default for LayoutState {
             height: DEFAULT_PAGE[1],
             x_origin: 0.0,
             y_origin: 0.0,
+            sheet_height: None,
             x_ndc_per_inch: 0.0,
             y_ndc_per_inch: 0.0,
             x_ndc_per_char: 0.0,
@@ -492,6 +495,17 @@ impl LayoutState {
     pub fn set_device_size(&mut self, width: f64, height: f64) {
         self.width = width;
         self.height = height;
+        self.sheet_height = None;
+        self.set_device_origin(0.0, 0.0);
+    }
+
+    /// Set the drawable rectangle within the PDF sheet before GInit
+    /// installs the device's nominal point size and resets the mappings.
+    pub fn set_pdf_region(&mut self, left: f64, bottom: f64, width: f64, height: f64) {
+        self.sheet_height = Some(self.height);
+        self.width = width;
+        self.height = height;
+        self.set_device_origin(left, bottom);
     }
 
     /// Install GNU device-coordinate origin offsets in points.  The virtual
@@ -943,12 +957,36 @@ impl LayoutState {
         true
     }
 
+    /// GNewPlot checks the normalized figure and plot in this order.
+    /// Checking rendered rectangles instead loses the distinction between
+    /// an inverted outer region and negative figure margins.
+    pub(super) fn validate_plot(&self) -> LayoutResult<()> {
+        let ordered = |v: [f64; 4]| v[0] < v[1] && v[2] < v[3];
+        let inside = |v: [f64; 4]| {
+            let eps = f64::from(f32::EPSILON);
+            v[0] > -eps && v[1] < 1.0 + eps && v[2] > -eps && v[3] < 1.0 + eps
+        };
+        if !ordered(self.fig) {
+            return Err("outer margins too large (figure region too small)".into());
+        }
+        if !inside(self.fig) {
+            return Err("figure region too large".into());
+        }
+        if !ordered(self.plt) {
+            return Err("figure margins too large".into());
+        }
+        if !inside(self.plt) {
+            return Err("plot region too large".into());
+        }
+        Ok(())
+    }
+
     /// Y-down raster rectangles for the drawing layer.
     pub fn regions(&self) -> Regions {
-        let height = self.height;
+        let height = self.sheet_height.unwrap_or(self.height);
         let device = [
             self.x_origin,
-            -self.y_origin,
+            height - self.height - self.y_origin,
             self.x_origin + self.width,
             height - self.y_origin,
         ];

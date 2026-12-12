@@ -1026,7 +1026,9 @@ pub fn unlist_primitive(
                     }
                     continue;
                 }
-                if vector_length(heap, *item).is_none() {
+                if matches!(heap.object(*item), Some(RObject::Language { .. }))
+                    || vector_length(heap, *item).is_none()
+                {
                     // Non-vector leaves (closures, environments, symbols and
                     // similar objects) are not atomized at all: GNU carries
                     // the object intact, which also makes the whole unlist

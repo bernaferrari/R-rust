@@ -480,7 +480,9 @@ pub fn dollar_assign_primitive(
     // recycles to the frame's row count or rejects with GNU's row error;
     // plain lists pass through untouched.
     let value = if let Some((nr, _)) = data_frame_shape(heap, interner, object) {
-        prepare_df_column(heap, interner, value, nr)?
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(object);
+        prepare_df_column(heap, interner, value, nr, caller_env)?
     } else {
         value
     };

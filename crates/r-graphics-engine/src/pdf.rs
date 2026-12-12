@@ -1,9 +1,11 @@
+mod fonts;
 use crate::font::normalized_size;
 use crate::{
     Color, DrawOperation, FontFace, LineCap, LineJoin, Path, PathCommand, PlotParameters, Point,
     Scene, Stroke, default_font_book,
 };
 use flate2::{Compression, write::ZlibEncoder};
+pub use fonts::PdfFamily;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
@@ -28,8 +30,29 @@ pub fn write_pdf_with_compression<W: Write>(
     output: &mut W,
     compress_pages: bool,
 ) -> io::Result<()> {
-    let resources = Resources::collect(pages)?;
-    let first_page = FIRST_RESOURCE + resources.font_ids.iter().flatten().count() * FONT_OBJECTS;
+    write_document(pages, output, compress_pages, None, false)
+}
+
+/// Encode the R PDF file device using its own font selection and kerning.
+pub fn write_device_pdf<W: Write>(
+    pages: &[Scene],
+    output: &mut W,
+    compress_pages: bool,
+    family: PdfFamily,
+    use_kerning: bool,
+) -> io::Result<()> {
+    write_document(pages, output, compress_pages, Some(family), use_kerning)
+}
+
+fn write_document<W: Write>(
+    pages: &[Scene],
+    output: &mut W,
+    compress_pages: bool,
+    family: Option<PdfFamily>,
+    use_kerning: bool,
+) -> io::Result<()> {
+    let resources = Resources::collect(pages, family, use_kerning)?;
+    let first_page = resources.first_device_font() + resources.device_fonts.len();
     let object_count = pages
         .len()
         .checked_mul(PAGE_OBJECTS)
@@ -208,6 +231,9 @@ struct Glyph {
 type Glyphs = BTreeMap<char, Glyph>;
 
 struct Resources {
+    family: Option<PdfFamily>,
+    use_kerning: bool,
+    device_fonts: BTreeMap<&'static str, PdfFamily>,
     glyphs: [Glyphs; 4],
     font_ids: [Option<usize>; 4],
     fill_alpha: [bool; 256],
@@ -215,8 +241,11 @@ struct Resources {
 }
 
 impl Resources {
-    fn collect(pages: &[Scene]) -> io::Result<Self> {
+    fn collect(pages: &[Scene], family: Option<PdfFamily>, use_kerning: bool) -> io::Result<Self> {
         let mut out = Self {
+            family,
+            use_kerning,
+            device_fonts: BTreeMap::new(),
             glyphs: Default::default(),
             font_ids: [None; 4],
             fill_alpha: [false; 256],
@@ -242,7 +271,11 @@ impl Resources {
                     }
                     DrawOperation::Text { text, params, .. } if params.text_color.a != 0 => {
                         out.fill_alpha[params.text_color.a as usize] = true;
-                        out.collect_glyphs(text, params.font_face)?;
+                        if let Some(font) = family.and_then(|f| f.for_text(text, params)) {
+                            out.device_fonts.insert(font.name(params.font_face), font);
+                        } else {
+                            out.collect_glyphs(text, params.font_face)?;
+                        }
                     }
                     DrawOperation::Text { .. } => (),
                     DrawOperation::DrawImage { .. } => {
@@ -289,6 +322,10 @@ impl Resources {
         Ok(())
     }
 
+    fn first_device_font(&self) -> usize {
+        FIRST_RESOURCE + self.font_ids.iter().flatten().count() * FONT_OBJECTS
+    }
+
     fn write<W: Write>(&self, pdf: &mut Pdf<W>) -> io::Result<()> {
         pdf.object()?;
         pdf.output.write_all(b"<< /Font <<")?;
@@ -296,6 +333,11 @@ impl Resources {
             if let Some(id) = id {
                 write!(pdf.output, " /T{slot} {id} 0 R")?;
             }
+        }
+        // Readers use each indirect font reference as a stable font ID.
+        for (index, name) in self.device_fonts.keys().enumerate() {
+            let id = self.first_device_font() + index;
+            write!(pdf.output, " /{name} {id} 0 R")?;
         }
         pdf.output.write_all(b" >> /ExtGState <<")?;
         for (prefix, key, alphas) in [
@@ -317,6 +359,11 @@ impl Resources {
             if let Some(id) = id {
                 write_font(pdf, face, glyphs, id)?;
             }
+        }
+        for (name, font) in &self.device_fonts {
+            pdf.object()?;
+            font.write_resource(&mut pdf.output, name)?;
+            pdf.output.write_all(b"\nendobj\n")?;
         }
         Ok(())
     }
@@ -620,8 +667,19 @@ fn write_text(
     }
     let slot = face_slot(params.font_face);
     let glyphs = &resources.glyphs[slot];
+    let device = resources.family.and_then(|f| f.for_text(text, params));
     let size = f64::from(normalized_size(params.font_size));
-    let width = text_chars(text).map(|ch| glyphs[&ch].width).sum::<f64>() * size / 1000.;
+    let (name, size, width) = if let Some(font) = device {
+        let size = size.round();
+        (
+            font.name(params.font_face).to_owned(),
+            size,
+            font.width(text, params.font_face, size, resources.use_kerning),
+        )
+    } else {
+        let width = text_chars(text).map(|ch| glyphs[&ch].width).sum::<f64>() * size / 1000.;
+        (format!("T{slot}"), size, width)
+    };
     let adjustment = -width * f64::from(params.text_anchor.fraction());
     let (sin, cos) = f64::from(params.text_angle).to_radians().sin_cos();
     let rotated = |value: f64| Number(if value.abs() < 1e-12 { 0. } else { value });
@@ -631,18 +689,23 @@ fn write_text(
     write_color(out, params.text_color, false)?;
     writeln!(
         out,
-        "BT /T{slot} {} Tf {} {} {} {} {x} {y} Tm",
+        "BT /{name} {} Tf {} {} {} {} {x} {y} Tm",
         Number(size),
         rotated(cos),
         rotated(sin),
         rotated(-sin),
         rotated(cos)
     )?;
-    out.write_all(b"<")?;
-    for ch in text_chars(text) {
-        write!(out, "{:04X}", glyphs[&ch].code)?;
+    if let Some(font) = device {
+        font.write_run(out, text, params.font_face, resources.use_kerning)?;
+    } else {
+        out.write_all(b"<")?;
+        for ch in text_chars(text) {
+            write!(out, "{:04X}", glyphs[&ch].code)?;
+        }
+        out.write_all(b"> Tj")?;
     }
-    out.write_all(b"> Tj ET\nQ\n")
+    out.write_all(b" ET\nQ\n")
 }
 
 #[cfg(test)]

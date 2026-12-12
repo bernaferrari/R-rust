@@ -73,6 +73,9 @@ jobs:
       - name: Test mutable-global scanner behavior
         run: bash scripts/test_android_global_scanner.sh
 
+      - name: Reject empty bindings and inconsistent release manifests
+        run: python3 -m unittest scripts.tests.test_package_release_artifacts
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -384,8 +387,22 @@ jobs:
           bash scripts/install_r_oracle.sh
           echo "${{ steps.oracle.outputs.cache_dir }}/bin" >> "$GITHUB_PATH"
 
+      # Linux R defaults to glibc and the runner's changing timezone database.
+      # Supply the same pinned TZif files compiled into native and Wasm Rport.
+      - name: Verify GNU R timezone data for upstream comparisons
+        env:
+          R_COMMIT: ${{ steps.oracle.outputs.commit }}
+        run: |
+          archive="$RUNNER_TEMP/zoneinfo.zip"
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://raw.githubusercontent.com/wch/r-source/$R_COMMIT/src/extra/tzone/zoneinfo.zip"
+          echo "b3822ddb638b2275bdbf8d3eb2dd61694369beeb869187c38548839f627b794e  $archive" | sha256sum -c -
+          python3 -m zipfile -e "$archive" "$RUNNER_TEMP"
+          python3 scripts/generate_timezones.py "$RUNNER_TEMP/zoneinfo" > /dev/null
+
       - name: Bounded unchanged pinned upstream execution
         env:
+          TZDIR: ${{ runner.temp }}/zoneinfo
           RPORT_REQUIRE_PINNED_ORACLE: "1"
         run: >-
           bash scripts/upstream_core_slices.sh --strict --timeout 1800

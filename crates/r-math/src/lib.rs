@@ -35,6 +35,8 @@ pub mod special;
 pub mod state;
 pub mod sysmath;
 pub mod utils;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod wasm_real;
 
 pub use rng::RngState;
 pub use state::MathState;

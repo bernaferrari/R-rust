@@ -62,13 +62,13 @@ pub(crate) fn bd0(x: f64, np: f64) -> f64 {
     } else {
         log(x) - log(np)
     };
-    // The pinned arm64 C build contracts the final product and addition.
-    // The baseline x86-64 build rounds the product separately.
-    let madd = |log_term: f64| {
-        if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-            fma(x, log_term, np)
+    // Wasm follows the fused direct expression used by the arm64 oracle.
+    // Preserve the subtraction after the multiply-add for x <= np.
+    let madd = |term| {
+        if cfg!(target_arch = "wasm32") {
+            fma(x, term, np)
         } else {
-            x * log_term + np
+            c_madd(x, term, np)
         }
     };
     if x > np {

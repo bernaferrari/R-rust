@@ -4,41 +4,48 @@
 collects the checks that matter for the Android-first Rust port into one
 repeatable gate with subsystem labels in the output.
 
-The GitHub workflows carry the always-on slice of the same policy split:
-`.github/workflows/ci.yml` runs formatting, strict clippy, workspace tests,
-exact-oracle conformance parity, and the WASM build surface as five independent
-jobs on the toolchain pinned in `rust-toolchain.toml`. The conformance job
-hash-verifies and builds the immutable source in `oracle/r-oracle.json`; the
-local release gate requires the same marked runtime. Floating `release` and
-`devel` engines are nightly, informational drift probes only.
-`.github/workflows/nightly.yml` adds the deeper sweeps: Miri over the sexp
-safe-layer test subset and a GC-torture differential stress run against the
-same exact oracle. Everything
-else below — Android checks, packaging, and the safe API
-audit — remains the local release-gate bar.
+## Automated and local checks
 
+[CI](../.github/workflows/ci.yml) checks formatting, strict Clippy, embedded R
+sources, the public safe API, Android global declarations, and the scanner's
+regression fixtures. It also runs the Windows host smoke test, workspace and
+package tests, Wasm checks, and the browser release build and tests.
+Separate jobs combine the workspace, exact-oracle conformance, and upstream
+results. Check each combined result before reporting a complete pass.
+
+The conformance jobs and local release gate use the GNU R revision recorded in
+[`oracle/r-oracle.json`](../oracle/r-oracle.json).
+[Nightly](../.github/workflows/nightly.yml) runs Miri and garbage-collection
+stress tests. Its floating R release and development builds track compatibility
+drift separately.
+
+Local signoff also covers the Android toolchain and library size, performance,
+the pure-R package corpus, and the upstream port map. The full local gate adds
+desktop smoke tests, the checked-in Kotlin binding comparison, and Android
+Gradle packaging. Run the separate release bundle check below to verify the
+files intended for distribution.
 
 ## Commands
 
-Default release gate:
+Run the default release gate.
 
 ```bash
 scripts/release_gate.sh
 ```
 
-Full local gate, including the slower packaging and generated binding checks:
+Include desktop smoke tests, Android packaging and the binding comparison.
 
 ```bash
 scripts/release_gate.sh --full
 ```
 
-Android packaging without the rest of `--full`:
+Add only Android packaging to the default gate.
 
 ```bash
 scripts/release_gate.sh --android-package
 ```
 
-Host-only development run when an Android SDK/NDK is not available:
+For host development without an Android SDK or NDK, skip the Android checks.
 
 ```bash
 scripts/release_gate.sh --no-android
@@ -47,7 +54,7 @@ scripts/release_gate.sh --no-android
 Do not use `--no-android` for release signoff. The default gate includes the
 Android mutable-global scanner and an `aarch64-linux-android` cargo check.
 
-Focused local run without the WASM build surface:
+For focused debugging, skip the Wasm checks.
 
 ```bash
 scripts/release_gate.sh --no-wasm
@@ -75,10 +82,11 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 | Upstream port map | yes | yes | `scripts/check_upstream_port_map.sh` |
 | Git whitespace | yes | yes | `git diff --check` |
 | Desktop host smoke | optional | yes | `scripts/desktop_host_smoke.sh` |
-| UniFFI binding generation | optional | yes | `scripts/generate_uniffi_bindings.sh --check` |
+| UniFFI binding comparison | optional | yes | `scripts/generate_uniffi_bindings.sh --check` |
 | Android Gradle package smoke | optional | yes | `scripts/android_package_smoke.sh --check` |
-| Performance report | optional | optional | `scripts/performance_report.sh --quick --check` |
-| Strict clippy | yes | yes | `cargo clippy --all-targets --all-features -- -D warnings` |
+| Performance report | separate | separate | `scripts/performance_report.sh --quick --check` |
+| Strict Clippy | yes | yes | `scripts/cargo_dev.sh clippy --workspace --all-targets -- -D warnings` |
+| UniFFI without default features | yes | yes | `scripts/cargo_dev.sh check -p r-uniffi --no-default-features` |
 
 ## Prerequisites
 
@@ -88,21 +96,19 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 - Python 3 for conformance artifact validation
 - Android SDK/NDK for the default Android target check
 - Java 17 and Gradle wrapper support for `--full` Android packaging
-- `uniffi-bindgen` for `--full`; the binding script installs the pinned CLI if
-  it is missing
+- The binding script installs the `uniffi-bindgen` version from `Cargo.lock`
+  for `--full` if the installed CLI differs
 
 ## Warning Policy
 
-The gate enforces formatting and strict warnings-denied clippy. For compile/test
-commands it still adds `-Awarnings` to `RUSTFLAGS` as a legacy noise filter,
-but that compatibility setting is not the correctness gate: workspace clippy
-runs with `-D warnings`, and app-facing crates are also checked by
-`scripts/audit_safe_api.sh`. New warnings are not acceptable in Rust-shaped
-public surfaces.
+The gate runs workspace Clippy with `-D warnings` and checks the app-facing
+crates with `scripts/audit_safe_api.sh`. The targeted Rust test runs still
+append `-Awarnings` to `RUSTFLAGS`. Use the separate Clippy result to verify
+the warning policy.
 
 ## Artifacts
 
-The gate writes conformance reports to:
+The gate writes these reports.
 
 - `target/release-gate/conformance/summary.json`
 - `target/release-gate/conformance/summary.md`
@@ -117,36 +123,36 @@ The JSON report is checked for nonzero total cases and zero failing or
 unexpected-passing cases. The Markdown report is the human-readable release
 attachment.
 
-The upstream source map is checked from:
-
-- `docs/upstream-port-map.tsv`
+The gate checks the upstream source map in `docs/upstream-port-map.tsv`.
 
 See `docs/upstream-port-map.md` for sync-mode definitions and the comparison
 workflow.
 
 
-The Android shared library size gate can also be run directly:
+Run the Android shared library size gate directly.
 
 ```bash
 scripts/android_artifact_size.sh --check
 ```
 
-The WASM build-surface gate can also be run directly:
+Run the Wasm toolchain check directly.
 
 ```bash
 scripts/wasm_toolchain_check.sh
 ```
 
-Performance and memory report artifacts are separate from the default release
-gate because wall-clock timings are machine-sensitive:
+The default gate already runs a quick comparison against stock R. Run this
+separate command for the performance and memory report.
 
 ```bash
 scripts/performance_report.sh --quick --check
 ```
 
-Release packaging is also explicit, because it writes a distributable local
-bundle under `target/release-artifacts`:
+Build and verify a local release bundle under `target/release-artifacts`.
 
 ```bash
 scripts/package_release_artifacts.sh --check
 ```
+
+To check an existing bundle without rebuilding it, follow the
+[release packaging instructions](release-packaging.md#checks).
