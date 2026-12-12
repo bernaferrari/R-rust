@@ -2,3 +2,16 @@
 Fisher's Exact Test for Count Data
 htest
 1
+0.71781378238
+0.71781378238
+0.92965720989
+0.016666666667
+1
+0.92143845987
+FEXACT error 501.
+The hash table key cannot be computed because the largest key
+is larger than the largest representable int.
+The algorithm cannot proceed.
+Reduce the workspace, consider using 'simulate.p.value=TRUE' or another algorithm.
+FEXACT error 40.
+Out of workspace.

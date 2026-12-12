@@ -957,15 +957,25 @@ pub(super) fn file_info_builtin(
     copy_with_attrib(heap, interner, frame, "class", class_obj).map_err(RSignal::from)
 }
 
+fn session_locale(heap: &Heap, category: &str) -> String {
+    let ctype = heap.io.locale_ctype.as_str();
+    let collate = heap.io.locale_collate.as_str();
+    match category {
+        "LC_COLLATE" => collate.to_owned(),
+        "LC_NUMERIC" => "C".to_owned(),
+        "LC_ALL" | "" if collate != ctype || !matches!(ctype, "C" | "POSIX" | "") => {
+            format!("{collate}/{ctype}/{ctype}/C/{ctype}/{ctype}")
+        }
+        _ => ctype.to_owned(),
+    }
+}
+
 pub(super) fn sys_getlocale_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // The process locale is the C locale in this runtime exactly
-    // as a default POSIX session; category validation follows
-    // GNU's exact error.
     let operands = eval_args(heap, interner, args, caller_env, 1).unwrap_or_default();
     let valid = [
         "LC_ALL",
@@ -978,21 +988,14 @@ pub(super) fn sys_getlocale_builtin(
         "LC_PAPER",
         "LC_MEASUREMENT",
     ];
-    if let Some(first) = operands.first() {
-        let category = string_operand(heap, interner, *first).unwrap_or_default();
-        if !category.is_empty() && !valid.contains(&category.as_str()) {
-            return Err(EvalError::Condition("invalid 'category' argument".to_string()).into());
-        }
+    let category = operands
+        .first()
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_else(|| "LC_ALL".to_owned());
+    if !category.is_empty() && !valid.contains(&category.as_str()) {
+        return Err(EvalError::Condition("invalid 'category' argument".to_string()).into());
     }
-    let ctype = heap.io.locale_ctype.as_str();
-    let text = if matches!(ctype, "C" | "POSIX" | "") {
-        "C".to_owned()
-    } else {
-        // GNU forces LC_NUMERIC to C even when every other category follows
-        // the environment. Sys.getlocale()'s composite order is collate,
-        // ctype, monetary, numeric, time, messages.
-        format!("{ctype}/{ctype}/{ctype}/C/{ctype}/{ctype}")
-    };
+    let text = session_locale(heap, &category);
     let locale = interner.intern_string(&text);
     Ok(heap.alloc(RObject::String(vec![locale])))
 }
@@ -1051,14 +1054,13 @@ pub(super) fn sys_setlocale_builtin(
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_default();
     if requested.is_empty() {
-        let ctype = heap.io.locale_ctype.as_str();
-        let text = if matches!(ctype, "C" | "POSIX" | "") {
-            "C".to_owned()
-        } else if category == "LC_ALL" {
-            format!("{ctype}/{ctype}/{ctype}/C/{ctype}/{ctype}")
-        } else {
-            ctype.to_owned()
-        };
+        if matches!(category.as_str(), "LC_ALL" | "LC_COLLATE") {
+            heap.io.locale_collate = r_core::locale::initial_collate_locale();
+        }
+        if matches!(category.as_str(), "LC_ALL" | "LC_CTYPE") {
+            heap.io.locale_ctype = r_core::locale::initial_ctype_locale();
+        }
+        let text = session_locale(heap, &category);
         let locale = interner.intern_string(&text);
         return Ok(heap.alloc(RObject::String(vec![locale])));
     }
@@ -1067,6 +1069,9 @@ pub(super) fn sys_setlocale_builtin(
             .map(|out| out.lines().any(|line| line.trim() == requested))
             .unwrap_or(false);
     if supported {
+        if matches!(category.as_str(), "LC_ALL" | "LC_COLLATE") {
+            heap.io.locale_collate = requested.clone();
+        }
         if matches!(category.as_str(), "LC_ALL" | "LC_CTYPE") {
             heap.io.locale_ctype = requested.clone();
         }

@@ -1,9 +1,5 @@
-# GNU fisher.test's user-level lattice with a portable fixed-margin engine.
-# The 2x2 branch follows GNU's noncentral-hypergeometric calculations. Larger
-# tables use exact enumeration of the fixed-margin lattice when
-# simulate.p.value=FALSE and Patefield tables through r2dtable() when
-# simulation is requested; the latter consumes the same rcont2 uniform stream
-# as GNU's Fisher_sim native routine.
+# Larger tables use the fixed-margin network via C_Fexact. Monte Carlo
+# sampling uses the same Patefield stream as GNU through r2dtable().
 fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
                         hybridPars = c(expect = 5, percent = 80, Emin = 1),
                         control = list(), or = 1, alternative = "two.sided",
@@ -99,7 +95,8 @@ fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
                                 sprintf("hybrid using asym.chisq. iff (exp=%g, perc=%g, Emin=%g)",
                                         hybridPars[1], hybridPars[2], hybridPars[3]))
             }
-            PVAL <- .fisher_exact_rxctable(x, workspace = workspace)
+            PVAL <- .Call(C_Fexact, x, if (hybrid) hybridPars else c(-1,100,0),
+                          workspace, mult)
         }
         RVAL <- list(p.value = max(0, min(1, PVAL)))
     } else {
@@ -226,102 +223,4 @@ fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
     }
     structure(c(RVAL, alternative = alternative, method = METHOD,
                 data.name = DNAME), class = "htest")
-}
-
-# Exact fixed-margin enumeration for r x c tables. The conditional probability
-# of every table is proportional to exp(-sum(lfactorial(x))); the fixed margins
-# contribute the same factor to every table and cancel in normalization. Rows
-# are enumerated with tight remaining-capacity bounds, while weights are
-# rescaled online against the maximum statistic so small probabilities do not
-# underflow before normalization.
-.fisher_exact_rxctable <- function(x, workspace = 2e5) {
-    sr <- as.integer(rowSums(x))
-    sc <- as.integer(colSums(x))
-    x <- x[sr > 0L, sc > 0L, drop = FALSE]
-    nr <- as.integer(nrow(x))
-    nc <- as.integer(ncol(x))
-    if (nr <= 1L || nc <= 1L)
-        return(1)
-    if (nr > nc) {
-        x <- t(x)
-        nr <- as.integer(nrow(x))
-        nc <- as.integer(ncol(x))
-    }
-    sr <- as.integer(rowSums(x))
-    sc <- as.integer(colSums(x))
-    iro <- sort(sr)
-    kyy <- 1
-    imax <- as.double(.Machine$integer.max)
-    for (i in seq_len(nr - 1L)) {
-        if (iro[i] + 1 > imax / kyy)
-            stop("FEXACT error 5.\nThe hash table key cannot be computed because the largest key\nis larger than the largest representable int.\nThe algorithm cannot proceed.\nReduce the workspace, consider using 'simulate.p.value=TRUE' or another algorithm.")
-        kyy <- kyy * (iro[i] + 1)
-    }
-    if (iro[nr] + 1 > imax / kyy)
-        stop("FEXACT error 501.\nThe hash table key cannot be computed because the largest key\nis larger than the largest representable int.\nThe algorithm cannot proceed.\nReduce the workspace, consider using 'simulate.p.value=TRUE' or another algorithm.")
-    observed <- -sum(lfactorial(x))
-    threshold <- observed/(1 + 64 * .Machine$double.eps)
-    rows <- sr
-    cols <- sc
-    current <- matrix(0L, nr, nc)
-    maxstat <- -Inf
-    total.weight <- 0
-    tail.weight <- 0
-    ws <- suppressWarnings(as.numeric(workspace)[1L])
-    max_steps <- if (is.na(ws) || ws <= 0) 50000L else as.integer(max(10000, min(ws, 50000)))
-    steps <- 0L
-
-    add_table <- function() {
-        stat <- -sum(lfactorial(current))
-        include <- stat <= threshold
-        if (stat > maxstat) {
-            scale <- if (is.finite(maxstat)) exp(maxstat - stat) else 0
-            total.weight <<- total.weight * scale + 1
-            tail.weight <<- tail.weight * scale + if (include) 1 else 0
-            maxstat <<- stat
-        } else {
-            weight <- exp(stat - maxstat)
-            total.weight <<- total.weight + weight
-            if (include)
-                tail.weight <<- tail.weight + weight
-        }
-    }
-
-    enumerate <- function(row, col) {
-        steps <<- steps + 1L
-        if (steps > max_steps)
-            stop("FEXACT error 7(location). LDSTP is too small for this problem.\nIncrease workspace or consider using 'simulate.p.value=TRUE'")
-        if (row == nr) {
-            current[nr, ] <<- cols
-            add_table()
-            return(invisible())
-        }
-        if (col == nc) {
-            val <- rows[row]
-            if (val <= cols[nc]) {
-                current[row, nc] <<- val
-                cols[nc] <<- cols[nc] - val
-                enumerate(row + 1L, 1L)
-                cols[nc] <<- cols[nc] + val
-            }
-            return(invisible())
-        }
-        capacity.after <- sum(cols[(col + 1L):nc])
-        lo <- max(0L, rows[row] - capacity.after)
-        hi <- min(rows[row], cols[col])
-        if (lo > hi)
-            return(invisible())
-        for (value in lo:hi) {
-            current[row, col] <<- value
-            rows[row] <<- rows[row] - value
-            cols[col] <<- cols[col] - value
-            enumerate(row, col + 1L)
-            rows[row] <<- rows[row] + value
-            cols[col] <<- cols[col] + value
-        }
-        invisible()
-    }
-
-    enumerate(1L, 1L)
-    tail.weight/total.weight
 }

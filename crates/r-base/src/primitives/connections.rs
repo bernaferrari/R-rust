@@ -1575,6 +1575,7 @@ pub struct ConnState {
     pub read_buf: Vec<u8>,
     pub cursor: usize,
     positions: FilePositions,
+    device: Option<std::io::BufWriter<std::fs::File>>,
     /// GNU's connection flavor — file/raw/pipe behavior differs even when
     /// the byte buffer shape is shared.
     pub kind: ConnKind,
@@ -1836,6 +1837,67 @@ pub fn file_primitive(
     Ok(connection)
 }
 
+// Character devices are streams. A positioned write can fail before it
+// reaches the device and loses the distinction between a failed write
+// and a failed close. Keep their output buffered like a C FILE stream.
+#[cfg(unix)]
+fn device_stream(
+    heap: &Heap,
+    path: &str,
+) -> Result<Option<std::io::BufWriter<std::fs::File>>, EvalError> {
+    use std::os::unix::fs::FileTypeExt;
+    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
+        return Ok(None);
+    }
+    let host = r_core::path_policy::gate_host_write_path(heap.io.path_policy.as_ref(), path)
+        .map_err(|_| EvalError::TypeError("cannot open the connection"))?;
+    if !std::fs::metadata(&host).is_ok_and(|m| m.file_type().is_char_device()) {
+        return Ok(None);
+    }
+    heap.check_allocation(4096, 1)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(host)
+        .map_err(|_| EvalError::TypeError("cannot open the connection"))?;
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.file_type().is_char_device())
+    {
+        return Err(EvalError::TypeError("cannot open the connection"));
+    }
+    Ok(Some(std::io::BufWriter::with_capacity(4096, file)))
+}
+
+fn device_error(err: &std::io::Error) -> String {
+    let message = err.to_string();
+    if let Some((text, _)) = message.split_once(" (os error ") {
+        text.to_owned()
+    } else {
+        message
+    }
+}
+
+pub fn flush_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use std::io::Write;
+    let con = eval_args(heap, interner, args, caller_env, 1)?[0];
+    if let Some(Err(err)) =
+        with_conn(heap, con, |state| state.device.as_mut().map(Write::flush)).flatten()
+    {
+        return Err(EvalError::Condition(format!(
+            "Error writing to connection:  {}",
+            device_error(&err)
+        ))
+        .into());
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
 pub fn open_file_connection(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1884,6 +1946,14 @@ pub fn open_file_connection(
     } else {
         0
     };
+    #[cfg(unix)]
+    let device = if flavor == "file" && !anonymous && mode == "w" {
+        device_stream(heap, &path)?
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let device = None;
     let state = ConnState {
         description,
         path: (!anonymous).then_some(path),
@@ -1897,6 +1967,7 @@ pub fn open_file_connection(
         },
         kind: ConnKind::File,
         mode,
+        device,
         pipe_buf: Vec::new(),
         pipe_status: None,
         compression: None,
@@ -2377,6 +2448,7 @@ pub fn pipe_primitive(
         positions: FilePositions::default(),
         kind: ConnKind::Pipe,
         mode,
+        device: None,
         pipe_buf: Vec::new(),
         pipe_status,
         compression: None,
@@ -2487,10 +2559,10 @@ pub fn close_primitive(
         } else {
             None
         };
-        (pipe_write, state.pipe_status)
+        (pipe_write, state.pipe_status, state.device.take())
     });
     match outcome {
-        Some((pipe_write, mut pipe_status)) => {
+        Some((pipe_write, mut pipe_status, device)) => {
             if let Some((command, payload)) = pipe_write {
                 system::require_host_process(heap)?;
                 let child = std::process::Command::new("/bin/sh")
@@ -2521,6 +2593,19 @@ pub fn close_primitive(
                 && index < heap.io.connection_table.len()
             {
                 heap.io.connection_table[index] = None;
+            }
+            if let Some(mut writer) = device {
+                use std::io::Write;
+                if let Err(err) = writer.flush() {
+                    // Do not retry a partial write while dropping the writer.
+                    drop(writer.into_parts());
+                    signal_warning(
+                        heap,
+                        interner,
+                        &format!("Problem closing connection:  {}", device_error(&err)),
+                        caller_env,
+                    )?;
+                }
             }
             heap.eval.visible = false;
             if let Some(status) = pipe_status {
@@ -2823,6 +2908,22 @@ pub fn connection_write(
     let target = with_conn(heap, con, |state| -> Result<_, EvalError> {
         if !state.open || !state.writable() {
             return Err(EvalError::TypeError("cannot write to this connection"));
+        }
+        if let Some(mut device) = state.device.take() {
+            use std::io::Write;
+            if let Err(err) = device.write_all(bytes) {
+                // Report this failure once. In particular, close() from an
+                // on.exit handler must not retry the partial output.
+                let capacity = device.capacity();
+                let (file, _) = device.into_parts();
+                state.device = Some(std::io::BufWriter::with_capacity(capacity, file));
+                return Err(EvalError::Condition(format!(
+                    "Error writing to connection:  {}",
+                    device_error(&err)
+                )));
+            }
+            state.device = Some(device);
+            return Ok(None);
         }
         if state.kind == ConnKind::Pipe {
             state.pipe_buf.extend_from_slice(bytes);
@@ -3145,6 +3246,7 @@ pub fn rawconnection_primitive(
         positions: FilePositions::default(),
         kind: ConnKind::Raw,
         mode,
+        device: None,
         pipe_buf: Vec::new(),
         pipe_status: None,
         compression: None,
@@ -3309,6 +3411,7 @@ pub(super) fn text_connection(
         cursor,
         kind: ConnKind::Text,
         path: None,
+        device: None,
         pipe_buf: Vec::new(),
         pipe_status: None,
         compression: None,
@@ -3432,5 +3535,67 @@ mod atomic_copy_tests {
         assert_eq!(std::fs::read(&destination).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::with_conn;
+    use crate::session::Session;
+    use std::io::BufWriter;
+
+    #[test]
+    fn buffered_stream_failure_is_reported_at_write_or_close() {
+        let mut session = Session::new();
+        for size in [1, 8192] {
+            let con = session.eval_value("con <- file('', 'w+')").unwrap();
+            // A read-only handle supplies a deterministic write failure,
+            // including on hosts that don't have a full device.
+            let read_only =
+                std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+            with_conn(&session.heap, con, |state| {
+                state.device = Some(BufWriter::with_capacity(4096, read_only))
+            })
+            .unwrap();
+            let observed=session.eval_script(&format!(r#"
+                tryCatch({{
+                    writeLines(strrep('x', {size}), con)
+                    close(con)
+                }}, warning=function(w) cat('warning',startsWith(conditionMessage(w),'Problem closing connection')),
+                    error=function(e) cat('error',startsWith(conditionMessage(e),'Error writing to connection')))
+            "#)).unwrap();
+            assert_eq!(
+                observed,
+                if size == 1 {
+                    "warning TRUE"
+                } else {
+                    "error TRUE"
+                }
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn full_device_distinguishes_small_and_large_table_writes() {
+        let mut session = Session::new();
+        let output = session
+            .eval_script(
+                r#"
+            for(n in c(1L, 10000L)){
+                tryCatch(write.table(data.frame(x=seq_len(n)), file="/dev/full"),
+                         warning=function(w)cat(conditionMessage(w),"\n",sep=""),
+                         error=function(e)cat(conditionMessage(e),"\n",sep=""))
+            }
+        "#,
+            )
+            .unwrap();
+        assert_eq!(
+            output,
+            concat!(
+                "Problem closing connection:  No space left on device\n",
+                "Error writing to connection:  No space left on device\n"
+            )
+        );
     }
 }

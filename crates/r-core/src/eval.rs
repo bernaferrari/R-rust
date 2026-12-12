@@ -483,6 +483,19 @@ fn eval_symbol(
                 || matches!(heap.object(binding.value),
                     Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
             if is_missing_arg && !binding.active {
+                // GNU getLexicalCall(rho) matches the frame evaluating
+                // the symbol. A promise may be forced by a different
+                // function, or may refer back to the global workspace.
+                let call = heap
+                    .eval
+                    .contexts
+                    .iter()
+                    .rev()
+                    .find(|ctx| ctx.frame == env_id)
+                    .map(|ctx| ctx.call)
+                    .filter(|&call| call != ValueId::NIL)
+                    .unwrap_or(ValueId::NO_CALL);
+                set_error_call(heap, interner, call);
                 return Err(RSignal::from(EvalError::MissingArgument(
                     interner.symbol_name(sym).to_owned(),
                 )));

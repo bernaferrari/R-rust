@@ -24,7 +24,7 @@ cat('factor-range', pv >= 0 && pv <= 1, '\n')
         output,
         concat!(
             "2x2 0.4857142857142856 \n",
-            "diag-exact 0.016666666666666666 \n",
+            "diag-exact 0.016666666666666656 \n",
             "diag-sim 0.02048975512243878 \n",
             "factor-range TRUE \n",
         )

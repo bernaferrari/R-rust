@@ -5099,8 +5099,12 @@ stopifnot(identical(xtfrm(c("b", "NA", "a")), c(2L, 3L, 1L)))
     #[test]
     fn c_locale_collation_is_unsigned_byte_order_regression() {
         let mut session = Session::new();
-        session.heap.io.locale_collate = "C".to_owned();
+        let mut sibling = Session::new();
+        session.heap.io.locale_collate = "en_US.UTF-8".to_owned();
+        sibling.heap.io.locale_collate = session.heap.io.locale_collate.clone();
         let script = r#"
+invisible(Sys.setlocale("LC_COLLATE","C"))
+stopifnot(identical(Sys.getlocale("LC_COLLATE"),"C"))
 input <- c(letters[c(1:3, 3:1)], "NA", "d", "d", NA)
 f <- factor(input, exclude = NULL)
 stopifnot(identical(levels(f), c("NA", "a", "b", "c", "d", NA)))
@@ -5116,6 +5120,14 @@ stopifnot(identical("a" == "a", TRUE), identical("NA" == "a", FALSE))
         session
             .eval_script(script)
             .expect("C-locale collation regression");
+        assert_eq!(sibling.heap.io.locale_collate, "en_US.UTF-8");
+        session
+            .eval_script(r#"invisible(Sys.setlocale("LC_COLLATE",""))"#)
+            .unwrap();
+        assert_eq!(
+            session.heap.io.locale_collate,
+            r_core::locale::initial_collate_locale()
+        );
     }
 
     #[test]

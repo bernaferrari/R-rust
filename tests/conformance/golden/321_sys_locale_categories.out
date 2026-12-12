@@ -5,3 +5,8 @@
 [1] TRUE
 [1] TRUE
 [1] "invalid 'category' argument"
+[1] "C"
+[1] "!,-,A,Z,a,a.,b"
+[1] 7 6 2 4 3 5 1
+[1] "!,-,A,Z,a,a.,b"
+[1] TRUE

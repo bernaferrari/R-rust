@@ -115,6 +115,7 @@ use evaluation::{
 };
 
 mod factor;
+mod fexact;
 pub use factor::{
     aperm_impl, class_contains, factor_primitive, levels_assign_primitive, ordered_primitive,
     rebuild_factor, refactor_dropping_unused, relevel_primitive,
@@ -2662,12 +2663,7 @@ fn call_primitive_cold(
         }
         ISOPEN => isopen_primitive(heap, interner, args, caller_env),
         CLOSE_FN => close_primitive(heap, interner, args, caller_env),
-        FLUSH_FN => {
-            // Write-through connections mean flush is observationally a
-            // no-op — invisible NULL exactly as GNU.
-            heap.eval.visible = false;
-            Ok(ValueId::NIL)
-        }
+        FLUSH_FN => connections::flush_primitive(heap, interner, args, caller_env),
         WRITECHAR => writechar_primitive(heap, interner, args, caller_env),
         READCHAR => readchar_primitive(heap, interner, args, caller_env),
         UNION => setop_primitive(heap, interner, args, caller_env, SetOp::Union),
@@ -3704,6 +3700,7 @@ fn call_primitive_cold(
                     ("stats", "rfilter") if values.len() == 3 => {
                         rfilter_native_adapter(heap, interner, &values)
                     }
+                    ("stats", "Fexact") => fexact::call(heap, interner, &values),
                     ("stats", "dpermdist2") => dpermdist2_native_adapter(heap, interner, &values),
                     ("stats", "dpermdist1") => dpermdist1_native_adapter(heap, interner, &values),
                     ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
