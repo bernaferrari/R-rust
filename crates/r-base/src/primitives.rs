@@ -341,25 +341,25 @@ use primitive_ids::{
     FORMALS, FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO,
     GCTORTURE, GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETTEXT, GETWD,
     GL, GLOBALENV, GRAY_FN, GREGEXPR, GREP, GREPL, GREPRAW, GREY_FN, GRID_FN, GSUB, GT, GZCON,
-    GZFILE, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN, IDIV, IF,
-    IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL,
-    INTERRUPTS_SUSPENDED, INTERSECT, INTTOUTF8, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY,
-    IS_ATOMIC, IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT,
-    IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN,
-    IS_LANGUAGE, IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX, IS_METHODS_DISPATCH_ON, IS_NA,
-    IS_NAN, IS_NULL, IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED, IS_PAIRLIST, IS_PRIMITIVE, IS_RAW,
-    IS_RECURSIVE, IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE, IS_SYMBOL, IS_TRUE, IS_UNSORTED,
-    IS_VECTOR, ISOPEN, KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH, L10N_INFO, LAPPLY, LAYOUT,
-    LAZYLOADDBFETCH, LBETA, LBFGSB_FIT, LCHOOSE, LE, LENGTH, LENGTH_ASSIGN, LENGTHS, LEVELS,
-    LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS, LIBRARY, LINES_FN, LIST, LIST_DIRS, LIST_FILES,
-    LIST2ENV, LOAD, LOCAL_FN, LOCK_BINDING, LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P, LOG2, LOG10,
-    LOGICAL_CTOR, LOGLIN_FIT, LOWESS, LS, LT, MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES, MAKE_UNIQUE,
-    MAPPLY, MATCH, MATCHARG, MATCHCALL, MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN, MEDIAN,
-    MEM_COMPRESS, MEM_DECOMPRESS, MEMORY_PROFILE, MERGE_DF, MESSAGE_FN, METHODS, MIN, MISSING_FN,
-    MOD, MOD_C, MODE_FN, MTEXT, MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS, NCHAR, NCOL,
-    NCOL_FN, NE, NEGATE, NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT,
-    NROW, NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES,
-    ON_EXIT, OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN,
+    GZFILE, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN, IDIV, IF, IFELSE,
+    IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL, INTERRUPTS_SUSPENDED,
+    INTERSECT, INTTOUTF8, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC, IS_CALL,
+    IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT, IS_EXPRESSION,
+    IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN, IS_LANGUAGE,
+    IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX, IS_METHODS_DISPATCH_ON, IS_NA, IS_NAN, IS_NULL,
+    IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED, IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE,
+    IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE, IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN,
+    KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH, L10N_INFO, LAPPLY, LAYOUT, LAZYLOADDBFETCH, LBETA,
+    LBFGSB_FIT, LCHOOSE, LE, LENGTH, LENGTH_ASSIGN, LENGTHS, LEVELS, LEVELS_ASSIGN, LFACTORIAL,
+    LGAMMAFN, LIB_PATHS, LIBRARY, LINES_FN, LIST, LIST_DIRS, LIST_FILES, LIST2ENV, LOAD, LOCAL_FN,
+    LOCK_BINDING, LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P, LOG2, LOG10, LOGICAL_CTOR, LOGLIN_FIT,
+    LOWESS, LS, LT, MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES, MAKE_UNIQUE, MAPPLY, MATCH, MATCHARG,
+    MATCHCALL, MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN, MEDIAN, MEM_COMPRESS,
+    MEM_DECOMPRESS, MEMORY_PROFILE, MERGE_DF, MESSAGE_FN, METHODS, MIN, MISSING_FN, MOD, MOD_C,
+    MODE_FN, MTEXT, MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS, NCHAR, NCOL, NCOL_FN, NE,
+    NEGATE, NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT, NROW,
+    NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT,
+    OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN,
     PARENT_ENV, PARENT_ENV_SET, PARENT_FRAME, PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM,
     PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN, PEXP, PF, PGAMMA, PGEOM, PIE_FN, PIPE_FN, PLOT_FN,
     PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX, PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN, POLYGON_FN,
@@ -599,6 +599,7 @@ pub fn call_primitive(
     if result.is_ok() {
         heap.eval.visible = match id {
             INTERNAL
+            | RETRACEMEM
             | DOT_EXTERNAL2
             | WRITEBIN
             | WRITECHAR
@@ -1214,7 +1215,6 @@ fn call_delegated_primitive(
         GRAY_FN | GREY_FN => gray_primitive(heap, interner, args, caller_env),
         COLORS_FN | COLOURS_FN => colors_primitive(heap, interner, args, caller_env),
         PALETTE_FN => palette_primitive(heap, interner, args, caller_env),
-        HCL_FN => hcl_primitive(heap, interner, args, caller_env),
         ADJUSTCOLOR => adjustcolor_primitive(heap, interner, args, caller_env),
         ARROWS_FN => arrows_primitive(heap, interner, args, caller_env),
         RGB2HSV => rgb2hsv_primitive(heap, interner, args, caller_env),
@@ -1365,7 +1365,7 @@ fn primitive_single_arg_formal(id: PrimitiveId) -> Option<&'static str> {
         | IS_SYMBOL | LENGTH | LENGTH_ASSIGN | LGAMMAFN | LOG10 | LOG1P | LOG2 | MISSING_FN
         | NAMES | NZCHAR | OLDCLASS | POS_TO_ENV | SIGN | SIN | SINH | SINPI | SQRT
         | STORAGE_MODE_ASSIGN | TAN | TANH_F | TANPI | TRIGAMMA | TRUNC | UNCFILL_POSIXLT
-        | UNCLASS | XTFRM => Some("x"),
+        | UNCLASS | XTFRM | TRACEMEM | UNTRACEMEM => Some("x"),
         DOTS_ELT => Some("n"),
         CACHE_CLASS => Some("class"),
         GC_TIME => Some("on"),
@@ -1418,8 +1418,8 @@ pub fn call_primitive_inner(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // as.raw evaluates all inputs before checking names or dispatching.
-    if id != AS_RAW {
+    // These builtins evaluate all actuals before checking argument names.
+    if !matches!(id, AS_RAW | GC_TIME | TRACEMEM | UNTRACEMEM) {
         check_primitive_arg_names(heap, interner, id, args)?;
     }
     if let Some(result) = call_delegated_primitive(heap, interner, id, args, caller_env) {
@@ -1900,15 +1900,26 @@ fn call_primitive_cold(
         LEVELS => attrib_getter(heap, interner, args, caller_env, "levels"),
         LEVELS_ASSIGN => levels_assign_primitive(heap, interner, args, caller_env),
         UNCLASS => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            // NULL carries no attributes at all — unclass answers it
-            // unchanged exactly as GNU's no-op lattice arranges.
-            if operands[0] == ValueId::NIL || matches!(heap.object(operands[0]), Some(RObject::Nil))
-            {
-                return Ok(operands[0]);
+            let (count, first) = types::diagnostic_arguments(heap, interner, args, caller_env)?;
+            let (1, Some(value)) = (count, first) else {
+                return Err(EvalError::Condition(format!(
+                    "{count} arguments passed to 'unclass' which requires 1"
+                ))
+                .into());
+            };
+            if get_attrib(heap, interner, value, "class").is_none() {
+                return Ok(value);
             }
-            copy_with_attrib(heap, interner, operands[0], "class", ValueId::NIL)
-                .map_err(RSignal::from)
+            match heap.object(value) {
+                Some(RObject::Environment { .. }) => {
+                    Err(EvalError::TypeError("cannot unclass an environment").into())
+                }
+                Some(RObject::External(_)) => {
+                    Err(EvalError::TypeError("cannot unclass an external pointer").into())
+                }
+                _ => copy_with_attrib(heap, interner, value, "class", ValueId::NIL)
+                    .map_err(RSignal::from),
+            }
         }
         SPRINTF => sprintf_primitive(heap, interner, args, caller_env),
         SYS_SETENV => system::sys_setenv_builtin(heap, interner, args, caller_env),
@@ -1927,18 +1938,7 @@ fn call_primitive_cold(
         UNLINK => system::unlink_builtin(heap, interner, args, caller_env),
         DIR_CREATE => system::dir_create_builtin(heap, interner, args, caller_env),
         LIST_DIRS => system::list_dirs_builtin(heap, interner, args, caller_env),
-        BASENAME => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let out: Vec<r_core::intern::InternedStr> = string_vec(heap, interner, operands[0])
-                .iter()
-                .map(|path| {
-                    let trimmed = path.trim_end_matches('/');
-                    let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
-                    interner.intern_string(base)
-                })
-                .collect();
-            Ok(heap.alloc(RObject::String(out)))
-        }
+        BASENAME | DIRNAME => system::path_component(heap, interner, args, caller_env, id),
         INTERNAL => {
             // GNU's .Internal evaluates its single argument as a direct
             // internal call — in the new world the inner call evaluates
@@ -1953,6 +1953,11 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "setFileTime" => {
+                                    return system::set_file_time(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "commandArgs" => {
                                     eval_args(heap, interner, inner_args, caller_env, 0)?;
                                     heap.check_allocation(
@@ -2051,13 +2056,9 @@ fn call_primitive_cold(
                                         heap, interner, list, caller_env,
                                     );
                                 }
-                                "refcnt" | "named" => {
-                                    let _ = eval_args(heap, interner, inner_args, caller_env, 1)?;
-                                    return Ok(heap.alloc(RObject::Integer(vec![1])));
-                                }
-                                "address" => {
-                                    return evaluation::address_builtin(
-                                        heap, interner, inner_args, caller_env,
+                                name @ ("refcnt" | "named" | "address") => {
+                                    return evaluation::identity_builtin(
+                                        heap, interner, inner_args, caller_env, name,
                                     );
                                 }
                                 "sys.calls" => {
@@ -2821,17 +2822,11 @@ fn call_primitive_cold(
         POS_TO_ENV => environment::pos_to_env_builtin(heap, interner, args, caller_env),
         DOT_CLASS2 => attributes::dot_class2_builtin(heap, interner, args, caller_env),
         GC_TIME => {
-            let values = eval_args_up_to(heap, interner, args, caller_env, 2)?;
-            heap.arena.gc_timing = match values.as_slice() {
-                [] => true,
-                [on] => {
-                    let logical = coercion::coerce_logical(heap, interner, *on)?;
-                    logical_or_na(heap, logical)
-                        .ok_or(EvalError::TypeError("NA in coercion to boolean"))?
-                }
-                _ => {
-                    return Err(EvalError::TypeError("gc.time accepts at most one argument").into());
-                }
+            let (_, first) = types::diagnostic_arguments(heap, interner, args, caller_env)?;
+            check_primitive_arg_names(heap, interner, id, args)?;
+            heap.arena.gc_timing = match first {
+                None => true,
+                Some(on) => types::timing_flag(heap, interner, on)?,
             };
             // The portable clock measures elapsed time only. Until the first
             // timed collection the cumulative totals are all exactly zero.
@@ -2934,9 +2929,15 @@ fn call_primitive_cold(
         PAIRLIST_CTOR => evaluation::pairlist_ctor_builtin(heap, interner, args, caller_env),
         AS_PAIRLIST => evaluation::as_pairlist_builtin(heap, interner, args, caller_env),
         ON_EXIT => evaluation::on_exit_builtin(heap, interner, args, caller_env),
-        PrimitiveId::REFCNT => evaluation::refcnt_builtin(heap, interner, args, caller_env),
-        PrimitiveId::ADDRESS => evaluation::address_builtin(heap, interner, args, caller_env),
-        PrimitiveId::NAMED => evaluation::named_builtin(heap, interner, args, caller_env),
+        PrimitiveId::REFCNT => {
+            evaluation::identity_builtin(heap, interner, args, caller_env, "refcnt")
+        }
+        PrimitiveId::ADDRESS => {
+            evaluation::identity_builtin(heap, interner, args, caller_env, "address")
+        }
+        PrimitiveId::NAMED => {
+            evaluation::identity_builtin(heap, interner, args, caller_env, "named")
+        }
         PrimitiveId::INSPECT => evaluation::inspect_builtin(heap, interner, args, caller_env),
         PrimitiveId::RETURN_VALUE => {
             evaluation::return_value_builtin(heap, interner, args, caller_env)
@@ -3454,6 +3455,7 @@ fn call_primitive_cold(
                             foreign::burg(heap, &values)
                         }
                     }
+                    ("grDevices", "hcl") => foreign::hcl(heap, interner, &values, caller_env),
                     ("grDevices", "col2rgb") => {
                         foreign::col2rgb(heap, interner, &values, caller_env)
                     }
@@ -3860,7 +3862,6 @@ fn call_primitive_cold(
         GRAY_FN | GREY_FN => gray_primitive(heap, interner, args, caller_env),
         COLORS_FN | COLOURS_FN => colors_primitive(heap, interner, args, caller_env),
         PALETTE_FN => palette_primitive(heap, interner, args, caller_env),
-        HCL_FN => hcl_primitive(heap, interner, args, caller_env),
         ADJUSTCOLOR => adjustcolor_primitive(heap, interner, args, caller_env),
         ARROWS_FN => arrows_primitive(heap, interner, args, caller_env),
         RGB2HSV => rgb2hsv_primitive(heap, interner, args, caller_env),
@@ -4362,7 +4363,6 @@ fn call_primitive_cold(
             types::is_numeric_builtin(heap, interner, id, args, caller_env)
         }
         INHERITS => types::inherits_builtin(heap, interner, args, caller_env),
-        DIRNAME => system::dirname_builtin(heap, interner, args, caller_env),
         GREGEXPR => gregexpr_primitive(heap, interner, args, caller_env),
         GSUB | SUB_FN => gsub_primitive(heap, interner, id, args, caller_env),
         ARGS => evaluation::args_builtin(heap, interner, args, caller_env),

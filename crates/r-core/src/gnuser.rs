@@ -13,7 +13,7 @@
 //!
 //! Version 3 preserves compact integer sequences. Version 2 and other
 //! ALTREP providers use dense vectors. The reader also recognizes GNU's
-//! deferred integer strings and bounds eager expansion per stream.
+//! typed base wrappers and bounds deferred numeric string expansion per stream.
 
 mod altrep;
 

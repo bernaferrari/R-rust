@@ -632,45 +632,32 @@ pub fn gnu_hcl2rgb(h: f64, c: f64, l: f64) -> (f64, f64, f64) {
     )
 }
 
-/// hcl(h, c, l, fixup) — recycling exactly as GNU, channels clamped
-/// exactly as FixupColor.
-pub fn hcl_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let slots = eval_matched_args(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &["h", "c", "l", "alpha", "fixup"],
-    )?;
-    let channel = |index: usize, default: f64| -> Vec<f64> {
-        match slots[index] {
-            Some(v) => reals_of_value(heap, v).unwrap_or_default(),
-            None => vec![default],
-        }
-    };
-    let hs = channel(0, 0.0);
-    let cs = channel(1, 35.0);
-    let ls = channel(2, 85.0);
-    let n = hs.len().max(cs.len()).max(ls.len());
-    if n == 0 {
-        return Ok(heap.alloc(RObject::String(Vec::new())));
+/// One grDevices HCL color. GNU checks gamut after rounding to
+/// integer channels. A failed fixup with fixup=FALSE yields NA.
+pub fn hcl_color(
+    h: f64,
+    c: f64,
+    l: f64,
+    alpha: Option<f64>,
+    fixup: bool,
+) -> Result<Option<String>, RSignal> {
+    if !h.is_finite() || !c.is_finite() || !l.is_finite() {
+        return Ok(None);
     }
-    let scale = |x: f64| -> u32 {
-        let scaled = (255.0 * x + 0.5) as i64;
-        scaled.clamp(0, 255) as u32
-    };
-    let out: Vec<r_core::intern::InternedStr> = (0..n)
-        .map(|i| {
-            let (r, g, b) = gnu_hcl2rgb(hs[i % hs.len()], cs[i % cs.len()], ls[i % ls.len()]);
-            interner.intern_string(&hex_rgb(scale(r), scale(g), scale(b)))
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
+    let alpha = alpha.map(|a| if a.is_finite() { a } else { 1.0 });
+    if !(0.0..=100.0).contains(&l) || c < 0.0 || alpha.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+        return Err(color_error("invalid hcl color".to_string()));
+    }
+    let (red, green, blue) = gnu_hcl2rgb(h, c, l);
+    let channels = [red, green, blue].map(|v| (255.0 * v + 0.5) as i32);
+    if !fixup && channels.iter().any(|v| !(0..=255).contains(v)) {
+        return Ok(None);
+    }
+    let [r, g, b] = channels.map(|ch| ch.clamp(0, 255) as u32);
+    Ok(Some(match alpha {
+        Some(a) => hex_rgba(r, g, b, scale_alpha(a)?),
+        None => hex_rgb(r, g, b),
+    }))
 }
 
 /// adjustcolor(col, alpha.f, red.f, green.f, blue.f, offset) — GNU's

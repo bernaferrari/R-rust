@@ -45,7 +45,7 @@ pub(crate) fn par_text(heap: &Heap, name: &str, fallback: &str) -> String {
     }
 }
 
-fn par_reals(heap: &Heap, name: &str) -> Vec<f64> {
+pub(crate) fn par_reals(heap: &Heap, name: &str) -> Vec<f64> {
     match heap.graphics.query(name) {
         Some(ParValue::Real(v)) => v,
         Some(ParValue::Integer(v)) => v.iter().map(|x| f64::from(*x)).collect(),

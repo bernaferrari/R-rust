@@ -36,6 +36,61 @@ fn alpha_flag(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<
     }
 }
 
+/// grDevices/src/colors.c: hcl. Preserve all four independently
+/// recycled channels across coercion warnings and their handlers.
+pub(super) fn hcl(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    let &[h, c, l, alpha, fixup] = values else {
+        return Err(incorrect_foreign_count("hcl", values.len(), 5));
+    };
+    let roots = heap.eval.eval_roots.frame();
+    let mut channels = [h, c, l, alpha];
+    let present = if alpha == ValueId::NIL { 3 } else { 4 };
+    for id in &mut channels[..present] {
+        let input = r_core::prim::materialize_operand(heap, *id)?;
+        if !matches!(heap.object(input), Some(RObject::Real(_))) {
+            heap.check_allocation(vector_length(heap, input).unwrap_or(0), size_of::<f64>())?;
+            *id = roots.protect(coercion::coerce_double(
+                heap,
+                interner,
+                input,
+                Some(caller_env),
+            )?);
+        }
+    }
+    let flag = r_core::prim::materialize_operand(heap, fixup)?;
+    // asLogical(NA) is nonzero in the C fixup test.
+    let fixup = alpha_flag(heap, interner, flag).unwrap_or(true);
+    let [hs, cs, ls, alphas] = channels.map(|id| match heap.object(id) {
+        Some(RObject::Real(v)) => v.as_slice(),
+        _ => &[][..],
+    });
+    let lengths = [hs.len(), cs.len(), ls.len(), alphas.len()];
+    let n = if lengths[..present].contains(&0) {
+        0
+    } else {
+        lengths.into_iter().max().unwrap_or(0)
+    };
+    heap.check_allocation(n, size_of::<r_core::intern::InternedStr>())?;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = (alpha != ValueId::NIL).then(|| alphas[i % alphas.len()]);
+        let color = r_graphics::hcl_color(
+            hs[i % hs.len()],
+            cs[i % cs.len()],
+            ls[i % ls.len()],
+            a,
+            fixup,
+        )?;
+        out.push(interner.intern_string(color.as_deref().unwrap_or("\0NA")));
+    }
+    Ok(heap.alloc(RObject::String(out)))
+}
+
 /// grDevices/src/colors.c: col2rgb. The R wrapper handles factors and the
 /// exact string "0" before the native integer coercion and palette lookup.
 pub(super) fn col2rgb(

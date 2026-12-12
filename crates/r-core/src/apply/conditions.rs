@@ -372,7 +372,20 @@ pub(crate) fn signal_eval_error(
             (name, Some("any")),
         )?,
         EvalError::MissingArgument(name) => {
-            missing_argument_condition(heap, names, call, name, "evalError")?
+            // A forwarded promise belongs to its lexical frame, which
+            // may differ from the closure forcing it. A bare missing
+            // expression has no variable and therefore no GETVAR.
+            let compiled = !name.is_empty()
+                && heap.eval.special_internal_env != Some(env)
+                && heap
+                    .eval
+                    .contexts
+                    .iter()
+                    .rev()
+                    .find(|ctx| ctx.frame == env && ctx.call == call)
+                    .is_some_and(|ctx| heap.eval.jit.uses_getvar(heap, ctx.closure));
+            let class = if compiled { "getvarError" } else { "evalError" };
+            missing_argument_condition(heap, names, call, name, class)?
         }
         EvalError::GetMissingArgument(name) => {
             missing_argument_condition(heap, names, call, name, "getMissingError")?

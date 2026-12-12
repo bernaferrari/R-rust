@@ -413,7 +413,7 @@ pub fn plot_new_primitive(
     // paths and mid-grid steps keep the page, first figures and
     // post-wrap frames clear.
     if clear {
-        heap.graphics.clear_scene();
+        crate::devices::clear_page(heap);
     }
     // GClip installs the current plot region as the base clipping path on
     // every new plot frame.  Scene rectangles keep the portable y-down

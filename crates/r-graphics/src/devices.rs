@@ -91,8 +91,10 @@ pub fn device_capabilities(
         DeviceKind::Pdf { .. } => (2, 3, 1),
         DeviceKind::PostScript { .. } => (1, 2, 3),
         DeviceKind::Svg => (1, 1, 1),
-        DeviceKind::Png if cfg!(feature = "renderplot-device") => (2, 3, 2),
-        DeviceKind::Png => (0, 0, 1),
+        DeviceKind::Png | DeviceKind::PngRaster { .. } if cfg!(feature = "renderplot-device") => {
+            (2, 3, 2)
+        }
+        DeviceKind::Png | DeviceKind::PngRaster { .. } => (0, 0, 1),
     };
     let mut fields = Vec::with_capacity(14);
     for value in [alpha, background, raster, 1, 1] {
@@ -254,19 +256,19 @@ fn invoke_device_option(
 /// Rasterize one recorded scene into PNG bytes — the Vello CPU renderer
 /// replays operations exactly as the facade's headless pipeline does,
 /// vector glyphs and all, no GPU anywhere in the chain.
-#[cfg(feature = "renderplot-device")]
 pub fn render_scene_png(scene: &r_graphics_engine::Scene) -> Option<Vec<u8>> {
-    let (w, h) = scene.dimensions();
+    render_png_at(scene, scene.dimensions())
+}
+
+#[cfg(feature = "renderplot-device")]
+fn render_png_at(scene: &r_graphics_engine::Scene, (w, h): (u32, u32)) -> Option<Vec<u8>> {
     let mut renderer = r_device_android_headless::VelloRenderer::try_new(w, h).ok()?;
-    scene.replay(&mut renderer);
+    scene.replay_scaled(&mut renderer);
     renderer.try_finish().ok()
 }
 
-/// Without the rasterizer feature the png device reports failure
-/// exactly as an unavailable device should — the host chose the slim
-/// build, the error is honest about it.
 #[cfg(not(feature = "renderplot-device"))]
-pub fn render_scene_png(_scene: &r_graphics_engine::Scene) -> Option<Vec<u8>> {
+fn render_png_at(_scene: &r_graphics_engine::Scene, _size: (u32, u32)) -> Option<Vec<u8>> {
     None
 }
 
@@ -311,14 +313,16 @@ pub fn svg_primitive(
     Ok(ValueId::NIL)
 }
 
-/// png(filename, width, height) — the raster device exactly as GNU:
-/// pixel dimensions at a nominal 72dpi, defaulting to 480 square.
+/// grDevices:::.geometry. Retain the plot in device points, as on
+/// Quartz, and replay once at the requested raster size on file close.
 pub fn png_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    use crate::par_specify::{as_real, rgbpar_name};
+    use r_core::graphics::layout::ParValue;
     let slots = eval_matched_args(
         heap,
         interner,
@@ -334,29 +338,102 @@ pub fn png_primitive(
             "res",
         ],
     )?;
-    let filename = slots[0]
-        .and_then(|v| string_operand(heap, interner, v))
-        .unwrap_or_else(|| "Rplot%03d.png".to_string());
-    let width = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(480.0);
-    let height = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(480.0);
-    let pointsize = slot_pointsize(heap, slots[4]);
+    let filename = match slots[0] {
+        None => "Rplot%03d.png".to_owned(),
+        Some(v) => string_operand(heap, interner, v)
+            .filter(|s| !s.is_empty() && r_core::prim::vector_length(heap, v) == Some(1))
+            .ok_or(EvalError::TypeError(
+                "'filename' must be a non-empty character string",
+            ))?,
+    };
+    let dimension = |index: usize, name: &str| -> Result<f64, EvalError> {
+        let n = slots[index].map_or(480., |v| as_real(heap, interner, v));
+        if !n.is_finite() {
+            return Err(EvalError::Condition(format!("invalid {name}")));
+        }
+        Ok(n)
+    };
+    let width = dimension(1, "width")?;
+    let height = dimension(2, "height")?;
+    let units = match slots[3] {
+        None => "px".to_owned(),
+        Some(v) if v == ValueId::NIL => "in".to_owned(),
+        Some(v) => string_operand(heap, interner, v).ok_or(EvalError::TypeError(
+            "'arg' must be NULL or a character vector",
+        ))?,
+    };
+    let unit = ["in", "px", "cm", "mm"]
+        .into_iter()
+        .find(|name| !units.is_empty() && name.starts_with(&units))
+        .ok_or(EvalError::TypeError(
+            "'arg' should be one of “in”, “px”, “cm”, “mm”",
+        ))?;
+    let resolution = slots[6].map_or(f64::NAN, |v| as_real(heap, interner, v));
+    if unit != "px" && resolution.is_nan() {
+        return Err(EvalError::TypeError("'res' must be specified unless 'units = \"px\"'").into());
+    }
+    let dpi = if resolution.is_nan() { 72. } else { resolution };
+    if !dpi.is_finite() || dpi <= 0. {
+        return Err(EvalError::TypeError("invalid 'res' argument").into());
+    }
+    let pixels = match unit {
+        "cm" => dpi / 2.54,
+        "mm" => dpi / 25.4,
+        "in" => dpi,
+        _ => 1.,
+    };
+    let geometry = |n: f64, name: &str| -> Result<(u32, f64), EvalError> {
+        let px = n * pixels;
+        let points = px * 72. / dpi;
+        if !(1.0..=f64::from(u32::MAX)).contains(&px)
+            || !(0.0..=f64::from(u32::MAX)).contains(&points)
+            || points == 0.
+        {
+            return Err(EvalError::Condition(format!("invalid '{name}' argument")));
+        }
+        Ok((px as u32, points))
+    };
+    let (w, wp) = geometry(width, "width")?;
+    let (h, hp) = geometry(height, "height")?;
+    let pointsize = slots[4].map_or(12., |v| as_real(heap, interner, v));
+    if !pointsize.is_finite() || pointsize <= 0. {
+        return Err(EvalError::TypeError("invalid 'pointsize' argument").into());
+    }
+    let bg = slots[5]
+        .map(|v| rgbpar_name(heap, interner, v, "bg"))
+        .transpose()?
+        .unwrap_or_else(|| "white".to_owned());
+    let kind = if dpi == 72. {
+        DeviceKind::Png
+    } else {
+        DeviceKind::PngRaster {
+            width: w,
+            height: h,
+        }
+    };
     check_device_binding(heap, interner)?;
-    heap.graphics.open_file_device(
-        filename,
-        width,
-        height,
-        r_core::graphics::state::DeviceKind::Png,
-    );
+    heap.graphics.open_file_device(filename, wp, hp, kind);
     initialize_device(heap, interner)?;
     heap.graphics.set_device_pointsize(pointsize);
+    heap.graphics
+        .apply("bg", &ParValue::String(bg))
+        .map_err(EvalError::Condition)?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
+}
+
+/// A PNG device's background is a page property. Query it at the page
+/// boundary, before later par(bg=...) calls can change it.
+pub(crate) fn clear_page(heap: &mut Heap) {
+    if matches!(
+        heap.graphics.device_kind,
+        DeviceKind::Png | DeviceKind::PngRaster { .. }
+    ) {
+        let color = crate::axis::color_of_name(&crate::axis::par_text(heap, "bg", "white"));
+        heap.graphics.clear_scene_with_background(color);
+    } else {
+        heap.graphics.clear_scene();
+    }
 }
 
 /// Registered grDevices routines take positional arguments in devPS.c
@@ -869,7 +946,13 @@ pub fn expand_page_filename(template: &str, page: usize) -> String {
                 used = true;
                 let zero = spec.starts_with('0');
                 let left = spec.starts_with('-');
-                let width: usize = spec.trim_start_matches(['0', '-']).parse().unwrap_or(0);
+                // A filename conversion must not allocate padding outside
+                // the bounded path buffer supported by device drivers.
+                let width = spec
+                    .trim_start_matches(['0', '-'])
+                    .parse::<usize>()
+                    .unwrap_or(0)
+                    .min(4096);
                 let digits = page.to_string();
                 if left {
                     out.push_str(&format!("{digits:<width$}"));
@@ -898,28 +981,35 @@ fn has_page_conversion(template: &str) -> bool {
 /// page (%d-expanded; a plain name is overwritten by each page and only
 /// written once a page exists), PDF/PostScript collect pages into the
 /// page-1 expansion unless `onefile = FALSE`.
-fn write_device_output(
+pub fn write_device_output(
     heap: &mut Heap,
     file: &str,
     kind: DeviceKind,
-    pages: Vec<r_graphics_engine::Scene>,
-    scene: r_graphics_engine::Scene,
+    pages: &[r_graphics_engine::Scene],
+    scene: &r_graphics_engine::Scene,
 ) -> Result<(), RSignal> {
     let write = |heap: &mut Heap, name: &str, bytes: Vec<u8>| -> Result<(), RSignal> {
         r_core::vfile::write_file(heap, name, &bytes)
             .map_err(|_| RSignal::from(EvalError::TypeError("cannot open device file")))
     };
-    let mut all = pages;
-    let scene_empty = scene.operations().is_empty();
-    let fallback = scene.clone();
-    if !scene_empty {
-        all.push(scene);
-    }
+    // The in-progress scene becomes the final page only after its first
+    // drawing operation. Borrow banked pages, including on implicit close.
+    let current = (!scene.operations().is_empty()).then_some(scene);
+    let all = pages.iter().chain(current);
     match &kind {
-        DeviceKind::Png | DeviceKind::Svg => {
-            for (index, page) in all.iter().enumerate() {
-                if !has_page_conversion(file) && index + 1 < all.len() {
+        DeviceKind::Png | DeviceKind::PngRaster { .. } | DeviceKind::Svg => {
+            let numbered = has_page_conversion(file);
+            let count = pages.len() + usize::from(current.is_some());
+            for (index, page) in all.enumerate() {
+                if !numbered && index + 1 < count {
                     continue;
+                }
+                #[cfg(feature = "renderplot-device")]
+                if let Some((width, height)) = png_dimensions(&kind, page) {
+                    let workspace =
+                        r_device_android_headless::VelloRenderer::workspace_bytes(width, height)
+                            .map_err(EvalError::Condition)?;
+                    heap.check_allocation(1, workspace)?;
                 }
                 if let Some(bytes) =
                     encode_file_device(kind.clone(), &[], page).map_err(EvalError::Condition)?
@@ -934,7 +1024,7 @@ fn write_device_output(
             ..
         }
         | DeviceKind::PostScript { onefile: false, .. } => {
-            for (index, page) in all.iter().enumerate() {
+            for (index, page) in all.enumerate() {
                 if let Some(bytes) =
                     encode_file_device(kind.clone(), &[], page).map_err(EvalError::Condition)?
                 {
@@ -943,18 +1033,28 @@ fn write_device_output(
             }
         }
         _ => {
-            let (last, previous) = match all.split_last() {
-                Some((last, previous)) => (last.clone(), previous.to_vec()),
-                None => (fallback, Vec::new()),
+            let (last, previous) = if let Some(last) = current {
+                (last, pages)
+            } else {
+                pages.split_last().unwrap_or((scene, &[]))
             };
             if let Some(bytes) =
-                encode_file_device(kind, &previous, &last).map_err(EvalError::Condition)?
+                encode_file_device(kind, previous, last).map_err(EvalError::Condition)?
             {
                 write(heap, &expand_page_filename(file, 1), bytes)?;
             }
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "renderplot-device")]
+fn png_dimensions(kind: &DeviceKind, scene: &r_graphics_engine::Scene) -> Option<(u32, u32)> {
+    match *kind {
+        DeviceKind::Png => Some(scene.dimensions()),
+        DeviceKind::PngRaster { width, height } => Some((width, height)),
+        _ => None,
+    }
 }
 
 pub fn encode_file_device(
@@ -964,6 +1064,9 @@ pub fn encode_file_device(
 ) -> Result<Option<Vec<u8>>, String> {
     match kind {
         DeviceKind::Svg => Ok(Some(r_graphics_engine::scene_to_svg(scene).into_bytes())),
+        DeviceKind::PngRaster { width, height } => render_png_at(scene, (width, height))
+            .map(Some)
+            .ok_or_else(|| "png rasterization failed".into()),
         DeviceKind::Png => render_scene_png(scene)
             .map(Some)
             .ok_or_else(|| "png rasterization failed".into()),
@@ -1115,7 +1218,7 @@ pub fn dev_off_primitive(
         // back to the banked embedder device.
         let state_close = heap.graphics.finish_device_close(which as usize);
         sync_device_bindings(heap, interner);
-        write_device_output(heap, &file, kind, pages, scene)?;
+        write_device_output(heap, &file, kind, &pages, &scene)?;
         heap.eval.visible = true;
         return device_number_value(heap, interner, state_close);
     }
@@ -1348,6 +1451,37 @@ mod tests {
                 extra,
             },
         );
+    }
+
+    #[cfg(feature = "renderplot-device")]
+    #[test]
+    fn png_raster_size_does_not_change_logical_coordinates_or_background() {
+        use r_graphics_engine::{Color, Path, Scene};
+        let mut scene = Scene::new(72, 36);
+        scene.push(DrawOperation::Clear(Color::BLUE));
+        scene.push(DrawOperation::Path(
+            Path::rect(40., 0., 32., 36.).with_fill(Color::WHITE),
+        ));
+        let bytes = encode_file_device(
+            DeviceKind::PngRaster {
+                width: 144,
+                height: 72,
+            },
+            &[],
+            &scene,
+        )
+        .unwrap()
+        .unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width, info.height), (144, 72));
+        for (x, color) in [(50, [0, 0, 255, 255]), (130, [255, 255, 255, 255])] {
+            let start = (50 * 144 + x) * 4;
+            assert_eq!(&pixels[start..start + 4], color);
+        }
     }
 
     #[test]

@@ -1316,6 +1316,9 @@ fn deparse_sourceable_walk(
     if value == ValueId::NIL || value == ValueId::MISSING {
         return true;
     }
+    if value == ValueId::EMPTY_ENV {
+        return false;
+    }
     if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
         return deparse_sourceable_walk(ctx, heap, interner, *expr);
     }
@@ -2201,6 +2204,9 @@ fn deparse_base(
         Some(RObject::Complex(vals)) if vals.is_empty() => "complex(0)".to_string(),
         Some(RObject::Raw(vals)) if vals.is_empty() => "raw(0)".to_string(),
         Some(RObject::Nil) => "NULL".to_string(),
+        // The empty environment has no arena slot but still deparses
+        // as an unsourceable environment, including inside a list.
+        None if value == ValueId::EMPTY_ENV => "<environment>".to_string(),
         // The NIL sentinel itself — parse produces it for the NULL literal
         // exactly as GNU's R_NilValue deparses.
         None => "NULL".to_string(),
@@ -2809,7 +2815,10 @@ fn deparse_language(
     }
     let missing_or_empty =
         |heap: &Heap, interner: &SymbolInterner, item: crate::id::ValueId| -> String {
-            if item == ValueId::NIL || matches!(heap.object(item), Some(RObject::Nil) | None) {
+            if item == ValueId::NIL
+                || item == ValueId::MISSING
+                || matches!(heap.object(item), Some(RObject::Nil))
+            {
                 return String::new();
             }
             if let Some(RObject::Symbol { name, .. }) = heap.object(item) {

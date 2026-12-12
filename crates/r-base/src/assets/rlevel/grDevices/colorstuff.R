@@ -24,3 +24,6 @@ col2rgb <- function(col, alpha = FALSE)
     if (is.factor(col)) col <- as.character(col)
     .Call(C_col2rgb, col, alpha)
 }
+
+hcl <- function (h = 0, c = 35, l = 85, alpha, fixup = TRUE)
+    .Call(C_hcl, h, c, l, if(missing(alpha)) NULL else alpha, fixup)

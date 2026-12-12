@@ -39,6 +39,50 @@ pub(super) fn probe_primitive_methods(
     caller_env: ValueId,
     primitive: Option<PrimitiveId>,
 ) -> Result<DispatchOrEvalProbe, RSignal> {
+    probe_methods(heap, interner, generic, args, caller_env, primitive, None)
+}
+
+/// An internal generic sees the inner call syntax (e.g. rep.int(x,
+/// times)) while its strict operands travel in pre-forced promises.
+/// Its caller is the wrapper frame, not the wrapper's own caller.
+pub(super) fn probe_internal_methods(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    caller_env: ValueId,
+    op: PrimitiveId,
+) -> Result<DispatchOrEvalProbe, RSignal> {
+    let outer = heap.eval.primitive_call;
+    let call = match heap.object(outer) {
+        Some(RObject::Language { car, cdr, .. }) if matches!(heap.object(*car),Some(RObject::Symbol { name,.. }) if interner.symbol_name(*name)==".Internal") => {
+            pairlist_parts(heap, *cdr)
+                .map(|(inner, _, _)| inner)
+                .filter(|&inner| matches!(heap.object(inner), Some(RObject::Language { .. })))
+                .unwrap_or(outer)
+        }
+        _ => outer,
+    };
+    probe_methods(
+        heap,
+        interner,
+        generic,
+        args,
+        caller_env,
+        None,
+        Some((call, op)),
+    )
+}
+
+fn probe_methods(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    caller_env: ValueId,
+    primitive: Option<PrimitiveId>,
+    internal_call: Option<(ValueId, PrimitiveId)>,
+) -> Result<DispatchOrEvalProbe, RSignal> {
     let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -151,7 +195,33 @@ pub(super) fn probe_primitive_methods(
         heap.eval
             .s3_dispatch
             .push((generic.to_string(), object, remaining));
-        let result = if primitive.is_some() || generic == "c" {
+        let result = if let Some((call, op)) = internal_call {
+            // DispatchOrEval exposes the primitive context via sys.calls
+            // and sys.function, but method parenting skips this frame.
+            let frame = r_core::env::new_environment(heap, caller_env);
+            let closure = heap.alloc(RObject::Primitive(op));
+            heap.eval.contexts.push(r_core::heap::ContextFrame {
+                frame,
+                call,
+                closure,
+                nargs: promised_cells.len(),
+                callenv: caller_env,
+                supplied: promised_args,
+                srcref: heap.eval.current_srcref,
+            });
+            let outcome = s3_apply_args_named_with_call(
+                heap,
+                interner,
+                method,
+                promised_args,
+                caller_env,
+                Some(method_sym),
+                Some(call),
+                Some(caller_env),
+            );
+            heap.eval.contexts.pop();
+            outcome
+        } else if primitive.is_some() || generic == "c" {
             apply_primitive_method(
                 heap,
                 interner,
@@ -884,7 +954,16 @@ fn s3_apply_args_named_with_call(
                     interner.intern_symbol(".GenericCallEnv"),
                     generic_callenv.unwrap_or(caller_env),
                 ));
-                if let Some(ctx) = heap
+                if heap.eval.contexts.last().is_some_and(|ctx| {
+                    call_override == Some(ctx.call)
+                        && matches!(heap.object(ctx.closure), Some(RObject::Primitive(_)))
+                }) {
+                    let group = heap.alloc(RObject::String(vec![interner.intern_string("")]));
+                    bindings.push((interner.intern_symbol(".Group"), group));
+                    if let Some(base) = heap.packages.base_env_id {
+                        bindings.push((interner.intern_symbol(".GenericDefEnv"), base));
+                    }
+                } else if let Some(ctx) = heap
                     .eval
                     .contexts
                     .iter()

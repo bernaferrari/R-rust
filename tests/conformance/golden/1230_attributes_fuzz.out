@@ -64,3 +64,8 @@ builtin-attr error cannot set an attribute on a 'builtin'
 special-attr error cannot set an attribute on a 'special'
 builtin-clear TRUE
 env-attr 1|3|2
+env-unclass cannot unclass an environment|Audit|TRUE
+env-remove TRUE|Audit|4
+env-empty TRUE
+external-unclass cannot unclass an external pointer
+env-nested 1|1|1|1|1|42

@@ -566,7 +566,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         return invalid;
     }
     if let Some(h) = raw.hour
-        && !(0..=23).contains(&h)
+        && !(0..=24).contains(&h)
     {
         return invalid;
     }
@@ -688,11 +688,6 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
             )
         }
     };
-    let days = r_core::civil::days_from_civil(year, mon, mday);
-    if r_core::civil::civil_from_days(days) != (year, mon, mday) {
-        return invalid;
-    }
-
     // Hour reconciliation: %I with %p exactly as glibc arranges — 12 AM
     // midnight, 12 PM noon.
     let mut hour = raw.hour.unwrap_or(0);
@@ -717,6 +712,30 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     }
     let min = raw.min.unwrap_or(0);
     let sec = raw.sec.unwrap_or(0.0);
+
+    // validate_tm treats 24:00:00 specially, before calendar validation.
+    // The fractional part of %OS is reapplied separately by makelt.
+    let midnight = hour == 24;
+    let days = r_core::civil::days_from_civil(year, mon, mday);
+    let (year, mon, mday, days) = if midnight {
+        if min != 0 || sec.trunc() != 0.0 {
+            return invalid;
+        }
+        hour = 0;
+        let next_month = if mon == 12 {
+            r_core::civil::days_from_civil(year + 1, 1, 1)
+        } else {
+            r_core::civil::days_from_civil(year, mon + 1, 1)
+        };
+        let tomorrow = (days + 1).min(next_month);
+        let (y, m, d) = r_core::civil::civil_from_days(tomorrow);
+        (y, m, d, tomorrow)
+    } else {
+        if r_core::civil::civil_from_days(days) != (year, mon, mday) {
+            return invalid;
+        }
+        (year, mon, mday, days)
+    };
 
     let mut out = Broken {
         sec,
@@ -768,6 +787,24 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         } else {
             off as f64
         };
+    } else if midnight || sec >= 60.0 {
+        // do_strptime keeps the parsed second, borrowing wday and yday
+        // from a normalized copy. The glibc build uses timegm00 for UTC,
+        // which computes them from the civil date without carrying seconds.
+        let utc = exact_scalar_zero_zone(zone);
+        if !utc {
+            // The normalized clock differs, so no DST hint or zone name
+            // is transferred back to the parsed fields (PR#18581).
+            out.isdst = -1;
+            out.gmtoff = NA_F;
+            out.zone_override = Some(String::new());
+        }
+        if hour == 23 && min == 59 && sec >= 60.0 && !(GLIBC_TIME && utc) {
+            let tomorrow = days + 1;
+            let y = r_core::civil::civil_from_days(tomorrow).0;
+            out.wday = r_core::civil::weekday_of(tomorrow) as i64;
+            out.yday = tomorrow - r_core::civil::days_from_civil(y, 1, 1);
+        }
     } else {
         // Without %z GNU leaves gmtoff unknown for the zoneinfo lattice —
         // even though the seasonal isdst flag and zone abbreviation are

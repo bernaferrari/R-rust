@@ -143,7 +143,6 @@ pub const GRDEVICES: &[&str] = &[
     "dev.set",
     "gray",
     "grey",
-    "hcl",
     "heat.colors",
     "hsv",
     "palette",

@@ -5,7 +5,9 @@
 
 mod contour;
 mod margin;
+mod title;
 pub use margin::draw_margin_text;
+pub use title::draw_title;
 mod plotmath;
 pub use contour::ContourGrid;
 
@@ -1402,86 +1404,23 @@ pub fn box_primitive(
     Ok(ValueId::NIL)
 }
 
-/// title(main, sub, xlab, ylab) — GNU's margin text exactly as far as
-/// the core reach: axis titles center along their edge at the margin
-/// line, the main title centers over the plot in the top margin.
+/// title() supplies the first six positional arguments of C_title.
 pub fn title_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(
+    let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
         caller_env,
-        &["main", "sub", "xlab", "ylab"],
+        &["main", "sub", "xlab", "ylab", "line", "outer"],
     )?;
-    draw_title_values(heap, interner, [slots[0], slots[1], slots[2], slots[3]])
-}
-
-pub(crate) fn draw_title_values(
-    heap: &mut Heap,
-    interner: &SymbolInterner,
-    slots: [Option<ValueId>; 4],
-) -> EvalResult {
-    use r_graphics_engine::{Color, DisplayList, DrawOperation, PlotParameters, Point, TextAnchor};
-    let plot = heap.graphics.layout.regions().plot;
-    let center_x = (plot[0] + plot[2]) as f32 / 2.0;
-    let center_y = (plot[1] + plot[3]) as f32 / 2.0;
-    let line = 14.4f32;
-    let cex = match heap.graphics.query("cex") {
-        Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0],
-        _ => 1.0,
-    };
-    let font = (12.0 * cex) as f32;
-    let mut target = DisplayList::for_target(heap.graphics.scene());
-    for (slot, x, y, angle) in [
-        (2, center_x, plot[3] as f32 + 2.5 * line, 0.0),
-        (3, plot[0] as f32 - 2.5 * line, center_y, 90.0),
-        (0, center_x, plot[1] as f32 - line, 0.0),
-        (1, center_x, plot[3] as f32 + 3.5 * line, 0.0),
-    ] {
-        let Some(value) = slots[slot] else {
-            continue;
-        };
-        let position = Point { x, y };
-        let params = PlotParameters {
-            font_size: font,
-            text_color: Color::BLACK,
-            dpi: 72.,
-            text_anchor: TextAnchor::Middle,
-            text_angle: angle,
-            ..Default::default()
-        };
-        let expr = match heap.object(value) {
-            Some(RObject::String(values)) => {
-                if let Some(&first) = values.first() {
-                    let text = interner.string_text(first);
-                    if !text.is_empty() {
-                        target.push(DrawOperation::Text {
-                            text: text.to_owned(),
-                            position,
-                            params,
-                        });
-                    }
-                }
-                continue;
-            }
-            Some(RObject::Expression(items)) => items.first().copied(),
-            Some(RObject::Language { .. } | RObject::Symbol { .. }) => Some(value),
-            _ => None,
-        };
-        if let Some(expr) = expr {
-            plotmath::label(heap, interner, expr)?
-                .layout(&target, &params)
-                .draw(&mut target, position, &params);
-        }
-    }
-    heap.graphics.begin_drawing();
-    crate::draw_in_margins(heap, target.into_operations());
-    Ok(ValueId::NIL)
+    let result = draw_title(heap, interner, &slots, &dots)?;
+    heap.eval.visible = false;
+    Ok(result)
 }
 
 /// mtext(text, side, line) — margin text exactly as GNU's placement:

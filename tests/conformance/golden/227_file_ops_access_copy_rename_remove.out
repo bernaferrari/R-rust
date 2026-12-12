@@ -6,3 +6,53 @@
 [1] FALSE  TRUE
 [1] TRUE TRUE
 [1] FALSE FALSE
+[1] TRUE TRUE
+[1] FALSE FALSE
+[1] TRUE TRUE
+[1] TRUE TRUE
+[1] FALSE FALSE  TRUE  TRUE
+[1] TRUE TRUE
+[1] "first"
+[1] TRUE TRUE
+[1] "second"
+[1]  TRUE FALSE
+[1] FALSE  TRUE
+logical(0)
+logical(0)
+[1] "no files to copy to"
+[1] "more 'from' files than 'to' files"
+[1] "'from' and 'to' are of different lengths"
+[1] "file can not be copied both 'from' and 'to'"
+[1] "attempt to copy a directory to itself"
+[1] "first"
+[1] "second"
+[1] "'recursive' will be ignored as 'to' is not a single existing directory"
+[1] TRUE
+[1] "cannot overwrite a non-directory with a directory"
+[1] FALSE
+[1] "directories are omitted unless 'recursive = TRUE'"
+[1] FALSE
+[1] TRUE
+[1] FALSE
+[1] "file can not be copied both 'from' and 'to'"
+[1] "invalid 'overwrite' argument"
+[1] "missing value where TRUE/FALSE needed"
+[1] "missing value where TRUE/FALSE needed"
+[1] FALSE
+[1] FALSE
+[1] FALSE
+[1] FALSE
+[1] FALSE
+$value
+[1]  TRUE  TRUE FALSE
+
+$visible
+[1] FALSE
+
+[1] TRUE TRUE
+[1] TRUE TRUE
+[1] TRUE TRUE
+[1] "'time' must be of length at least one"
+[1] "invalid 'time' argument"
+logical(0)
+[1] TRUE TRUE

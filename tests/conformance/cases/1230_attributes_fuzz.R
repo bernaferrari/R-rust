@@ -112,3 +112,34 @@ probe("builtin-attr", { x <- sum; attr(x,"test") <- TRUE; 1 })
 probe("special-attr", { x <- quote; attributes(x) <- list(test=TRUE); 1 })
 probe("builtin-clear", { x <- sum; attr(x,"test") <- NULL; identical(x, sum) })
 probe("env-attr", { x <- new.env(); y <- x; attr(x,"tag") <- 2; x$a <- 3; c(identical(x,y), y$a, attr(y,"tag")) })
+probe("env-unclass", {
+    e <- new.env(parent=emptyenv())
+    alias <- e
+    class(e) <- "Audit"
+    msg <- tryCatch(unclass(e),error=conditionMessage)
+    c(msg,class(alias),identical(alias,e))
+})
+probe("env-remove", {
+    e <- new.env(parent=emptyenv())
+    class(e) <- c("ts","Audit")
+    alias <- e
+    tsp(e) <- NULL
+    e$a <- 4L
+    c(identical(e,alias),class(alias),alias$a)
+})
+probe("env-empty", identical(unclass(emptyenv()),emptyenv()))
+probe("external-unclass", {
+    ptr <- new("externalptr")
+    class(ptr) <- "Audit"
+    tryCatch(unclass(ptr),error=conditionMessage)
+})
+probe("env-nested", {
+    e <- new.env(parent=emptyenv())
+    x <- list(e,e)
+    y <- x
+    x[[1L]]$a <- 1L
+    z <- unserialize(serialize(x,NULL))
+    attr(z[[1L]],"label") <- 42L
+    c(identical(x,y),identical(e,y[[2L]]),y[[2L]]$a,identical(z[[1L]],z[[2L]]),
+      !identical(z[[1L]],e),attr(z[[2L]],"label"))
+})

@@ -1,9 +1,7 @@
 //! Device-boundary evaluation, host-surface capture, file-device
 //! reconciliation, and session teardown flushing.
 
-use r_core::graphics::state::{
-    DeviceKind, HostDeviceSuspension, reconcile_file_device, suspend_file_device,
-};
+use r_core::graphics::state::{HostDeviceSuspension, reconcile_file_device, suspend_file_device};
 
 use super::rendering::render_scene_to_png;
 use super::types::PureSession;
@@ -247,21 +245,18 @@ impl PureSession {
         }
     }
 
-    /// Run on-exit callbacks before closing the last file device. Hosts
+    /// Run on-exit callbacks before closing all file devices. Hosts
     /// that need their output can install an observer via close_streaming.
     pub fn close(&mut self) {
         self.session.run_exit_finalizers_full();
-        if let Some(device) = r_core::graphics::state::take_file_device(&mut self.session.heap) {
-            // Teardown has no error channel exactly as process exit does
-            // not: the close contract is to make the same best-effort
-            // close-then-write attempt dev.off() would have made.
-            let _ = flush_file_device(
-                &mut self.session.heap,
-                device.file(),
-                device.kind(),
-                device.file_pages(),
-                device.scene(),
-            );
+        // A failed write during shutdown must not prevent the remaining
+        // file devices from closing. Leave host-owned surfaces untouched.
+        let heap = &mut self.session.heap;
+        for number in heap.graphics.open_file_device_numbers() {
+            if let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(number) {
+                heap.graphics.finish_device_close(number);
+                let _ = r_base::primitives::write_device_output(heap, &file, kind, &pages, &scene);
+            }
         }
     }
 }
@@ -272,7 +267,7 @@ impl PureSession {
 /// by flushing its untouched pending output at its original geometry.
 fn reconcile_host_file_device(heap: &mut r_core::heap::Heap, suspended: HostDeviceSuspension) {
     if let Some(device) = reconcile_file_device(heap, suspended) {
-        let _ = flush_file_device(
+        let _ = r_base::primitives::write_device_output(
             heap,
             device.file(),
             device.kind(),
@@ -280,22 +275,4 @@ fn reconcile_host_file_device(heap: &mut r_core::heap::Heap, suspended: HostDevi
             device.scene(),
         );
     }
-}
-
-/// Serialize and write a file device's pending page exactly as dev.off's
-/// close-then-write path does. The renderer is host-side because r-core
-/// owns device state while the optional Vello raster backend belongs to
-/// the runtime feature chain.
-fn flush_file_device(
-    heap: &mut r_core::heap::Heap,
-    file: &str,
-    kind: DeviceKind,
-    previous_pages: &[r_graphics_engine::Scene],
-    scene: &r_graphics_engine::Scene,
-) -> Result<(), String> {
-    if let Some(bytes) = r_base::primitives::encode_file_device(kind, previous_pages, scene)? {
-        r_core::vfile::write_file(heap, file, &bytes)
-            .map_err(|_| "cannot open device file".to_string())?;
-    }
-    Ok(())
 }

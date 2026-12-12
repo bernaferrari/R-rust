@@ -331,12 +331,12 @@ pub fn grid_device(
     match (action.as_str(), operands) {
         ("newpage", []) => {
             crate::devices::ensure_page_device(heap, interner, caller_env)?;
-            heap.graphics.clear_scene();
+            crate::devices::clear_page(heap);
             heap.graphics.grid.drawing_operations = 1;
         }
         ("replaypage", []) => {
             if drawing_count > 0 {
-                heap.graphics.clear_scene();
+                crate::devices::clear_page(heap);
                 heap.graphics.grid.drawing_operations = 1;
             }
         }

@@ -2829,34 +2829,46 @@ pub fn rep_int_primitive(
     let source = operands[0];
     let times = operands[1];
     let factor = is_factor(heap, interner, source);
-    if !factor && get_attrib(heap, interner, source, "class").is_some() {
-        // rep.int is strict. Preserve the values already forced in the
-        // wrapper while letting rep methods see their original syntax.
+    if source == ValueId::MISSING {
+        return Err(r_core::eval::unnamed_missing_argument(
+            heap, interner, caller_env,
+        ));
+    }
+    if get_attrib(heap, interner, source, "class").is_some() {
+        // GNU do_rep_int gives the strict operands to rep.int first and
+        // rep second. Methods can inspect these values with substitute().
+        // Keep both promises forced across the probes. In particular,
+        // quoted code supplied as data must not run during S3 lookup.
         let mut promised = ValueId::NIL;
-        let mut cursor = args;
-        let mut cells = Vec::with_capacity(2);
-        for value in operands {
-            let Some((expr, tail, tag)) = pairlist_parts(heap, cursor) else {
-                return Err(EvalError::TypeError("invalid rep.int call").into());
-            };
-            let promise = roots.protect(heap.alloc(RObject::Promise {
-                expr,
+        let (_, rest, first_tag) =
+            pairlist_parts(heap, args).ok_or(EvalError::TypeError("invalid rep.int call"))?;
+        let (_, _, second_tag) =
+            pairlist_parts(heap, rest).ok_or(EvalError::TypeError("invalid rep.int call"))?;
+        for (value, tag) in [(times, second_tag), (source, first_tag)] {
+            let car = roots.protect(heap.alloc(RObject::Promise {
+                expr: value,
                 env: caller_env,
                 value,
             }));
-            cells.push((promise, tag));
-            cursor = tail;
-        }
-        for (car, tag) in cells.into_iter().rev() {
-            promised = heap.alloc(RObject::Pairlist {
+            promised = roots.protect(heap.alloc(RObject::Pairlist {
                 car,
                 tag,
                 cdr: promised,
-            });
+            }));
         }
-        roots.protect(promised);
-        if let Some(result) =
-            dispatch_or_eval_probe(heap, interner, "rep", promised, caller_env)?.dispatched
+        if let Some(result) = dispatch::probe_internal_methods(
+            heap, interner, "rep.int", promised, caller_env, REP_INT,
+        )?
+        .dispatched
+        {
+            return Ok(result);
+        }
+        // The internal factor default drops names and retains levels.
+        if !factor
+            && let Some(result) = dispatch::probe_internal_methods(
+                heap, interner, "rep", promised, caller_env, REP_INT,
+            )?
+            .dispatched
         {
             return Ok(result);
         }

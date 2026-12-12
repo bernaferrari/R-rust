@@ -324,6 +324,9 @@ pub struct EvalState {
     /// as error_call — always restored before expression boundaries, so
     /// the collector never observes it.
     pub primitive_call: crate::id::ValueId,
+    /// Lexical caller of a special .Internal evaluating raw expressions.
+    /// This is an identity check only. The evaluation itself roots the caller.
+    pub(crate) special_internal_env: Option<ValueId>,
     /// Active synthetic setter and the source assignment it represents.
     /// Both are rooted by eval_replacement_setter until the setter unwinds.
     pub replacement_call: Option<(ValueId, ValueId)>,
@@ -518,6 +521,9 @@ pub struct IoState {
     /// must be distinguishable. enable_browser_files re-keys this set
     /// in lockstep with the store exactly as it re-keys the files.
     pub runtime_resource_keys: std::collections::HashSet<String>,
+    /// Explicit metadata for existing virtual entries only. Default files
+    /// and directories need no extra allocation.
+    pub(crate) browser_metadata: std::collections::HashMap<String, crate::vfile::BrowserMetadata>,
     pub browser_directories: std::collections::HashSet<String>,
     pub browser_cwd: String,
     /// Arguments explicitly supplied by the embedder. Never inherit the

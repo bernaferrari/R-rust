@@ -49,7 +49,7 @@ pub(super) fn draw(
 ) -> EvalResult {
     let device = heap.graphics.current_device_number();
     let op = match (symbol, v) {
-        ("C_text" | "C_mtext" | "C_arrows" | "C_raster", _) => {
+        ("C_text" | "C_mtext" | "C_title" | "C_arrows" | "C_raster", _) => {
             return registered::draw(heap, interner, symbol, v, rest, env);
         }
         ("C_dend" | "C_dendwindow", _) => {

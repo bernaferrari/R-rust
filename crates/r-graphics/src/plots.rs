@@ -11,7 +11,7 @@
 use crate::axis::axis_primitive;
 use crate::drawing::{
     abline_primitive, box_primitive, lines_primitive, points_primitive, polygon_primitive,
-    rect_primitive, segments_primitive, title_primitive,
+    rect_primitive, segments_primitive,
 };
 use crate::par::{
     dots_value, graphics_call_args, plot_new_primitive, plot_window_primitive, raw_plot_xy_exprs,
@@ -520,12 +520,19 @@ pub fn hist_primitive(
         let main_obj = heap.alloc(RObject::String(vec![interner.intern_string(&main_text)]));
         let xlab_obj = heap.alloc(RObject::String(vec![interner.intern_string(&xname)]));
         let ylab_obj = heap.alloc(RObject::String(vec![interner.intern_string(ylab_text)]));
-        let title_args = {
-            let ylab_cell = cell(ylab_obj, ValueId::NIL, heap);
-            let xlab_cell = cell(xlab_obj, ylab_cell, heap);
-            cell(main_obj, xlab_cell, heap)
-        };
-        title_primitive(heap, interner, title_args, caller_env)?;
+        crate::drawing::draw_title(
+            heap,
+            interner,
+            &[
+                Some(main_obj),
+                None,
+                Some(xlab_obj),
+                Some(ylab_obj),
+                None,
+                None,
+            ],
+            &[],
+        )?;
         // axis(1), axis(2)
         let one = heap.alloc(RObject::Real(vec![1.0]));
         let two = heap.alloc(RObject::Real(vec![2.0]));
@@ -2656,10 +2663,18 @@ pub fn plot_primitive(
             .unwrap_or(coords.ylab);
         // These formals have already been evaluated. A quoted label
         // is mathematical data, never a second call to evaluate.
-        crate::drawing::draw_title_values(
+        crate::drawing::draw_title(
             heap,
             interner,
-            [slots[7], slots[8], Some(xlab_value), Some(ylab_value)],
+            &[
+                slots[7],
+                slots[8],
+                Some(xlab_value),
+                Some(ylab_value),
+                None,
+                None,
+            ],
+            &dots,
         )?;
     }
     heap.eval.visible = false;

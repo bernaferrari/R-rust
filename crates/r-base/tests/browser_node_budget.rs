@@ -105,16 +105,22 @@ fn inspection_is_shallow_and_tracing_reports_unsupported() {
         .eval_script(
             r#"
         x <- 1:3
+        .Internal(inspect(pairlist(a = 1L, b = 2L)))
+        .Internal(inspect(quote(x)))
         info <- withVisible(.Internal(inspect(x)))
         stopifnot(!info$visible, identical(info$value, x))
-        for (f in list(tracemem, retracemem, untracemem)) {
+        stopifnot(identical(withVisible(retracemem(x)), list(value=NULL,visible=FALSE)))
+        for (f in list(tracemem, untracemem)) {
             msg <- tryCatch(f(x), error=conditionMessage)
-            stopifnot(identical(msg, "memory tracing is not supported by this runtime"))
+            stopifnot(identical(msg, "R was not compiled with support for memory profiling"))
         }
     "#,
         )
         .unwrap();
-    assert_eq!(output, "rport <integer> (len=3)\n");
+    assert_eq!(
+        output,
+        "rport <pairlist> (len=2)\nrport <symbol> (len=1)\nrport <integer> (len=3)\n"
+    );
 }
 
 #[test]

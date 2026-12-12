@@ -1386,15 +1386,17 @@ fn args_have_dots(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool
     false
 }
 
-/// Only internal drivers with scoped roots may collect during callbacks.
-fn transparent_internal(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool {
-    let Some(RObject::Pairlist { car: expr, .. }) = heap.object(args) else {
-        return false;
+fn internal_name<'a>(heap: &Heap, interner: &'a SymbolInterner, args: ValueId) -> Option<&'a str> {
+    let RObject::Pairlist { car: expr, .. } = heap.object(args)? else {
+        return None;
     };
-    let Some(RObject::Language { car: head, .. }) = heap.object(*expr) else {
-        return false;
+    let RObject::Language { car: head, .. } = heap.object(*expr)? else {
+        return None;
     };
-    matches!(heap.object(*head), Some(RObject::Symbol { name, .. }) if matches!(interner.symbol_name(*name), "do.call" | "lapply" | "vapply"))
+    let RObject::Symbol { name, .. } = heap.object(*head)? else {
+        return None;
+    };
+    Some(interner.symbol_name(*name))
 }
 
 /// Call a resolved callee with an argument pairlist in the caller's
@@ -1530,20 +1532,45 @@ pub(crate) fn call(
                     // Replace/restore keeps nested primitive dispatches exact.
                     let saved_call = heap.eval.primitive_call;
                     heap.eval.primitive_call = call_expr;
+                    let saved_special = heap.eval.special_internal_env;
+                    let internal = if id == crate::primitive_ids::INTERNAL {
+                        let name = internal_name(heap, interner, args);
+                        // The internal specials in GNU names.c (eval code
+                        // ending in 10) evaluate operands in the interpreter,
+                        // even when their wrapper is compiled. Do not change
+                        // the lookup mode of nested or forwarded closures.
+                        heap.eval.special_internal_env = matches!(
+                            name,
+                            Some(
+                                "Recall"
+                                    | "cbind"
+                                    | "rbind"
+                                    | "withVisible"
+                                    | "eapply"
+                                    | "lapply"
+                                    | "vapply"
+                                    | "NextMethod"
+                            )
+                        )
+                        .then_some(caller_env);
+                        name
+                    } else {
+                        None
+                    };
                     // return only evaluates and forces its expression. The
                     // other transparent primitives guard selection or option
                     // validation themselves. Outer opaque guards still win.
-                    let transparent = matches!(
-                        id,
-                        crate::primitive_ids::SWITCH
-                            | crate::primitive_ids::RETURN
-                            | crate::primitive_ids::LIST
-                            | crate::primitive_ids::USEMETHOD
-                            | crate::primitive_ids::STANDARDGENERIC
-                            | crate::primitive_ids::SERIALIZE
-                            | crate::primitive_ids::DO_CALL
-                    ) || (id == crate::primitive_ids::INTERNAL
-                        && transparent_internal(heap, interner, args));
+                    let transparent =
+                        matches!(
+                            id,
+                            crate::primitive_ids::SWITCH
+                                | crate::primitive_ids::RETURN
+                                | crate::primitive_ids::LIST
+                                | crate::primitive_ids::USEMETHOD
+                                | crate::primitive_ids::STANDARDGENERIC
+                                | crate::primitive_ids::SERIALIZE
+                                | crate::primitive_ids::DO_CALL
+                        ) || matches!(internal, Some("do.call" | "lapply" | "vapply"));
                     let roots = transparent.then(|| heap.eval.eval_roots.frame());
                     if let Some(roots) = &roots {
                         roots.protect_all(&[saved_call, call_expr, args, caller_env]);
@@ -1556,6 +1583,7 @@ pub(crate) fn call(
                         ))),
                     };
                     drop(opaque);
+                    heap.eval.special_internal_env = saved_special;
                     heap.eval.primitive_call = saved_call;
                     dispatched
                 }

@@ -189,6 +189,16 @@ nullfile <- function()
 
 # GNU base/R/files.R
 file.mode  <- function(...) file.info(..., extra_cols = FALSE)$mode
+file.create <- function(..., showWarnings = TRUE)
+    .Internal(file.create(c(...), showWarnings))
+
+Sys.setFileTime <- function(path, time) {
+    if (!is.character(path)) stop("invalid 'path' argument")
+    time <- as.POSIXct(time)
+    if (anyNA(time)) stop("invalid 'time' argument")
+    .Internal(setFileTime(path, time))
+}
+
 file.mtime <- function(...) file.info(..., extra_cols = FALSE)$mtime
 file.size  <- function(...) file.info(..., extra_cols = FALSE)$size
 

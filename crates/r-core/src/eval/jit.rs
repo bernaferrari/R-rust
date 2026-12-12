@@ -45,6 +45,46 @@ impl Jit {
             .is_some_and(|(base, current)| std::ptr::fn_addr_eq(base, current))
     }
 
+    /// GNU gives a missing formal loaded by GETVAR a distinct condition
+    /// class. This query is only on the error path. Use closure identity,
+    /// never the name in a call, since aliases and forwarding are common.
+    pub(crate) fn uses_getvar(&self, heap: &Heap, closure: ValueId) -> bool {
+        if self.disable_bytecode {
+            return false;
+        }
+        let Some(&RObject::Closure { body, env, .. }) = heap.object(closure) else {
+            return false;
+        };
+        if heap.compiled_body(closure).is_some()
+            || self
+                .explicit
+                .get(&closure)
+                .is_some_and(|code| code.source == body)
+            || closure
+                .slot_index()
+                .and_then(|slot| self.cache.get(slot % CACHE_SLOTS))
+                .and_then(Option::as_ref)
+                .is_some_and(|e| e.key == closure && e.body == body && e.code.is_some())
+        {
+            return true;
+        }
+        // Base's precompiled wrappers are also installed from pinned R
+        // source on portable builds. A user closure sharing their lexical
+        // environment does not inherit their compiled status.
+        if Some(env) != heap.packages.base_namespace_id {
+            return false;
+        }
+        let Some(RObject::Environment { frame, .. }) = heap.object(env) else {
+            return false;
+        };
+        match frame {
+            crate::object::EnvFrame::Hash(map) => map.entries().any(|(_, b)| b.value == closure),
+            _ => frame
+                .ordered_bindings()
+                .is_some_and(|bindings| bindings.iter().any(|(_, b)| b.value == closure)),
+        }
+    }
+
     /// Explicit compiler output remains distinguishable from automatic JIT entries.
     pub(crate) fn explicitly_compiled(&self, closure: ValueId) -> bool {
         self.explicit.contains_key(&closure)

@@ -103,13 +103,18 @@ pub fn par_code(name: &str) -> i32 {
     }
 }
 
-fn par_error(what: &str) -> RSignal {
+pub(crate) fn par_error(what: &str) -> RSignal {
     RSignal::Error(EvalError::Condition(format!(
         "invalid value specified for graphical parameter \"{what}\""
     )))
 }
 
-fn length_check(heap: &Heap, what: &str, value: ValueId, n: usize) -> Result<(), RSignal> {
+pub(crate) fn length_check(
+    heap: &Heap,
+    what: &str,
+    value: ValueId,
+    n: usize,
+) -> Result<(), RSignal> {
     if vector_length(heap, value).unwrap_or(0) != n {
         return Err(RSignal::Error(EvalError::Condition(format!(
             "graphical parameter \"{what}\" has the wrong length"
@@ -126,10 +131,8 @@ pub(crate) fn as_real(heap: &Heap, interner: &SymbolInterner, value: ValueId) ->
             .first()
             .and_then(|s| interner.string_text(*s).trim().parse::<f64>().ok())
             .unwrap_or(na),
-        _ => r_core::prim::reals_of_value(heap, value)
-            .ok()
-            .and_then(|v| v.first().copied())
-            .unwrap_or(na),
+        Some(RObject::Logical(values)) if values.first() == Some(&NA_INTEGER) => na,
+        _ => r_core::prim::first_real(heap, value).unwrap_or(na),
     }
 }
 
@@ -149,7 +152,7 @@ pub(crate) fn as_integer(heap: &Heap, interner: &SymbolInterner, value: ValueId)
 }
 
 /// asLogical on the first element.
-fn as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
+pub(crate) fn as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
     match heap.object(value) {
         Some(RObject::Logical(v)) => v.first().copied().unwrap_or(NA_INTEGER),
         Some(RObject::Integer(v)) => match v.first() {
@@ -172,7 +175,7 @@ fn as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
     }
 }
 
-fn reals(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<f64> {
+pub(crate) fn reals(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<f64> {
     match heap.object(value) {
         Some(RObject::String(values)) => values
             .iter()

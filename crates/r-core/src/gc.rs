@@ -709,6 +709,16 @@ mod tests {
         assert!(heap.is_live(replacement));
         assert!(!heap.is_live(cached_value));
 
+        // The rebuilt snapshot must not retain a new occupant of the
+        // removed edge's slot, even on a cache hit without any mutation.
+        let fresh = heap.alloc(RObject::Integer(vec![5]));
+        assert_eq!(fresh.slot_index(), cached_value.slot_index());
+        assert_ne!(fresh.generation(), cached_value.generation());
+        assert!(heap.arena.package_reachability.is_some());
+        collect(&mut heap, &roots);
+        assert!(!heap.is_live(fresh));
+        assert!(heap.is_live(replacement));
+
         heap.packages.base_env_id = None;
         heap.register_loaded_namespace("cached", base);
         collect(&mut heap, &roots);

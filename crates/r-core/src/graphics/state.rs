@@ -125,6 +125,11 @@ enum DeviceSlot {
 pub enum DeviceKind {
     Svg,
     Png,
+    /// Raster size when the recording uses a different logical DPI.
+    PngRaster {
+        width: u32,
+        height: u32,
+    },
     Pdf {
         family: String,
         use_kerning: bool,
@@ -451,6 +456,10 @@ impl GraphicsParState {
     /// Begin a fresh page exactly as GNU's device clear: the display
     /// list resets with the background clear as its first operation.
     pub fn clear_scene(&mut self) {
+        self.clear_scene_with_background(Color::WHITE);
+    }
+
+    pub fn clear_scene_with_background(&mut self, background: Color) {
         // Every file device banks its finished pages: multi-page PNG/SVG
         // output writes one %d-expanded file per page exactly as GNU.
         if !matches!(self.device_kind, DeviceKind::Pdf { discard: true, .. })
@@ -473,7 +482,7 @@ impl GraphicsParState {
         }
         self.recording_start = self.recording_start.map(|_| 0);
         self.grid = GridState::default();
-        self.scene.push(DrawOperation::Clear(Color::WHITE));
+        self.scene.push(DrawOperation::Clear(background));
         self.page_count += 1;
     }
 
@@ -636,7 +645,7 @@ impl GraphicsParState {
     pub fn device_kind_name(kind: &DeviceKind) -> &'static str {
         match kind {
             DeviceKind::Svg => "svg",
-            DeviceKind::Png => "png",
+            DeviceKind::Png | DeviceKind::PngRaster { .. } => "png",
             DeviceKind::Pdf { .. } => "pdf",
             DeviceKind::PostScript { .. } => "postscript",
         }
@@ -1011,7 +1020,7 @@ impl GraphicsParState {
             return "transparent";
         }
         match &self.device_kind {
-            DeviceKind::Png | DeviceKind::Svg => "white",
+            DeviceKind::Png | DeviceKind::PngRaster { .. } | DeviceKind::Svg => "white",
             DeviceKind::Pdf { .. } => "transparent",
             DeviceKind::PostScript { bg, .. } => {
                 if bg.a == 0 {

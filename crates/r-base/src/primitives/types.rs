@@ -97,7 +97,64 @@ pub fn interactive_primitive(
     Ok(heap.alloc(RObject::Logical(vec![i32::from(heap.io.interactive)])))
 }
 
-/// Arena handles are not addresses and do not establish copy provenance.
+/// Diagnostics evaluate every argument in order, but only need the
+/// first value. Do not expand compact vectors just to inspect metadata.
+pub(super) fn diagnostic_arguments(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    mut args: ValueId,
+    caller_env: ValueId,
+) -> Result<(usize, Option<ValueId>), RSignal> {
+    let roots = heap.eval.eval_roots.frame();
+    let mut first = None;
+    let mut count = 0;
+    let limit = heap.live_count();
+    while let Some((expr, tail, _)) = pairlist_parts(heap, args) {
+        if count == limit {
+            return Err(EvalError::TypeError("cyclic argument list").into());
+        }
+        count += 1;
+        if expr == ValueId::MISSING {
+            return Err(EvalError::Condition(format!("argument {count} is empty")).into());
+        }
+        let value = evaluation::force_arg(heap, interner, expr, caller_env)?;
+        if count == 1 {
+            first = Some(roots.protect(value));
+        }
+        args = tail;
+    }
+    Ok((count, first))
+}
+
+/// GNU asRbool checks length only for atomic vectors, before coercion.
+pub(super) fn timing_flag(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<bool, RSignal> {
+    let invalid = || EvalError::TypeError("NA in coercion to boolean");
+    let Some(body) = heap.object(value) else {
+        return Err(invalid().into());
+    };
+    if matches!(body, RObject::List(_) | RObject::Expression(_)) {
+        return Err(invalid().into());
+    }
+    match r_core::altrep::vector_len(body) {
+        None | Some(0) => Err(invalid().into()),
+        Some(1) => {
+            let value = materialize_operand(heap, value)?;
+            let logical = coercion::coerce_logical(heap, interner, value)?;
+            logical_or_na(heap, logical).ok_or_else(|| invalid().into())
+        }
+        Some(len) => Err(EvalError::Condition(format!(
+            "'length = {len}' in coercion to 'logical(1)'"
+        ))
+        .into()),
+    }
+}
+
+/// Match GNU's build without R_MEMORY_PROFILING. Arena handles carry
+/// neither machine addresses nor copy provenance.
 pub fn tracemem_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -105,9 +162,24 @@ pub fn tracemem_primitive(
     caller_env: ValueId,
     primitive: PrimitiveId,
 ) -> EvalResult {
-    let count = if primitive == RETRACEMEM { 2 } else { 1 };
-    eval_args_up_to(heap, interner, args, caller_env, count)?;
-    Err(EvalError::TypeError("memory tracing is not supported by this runtime").into())
+    let (count, _) = diagnostic_arguments(heap, interner, args, caller_env)?;
+    if primitive == RETRACEMEM {
+        heap.eval.visible = false;
+        return Ok(ValueId::NIL);
+    }
+    if count != 1 {
+        let name = if primitive == TRACEMEM {
+            "tracemem"
+        } else {
+            "untracemem"
+        };
+        return Err(EvalError::Condition(format!(
+            "{count} arguments passed to '{name}' which requires 1"
+        ))
+        .into());
+    }
+    check_primitive_arg_names(heap, interner, primitive, args)?;
+    Err(EvalError::TypeError("R was not compiled with support for memory profiling").into())
 }
 
 /// GNU's identical() — deep structural equality: same type, same values

@@ -1,0 +1,36 @@
+use r_runtime::embed::PureSession;
+
+#[test]
+fn shutdown_and_dev_off_write_identical_numbered_pages_including_banked_devices() {
+    for implicit in [true, false] {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+        session
+            .eval_output(
+                r#"
+            svg("scene-%03d.svg")
+            plot.new(); title("first")
+            plot.new(); title("second")
+            pdf("doc-%d.pdf",onefile=FALSE)
+            plot.new(); title("third")
+            plot.new(); title("fourth")
+        "#,
+            )
+            .unwrap();
+        if !implicit {
+            session
+                .eval_output("invisible(dev.off()); invisible(dev.off())")
+                .unwrap();
+        }
+        session.close();
+        for (path, label) in [("scene-001.svg", "first"), ("scene-002.svg", "second")] {
+            let bytes = session.export_file(path).unwrap();
+            assert!(String::from_utf8(bytes).unwrap().contains(label), "{path}");
+        }
+        for path in ["doc-1.pdf", "doc-2.pdf"] {
+            assert!(session.export_file(path).unwrap().starts_with(b"%PDF-"));
+        }
+        assert!(session.export_file("scene-%03d.svg").is_err());
+        assert!(session.export_file("doc-%d.pdf").is_err());
+    }
+}

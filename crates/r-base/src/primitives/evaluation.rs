@@ -2987,36 +2987,27 @@ pub(super) fn as_function_default(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ValueAddress(pub ValueId);
 
-pub(super) fn refcnt_builtin(
+/// Keep metadata-only operations independent of the vector's dense size.
+pub(super) fn identity_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    name: &str,
 ) -> EvalResult {
-    let _operands = eval_args(heap, interner, args, caller_env, 1)?;
-    Ok(heap.alloc(RObject::Integer(vec![1])))
-}
-
-pub(super) fn named_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let _operands = eval_args(heap, interner, args, caller_env, 1)?;
-    Ok(heap.alloc(RObject::Integer(vec![1])))
-}
-
-pub(super) fn address_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    Ok(heap.alloc(RObject::External(std::rc::Rc::new(ValueAddress(
-        operands[0],
-    )))))
+    let (count, first) = types::diagnostic_arguments(heap, interner, args, caller_env)?;
+    let (1, Some(value)) = (count, first) else {
+        return Err(EvalError::Condition(format!(
+            "{count} arguments passed to .Internal({name}) which requires 1"
+        ))
+        .into());
+    };
+    if name == "address" {
+        Ok(heap.alloc(RObject::External(std::rc::Rc::new(ValueAddress(value)))))
+    } else {
+        // The tracing collector does not maintain GNU's reference counts.
+        Ok(heap.alloc(RObject::Integer(vec![1])))
+    }
 }
 
 pub(super) fn inspect_builtin(
@@ -3025,11 +3016,9 @@ pub(super) fn inspect_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
-    let Some(&obj) = operands.first() else {
-        return Err(EvalError::TypeError("inspect requires an object").into());
-    };
-    let len = vector_length(heap, obj).unwrap_or(0);
+    let (_, first) = types::diagnostic_arguments(heap, interner, args, caller_env)?;
+    let obj = first.unwrap_or(ValueId::NIL);
+    let len = vectors::storage_length(heap, obj)?;
     let kind = types::type_name(heap, obj);
     let line = format!("rport <{kind}> (len={len})\n");
     heap.io.emit(&line);

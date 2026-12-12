@@ -1637,6 +1637,7 @@ dependencies = [
  "libm",
  "lzma-rust2",
  "md-5",
+ "nix",
  "r-core",
  "r-graphics",
  "r-graphics-engine",

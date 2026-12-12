@@ -124,6 +124,25 @@ pub fn materialize_operand(heap: &mut Heap, value: ValueId) -> Result<ValueId, R
     Ok(value)
 }
 
+fn empty_argument(
+    heap: &mut Heap,
+    names: &SymbolInterner,
+    args: ValueId,
+    position: usize,
+) -> RSignal {
+    // GNU evaluates a strict .Internal argument list with the outer
+    // invocation as its error call. Synthetic operands must not borrow it.
+    let call = heap.eval.primitive_call;
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(call)
+        && matches!(heap.object(*car),Some(RObject::Symbol {name,..}) if names.symbol_name(*name) == ".Internal")
+        && let Some((inner, _, _)) = pairlist_parts(heap, *cdr)
+        && matches!(heap.object(inner),Some(RObject::Language {cdr,..}) if *cdr == args)
+    {
+        crate::eval::set_error_call(heap, names, call);
+    }
+    EvalError::Condition(format!("argument {position} is empty")).into()
+}
+
 /// Evaluate and force the leading `expected` arguments of a call.
 pub fn eval_args(
     heap: &mut Heap,
@@ -142,9 +161,7 @@ pub fn eval_args(
         // Empty actual arguments error with their 1-based call position
         // exactly as GNU's argument forcing reports them.
         if car == ValueId::MISSING {
-            return Err(
-                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
-            );
+            return Err(empty_argument(heap, interner, args, operands.len() + 1));
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
@@ -186,9 +203,7 @@ pub fn eval_args_rooted(
             _ => break,
         };
         if car == ValueId::MISSING {
-            return Err(
-                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
-            );
+            return Err(empty_argument(heap, interner, args, operands.len() + 1));
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;

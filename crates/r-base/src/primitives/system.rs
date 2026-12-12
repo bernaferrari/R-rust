@@ -276,40 +276,63 @@ pub fn system2_primitive(
     }
 }
 
-/// path.expand — tilde expansion against the HOME environment variable,
-/// vectorized over the input exactly as GNU.
+// Named homes are host account data. Only trusted native sessions may
+// consult the OS directory service. A session HOME also works offline.
+fn expand_home(heap: &Heap, path: &str) -> Option<String> {
+    let rest = path.strip_prefix('~')?;
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (user, suffix) = rest.split_at(end);
+    let home = if user.is_empty() {
+        heap.io
+            .environment_value("HOME")
+            .filter(|s| !s.is_empty())?
+    } else {
+        #[cfg(all(unix, not(target_os = "android"), not(target_arch = "wasm32")))]
+        {
+            if !heap.io.host_process_allowed() {
+                return None;
+            }
+            nix::unistd::User::from_name(user)
+                .ok()??
+                .dir
+                .into_os_string()
+                .into_string()
+                .ok()?
+        }
+        #[cfg(not(all(unix, not(target_os = "android"), not(target_arch = "wasm32"))))]
+        return None;
+    };
+    Some(home + suffix)
+}
+
+pub(super) fn expanded_paths(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    invalid: &'static str,
+) -> Result<Vec<String>, EvalError> {
+    let Some(RObject::String(paths)) = heap.object(value) else {
+        return Err(EvalError::TypeError(invalid));
+    };
+    Ok(paths
+        .iter()
+        .map(|&id| {
+            let path = interner.string_text(id);
+            expand_home(heap, path).unwrap_or_else(|| path.to_owned())
+        })
+        .collect())
+}
+
 pub fn path_expand_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let positional = eval_args(heap, interner, args, caller_env, 1)?;
-    let x = positional
-        .first()
-        .copied()
-        .ok_or(EvalError::TypeError("path.expand requires input"))?;
-    let vals = strings_of_value(heap, interner, x).map_err(RSignal::from)?;
-    let home = heap
-        .io
-        .environment_value("HOME")
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "~".to_owned());
-    let expanded: Vec<_> = vals
-        .iter()
-        .map(|s| {
-            let text = interner.string_text(*s);
-            let out = if text == "~" {
-                home.clone()
-            } else if let Some(rest) = text.strip_prefix("~/") {
-                format!("{}/{}", home, rest)
-            } else {
-                text.to_string()
-            };
-            interner.intern_string(&out)
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(expanded)))
+    let value = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let paths = expanded_paths(heap, interner, value, "invalid 'path' argument")?;
+    let values = paths.iter().map(|s| interner.intern_string(s)).collect();
+    Ok(heap.alloc(RObject::String(values)))
 }
 
 /// Host identity and locale probes query the host itself. In particular,
@@ -676,6 +699,60 @@ pub(super) fn system_builtin(
     Ok(heap.alloc(RObject::Integer(vec![status])))
 }
 
+pub(super) fn set_file_time(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let values = eval_args(heap, interner, args, caller_env, 2)?;
+    let paths = expanded_paths(heap, interner, values[0], "invalid 'path' argument")?;
+    let times = coercion::coerce_double(heap, interner, values[1], Some(caller_env))?;
+    let times = r_core::prim::numeric_vector(heap, times);
+    if times.is_empty() && !paths.is_empty() {
+        return Err(EvalError::TypeError("'time' must be of length at least one").into());
+    }
+    let mut result = Vec::with_capacity(paths.len());
+    for (path, &seconds) in paths.iter().zip(times.iter().cycle()) {
+        let ok = if !seconds.is_finite() || path.is_empty() || path == "\0NA" {
+            false
+        } else if heap.io.browser_files_enabled {
+            r_core::vfile::browser_metadata_mut(heap, path).is_some_and(|meta| {
+                meta.modified = Some(seconds);
+                meta.accessed = Some(seconds);
+                true
+            })
+        } else {
+            r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path)
+                .is_some_and(|host| set_host_time(&host, seconds).is_ok())
+        };
+        result.push(i32::from(ok));
+    }
+    heap.eval.visible = false;
+    Ok(heap.alloc(RObject::Logical(result)))
+}
+
+fn set_host_time(path: &str, seconds: f64) -> std::io::Result<()> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let duration =
+        Duration::try_from_secs_f64(seconds.abs()).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    let time = if seconds < 0. {
+        UNIX_EPOCH.checked_sub(duration)
+    } else {
+        UNIX_EPOCH.checked_add(duration)
+    }
+    .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    std::fs::File::open(path)?.set_times(
+        std::fs::FileTimes::new()
+            .set_accessed(time)
+            .set_modified(time),
+    )
+}
+
 pub(super) fn sys_chmod_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -693,15 +770,18 @@ pub(super) fn sys_chmod_builtin(
         u32::from_str_radix(if trimmed.is_empty() { "0" } else { trimmed }, 8).unwrap_or(0o644);
     let mut out = Vec::new();
     for path in &paths {
+        if heap.io.browser_files_enabled {
+            let ok = r_core::vfile::browser_metadata_mut(heap, path).is_some_and(|meta| {
+                meta.mode = Some(mode & 0o7777);
+                true
+            });
+            out.push(i32::from(ok));
+            continue;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let ok = if heap.io.browser_files_enabled {
-                // Permission bits have no meaning over a keyspace
-                // — the operation answers exactly the existence
-                // GNU keys it on, nothing more.
-                r_core::vfile::file_exists(heap, path)
-            } else {
+            let ok =
                 r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), path)
                     .and_then(|host| {
                         std::fs::metadata(&host)
@@ -714,8 +794,7 @@ pub(super) fn sys_chmod_builtin(
                             })
                             .ok()
                     })
-                    .unwrap_or(false)
-            };
+                    .unwrap_or(false);
             out.push(ok as i32);
         }
         #[cfg(not(unix))]
@@ -811,24 +890,20 @@ pub(super) fn file_info_builtin(
             }
             unames.push(empty_str);
             grnames.push(empty_str);
-        } else if let Some(bytes) = r_core::vfile::browser_bytes(heap, path) {
-            sizes.push(bytes.len() as f64);
-            dirs.push(0);
-            modes.push(0o644);
-            mtimes.push(0.0);
+        } else if let Some(size) = r_core::vfile::browser_bytes(heap, path)
+            .map(|bytes| Some(bytes.len()))
+            .or_else(|| virtual_dir_exists(heap, path).then_some(None))
+        {
+            let meta = r_core::vfile::browser_metadata(heap, path);
+            sizes.push(size.unwrap_or_default() as f64);
+            dirs.push(i32::from(size.is_none()));
+            modes.push(
+                meta.mode
+                    .unwrap_or(if size.is_some() { 0o644 } else { 0o755 }) as i32,
+            );
+            mtimes.push(meta.modified.unwrap_or(0.0));
             ctimes.push(0.0);
-            atimes.push(0.0);
-            uids.push(0);
-            gids.push(0);
-            unames.push(empty_str);
-            grnames.push(empty_str);
-        } else if virtual_dir_exists(heap, path) {
-            sizes.push(0.0);
-            dirs.push(1);
-            modes.push(0o755);
-            mtimes.push(0.0);
-            ctimes.push(0.0);
-            atimes.push(0.0);
+            atimes.push(meta.accessed.unwrap_or(0.0));
             uids.push(0);
             gids.push(0);
             unames.push(empty_str);
@@ -1278,46 +1353,26 @@ pub(super) fn normalize_path_builtin(
     // symlinks and relative segments; mustWork=FALSE passes
     // missing entries through verbatim while mustWork=TRUE errors
     // with the system message; NA propagates.
-    let mut positional: Vec<ValueId> = Vec::new();
-    let mut must_work: Option<bool> = Some(false);
-    let mut cursor = args;
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tname = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let vpre = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, vpre)?;
-        match tname.as_deref() {
-            Some("mustWork") => {
-                must_work = match heap.object(v) {
-                    Some(RObject::Logical(vals)) => match vals.first().copied() {
-                        Some(x) if x == r_core::object::NA_INTEGER => None,
-                        Some(0) => Some(false),
-                        Some(_) => Some(true),
-                        None => Some(false),
-                    },
-                    _ => Some(logical_scalar(heap, v)),
-                };
-            }
-            Some("winslash") => {}
-            Some(_) => positional.push(v),
-            None => positional.push(v),
-        }
-        cursor = next;
-    }
-    let paths = string_vec(
+    let slots = r_core::prim::eval_matched_args(
         heap,
         interner,
-        positional.first().copied().unwrap_or(ValueId::NIL),
-    );
+        args,
+        caller_env,
+        &["path", "winslash", "mustWork"],
+    )?;
+    let paths = expanded_paths(
+        heap,
+        interner,
+        slots[0].unwrap_or(ValueId::NIL),
+        "invalid 'path' argument",
+    )?;
+    let must_work = slots[2].and_then(|value| match heap.object(value) {
+        Some(RObject::Logical(v) | RObject::Integer(v)) => v
+            .first()
+            .filter(|&&i| i != r_core::object::NA_INTEGER)
+            .map(|&i| i != 0),
+        _ => Some(logical_scalar(heap, value)),
+    });
     let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
     for (i, path) in paths.iter().enumerate() {
         if path == "\0NA" {
@@ -1334,6 +1389,15 @@ pub(super) fn normalize_path_builtin(
                     continue;
                 }
             }
+        }
+        // Native sessions also serve the embedded library from virtual files.
+        // These absolute paths need no host realpath lookup.
+        if !heap.io.browser_files_enabled
+            && path.starts_with('/')
+            && (virtual_dir_exists(heap, path) || heap.io.browser_files.contains_key(path))
+        {
+            out.push(interner.intern_string(path));
+            continue;
         }
         if heap.io.browser_files_enabled
             && r_core::vfile::file_exists(heap, path)
@@ -1671,9 +1735,16 @@ fn accessible(heap: &Heap, path: &str, mode: i32) -> bool {
         return false;
     }
     if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
-        // Browser files have mode 0644, directories 0755 (see file.info).
+        let metadata = r_core::vfile::browser_metadata(heap, path);
+        let permissions = metadata.mode.unwrap_or_else(|| {
+            if r_core::vfile::browser_dir_exists(heap, path) {
+                0o755
+            } else {
+                0o644
+            }
+        });
         return r_core::vfile::file_exists(heap, path)
-            && (mode & 1 == 0 || r_core::vfile::browser_dir_exists(heap, path));
+            && ((permissions >> 6) as i32 & mode) == mode;
     }
     let resolve = if mode & 2 != 0 {
         r_core::path_policy::resolve_host_write_path
@@ -1766,6 +1837,15 @@ pub(super) fn virtual_dir_exists(heap: &Heap, path: &str) -> bool {
         .any(|k| k.starts_with(&prefix_abs) || k.starts_with(&prefix_rel))
 }
 
+pub(super) fn directory_exists(heap: &Heap, path: &str) -> bool {
+    !path.is_empty()
+        && path != "\0NA"
+        && (virtual_dir_exists(heap, path)
+            || (!heap.io.browser_files_enabled
+                && r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+                    .is_some_and(|path| std::path::Path::new(&path).is_dir())))
+}
+
 pub(super) fn dir_exists_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1773,21 +1853,10 @@ pub(super) fn dir_exists_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let paths = string_vec(heap, interner, operands[0]);
-    let out: Vec<i32> = paths
+    let paths = expanded_paths(heap, interner, operands[0], "invalid filename argument")?;
+    let out = paths
         .iter()
-        .map(|p| {
-            if heap.io.browser_files_enabled {
-                i32::from(virtual_dir_exists(heap, p))
-            } else if r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
-                .is_some_and(|path| std::path::Path::new(&path).is_dir())
-                || virtual_dir_exists(heap, p)
-            {
-                1
-            } else {
-                0
-            }
-        })
+        .map(|p| i32::from(directory_exists(heap, p)))
         .collect();
     Ok(heap.alloc(RObject::Logical(out)))
 }
@@ -1798,54 +1867,57 @@ pub(super) fn file_create_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let paths = string_vec(heap, interner, operands[0]);
-    let out: Vec<i32> = paths
-        .iter()
-        .map(|p| {
-            // Existence and creation both ride the central contract
-            // — virtual entries create in the store exactly as the
-            // write path arranges, enabled mode never escapes.
-            if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(p) {
-                if r_core::vfile::file_exists(heap, p) {
-                    return 0;
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let paths = expanded_paths(heap, interner, operands[0], "invalid filename argument")?;
+    let warn = coerce_logical_scalar(heap, operands[1])?.unwrap_or(true);
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path == "\0NA" {
+            out.push(0);
+            continue;
+        }
+        match create_file(heap, &path) {
+            Ok(()) => out.push(1),
+            Err(error) => {
+                if warn {
+                    let message = error.to_string();
+                    let reason = message.split(" (os error ").next().unwrap_or(&message);
+                    signal_warning(
+                        heap,
+                        interner,
+                        &format!("cannot create file '{path}', reason '{reason}'"),
+                        caller_env,
+                    )?;
                 }
-                return if r_core::vfile::write_file(heap, p, &[]).is_ok() {
-                    1
-                } else {
-                    0
-                };
+                out.push(0);
             }
-            let Some(host) =
-                r_core::path_policy::resolve_host_write_path(heap.io.path_policy.as_ref(), p)
-            else {
-                return 0;
-            };
-            if std::path::Path::new(&host).exists() {
-                0
-            } else {
-                match std::fs::File::create(&host) {
-                    Ok(_) => {
-                        // GNU applies the process mask at creation —
-                        // 0666 & ~umask — shadowed through the heap
-                        // state Sys.umask mutates.
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let mode = 0o666 & !heap.io.umask_state & 0o7777;
-                            let _ = std::fs::set_permissions(
-                                &host,
-                                std::fs::Permissions::from_mode(mode as u32),
-                            );
-                        }
-                        1
-                    }
-                    Err(_) => 0,
-                }
-            }
-        })
-        .collect();
+        }
+    }
     Ok(heap.alloc(RObject::Logical(out)))
+}
+
+fn create_file(heap: &mut Heap, path: &str) -> std::io::Result<()> {
+    let mode = 0o666 & !(heap.io.umask_state as u32);
+    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
+        let existing = r_core::vfile::file_exists(heap, path);
+        r_core::vfile::write_file(heap, path, &[])?;
+        if !existing
+            && mode != 0o644
+            && let Some(meta) = r_core::vfile::browser_metadata_mut(heap, path)
+        {
+            meta.mode = Some(mode);
+        }
+        return Ok(());
+    }
+    let host = r_core::path_policy::gate_host_write_path(heap.io.path_policy.as_ref(), path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    options.open(host).map(|_| ())
 }
 
 pub(super) fn capabilities_builtin(
@@ -1941,33 +2013,40 @@ pub(super) fn proc_time_builtin(heap: &mut Heap, interner: &mut SymbolInterner) 
     proc_time_object(heap, interner, proc_time_values(heap))
 }
 
-pub(super) fn dirname_builtin(
+pub(super) fn path_component(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    id: PrimitiveId,
 ) -> EvalResult {
-    // The parent path: everything before the final separator, with
-    // trailing separators stripped first exactly as GNU's dirname.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let texts: Vec<String> = match heap.object(operands[0]) {
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
-        _ => Vec::new(),
-    };
-    let out: Vec<r_core::intern::InternedStr> = texts
+    let value = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let paths = expanded_paths(
+        heap,
+        interner,
+        value,
+        "a character vector argument expected",
+    )?;
+    let out = paths
         .iter()
         .map(|path| {
             let trimmed = path.trim_end_matches('/');
-            match trimmed.rfind('/') {
-                Some(0) => "/".to_string(),
-                Some(pos) => trimmed[..pos].to_string(),
-                None => ".".to_string(),
-            }
+            let part = if path.is_empty() || path == "\0NA" {
+                path.as_str()
+            } else if id == BASENAME {
+                trimmed.rsplit('/').next().unwrap_or_default()
+            } else if trimmed.is_empty() {
+                "/"
+            } else if let Some((parent, _)) = trimmed.rsplit_once('/') {
+                match parent.trim_end_matches('/') {
+                    "" => "/",
+                    parent => parent,
+                }
+            } else {
+                "."
+            };
+            interner.intern_string(part)
         })
-        .map(|s| interner.intern_string(&s))
         .collect();
     Ok(heap.alloc(RObject::String(out)))
 }

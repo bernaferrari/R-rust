@@ -1806,31 +1806,12 @@ pub fn remove_attrib(
     value: ValueId,
     name: &str,
 ) -> Result<ValueId, EvalError> {
-    let chain = heap
-        .get(value)
-        .map(|slot| slot.attrib)
-        .unwrap_or(ValueId::NIL);
-    let mut kept: Vec<(String, ValueId)> = Vec::new();
-    let mut cursor = chain;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let attr_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        if attr_name != name {
-            kept.push((attr_name, car));
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+    // Reuse the checked chain rebuild. Environment attributes are
+    // shared by reference, so cloning the frame would split aliases.
+    if get_attrib(heap, interner, value, name).is_none() {
+        return Ok(value);
     }
-    let stripped = heap.alloc(heap.object(value).cloned().unwrap_or(RObject::Nil));
-    let mut result = stripped;
-    for (attr_name, attr_value) in kept.into_iter() {
-        result = copy_with_attrib(heap, interner, result, &attr_name, attr_value)?;
-    }
-    Ok(result)
+    copy_with_attrib(heap, interner, value, name, ValueId::NIL)
 }
 
 /// Remove one attribute exactly as unname needs — the chain rebuilt
@@ -1841,18 +1822,7 @@ pub fn strip_attrib(
     value: ValueId,
     name: &str,
 ) -> EvalResult {
-    let _ = interner;
-    // Attributes live on the object — clearing names means overwriting
-    // with NULL exactly as attr(x, "names") <- NULL. If the attribute
-    // store is a chain walk, the empty assignment drops the entry.
-    match get_attrib(heap, interner, value, name) {
-        // copy_with_attrib treats the NIL sentinel as removal exactly as
-        // GNU's attr(x, "names") <- NULL.
-        Some(_) => {
-            copy_with_attrib(heap, interner, value, name, ValueId::NIL).map_err(RSignal::from)
-        }
-        None => Ok(value),
-    }
+    remove_attrib(heap, interner, value, name).map_err(RSignal::from)
 }
 
 /// Truncate or recycle a vector to an exact length — GNU's length.out

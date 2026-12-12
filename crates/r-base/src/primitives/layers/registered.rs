@@ -16,6 +16,7 @@ pub(super) fn draw(
         "C_raster" => (7, 7),
         "C_text" => (3, 9),
         "C_mtext" => (9, 10),
+        "C_title" => (6, 6),
         _ => return Err(EvalError::TypeError("unknown graphics routine").into()),
     };
     if !heap.graphics.frame_started()
@@ -73,7 +74,7 @@ pub(super) fn draw(
         for slot in &mut slots[4..7] {
             *slot = Some(slot.unwrap_or(ValueId::NIL));
         }
-    } else {
+    } else if symbol != "C_title" {
         let text = symbol == "C_text";
         let label_index = usize::from(text);
         if text {
@@ -158,6 +159,7 @@ pub(super) fn draw(
         })
         .collect::<Vec<_>>();
     match symbol {
+        "C_title" => r_graphics::draw_title(heap, interner, &slots[..6], &dots),
         "C_text" => r_graphics::draw_text(heap, interner, &slots, &dots),
         "C_mtext" => r_graphics::draw_margin_text(heap, interner, &slots, &dots),
         _ => r_graphics::draw_arrows(heap, interner, &slots),

@@ -76,6 +76,8 @@ stopifnot(identical(y[c(n,1,n)], c(-199900000L,2000000000L,-199900000L)),
           identical((2e9:-199900000)[[{invisible(gc()); n}]], -199900000L))
 
 .Internal(inspect(x))
+stopifnot(identical(.Internal(address(x)),.Internal(address(x))),
+          .Internal(named(x)) >= 0L, .Internal(refcnt(x)) >= 0L)
 stopifnot(identical(length(x[-1L]), n - 1),
           identical(x[-c(1L,2L)][[1L]], -199899998L),
           identical(y[-n][[n-1]], -199899999L),

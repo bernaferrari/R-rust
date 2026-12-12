@@ -10,6 +10,43 @@
 use crate::heap::Heap;
 use std::io;
 
+/// The virtual store has no host clock or OS access bits. Keep explicitly
+/// assigned times and modes with their entries, using the original zero
+/// timestamp for new writes. Mode is descriptive and never grants access.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrowserMetadata {
+    pub mode: Option<u32>,
+    pub modified: Option<f64>,
+    pub accessed: Option<f64>,
+}
+
+pub fn browser_metadata(heap: &Heap, path: &str) -> BrowserMetadata {
+    if !heap.io.browser_files_enabled {
+        return BrowserMetadata::default();
+    }
+    browser_key(heap, path)
+        .ok()
+        .and_then(|key| heap.io.browser_metadata.get(&key).copied())
+        .unwrap_or_default()
+}
+
+pub fn browser_metadata_mut<'a>(heap: &'a mut Heap, path: &str) -> Option<&'a mut BrowserMetadata> {
+    if !heap.io.browser_files_enabled {
+        return None;
+    }
+    let key = browser_key(heap, path).ok()?;
+    if !is_directory(heap, &key) && !heap.io.browser_files.contains_key(&key) {
+        return None;
+    }
+    Some(heap.io.browser_metadata.entry(key).or_default())
+}
+
+fn note_write(heap: &mut Heap, key: &str) {
+    if let Some(meta) = heap.io.browser_metadata.get_mut(key) {
+        meta.modified = None;
+    }
+}
+
 /// Read one path exactly as the facade's contract: virtual bytes when
 /// the store holds them, NotFound when the store is enabled but misses,
 /// the gated host filesystem otherwise.
@@ -79,6 +116,7 @@ pub fn write_file(heap: &mut Heap, path: &str, bytes: &[u8]) -> io::Result<()> {
         }
         admit_file(heap, &key, bytes.len())?;
         heap.io.runtime_resource_keys.remove(&key);
+        note_write(heap, &key);
         heap.io.browser_files.insert(key, bytes.to_vec());
         return Ok(());
     }
@@ -149,6 +187,7 @@ pub fn write_file_at(
         }
         buffer[offset..end].copy_from_slice(bytes);
         heap.io.runtime_resource_keys.remove(&key);
+        note_write(heap, &key);
         return Ok(end);
     }
     use std::io::{Seek, SeekFrom, Write};
@@ -215,6 +254,10 @@ pub fn browser_rename_file(heap: &mut Heap, from: &str, to: &str) -> io::Result<
     let bytes = files.remove(&source).ok_or(io::ErrorKind::NotFound)?;
     heap.io.runtime_resource_keys.remove(&source);
     heap.io.runtime_resource_keys.remove(&target);
+    heap.io.browser_metadata.remove(&target);
+    if let Some(meta) = heap.io.browser_metadata.remove(&source) {
+        heap.io.browser_metadata.insert(target.clone(), meta);
+    }
     files.insert(target, bytes);
     Ok(())
 }
@@ -225,6 +268,9 @@ pub fn remove_file(heap: &mut Heap, path: &str) -> io::Result<()> {
     if heap.io.browser_files_enabled {
         let key = browser_key(heap, path)?;
         heap.io.runtime_resource_keys.remove(&key);
+        if heap.io.browser_files.contains_key(&key) {
+            heap.io.browser_metadata.remove(&key);
+        }
         return heap
             .io
             .browser_files
@@ -383,6 +429,7 @@ pub fn browser_entries(heap: &Heap, path: &str) -> Vec<(String, bool)> {
 pub fn browser_unlink(heap: &mut Heap, path: &str, recursive: bool) -> io::Result<()> {
     let key = browser_key(heap, path)?;
     if !is_directory(heap, &key) {
+        heap.io.browser_metadata.remove(&key);
         heap.io.browser_files.remove(&key);
         heap.io.runtime_resource_keys.remove(&key);
         return Ok(());
@@ -401,6 +448,9 @@ pub fn browser_unlink(heap: &mut Heap, path: &str, recursive: bool) -> io::Resul
     heap.io
         .browser_files
         .retain(|name, _| relative_to(name, &key).is_none());
+    heap.io
+        .browser_metadata
+        .retain(|name, _| name != &key && relative_to(name, &key).is_none());
     heap.io
         .browser_directories
         .retain(|name| name != &key && relative_to(name, &key).is_none());
@@ -474,6 +524,7 @@ pub fn import_browser_file(heap: &mut Heap, path: &str, bytes: Vec<u8>) -> io::R
     admit_file(heap, &key, bytes.len())?;
     heap.io.browser_directories.extend(missing);
     heap.io.runtime_resource_keys.remove(&key);
+    heap.io.browser_metadata.remove(&key);
     heap.io.browser_files.insert(key, bytes);
     Ok(())
 }
@@ -485,6 +536,34 @@ pub fn browser_copy(
     recursive: bool,
     overwrite: bool,
 ) -> io::Result<bool> {
+    browser_copy_with_metadata(heap, from, to, recursive, overwrite, true, false)
+}
+
+pub fn browser_copy_with_metadata(
+    heap: &mut Heap,
+    from: &str,
+    to: &str,
+    recursive: bool,
+    overwrite: bool,
+    copy_mode: bool,
+    copy_date: bool,
+) -> io::Result<bool> {
+    let transfer = |heap: &mut Heap, source: &str, target: &str| {
+        let src = heap
+            .io
+            .browser_metadata
+            .get(source)
+            .copied()
+            .unwrap_or_default();
+        let mut dst = heap.io.browser_metadata.remove(target).unwrap_or_default();
+        if copy_mode {
+            dst.mode = src.mode;
+        }
+        dst.modified = if copy_date { src.modified } else { None };
+        if dst.mode.is_some() || dst.modified.is_some() || dst.accessed.is_some() {
+            heap.io.browser_metadata.insert(target.to_owned(), dst);
+        }
+    };
     let source = browser_key(heap, from)?;
     let mut target = browser_key(heap, to)?;
     let source_is_dir = is_directory(heap, &source);
@@ -516,7 +595,8 @@ pub fn browser_copy(
         }
         admit_file(heap, &target, bytes.len())?;
         heap.io.runtime_resource_keys.remove(&target);
-        heap.io.browser_files.insert(target, bytes.clone());
+        heap.io.browser_files.insert(target.clone(), bytes.clone());
+        transfer(heap, &source, &target);
         return Ok(true);
     }
     if !recursive {
@@ -547,6 +627,14 @@ pub fn browser_copy(
                     success = false;
                 }
             }
+            if is_directory(heap, &destination) {
+                let key = if relative.is_empty() {
+                    source.clone()
+                } else {
+                    format!("{source}/{relative}")
+                };
+                transfer(heap, &key, &destination);
+            }
         } else {
             let key = format!("{source}/{relative}");
             let bytes = &heap.io.browser_files[&key];
@@ -557,7 +645,10 @@ pub fn browser_copy(
                 continue;
             }
             heap.io.runtime_resource_keys.remove(&destination);
-            heap.io.browser_files.insert(destination, bytes.clone());
+            heap.io
+                .browser_files
+                .insert(destination.clone(), bytes.clone());
+            transfer(heap, &key, &destination);
         }
     }
     Ok(success)

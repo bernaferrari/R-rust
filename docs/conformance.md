@@ -110,6 +110,17 @@ host capabilities, locale and session state. The following limits also apply.
 - `memory.profile()` describes objects retained by the Rust arena.
   `gc.time()` tracks elapsed time. The collector uses mark and sweep.
   These counters do not measure process-wide resident memory.
+- Scalar replacements can reuse private integer and double storage when
+  a reachability check excludes aliases. Other replacements can allocate
+  a new vector. Environment bindings and attributes retain reference
+  semantics. Use `identical()` to check observable values. The internal
+  `named` and `refcnt` diagnostics return a compatibility value of one
+  because the tracing collector does not maintain GNU reference counts.
+- GNU version 3 input accepts built-in compact integer and real sequences
+  over the supported integer range, deferred numeric strings, and typed
+  base vector wrappers. The reader bounds string expansion and discards
+  optional sortedness hints. It does not load external ALTREP classes.
+  Portable output can use a dense encoding of the same values.
 
 ## Commands
 
@@ -424,9 +435,9 @@ Known divergences from stock R 4.6.1:
   measurement and preserves the accumulated duration.
 - `.Internal(inspect(x))` provides a shallow type and length summary and
   returns the object invisibly. GNU allocator internals and recursive dumps
-  are outside the portable contract. `tracemem`, `retracemem`, and
-  `untracemem` raise an unsupported-operation error because the arena does
-  not record copy provenance.
+  are outside the portable contract. As in GNU R without memory profiling,
+  `capabilities("profmem")` is false, `tracemem` and `untracemem` report
+  unavailable profiling, and `retracemem` returns `NULL` invisibly.
 - RNG warnings render as `Warning message:` blocks without stock's
   `In <call> :` attribution line, matching the port's `warning()` builtin.
 - Error attribution for `set.seed`/`RNGkind` validation renders as
@@ -436,8 +447,6 @@ Known divergences from stock R 4.6.1:
   stock with no dynamic user generator registered; `sample(kind = "Rounding")`
   is accepted (and warned about) but `sample()` still uses the rejection
   sampler.
-- `gc(verbose/reset/full)` accepts and ignores `reset`; peak-used counters
-  are not resettable.
 
 Conformance fixtures avoid asserting exact random streams unless the result is
 deterministic by construction, such as zero-weight sampling. This keeps the
