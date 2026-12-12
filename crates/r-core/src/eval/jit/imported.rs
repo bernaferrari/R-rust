@@ -5,6 +5,7 @@ use super::{Action, Heap, Instruction, Op, RObject, ValueId};
 use crate::object::BytecodeChunk;
 
 pub(super) mod closure;
+pub(super) mod loops;
 pub(super) mod subassign2;
 pub(super) mod switch;
 
@@ -65,6 +66,9 @@ fn decode(heap: &Heap, chunk: &BytecodeChunk) -> Result<Instruction, Decode> {
         return Ok(instruction);
     }
     if let Some(instruction) = subassign2::decode(heap, chunk, words)? {
+        return Ok(instruction);
+    }
+    if let Some(instruction) = loops::decode(heap, chunk, words)? {
         return Ok(instruction);
     }
     if let Some(instruction) = switch::decode(heap, chunk, words)? {

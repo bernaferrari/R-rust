@@ -6,6 +6,7 @@ use super::*;
 pub(super) mod bandwidth;
 pub(super) mod brent;
 pub(super) mod smooth;
+pub(super) mod tukeyline;
 use r_core::altrep::{int_elt, real_elt};
 
 fn arguments<const N: usize>(values: &[ValueId], name: &str) -> Result<[ValueId; N], RSignal> {
@@ -147,6 +148,70 @@ pub(super) fn arma_to_ma(
         psi.push(sum);
     }
     Ok(heap.alloc(RObject::Real(psi)))
+}
+
+// stats/src/dblcen.c modifies its argument, including aliases, and keeps
+// the input attributes. Compute both sets of means before publishing the
+// result, so a failed allocation or cancellation cannot leave half a matrix.
+pub(super) fn double_centre(
+    heap: &mut Heap,
+    names: &SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    let [matrix] = arguments(values, "DoubleCentre")?;
+    prepare_real(heap, matrix)?;
+    let x = real_data(heap, matrix)?;
+    let invalid = || EvalError::TypeError("invalid matrix dimensions");
+    let n = match get_attrib(heap, names, matrix, "dim") {
+        None => x.len(),
+        Some(dim) => heap
+            .object(dim)
+            .and_then(|d| int_elt(d, 0))
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(invalid)?,
+    };
+    if n == 0 {
+        return Ok(matrix);
+    }
+    // GNU uses nrows(A) for both dimensions. Check the full extent
+    // before touching data, even when a direct caller bypasses cmdscale.
+    let size = n.checked_mul(n).ok_or_else(invalid)?;
+    let x = x.get(..size).ok_or_else(invalid)?;
+    check_size(heap, n, 2 * size_of::<f64>())?;
+    let mut rows = buffer(n)?;
+    rows.resize(n, 0.);
+    let mut cols = buffer(n)?;
+
+    // Accumulate in ordinary binary64, first across rows, then down
+    // columns after subtracting each row mean. Combining these means
+    // into one subtraction changes the small eigenvalues of the result.
+    for column in x.chunks_exact(n) {
+        heap.check_numerical_limits()?;
+        for (sum, &value) in rows.iter_mut().zip(column) {
+            *sum += value;
+        }
+    }
+    for mean in &mut rows {
+        *mean /= n as f64;
+    }
+    for column in x.chunks_exact(n) {
+        heap.check_numerical_limits()?;
+        let mut sum = 0.;
+        for (&value, &row) in column.iter().zip(&rows) {
+            sum += value - row;
+        }
+        cols.push(sum / n as f64);
+    }
+    heap.check_numerical_limits()?;
+    let Some(RObject::Real(x)) = heap.object_mut(matrix) else {
+        return Err(invalid().into());
+    };
+    for (column, col) in x[..size].chunks_exact_mut(n).zip(cols) {
+        for (value, &row) in column.iter_mut().zip(&rows) {
+            *value = (*value - row) - col;
+        }
+    }
+    Ok(matrix)
 }
 
 pub(super) fn isoreg(

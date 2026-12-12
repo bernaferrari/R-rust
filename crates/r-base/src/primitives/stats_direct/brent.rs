@@ -1,6 +1,6 @@
-//! stats/src/optimize.c: do_fmin, fcn1 and Brent_fmin.
-//! The R wrapper implements maximization and evaluates the objective once
-//! more at the returned abscissa. Direct calls return just the abscissa.
+//! Brent minimization and root finding from stats/src/optimize.c and
+//! stats/src/zeroin.c. Both callbacks accept real or integer scalars.
+//! The public R wrappers evaluate the objective again at the solution.
 use super::*;
 use r_stats::blas_madd;
 
@@ -11,6 +11,58 @@ pub(in crate::primitives) fn minimize(
     env: ValueId,
 ) -> EvalResult {
     let [f, lower, upper, tol] = arguments(values, "do_fmin")?;
+    let (lower, upper) = interval(heap, names, f, lower, upper, env)?;
+    let tol = tolerance(heap, names, tol, env)?;
+    let x = brent(lower, upper, tol, |x| {
+        trial(
+            heap,
+            names,
+            env,
+            f,
+            x,
+            "invalid function value in 'optimize'",
+        )
+    })?;
+    Ok(heap.alloc(RObject::Real(vec![x])))
+}
+
+pub(in crate::primitives) fn root(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let [f, lower, upper, f_lower, f_upper, tol, maxiter] = arguments(values, "zeroin2")?;
+    let (lower, upper) = interval(heap, names, f, lower, upper, env)?;
+    let fa = real_arg(heap, names, f_lower, env)?;
+    if r_core::object::is_na_real(fa) {
+        return Err(EvalError::TypeError("NA value for 'f.lower' is not allowed").into());
+    }
+    let fb = real_arg(heap, names, f_upper, env)?;
+    if r_core::object::is_na_real(fb) {
+        return Err(EvalError::TypeError("NA value for 'f.upper' is not allowed").into());
+    }
+    let tol = tolerance(heap, names, tol, env)?;
+    let maxiter = integer_arg(heap, names, maxiter, env)?;
+    if maxiter <= 0 {
+        return Err(EvalError::TypeError("'maxiter' must be positive").into());
+    }
+    let a = Point { x: lower, y: fa };
+    let b = Point { x: upper, y: fb };
+    let result = zeroin(a, b, tol, maxiter, |x| {
+        trial(heap, names, env, f, x, "invalid function value in 'zeroin'")
+    })?;
+    Ok(heap.alloc(RObject::Real(result.to_vec())))
+}
+
+fn interval(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    f: ValueId,
+    lower: ValueId,
+    upper: ValueId,
+    env: ValueId,
+) -> Result<(f64, f64), RSignal> {
     if !matches!(
         heap.object(f),
         Some(RObject::Closure { .. } | RObject::Primitive(_))
@@ -28,39 +80,47 @@ pub(in crate::primitives) fn minimize(
     if lower >= upper {
         return Err(EvalError::TypeError("'xmin' not less than 'xmax'").into());
     }
+    Ok((lower, upper))
+}
+
+fn tolerance(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    tol: ValueId,
+    env: ValueId,
+) -> Result<f64, RSignal> {
     let tol = real_arg(heap, names, tol, env)?;
     if !tol.is_finite() || tol <= 0. {
         return Err(EvalError::TypeError("invalid 'tol' value").into());
     }
-    // .External2 roots the callback and caller for the entire search.
-    // Release each trial call and result before allocating the next.
-    let x = brent(lower, upper, tol, |x| {
-        heap.check_numerical_limits()?;
-        let roots = heap.eval.eval_roots.frame();
-        let arg = roots.protect(heap.alloc(RObject::Real(vec![x])));
-        let cell = roots.protect(heap.alloc(RObject::Pairlist {
-            car: arg,
-            cdr: ValueId::NIL,
-            tag: ValueId::NIL,
-        }));
-        let call = roots.protect(heap.alloc(RObject::Language {
-            car: f,
-            cdr: cell,
-            tag: ValueId::NIL,
-        }));
-        let result = roots.protect(eval(heap, names, call, env)?);
-        objective(heap, names, result, env)
-    })?;
-    Ok(heap.alloc(RObject::Real(vec![x])))
+    Ok(tol)
 }
 
-fn objective(
+// .External2 roots the callback and caller for the entire search.
+// Release each trial call and result before allocating the next.
+fn trial(
     heap: &mut Heap,
     names: &mut SymbolInterner,
-    result: ValueId,
     env: ValueId,
+    f: ValueId,
+    x: f64,
+    invalid: &'static str,
 ) -> Result<f64, RSignal> {
-    let invalid = EvalError::TypeError("invalid function value in 'optimize'");
+    heap.check_numerical_limits()?;
+    let roots = heap.eval.eval_roots.frame();
+    let arg = roots.protect(heap.alloc(RObject::Real(vec![x])));
+    let cell = roots.protect(heap.alloc(RObject::Pairlist {
+        car: arg,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    }));
+    let call = roots.protect(heap.alloc(RObject::Language {
+        car: f,
+        cdr: cell,
+        tag: ValueId::NIL,
+    }));
+    let result = roots.protect(eval(heap, names, call, env)?);
+    let invalid = EvalError::TypeError(invalid);
     if vector_length(heap, result) != Some(1) {
         return Err(invalid.into());
     }
@@ -189,4 +249,83 @@ fn brent(
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+// R_zeroin2: b is the current estimate, c the bracketing point and a
+// the previous estimate. Reuse both endpoint values supplied by R.
+fn zeroin(
+    mut a: Point,
+    mut b: Point,
+    tol: f64,
+    maxiter: i32,
+    mut f: impl FnMut(f64) -> Result<f64, RSignal>,
+) -> Result<[f64; 3], RSignal> {
+    if a.y == 0. {
+        return Ok([a.x, 0., 0.]);
+    }
+    if b.y == 0. {
+        return Ok([b.x, 0., 0.]);
+    }
+    let mut c = a;
+    // The initial convergence check is iteration zero. Inclusive bounds
+    // avoid overflowing when maxiter is the largest representable integer.
+    for i in 0..=maxiter {
+        let previous = b.x - a.x;
+        if c.y.abs() < b.y.abs() {
+            // Deliberately keep the old b as both a and c. This is the
+            // two-point (secant) case, not a three-way rotation.
+            (a, b, c) = (b, c, b);
+        }
+        let tolerance = blas_madd(2. * f64::EPSILON, b.x.abs(), tol * 0.5);
+        let width = c.x - b.x;
+        let mut step = if width.is_finite() {
+            width * 0.5
+        } else {
+            c.x * 0.5 - b.x * 0.5
+        };
+        if step.abs() <= tolerance || b.y == 0. {
+            return Ok([b.x, f64::from(i), width.abs()]);
+        }
+        if previous.abs() >= tolerance && a.y.abs() > b.y.abs() {
+            let ratio = b.y / a.y;
+            let (mut p, mut q) = if a.x == c.x {
+                (width * ratio, 1. - ratio)
+            } else {
+                // Inverse quadratic interpolation. Keep the same grouping
+                // and contraction policy as the pinned stats kernels.
+                let ac = a.y / c.y;
+                let bc = b.y / c.y;
+                (
+                    ratio * blas_madd(width * ac, ac - bc, -(b.x - a.x) * (bc - 1.)),
+                    (ac - 1.) * (bc - 1.) * (ratio - 1.),
+                )
+            };
+            if p > 0. {
+                q = -q;
+            } else {
+                p = -p;
+            }
+            if p < blas_madd(0.75 * width, q, -(tolerance * q).abs() * 0.5)
+                && p < (previous * q * 0.5).abs()
+            {
+                step = p / q;
+            }
+        }
+        if step.abs() < tolerance {
+            step = if step > 0. { tolerance } else { -tolerance };
+        }
+        a = b;
+        b.x += step;
+        b.y = f(b.x)?;
+        if (b.y > 0. && c.y > 0.) || (b.y < 0. && c.y < 0.) {
+            c = a;
+        }
+    }
+    Ok([b.x, -1., (c.x - b.x).abs()])
 }

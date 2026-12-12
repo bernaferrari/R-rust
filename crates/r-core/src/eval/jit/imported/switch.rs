@@ -24,6 +24,7 @@ enum Step {
     Get(SymId),
     Load(ValueId),
     Logical(bool),
+    Binary(ids::PrimitiveId, ValueId, [ValueId; 2]),
     Call {
         name: SymId,
         source: ValueId,
@@ -93,7 +94,7 @@ pub(super) fn decode(
         let source = *chunk.constants.first().ok_or(Decode::Invalid)?;
         let mut incoming = [0u64; MAX_BLOCK];
         incoming[1] = 1; // one entry, empty stack
-        let block = validate(heap, chunk, words, 1, incoming)?;
+        let block = validate(heap, chunk, words, 1, incoming, false)?;
         return Ok(Some(Instruction {
             source,
             op: Op::Block(block),
@@ -135,12 +136,83 @@ pub(super) fn decode(
         selector,
         source,
         offsets: offsets.into_boxed_slice(),
-        block: validate(heap, chunk, words, pc, incoming)?,
+        block: validate(heap, chunk, words, pc, incoming, false)?,
     };
     Ok(Some(Instruction {
         source,
         op: Op::Switch(Box::new(plan)),
     }))
+}
+
+pub(super) fn assign(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    env: ValueId,
+    name: ValueId,
+    value: ValueId,
+) -> Result<(), crate::eval::RSignal> {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    let promise = heap.alloc(RObject::Promise {
+        expr: value,
+        env,
+        value,
+    });
+    let tail = heap.alloc(RObject::Pairlist {
+        car: promise,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let args = heap.alloc(RObject::Pairlist {
+        car: name,
+        cdr: tail,
+        tag: ValueId::NIL,
+    });
+    let visible = heap.eval.visible;
+    crate::apply::assign_form(heap, names, args, env, false)?;
+    heap.eval.visible = visible;
+    Ok(())
+}
+
+pub(super) fn binary(word: Word) -> Option<ids::PrimitiveId> {
+    Some(match i32::from_le_bytes(word) {
+        44 => ids::ADD,
+        45 => ids::SUB,
+        46 => ids::MUL,
+        47 => ids::DIV,
+        51 => ids::EQ,
+        52 => ids::NE,
+        53 => ids::LT,
+        54 => ids::LE,
+        55 => ids::GE,
+        56 => ids::GT,
+        120 => ids::COLON,
+        _ => return None,
+    })
+}
+
+// Loop fragments are single-entry blocks. Require exactly one value
+// at the synthetic RETURN and no unvalidated jumps inside a fragment.
+pub(super) fn fragment(
+    heap: &Heap,
+    chunk: &BytecodeChunk,
+    words: &[Word],
+    source: ValueId,
+) -> Result<Instruction, Decode> {
+    if words.is_empty() || words.len() > MAX_BLOCK - 2 {
+        return Err(Decode::Invalid);
+    }
+    let mut code = Vec::with_capacity(words.len() + 2);
+    code.push(VERSION);
+    code.extend_from_slice(words);
+    code.push(RETURN);
+    let mut incoming = [0u64; MAX_BLOCK];
+    incoming[1] = 1;
+    let block = validate(heap, chunk, &code, 1, incoming, true)?;
+    Ok(Instruction {
+        source,
+        op: Op::Block(block),
+    })
 }
 
 fn validate(
@@ -149,6 +221,7 @@ fn validate(
     words: &[Word],
     mut pc: usize,
     mut incoming: [u64; MAX_BLOCK],
+    in_loop: bool,
 ) -> Result<Block, Decode> {
     let linear = pc == 1;
     let mut steps = vec![None; words.len()];
@@ -178,6 +251,19 @@ fn validate(
                     6,
                 )
             }
+            [opcode, index, ..] if in_loop && binary(*opcode).is_some() => {
+                let primitive = binary(*opcode).ok_or(Decode::Unsupported)?;
+                let source = constant(chunk, *index)?;
+                let Some(RObject::Language { cdr, .. }) = heap.object(source) else {
+                    return Err(Decode::Invalid);
+                };
+                let (left, tail) =
+                    crate::prim::pairlist_car_cdr(heap, *cdr).ok_or(Decode::Unsupported)?;
+                let Some((right, ValueId::NIL)) = crate::prim::pairlist_car_cdr(heap, tail) else {
+                    return Err(Decode::Unsupported);
+                };
+                (Step::Binary(primitive, source, [left, right]), 2)
+            }
             [SETVAR, i, ..] => {
                 let name = constant(chunk, *i)?;
                 symbol(heap, name)?;
@@ -204,7 +290,8 @@ fn validate(
                 Step::Return | Step::Pop | Step::Set(_) if depths & 1 != 0 => {
                     return Err(Decode::Invalid);
                 }
-                Step::Pop => depths >> 1,
+                Step::Binary(..) if depths & 3 != 0 => return Err(Decode::Invalid),
+                Step::Binary(..) | Step::Pop => depths >> 1,
                 _ => depths,
             };
             if !matches!(op, Step::Return) {
@@ -363,24 +450,27 @@ impl Block {
                 }
                 Step::Set(name) => {
                     let value = *stack.last().ok_or_else(invalid)?;
-                    let promise = heap.alloc(RObject::Promise {
-                        expr: value,
-                        env,
-                        value,
-                    });
-                    let tail = heap.alloc(RObject::Pairlist {
-                        car: promise,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    let args = heap.alloc(RObject::Pairlist {
-                        car: name,
-                        cdr: tail,
-                        tag: ValueId::NIL,
-                    });
-                    let visible = heap.eval.visible;
-                    crate::apply::assign_form(heap, names, args, env, false)?;
-                    heap.eval.visible = visible;
+                    assign(heap, names, env, name, value)?;
+                }
+                Step::Binary(id, source, [lhs, rhs]) => {
+                    let right = stack.pop().ok_or_else(invalid)?;
+                    let left = stack.pop().ok_or_else(invalid)?;
+                    // Use forced promises so symbols and calls on the operand
+                    // stack remain data. Primitive dispatch still sees the
+                    // actual GNU source call for methods and diagnostics.
+                    let mut args = ValueId::NIL;
+                    for (value, expr) in [(right, rhs), (left, lhs)] {
+                        let car = heap.alloc(RObject::Promise { expr, env, value });
+                        args = heap.alloc(RObject::Pairlist {
+                            car,
+                            cdr: args,
+                            tag: ValueId::NIL,
+                        });
+                    }
+                    roots.protect(args);
+                    let primitive = roots.protect(heap.alloc(RObject::Primitive(id)));
+                    let result = call(heap, names, primitive, args, env, source)?;
+                    stack.push(roots.protect(result));
                 }
                 Step::Pop => {
                     stack.pop().ok_or_else(invalid)?;

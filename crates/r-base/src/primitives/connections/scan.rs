@@ -254,6 +254,9 @@ struct Input<'a> {
     bytes: &'a [u8],
     latin1: bool,
     skip_nul: bool,
+    // Borrow the pushed lines in stack order. Peeking clones only cursors.
+    pushed: &'a [String],
+    offset: usize,
     pending: std::vec::IntoIter<char>,
     lookahead: bool,
 }
@@ -278,7 +281,7 @@ impl Input<'_> {
             } else if ch == '\n' {
                 self.next();
             } else {
-                self.lookahead = !self.bytes.is_empty();
+                self.lookahead = self.pushed.is_empty() && !self.bytes.is_empty();
             }
         }
     }
@@ -288,6 +291,15 @@ impl Iterator for Input<'_> {
     type Item = char;
 
     fn next(&mut self) -> Option<char> {
+        if let Some((line, rest)) = self.pushed.split_last() {
+            if let Some(c) = line[self.offset..].chars().next() {
+                self.offset += c.len_utf8();
+                return Some(c);
+            }
+            self.offset = 0;
+            self.pushed = rest;
+            return Some('\n');
+        }
         if let Some(c) = self.pending.next() {
             return Some(c);
         }
@@ -349,20 +361,35 @@ fn with_source(
                    bytes: &[u8],
                    cursor: &mut usize,
                    prefix: Option<char>,
+                   pushed: &[String],
                    at_start: bool| {
         let start = (*cursor).min(bytes.len());
         let rest = &bytes[start..];
+        let skipped_push = skip.min(pushed.len());
+        let skip = skip - skipped_push;
+        let pushed = &pushed[..pushed.len() - skipped_push];
+        let held = if nlines == 0 {
+            pushed.len()
+        } else {
+            nlines.min(pushed.len())
+        };
+        let first = pushed.len() - held;
         let skipped: usize = text_line_records(rest).take(skip).map(|(_, n)| n).sum();
         let rest = &rest[skipped..];
         let len = if nlines == 0 {
             rest.len()
         } else {
-            text_line_records(rest).take(nlines).map(|(_, n)| n).sum()
+            text_line_records(rest)
+                .take(nlines - held)
+                .map(|(_, n)| n)
+                .sum()
         };
         let mut input = Input {
             bytes: &rest[..len],
             latin1,
             skip_nul,
+            pushed: &pushed[first..],
+            offset: 0,
             pending: prefix
                 .filter(|_| skip == 0)
                 .into_iter()
@@ -378,12 +405,17 @@ fn with_source(
         }
         let result = scan(heap, interner, &mut input);
         *cursor = start + skipped + (len - input.bytes.len());
-        (result, input.lookahead)
+        (
+            result,
+            input.lookahead,
+            first + input.pushed.len(),
+            input.offset,
+        )
     };
     if let Some(text) = text {
         let mut joined = string_vec(heap, interner, text).join("\n");
         joined.push('\n');
-        return consume(heap, interner, joined.as_bytes(), &mut 0, None, true).0;
+        return consume(heap, interner, joined.as_bytes(), &mut 0, None, &[], true).0;
     }
     let file = bound[0].ok_or(EvalError::TypeError("scan requires a file"))?;
     if is_connection(heap, file) {
@@ -407,12 +439,26 @@ fn with_source(
         let window = state.window(heap, request)?;
         let bytes = state.remaining(&window);
         let mut used = 0;
-        let (result, lookahead) = consume(heap, interner, bytes, &mut used, prefix, start == 0);
+        let (result, lookahead, left, consumed) = consume(
+            heap,
+            interner,
+            bytes,
+            &mut used,
+            prefix,
+            &state.pushback,
+            start == 0,
+        );
         let next = if lookahead {
             bytes.get(used).copied()
         } else {
             None
         };
+        state.pushback.truncate(left);
+        if consumed > 0
+            && let Some(line) = state.pushback.last_mut()
+        {
+            line.drain(..consumed);
+        }
         state.cursor += used;
         if let Some(byte) = next {
             state.positions.scan_lookahead = Some((state.cursor, byte));
@@ -433,7 +479,7 @@ fn with_source(
         let bytes = window
             .as_ref()
             .map_or(plain.as_slice(), |w| w.bytes.as_slice());
-        consume(heap, interner, bytes, &mut 0, None, true).0
+        consume(heap, interner, bytes, &mut 0, None, &[], true).0
     }
 }
 

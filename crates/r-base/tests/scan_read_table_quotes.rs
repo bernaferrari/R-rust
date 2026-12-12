@@ -186,3 +186,41 @@ close(con)
         )
         .unwrap();
 }
+
+#[test]
+fn bounded_table_reads_leave_the_next_record_on_the_connection() {
+    Session::new()
+        .eval_script(
+            r##"
+        con <- textConnection(c("skip", "# ignored", "", "name,age",
+            '"Léa', 'A",9', '# ignored', '"X,Y",10', 'Z,11', '末,12'))
+        x <- read.csv(con, nrows=2L, comment.char="#", skip=1L)
+        stopifnot(identical(x$name, c("Léa\nA", "X,Y")), identical(x$age, 9:10))
+        y <- read.csv(con, nrows=1L, header=FALSE)
+        stopifnot(identical(y$V1, "Z"), identical(readLines(con), "末,12"))
+        close(con)
+        con <- textConnection(c("7 8","9 10"))
+        pushBack(c("1 2","3 4","5 6"), con)
+        stopifnot(identical(scan(con, quiet=TRUE, nlines=1L), c(1,2)),
+                  identical(scan(con, quiet=TRUE, nlines=2L, skip=1L), c(5,6,7,8)),
+                  identical(readLines(con), "9 10"))
+        close(con)
+    "##,
+        )
+        .expect("read.table and scan consume only requested records");
+}
+
+#[test]
+fn table_header_observes_logical_records_and_incomplete_final_lines() {
+    Session::new().eval_script(r##"
+        con <- textConnection(c("# ignored", "a,b", '"X', 'Y",9', "next"))
+        x <- .External(utils:::C_readtablehead, con, 2L, "#", TRUE, '"', ",", FALSE)
+        stopifnot(identical(x, c("a,b", '"X\nY",9')), identical(readLines(con), "next"))
+        close(con)
+        p <- tempfile()
+        cat("x y\n1 2", file=p)
+        msg <- tryCatch(read.table(p, header=TRUE), warning=conditionMessage)
+        stopifnot(identical(msg, paste0("incomplete final line found by readTableHeader on '", p, "'")))
+        unlink(p)
+    "##).expect("bounded header lookahead reports the connection name");
+}

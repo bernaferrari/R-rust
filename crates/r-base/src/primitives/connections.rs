@@ -1,6 +1,7 @@
 use super::*;
 
 mod input;
+pub(super) mod table_header;
 use input::FileInput;
 pub(super) use input::{Request, read_window};
 

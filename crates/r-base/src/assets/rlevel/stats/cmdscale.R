@@ -1,12 +1,20 @@
-# GNU dblcen.c accumulates each row and then each column in double.
-# Dot products with ones keep the same order and avoid sum's wider
-# intermediate precision on platforms where LDOUBLE is extended.
-.cmdscale_centre <- function(x) {
-    n <- nrow(x)
-    ones <- rep(1, n)
-    x <- x - drop(x %*% ones) / n
-    x - rep(drop(crossprod(x, ones)) / n, each = n)
-}
+#  File src/library/stats/R/cmdscale.R
+#  Part of the R package, https://www.R-project.org
+#
+#  Copyright (C) 1995-2017 The R Core Team
+#
+#  This program is free software; you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation; either version 2 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  A copy of the GNU General Public License is available at
+#  https://www.R-project.org/Licenses/
 
 cmdscale <- function (d, k = 2, eig = FALSE, add = FALSE, x.ret = FALSE,
 		      list. = eig || add || x.ret)
@@ -42,7 +50,7 @@ cmdscale <- function (d, k = 2, eig = FALSE, add = FALSE, x.ret = FALSE,
     if((k <- as.integer(k)) > n - 1 || k < 1)
         stop("'k' must be in {1, 2, ..  n - 1}")
     ## NB: this alters argument x, which is OK as it is re-assigned.
-    x <- .cmdscale_centre(x)
+    x <- .Call(C_DoubleCentre, x)
 
     if(add) { ## solve the additive constant problem
         ## it is c* = largest eigenvalue of 2 x 2 (n x n) block matrix Z:
@@ -50,14 +58,14 @@ cmdscale <- function (d, k = 2, eig = FALSE, add = FALSE, x.ret = FALSE,
         Z <- matrix(0, 2L*n, 2L*n)
         Z[cbind(i2,i)] <- -1
         Z[ i, i2] <- -x
-        Z[i2, i2] <- .cmdscale_centre(2*d)
+        Z[i2, i2] <- .Call(C_DoubleCentre, 2*d)
         e <- eigen(Z, symmetric = FALSE, only.values = TRUE)$values
         add.c <- max(Re(e))
         ## and construct a new x[,] matrix:
 	x <- matrix(double(n*n), n, n)
         non.diag <- row(d) != col(d)
         x[non.diag] <- (d[non.diag] + add.c)^2
-        x <- .cmdscale_centre(x)
+        x <- .Call(C_DoubleCentre, x)
     }
     e <- eigen(-x/2, symmetric = TRUE)
     ev <- e$values[seq_len(k)]
@@ -78,4 +86,3 @@ cmdscale <- function (d, k = 2, eig = FALSE, add = FALSE, x.ret = FALSE,
              GOF = sum(ev)/c(sum(abs(evalus)), sum(pmax(evalus, 0))) )
     } else points
 }
-

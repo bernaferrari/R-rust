@@ -2478,11 +2478,19 @@ fn dispatch_foreign(
                     }
                     return unzip_native_adapter(heap, interner, &values);
                 }
-                if registration.package == "utils" && registration.symbol == "countfields" {
+                if registration.package == "utils"
+                    && matches!(registration.symbol, "countfields" | "readtablehead")
+                {
+                    let roots = heap.eval.eval_roots.frame();
                     let mut values = Vec::new();
                     for expr in &operands[1..] {
                         let value = eval(heap, interner, *expr, caller_env)?;
-                        values.push(force_if_promise(heap, interner, value)?);
+                        values.push(roots.protect(force_if_promise(heap, interner, value)?));
+                    }
+                    if registration.symbol == "readtablehead" {
+                        return super::connections::table_header::read(
+                            heap, interner, &values, caller_env,
+                        );
                     }
                     return countfields_native_adapter(heap, interner, &values);
                 }
@@ -2662,6 +2670,9 @@ fn dispatch_foreign(
                         return Err(EvalError::NotCallable.into());
                     }
                     eval(heap, interner, body, frame)
+                }
+                ("stats", "zeroin2") => {
+                    stats_direct::brent::root(heap, interner, &values, caller_env)
                 }
                 ("stats", "do_fmin") => {
                     stats_direct::brent::minimize(heap, interner, &values, caller_env)

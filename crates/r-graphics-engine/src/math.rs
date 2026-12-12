@@ -42,6 +42,10 @@ pub enum MathExpr {
     Accent(Box<MathExpr>, String),
     Underline(Box<MathExpr>),
     Space(f32),
+    /// A slanted division rule between adjacent operands.
+    Slash,
+    /// Context-sensitive dots. Comma lists lower them to the baseline.
+    Ellipsis,
     Phantom(Box<MathExpr>),
     /// A delimiter pair whose ink grows to contain the body.
     BGroup {
@@ -371,6 +375,32 @@ impl MathExpr {
                 ));
                 out.descent = y + size * 0.03;
                 out
+            }
+            Self::Ellipsis => Self::Upright("⋯".into()).layout_inner(target, params, context),
+            Self::Slash => {
+                // GNU draws division as a stroke, independent of operand
+                // height. Its advance is one x-height and the rule extends
+                // by half the math axis above and below the capital box.
+                let width = target.measure_math_text("x", params).ascent;
+                let descent = target.measure_math_text("+", params).ascent / 4.;
+                let ascent = target.measure_math_text("X", params).ascent + descent;
+                MathLayout {
+                    width,
+                    ascent,
+                    descent,
+                    marks: vec![Mark::Line(
+                        Point {
+                            x: width / 4.,
+                            y: descent,
+                        },
+                        Point {
+                            x: 3. * width / 4.,
+                            y: -ascent,
+                        },
+                        0.75,
+                    )],
+                    ..Default::default()
+                }
             }
             Self::Space(em) => MathLayout {
                 width: if context.level >= 2 && *em >= 2. / 9. {
@@ -843,6 +873,35 @@ impl MathExpr {
 mod tests {
     use super::*;
     use crate::{Color, Scene};
+    #[test]
+    fn division_rule_tracks_each_face_and_scale() {
+        let scene = Scene::new(300, 200);
+        for face in [
+            crate::FontFace::Plain,
+            crate::FontFace::Bold,
+            crate::FontFace::Italic,
+        ] {
+            for size in [6., 12., 24.] {
+                let params = PlotParameters {
+                    font_size: size,
+                    font_face: face,
+                    ..Default::default()
+                };
+                let measure = |text| DrawTarget::measure_math_text(&scene, text, &params).ascent;
+                let rule = MathExpr::Slash.layout(&scene, &params);
+                assert_eq!(rule.width, measure("x"));
+                assert_eq!(rule.descent, measure("+") / 4.);
+                assert_eq!(rule.ascent, measure("X") + rule.descent);
+                let [Mark::Line(start, end, width)] = rule.marks.as_slice() else {
+                    panic!("expected one division stroke")
+                };
+                assert_eq!((start.x, start.y), (rule.width / 4., rule.descent));
+                assert_eq!((end.x, end.y), (3. * rule.width / 4., -rule.ascent));
+                assert_eq!(*width, 0.75);
+            }
+        }
+    }
+
     #[test]
     fn display_limits_do_not_overlap_body() {
         let target = Scene::new(400, 200);

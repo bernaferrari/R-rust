@@ -1242,9 +1242,16 @@ pub fn text_extent_with_family(
         )
         .into());
     }
-    let Some(RObject::String(labels)) = heap.object(*labels) else {
-        return Err(EvalError::TypeError("invalid text measurement labels").into());
+    let labels = heap
+        .object(*labels)
+        .ok_or(EvalError::TypeError("invalid text measurement labels"))?;
+    let count = match labels {
+        RObject::String(text) => text.len(),
+        RObject::Expression(values) => values.len(),
+        RObject::Language { .. } | RObject::Symbol { .. } => 1,
+        _ => return Err(EvalError::TypeError("invalid text measurement labels").into()),
     };
+    heap.check_allocation(count, size_of::<f64>())?;
     let first = |value| {
         reals_of_value(heap, value)
             .ok()
@@ -1346,6 +1353,33 @@ pub fn text_extent_with_family(
         Some(2) => 1.0 / (regions.figure[axis + 2] - regions.figure[axis]),
         Some(3) => 1.0 / 72.0,
         _ => return Err(EvalError::TypeError("invalid units").into()),
+    };
+    let RObject::String(labels) = labels else {
+        // Expression metrics must use the same placement and portable glyphs
+        // as Labels::emit. Plotmath starts in plain face, with explicit styles
+        // scoped inside the expression. Do not record any drawing operations.
+        let params = r_graphics_engine::PlotParameters {
+            font_size: size as f32,
+            dpi: 72.,
+            font_family: family,
+            ..Default::default()
+        };
+        let expressions = match labels {
+            RObject::Expression(values) => values.as_slice(),
+            _ => std::slice::from_ref(&operands[0]),
+        };
+        let mut measures = Vec::with_capacity(expressions.len());
+        for &value in expressions {
+            let label = plotmath::label(heap, interner, value)?;
+            let layout = label.layout(heap.graphics.scene(), &params);
+            let points = if horizontal {
+                layout.width
+            } else {
+                layout.ascent + layout.descent
+            };
+            measures.push(f64::from(points) * unit_scale);
+        }
+        return Ok(heap.alloc(RObject::Real(measures)));
     };
     let lineheight = dimension("lheight").unwrap_or(1.0);
     let extra_line = lineheight * pointsize * cex * 1.2;

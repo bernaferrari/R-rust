@@ -2168,11 +2168,19 @@ pub(super) fn group_method_keyed(
             return Ok(None);
         };
         tail = cdr;
-        let promise = heap.alloc(RObject::Promise {
-            expr,
-            env: caller,
-            value,
-        });
+        // Compiled Ops operands already pair a source expression with
+        // its forced result. A second promise would hide that expression
+        // from substitute() inside the method.
+        let promise = match heap.object(expr) {
+            Some(RObject::Promise { value: cached, .. }) if group == "Ops" && *cached == value => {
+                expr
+            }
+            _ => heap.alloc(RObject::Promise {
+                expr,
+                env: caller,
+                value,
+            }),
+        };
         cells.push((
             promise,
             if group == "Ops" || group == "matrixOps" {

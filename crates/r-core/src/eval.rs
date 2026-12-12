@@ -1047,18 +1047,32 @@ pub fn while_form(
         return Err(EvalError::UnsupportedForm("while arity").into());
     }
     let code = jit::program(heap, interner, parts[1], parts[1], jit::Trigger::Loop);
+    run_while(
+        heap,
+        interner,
+        caller_env,
+        parts[1],
+        code.as_deref(),
+        |heap, interner| eval_condition(heap, interner, parts[0], caller_env),
+    )
+}
+
+// A verified bytecode loop shares the evaluator's interrupt, GC and unwind
+// boundaries. The condition callback runs inside the loop control frame.
+fn run_while(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    body: ValueId,
+    code: Option<&jit::Instruction>,
+    mut condition: impl FnMut(&mut Heap, &mut SymbolInterner) -> Result<bool, RSignal>,
+) -> EvalResult {
     loop {
         // break/next in the test belong to this loop, even when another
         // loop is active in the same environment.
         heap.eval.loop_frames.push(caller_env);
-        let outcome = match eval_condition(heap, interner, parts[0], caller_env) {
-            Ok(true) => Some(eval_checked(
-                heap,
-                interner,
-                parts[1],
-                caller_env,
-                code.as_deref(),
-            )),
+        let outcome = match condition(heap, interner) {
+            Ok(true) => Some(eval_checked(heap, interner, body, caller_env, code)),
             Ok(false) => None,
             Err(signal) => Some(Err(signal)),
         };
@@ -1150,6 +1164,29 @@ pub fn for_form(
     };
     let seq = eval(heap, interner, parts[1], caller_env)?;
     let seq = force_if_promise(heap, interner, seq)?;
+    run_for(
+        heap,
+        interner,
+        caller_env,
+        sym,
+        seq,
+        (parts[2], None),
+        |heap, _, element| {
+            env::define(heap, caller_env, sym, element)
+                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))
+        },
+    )
+}
+
+fn run_for(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    sym: SymId,
+    seq: ValueId,
+    (body, imported): (ValueId, Option<&jit::Instruction>),
+    mut bind: impl FnMut(&mut Heap, &mut SymbolInterner, ValueId) -> Result<(), RSignal>,
+) -> EvalResult {
     let seq = factor_as_character(heap, interner, seq);
     enum IterationValues {
         Integers(Vec<i32>),
@@ -1163,7 +1200,12 @@ pub fn for_form(
             None,
         )
     } else {
-        let elements = sequence_elements(heap, seq)?;
+        let elements = sequence_elements(heap, seq).inspect_err(|_| {
+            // STARTFOR carries the actual loop call in its constant pool.
+            if imported.is_some() {
+                set_error_call(heap, interner, body);
+            }
+        })?;
         let roots = heap.eval.eval_roots.frame();
         for &value in &elements {
             roots.protect(value);
@@ -1171,12 +1213,16 @@ pub fn for_form(
         let len = elements.len();
         (IterationValues::References(elements), len, Some(roots))
     };
-    if len == 0 {
-        env::define(heap, caller_env, sym, ValueId::NIL)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
+    if len == 0 || imported.is_some() {
+        bind(heap, interner, ValueId::NIL)?;
     }
-    let code = jit::program(heap, interner, parts[2], parts[2], jit::Trigger::Loop);
-    let mut progress = if let (Some(code), IterationValues::Integers(values)) = (&code, &elements) {
+    let compiled = if imported.is_none() {
+        jit::program(heap, interner, body, body, jit::Trigger::Loop)
+    } else {
+        None
+    };
+    let code = imported.or(compiled.as_deref());
+    let mut progress = if let (Some(code), IterationValues::Integers(values)) = (code, &elements) {
         let progress = jit::run_integer_loop(code, heap, interner, caller_env, sym, values);
         if progress.completed != 0 {
             maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
@@ -1190,12 +1236,11 @@ pub fn for_form(
             IterationValues::Integers(values) => heap.alloc(RObject::Integer(vec![values[index]])),
             IterationValues::References(values) => values[index],
         };
-        env::define(heap, caller_env, sym, element)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
+        bind(heap, interner, element)?;
         heap.eval.loop_frames.push(caller_env);
         let outcome = match progress.interrupt.take() {
             Some(interrupt) => Err(interrupt),
-            None => eval_checked(heap, interner, parts[2], caller_env, code.as_deref()),
+            None => eval_checked(heap, interner, body, caller_env, code),
         };
         heap.eval.loop_frames.pop();
         maybe_collect_at_iteration_boundary(heap, &outcome);
@@ -1234,6 +1279,10 @@ pub fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, 
             let mut cursor = seq;
             while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
                 let (car, cdr) = (*car, *cdr);
+                // A cyclic pairlist cannot represent a finite sequence.
+                if out.len() >= heap.live_count() {
+                    return Err(EvalError::TypeError("invalid for() loop sequence").into());
+                }
                 out.push(car);
                 if cdr == ValueId::NIL {
                     break;

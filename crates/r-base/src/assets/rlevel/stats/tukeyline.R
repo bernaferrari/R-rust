@@ -1,23 +1,29 @@
-## GNU's line arrangement exactly — Tukey's resistant line: thirds by
-## rank order, median points of the outer thirds setting the slope, the
-## intercept the median residual, iterated refinement polishing both.
-line <- function(x, y) {
-    o <- order(x)
-    x <- x[o]
-    y <- y[o]
-    n <- length(x)
-    n1 <- max(1, (n + 1) %/% 3)
-    left <- 1:n1
-    right <- (n - n1 + 1):n
-    xl <- median(x[left])
-    yl <- median(y[left])
-    xr <- median(x[right])
-    yr <- median(y[right])
-    slope <- (yr - yl) / (xr - xl)
-    intercept <- median(y - slope * x)
-    cf <- c(intercept, slope)
-    ans <- list(coefficients = cf, residuals = y - intercept - slope * x, call = match.call())
-    class(ans) <- "tukeyline"
-    ans
-}
+#  File src/library/stats/R/tukeyline.R
+#  Part of the R package, https://www.R-project.org
+#
+#  Copyright (C) 1995-2017 The R Core Team
+#
+#  This program is free software; you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation; either version 2 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  A copy of the GNU General Public License is available at
+#  https://www.R-project.org/Licenses/
 
+line <- function(x, y = NULL, iter = 1)
+{
+    xy <- xy.coords(x, y, setLab = FALSE)
+    ok <- complete.cases(xy$x,xy$y)
+    Call <- sys.call()
+    structure(.Call(C_tukeyline, as.double(xy$x[ok]), as.double(xy$y[ok]),
+		    as.integer(iter), Call),
+	      class = "tukeyline")
+}
+residuals.tukeyline <- residuals.lm
+print.tukeyline <- print.lm

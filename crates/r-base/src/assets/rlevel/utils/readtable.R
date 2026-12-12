@@ -1,6 +1,4 @@
 # Adapted from GNU R src/library/utils/R/readtable.R, R Core Team (GPL-2.0-or-later).
-# The native scanner reads input in one pass, without C_readtablehead or
-# pushBack. Probe the same records with count.fields before scanning them.
 read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = ".",
     numerals = c("allow.loss", "warn.loss", "no.loss"), row.names,
     col.names, as.is = !stringsAsFactors, tryLogical = TRUE,
@@ -12,24 +10,37 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
 {
     if (missing(file) && !missing(text)) {
         file <- textConnection(text, encoding = "UTF-8")
+        encoding <- "UTF-8"
+        on.exit(close(file))
+    }
+    if (is.character(file)) {
+        file <- file(file, "rt", encoding = fileEncoding)
+        on.exit(close(file))
+    }
+    if (!inherits(file, "connection"))
+        stop("'file' must be a character string or connection")
+    if (!isOpen(file, "rt")) {
+        open(file, "rt")
         on.exit(close(file))
     }
     numerals <- match.arg(numerals)
-    lines <- readLines(file, skipNul = skipNul)
-    if (skip > 0L) lines <- lines[-seq_len(min(skip, length(lines)))]
-    # count.fields records NA for physical lines continued in quoted fields.
-    # Keep their line numbers so removing a header never splits a record.
+    if (skip > 0L) readLines(file, skip)
+    nprobe <- if (nrows < 0L) 5L else min(5L, header + nrows)
+    lines <- .External(C_readtablehead, file, nprobe, comment.char,
+                       blank.lines.skip, quote, sep, skipNul)
     probe <- textConnection(lines)
     counts <- tryCatch(count.fields(probe, sep = sep, quote = quote,
         blank.lines.skip = FALSE, comment.char = comment.char),
         finally = close(probe))
-    records <- which(!is.na(counts) & (counts > 0L | !blank.lines.skip))
+    # readtablehead joins quoted continuations into one logical record.
+    # Drop count.fields' physical-line placeholders before indexing lines.
+    counts <- counts[!is.na(counts)]
+    records <- which(counts > 0L | !blank.lines.skip)
     if (!length(records)) {
         if (missing(col.names)) stop("no lines available in input")
         rlabp <- FALSE
         cols <- length(col.names)
     } else {
-        nprobe <- if (nrows < 0L) 5L else min(5L, max(1L, header + nrows))
         widths <- counts[head(records, nprobe)]
         if (length(widths) > 1L && length(strip.white) != 1L)
             stop("invalid 'strip.white' length")
@@ -77,7 +88,8 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
     what[known] <- lapply(colClasses[known], do.call, list(0))
     what[colClasses %in% "NULL"] <- list(NULL)
     keep <- !vapply(what, is.null, NA)
-    data <- scan(text = lines, what = what, sep = sep, quote = quote,
+    if (length(lines)) pushBack(lines, file)
+    data <- scan(file = file, what = what, sep = sep, quote = quote,
         dec = dec, nmax = nrows, skip = 0, na.strings = na.strings,
         quiet = TRUE, fill = fill, strip.white = strip.white,
         blank.lines.skip = blank.lines.skip, multi.line = FALSE,

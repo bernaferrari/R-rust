@@ -3691,6 +3691,12 @@ fn call_primitive_cold(
                     ("stats", "ARMAtoMA") => {
                         stats_direct::arma_to_ma(heap, interner, &values, caller_env)
                     }
+                    ("stats", "tukeyline") => {
+                        stats_direct::tukeyline::fit(heap, interner, &values, caller_env)
+                    }
+                    ("stats", "DoubleCentre") => {
+                        stats_direct::double_centre(heap, interner, &values)
+                    }
                     ("stats", "isoreg") => stats_direct::isoreg(heap, interner, &values),
                     ("stats", "cutree") => {
                         stats_direct::cutree(heap, interner, &values, caller_env)
