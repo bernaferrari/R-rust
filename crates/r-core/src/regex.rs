@@ -5,6 +5,9 @@
 //! `^` `$` anchors, `|` alternation, and `()` grouping. Leftmost-match
 //! semantics exactly as POSIX requires for grep/regexpr.
 
+mod approx;
+pub use approx::ApproxPattern;
+
 /// One compiled pattern — the AST the matcher walks.
 #[derive(Debug, Clone)]
 pub(crate) enum Node {
@@ -281,7 +284,7 @@ pub fn expand_posix_classes(pattern: &str) -> String {
     for (name, expansion) in expansions {
         let token = format!("[:{}:]", name);
         while out.contains(&token) {
-            out = out.replacen(&token, expansion, 1);
+            out = out.replace(&token, expansion);
         }
     }
     out
@@ -637,11 +640,16 @@ impl PosixRegexError {
 /// repetition operators, TRE's `(?...)` extensions, and its approximate-
 /// repetition grammar) without building the matching automaton.
 pub fn validate_posix_ere(pattern: &str) -> Result<(), PosixRegexError> {
+    validate_bounded(pattern, i32::MAX).map(|_| ())
+}
+
+fn validate_bounded(pattern: &str, max_depth: i32) -> Result<bool, PosixRegexError> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut parser = TreSyntaxParser {
         chars: &chars,
         pos: 0,
         depth: 0,
+        max_depth,
         submatches: 0,
         max_backref: -1,
     };
@@ -652,13 +660,14 @@ pub fn validate_posix_ere(pattern: &str) -> Result<(), PosixRegexError> {
     if parser.max_backref > parser.submatches {
         return Err(PosixRegexError::Subreg);
     }
-    Ok(())
+    Ok(parser.max_backref > 0)
 }
 
 struct TreSyntaxParser<'a> {
     chars: &'a [char],
     pos: usize,
     depth: i32,
+    max_depth: i32,
     submatches: i32,
     max_backref: i32,
 }
@@ -692,6 +701,9 @@ impl TreSyntaxParser<'_> {
 
     fn parse_piece(&mut self) -> Result<(), PosixRegexError> {
         self.parse_atom()?;
+        // A chain of postfix operators can build a deeply nested expression
+        // without any parentheses, including in a capture-aware backend.
+        let mut quantifiers = 0usize;
         loop {
             match self.peek(0) {
                 Some('*' | '+' | '?') => {
@@ -711,6 +723,10 @@ impl TreSyntaxParser<'_> {
                     self.parse_bound()?;
                 }
                 _ => return Ok(()),
+            }
+            quantifiers += 1;
+            if quantifiers > self.max_depth as usize {
+                return Err(PosixRegexError::Space);
             }
         }
     }
@@ -742,6 +758,9 @@ impl TreSyntaxParser<'_> {
     }
 
     fn parse_group(&mut self) -> Result<(), PosixRegexError> {
+        if self.depth >= self.max_depth {
+            return Err(PosixRegexError::Space);
+        }
         debug_assert_eq!(self.peek(0), Some('('));
         if self.peek(1) != Some('?') {
             self.pos += 1;

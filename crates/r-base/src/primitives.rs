@@ -32,6 +32,7 @@ pub use attributes::{
 };
 
 mod bytecode;
+mod char_class;
 mod cholesky;
 mod rd;
 
@@ -233,13 +234,13 @@ mod strings;
 mod tools_text;
 use strings::gnu_boolean_scalar;
 pub use strings::{
-    abbreviate_primitive, approximate_substring_distance, case_transform_primitive,
-    char_expand_impl, charexpand_primitive, chartr_primitive, encoding_assign_primitive,
-    encoding_primitive, inttoutf8_primitive, make_names_primitive, make_names_texts, make_one_name,
-    make_one_name_allow, make_unique_primitive, nchar_primitive, paste_primitive,
-    rawtochar_primitive, startsendswith_primitive, strings_of_value, strsplit_primitive,
-    strwrap_primitive, substr_assign_primitive, transform_strings, trimws_primitive,
-    utf8toint_primitive, validutf8_primitive,
+    abbreviate_primitive, case_transform_primitive, char_expand_impl, charexpand_primitive,
+    chartr_primitive, encoding_assign_primitive, encoding_primitive, inttoutf8_primitive,
+    make_names_primitive, make_names_texts, make_one_name, make_one_name_allow,
+    make_unique_primitive, nchar_primitive, paste_primitive, rawtochar_primitive,
+    startsendswith_primitive, strings_of_value, strsplit_primitive, strwrap_primitive,
+    substr_assign_primitive, transform_strings, trimws_primitive, utf8toint_primitive,
+    validutf8_primitive,
 };
 use tools_text::tools_delim_match_native_adapter;
 
@@ -3475,6 +3476,7 @@ fn call_primitive_cold(
                     values.push(forced);
                 }
                 return match (registration.package, registration.symbol) {
+                    ("stats", "Cdist") => foreign::cdist(heap, interner, &values, caller_env),
                     ("stats", "Burg" | "acf") => {
                         for v in &mut values {
                             *v = r_core::prim::materialize_operand(heap, *v)?;
@@ -3742,6 +3744,9 @@ fn call_primitive_cold(
                     }
                     ("grDevices", "R_CreateAtVector") => {
                         foreign::grdevices_create_at_vector_native_adapter(heap, interner, &values)
+                    }
+                    ("utils", "charClass") if values.len() == 2 => {
+                        char_class::classify(heap, interner, values[0], values[1], caller_env)
                     }
                     ("utils", "objectSize") if values.len() == 1 => {
                         let bytes = heap

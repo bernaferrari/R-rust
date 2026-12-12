@@ -1476,6 +1476,14 @@ fn connection_external(heap: &Heap, value: ValueId) -> Option<ValueId> {
     heap.io.connection_table.get(index).copied().flatten()
 }
 
+pub(super) fn connection_cell(heap: &Heap, value: ValueId) -> Option<std::rc::Rc<ConnCell>> {
+    let external = connection_external(heap, value)?;
+    let RObject::External(cell) = heap.object(external)? else {
+        return None;
+    };
+    cell.clone().downcast().ok()
+}
+
 /// Scoped access to the connection state through the shared cell — the
 /// downcast reference is enough because RefCell provides the mutation.
 pub fn with_conn<R>(heap: &Heap, value: ValueId, f: impl FnOnce(&mut ConnState) -> R) -> Option<R> {
@@ -1884,9 +1892,9 @@ pub fn mem_compress_primitive(
 
 fn inflate_zlib_or_gzip(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
     let result = if input.starts_with(&[0x1f, 0x8b]) {
-        super::serialization::read_payload(Some(heap), flate2::read::GzDecoder::new(input))
+        super::serialization::read_payload(Some(heap), || flate2::read::GzDecoder::new(input))
     } else {
-        super::serialization::read_payload(Some(heap), flate2::read::ZlibDecoder::new(input))
+        super::serialization::read_payload(Some(heap), || flate2::read::ZlibDecoder::new(input))
     };
     result.map_err(|_| {
         EvalError::Condition(r#"internal error -3 in memDecompress(type = "gzip")"#.into())
@@ -1894,7 +1902,7 @@ fn inflate_zlib_or_gzip(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError>
 }
 
 fn inflate_bzip2_mem(heap: &Heap, input: &[u8]) -> Result<Vec<u8>, EvalError> {
-    super::serialization::read_payload(Some(heap), bzip2::read::BzDecoder::new(input)).map_err(
+    super::serialization::read_payload(Some(heap), || bzip2::read::BzDecoder::new(input)).map_err(
         |_| EvalError::Condition(r#"internal error -5 in memDecompress(type = "bzip2")"#.into()),
     )
 }

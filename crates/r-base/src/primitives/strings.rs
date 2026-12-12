@@ -2431,67 +2431,87 @@ pub fn make_one_name_allow(input: &str, allow_underscore: bool) -> String {
     name
 }
 
-/// make.unique(x) — GNU's deduplication exactly: the first occurrence
-/// keeps its name, repeats gain .1, .2, ... in order.
+/// GNU unique.c reserves every original spelling before assigning suffixes.
+/// Store the next suffix at the first occurrence, so a long run of the same
+/// row name never rescans earlier candidates.
 pub fn make_unique_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let inputs = match heap.object(operands[0]) {
-        Some(RObject::String(values)) => values.clone(),
-        _ => Vec::new(),
-    };
-    let texts: Vec<String> = inputs
-        .iter()
-        .map(|v| interner.string_text(*v).to_string())
-        .collect();
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let out: Vec<r_core::intern::InternedStr> = texts
-        .iter()
-        .map(|text| {
-            let count = seen.entry(text.clone()).or_insert(0);
-            let answer = if *count == 0 {
-                text.clone()
-            } else {
-                format!("{}.{}", text, count)
-            };
-            *count += 1;
-            interner.intern_string(&answer)
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
-}
+    use r_core::intern::{EncMark, InternedStr};
+    use std::collections::HashMap;
+    use std::io::Write;
 
-/// Approximate substring edit distance exactly as TRE's semantics: the
-/// pattern aligns against the best substring of the text — leading and
-/// trailing text outside the match is free. Classic DP with a zeroed
-/// first row.
-pub fn approximate_substring_distance(pattern: &str, text: &str) -> usize {
-    let p: Vec<char> = pattern.chars().collect();
-    let s: Vec<char> = text.chars().collect();
-    if p.is_empty() {
-        return 0;
-    }
-    if s.is_empty() {
-        return p.len();
-    }
-    let mut prev: Vec<usize> = (0..=p.len()).collect();
-    let mut best = prev[p.len()];
-    for row in 1..=s.len() {
-        let mut cur = vec![0usize; p.len() + 1];
-        for col in 1..=p.len() {
-            let cost = if p[col - 1] == s[row - 1] { 0 } else { 1 };
-            cur[col] = (prev[col] + 1)
-                .min(cur[col - 1] + 1)
-                .min(prev[col - 1] + cost);
+    let roots = heap.eval.eval_roots.frame();
+    let values = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
+    let Some(RObject::String(names)) = heap.object(values[0]) else {
+        return Err(EvalError::TypeError("'names' must be a character vector").into());
+    };
+    let sep = match heap.object(values[1]) {
+        Some(RObject::String(v)) if v.len() == 1 => v[0],
+        _ => return Err(EvalError::TypeError("'sep' must be a character string").into()),
+    };
+    let native = heap.io.native_encoding;
+    let translate = |interner: &SymbolInterner, id: InternedStr| {
+        let bytes = interner.string_bytes(id);
+        let bytes = if bytes == b"\0NA" { b"NA" } else { bytes };
+        native_encoding::translate_char_to_native(bytes, interner.enc_mark(id), native)
+            .map_err(EvalError::TypeError)
+    };
+    let sep = translate(interner, sep)?;
+    let too_large = |_| EvalError::TypeError("allocation is too large");
+    heap.check_allocation(names.len(), 8 + size_of::<(InternedStr, usize)>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(names.len()).map_err(too_large)?;
+    let mut next = HashMap::new();
+    next.try_reserve(names.len()).map_err(too_large)?;
+    // Keep NA distinct from the literal "NA". For non-ASCII comparisons
+    // normalize to native bytes, retaining the input handle on first use.
+    let key = |interner: &mut SymbolInterner, id: InternedStr| -> Result<_, EvalError> {
+        if interner.enc_mark(id) == EncMark::Unknown {
+            Ok(id)
+        } else {
+            let bytes = translate(interner, id)?;
+            Ok(native_encoding::intern_native_copyback(interner, &bytes))
         }
-        best = best.min(cur[p.len()]);
-        prev = cur;
+    };
+    for &id in names {
+        next.insert(key(interner, id)?, 0usize);
     }
-    best
+    for (i, &id) in names.iter().enumerate() {
+        if i.is_multiple_of(16384) {
+            heap.check_numerical_limits()?;
+        }
+        let base = key(interner, id)?;
+        let mut suffix = next[&base];
+        if suffix == 0 {
+            next.insert(base, 1);
+            out.push(id);
+            continue;
+        }
+        let mut bytes = translate(interner, id)?;
+        let reserve = sep.len().saturating_add(20);
+        heap.check_allocation(bytes.len().saturating_add(reserve), 1)?;
+        bytes.try_reserve_exact(reserve).map_err(too_large)?;
+        bytes.extend_from_slice(&sep);
+        let prefix = bytes.len();
+        loop {
+            bytes.truncate(prefix);
+            write!(&mut bytes, "{suffix}")
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            suffix += 1;
+            let candidate = native_encoding::intern_native_copyback(interner, &bytes);
+            if let std::collections::hash_map::Entry::Vacant(slot) = next.entry(candidate) {
+                slot.insert(1);
+                next.insert(base, suffix);
+                out.push(candidate);
+                break;
+            }
+        }
+    }
+    Ok(heap.alloc(RObject::String(out)))
 }
 
 /// GNU's char.expand engine exactly: exact matches answer first, then

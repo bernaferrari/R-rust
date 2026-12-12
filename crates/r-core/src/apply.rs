@@ -533,11 +533,15 @@ pub fn resolve_apply_function(
     }
 }
 
-/// GNU's lapply and vapply wrappers convert objects through as.list before
-/// extracting elements. A method can change the length, names and values.
+/// GNU's apply wrappers convert objects and non-vector inputs through
+/// as.list before iteration. Calls and pairlists carry names on their nodes.
 /// Keep the lazy extraction plan for ordinary vectors.
 pub fn apply_input(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -> EvalResult {
-    if crate::attrib::get_attrib(heap, interner, x, "class").is_none() {
+    if !matches!(
+        heap.object(x),
+        Some(RObject::Language { .. } | RObject::Pairlist { .. })
+    ) && crate::attrib::get_attrib(heap, interner, x, "class").is_none()
+    {
         return Ok(x);
     }
 

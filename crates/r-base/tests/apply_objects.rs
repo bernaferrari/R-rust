@@ -64,3 +64,20 @@ cat("hist|",paste(h$counts,collapse=","),"|",paste(h$breaks,collapse=","),"\n",s
 "#
     );
 }
+
+#[test]
+fn apply_converts_language_and_pairlist_inputs_with_tags() {
+    Session::new()
+        .eval_script(
+            r#"
+call <- quote(f(x, arg = `a b`))
+parts <- as.list(call)
+stopifnot(identical(vapply(call, as.character, ""), vapply(parts, as.character, "")),
+          identical(sapply(call, as.character), sapply(parts, as.character)),
+          identical(lapply(call, identity), parts))
+p <- pairlist(x = 1L, y = 2L)
+stopifnot(identical(vapply(p, identity, 1L), c(x = 1L, y = 2L)))
+"#,
+        )
+        .expect("apply converts language and pairlist inputs with tags");
+}

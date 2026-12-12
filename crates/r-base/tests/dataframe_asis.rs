@@ -48,3 +48,30 @@ shownames('check-false', data.frame(1:5, check.names=FALSE))
         )
     );
 }
+
+#[test]
+fn as_is_preserves_column_labels_in_constructor_and_rbind() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- setNames(1:10, letters[1:10])
+df <- data.frame(x=I(x))
+stopifnot(identical(names(df$x), names(x)),
+          identical(rownames(df), names(x)),
+          identical(names(as.data.frame(I(x))[[1L]]), names(x)),
+          is.null(names(data.frame(x=x)$x)))
+df2 <- rbind(df, df[7:8,,drop=FALSE])
+stopifnot(identical(names(df2$x), c(names(x), names(x)[7:8])))
+df$y <- I(x)
+stopifnot(is.null(names(df$y)))
+m <- matrix(1:10, 5, 2, dimnames=list(letters[1:5],c("i","ii")))
+for (cl in c("AsIs","model.matrix")) {
+    class(m) <- cl
+    d <- data.frame(x=m)
+    stopifnot(identical(names(d), "x"), identical(rownames(d), rownames(m)),
+              identical(rownames(rbind(d,d)$x), rep(rownames(m), 2)))
+}
+"#,
+        )
+        .expect("as is preserves column labels in constructor and rbind");
+}

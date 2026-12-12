@@ -107,6 +107,20 @@ pub(super) fn probe_primitive_methods(
         return Ok(finish(None));
     }
 
+    // Unlike lazy internal generics, c evaluates all its arguments before
+    // method selection. Keep their expressions and cached values available
+    // for both NextMethod and default concatenation.
+    if generic == "c" {
+        for (index, &(cell, _)) in promised_cells.iter().enumerate().skip(1) {
+            if cell == ValueId::MISSING {
+                return Err(
+                    EvalError::Condition(format!("argument {} is empty", index + 1)).into(),
+                );
+            }
+            force_if_promise(heap, interner, cell)?;
+        }
+    }
+
     let apply = |heap: &mut Heap,
                  interner: &mut SymbolInterner,
                  method: ValueId,
@@ -122,7 +136,7 @@ pub(super) fn probe_primitive_methods(
         heap.eval
             .s3_dispatch
             .push((generic.to_string(), object, remaining));
-        let result = if primitive.is_some() {
+        let result = if primitive.is_some() || generic == "c" {
             apply_primitive_method(
                 heap,
                 interner,
@@ -1511,20 +1525,20 @@ pub fn usemethod_primitive(
     .into())
 }
 
-/// Primitive extraction fallback for an exhausted `[`/`[[` NextMethod
+/// Primitive fallback for an exhausted concatenation or extraction NextMethod
 /// walk. GNU's internal generic has no `[.default` closure: once the class
 /// methods are exhausted, control returns to the primitive's own extraction
 /// code with the method invocation's original argument lattice. Rebuild
 /// that lattice from the active method frame, replacing only the object
 /// with a class-stripped pre-forced promise so the recursive primitive call
 /// cannot redispatch into the same S3 lattice.
-fn nextmethod_primitive_extraction(
+fn nextmethod_primitive_fallback(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     generic: &str,
     caller_env: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
-    if !matches!(generic, "[" | "[[" | "[<-" | "[[<-" | "$" | "$<-") {
+    if !matches!(generic, "c" | "[" | "[[" | "[<-" | "[[<-" | "$" | "$<-") {
         return Ok(None);
     }
     let method_context = heap
@@ -1549,6 +1563,9 @@ fn nextmethod_primitive_extraction(
     };
     let roots = heap.eval.eval_roots.frame();
     roots.protect(supplied);
+    if generic == "c" {
+        return concat_primitive_inner(heap, interner, supplied, caller_env).map(Some);
+    }
     let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = supplied;
     for _ in 0..100_000 {
@@ -2615,7 +2632,7 @@ pub fn nextmethod_primitive(
             return result;
         }
     }
-    if let Some(result) = nextmethod_primitive_extraction(heap, interner, &generic, method_env)? {
+    if let Some(result) = nextmethod_primitive_fallback(heap, interner, &generic, method_env)? {
         return Ok(result);
     }
     Err(EvalError::Condition("no method to invoke with NextMethod".to_string()).into())

@@ -1306,6 +1306,8 @@ enum Item {
 }
 
 struct Reader<'a> {
+    // Includes buffers for enclosing lists until their heap slots exist.
+    pending_bytes: usize,
     string_expansion_remaining: usize,
     bytes: &'a [u8],
     pos: usize,
@@ -1330,24 +1332,51 @@ impl<'a> Reader<'a> {
 
     /// One whitespace-delimited word exactly as GNU's InWord: leading
     /// whitespace skips, the terminating whitespace byte is consumed.
-    fn in_word(&mut self) -> Option<String> {
-        let ascii = matches!(self.format, WireFormat::Ascii | WireFormat::AsciiHex);
-        if !ascii {
+    fn in_word(&mut self) -> Option<&'a str> {
+        if !matches!(self.format, WireFormat::Ascii | WireFormat::AsciiHex) {
             return None;
         }
-        let mut c = self.in_char()?;
-        while c.is_ascii_whitespace() {
-            c = self.in_char()?;
+        while self.bytes.get(self.pos)?.is_ascii_whitespace() {
+            self.pos += 1;
         }
-        let mut word = Vec::new();
-        while !c.is_ascii_whitespace() {
-            word.push(c);
-            c = match self.in_char() {
-                Some(c) => c,
-                None => break,
-            };
+        let start = self.pos;
+        while self
+            .bytes
+            .get(self.pos)
+            .is_some_and(|b| !b.is_ascii_whitespace())
+        {
+            self.pos += 1;
         }
-        String::from_utf8(word).ok()
+        let word = self.bytes.get(start..self.pos)?;
+        self.pos += usize::from(self.pos < self.bytes.len());
+        std::str::from_utf8(word).ok()
+    }
+
+    /// A vector cannot contain more elements than the remaining wire data
+    /// can encode. Admit both the new payload and its unfinished containers
+    /// before reserving. Children can allocate while a parent is still local.
+    fn vector<T>(
+        &mut self,
+        heap: &Heap,
+        len: usize,
+        binary_width: usize,
+        payload_width: usize,
+    ) -> Option<Vec<T>> {
+        let min_width = match self.format {
+            WireFormat::Binary | WireFormat::Xdr => binary_width,
+            WireFormat::Ascii | WireFormat::AsciiHex => 1,
+        };
+        if len > self.bytes.len().checked_sub(self.pos)? / min_width {
+            return None;
+        }
+        let requested = self
+            .pending_bytes
+            .checked_add(len.checked_mul(payload_width)?)?;
+        heap.check_allocation(requested, 1).ok()?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(len).ok()?;
+        self.pending_bytes = requested;
+        Some(values)
     }
 
     fn in_int(&mut self) -> Option<i32> {
@@ -1387,7 +1416,7 @@ impl<'a> Reader<'a> {
         match self.format {
             WireFormat::Ascii | WireFormat::AsciiHex => {
                 let word = self.in_word()?;
-                parse_real_token(&word)
+                parse_real_token(word)
             }
             WireFormat::Binary => {
                 let slice = self.in_bytes(8)?;
@@ -1414,7 +1443,12 @@ impl<'a> Reader<'a> {
                 while matches!(self.bytes.get(self.pos), Some(b) if b.is_ascii_whitespace()) {
                     self.pos += 1;
                 }
-                let mut out = Vec::with_capacity(length);
+                // Escapes can only shrink the encoded string.
+                if length > self.bytes.len().checked_sub(self.pos)? {
+                    return None;
+                }
+                let mut out = Vec::new();
+                out.try_reserve_exact(length).ok()?;
                 while out.len() < length {
                     let c = self.in_char()?;
                     if c != b'\\' {
@@ -1655,6 +1689,7 @@ fn read_item_with_flags(
     }
     // The non-chain lattice exactly as GNU's ReadItem_Recursive default
     // branch — content first, attributes after.
+    let enclosing_bytes = reader.pending_bytes;
     let item: Item;
     let mut allocated: Option<ValueId> = None;
     match type_num {
@@ -1708,6 +1743,8 @@ fn read_item_with_flags(
                 let interned = interner.intern_string("\0NA");
                 return Some(Item::Char(interned));
             }
+            heap.check_allocation(reader.pending_bytes.checked_add(length as usize)?, 1)
+                .ok()?;
             let bytes = reader.in_string(length as usize)?;
             let mark = if levs & UTF8_MASK != 0 {
                 EncMark::Utf8
@@ -1723,7 +1760,7 @@ fn read_item_with_flags(
         }
         LGLSXP | INTSXP => {
             let len = read_length(reader)?;
-            let mut items = Vec::with_capacity(len.min(1 << 22));
+            let mut items = reader.vector(heap, len, 4, 4)?;
             for _ in 0..len {
                 items.push(reader.in_int()?);
             }
@@ -1738,7 +1775,7 @@ fn read_item_with_flags(
         }
         REALSXP => {
             let len = read_length(reader)?;
-            let mut items = Vec::with_capacity(len.min(1 << 22));
+            let mut items = reader.vector(heap, len, 8, 8)?;
             for _ in 0..len {
                 items.push(reader.in_real()?);
             }
@@ -1748,7 +1785,7 @@ fn read_item_with_flags(
         }
         CPLXSXP => {
             let len = read_length(reader)?;
-            let mut items = Vec::with_capacity(len.min(1 << 22));
+            let mut items = reader.vector(heap, len, 16, 16)?;
             for _ in 0..len {
                 let r = reader.in_real()?;
                 let i = reader.in_real()?;
@@ -1760,7 +1797,7 @@ fn read_item_with_flags(
         }
         STRSXP => {
             let len = read_length(reader)?;
-            let mut items = Vec::with_capacity(len.min(1 << 22));
+            let mut items = reader.vector(heap, len, 4, 8)?;
             for _ in 0..len {
                 match read_item(heap, interner, reader, default_env, prim_lookup)? {
                     Item::Char(text) => items.push(text),
@@ -1773,7 +1810,7 @@ fn read_item_with_flags(
         }
         VECSXP | EXPRSXP => {
             let len = read_length(reader)?;
-            let mut items = Vec::with_capacity(len.min(1 << 22));
+            let mut items = reader.vector(heap, len, 4, 8)?;
             for _ in 0..len {
                 items.push(read_object_item(
                     heap,
@@ -1794,12 +1831,12 @@ fn read_item_with_flags(
         }
         RAWSXP => {
             let len = read_length(reader)?;
-            let mut items = Vec::with_capacity(len.min(1 << 22));
+            let mut items = reader.vector(heap, len, 1, 1)?;
             match reader.format {
                 WireFormat::Ascii | WireFormat::AsciiHex => {
                     for _ in 0..len {
                         let word = reader.in_word()?;
-                        let value = u32::from_str_radix(&word, 16).ok()?;
+                        let value = u32::from_str_radix(word, 16).ok()?;
                         if value > 255 {
                             return None;
                         }
@@ -1831,6 +1868,7 @@ fn read_item_with_flags(
         }
         _ => return None,
     }
+    reader.pending_bytes = enclosing_bytes;
     // Attributes follow content exactly as GNU's arrangement — CHARSXP
     // returned early above, pairlists never reach here.
     if hasattr {
@@ -2141,13 +2179,15 @@ fn read_string_vec_items(
     if len < 1 {
         return None;
     }
-    let mut values = Vec::with_capacity(len as usize);
+    let enclosing_bytes = reader.pending_bytes;
+    let mut values = reader.vector(heap, len as usize, 4, std::mem::size_of::<String>())?;
     for _ in 0..len {
         match read_item(heap, interner, reader, default_env, prim_lookup)? {
             Item::Char(text) => values.push(interner.string_text(text).to_string()),
             Item::Object(_) => return None,
         }
     }
+    reader.pending_bytes = enclosing_bytes;
     Some(values)
 }
 
@@ -2255,6 +2295,7 @@ pub fn decode_rds_with_persistent_resolver(
         _ => return None,
     };
     let mut reader = Reader {
+        pending_bytes: 0,
         // Native callers also need a finite limit for deferred string vectors.
         string_expansion_remaining: heap.limits.memory_cap_bytes.map_or(1 << 20, |cap| {
             (cap.saturating_sub(heap.payload_bytes()) / 64).min(1 << 20)
@@ -2444,6 +2485,50 @@ mod tests {
     }
 
     #[test]
+    fn nested_vector_capacity_includes_unpublished_parent_and_allows_retry() {
+        let mut heap = Heap::new();
+        let mut strings = SymbolInterner::new();
+        let child = heap.alloc(RObject::Integer(vec![42]));
+        let parent = heap.alloc(RObject::List(vec![child]));
+        for format in [WireFormat::Xdr, WireFormat::Binary, WireFormat::Ascii] {
+            let bytes = encode_rds(&heap, &strings, parent, format, 3, &|_| None);
+            let before = heap.payload_bytes();
+            heap.limits.memory_cap_bytes = Some(before + 11);
+            assert!(decode_rds(&mut heap, &mut strings, &bytes, ValueId::NIL, &|_| None).is_none());
+            assert_eq!(heap.payload_bytes(), before);
+            assert!(!heap.limits.memory_cap_tripped);
+            heap.limits.memory_cap_bytes = Some(before + 12);
+            let (_, consumed) =
+                decode_rds(&mut heap, &mut strings, &bytes, ValueId::NIL, &|_| None).unwrap();
+            assert_eq!(consumed, bytes.len());
+            assert_eq!(heap.payload_bytes(), before + 12);
+        }
+    }
+
+    #[test]
+    fn truncated_wire_lengths_are_rejected_before_reservation() {
+        let mut heap = Heap::new();
+        let mut strings = SymbolInterner::new();
+        for input in [
+            "A\n2\n263936\n197888\n9\n2147483647\na",
+            "A\n2\n263936\n197888\n249\n0\n2147483647\n",
+            "A\n2\n263936\n197888\n15\n2147483647\n",
+        ] {
+            assert!(
+                decode_rds(
+                    &mut heap,
+                    &mut strings,
+                    input.as_bytes(),
+                    ValueId::NIL,
+                    &|_| None
+                )
+                .is_none()
+            );
+            assert_eq!(heap.live_count(), 0);
+        }
+    }
+
+    #[test]
     fn xdr_long_lengths_use_two_32_bit_words() {
         let heap = Heap::new();
         let interner = SymbolInterner::new();
@@ -2451,6 +2536,7 @@ mod tests {
             let bytes = [u32::MAX, high, low].map(u32::to_be_bytes).concat();
             let length = usize::try_from((u64::from(high) << 32) | u64::from(low)).ok();
             let mut reader = Reader {
+                pending_bytes: 0,
                 string_expansion_remaining: 0,
                 bytes: &bytes,
                 pos: 0,

@@ -19,9 +19,17 @@ pub fn concat_primitive(
         return Err(EvalError::Condition("argument 1 is empty".into()).into());
     }
     let (first, args) = prepare_first_operand(heap, interner, args, caller_env)?;
-    if let Some(result) = try_method_dispatch(heap, interner, "c", args, caller_env)? {
-        return Ok(result);
-    }
+    let roots = heap.eval.eval_roots.frame();
+    let args = if get_attrib(heap, interner, first, "class").is_some() {
+        let probe = dispatch_or_eval_probe(heap, interner, "c", args, caller_env)?;
+        if let Some(result) = probe.dispatched {
+            return Ok(result);
+        }
+        probe.promised_args
+    } else {
+        args
+    };
+    roots.protect(args);
     let result = concat_primitive_inner(heap, interner, args, caller_env)?;
     if first != ValueId::NIL {
         if is_posixct_classed(heap, interner, first) && !is_posixct_classed(heap, interner, result)
@@ -373,21 +381,14 @@ pub fn concat_primitive_inner(
         }
     }
     fn complexes_of(flat: &Flat) -> Vec<r_core::object::RComplex> {
-        use r_core::object::{NA_REAL_BITS, RComplex};
+        use r_core::object::RComplex;
         match flat {
             Flat::Complex(v) => v.clone(),
+            // Real, integer and logical missing values contribute NA + 0i.
+            // Only an existing complex input can supply a missing imaginary part.
             _ => reals_of(flat)
-                .iter()
-                .map(|&r| {
-                    if r.to_bits() == NA_REAL_BITS {
-                        RComplex {
-                            r: f64::from_bits(NA_REAL_BITS),
-                            i: f64::from_bits(NA_REAL_BITS),
-                        }
-                    } else {
-                        RComplex { r, i: 0.0 }
-                    }
-                })
+                .into_iter()
+                .map(|r| RComplex { r, i: 0.0 })
                 .collect(),
         }
     }
@@ -1934,7 +1935,16 @@ pub fn rep_dispatch(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let result = rep_dispatch_inner(heap, interner, args, caller_env)?;
+    // A rep method owns the complete result. Applying the default
+    // length.out or names logic to it again can flatten classed lists
+    // (notably POSIXlt) and discard attributes supplied by the method.
+    let probe = dispatch_or_eval_probe(heap, interner, "rep", args, caller_env)?;
+    if let Some(result) = probe.dispatched {
+        return Ok(result);
+    }
+    let roots = heap.eval.eval_roots.frame();
+    let args = roots.protect(probe.promised_args);
+    let result = roots.protect(rep_dispatch_inner(heap, interner, args, caller_env)?);
     // length.out truncates or recycles the repetition exactly as GNU.
     let mut length_out: Option<usize> = None;
     let mut times_hint: usize = 1;
@@ -2139,12 +2149,10 @@ pub fn rep_dispatch_inner(
 ) -> EvalResult {
     let mut positional: Vec<ValueId> = Vec::new();
     let mut named: Vec<(String, ValueId)> = Vec::new();
-    let mut ordered: Vec<ValueId> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
-        ordered.push(value);
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
                 named.push((interner.symbol_name(*name).to_string(), value));
@@ -2155,18 +2163,6 @@ pub fn rep_dispatch_inner(
             break;
         }
         cursor = cdr;
-    }
-    // GNU's internal genericity exactly as do_rep arranges: a classed
-    // first argument dispatches `rep.<class>` when the method resolves —
-    // the POSIXlt lattice repeating through its component method rather
-    // than flattening into the underlying list — unclassed objects and
-    // methodless classes falling through to the primitive repetition.
-    // The strict arguments evaluate once above exactly as GNU's single
-    // evaluation arranges.
-    if let Some(result) = crate::primitives::try_method_dispatch_evaluated(
-        heap, interner, "rep", args, &ordered, caller_env,
-    )? {
-        return Ok(result);
     }
     // GNU's argument matching exactly as the closure lattice arranges:
     // exact tags win first, then a tag that prefixes exactly one formal

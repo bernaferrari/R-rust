@@ -108,17 +108,3 @@ resid <- residuals
             call. = FALSE, domain = NA)
     }
 }
-
-# GNU's .getXlevels exactly as the factor-levels extraction arranges.
-.getXlevels <- function(Terms, m) {
-    xvars <- as.character(attr(Terms, "variables"))[-1L]
-    if ((yvar <- attr(Terms, "response")) > 0)
-        xvars <- xvars[-yvar]
-    xlev <- lapply(m[xvars], function(x)
-        if (is.factor(x)) levels(x)
-        else if (is.character(x)) levels(as.factor(x)))
-    xlev[!vapply(xlev, is.null, NA)]
-}
-
-deparse2 <- function(x) paste(deparse(x, width.cutoff = 500L, backtick = !is.symbol(x) && is.language(x)), collapse = " ")
-

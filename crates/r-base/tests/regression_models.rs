@@ -52,3 +52,27 @@ fn classed_column_length_and_recycling_follow_methods() {
         stopifnot(length(d$x)==2, length(unclass(d$x))==3)
     "#).unwrap();
 }
+
+#[test]
+fn factor_subsetting_preserves_model_contrasts_until_refactoring() {
+    Session::new()
+        .eval_script(
+            r#"
+rate <- gl(2, 10, labels=c("Lo", "Hi"))
+additive <- C(gl(4, 1, length=20, labels=paste("d", 1:4, sep=".")), "contr.sum")
+stopifnot(identical(attr(additive[1:8], "contrasts"), "contr.sum"),
+          is.null(attr(additive[1:2, drop=TRUE], "contrasts")),
+          identical(attr(model.frame(~rate*additive)$additive, "contrasts"), "contr.sum"))
+X <- model.matrix(~ rate * additive)
+stopifnot(identical(attr(X, "contrasts")$additive, "contr.sum"),
+          identical(colnames(X)[3:5], paste0("additive", 1:3)),
+          identical(unname(X[1:4,3:5]), unname(contr.sum(4))))
+f <- factor(c("a","b","c",NA))
+m <- contr.sum(3)
+contrasts(f) <- m
+stopifnot(identical(attr(f[c(3,1,4)], "contrasts"), attr(f, "contrasts")),
+          identical(attr(f[[1]],"contrasts"),attr(f,"contrasts")))
+"#,
+        )
+        .unwrap();
+}

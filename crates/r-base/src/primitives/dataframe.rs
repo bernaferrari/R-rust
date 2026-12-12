@@ -480,49 +480,45 @@ pub fn data_frame_primitive(
             && !is_frame
         {
             let classes = string_vec(heap, interner, class_id);
-            if !classes.iter().any(|c| c == "AsIs") {
-                for cls in &classes {
-                    let method_sym = interner.intern_symbol(&format!("as.data.frame.{cls}"));
-                    if let Some((method, _)) =
-                        dispatch::resolve_s3_method(heap, interner, caller_env, method_sym)?
-                    {
-                        {
-                            let opt_sym = interner.intern_symbol("optional");
-                            let opt_tag = heap.alloc(RObject::Symbol {
-                                name: opt_sym,
-                                value: ValueId::NIL,
-                                internal: ValueId::NIL,
-                            });
-                            let opt_val = heap.alloc(RObject::Logical(vec![1]));
-                            let opt_node = heap.alloc(RObject::Pairlist {
-                                car: opt_val,
-                                cdr: ValueId::NIL,
-                                tag: opt_tag,
-                            });
-                            let arg_node = heap.alloc(RObject::Pairlist {
-                                car: value,
-                                cdr: opt_node,
-                                tag: ValueId::NIL,
-                            });
-                            let coerced = dispatch::s3_apply_args_named(
-                                heap,
-                                interner,
-                                method,
-                                arg_node,
-                                caller_env,
-                                Some(method_sym),
-                            )?;
-                            value = force_if_promise(heap, interner, coerced)?;
-                            roots.protect(value);
-                            class = get_attrib(heap, interner, value, "class");
-                            is_frame = class.is_some_and(|id| {
-                                string_vec(heap, interner, id)
-                                    .iter()
-                                    .any(|name| name == "data.frame")
-                            });
-                            break;
-                        }
-                    }
+            for cls in &classes {
+                let method_sym = interner.intern_symbol(&format!("as.data.frame.{cls}"));
+                if let Some((method, _)) =
+                    dispatch::resolve_s3_method(heap, interner, caller_env, method_sym)?
+                {
+                    let opt_sym = interner.intern_symbol("optional");
+                    let opt_tag = heap.alloc(RObject::Symbol {
+                        name: opt_sym,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    });
+                    let opt_val = heap.alloc(RObject::Logical(vec![1]));
+                    let opt_node = heap.alloc(RObject::Pairlist {
+                        car: opt_val,
+                        cdr: ValueId::NIL,
+                        tag: opt_tag,
+                    });
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: value,
+                        cdr: opt_node,
+                        tag: ValueId::NIL,
+                    });
+                    let coerced = dispatch::s3_apply_args_named(
+                        heap,
+                        interner,
+                        method,
+                        arg_node,
+                        caller_env,
+                        Some(method_sym),
+                    )?;
+                    value = force_if_promise(heap, interner, coerced)?;
+                    roots.protect(value);
+                    class = get_attrib(heap, interner, value, "class");
+                    is_frame = class.is_some_and(|id| {
+                        string_vec(heap, interner, id)
+                            .iter()
+                            .any(|name| name == "data.frame")
+                    });
+                    break;
                 }
             }
         }
@@ -942,7 +938,17 @@ pub fn data_frame_primitive(
         inherited
     };
     for (column, n) in columns.iter_mut().zip(rows) {
-        let _ = n;
+        // as.data.frame.AsIs deliberately keeps vector names. Ordinary
+        // replacement still strips atomic names, including on I(x).
+        if n == nrows
+            && get_attrib(heap, interner, *column, "class").is_some_and(|id| {
+                string_vec(heap, interner, id)
+                    .iter()
+                    .any(|class| class == "AsIs")
+            })
+        {
+            continue;
+        }
         *column = prepare_df_column(heap, interner, *column, nrows, caller_env)?;
         roots.protect(*column);
     }

@@ -274,24 +274,12 @@ pub fn subset_primitive(
     // GNU's default vector subset transfers only names and srcrefs; class
     // does not ride ordinary extraction. The migration slice still owns the
     // factor method's native fallback (GNU keeps it in the `[.factor`
-    // closure): levels and class ride that subset, and an explicit
+    // closure): contrasts, levels and class ride that subset, and an explicit
     // drop=TRUE re-factors away unused levels.
     if result != ValueId::NIL && is_factor(heap, interner, prepared_source) {
-        if let Some(levels) = get_attrib(heap, interner, prepared_source, "levels")
-            && get_attrib(heap, interner, result, "levels").is_none()
-        {
-            result = copy_with_attrib(heap, interner, result, "levels", levels)
-                .map_err(RSignal::from)?;
-        }
-        if let Some(cls) = get_attrib(heap, interner, prepared_source, "class")
-            && get_attrib(heap, interner, result, "class").is_none()
-        {
-            result =
-                copy_with_attrib(heap, interner, result, "class", cls).map_err(RSignal::from)?;
-        }
+        result = finish_factor_extraction(heap, interner, prepared_source, result)?;
         if prepared.drop_supplied
             && prepared.drop
-            && is_factor(heap, interner, prepared_source)
             && get_attrib(heap, interner, prepared_source, "dim").is_none()
         {
             return droplevels_impl(heap, interner, result);
@@ -1270,24 +1258,30 @@ fn is_compact_row_names(names: &[i32]) -> bool {
 /// duplicates number from one in order of occurrence, avoiding both the
 /// already emitted names and the original vector exactly as make.unique.
 fn make_unique_names(names: &[String]) -> Vec<String> {
-    let original: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The fixed dot separator makes suffixes unambiguous: generated
+    // labels with different bases cannot collide. Remember the next
+    // suffix per base and reserve every original, including later labels.
+    let mut next = std::collections::HashMap::new();
+    for name in names {
+        next.insert(name.as_str(), 0usize);
+    }
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let mut answer = name.clone();
-        if seen.contains(name) {
-            let mut index = 1usize;
+        let mut index = next[name.as_str()];
+        if index == 0 {
+            out.push(name.clone());
+            index = 1;
+        } else {
             loop {
-                let candidate = format!("{}.{}", name, index);
-                if !seen.contains(&candidate) && !original.contains(candidate.as_str()) {
-                    answer = candidate;
+                let candidate = format!("{name}.{index}");
+                index += 1;
+                if !next.contains_key(candidate.as_str()) {
+                    out.push(candidate);
                     break;
                 }
-                index += 1;
             }
         }
-        seen.insert(answer.clone());
-        out.push(answer);
+        next.insert(name.as_str(), index);
     }
     out
 }
@@ -1352,15 +1346,7 @@ pub fn matrix_subset(
             _ => object,
         };
         let subsetted = subset_impl(heap, interner, bare, index)?;
-        let mut result = subsetted;
-        if let Some(levels) = get_attrib(heap, interner, object, "levels") {
-            result = copy_with_attrib(heap, interner, result, "levels", levels)
-                .map_err(RSignal::from)?;
-        }
-        if let Some(class) = get_attrib(heap, interner, object, "class") {
-            result =
-                copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
-        }
+        let result = finish_factor_extraction(heap, interner, object, subsetted)?;
         if drop_levels {
             return droplevels_impl(heap, interner, result);
         }
@@ -2944,10 +2930,8 @@ fn extract_array_indexed(
     extract_element_at(heap, source, offset)
 }
 
-/// The base `[[.factor` method's fallback-visible surface: ordinary `[[`
-/// extraction produces the scalar payload, then contrasts, levels and the
-/// original class vector ride the scalar exactly as the R-level method
-/// reinstalls them after NextMethod.
+/// Both `[.factor` and `[[.factor` restore contrasts, levels and class
+/// after subsetting. Explicit drop = TRUE refactors the result afterward.
 fn finish_factor_extraction(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2958,16 +2942,13 @@ fn finish_factor_extraction(
         return Ok(result);
     }
     let mut result = result;
-    if let Some(contrasts) = get_attrib(heap, interner, source, "contrasts") {
-        result = copy_with_attrib(heap, interner, result, "contrasts", contrasts)
-            .map_err(RSignal::from)?;
-    }
-    if let Some(levels) = get_attrib(heap, interner, source, "levels") {
-        result =
-            copy_with_attrib(heap, interner, result, "levels", levels).map_err(RSignal::from)?;
-    }
-    if let Some(class) = get_attrib(heap, interner, source, "class") {
-        result = copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
+    for name in ["contrasts", "levels", "class"] {
+        if let Some(value) = get_attrib(heap, interner, source, name)
+            && get_attrib(heap, interner, result, name) != Some(value)
+        {
+            result =
+                copy_with_attrib(heap, interner, result, name, value).map_err(RSignal::from)?;
+        }
     }
     Ok(result)
 }
@@ -3368,4 +3349,16 @@ pub fn coordinate_positions(
         positions.push(if row_na { usize::MAX } else { linear });
     }
     Ok(Some(positions))
+}
+
+#[cfg(test)]
+mod unique_name_tests {
+    #[test]
+    fn future_labels_are_reserved_across_duplicate_runs() {
+        let input = ["a", "a", "a.1", "a", "a.1", "a.2", "a", "a.1.1"];
+        assert_eq!(
+            super::make_unique_names(&input.map(str::to_owned)),
+            ["a", "a.3", "a.1", "a.4", "a.1.2", "a.2", "a.5", "a.1.1"]
+        );
+    }
 }

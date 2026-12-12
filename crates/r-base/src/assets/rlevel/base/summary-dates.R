@@ -31,6 +31,9 @@ summary.POSIXct <- function(object, digits = 15L, ...)
              cl = c("summaryDefault", oldClass(object)))
 }
 
+summary.POSIXlt <- function(object, digits = 15, ...)
+    summary(as.POSIXct(object), digits = digits, ...)
+
 summary.difftime <-
 function(object, digits = getOption("digits"), ...)
 {

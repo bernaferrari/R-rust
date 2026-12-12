@@ -697,6 +697,153 @@ fn validate_class_value(
     Ok(value)
 }
 
+/// R_set_class in GNU coerce.c treats a single basic class as a storage
+/// request. Neither oldClass<- nor direct attribute replacement does this.
+fn basic_class_assignment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    class: ValueId,
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let Some(RObject::String(classes)) = heap.object(class) else {
+        return Ok(None);
+    };
+    let Some(&first) = classes.first() else {
+        return Ok(None);
+    };
+    let target = interner.string_text(first);
+    if target == "matrix" {
+        let rank = get_attrib(heap, interner, x, "dim")
+            .and_then(|id| vector_length(heap, id))
+            .unwrap_or(0);
+        if rank != 2 {
+            return Err(EvalError::Condition(format!("invalid to set the class to matrix unless the dimension attribute is of length 2 (was {rank})")).into());
+        }
+    }
+    let matrix_and_array =
+        classes.len() == 2 && target == "matrix" && interner.string_text(classes[1]) == "array";
+    if classes.len() != 1 && !matrix_and_array {
+        return Ok(None);
+    }
+    if target == "array"
+        && get_attrib(heap, interner, x, "dim")
+            .and_then(|id| vector_length(heap, id))
+            .unwrap_or(0)
+            == 0
+    {
+        return Err(EvalError::TypeError(
+            "cannot set class to \"array\" unless the dimension attribute has length > 0",
+        )
+        .into());
+    }
+    let source = types::type_name(heap, x);
+    let mode = match target {
+        "matrix" | "array" => source,
+        "numeric" if matches!(source, "integer" | "double") => source,
+        "numeric" | "double" => "double",
+        "integer" => "integer",
+        "logical" => "logical",
+        "complex" => "complex",
+        "character" => "character",
+        "raw" => "raw",
+        _ => return Ok(None),
+    };
+    let roots = heap.eval.eval_roots.frame();
+    let object = roots.protect(copy_with_attrib(heap, interner, x, "class", ValueId::NIL)?);
+    if let Some(slot) = heap.get_mut(object)
+        && slot.flags.s4
+    {
+        slot.flags.s4 = false;
+        if interner.string_text(first) != "array" {
+            let warning = if matrix_and_array {
+                "Setting class(x) to multiple strings (\"matrix\", \"array\", ...); result will no longer be an S4 object".to_owned()
+            } else {
+                format!(
+                    "Setting class(x) to \"{}\" sets attribute to NULL; result will no longer be an S4 object",
+                    interner.string_text(first)
+                )
+            };
+            signal_warning(heap, interner, &warning, caller_env)?;
+        }
+    }
+    if mode == source {
+        return Ok(Some(object));
+    }
+    let len = vector_length(heap, object).unwrap_or(0);
+    if object != ValueId::NIL && vector_length(heap, object).is_none() {
+        return Err(EvalError::Condition(format!(
+            "cannot coerce type '{source}' to vector of type '{mode}'"
+        ))
+        .into());
+    }
+    heap.check_allocation(
+        len,
+        match mode {
+            "complex" => 16,
+            "double" | "character" => 8,
+            _ => 4,
+        },
+    )?;
+    let converted = match mode {
+        "integer" => coerce_integer(heap, interner, object, caller_env)?,
+        "double" => coercion::coerce_double(heap, interner, object, Some(caller_env))?,
+        "complex" => coercion::coerce_complex(heap, interner, object, caller_env)?,
+        "character" => coercion::coerce_character_storage(heap, interner, object)?,
+        "logical" => {
+            let logical = coerce_logical(heap, interner, object)?;
+            if let Some(RObject::Logical(values)) = heap.object_mut(logical) {
+                for value in values {
+                    if *value != r_core::object::NA_INTEGER {
+                        *value = i32::from(*value != 0);
+                    }
+                }
+            }
+            logical
+        }
+        "raw" => {
+            let ints = roots.protect(coerce_integer(heap, interner, object, caller_env)?);
+            let Some(RObject::Integer(values)) = heap.object(ints) else {
+                return Err(EvalError::TypeError("invalid integer vector").into());
+            };
+            let mut invalid = false;
+            heap.check_allocation(values.len(), 1)?;
+            let bytes = values
+                .iter()
+                .map(|&v| {
+                    u8::try_from(v).unwrap_or_else(|_| {
+                        invalid = true;
+                        0
+                    })
+                })
+                .collect();
+            if invalid {
+                signal_warning(
+                    heap,
+                    interner,
+                    "out-of-range values treated as 0 in coercion to raw",
+                    caller_env,
+                )?;
+            }
+            heap.alloc(RObject::Raw(bytes))
+        }
+        _ => unreachable!(),
+    };
+    if matches!(
+        heap.object(object),
+        Some(RObject::List(_) | RObject::Expression(_))
+    ) {
+        if let Some(names) = get_attrib(heap, interner, object, "names") {
+            return Ok(Some(copy_with_attrib(
+                heap, interner, converted, "names", names,
+            )?));
+        }
+    } else {
+        copy_shallow_attributes(heap, object, converted);
+    }
+    Ok(Some(converted))
+}
+
 pub fn attrib_replacement(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -712,14 +859,29 @@ pub fn attrib_replacement(
         }
         effective_args = probe.promised_args;
     }
-    let mut operands = eval_args(heap, interner, effective_args, caller_env, 2)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(effective_args);
+    let mut operands =
+        r_core::prim::eval_args_rooted(heap, interner, effective_args, caller_env, 2, &roots)?;
     let (attr, coerce_class) = match attr {
         "\0oldClass" => ("class", false),
         "class" => ("class", true),
         other => (other, false),
     };
     if attr == "class" {
-        operands[1] = validate_class_value(heap, interner, operands[0], operands[1], coerce_class)?;
+        operands[1] = roots.protect(validate_class_value(
+            heap,
+            interner,
+            operands[0],
+            operands[1],
+            coerce_class,
+        )?);
+        if coerce_class
+            && let Some(result) =
+                basic_class_assignment(heap, interner, operands[0], operands[1], caller_env)?
+        {
+            return Ok(result);
+        }
     }
     // class<- and oldClass<- both normalize character(0) to removal in
     // GNU; leaving a zero-length attribute behind makes class() itself
@@ -1008,9 +1170,7 @@ pub fn rowcolnames(
     Ok(heap.alloc(RObject::String(interned)))
 }
 
-/// rownames<-/colnames<-: rebuild the dimnames list with element one/two
-/// replaced — constructing the two-element NULL list when absent, exactly
-/// GNU's lazy dimnames materialization.
+/// Replace one margin, retaining the other margins and dimension labels.
 pub fn rowcolnames_assign(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1042,24 +1202,34 @@ pub fn rowcolnames_assign(
         return copy_with_attrib(heap, interner, operands[0], "names", value)
             .map_err(RSignal::from);
     }
-    let index = if rows { 0 } else { 1 };
+    let index = usize::from(!rows);
     let existing = get_attrib(heap, interner, operands[0], "dimnames");
-    let mut elements: Vec<ValueId> = match existing {
-        Some(id) => match heap.object(id) {
-            Some(RObject::List(items)) => {
-                let mut v = items.clone();
-                while v.len() < 2 {
-                    v.push(ValueId::NIL);
-                }
-                v
-            }
-            _ => vec![ValueId::NIL, ValueId::NIL],
-        },
-        None => vec![ValueId::NIL, ValueId::NIL],
+    if existing.is_none() && operands[1] == ValueId::NIL {
+        return Ok(operands[0]);
+    }
+    let rank = get_attrib(heap, interner, operands[0], "dim")
+        .and_then(|dim| vector_length(heap, dim))
+        .unwrap_or(0);
+    if index >= rank {
+        let message = if rows {
+            "attempt to set 'rownames' on an object with no dimensions"
+        } else {
+            "attempt to set 'colnames' on an object with less than two dimensions"
+        };
+        return Err(EvalError::Condition(message.to_string()).into());
+    }
+    let mut elements = match existing.and_then(|id| heap.object(id)) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => Vec::new(),
     };
+    elements.resize(rank, ValueId::NIL);
     elements[index] = operands[1];
-    let list = heap.alloc(RObject::List(elements));
-    copy_with_attrib(heap, interner, operands[0], "dimnames", list).map_err(RSignal::from)
+    let labels = existing.and_then(|id| get_attrib(heap, interner, id, "names"));
+    let mut list = heap.alloc(RObject::List(elements));
+    if let Some(names) = labels {
+        list = copy_with_attrib(heap, interner, list, "names", names)?;
+    }
+    set_dimnames(heap, interner, operands[0], list)
 }
 
 /// Materialize GNU's two-element row.names encoding for the public

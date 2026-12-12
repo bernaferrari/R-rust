@@ -73,11 +73,18 @@ class LinkedGlobals(unittest.TestCase):
                 source_graph(root, so, deps)
 
     def test_llvm_local_suffixes(self):
-        for suffix in [" (.0)", " (.llvm.1234)"]:
+        for suffix in [" (.0)", " (.llvm.1234)", " (.0.llvm.13580906782937191035)"]:
             name = "r_core::parser::STATE"
             self.assertEqual(check_symbols(f"{name}{suffix} d 1234 4", {name}), [name])
             with self.assertRaisesRegex(ValueError, "unclassified"):
                 check_symbols(f"{name}::UNKNOWN{suffix} d 1234 4", {name})
+
+    def test_llvm_suffixes_cannot_hide_ambiguous_or_unknown_symbols(self):
+        name = "r_core::parser::STATE"
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            check_symbols(f"{name} (.0) d 1 1\n{name} (.0.llvm.123) d 2 1", {name})
+        with self.assertRaisesRegex(ValueError, "unclassified"):
+            check_symbols(f"{name} (.0.other.123) d 1 1", {name})
 
 
 if __name__ == "__main__":

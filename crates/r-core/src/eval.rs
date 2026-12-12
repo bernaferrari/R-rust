@@ -1614,7 +1614,9 @@ pub fn eval_replacement_setter(
     let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect_all(&[setter, assign_call, env_id]);
     let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
+    let outer = heap.eval.replacement_call.replace((setter, assign_call));
     let result = eval_node(heap, interner, setter, env_id);
+    heap.eval.replacement_call = outer;
     if matches!(result, Err(RSignal::Error(_)))
         && setter_is_primitive
         && heap.conditions.error_call == setter

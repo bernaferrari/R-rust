@@ -152,3 +152,34 @@ fn virtual_library_can_be_selected_before_its_first_package_upload() {
     )
     .unwrap();
 }
+
+#[test]
+fn implicit_s4_generics_respect_conflict_policy_on_attach_and_reattach() {
+    Session::new()
+        .eval_script(
+            r#"
+        withCallingHandlers(library(stats4), packageStartupMessage=function(m) stop("unexpected generic conflict"))
+        detach("package:stats4")
+        options(conflicts.policy="strict")
+        err <- tryCatch(library(stats4), error=identity)
+        stopifnot(inherits(err,"packageConflictError"), !("package:stats4" %in% search()))
+        options(conflicts.policy=list(generics.ok=FALSE))
+        reported <- FALSE
+        withCallingHandlers(library(stats4), packageStartupMessage=function(m) {
+            if (grepl("AIC",conditionMessage(m))) reported <<- TRUE
+            invokeRestart("muffleMessage")
+        })
+        stopifnot(reported)
+        detach("package:stats4")
+        options(conflicts.policy=list(error=TRUE, generics.ok=TRUE))
+        withCallingHandlers(library(stats4), packageStartupMessage=function(m) stop("unexpected generic conflict"))
+        detach("package:stats4")
+        options(conflicts.policy="depends.ok")
+        withCallingHandlers(library(stats4), packageStartupMessage=function(m) stop("unexpected generic conflict"))
+        detach("package:methods", force=TRUE)
+        options(conflicts.policy=NULL)
+        withCallingHandlers(library(methods), packageStartupMessage=function(m) stop("unexpected generic conflict"))
+    "#,
+        )
+        .unwrap();
+}

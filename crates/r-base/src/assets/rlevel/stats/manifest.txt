@@ -1,6 +1,5 @@
 isoreg.R
 stats-defunct.R
-dist.part01.R
 hclust.R
 dendrogram.R
 loess.R
@@ -71,11 +70,7 @@ StructTS.R
 ts.part04.R
 stl.R
 fft.part01.R
-spectrum.part01.R
 fft.part02.R
-spectrum.R
-spectrum.part03.R
-kernel.part01.R
 spectrum.part04.R
 dendrogram.part02.R
 ftable.R
@@ -103,7 +98,6 @@ integrate.R
 nlm.part04.R
 nlminb.R
 acf.part03.R
-kernel.R
 lag.R
 nafns.part03.R
 lm.part04.R
@@ -183,13 +177,11 @@ arima.part02.R
 lm.part14.R
 update.part01.R
 logLik.part02.R
-lm.part15.R
 models.part19.R
 nafns.part04.R
 models.part20.R
 dummy.coef.R
 nlsFunc.R
-dist.R
 dist.part03.R
 loglin.R
 poisson.test.part02.R
@@ -252,10 +244,8 @@ lm.influence.part07.R
 expand.model.frame.R
 lm.part17.R
 vcov.R
-confint.part03.R
 contr.poly.part03.R
 ts.part08.R
-kernel.part03.R
 aggregate.R
 smspline.part01.R
 smspline.R

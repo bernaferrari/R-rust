@@ -19,8 +19,9 @@ pub use deparse::{
     try_deparse_with_width_control,
 };
 pub use number::{
-    encode_real, format_complex, format_complex_scalar_d, format_real, format_real_params,
-    format_real_params_d, format_real_scalar_d,
+    encode_real, format_complex, format_complex_scalar_d, format_complex_scalar_with_scipen,
+    format_real, format_real_params, format_real_params_d, format_real_scalar_d,
+    format_real_scalar_with_scipen,
 };
 pub use value::{
     closure_environment_line, encode_character_field, encode_environment, format_cat_element,

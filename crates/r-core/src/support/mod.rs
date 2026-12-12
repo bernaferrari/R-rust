@@ -8,6 +8,7 @@ pub mod extended;
 pub mod identifier;
 pub mod number_parse;
 pub mod sort;
+pub mod wctype;
 
 /// Browser-mode virtual file store limits — the contract wasm consumers
 /// validate against before writes reach the interpreter.

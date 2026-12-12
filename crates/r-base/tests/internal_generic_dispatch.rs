@@ -110,3 +110,28 @@ fn data_frame_column_errors_keep_the_selected_call() {
         )
         .unwrap();
 }
+
+#[test]
+fn concatenation_forwards_cached_operands_through_next_method() {
+    Session::new()
+        .eval_script(
+            r#"
+sm <- symnum(m <- matrix(1:8 %% 3 == 0, 2))
+stopifnot(identical(symnum(FALSE[FALSE]), noquote(""[FALSE])),
+          identical(symnum(c(m)), c(sm)),
+          dim(sm) == dim(m), class(sm) == "noquote")
+a <- noquote(c(a = "A", b = "B"))
+stopifnot(identical(c(a, extra = "C"), noquote(c(a = "A", b = "B", extra = "C"))))
+calls <- 0L
+c.first <- function(...) NextMethod("c")
+c.second <- function(...) structure(NextMethod(), seen = TRUE)
+x <- structure(c(a = 1, b = 2), class = c("first", "second"))
+value <- c(x, hi = {calls <<- calls + 1L; 3})
+stopifnot(identical(value, structure(c(a = 1, b = 2, hi = 3), seen = TRUE)),
+          identical(calls, 1L))
+c.track <- function(...) TRUE
+stopifnot(inherits(try(c(structure(1, class = "track"), stop("forced")), silent = TRUE), "try-error"))
+"#,
+        )
+        .expect("concatenation forwards cached operands through next method");
+}

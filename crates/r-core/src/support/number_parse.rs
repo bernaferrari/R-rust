@@ -5,7 +5,7 @@
 //! C99 strtod: GNU accepts repeated hexadecimal points and has distinct
 //! intermediate-underflow behavior. No full cross-platform precision claim is
 //! implied by matching this target's independently captured numerical controls.
-// R_strtod5 returns a quiet NA for rejected tokens and explicit NA.
+// R_strtod5 returns a quiet NA for rejected tokens on both pinned builds.
 // Public character coercion separately constructs a signalling NA when
 // the entire string cannot be converted.
 const NA_INTEGER: i32 = i32::MIN;
@@ -77,6 +77,9 @@ fn loss(mantissa: f64, exact: i32) -> Result<bool, ParsedNumber> {
 use super::extended::{Extended, USE_EXTENDED};
 
 trait Mantissa: Copy {
+    // The direct ABI preserves the signalling payload of an explicit NA
+    // on Linux x86-64. The arm64 build quiets it before returning.
+    const EXPLICIT_NA: f64;
     fn new(value: f64) -> Self;
     fn digit(self, base: f64, digit: u8) -> Self;
     fn times(self, value: Self) -> Self;
@@ -85,6 +88,7 @@ trait Mantissa: Copy {
 }
 
 impl Mantissa for f64 {
+    const EXPLICIT_NA: f64 = NA_REAL;
     fn new(value: f64) -> Self {
         value
     }
@@ -103,6 +107,7 @@ impl Mantissa for f64 {
 }
 
 impl Mantissa for Extended {
+    const EXPLICIT_NA: f64 = f64::from_bits(crate::object::NA_REAL_BITS);
     fn new(value: f64) -> Self {
         Self::from_unsigned(value)
     }
@@ -163,7 +168,7 @@ fn parse_with<T: Mantissa>(input: &[u8], decimal: u8, allow_na: bool, exact: i32
     }
     if allow_na && input[cursor..].starts_with(b"NA") {
         return ParsedNumber {
-            value: NA_REAL,
+            value: T::EXPLICIT_NA,
             consumed: cursor + 2,
             accuracy_loss: false,
         };
@@ -329,15 +334,60 @@ mod tests {
     }
     #[test]
     fn gnu_number_prefix_preserves_abi_nan_payloads() {
-        for (text, consumed) in [("", 0), ("1e+", 0), ("-.", 0), ("NA", 2)] {
-            let parsed = parse_number(text.as_bytes(), b'.', true, 0);
-            assert_eq!(parsed.consumed, consumed);
-            assert_eq!(parsed.value.to_bits(), 0x7ff8_0000_0000_07a2);
+        // Direct R_strtod5 controls from scripts/number_oracle.R, r90451.
+        const QUIET: u64 = 0x7ff8_0000_0000_07a2;
+        const SIGNAL: u64 = 0x7ff0_0000_0000_07a2;
+        for exact in [0, 1, NA_INTEGER] {
+            for allow in [false, true] {
+                for text in ["", " ", ".", "+.", "-.", "+1e+", "-1e+", "+NA", "-NA"] {
+                    let parsed = parse_number(text.as_bytes(), b'.', allow, exact);
+                    assert_eq!(parsed.consumed, 0);
+                    assert_eq!(parsed.value.to_bits(), QUIET);
+                    assert!(!parsed.accuracy_loss);
+                }
+                for text in [" NaN", "-NaN"] {
+                    let parsed = parse_number(text.as_bytes(), b'.', allow, exact);
+                    assert_eq!(parsed.value.to_bits(), 0x7ff8_0000_0000_0000);
+                    assert_eq!(parsed.consumed, text.len());
+                    assert!(!parsed.accuracy_loss);
+                }
+                for text in [
+                    "9007199254740993",
+                    "+9007199254740993",
+                    "-9007199254740993",
+                    "0x20000000000001",
+                    "-0x20000000000001",
+                ] {
+                    let parsed = parse_number(text.as_bytes(), b'.', allow, exact);
+                    let rounded = if text.starts_with('-') {
+                        -9_007_199_254_740_992_f64
+                    } else {
+                        9_007_199_254_740_992_f64
+                    };
+                    assert_eq!(
+                        parsed.value.to_bits(),
+                        if exact == 1 { QUIET } else { rounded.to_bits() }
+                    );
+                    assert_eq!(parsed.consumed, if exact == 1 { 0 } else { text.len() });
+                    assert_eq!(parsed.accuracy_loss, exact == NA_INTEGER);
+                }
+                for (parsed, bits) in [
+                    (parse_with::<f64>(b"NA", b'.', allow, exact), QUIET),
+                    (
+                        parse_with::<Extended>(b"NA", b'.', allow, exact),
+                        if allow { SIGNAL } else { QUIET },
+                    ),
+                    (
+                        parse_number(b"NA", b'.', allow, exact),
+                        if allow && USE_EXTENDED { SIGNAL } else { QUIET },
+                    ),
+                ] {
+                    assert_eq!(parsed.consumed, if allow { 2 } else { 0 });
+                    assert_eq!(parsed.value.to_bits(), bits);
+                    assert!(!parsed.accuracy_loss);
+                }
+            }
         }
-        assert_eq!(
-            parse_number(b"-NaN", b'.', false, 0).value.to_bits(),
-            0x7ff8_0000_0000_0000
-        );
     }
 
     #[test]

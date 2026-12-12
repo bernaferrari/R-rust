@@ -557,6 +557,20 @@ fn array_dimensions(heap: &Heap, interner: &SymbolInterner, object: ValueId) -> 
 /// assignment fast path arranged: blank selects the extent, logicals recycle,
 /// negative numerics exclude, positive numerics select, and character indices
 /// resolve through that margin's dimnames.
+const NA_ASSIGNMENT: &str = "NAs are not allowed in subscripted assignments";
+
+fn check_negative_subscripts(indices: &[i32]) -> Result<(), EvalError> {
+    if indices
+        .iter()
+        .any(|&v| v > 0 || v == r_core::object::NA_INTEGER)
+    {
+        return Err(EvalError::TypeError(
+            "only 0's may be mixed with negative subscripts",
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_array_margin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -565,9 +579,9 @@ fn resolve_array_margin(
     margin: usize,
     dimname_texts: &[Vec<String>],
     caller_env: ValueId,
-) -> Result<Vec<usize>, RSignal> {
+) -> Result<Vec<Option<usize>>, RSignal> {
     if missing_subscript_arg(heap, interner, raw) {
-        return Ok((0..extent).collect());
+        return Ok((0..extent).map(Some).collect());
     }
     let evaluated = eval(heap, interner, raw, caller_env)?;
     let index = force_if_promise(heap, interner, evaluated)?;
@@ -576,11 +590,14 @@ fn resolve_array_margin(
             if flags.is_empty() {
                 return Ok(Vec::new());
             }
-            let flags = flags.clone();
+            if flags.len() > extent {
+                return Err(EvalError::TypeError("(subscript) logical subscript too long").into());
+            }
             Ok((0..extent)
-                .filter(|&i| {
-                    let f = flags[i % flags.len()];
-                    f != 0 && f != r_core::object::NA_INTEGER
+                .filter_map(|i| match flags[i % flags.len()] {
+                    0 => None,
+                    r_core::object::NA_INTEGER => Some(None),
+                    _ => Some(Some(i)),
                 })
                 .collect())
         }
@@ -603,12 +620,16 @@ fn resolve_array_margin(
                 .iter()
                 .any(|v| *v < 0 && *v != r_core::object::NA_INTEGER)
             {
+                check_negative_subscripts(&ints)?;
                 let excluded: Vec<usize> = ints
                     .iter()
                     .filter(|v| **v < 0 && **v != r_core::object::NA_INTEGER)
                     .map(|v| (-*v - 1) as usize)
                     .collect();
-                Ok((0..extent).filter(|i| !excluded.contains(i)).collect())
+                Ok((0..extent)
+                    .filter(|i| !excluded.contains(i))
+                    .map(Some)
+                    .collect())
             } else {
                 // GNU's arraySubscript: a positive index past the extent is
                 // an error for matrix/array replacement, never an extension.
@@ -620,8 +641,8 @@ fn resolve_array_margin(
                 }
                 Ok(ints
                     .iter()
-                    .filter(|v| **v > 0 && **v != r_core::object::NA_INTEGER)
-                    .map(|v| (*v - 1) as usize)
+                    .filter(|v| **v != 0)
+                    .map(|&v| (v != r_core::object::NA_INTEGER).then(|| (v - 1) as usize))
                     .collect())
             }
         }
@@ -634,7 +655,7 @@ fn resolve_array_margin(
             let mut positions = Vec::new();
             for t in &targets {
                 match names.iter().position(|n| n == t) {
-                    Some(pos) => positions.push(pos),
+                    Some(pos) => positions.push(Some(pos)),
                     None => {
                         return Err(
                             EvalError::Condition("subscript out of bounds".to_string()).into()
@@ -705,9 +726,29 @@ fn array_margin_replacement(
         .iter()
         .try_fold(1usize, |count, margin| count.checked_mul(margin.len()))
         .ok_or(EvalError::TypeError("too many replacement indices"))?;
+
+    // MatrixAssign rejects NA before checking recycling. ArrayAssign
+    // checks the full Cartesian extent first, including NA positions.
+    let n = vector_length(heap, value).unwrap_or(1);
+    let ambiguous = n > 1 && margins.iter().any(|m| m.contains(&None));
+    if dims.len() == 2 && ambiguous {
+        return Err(EvalError::TypeError(NA_ASSIGNMENT).into());
+    }
+    if combinations != 0 && n == 0 {
+        return Err(EvalError::TypeError("replacement has length zero").into());
+    }
+    if combinations != 0 && !combinations.is_multiple_of(n) {
+        return Err(EvalError::TypeError(
+            "number of items to replace is not a multiple of replacement length",
+        )
+        .into());
+    }
+    if ambiguous {
+        return Err(EvalError::TypeError(NA_ASSIGNMENT).into());
+    }
     heap.check_allocation(combinations, size_of::<i32>())?;
     let mut flat: Vec<i32> = Vec::with_capacity(combinations);
-    for combination in 0..combinations {
+    'cartesian: for combination in 0..combinations {
         let mut remainder = combination;
         let mut position = 0usize;
         let mut stride = 1usize;
@@ -715,7 +756,10 @@ fn array_margin_replacement(
             let width = margins[margin].len().max(1);
             let choice = remainder % width;
             remainder /= width;
-            position += margins[margin][choice] * stride;
+            let Some(index) = margins[margin][choice] else {
+                continue 'cartesian;
+            };
+            position += index * stride;
             stride *= dims[margin];
         }
         flat.push((position + 1) as i32);
@@ -1667,6 +1711,18 @@ fn subset_replace_core(
         Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
             let values = values.clone();
             let is_logical = matches!(heap.object(index), Some(RObject::Logical(_)));
+            if !is_logical
+                && values
+                    .iter()
+                    .any(|&v| v < 0 && v != r_core::object::NA_INTEGER)
+            {
+                check_negative_subscripts(&values)?;
+            }
+            if values.contains(&r_core::object::NA_INTEGER)
+                && vector_length(heap, value).is_some_and(|n| n > 1)
+            {
+                return Err(EvalError::TypeError(NA_ASSIGNMENT));
+            }
             if is_logical {
                 let mut out = Vec::new();
                 let extent = if values.is_empty() {

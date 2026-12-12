@@ -20,3 +20,6 @@ print.noquote <- function(x, quote = FALSE, right = FALSE, ...) {
     print(x, quote = quote, right = right, ...)
     invisible(if(copy) ox else x)
 }
+
+c.noquote <- function(..., recursive = FALSE)
+    structure(NextMethod("c"), class = "noquote")

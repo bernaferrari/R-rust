@@ -802,7 +802,8 @@ pub(super) fn storage_mode_assign_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
     let target_type = string_operand(heap, interner, operands[1]).unwrap_or_default();
     // storage.mode<- coerces the payload while the attribute chain
     // survives untouched exactly as GNU's in-place mode mutation —
@@ -826,25 +827,17 @@ pub(super) fn storage_mode_assign_builtin(
         )
         .into());
     }
-    // GNU's coercion warning exactly — unparseable strings
-    // collapsing to NA raise the introduction warning exactly as
-    // the coercion lattice arranges.
-    let source_strings = match heap.object(operands[0]) {
-        Some(RObject::String(vals)) => Some(vals.clone()),
-        _ => None,
-    };
     let coerced = match target_type.as_str() {
-        "double" | "numeric" => coerce_real(heap, interner, operands[0])?,
+        "double" | "numeric" => {
+            coercion::coerce_double(heap, interner, operands[0], Some(caller_env))?
+        }
         "integer" => coerce_integer(heap, interner, operands[0], caller_env)?,
         "logical" => coerce_logical(heap, interner, operands[0])?,
         "character" => {
             let strings = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
             heap.alloc(RObject::String(strings))
         }
-        "complex" => {
-            let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
-            heap.alloc(RObject::Complex(vals))
-        }
+        "complex" => coercion::coerce_complex(heap, interner, operands[0], caller_env)?,
         "raw" => {
             // Integer-valued byte truncation exactly as GNU.
             let bytes: Vec<u8> = match heap.object(operands[0]) {
@@ -900,54 +893,6 @@ pub(super) fn storage_mode_assign_builtin(
         .unwrap_or(ValueId::NIL);
     if let Some(slot) = heap.get_mut(coerced) {
         slot.attrib = source_attrib;
-    }
-    if let Some(strings) = source_strings
-        && matches!(target_type.as_str(), "double" | "numeric" | "integer")
-    {
-        let na_before = strings
-            .iter()
-            .filter(|v| interner.string_text(**v) == "\0NA")
-            .count();
-        let na_after = match heap.object(coerced) {
-            Some(RObject::Real(vals)) => vals.iter().filter(|v| v.is_nan()).count(),
-            Some(RObject::Integer(vals)) => vals
-                .iter()
-                .filter(|v| **v == r_core::object::NA_INTEGER)
-                .count(),
-            _ => 0,
-        };
-        if na_after > na_before && !heap.conditions.warn_suppressed {
-            // Deferred attribution exactly as GNU's replacement-call
-            // deparse arranges — the unevaluated syntax rendering as
-            // storage.mode(x) <- "double" exactly as findCall answers.
-            let arg_texts: Vec<String> = raw_args(heap, args)
-                .iter()
-                .map(|a| {
-                    // Promise cells ride the replacement dispatch —
-                    // the underlying syntax deparsing exactly as
-                    // GNU's original call text arranges.
-                    let mut node = *a;
-                    for _ in 0..100 {
-                        match heap.object(node) {
-                            Some(RObject::Promise { expr, .. }) => node = *expr,
-                            _ => break,
-                        }
-                    }
-                    r_core::print::deparse(heap, interner, node)
-                })
-                .collect();
-            let attribution = if arg_texts.len() == 2 {
-                Some(format!(
-                    "storage.mode({}) <- {}",
-                    arg_texts[0], arg_texts[1]
-                ))
-            } else {
-                None
-            };
-            heap.conditions
-                .pending_warnings
-                .push(("NAs introduced by coercion".to_string(), attribution));
-        }
     }
     Ok(coerced)
 }

@@ -420,17 +420,61 @@ pub(super) fn coerce_character_storage(
 ) -> EvalResult {
     // Character coercion uses DBL_DIG precision. Preserve NA as a
     // missing string until an output operation explicitly renders it.
-    if let Some(RObject::Complex(values)) = heap.object(value) {
-        let out: Vec<r_core::intern::InternedStr> = values
-            .iter()
-            .map(|&z| {
-                if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
-                    interner.intern_string("\0NA")
-                } else {
-                    interner.intern_string(&r_core::print::format_complex_scalar_d(z, 15))
-                }
+    // GNU records the active formatting options at coercion time, including
+    // when the returned character vector is first read after options change.
+    if let Some(body @ (RObject::Real(_) | RObject::Complex(_))) = heap.object(value) {
+        let scipen = lookup_option(heap, interner, "scipen")
+            .and_then(|id| match heap.object(id) {
+                Some(RObject::Integer(v)) => v.first().copied(),
+                Some(RObject::Real(v)) => v
+                    .first()
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v as i32),
+                _ => None,
             })
-            .collect();
+            .filter(|&v| v != r_core::object::NA_INTEGER)
+            .unwrap_or(0);
+        let out_dec =
+            lookup_option(heap, interner, "OutDec").and_then(|opt| match heap.object(opt) {
+                Some(RObject::String(s)) if !s.is_empty() => {
+                    let text = interner.string_text(s[0]);
+                    (!text.is_empty() && text != ".").then(|| text.to_owned())
+                }
+                _ => None,
+            });
+        let mut intern = |text: Option<String>| {
+            let Some(mut text) = text else {
+                return interner.intern_string("\0NA");
+            };
+            if let Some(dec) = &out_dec {
+                text = text.replace('.', dec);
+            }
+            interner.intern_string(&text)
+        };
+        let out = match body {
+            RObject::Real(values) => values
+                .iter()
+                .map(|&x| {
+                    intern(
+                        (!r_core::object::is_na_real(x))
+                            .then(|| r_core::print::format_real_scalar_with_scipen(x, 15, scipen)),
+                    )
+                })
+                .collect(),
+            RObject::Complex(values) => values
+                .iter()
+                .map(|&z| {
+                    intern(
+                        (!r_core::object::is_na_real(z.r) && !r_core::object::is_na_real(z.i))
+                            .then(|| {
+                                r_core::print::format_complex_scalar_with_scipen(z, 15, scipen)
+                            }),
+                    )
+                })
+                .collect(),
+            _ => unreachable!(),
+        };
         return Ok(heap.alloc(RObject::String(out)));
     }
     let out: Vec<r_core::intern::InternedStr> = match heap.object(value) {
@@ -457,34 +501,6 @@ pub(super) fn coerce_character_storage(
                 }
             })
             .collect(),
-        Some(RObject::Real(values)) => {
-            let out_dec =
-                lookup_option(heap, interner, "OutDec").and_then(|opt| match heap.object(opt) {
-                    Some(RObject::String(s)) if !s.is_empty() => {
-                        let text = interner.string_text(s[0]);
-                        (!text.is_empty() && text != ".").then(|| text.to_string())
-                    }
-                    _ => None,
-                });
-            values
-                .iter()
-                .map(|&v| {
-                    if v.to_bits() == r_core::object::NA_REAL_BITS {
-                        interner.intern_string("\0NA")
-                    } else {
-                        // GNU pins R_print.digits to DBL_DIG around
-                        // StringFromReal exactly as coerce.c — as.character
-                        // renders 15 significant digits regardless of
-                        // options("digits"), honoring OutDec.
-                        let mut text = r_core::print::format_real_scalar_d(v, 15);
-                        if let Some(ref dec) = out_dec {
-                            text = text.replace('.', dec);
-                        }
-                        interner.intern_string(&text)
-                    }
-                })
-                .collect()
-        }
         // Raw renders as hex pairs exactly as GNU's as.character.raw.
         Some(RObject::Raw(values)) => values
             .iter()
@@ -608,6 +624,30 @@ fn numeric_list<T: Copy>(
     Ok(values)
 }
 
+fn numeric_warning(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    message: &str,
+    env: ValueId,
+) -> Result<(), RSignal> {
+    // GNU's as.vector closure and replacement context are visible to
+    // conditionCall. Other primitive coercions inherit the caller's frame.
+    let current = heap.eval.primitive_call;
+    let call = if let Some((setter, assignment)) = heap.eval.replacement_call
+        && setter == current
+    {
+        assignment
+    } else if let Some(RObject::Language { car, .. }) = heap.object(current)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+        && interner.symbol_name(*name) == "as.vector"
+    {
+        current
+    } else {
+        ValueId::NIL
+    };
+    signal_warning_with_call(heap, interner, message, env, call)
+}
+
 pub(super) fn coerce_complex(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -636,7 +676,7 @@ pub(super) fn coerce_complex(
                 let vals =
                     super::arithmetic::as_complex_vec_checked(heap, interner, id, &mut invalid)?;
                 if invalid {
-                    signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
+                    numeric_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
                 }
                 Ok(vals.first().copied().unwrap_or(missing))
             },
@@ -646,7 +686,7 @@ pub(super) fn coerce_complex(
     let mut invalid = false;
     let vals = super::arithmetic::as_complex_vec_checked(heap, interner, value, &mut invalid)?;
     if invalid {
-        signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
+        numeric_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
     }
     Ok(heap.alloc(RObject::Complex(vals)))
 }
@@ -673,15 +713,10 @@ pub fn coerce_integer(
             // CoercionWarning's emission order exactly: the plain coercion warning
             // first, integer-range second, imaginary parts last.
             if warn & WARN_NA != 0 {
-                crate::primitives::conditions::signal_warning(
-                    heap,
-                    interner,
-                    "NAs introduced by coercion",
-                    caller_env,
-                )?;
+                numeric_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
             }
             if warn & WARN_INT_NA != 0 {
-                crate::primitives::conditions::signal_warning(
+                numeric_warning(
                     heap,
                     interner,
                     "NAs introduced by coercion to integer range",
@@ -689,7 +724,7 @@ pub fn coerce_integer(
                 )?;
             }
             if warn & WARN_IMAG != 0 {
-                crate::primitives::conditions::signal_warning(
+                numeric_warning(
                     heap,
                     interner,
                     "imaginary parts discarded in coercion",
@@ -860,10 +895,10 @@ pub(super) fn coerce_double(
     };
     if let Some(env) = caller_env {
         if invalid {
-            signal_warning(heap, interner, "NAs introduced by coercion", env)?;
+            numeric_warning(heap, interner, "NAs introduced by coercion", env)?;
         }
         if imaginary {
-            signal_warning(heap, interner, "imaginary parts discarded in coercion", env)?;
+            numeric_warning(heap, interner, "imaginary parts discarded in coercion", env)?;
         }
     }
     Ok(heap.alloc(RObject::Real(out)))
@@ -1225,9 +1260,13 @@ pub(super) fn as_vector_builtin(
     }
     // as.vector strips every attribute — the bare vector remains.
     // The optional mode argument coerces exactly as GNU.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(probe.promised_args);
     let raw = raw_args(heap, probe.promised_args);
-    let first = eval(heap, interner, raw[0], caller_env)?;
-    let first = force_if_promise(heap, interner, first)?;
+    let expr = raw.first().copied().ok_or(EvalError::TypeError(
+        "argument \"x\" is missing, with no default",
+    ))?;
+    let first = roots.protect(force_arg(heap, interner, expr, caller_env)?);
     let mode = if let Some(mode_expr) = raw.get(1).copied() {
         let evaluated = eval(heap, interner, mode_expr, caller_env)?;
         let mode_v = force_if_promise(heap, interner, evaluated)?;
@@ -1235,8 +1274,10 @@ pub(super) fn as_vector_builtin(
     } else {
         None
     };
-    if matches!(mode.as_deref(), Some("list" | "expression"))
-        && let Some(RObject::Altrep(provider)) = heap.object(first)
+    if matches!(
+        mode.as_deref(),
+        Some("list" | "expression" | "double" | "numeric" | "integer" | "complex")
+    ) && let Some(RObject::Altrep(provider)) = heap.object(first)
     {
         // Budget dense expansion before asking the provider for storage.
         let width = match provider.logical_type() {
@@ -1245,6 +1286,14 @@ pub(super) fn as_vector_builtin(
         };
         heap.check_allocation(provider.len(), width)?;
         materialize_operand(heap, first)?;
+    }
+    match mode.as_deref() {
+        Some("double" | "numeric") => {
+            return coerce_double(heap, interner, first, Some(caller_env));
+        }
+        Some("integer") => return coerce_integer(heap, interner, first, caller_env),
+        Some("complex") => return coerce_complex(heap, interner, first, caller_env),
+        _ => {}
     }
     if mode.as_deref() == Some("list") {
         let type_name = match heap.object(first) {

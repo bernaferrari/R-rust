@@ -48,3 +48,7 @@ function(x, sep = "", base = list(. = LETTERS), unique = TRUE,
     x
 }
 
+## From src/library/base/R/matrix.R. Class methods own dimensions and length.
+NROW <- function(x) if(length(d <- dim(x)))      d[1L] else length(x)
+NCOL <- function(x)
+    if(is.null(x)) 0L else if(length(d <- dim(x)) > 1L) d[2L] else 1L

@@ -91,6 +91,10 @@ pub fn format_real_params(vals: &[f64]) -> (usize, usize, i32) {
 /// formatReal at an explicit digit count exactly as the coercion paths
 /// require — DBL_DIG pinning inside StringFromReal.
 pub fn format_real_params_d(vals: &[f64], digits: i32) -> (usize, usize, i32) {
+    format_real_params_with_scipen(vals, digits, 0)
+}
+
+fn format_real_params_with_scipen(vals: &[f64], digits: i32, scipen: i32) -> (usize, usize, i32) {
     let mut naflag = false;
     let mut nanflag = false;
     let mut posinf = false;
@@ -162,8 +166,7 @@ pub fn format_real_params_d(vals: &[f64], digits: i32) -> (usize, usize, i32) {
     let mut e = if mxl > 100 || mnl <= -99 { 2 } else { 1 };
     let mut d = mxns - 1;
     let mut w = neg + if d > 0 { 1 } else { 0 } + d + 4 + e;
-    if w_f <= w {
-        // scipen = 0 exactly as the default print options pin.
+    if w_f <= w.saturating_add(scipen) {
         e = 0;
         w = w_f;
         d = rgt;
@@ -235,6 +238,10 @@ pub fn encode_real(x: f64, w: usize, d: usize, e: i32) -> String {
 /// as.character — trailing zeros trimmed through the significant-digit
 /// analysis rather than the fixed width.
 pub fn format_real_scalar_d(v: f64, digits: i32) -> String {
+    format_real_scalar_with_scipen(v, digits, 0)
+}
+
+pub fn format_real_scalar_with_scipen(v: f64, digits: i32, scipen: i32) -> String {
     if v.is_nan() {
         return if crate::object::is_na_real(v) {
             "NA".to_string()
@@ -249,7 +256,7 @@ pub fn format_real_scalar_d(v: f64, digits: i32) -> String {
             "-Inf".to_string()
         };
     }
-    let (w, d, e) = format_real_params_d(&[v], digits);
+    let (w, d, e) = format_real_params_with_scipen(&[v], digits, scipen);
     encode_real(v, w, d, e).trim_start().to_string()
 }
 
@@ -292,12 +299,20 @@ pub fn format_complex(z: crate::object::RComplex) -> String {
 }
 
 pub fn format_complex_scalar_d(z: crate::object::RComplex, digits: i32) -> String {
+    format_complex_scalar_with_scipen(z, digits, 0)
+}
+
+pub fn format_complex_scalar_with_scipen(
+    z: crate::object::RComplex,
+    digits: i32,
+    scipen: i32,
+) -> String {
     if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
         return "NA".to_string();
     }
     let sign = if z.i < 0.0 { "-" } else { "+" };
-    let real = format_real_scalar_d(z.r, digits);
-    let imag = format_real_scalar_d(z.i.abs(), digits);
+    let real = format_real_scalar_with_scipen(z.r, digits, scipen);
+    let imag = format_real_scalar_with_scipen(z.i.abs(), digits, scipen);
     format!("{real}{sign}{imag}i")
 }
 

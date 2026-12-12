@@ -1252,14 +1252,11 @@ fn regex_scalar_operand_id(
     label: &str,
     caller_env: ValueId,
 ) -> Result<r_core::intern::InternedStr, RSignal> {
-    let vals = match heap.object(value) {
-        Some(RObject::String(vals)) => vals.clone(),
-        _ => Vec::new(),
+    let (first, multiple) = match heap.object(value) {
+        Some(RObject::String(vals)) if !vals.is_empty() => (vals[0], vals.len() > 1),
+        _ => return Err(EvalError::Condition(format!("invalid '{label}' argument")).into()),
     };
-    if vals.is_empty() {
-        return Err(EvalError::Condition(format!("invalid '{label}' argument")).into());
-    }
-    if vals.len() > 1 {
+    if multiple {
         signal_warning(
             heap,
             interner,
@@ -1267,7 +1264,7 @@ fn regex_scalar_operand_id(
             caller_env,
         )?;
     }
-    Ok(vals[0])
+    Ok(first)
 }
 
 fn bytes_as_regex_text(bytes: &[u8]) -> String {
@@ -1957,6 +1954,31 @@ pub fn gsub_primitive(
     Ok(value)
 }
 
+fn agrep_buffer<T>(heap: &Heap, len: usize) -> Result<Vec<T>, EvalError> {
+    heap.check_allocation(len, size_of::<T>())?;
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    Ok(buffer)
+}
+
+fn reserve_agrep_match<T>(
+    heap: &Heap,
+    buffer: &mut Vec<T>,
+    limit: usize,
+    bytes_per_match: usize,
+) -> Result<(), EvalError> {
+    if buffer.len() == buffer.capacity() {
+        let capacity = buffer.len().saturating_mul(2).max(1).min(limit);
+        heap.check_allocation(capacity, bytes_per_match)?;
+        buffer
+            .try_reserve_exact(capacity - buffer.len())
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    }
+    Ok(())
+}
+
 pub(super) fn agrep_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1964,133 +1986,161 @@ pub(super) fn agrep_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Approximate substring matching exactly as GNU's TRE layer:
-    // the pattern aligns against the best substring of each text,
-    // unit insertion/deletion/substitution costs, fractional
-    // max.distance scaled by pattern length and ceiled.
-    let operands = eval_args(heap, interner, args, caller_env, 6).unwrap_or_else(|_| {
-        let arity = raw_args(heap, args).len();
-        eval_args(heap, interner, args, caller_env, arity).unwrap_or_default()
-    });
-    if operands.len() < 2 {
-        return Err(EvalError::TypeError("agrep requires pattern and text").into());
-    }
-    let pattern_raw = string_operand(heap, interner, operands[0]).unwrap_or_default();
-    let texts = string_vec(heap, interner, operands[1]);
-    let mut value_form = false;
-    let mut use_bytes = false;
-    let mut ignore_case = false;
-    let mut max_distance = 0.1_f64;
-    let mut cursor = args;
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        let v = eval(heap, interner, car, caller_env)?;
-        match tag_name.as_str() {
-            "value" => value_form = logical_scalar(heap, v),
-            "useBytes" => use_bytes = logical_scalar(heap, v),
-            "ignore.case" => ignore_case = logical_scalar(heap, v),
-            "max.distance" => {
-                if let Some(RObject::Real(r)) = heap.object(v) {
-                    if let Some(first) = r.first() {
-                        max_distance = *first;
-                    }
-                } else if let Some(RObject::Integer(iv)) = heap.object(v)
-                    && let Some(first) = iv.first()
-                {
-                    max_distance = *first as f64;
-                }
+    // base/grep.R matches the public formals and expands named costs and
+    // bounds. Each operand can invoke R (including a collection) on force.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 8, &roots)?;
+    let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
+    // agrep.c takes the first logical value and applies the per-flag
+    // default to NA, including fixed = TRUE.
+    let flag = |slot: usize, default| {
+        let value = operands[slot];
+        match heap.object(value) {
+            Some(RObject::String(strings)) => {
+                strings
+                    .first()
+                    .and_then(|s| match interner.string_text(*s) {
+                        "T" | "TRUE" | "True" | "true" => Some(true),
+                        "F" | "FALSE" | "False" | "false" => Some(false),
+                        _ => None,
+                    })
             }
-            _ => {}
+            _ => first_as_logical(heap, value)
+                .filter(|n| *n != r_core::object::NA_INTEGER)
+                .map(|n| n != 0),
         }
-        cursor = next;
+        .unwrap_or(default)
+    };
+    let ignore_case = flag(2, false);
+    let value_form = flag(3, false);
+    let fixed = flag(7, true);
+    let Some(RObject::String(texts)) = heap.object(operands[1]) else {
+        return Err(EvalError::TypeError("invalid 'x' argument").into());
+    };
+    let use_bytes = flag(6, false)
+        || std::iter::once(&pattern_id)
+            .chain(texts)
+            .any(|&id| interner.enc_mark(id) == r_core::intern::EncMark::Bytes);
+    if interner.string_bytes(pattern_id) == b"\0NA" {
+        // GNU returns integer NA even for agrepl when the pattern is missing.
+        if !value_form {
+            let mut missing = agrep_buffer(heap, texts.len())?;
+            missing.resize(texts.len(), r_core::object::NA_INTEGER);
+            return Ok(heap.alloc(RObject::Integer(missing)));
+        }
+        heap.check_allocation(texts.len(), 8)?;
+        let mut missing = agrep_buffer(heap, texts.len())?;
+        missing.resize(texts.len(), pattern_id);
+        let out = roots.protect(heap.alloc(RObject::String(missing)));
+        return if let Some(names) = get_attrib(heap, interner, operands[1], "names") {
+            heap.check_allocation(vector_length(heap, out).unwrap_or(0), 8)?;
+            copy_with_attrib(heap, interner, out, "names", names).map_err(RSignal::from)
+        } else {
+            Ok(out)
+        };
     }
-    let _ = use_bytes;
-    if pattern_raw == "\0NA" {
+    let costs = match heap.object(operands[4]) {
+        Some(RObject::Integer(v)) if v.len() == 3 && v.iter().all(|&n| n >= 0) => {
+            [v[0] as u32, v[1] as u32, v[2] as u32]
+        }
+        _ => return Err(EvalError::TypeError("invalid 'costs' argument").into()),
+    };
+    if vector_length(heap, operands[5]) != Some(5) {
+        return Err(EvalError::TypeError("invalid 'bounds' argument").into());
+    }
+    let bounds = reals_of_value(heap, operands[5])?
+        .try_into()
+        .map_err(|_| EvalError::TypeError("invalid 'bounds' argument"))?;
+    use r_core::intern::EncMark;
+    use r_core::regex::ApproxPattern;
+    ApproxPattern::check_encoded_size(
+        interner.string_bytes(pattern_id).len(),
+        use_bytes || interner.enc_mark(pattern_id) == EncMark::Latin1,
+    )
+    .map_err(EvalError::TypeError)?;
+    let names = if id != AGREPL && value_form {
+        get_attrib(heap, interner, operands[1], "names").map(|value| regex_subject_ids(heap, value))
+    } else {
+        None
+    };
+    let decode = |id| {
+        let bytes = interner.string_bytes(id);
+        if use_bytes {
+            heap.check_allocation(bytes.len(), 2)?;
+            Ok::<_, EvalError>(std::borrow::Cow::Owned(bytes_as_regex_text(bytes)))
+        } else {
+            if interner.enc_mark(id) == EncMark::Latin1 {
+                // Undefined CP1252 bytes become four ASCII characters: <xx>.
+                heap.check_allocation(bytes.len(), 4)?;
+            }
+            Ok(interner.utf8_text(id))
+        }
+    };
+    let pattern = decode(pattern_id)?;
+    let mut matcher = ApproxPattern::new(&pattern, fixed, ignore_case, costs, bounds)
+        .map_err(EvalError::Condition)?;
+    let exact = if matcher.needs_exact_captures() {
+        Some(compile_perl(&pattern, ignore_case)?)
+    } else {
+        None
+    };
+    // Return indices directly, or retain the selected string IDs alongside
+    // their optional names. No intermediate Vec<usize> or second scan.
+    let values = value_form && id != AGREPL;
+    let mut integers = agrep_buffer(heap, if id == AGREPL { texts.len() } else { 0 })?;
+    let mut strings = Vec::new();
+    let mut kept_names = Vec::new();
+    // Runtime::payload_estimate charges eight bytes per character element.
+    let string_bytes = if names.is_some() { 16 } else { 8 };
+    for (i, &text) in texts.iter().enumerate() {
+        heap.check_numerical_limits()?;
+        let bytes = interner.string_bytes(text);
+        let matched = if bytes == b"\0NA" {
+            false
+        } else if let Some(regex) = &exact {
+            regex
+                .is_match(&decode(text)?)
+                .map_err(|error| EvalError::Condition(error.to_string()))?
+        } else if use_bytes {
+            matcher
+                .is_match_bytes(bytes)
+                .map_err(EvalError::TypeError)?
+        } else {
+            matcher
+                .is_match(&decode(text)?)
+                .map_err(EvalError::TypeError)?
+        };
         if id == AGREPL {
-            return Ok(heap.alloc(RObject::Logical(vec![
-                r_core::object::NA_INTEGER;
-                texts.len()
-            ])));
-        }
-        if value_form {
-            let sentinel = interner.intern_string("\0NA");
-            let out = heap.alloc(RObject::String(vec![sentinel; texts.len()]));
-            if let Some(names) = get_attrib(heap, interner, operands[1], "names") {
-                return copy_with_attrib(heap, interner, out, "names", names)
-                    .map_err(RSignal::from);
+            integers.push(i32::from(matched));
+        } else if matched && values {
+            reserve_agrep_match(heap, &mut strings, texts.len(), string_bytes)?;
+            strings.push(text);
+            if let Some(name) = names.and_then(|n| n.get(i)) {
+                reserve_agrep_match(heap, &mut kept_names, texts.len(), string_bytes)?;
+                kept_names.push(*name);
             }
-            return Ok(out);
+        } else if matched {
+            reserve_agrep_match(heap, &mut integers, texts.len(), size_of::<i32>())?;
+            integers.push(
+                i32::try_from(i + 1)
+                    .map_err(|_| EvalError::TypeError("long vectors not supported yet"))?,
+            );
         }
-        return Ok(heap.alloc(RObject::Integer(vec![
-            r_core::object::NA_INTEGER;
-            texts.len()
-        ])));
     }
-    let pattern = if ignore_case {
-        pattern_raw.to_lowercase()
-    } else {
-        pattern_raw.clone()
-    };
-    let plen = pattern.chars().count().max(1) as f64;
-    let limit = if max_distance < 1.0 {
-        (max_distance * plen).ceil().max(0.0)
-    } else {
-        max_distance
-    };
-    let matches: Vec<bool> = texts
-        .iter()
-        .map(|text| {
-            if text.starts_with('\0') {
-                return false;
-            }
-            let target = if ignore_case {
-                text.to_lowercase()
-            } else {
-                text.clone()
-            };
-            approximate_substring_distance(&pattern, &target) as f64 <= limit
-        })
-        .collect();
+    let has_names = names.is_some();
     if id == AGREPL {
-        let out: Vec<i32> = matches.iter().map(|m| *m as i32).collect();
-        return Ok(heap.alloc(RObject::Logical(out)));
+        return Ok(heap.alloc(RObject::Logical(integers)));
     }
-    if value_form {
-        let out: Vec<r_core::intern::InternedStr> = texts
-            .iter()
-            .zip(matches.iter())
-            .filter(|(_, m)| **m)
-            .map(|(text, _)| interner.intern_string(text))
-            .collect();
-        let res = heap.alloc(RObject::String(out));
-        if let Some(names_id) = get_attrib(heap, interner, operands[1], "names") {
-            let orig_names = string_vec(heap, interner, names_id);
-            let kept: Vec<r_core::intern::InternedStr> = orig_names
-                .iter()
-                .zip(matches.iter())
-                .filter(|(_, m)| **m)
-                .map(|(n, _)| interner.intern_string(n))
-                .collect();
-            let kept_id = heap.alloc(RObject::String(kept));
-            return copy_with_attrib(heap, interner, res, "names", kept_id).map_err(RSignal::from);
-        }
-        return Ok(res);
+    if !values {
+        return Ok(heap.alloc(RObject::Integer(integers)));
     }
-    let indices: Vec<i32> = matches
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| **m)
-        .map(|(i, _)| (i + 1) as i32)
-        .collect();
-    Ok(heap.alloc(RObject::Integer(indices)))
+    let out = roots.protect(heap.alloc(RObject::String(strings)));
+    if has_names {
+        let kept = roots.protect(heap.alloc(RObject::String(kept_names)));
+        heap.check_allocation(vector_length(heap, out).unwrap_or(0), 8)?;
+        return copy_with_attrib(heap, interner, out, "names", kept).map_err(RSignal::from);
+    }
+    Ok(out)
 }

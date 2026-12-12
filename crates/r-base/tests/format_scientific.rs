@@ -29,3 +29,23 @@ cat("ok\n")
         .expect("format scientific probe");
     assert_eq!(output, "ok\n");
 }
+
+#[test]
+fn grouped_numbers_check_decimal_mark_collisions_in_each_format_call() {
+    Session::new().eval_script(r#"
+capture <- function(expr) {
+    warnings <- character()
+    value <- withCallingHandlers(expr, warning=function(w) {
+        warnings <<- c(warnings,conditionMessage(w))
+        invokeRestart("muffleWarning")
+    })
+    list(value, warnings)
+}
+msg <- "'big.mark' and 'decimal.mark' are both '.', which could be confusing"
+stopifnot(identical(capture(format(1005.24, big.mark=".")), list("1.005.24",msg)),
+          identical(capture(prettyNum(c(1005.24, 100.22),big.mark=".")),list(c("1.005.24","100.22"),rep(msg,3L))),
+          identical(capture(format(TRUE,big.mark=".")),list("TRUE",msg)),
+          identical(capture(format("a",big.mark=".")),list("a",character())),
+          identical(capture(format(42L,big.mark=c(a="."))),list("42",character())))
+"#).unwrap();
+}

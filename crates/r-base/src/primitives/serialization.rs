@@ -490,28 +490,70 @@ pub fn data_primitive(
     Ok(heap.alloc(RObject::String(loaded)))
 }
 
-/// Decode a container before publishing bytes or installing bindings. A
-/// session limit applies to the whole stream, including concatenated members.
-pub(super) fn read_payload(
+/// Only immutable in-memory inputs may be replayed. Usually a single pass
+/// suffices. When a resize would exceed the cap, discard the partial buffer,
+/// finish measuring, then decode into one exact allocation.
+pub(super) fn read_payload<R: std::io::Read>(
     heap: Option<&Heap>,
-    mut reader: impl std::io::Read,
+    open: impl Fn() -> R,
 ) -> std::io::Result<Vec<u8>> {
+    use std::io::ErrorKind::{InvalidData, OutOfMemory};
+
+    let available = heap
+        .and_then(|h| {
+            h.limits
+                .memory_cap_bytes
+                .map(|cap| cap.saturating_sub(h.payload_bytes()))
+        })
+        .unwrap_or(isize::MAX as usize);
+    let mut reader = open();
     let mut plain = Vec::new();
     let mut chunk = [0; 8192];
+    let mut total = 0usize;
+    let mut replay = false;
     loop {
         let count = reader.read(&mut chunk)?;
         if count == 0 {
-            return Ok(plain);
+            break;
         }
-        if let Some(heap) = heap {
-            heap.check_allocation(plain.len().saturating_add(count), 1)
-                .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        total = total
+            .checked_add(count)
+            .filter(|&n| n <= available)
+            .ok_or(OutOfMemory)?;
+        if replay {
+            continue;
         }
-        plain
-            .try_reserve(count)
-            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        if total > plain.capacity() {
+            let target = total.checked_next_power_of_two().ok_or(OutOfMemory)?;
+            let headroom = available - plain.capacity();
+            if target > headroom {
+                plain = Vec::new();
+                replay = true;
+                continue;
+            }
+            plain
+                .try_reserve_exact(target - plain.len())
+                .map_err(|_| OutOfMemory)?;
+            if plain.capacity() > headroom {
+                return Err(OutOfMemory.into());
+            }
+        }
         plain.extend_from_slice(&chunk[..count]);
     }
+    if replay {
+        drop(reader);
+        plain.try_reserve_exact(total).map_err(|_| OutOfMemory)?;
+        if plain.capacity() > available {
+            return Err(OutOfMemory.into());
+        }
+        plain.resize(total, 0);
+        let mut reader = open();
+        reader.read_exact(&mut plain)?;
+        if reader.read(&mut chunk)? != 0 {
+            return Err(InvalidData.into());
+        }
+    }
+    Ok(plain)
 }
 
 fn crc32(bytes: &[u8]) -> [u8; 4] {
@@ -574,7 +616,7 @@ pub(super) fn read_xz(heap: Option<&Heap>, bytes: &[u8]) -> std::io::Result<Vec<
             .map(|cap| cap.saturating_sub(h.payload_bytes()))
     });
     let Some(available) = limit else {
-        return read_payload(heap, lzma_rust2::XzReader::new(bytes, true));
+        return read_payload(heap, || lzma_rust2::XzReader::new(bytes, true));
     };
     let kib = (available / 1024).min(16 * 1024) as u32;
     let mut header = [0u8; 24];
@@ -604,15 +646,16 @@ pub(super) fn read_xz(heap: Option<&Heap>, bytes: &[u8]) -> std::io::Result<Vec<
             rest = &bytes[24..];
         }
     }
-    read_payload(
-        heap,
-        lzma_rust2::XzReader::new_mem_limit(prefix.chain(rest), true, kib),
-    )
+    read_payload(heap, || {
+        lzma_rust2::XzReader::new_mem_limit(prefix.chain(rest), true, kib)
+    })
 }
 
 fn unpack(heap: Option<&Heap>, bytes: &[u8]) -> Option<std::io::Result<Vec<u8>>> {
     if bytes.starts_with(&[0x1f, 0x8b]) {
-        return Some(read_payload(heap, flate2::read::MultiGzDecoder::new(bytes)));
+        return Some(read_payload(heap, || {
+            flate2::read::MultiGzDecoder::new(bytes)
+        }));
     }
     if bytes.len() >= 10
         && bytes.starts_with(b"BZh")
@@ -620,7 +663,9 @@ fn unpack(heap: Option<&Heap>, bytes: &[u8]) -> Option<std::io::Result<Vec<u8>>>
         && (bytes[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
             || bytes[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
     {
-        return Some(read_payload(heap, bzip2::read::MultiBzDecoder::new(bytes)));
+        return Some(read_payload(heap, || {
+            bzip2::read::MultiBzDecoder::new(bytes)
+        }));
     }
     if bytes.starts_with(b"\xfd7zXZ\0") {
         return Some(read_xz(heap, bytes));
@@ -953,71 +998,84 @@ pub fn save_rds_primitive(
     Ok(ValueId::NIL)
 }
 
-/// Consume exactly one RBG1 frame from a readable connection — the
-/// shared discipline unserialize and readRDS observe: validate direction,
-/// measure the first frame and copy exactly its bytes out, the cursor
-/// advancing only after the decode succeeds so malformed input never
-/// partially drains the stream.
+/// This path has no reference hooks or persistent resolver. During the
+/// decode no R code can observe the raw input, which remains charged to its
+/// original heap slot. Restore it on malformed streams and unwind as well.
+fn read_raw_frame(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    struct BorrowedRaw<'a> {
+        heap: &'a mut Heap,
+        source: ValueId,
+        bytes: Vec<u8>,
+    }
+
+    impl Drop for BorrowedRaw<'_> {
+        fn drop(&mut self) {
+            if let Some(RObject::Raw(raw)) = self.heap.object_mut(self.source) {
+                *raw = std::mem::take(&mut self.bytes);
+            }
+        }
+    }
+
+    let Some(RObject::Raw(raw)) = heap.object_mut(source) else {
+        return Err(EvalError::TypeError("invalid raw input").into());
+    };
+    let input = BorrowedRaw {
+        bytes: std::mem::take(raw),
+        heap,
+        source,
+    };
+    r_core::gnuser::decode_rds(
+        input.heap,
+        interner,
+        &input.bytes,
+        caller_env,
+        &gnu_prim_lookup,
+    )
+    .map(|(value, _)| value)
+    .ok_or(EvalError::TypeError("malformed serialization stream").into())
+}
+
+/// Borrow the connection buffer directly. The cell has its own owner, so
+/// the decoder can allocate heap objects without copying unrelated frames.
 fn read_frame_from_connection(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     connection: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    enum Read {
-        Frame(Vec<u8>, usize),
-        Eof,
-        Closed,
-        WriteOnly,
+    let cell = super::connections::connection_cell(heap, connection)
+        .ok_or(EvalError::TypeError("invalid connection"))?;
+    let mut state = cell
+        .0
+        .try_borrow_mut()
+        .map_err(|_| EvalError::TypeError("invalid connection"))?;
+    if !state.open {
+        return Err(EvalError::TypeError("invalid connection").into());
     }
-    let read = with_conn(heap, connection, |state| {
-        if !state.open {
-            return Read::Closed;
-        }
-        if !state.readable {
-            return Read::WriteOnly;
-        }
-        state.begin_read();
-        let start = state.cursor.min(state.read_buf.len());
-        let rest = &state.read_buf[start..];
-        if rest.is_empty() {
-            return Read::Eof;
-        }
-        // GNU frames are self-delimiting through their own decode —
-        // the whole remainder buffers and the decoder answers exactly
-        // how many bytes the frame consumed, advancing the cursor
-        // exactly as GNU's stream arrangement expects.
-        Read::Frame(rest.to_vec(), 0)
-    });
-    match read {
-        Some(Read::Closed) | None => Err(EvalError::TypeError("invalid connection").into()),
-        Some(Read::WriteOnly) => {
-            Err(EvalError::TypeError("cannot read from a write-mode connection").into())
-        }
-        Some(Read::Eof) => {
-            Err(EvalError::Condition("error reading from connection".to_string()).into())
-        }
-        Some(Read::Frame(bytes, _len)) => {
-            let bytes = decode_container(heap, bytes)?;
-            match r_core::gnuser::decode_rds(heap, interner, &bytes, caller_env, &gnu_prim_lookup) {
-                Some((value, consumed)) => {
-                    // ASCII frames leave one trailing newline in the
-                    // stream exactly as GNU's gross-hack arrangement —
-                    // the cursor advances past it so the next frame
-                    // starts clean.
-                    let mut advance = consumed;
-                    if bytes.get(consumed) == Some(&b'\n') {
-                        advance += 1;
-                    }
-                    with_conn(heap, connection, |state| {
-                        state.cursor += advance;
-                    });
-                    Ok(value)
-                }
-                None => Err(EvalError::TypeError("malformed serialization stream").into()),
-            }
-        }
+    if !state.readable {
+        return Err(EvalError::TypeError("cannot read from a write-mode connection").into());
     }
+    state.begin_read();
+    let start = state.cursor.min(state.read_buf.len());
+    let bytes = &state.read_buf[start..];
+    if bytes.is_empty() {
+        return Err(EvalError::Condition("error reading from connection".to_string()).into());
+    }
+    // The connection layer owns decompression. In particular a raw or
+    // binary file connection must consume source bytes, never an inflated
+    // length from a second, implicit decompression step.
+    let (value, consumed) =
+        r_core::gnuser::decode_rds(heap, interner, bytes, caller_env, &gnu_prim_lookup)
+            .ok_or(EvalError::TypeError("malformed serialization stream"))?;
+    let advance =
+        consumed + usize::from(bytes.starts_with(b"A\n") && bytes.get(consumed) == Some(&b'\n'));
+    state.cursor = start + advance;
+    Ok(value)
 }
 
 /// readRDS(file, refhook) — GNU's serialize.R arrangement exactly: a
@@ -1209,21 +1267,16 @@ pub fn unserialize_primitive(
         );
     };
     let connection = force_arg(heap, interner, con_expr, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(connection);
     let refhook = force_arg(heap, interner, hook_expr, caller_env)?;
     if refhook != ValueId::NIL {
         return Err(
             EvalError::Condition("RBG1 does not support reference hooks".to_string()).into(),
         );
     }
-    // Raw vector form — the first frame decodes, trailing bytes ignored.
-    // Compression wrappers inflate transparently through the magic sniff
-    // exactly as the readRDS path arranges, so a compressed stream read
-    // into a raw vector decodes identically to the file form.
-    if let Some(RObject::Raw(vals)) = heap.object(connection).cloned() {
-        let vals = decode_container(heap, vals)?;
-        return r_core::gnuser::decode_rds(heap, interner, &vals, caller_env, &gnu_prim_lookup)
-            .map(|(value, _consumed)| value)
-            .ok_or(EvalError::TypeError("malformed serialization stream").into());
+    if matches!(heap.object(connection), Some(RObject::Raw(_))) {
+        return read_raw_frame(heap, interner, connection, caller_env);
     }
     if !class_contains(heap, interner, connection, "connection") {
         return Err(EvalError::TypeError("'connection' must be a connection").into());
@@ -1457,6 +1510,66 @@ mod bounded_container_tests {
     const WORKSPACE: &[u8] = include_bytes!("../../tests/fixtures/gnu-large-window.rda");
 
     #[test]
+    fn raw_frames_reuse_the_input_and_restore_it_on_error() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let answer = heap.alloc(RObject::Integer(vec![42]));
+        let mut bytes = r_core::gnuser::encode_rds(
+            &heap,
+            &interner,
+            answer,
+            r_core::gnuser::WireFormat::Xdr,
+            3,
+            &gnu_prim_name,
+        );
+        bytes.resize(16385, 0);
+        let ptr = bytes.as_ptr();
+        let source = heap.alloc(RObject::Raw(bytes));
+        let base = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(base + 4);
+        heap.arena.gctorture_wait = 1;
+        let result = read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL).unwrap();
+        assert!(heap.arena.gc_requested);
+        assert!(matches!(heap.object(result), Some(RObject::Integer(v)) if v == &[42]));
+        assert!(
+            matches!(heap.object(source), Some(RObject::Raw(v)) if v.as_ptr() == ptr && v.len() == 16385)
+        );
+        assert_eq!(heap.payload_bytes(), base + 4);
+        let Some(RObject::Raw(raw)) = heap.object_mut(source) else {
+            unreachable!()
+        };
+        raw[0] = b'?';
+        assert!(read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL).is_err());
+        assert!(
+            matches!(heap.object(source), Some(RObject::Raw(v)) if v.as_ptr() == ptr && v[0] == b'?')
+        );
+    }
+
+    #[test]
+    fn connections_advance_in_source_bytes_and_require_explicit_decompression() {
+        let mut session = crate::session::Session::new();
+        session
+            .eval_script(
+                r#"
+            for (ascii in list(TRUE, FALSE, NA)) {
+                x <- serialize(42L, NULL, ascii=ascii)
+                y <- serialize(17L, NULL, ascii=ascii)
+                con <- rawConnection(c(x, y), "rb")
+                stopifnot(identical(unserialize(con), 42L), seek(con) == length(x),
+                          identical(readRDS(con), 17L), seek(con) == length(x) + length(y))
+                close(con)
+            }
+            packed <- memCompress(serialize(42L, NULL), type="bzip2")
+            stopifnot(inherits(tryCatch(unserialize(packed), error=identity), "error"))
+            con <- rawConnection(packed, "rb")
+            stopifnot(inherits(tryCatch(unserialize(con), error=identity), "error"))
+            close(con)
+        "#,
+            )
+            .unwrap();
+    }
+
+    #[test]
     fn large_xz_dictionary_is_bounded_without_changing_the_workspace() {
         let mut heap = Heap::new();
         let full = sniff_decompress(WORKSPACE).unwrap();
@@ -1483,6 +1596,34 @@ mod bounded_container_tests {
         let packed = encode(&heap).unwrap();
         assert_eq!(packed[16], 28);
         assert_eq!(read_xz(Some(&heap), &packed).unwrap(), b"test");
+    }
+
+    #[test]
+    fn capped_growth_replays_only_when_old_and_new_buffers_cannot_coexist() {
+        use std::cell::Cell;
+        let bytes = vec![b'x'; 16 * 1024 + 1];
+        let opens = Cell::new(0);
+        let open = || {
+            opens.set(opens.get() + 1);
+            bytes.as_slice()
+        };
+        let mut heap = Heap::new();
+        let baseline = heap.payload_bytes();
+        for (available, expected_passes) in [(49152, 1), (49151, 2), (16385, 2)] {
+            opens.set(0);
+            heap.limits.memory_cap_bytes = Some(baseline + available);
+            let out = read_payload(Some(&heap), open).unwrap();
+            assert_eq!(out, bytes);
+            assert!(out.capacity() <= available);
+            assert_eq!(opens.get(), expected_passes);
+        }
+        heap.limits.memory_cap_bytes = Some(baseline + 16384);
+        assert_eq!(
+            read_payload(Some(&heap), open).unwrap_err().kind(),
+            std::io::ErrorKind::OutOfMemory
+        );
+        heap.limits.memory_cap_bytes = Some(baseline + bytes.len());
+        assert_eq!(read_payload(Some(&heap), open).unwrap(), bytes);
     }
 
     #[test]

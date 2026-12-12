@@ -315,6 +315,9 @@ pub struct EvalState {
     /// as error_call — always restored before expression boundaries, so
     /// the collector never observes it.
     pub primitive_call: crate::id::ValueId,
+    /// Active synthetic setter and the source assignment it represents.
+    /// Both are rooted by eval_replacement_setter until the setter unwinds.
+    pub replacement_call: Option<(ValueId, ValueId)>,
     /// Session options as insertion-ordered name/value pairs — GNU's
     /// options list in miniature; reads fall back to width's default.
     pub options: Vec<(String, ValueId)>,

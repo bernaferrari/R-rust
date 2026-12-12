@@ -31,3 +31,32 @@ cat("ok\n")
     let output = session.eval_script(script).expect("fft NA lattice probe");
     assert_eq!(output, "ok\n");
 }
+
+#[test]
+fn smoothed_periodogram_uses_padded_length_and_modified_daniell_kernel() {
+    Session::new()
+        .eval_script(
+            r#"
+pAR <- c(2.7607, -3.82, 2.6535, -0.9238)
+N <- 1 + 2^14# 16385
+set.seed(123)
+x <- arima.sim(model = list(ar = pAR), n = N)
+spP <- spec.pgram(x, spans = 41, plot=FALSE)
+spA <- spec.ar(x=list(ar=pAR, order=4, var.pred=1, frequency=1),
+               n.freq = spP$n.used %/% 2, plot=FALSE)
+r <- spP$spec / spA$spec
+stopifnot(abs(mean(r) - 1) < 0.003)
+stopifnot(spP$n.used == 16875, spP$orig.n == N,
+          length(spP$spec) == 8437, length(spP$spec) == length(spA$spec),
+          identical(spP$method, "Smoothed Periodogram"),
+          max(abs(spP$spec[1:3] - c(6.846740, 6.630683, 6.099839))) < 1e-6)
+k <- kernel("modified.daniell", 2)
+stopifnot(identical(k$coef, c(0.25,0.25,0.125)))
+z <- cbind(a = sin(1:16), b = cos(1:16))
+p <- spec.pgram(z, spans = 5, plot = FALSE)
+stopifnot(identical(dim(p$spec), c(8L, 2L)), identical(dim(p$coh), c(8L, 1L)),
+          identical(dim(p$phase), c(8L, 1L)), all(p$coh >= 0), all(p$coh <= 1))
+"#,
+        )
+        .expect("smoothed periodogram uses padded length and modified daniell kernel");
+}

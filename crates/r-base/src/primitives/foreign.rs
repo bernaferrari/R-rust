@@ -2,6 +2,8 @@ use super::*;
 
 mod ar;
 pub(super) use ar::{acf, burg};
+mod distance;
+pub(super) use distance::cdist;
 pub(super) mod nnet;
 
 fn value_pairlist(heap: &mut Heap, values: &[ValueId]) -> ValueId {

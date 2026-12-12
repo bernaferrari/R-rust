@@ -69,3 +69,47 @@ fn stock_data_frame_method_handles_indices_dropping_conditions_and_dispatch() {
     "#,
     );
 }
+
+#[test]
+fn double_bracket_data_frame_replacement_uses_row_then_column() {
+    Session::new()
+        .eval_script(
+            r#"
+stopifnot(women[[2, 1]] == women[2, 1])
+women[[2, 1]] <- 77
+stopifnot(women[2, 1] == 77)
+df <- data.frame(x=1:3,y=letters[1:3],row.names=c("a","b","c"))
+df[["b", "y"]] <- "changed"
+df[["d", "x"]] <- 9L
+stopifnot(identical(df$x, c(1:3, 9L)), identical(df$y, c("a","changed","c",NA_character_)),
+          identical(rownames(df), letters[1:4]))
+df[[3]] <- 1:2
+stopifnot(identical(df$V3, rep(1:2, 2)))
+df[[3]] <- NULL
+stopifnot(identical(names(df), c("x","y")))
+stopifnot(inherits(try(df[[1, "bad"]] <- 0, silent=TRUE), "try-error"),
+          inherits(try(df[[1:2, 2]] <- 0, silent=TRUE), "try-error"))
+"#,
+        )
+        .expect("double bracket data frame replacement uses row then column");
+}
+
+#[test]
+fn data_frame_replacement_uses_class_dimensions_and_length() {
+    Session::new()
+        .eval_script(
+            r#"
+testdata <- data.frame(a=1:2, b = c(TRUE, NA))
+td <- strptime(c("31121991", "31121992"), "%d%m%Y")
+testdata[["a"]] <- td
+stopifnot(identical(testdata$a,td), NROW(td)==2L, NCOL(td)==1L)
+length.zz <- function(x) 3L
+shape <- structure(list(w=1:3),class="zz")
+stopifnot(NROW(shape)==3L, NCOL(shape)==1L)
+dim.zz <- function(x) c(5L, 2L)
+stopifnot(NROW(shape)==5L, NCOL(shape)==2L)
+stopifnot(NROW(data.frame(row.names=1:3))==3L, NCOL(NULL)==0L)
+"#,
+        )
+        .expect("data frame replacement uses class dimensions and length");
+}

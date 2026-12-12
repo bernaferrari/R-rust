@@ -53,3 +53,18 @@ for (label in c('sumDate', 'prodDate', 'sumct', 'prodct', 'proddiff')) {
         )
     );
 }
+
+#[test]
+fn posixlt_summary_converts_instants_and_counts_missing_values() {
+    Session::new()
+        .eval_script(
+            r#"
+t1 <- strptime(c("1930-08-06", "1925-11-03", "1959-03-28", NA,
+                 sprintf("1960-02-%02d", 1:29)), format = "%Y-%m-%d", tz = "UTC")
+s1 <- summary(t1)
+stopifnot(identical(s1, summary(as.POSIXct(t1))), length(s1) == 6L,
+          identical(attr(s1, "NAs"), 1L), length(format(as.Date(s1))) == 6L)
+"#,
+        )
+        .expect("posixlt summary converts instants and counts missing values");
+}

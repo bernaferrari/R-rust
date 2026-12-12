@@ -17,3 +17,37 @@ cat(is.null(names(unname(d))), identical(row.names(unname(d)), row.names(d)), '\
         .expect("unname dimnames probe");
     assert_eq!(output, "TRUE 3,2 TRUE \nTRUE TRUE \n");
 }
+
+#[test]
+fn margin_assignment_validates_rank_and_coerces_dimnames() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- matrix(1:6, 2L, dimnames = list(row = NULL, column = NULL))
+colnames(x) <- c(0, 1.25, 1000)
+rownames(x) <- 1:2
+stopifnot(identical(dimnames(x), list(row = c("1", "2"), column = c("0", "1.25", "1000"))),
+          identical(unname(x[, "0"]), 1:2))
+colnames(x) <- NULL
+stopifnot(is.null(colnames(x)), identical(names(dimnames(x)), c("row","column")))
+a <- array(1:2, 2L)
+rownames(a) <- c(FALSE, TRUE)
+stopifnot(identical(dimnames(a), list(c("FALSE","TRUE"))))
+b <- array(1:8, c(2,2,2))
+colnames(b) <- 1:2
+stopifnot(identical(dimnames(b), list(NULL,c("1","2"),NULL)))
+v <- 1:3
+colnames(v) <- NULL
+stopifnot(identical(v, 1:3), inherits(try(rownames(v) <- letters[1:3], silent=TRUE),"try-error"),
+          inherits(try(colnames(a) <- 1:2, silent=TRUE),"try-error"),
+          inherits(try(rownames(x) <- 1:3, silent=TRUE),"try-error"))
+hc <- hclust(dist(USArrests))
+ct <- cutree(hc, h = c(0, hc$height[c(1,49)], 1000))
+stopifnot(ct[,"0"]== 1:50,
+          unique(ct[,2]) == 1:49,
+          ct[,3]  == ct[,4],
+          ct[,4]  == 1)
+"#,
+        )
+        .expect("margin assignment validates rank and coerces dimnames");
+}

@@ -129,7 +129,7 @@ pub const R_HOME_FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
-/// Non-DESCRIPTION package resources carried byte-for-byte from GNU's
+/// Additional package resources carried byte-for-byte from GNU's
 /// installed package tree. `(package, resource path, bytes)` — the first
 /// consumer is reg-tests-1b.R's `system.file("data/morley.tab")` probe,
 /// but keeping the resource-relative path here preserves the installed
@@ -139,6 +139,68 @@ pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[
         "base",
         "DESCRIPTION",
         include_bytes!("assets/packages/base/DESCRIPTION"),
+    ),
+    (
+        "base",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/base/aliases.rds"),
+    ),
+    // GNU help searches every loaded namespace by path, including the
+    // internal compiler namespace. This does not register package exports.
+    (
+        "compiler",
+        "DESCRIPTION",
+        include_bytes!("assets/packages/compiler/DESCRIPTION"),
+    ),
+    (
+        "compiler",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/compiler/aliases.rds"),
+    ),
+    (
+        "datasets",
+        "help/aliases.rds",
+        include_bytes!("assets/datasets/aliases.rds"),
+    ),
+    (
+        "grDevices",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/grDevices/aliases.rds"),
+    ),
+    (
+        "graphics",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/graphics/aliases.rds"),
+    ),
+    (
+        "methods",
+        "help/aliases.rds",
+        include_bytes!("assets/methods/aliases.rds"),
+    ),
+    (
+        "splines",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/splines/aliases.rds"),
+    ),
+    (
+        "stats",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/stats/aliases.rds"),
+    ),
+    (
+        "stats4",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/stats4/aliases.rds"),
+    ),
+    (
+        "tools",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/tools/aliases.rds"),
+    ),
+    (
+        "utils",
+        "help/aliases.rds",
+        include_bytes!("assets/packages/utils/aliases.rds"),
     ),
     (
         "base",

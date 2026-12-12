@@ -81,3 +81,50 @@ fn list_coercion_validates_before_per_element_warnings() {
 }
 "#).unwrap();
 }
+
+#[test]
+fn vector_and_storage_modes_signal_before_publication() {
+    Session::new()
+        .eval_script(
+            r#"x <- c("1","bad","",NA_character_)
+notes <- character()
+hook <- function(w) {
+    invisible(gc())
+    notes <<- c(notes,paste(deparse(conditionCall(w)),conditionMessage(w),sep=":"))
+    invokeRestart("muffleWarning")
+}
+v <- withCallingHandlers(as.vector(x, "double"),warning=hook)
+stopifnot(identical(v,c(1,NA,NA,NA)))
+storage <- x
+withCallingHandlers(storage.mode(storage) <- "integer",warning=hook)
+stopifnot(identical(storage,c(1L,NA,NA,NA)))
+stopifnot(identical(notes,c('as.vector(x, "double"):NAs introduced by coercion',
+                           'storage.mode(storage) <- "integer":NAs introduced by coercion')))
+x <- c("NaN","",NA_character_)
+withCallingHandlers(storage.mode(x)<-"double",warning=hook)
+stopifnot(identical(x,c(NaN,NA,NA)),length(notes)==2L)
+stopifnot(identical(as.vector(c("1+2i","0x1p1"),"complex"),c(1+2i,2+0i)))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn coercion_preserves_scipen_and_outdec_after_option_restore() {
+    Session::new()
+        .eval_script(
+            r#"
+        op <- options(scipen=-5, OutDec=",")
+        xx <- as.character(123.456)
+        z <- as.character(c(1.2+3.4i,1+1e6i))
+        options(scipen=10)
+        fixed <- as.character(c(1e6,1e-8,NA_real_))
+        options(op)
+        stopifnot(identical(xx,"1,23456e+02"),
+                  identical(z,c("1,2e+00+3,4e+00i","1e+00+1e+06i")),
+                  identical(fixed,c("1000000","0,00000001",NA_character_)),
+                  identical(as.character(123.456),"123.456"))
+    "#,
+        )
+        .unwrap();
+}

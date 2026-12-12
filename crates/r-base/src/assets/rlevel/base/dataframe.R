@@ -51,6 +51,104 @@ xpdrows.data.frame <- function(x, old.rows, new.rows)
     x
 }
 
+## From src/library/base/R/dataframe.R.
+`[[<-.data.frame` <- function(x, i, j, value)
+{
+    if(!all(names(sys.call()) %in% c("", "value")))
+        warning("named arguments are discouraged")
+
+    cl <- oldClass(x)
+    ## delete class: Version 3 idiom
+    ## to avoid any special methods for [[<-
+    class(x) <- NULL
+    nrows <- .row_names_info(x, 2L)
+    if(is.atomic(value) && !is.null(names(value))) names(value) <- NULL
+    if(nargs() < 4L) {
+	## really ambiguous, but follow common use as if list
+        nc <- length(x)
+	if(!is.null(value)) {
+            N <- NROW(value)
+            if(N > nrows)
+                stop(sprintf(ngettext(N,
+                                      "replacement has %d row, data has %d",
+                                      "replacement has %d rows, data has %d"),
+                             N, nrows), domain = NA)
+            if(N < nrows)
+                if(N > 0L && (nrows %% N == 0L) && length(dim(value)) <= 1L)
+                    value <- rep(value, length.out = nrows)
+                else
+                    stop(sprintf(ngettext(N,
+                                          "replacement has %d row, data has %d",
+                                          "replacement has %d rows, data has %d"),
+                                 N, nrows), domain = NA)
+	}
+	x[[i]] <- value
+        ## added in 1.8.0 -- make sure there is a name
+        if(length(x) > nc) {
+            nc <- length(x)
+            if(names(x)[nc] == "") names(x)[nc] <- paste0("V", nc)
+            names(x) <- make.unique(names(x))
+        }
+	class(x) <- cl
+	return(x)
+    }
+    if(missing(i) || missing(j))
+	stop("only valid calls are x[[j]] <- value or x[[i,j]] <- value")
+    rows <- attr(x, "row.names")
+    nvars <- length(x)
+    if(n <- is.character(i)) {
+	ii <- match(i, rows)
+	n <- sum(new.rows <- is.na(ii))
+	if(n > 0L) {
+	    ii[new.rows] <- seq.int(from = nrows + 1L, length.out = n)
+	    new.rows <- i[new.rows]
+	}
+	i <- ii
+    }
+    if(all(i >= 0L) && (nn <- max(i)) > nrows) {
+	## expand
+	if(n == 0L) {
+	    nrr <- (nrows + 1L):nn
+	    if(inherits(value, "data.frame") &&
+	       (dim(value)[1L]) >= length(nrr)) {
+		new.rows <- attr(value, "row.names")[seq_len(nrr)]
+		repl <- duplicated(new.rows) | match(new.rows, rows, 0L)
+		if(any(repl)) new.rows[repl] <- nrr[repl]
+	    }
+	    else new.rows <- nrr
+	}
+	x <- xpdrows.data.frame(x, rows, new.rows)
+	rows <- attr(x, "row.names")
+	nrows <- length(rows)
+    }
+
+    ## FIXME: this is wasteful and probably unnecessary
+    iseq <- seq_len(nrows)[i]
+    if(anyNA(iseq))
+	stop("non-existent rows not allowed")
+
+    if(is.character(j)) {
+        if("" %in% j) stop("column name \"\" cannot match any column")
+	jseq <- match(j, names(x))
+	if(anyNA(jseq))
+            stop(gettextf("replacing element in non-existent column: %s",
+                          j[is.na(jseq)]), domain = NA)
+    }
+    else if(is.logical(j) || min(j) < 0L)
+	jseq <- seq_along(x)[j]
+    else {
+	jseq <- j
+	if(max(jseq) > nvars)
+            stop(gettextf("replacing element in non-existent column: %s",
+                          jseq[jseq > nvars]), domain = NA)
+    }
+    if(length(iseq) > 1L || length(jseq) > 1L)
+	stop("only a single element should be replaced")
+    x[[jseq]][[iseq]] <- value
+    class(x) <- cl
+    x
+}
+
 ## GNU's `[<-.data.frame` exactly as dataframe.R arranges — the nested
 ## replacement chains written through the single-level writeback lattice
 ## with identical semantics.
@@ -454,6 +552,68 @@ as.data.frame.list <-
        names(x)[naNm] <- col.names[naNm]
     if(any.m) names(x) <- sub("^\\.\\.adfl\\.", "", names(x))
     x
+}
+
+## From src/library/base/R/dataframe.R.
+as.data.frame.model.matrix <-
+    function(x, row.names = NULL, optional = FALSE, make.names = TRUE, ...)
+{
+    d <- dim(x)
+    nrows <- d[[1L]]
+    dn <- dimnames(x)
+    row.names <- dn[[1L]]
+    value <- list(x)
+    if(!optional) names(value) <- deparse(substitute(x))[[1L]]
+                                        # FIXME? better:  , nlines=1L  or deparse1(.)
+    class(value) <- "data.frame"
+    if(!is.null(row.names)) {
+	row.names <- as.character(row.names)
+	if(length(row.names) != nrows)
+            stop(sprintf(ngettext(length(row.names),
+                                  "supplied %d row name for %d rows",
+                                  "supplied %d row names for %d rows"),
+                          length(row.names), nrows), domain = NA)
+        .rowNamesDF(value, make.names=make.names) <- row.names
+    }
+    else attr(value, "row.names") <- .set_row_names(nrows)
+    value
+}
+`[.AsIs` <- function(x, i, ...) I(NextMethod("["))
+
+
+## NB: this is called relatively often from data.frame() itself, ...
+as.data.frame.AsIs <- function(x, row.names = NULL, optional = FALSE, ...)
+{
+    if(length(dim(x)) == 2L)
+	as.data.frame.model.matrix(x, row.names, optional)
+    else { # as.data.frame.vector without removing names
+        nrows <- length(x)
+        nm <- deparse1(substitute(x))
+        if(is.null(row.names)) {
+            autoRN <- FALSE
+            if (nrows == 0L)
+                row.names <- character()
+            else if(length(row.names <- names(x)) == nrows &&
+                    !anyDuplicated(row.names)) {
+            }
+            else {
+                autoRN <- TRUE
+                row.names <- .set_row_names(nrows)
+            }
+        } else
+            autoRN <- is.integer(row.names) && length(row.names) == 2L &&
+                is.na(rn1 <- row.names[[1L]]) && rn1 < 0
+        value <- list(x)
+        if(!optional) names(value) <- nm
+        class(value) <- "data.frame"
+        ## FIXME -- Need to comment the  'row.names(.) <-'  case
+        ## if(autoRN)
+            attr(value, "row.names") <- row.names
+        ## else
+        ##     row.names(value) <- row.names
+        value
+    }
+
 }
 
 as.data.frame.vector <- function(x, row.names = NULL, optional = FALSE, validRN = TRUE, ...,

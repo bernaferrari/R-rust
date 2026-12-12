@@ -433,6 +433,47 @@ mod tests {
     }
 
     #[test]
+    fn malformed_edges_cannot_access_or_retain_a_reused_slot() {
+        let mut heap = Heap::new();
+        let stale = heap.alloc(RObject::Raw(vec![1]));
+        let (stack, table, _) = fixture(&heap);
+        let roots = RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &[],
+        };
+        assert_eq!(collect(&mut heap, &roots).collected, 1);
+        assert!(heap.object_mut(stale).is_none());
+
+        let fresh = heap.alloc(RObject::S4Object);
+        assert_eq!(stale.slot_index(), fresh.slot_index());
+        let index = fresh.slot_index().unwrap() as u32;
+        let edges = [
+            stale,
+            ValueId::new(index, 0),
+            ValueId::new(index, u32::MAX),
+            ValueId::new(u32::MAX - 1, fresh.generation()),
+            ValueId::NIL,
+        ];
+        for edge in edges {
+            assert!(heap.object(edge).is_none());
+            assert!(heap.object_mut(edge).is_none());
+        }
+        assert!(matches!(heap.object(fresh), Some(RObject::S4Object)));
+        let parent = heap.alloc(RObject::List(edges.to_vec()));
+        let outcome = collect(
+            &mut heap,
+            &RootSet {
+                extra: &[parent],
+                ..roots
+            },
+        );
+        assert_eq!(outcome.collected, 1);
+        assert!(heap.is_live(parent));
+        assert!(!heap.is_live(fresh));
+    }
+
+    #[test]
     fn list_children_keep_attributes_added_after_allocation() {
         let mut heap = Heap::new();
         let child = heap.alloc(RObject::Integer(vec![1]));

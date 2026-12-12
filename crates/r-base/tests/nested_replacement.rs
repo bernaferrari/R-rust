@@ -113,3 +113,32 @@ cat(paste(as.vector(ok), collapse=','), "\n", sep='')
         .expect("unary not attribute probe");
     assert_eq!(output, "2,2\nFALSE,FALSE,TRUE,TRUE\n");
 }
+
+#[test]
+fn missing_positions_require_scalar_replacements_on_every_margin() {
+    r_base::session::Session::new()
+        .eval_script(
+            r#"
+for (i in list(c(1, NA, 3, 4), c(1L,NA_integer_), c(TRUE,NA,FALSE,FALSE),
+               c(1,NaN), c(0L,NA_integer_,2L))) {
+    x <- 1:4
+    m <- matrix(x,4L)
+    a <- array(x,c(4L,1L,1L))
+    err <- "NAs are not allowed in subscripted assignments"
+    stopifnot(identical(tryCatch(x[i] <- 5:6,error=conditionMessage),err),
+              identical(tryCatch(m[i,] <- 5:6,error=conditionMessage),err),
+              identical(tryCatch(a[i,,] <- 5:6,error=conditionMessage),err),
+              identical(x,1:4), identical(as.vector(m),x), identical(as.vector(a),x))
+    x[i] <- 9L
+    m[i,] <- 9L
+    a[i,,] <- 9L
+    stopifnot(identical(x,as.vector(m)), identical(x,as.vector(a)))
+
+}
+bad <- c(-1L,NA_integer_)
+stopifnot(identical(tryCatch(x[bad] <- 8L,error=conditionMessage),
+                    "only 0's may be mixed with negative subscripts"))
+ "#,
+        )
+        .expect("missing subscript assignments must be atomic");
+}

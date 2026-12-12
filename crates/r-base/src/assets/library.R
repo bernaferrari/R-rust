@@ -106,6 +106,20 @@ conflictRules <- local({
     exports <- setdiff(names(env), c("last.dump", "last.warning", ".Last.value",
         ".Random.seed", ".Last.lib", ".onDetach", ".packageName", ".noGenerics",
         ".required", ".no_S3_generics", ".Depends", ".requireCachedGenerics"))
+    if (!isTRUE(policy$error) && exists(".conflicts.OK", envir = env, inherits = FALSE))
+        return(invisible(NULL))
+    # A method table records the generic's defining package after the last colon.
+    # An implicit generic for another package's function is normally compatible.
+    tables <- exports[startsWith(exports, ".__T__")]
+    allow.generics <- if (isTRUE(policy$error)) isTRUE(policy$generics.ok)
+                      else !isFALSE(policy$generics.ok)
+    if (length(tables) && allow.generics && .isMethodsDispatchOn() &&
+        !exists(".noGenerics", envir = asNamespace(pkg), inherits = FALSE)) {
+        pattern <- "^\\.__T__(.*):([^:]+)$"
+        owner <- sub(pattern, "\\2", tables)
+        implicit <- sub(pattern, "\\1", tables[owner != pkg])
+        exports <- setdiff(exports, implicit)
+    }
     exports <- exports[!startsWith(exports, ".__")]
     issues <- list()
     rejected <- ""
@@ -227,7 +241,8 @@ library <- function(package, help, pos = 2, lib.loc = NULL, character.only = FAL
     if (is.character(policy))
         policy <- switch(policy,
             strict = list(error = TRUE, warn = FALSE),
-            depends.ok = list(error = TRUE, can.mask = c("base", "methods", "utils", "grDevices", "graphics", "stats")),
+            depends.ok = list(error = TRUE, generics.ok = TRUE,
+                              can.mask = c("base", "methods", "utils", "grDevices", "graphics", "stats")),
             warning(sprintf("unknown conflict policy: %s", sQuote(policy)), call. = FALSE))
     if (!is.list(policy)) policy <- NULL
     if (missing(warn.conflicts)) warn.conflicts <- !isFALSE(policy$warn)

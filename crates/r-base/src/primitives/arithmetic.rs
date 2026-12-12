@@ -1,4 +1,5 @@
 use super::*;
+use r_math::special::mlutils::R_pow_di as pow_di;
 use std::borrow::Cow;
 
 mod subtotal;
@@ -682,7 +683,7 @@ fn remove_attribute_in_place(
 /// ordering is visible when two operands carry overlapping custom
 /// attributes — the right operand is copied first and the left then
 /// overwrites in place.
-fn install_attribute_in_place(
+pub(super) fn install_attribute_in_place(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     target: ValueId,
@@ -3098,10 +3099,9 @@ fn logb_finite_nonzero(x: f64) -> f64 {
     (highest - 1074) as f64
 }
 
-/// GNU nmath/fround.c exactly: nearest decimal at the requested position,
-/// splitting the scale for subnormal inputs and resolving exact decimal
-/// halves toward the odd integer endpoint as fround's floor/ceil lattice
-/// arranges.
+/// GNU nmath/fround.c compares the two representable decimal endpoints,
+/// resolving equal distances toward the even multiple. Both fround and
+/// fprec use R_pow_di's binary64 multiplication order for each scale.
 fn fround_gnu(x: f64, digits: f64) -> f64 {
     const MAX_DIGITS: i32 = 308 + 15;
     const MAX10E: i32 = 308;
@@ -3134,12 +3134,12 @@ fn fround_gnu(x: f64, digits: f64) -> f64 {
         return x;
     }
     let (pow10, p10, x10) = if dig <= MAX10E {
-        let pow10 = 10f64.powi(dig);
+        let pow10 = pow_di(10.0, dig);
         (pow10, 1.0, ax * pow10)
     } else {
         let e10 = dig - MAX10E;
-        let p10 = 10f64.powi(e10);
-        let pow10 = 10f64.powi(MAX10E);
+        let p10 = pow_di(10.0, e10);
+        let pow10 = pow_di(10.0, MAX10E);
         (pow10, p10, (ax * pow10) * p10)
     };
     let i10 = x10.floor();
@@ -5627,156 +5627,9 @@ pub fn summary_primitive(
     }
 }
 
-/// GNU's math2 digit-position conversion: fractional digit counts round
-/// to the nearest integer position (half upward) before decimal rounding.
-fn math2_digit_position(digits: f64) -> i32 {
-    (digits + 0.5).floor() as i32
-}
-
-/// GNU's fround digit-count boundary discipline: NA operands propagate,
-/// positive infinities and digit counts beyond the decimal exponent lattice
-/// leave the input unchanged, and counts below -308 collapse finite values
-/// to positive zero before the decimal rounding lattice runs.
-fn round_fround(v: f64, digits: f64) -> f64 {
-    if v.is_nan() || digits.is_nan() {
-        let na_bits = r_core::object::NA_REAL_BITS;
-        if v.to_bits() == na_bits || digits.to_bits() == na_bits {
-            return f64::from_bits(na_bits);
-        }
-        return v + digits;
-    }
-    if !v.is_finite() {
-        return v;
-    }
-    if digits > 323.0 || v == 0.0 {
-        return v;
-    }
-    if digits < -308.0 {
-        return 0.0;
-    }
-    round_half_even(v, math2_digit_position(digits))
-}
-
-/// GNU round semantics: half-to-even at the decimal digit position —
-/// negative digits round left of the decimal point exactly as GNU.
+/// Round at an integer decimal position using the same path as R's round().
 pub fn round_half_even(v: f64, digits: i32) -> f64 {
-    // GNU's exact decimal lattice exactly — the binary value first rounds
-    // to its seventeen-significant-digit decimal form exactly as the
-    // intermediate conversion arranges, the decimal half-even rounding
-    // then applying at the target position.
-    if v == 0.0 || !v.is_finite() {
-        return v;
-    }
-    if (0..=30).contains(&digits) {
-        let negative = v < 0.0;
-        let av = v.abs();
-        // seventeen significant digits, correctly rounded, in scientific form
-        let sci = format!("{:.16e}", av);
-        // parse mantissa digits and exponent
-        let parts: Vec<&str> = sci.split('e').collect();
-        let exp10: i32 = parts[1].parse().unwrap_or(0);
-        let mantissa_digits: String = parts[0].chars().filter(|c| c.is_ascii_digit()).collect();
-        // value = 0.d1d2...d17 * 10^(exp10+1)
-        let digits_vec: Vec<u32> = mantissa_digits
-            .chars()
-            .map(|c| c.to_digit(10).unwrap_or(0))
-            .collect();
-        // round at decimal position `digits` after the decimal point:
-        // significance index = digits + position of first significant digit
-        // the first significant digit sits at place 10^exp10; place of
-        // rounding is 10^(-digits); significance index (0-based) is
-        // exp10 + digits + 1 hmm derived: index i digit has place 10^(exp10 - i)
-        // rounding place 10^(-digits) => exp10 - i = -digits => i = exp10 + digits
-        let idx = exp10 + digits;
-        if idx < 0 {
-            // rounding place above the leading digit — result is zero or
-            // one unit at the rounding place
-            let half = -idx == 0;
-            let _ = half;
-            let lead = digits_vec.first().copied().unwrap_or(0);
-            let rest_nonzero = digits_vec.iter().skip(1).any(|&d| d != 0);
-            // the implicit rounding digit is a leading zero, even exactly —
-            // ties never ascend exactly as the half-even arrangement arranges.
-            let up = idx == -1 && (lead > 5 || (lead == 5 && rest_nonzero));
-            let unit = 10f64.powi(-digits);
-            let res = if up { unit } else { 0.0 };
-            return if negative { -res } else { res };
-        }
-        let idx = idx as usize;
-        // collect digits up to idx inclusive (the digit at the rounding place)
-        let mut kept: Vec<u32> = Vec::new();
-        for i in 0..=idx {
-            kept.push(if i < digits_vec.len() {
-                digits_vec[i]
-            } else {
-                0
-            });
-        }
-        // decide rounding: examine digits beyond idx
-        let first_beyond = if idx + 1 < digits_vec.len() {
-            digits_vec[idx + 1]
-        } else {
-            0
-        };
-        let rest_nonzero = digits_vec.iter().skip(idx + 2).any(|&d| d != 0);
-        let round_up = if first_beyond > 5 {
-            true
-        } else if first_beyond < 5 {
-            false
-        } else if rest_nonzero {
-            true
-        } else {
-            // exact tie — half even
-            kept[idx] % 2 == 1
-        };
-        if round_up {
-            let mut i = idx;
-            loop {
-                if kept[i] < 9 {
-                    kept[i] += 1;
-                    break;
-                }
-                kept[i] = 0;
-                if i == 0 {
-                    // carry out — shift right, leading 1, exponent increases
-                    kept.insert(0, 1);
-                    kept.pop();
-                    let mut text = String::new();
-                    for (k, &d) in kept.iter().enumerate() {
-                        if k == 1 {
-                            text.push('.');
-                        }
-                        text.push(char::from_digit(d, 10).unwrap_or('0'));
-                    }
-                    let parsed: f64 = format!("{}e{}", text, exp10 + 1).parse().unwrap_or(0.0);
-                    return if negative { -parsed } else { parsed };
-                }
-                i -= 1;
-            }
-        }
-        let mut text = String::new();
-        for (k, &d) in kept.iter().enumerate() {
-            if k == 1 {
-                text.push('.');
-            }
-            text.push(char::from_digit(d, 10).unwrap_or('0'));
-        }
-        // the parse rounds correctly exactly as the decimal conversion
-        // arranges, float accumulation never manufacturing error.
-        let parsed: f64 = format!("{}e{}", text, exp10).parse().unwrap_or(0.0);
-        return if negative { -parsed } else { parsed };
-    }
-    let scale = 10f64.powi(digits);
-    if digits >= 0 {
-        let scaled = v * scale;
-        if !scaled.is_finite() {
-            return v;
-        }
-        scaled.round_ties_even() / scale
-    } else {
-        let divisor = 10f64.powi(-digits);
-        (v / divisor).round_ties_even() * divisor
-    }
+    fround_gnu(v, f64::from(digits))
 }
 
 /// GNU's fprec exactly as nmath/fprec.c: digits rounding half-away to an
@@ -5824,33 +5677,6 @@ fn fprec(x: f64, digits: f64) -> f64 {
     let x = x.abs();
     let l10 = x.log10();
     let mut e10 = dig - 1 - l10.floor() as i32;
-    // Exact integer powers of ten through repeated multiplication and
-    // division — R_pow_di's binary-powering discipline.
-    // R_pow_di exactly as nmath: negative exponents invert the base
-    // BEFORE powering — numerically distinct from dividing the positive
-    // power, the rounding differences visible in denormal territory.
-    fn pow_di(x: f64, mut n: i32) -> f64 {
-        let mut pow = 1.0;
-        if n != 0 {
-            let mut x = x;
-            if n < 0 {
-                n = -n;
-                x = 1.0 / x;
-            }
-            loop {
-                if n & 1 != 0 {
-                    pow *= x;
-                }
-                n >>= 1;
-                if n != 0 {
-                    x *= x;
-                } else {
-                    break;
-                }
-            }
-        }
-        pow
-    }
     if l10.abs() < (MAX10E - 2) as f64 {
         let mut p10 = 1.0;
         if e10 > MAX10E {
@@ -6385,7 +6211,7 @@ pub(super) fn round_builtin(
                         if v.is_nan() || !v.is_finite() {
                             v
                         } else {
-                            round_fround(v, el_digits)
+                            fround_gnu(v, el_digits)
                         }
                     };
                     r_core::object::RComplex {
@@ -6470,7 +6296,7 @@ pub(super) fn round_builtin(
                 if v.is_nan() || !v.is_finite() {
                     v
                 } else {
-                    round_fround(v, el_digits)
+                    fround_gnu(v, el_digits)
                 }
             } else {
                 // fprec handles its own NaN/Inf discipline — the
@@ -6781,6 +6607,54 @@ pub(super) fn anyna_builtin(
     Ok(heap.alloc(RObject::Logical(vec![found as i32])))
 }
 
+// GNU cum.c computes each component first. Only components that end in
+// NaN need the second pass to distinguish ordinary NaN from R's NA.
+fn cumulative_complex(
+    values: &[r_core::object::RComplex],
+    product: bool,
+) -> Vec<r_core::object::RComplex> {
+    use r_core::object::{NA_REAL_BITS, RComplex, is_na_real};
+
+    let mut acc = RComplex {
+        r: if product { 1.0 } else { 0.0 },
+        i: 0.0,
+    };
+    let mut out = Vec::with_capacity(values.len());
+    for z in values {
+        acc = if product {
+            RComplex {
+                r: z.r * acc.r - z.i * acc.i,
+                i: z.r * acc.i + z.i * acc.r,
+            }
+        } else {
+            RComplex {
+                r: acc.r + z.r,
+                i: acc.i + z.i,
+            }
+        };
+        out.push(acc);
+    }
+    if acc.r.is_nan() || acc.i.is_nan() {
+        let mut missing = None;
+        for (z, result) in values.iter().zip(&mut out) {
+            if is_na_real(z.r) || is_na_real(z.i) {
+                missing = Some(f64::from_bits(NA_REAL_BITS));
+            } else if missing.is_none() && (z.r.is_nan() || z.i.is_nan()) {
+                missing = Some(f64::NAN);
+            }
+            if let Some(value) = missing {
+                if acc.r.is_nan() {
+                    result.r = value;
+                }
+                if acc.i.is_nan() {
+                    result.i = value;
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn cumsum_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -6788,9 +6662,6 @@ pub(super) fn cumsum_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's cumulative lattice: NA poisons everything downstream;
-    // cummin/cummax preserve integer type (logical lifts to
-    // integer), cumprod is always double.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     // GNU's cumulative forms are Math-group internal generics exactly as
     // the elementary unary lattice: classed inputs dispatch before the
@@ -6837,38 +6708,14 @@ pub(super) fn cumsum_builtin(
         heap.object(operands[0]),
         Some(RObject::Integer(_)) | Some(RObject::Logical(_))
     );
-    // GNU's complex cumulative exactly: cumsum and cumprod
-    // accumulate in the complex plane with NA poisoning
-    // downstream; the min/max ordering is undefined for complex
-    // exactly as GNU errors.
     if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
         if id == CUMMIN || id == CUMMAX {
-            return Err(EvalError::TypeError("undefined for complex").into());
+            let name = if id == CUMMIN { "cummin" } else { "cummax" };
+            return Err(
+                EvalError::Condition(format!("'{name}' not defined for complex numbers")).into(),
+            );
         }
-        let vals = vals.clone();
-        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-        let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(vals.len());
-        let mut acc = r_core::object::RComplex { r: 0.0, i: 0.0 };
-        let mut accp = r_core::object::RComplex { r: 1.0, i: 0.0 };
-        let mut poisoned = false;
-        for z in &vals {
-            if z.r.is_nan() || z.i.is_nan() {
-                poisoned = true;
-            }
-            if poisoned {
-                out.push(r_core::object::RComplex { r: na, i: na });
-                continue;
-            }
-            acc = r_core::object::RComplex {
-                r: acc.r + z.r,
-                i: acc.i + z.i,
-            };
-            accp = r_core::object::RComplex {
-                r: accp.r * z.r - accp.i * z.i,
-                i: accp.r * z.i + accp.i * z.r,
-            };
-            out.push(if id == CUMSUM { acc } else { accp });
-        }
+        let out = cumulative_complex(vals, id == CUMPROD);
         let result = heap.alloc(RObject::Complex(out));
         // GNU's cumulative attribute lattice exactly as do_cum arranges:
         // names ride the accumulated vector while dimensions, class, and

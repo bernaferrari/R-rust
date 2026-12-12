@@ -783,3 +783,83 @@ impl Lexer {
         }
     }
 }
+
+#[cfg(test)]
+mod number_tests {
+    use super::{Lexer, Token};
+    use crate::support::extended::USE_EXTENDED;
+
+    #[test]
+    fn gnu_lexical_types_and_bits_match_the_pinned_build() {
+        // scripts/number_oracle.R lexical rows, GNU r90451 arm64 and Linux x86-64.
+        let number = |bits| Token::Number(f64::from_bits(bits));
+        let complex = |bits| Token::Complex(f64::from_bits(bits));
+        let target = |binary64, x87| if USE_EXTENDED { x87 } else { binary64 };
+        for (text, expected) in [
+            (
+                "0.99999999999999978",
+                target(number(0x3fef_ffff_ffff_fffd), number(0x3fef_ffff_ffff_fffe)),
+            ),
+            (
+                "0.99999999999999977",
+                target(number(0x3fef_ffff_ffff_fffd), number(0x3fef_ffff_ffff_fffe)),
+            ),
+            (
+                "0.99999999999999979",
+                target(number(0x3fef_ffff_ffff_fffd), number(0x3fef_ffff_ffff_fffe)),
+            ),
+            (
+                "0.99999999999999978i",
+                target(
+                    complex(0x3fef_ffff_ffff_fffd),
+                    complex(0x3fef_ffff_ffff_fffe),
+                ),
+            ),
+            (
+                "0.99999999999999978L",
+                target(number(0x3fef_ffff_ffff_fffd), number(0x3fef_ffff_ffff_fffe)),
+            ),
+            (
+                "1.9999999999999998",
+                target(number(0x4000_0000_0000_0000), number(0x3fff_ffff_ffff_ffff)),
+            ),
+            (
+                "1.9999999999999998i",
+                target(
+                    complex(0x4000_0000_0000_0000),
+                    complex(0x3fff_ffff_ffff_ffff),
+                ),
+            ),
+            (
+                "1.9999999999999998L",
+                target(Token::Int(2), number(0x3fff_ffff_ffff_ffff)),
+            ),
+            (
+                "1e-308",
+                target(number(0x0007_30d6_7819_e8d1), number(0x0007_30d6_7819_e8d2)),
+            ),
+            ("1e-320", number(0x0000_0000_0000_07e8)),
+            ("5e-324", number(0x0000_0000_0000_0001)),
+            ("1e309", number(0x7ff0_0000_0000_0000)),
+            ("0e99999999999999", number(0x0000_0000_0000_0000)),
+            ("1.e0", number(0x3ff0_0000_0000_0000)),
+            (".125", number(0x3fc0_0000_0000_0000)),
+            ("010", number(0x4024_0000_0000_0000)),
+            ("0x1.2", number(0x3ff2_0000_0000_0000)),
+            ("0x1p-1074", number(0x0000_0000_0000_0000)),
+            ("0x.", number(0x0000_0000_0000_0000)),
+            ("2147483647L", Token::Int(2147483647)),
+            ("2147483648L", number(0x41e0_0000_0000_0000)),
+        ] {
+            let mut lexer = Lexer::new(text);
+            let actual = lexer.next_token();
+            match (actual, expected) {
+                (Token::Complex(x), Token::Complex(y)) | (Token::Number(x), Token::Number(y)) => {
+                    assert_eq!(x.to_bits(), y.to_bits(), "{text}")
+                }
+                (actual, expected) => assert_eq!(actual, expected, "{text}"),
+            }
+            assert_eq!(lexer.next_token(), Token::Eof, "{text}");
+        }
+    }
+}

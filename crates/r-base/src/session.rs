@@ -5637,6 +5637,20 @@ globalCallingHandlers(NULL)
         assert!(full.error.is_none());
     }
 
+    #[test]
+    fn rounding_uses_gnu_endpoints_and_binary64_scales() {
+        Session::new()
+            .eval_script(
+                r#"
+stopifnot(identical(round(0.45, 1), 0.4),
+          identical(round(0.005+0i, 2), 0+0i),
+          identical(signif(0x1.36713ae2248c6p+1023, 2), 0x1.394a579b68fe5p+1023),
+          identical(signif(0x1.79468b83210b9p-1013+0i, 10), 0x1.79468b83210b8p-1013+0i))
+"#,
+            )
+            .expect("GNU fround and fprec bit patterns");
+    }
+
     /// GNU's complex inverse-trigonometric and z_prec lattice: circular
     /// inverse round trips stay on their principal branches, inverse
     /// hyperbolics use complex.c's rotated forms, and signif's subnormal

@@ -102,8 +102,8 @@ def check_symbols(output, approved):
         if len(parts) != 4 or parts[1].upper() not in "BDGSRVC":
             continue
         # llvm-nm renders internalized data shards as "name (.0)"
-        # or "name (.llvm.123...)". Keep other suffixes significant.
-        raw = re.sub(r" \(\.(?:llvm\.)?[0-9]+\)$", "", parts[0])
+        # or "name (.llvm.123...)", including both suffixes after LTO.
+        raw = re.sub(r" \(\.(?:[0-9]+(?:\.llvm\.[0-9]+)?|llvm\.[0-9]+)\)$", "", parts[0])
         symbol = re.sub(r"::h[0-9a-f]{16}$", "", raw)
         symbol = re.sub(r"^(r_\w+)\[[0-9a-f]+\]::", r"\1::", symbol)
         if not re.match(r"^r_\w+::", symbol):
