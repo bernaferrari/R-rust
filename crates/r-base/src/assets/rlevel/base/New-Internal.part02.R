@@ -8,13 +8,9 @@ try <- function(expr, silent = FALSE,
         byteMessage <- !validUTF8(message)
         call <- conditionCall(e)
         if (!is.null(call)) {
-            ## GNU's patch exactly: a doTryCatch attribution reads the
-            ## user-visible try invocation instead — the implementation
-            ## frames of tryCatch collapse into the primitive here, so the
-            ## frame walk answers the try call at the shallowest negative
-            ## index reaching past the handler itself.
+            ## Move past the handler, tryCatchOne, tryCatchList and tryCatch.
             if (identical(call[[1L]], quote(doTryCatch)))
-                call <- sys.call(-1L)
+                call <- sys.call(-4L)
             dcall <- deparse(call)[1L]
             prefix <- paste("Error in", dcall, ": ")
             sm <- strsplit(message, "\n", useBytes = byteMessage)[[1L]]

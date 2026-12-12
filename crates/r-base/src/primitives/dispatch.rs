@@ -59,13 +59,36 @@ pub(super) fn probe_primitive_methods(
     // Already-promised cells (synthetic primitive calls and dots forwarding)
     // ride through intact so every downstream consumer shares their cache.
     let mut promised_cells: Vec<(ValueId, ValueId)> = Vec::with_capacity(cells.len());
-    for (car, tag) in cells {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    for (index, (car, tag)) in cells.into_iter().enumerate() {
         let cell = if car == ValueId::MISSING
             || matches!(heap.object(car), Some(RObject::Promise { .. }))
         {
             car
         } else {
             r_core::eval::new_promise(heap, car, caller_env)
+        };
+        // bind.c compacts the evaluated arguments of c before dispatch.
+        // Methods see values in substitute(...), but the original call
+        // remains available to sys.call() and diagnostics.
+        let cell = if generic == "c" {
+            if cell == ValueId::MISSING {
+                return Err(
+                    EvalError::Condition(format!("argument {} is empty", index + 1)).into(),
+                );
+            }
+            let value = force_if_promise(heap, interner, roots.protect(cell))?;
+            if index > 0 && value == ValueId::NIL {
+                continue;
+            }
+            roots.protect(heap.alloc(RObject::Promise {
+                expr: value,
+                env: caller_env,
+                value,
+            }))
+        } else {
+            cell
         };
         promised_cells.push((cell, tag));
     }
@@ -78,7 +101,6 @@ pub(super) fn probe_primitive_methods(
         });
     }
 
-    let roots = heap.eval.eval_roots.frame();
     roots.protect(promised_args);
     let first_cell = promised_cells[0].0;
     let object = if first_cell == ValueId::MISSING {
@@ -105,20 +127,6 @@ pub(super) fn probe_primitive_methods(
     let classes = string_vec(heap, interner, class_attr);
     if classes.is_empty() {
         return Ok(finish(None));
-    }
-
-    // Unlike lazy internal generics, c evaluates all its arguments before
-    // method selection. Keep their expressions and cached values available
-    // for both NextMethod and default concatenation.
-    if generic == "c" {
-        for (index, &(cell, _)) in promised_cells.iter().enumerate().skip(1) {
-            if cell == ValueId::MISSING {
-                return Err(
-                    EvalError::Condition(format!("argument {} is empty", index + 1)).into(),
-                );
-            }
-            force_if_promise(heap, interner, cell)?;
-        }
     }
 
     let apply = |heap: &mut Heap,

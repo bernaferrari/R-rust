@@ -82,66 +82,9 @@ kappa.qr <- function (z, ...)
             if (norm == "I")
                 z <- t(z)
             storage.mode(z) <- "double"
-            1 / .dtrco(z, uplo != "U")
+            1 / .Fortran(.F_dtrco, z, p, p, k = double(1), double(p),
+                         if (uplo == "U") 1L else 0L)$k
         }
         else 1/.Internal(La_dtrcon3(z, norm, uplo))
     }
-}
-
-# LINPACK DTRCO estimates the reciprocal condition number by solving
-# t(T) y = e with signs chosen to maximize growth, then T x = y.
-.dtrco <- function(T, lower) {
-    n <- nrow(T)
-    indices <- seq_len(n)
-    if (lower) indices <- rev(indices)
-    tnorm <- 0
-    z <- double(n)
-    ek <- 1
-    for (k in indices) {
-        rows <- if (lower) k:n else seq_len(k)
-        tnorm <- max(tnorm, sum(abs(T[rows, k])))
-        if (z[k] != 0) ek <- -sign(z[k]) * abs(ek)
-        pivot <- T[k, k]
-        if (abs(ek - z[k]) > abs(pivot)) {
-            scale <- abs(pivot) / abs(ek - z[k])
-            z <- scale * z
-            ek <- scale * ek
-        }
-        wk <- ek - z[k]
-        alt <- -ek - z[k]
-        s <- abs(wk)
-        sm <- abs(alt)
-        if (pivot == 0) {
-            wk <- alt <- 1
-        } else {
-            wk <- wk / pivot
-            alt <- alt / pivot
-        }
-        j <- if (lower) seq_len(k - 1L) else k + seq_len(n - k)
-        if (length(j)) {
-            row <- T[k, j]
-            sm <- sm + sum(abs(z[j] + alt * row))
-            z[j] <- z[j] + wk * row
-            if (s + sum(abs(z[j])) < sm) {
-                z[j] <- z[j] + (alt - wk) * row
-                wk <- alt
-            }
-        }
-        z[k] <- wk
-    }
-    if (tnorm == 0) return(0)
-    z <- z / sum(abs(z))
-    ynorm <- 1
-    for (k in rev(indices)) {
-        pivot <- T[k, k]
-        if (abs(z[k]) > abs(pivot)) {
-            scale <- abs(pivot) / abs(z[k])
-            z <- scale * z
-            ynorm <- ynorm * scale
-        }
-        z[k] <- if (pivot == 0) 1 else z[k] / pivot
-        i <- if (lower) k + seq_len(n - k) else seq_len(k - 1L)
-        if (length(i)) z[i] <- z[i] - z[k] * T[i, k]
-    }
-    (ynorm / sum(abs(z))) / tnorm
 }

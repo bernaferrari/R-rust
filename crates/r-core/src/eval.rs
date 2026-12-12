@@ -85,9 +85,9 @@ pub enum RSignal {
     /// means the immediately enclosing closure, e.g. `UseMethod`).
     Return(ValueId, Option<ValueId>),
     /// `break` unwinding to the innermost loop.
-    Break,
+    Break(ValueId),
     /// `next` unwinding to the innermost loop iteration.
-    Next,
+    Next(ValueId),
     /// An evaluation error condition.
     Error(EvalError),
     /// `invokeRestart` unwinding to the owning withRestarts frame — the
@@ -670,9 +670,8 @@ fn control_args(heap: &Heap, args: ValueId) -> Vec<ValueId> {
 
 /// Root every heap payload an evaluation result carries across a
 /// collection point: the Ok value, a `return` unwinding payload, and a
-/// restart invocation's already-evaluated argument vector. Break/next
-/// carry no values and error conditions hold only Rust strings, so the
-/// lattice below is exhaustive over what the mark phase must preserve.
+/// restart invocation's already-evaluated argument vector, or a loop
+/// jump's target environment. Error conditions hold only Rust strings.
 /// Any consumer holding an `EvalResult` in a Rust local across a point
 /// where collection can run — a loop safepoint or an on.exit handler
 /// chain — roots through this one helper, so the coverage question has
@@ -693,7 +692,10 @@ pub fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &Ev
                 frame.protect(*value);
             }
         }
-        Err(RSignal::Break | RSignal::Next | RSignal::Error(_)) => {}
+        Err(RSignal::Break(target) | RSignal::Next(target)) => {
+            frame.protect(*target);
+        }
+        Err(RSignal::Error(_)) => {}
     }
 }
 
@@ -960,13 +962,13 @@ fn while_form(
         if !truth {
             return Ok(invisible_nil(heap));
         }
-        heap.eval.loop_depth += 1;
+        heap.eval.loop_frames.push(caller_env);
         let outcome = eval_checked(heap, interner, parts[1], caller_env, code.as_deref());
-        heap.eval.loop_depth -= 1;
+        heap.eval.loop_frames.pop();
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
-            Err(RSignal::Break) => return Ok(invisible_nil(heap)),
-            Err(RSignal::Next) => continue,
+            Err(RSignal::Break(target)) if target == caller_env => return Ok(invisible_nil(heap)),
+            Err(RSignal::Next(target)) if target == caller_env => continue,
             other => {
                 let _ = other?;
             }
@@ -987,13 +989,13 @@ fn repeat_form(
     }
     let code = jit::program(heap, interner, parts[0], parts[0], jit::Trigger::Loop);
     loop {
-        heap.eval.loop_depth += 1;
+        heap.eval.loop_frames.push(caller_env);
         let outcome = eval_checked(heap, interner, parts[0], caller_env, code.as_deref());
-        heap.eval.loop_depth -= 1;
+        heap.eval.loop_frames.pop();
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
-            Err(RSignal::Break) => return Ok(invisible_nil(heap)),
-            Err(RSignal::Next) => continue,
+            Err(RSignal::Break(target)) if target == caller_env => return Ok(invisible_nil(heap)),
+            Err(RSignal::Next(target)) if target == caller_env => continue,
             other => {
                 let _ = other?;
             }
@@ -1090,16 +1092,16 @@ fn for_form(
         };
         env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
-        heap.eval.loop_depth += 1;
+        heap.eval.loop_frames.push(caller_env);
         let outcome = match progress.interrupt.take() {
             Some(interrupt) => Err(interrupt),
             None => eval_checked(heap, interner, parts[2], caller_env, code.as_deref()),
         };
-        heap.eval.loop_depth -= 1;
+        heap.eval.loop_frames.pop();
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
-            Err(RSignal::Break) => break,
-            Err(RSignal::Next) => continue,
+            Err(RSignal::Break(target)) if target == caller_env => break,
+            Err(RSignal::Next(target)) if target == caller_env => continue,
             other => {
                 let _ = other?;
             }
@@ -1412,12 +1414,15 @@ fn call(
                     // Replace/restore keeps nested primitive dispatches exact.
                     let saved_call = heap.eval.primitive_call;
                     heap.eval.primitive_call = call_expr;
-                    // switch and UseMethod own the guard through selection.
-                    // Their selected expression or closure runs with ordinary
-                    // evaluator roots. Any enclosing opaque guard still wins.
+                    // switch and UseMethod guard selection themselves. return
+                    // only evaluates and forces its argument. Keep the call,
+                    // argument and destination environment live while any
+                    // of these expressions runs, including across loop GC.
                     let transparent = matches!(
                         id,
-                        crate::primitive_ids::SWITCH | crate::primitive_ids::USEMETHOD
+                        crate::primitive_ids::SWITCH
+                            | crate::primitive_ids::USEMETHOD
+                            | crate::primitive_ids::RETURN
                     );
                     let roots = transparent.then(|| heap.eval.eval_roots.frame());
                     if let Some(roots) = &roots {
@@ -1877,9 +1882,7 @@ pub fn apply_closure_with_bindings(
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
     let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
-    heap.eval.closure_loop_depths.push(heap.eval.loop_depth);
     let result = eval_checked(heap, interner, body, frame, code.as_deref());
-    heap.eval.closure_loop_depths.pop();
     heap.eval.current_srcref = call_srcref;
     heap.eval.contexts.pop();
     finish_closure_activation(heap, interner, frame, result)
@@ -1963,27 +1966,12 @@ pub fn finish_closure_activation(
         return match outcome {
             Err(RSignal::Return(value, None)) => Ok(value),
             Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
-            other => absorb_loop_jump_at_closure_boundary(other),
+            other => other,
         };
     }
     match result {
         Err(RSignal::Return(value, None)) => Ok(value),
         Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
-        other => absorb_loop_jump_at_closure_boundary(other),
-    }
-}
-
-/// GNU's findcontext discipline exactly — a loop jump must match a loop
-/// context within its own function, so break/next can never cross the
-/// closure boundary: any Break/Next signal still in flight when the
-/// activation finishes had no loop of its own, and GNU errors
-/// 'no loop for break/next, jumping to top level' instead of letting the
-/// jump unwind a caller's loop.
-fn absorb_loop_jump_at_closure_boundary(result: EvalResult) -> EvalResult {
-    match result {
-        Err(RSignal::Break | RSignal::Next) => Err(RSignal::from(EvalError::Condition(
-            "no loop for break/next, jumping to top level".to_string(),
-        ))),
         other => other,
     }
 }

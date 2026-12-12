@@ -31,9 +31,6 @@ encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
 ## wrappers whose closures carry GNU's exact argument matching.
 atan2 <- function(y, x) .Internal(atan2(y, x))
 
-## src/library/base/R/backquote.R
-enquote <- function(cl) as.call(list(quote(base::quote), cl))
-
 .row <- function(dim) {
     d <- as.integer(dim)
     if (length(d) != 2L || any(is.na(d)) || any(d < 0L))

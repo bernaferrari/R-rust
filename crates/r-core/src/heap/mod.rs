@@ -219,6 +219,25 @@ pub struct Runtime {
 pub use Runtime as Heap;
 
 impl Runtime {
+    pub fn warning_limit(&self) -> usize {
+        self.eval
+            .options
+            .iter()
+            .find(|(key, _)| key == "nwarnings")
+            .and_then(|(_, value)| match self.object(*value) {
+                Some(RObject::Integer(v)) => v.first().copied().filter(|&n| n > 0),
+                _ => None,
+            })
+            .unwrap_or(50) as usize
+    }
+
+    /// Limit retained warnings. Calling handlers still see every signal.
+    pub fn defer_warning(&mut self, warning: (String, Option<String>)) {
+        if self.conditions.pending_warnings.len() < self.warning_limit() {
+            self.conditions.pending_warnings.push(warning);
+        }
+    }
+
     pub fn new() -> Self {
         use crate::locale::formatting::{FormattingLocale, environment, selected};
         let env_vars = environment();

@@ -681,10 +681,8 @@ pub fn dpq_primitive(
     // The wrapper warnings flush exactly as the deferred-warning
     // discipline arranges — extraction is complete, so the validation
     // closures no longer hold the heap across this queue.
-    if !queued_warnings.is_empty() {
-        heap.conditions
-            .pending_warnings
-            .append(&mut queued_warnings);
+    for warning in queued_warnings {
+        heap.defer_warning(warning);
     }
     // GNU's zero-length arrangement exactly — any empty input recycles
     // the lattice to length zero rather than answering scalar values.

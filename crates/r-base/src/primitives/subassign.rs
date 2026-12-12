@@ -444,7 +444,12 @@ pub fn assign_replacement(
     // Deferred attributions are already rendered text in this evaluator, so
     // retarget only warnings produced by this assignment extent.
     if let Some(object_text) = replacement_object_text {
-        for (_, attribution) in &mut heap.conditions.pending_warnings[warning_start..] {
+        for (_, attribution) in heap
+            .conditions
+            .pending_warnings
+            .iter_mut()
+            .skip(warning_start)
+        {
             if let Some(text) = attribution {
                 *text = text.replace("(`*tmp*`)", &format!("({object_text})"));
             }
@@ -484,7 +489,7 @@ fn array_write_candidate(
     target: ValueId,
     env: ValueId,
 ) -> Option<(r_core::intern::SymId, ValueId)> {
-    if heap.packages.global_env_id != Some(env) || heap.eval.loop_depth != 0 {
+    if heap.packages.global_env_id != Some(env) || !heap.eval.loop_frames.is_empty() {
         return None;
     }
     let RObject::Language { car, cdr, .. } = heap.object(target)? else {

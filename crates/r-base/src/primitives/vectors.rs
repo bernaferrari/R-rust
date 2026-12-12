@@ -546,7 +546,8 @@ pub fn length_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = [roots.protect(types::metadata_operand(heap, interner, args, caller_env)?)];
     // GNU's internal genericity exactly as do_length arranges: a classed
     // object dispatches `length.<class>` when the method resolves — the
     // POSIXlt lattice reading its time-point count through the method

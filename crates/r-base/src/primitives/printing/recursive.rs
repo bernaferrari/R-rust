@@ -223,7 +223,7 @@ fn render_node(
     let items = children(heap, names, value);
     if items.is_empty() {
         let mut display = value;
-        if !attrs.is_empty() {
+        if !attrs.is_empty() && (nested || settings.root_source_text.is_none()) {
             let slot = heap.get(value).unwrap();
             let (body, chain, flags) = (slot.body.clone(), slot.attrib, slot.flags);
             display = heap.alloc(body);

@@ -317,7 +317,7 @@ impl Session {
         } else {
             let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
             save_last_warning(&mut self.heap, &mut self.interner, &pending);
-            Some(format_warning_block(&pending))
+            Some(format_warning_block(&pending, self.heap.warning_limit()))
         };
         FinalizerDrain { errors, warnings }
     }
@@ -808,7 +808,7 @@ impl Session {
                     std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
                 {
                     if idx == expr_index {
-                        self.heap.conditions.pending_warnings.push((message, None));
+                        self.heap.defer_warning((message, None));
                     } else {
                         remaining.push((idx, message));
                     }
@@ -823,7 +823,7 @@ impl Session {
                 self.heap
                     .io
                     .output
-                    .push_str(&format_warning_block(&pending));
+                    .push_str(&format_warning_block(&pending, self.heap.warning_limit()));
             }
             // Finalizers are boundary cleanup after the statement's own
             // value printing and warning flush, so their output never
@@ -911,7 +911,10 @@ impl Session {
         if !self.heap.conditions.pending_warnings.is_empty() {
             let warnings = std::mem::take(&mut self.heap.conditions.pending_warnings);
             save_last_warning(&mut self.heap, &mut self.interner, &warnings);
-            let block = format!("In addition: {}", format_warning_block(&warnings));
+            let block = format!(
+                "In addition: {}",
+                format_warning_block(&warnings, self.heap.warning_limit())
+            );
             full.append_diagnostic(&block);
         }
         composed
@@ -956,7 +959,7 @@ impl Session {
                     std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
                 {
                     if idx == expr_index {
-                        self.heap.conditions.pending_warnings.push((message, None));
+                        self.heap.defer_warning((message, None));
                     } else {
                         remaining.push((idx, message));
                     }
@@ -995,7 +998,7 @@ impl Session {
                     if !self.heap.conditions.pending_warnings.is_empty() {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         save_last_warning(&mut self.heap, &mut self.interner, &pending);
-                        let block = format_warning_block(&pending);
+                        let block = format_warning_block(&pending, self.heap.warning_limit());
                         full.append_diagnostic(&block);
                     }
                     // The statement's output and deferred-warning task are
@@ -1159,7 +1162,7 @@ pub(crate) fn save_last_warning(
 
 /// GNU's end-of-task warning block exactly as the session renderers shape
 /// it — singular and plural headers with optional call attribution.
-pub(crate) fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
+pub(crate) fn format_warning_block(pending: &[(String, Option<String>)], limit: usize) -> String {
     // GNU's PrintWarnings lattice exactly as errors.c arranges — the
     // single warning rendering `In <call> : <msg>` on one line unless
     // six plus the call width plus the message's first line exceeds
@@ -1187,6 +1190,10 @@ pub(crate) fn format_warning_block(pending: &[(String, Option<String>)]) -> Stri
                 block.push_str(" \n");
             }
         }
+    } else if pending.len() > 10 && pending.len() >= limit {
+        block.push_str(&format!(
+            "There were {limit} or more warnings (use warnings() to see the first {limit})\n"
+        ));
     } else if pending.len() > 10 {
         // GNU's PrintWarnings lattice exactly as errors.c arranges —
         // eleven or more collected warnings collapse to the count line
@@ -1369,6 +1376,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("expressions", RObject::Integer(vec![5000])),
             ("max.print", RObject::Integer(vec![99999])),
             ("warning.length", RObject::Integer(vec![1000])),
+            ("nwarnings", RObject::Integer(vec![50])),
             ("keep.source", RObject::Logical(vec![0])),
             ("keep.source.pkgs", RObject::Logical(vec![keep_source_pkgs])),
             ("keep.parse.data", RObject::Logical(vec![1])),

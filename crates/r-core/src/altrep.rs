@@ -65,6 +65,13 @@ impl CompactSeq {
         self.len
     }
 
+    /// Use the same one-GiB dense allocation ceiling as real colon
+    /// sequences. Never expand a larger provider, including through an
+    /// immutable read (which has no access to the session's heap limit).
+    pub(crate) fn fits_dense(&self) -> bool {
+        self.len <= (1 << 30) / size_of::<i32>()
+    }
+
     pub(crate) fn integer_values(&self) -> Vec<i32> {
         if self.len == 0 {
             return Vec::new();
@@ -113,7 +120,8 @@ impl AltrepProvider for CompactSeq {
     }
 
     fn materialize(&self) -> Option<RObject> {
-        Some(RObject::Integer(self.integer_values()))
+        self.fits_dense()
+            .then(|| RObject::Integer(self.integer_values()))
     }
 
     fn elt_int(&self, index: usize) -> Option<i32> {

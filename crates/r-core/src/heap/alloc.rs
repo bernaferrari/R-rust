@@ -125,11 +125,15 @@ impl Heap {
         id
     }
 
-    /// Construct the ordinary dense vector and retain its closed-form sum.
+    /// Keep oversized integer ranges as providers. Smaller dense vectors
+    /// retain their closed-form sum for the reduction fast path.
     pub fn alloc_integer_sequence(
         &mut self,
         sequence: crate::altrep::CompactSeq,
     ) -> Result<ValueId, crate::eval::EvalError> {
+        if !sequence.fits_dense() {
+            return Ok(self.alloc(RObject::Altrep(std::rc::Rc::new(sequence))));
+        }
         self.check_allocation(sequence.length(), size_of::<i32>())?;
         let values = sequence.integer_values();
         // A short vector is cheaper to fold than to track in the heap table.

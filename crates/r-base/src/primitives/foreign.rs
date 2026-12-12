@@ -1,6 +1,7 @@
 use super::*;
 
 mod ar;
+mod linpack;
 pub(super) use ar::{acf, ar2ma, burg};
 mod runmed;
 pub(super) use runmed::runmed;
@@ -331,6 +332,10 @@ fn foreign_copyback_result(
             result[*index] = *value;
         }
     }
+    if tagged.iter().all(|(_, tag)| *tag == ValueId::NIL) {
+        heap.eval.visible = false;
+        return Ok(heap.alloc(RObject::List(result)));
+    }
     let names: Vec<_> = tagged
         .iter()
         .map(|(_, tag)| interner.intern_string(&pairlist_tag_text(heap, interner, *tag)))
@@ -428,11 +433,18 @@ fn strip_dotcode_controls(
     let mut naok = false;
     for &(expr, tag) in tagged {
         let name = pairlist_tag_text(heap, interner, tag);
-        if matches!(name.as_str(), "NAOK" | "DUP" | "PACKAGE") {
+        if matches!(name.as_str(), "NAOK" | "DUP" | "PACKAGE" | "ENCODING") {
             let value = eval(heap, interner, expr, caller_env)?;
             let value = force_if_promise(heap, interner, value)?;
             if name == "NAOK" {
                 naok = dotcode_naok_value(heap, value)?;
+            } else if name == "ENCODING" {
+                conditions::signal_warning(
+                    heap,
+                    interner,
+                    "ENCODING is defunct and will be ignored",
+                    caller_env,
+                )?;
             }
         } else {
             native.push((expr, tag));
@@ -2584,22 +2596,23 @@ pub fn foreign_interface_stub(
                 return kernsmooth_linbin(heap, interner, &raw_tagged[1..], &values);
             }
             if let Some(registration) = native_registration_of(heap, first)
-                && registration.package == "stats"
-                && matches!(
-                    registration.symbol,
-                    "eureka"
-                        | "stl"
-                        | "lowesw"
-                        | "lowesp"
-                        | "pppred"
-                        | "supsmu"
-                        | "setsmu"
-                        | "setppr"
-                        | "smart"
-                        | "hclust"
-                        | "hcass2"
-                        | "kmns"
-                )
+                && ((registration.package == "base" && registration.symbol == "dtrco")
+                    || (registration.package == "stats"
+                        && matches!(
+                            registration.symbol,
+                            "eureka"
+                                | "stl"
+                                | "lowesw"
+                                | "lowesp"
+                                | "pppred"
+                                | "supsmu"
+                                | "setsmu"
+                                | "setppr"
+                                | "smart"
+                                | "hclust"
+                                | "hcass2"
+                                | "kmns"
+                        )))
             {
                 let (native_tagged, naok) =
                     strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
@@ -2609,10 +2622,13 @@ pub fn foreign_interface_stub(
                     let value = eval(heap, interner, *expr, caller_env)?;
                     let forced = force_if_promise(heap, interner, value)?;
                     roots.protect(forced);
-                    values.push(r_core::prim::materialize_operand(heap, forced)?);
+                    values.push(roots.protect(r_core::prim::materialize_operand(heap, forced)?));
                 }
                 if !naok {
                     check_dotcode_na(heap, &values)?;
+                }
+                if registration.symbol == "dtrco" {
+                    return linpack::estimate(heap, interner, &native_tagged, &values);
                 }
                 if registration.symbol == "eureka" {
                     return ar::eureka(heap, interner, &native_tagged, &values);

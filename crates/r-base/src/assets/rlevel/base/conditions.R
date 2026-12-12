@@ -71,6 +71,40 @@ signalCondition <- function(cond) {
     .Internal(.signalCondition(cond, msg, call))
 }
 
+## GNU base conditions.R uses nested closures so each exiting handler
+## leaves its protected expression before running the handler.
+tryCatch <- function(expr, ..., finally) {
+    tryCatchList <- function(expr, names, parentenv, handlers) {
+        nh <- length(names)
+        if (nh > 1L)
+            tryCatchOne(tryCatchList(expr, names[-nh], parentenv, handlers[-nh]),
+                        names[nh], parentenv, handlers[[nh]])
+        else if (nh == 1L)
+            tryCatchOne(expr, names, parentenv, handlers[[1L]])
+        else expr
+    }
+    tryCatchOne <- function(expr, name, parentenv, handler) {
+        doTryCatch <- function(expr, name, parentenv, handler) {
+            ## Register one exiting handler with the native evaluator. Its
+            ## success path returns directly from tryCatchOne. Conditions
+            ## return here first and invoke the handler after unwinding.
+            call <- quote(.Primitive("tryCatch")(expr, condition = function(e) list(e, NULL, handler)))
+            names(call)[3L] <- name
+            eval(call)
+        }
+        value <- doTryCatch(return(expr), name, parentenv, handler)
+        cond <- value[[1L]]
+        value[[3L]](cond)
+    }
+    if (!missing(finally)) on.exit(finally)
+    handlers <- list(...)
+    classes <- names(handlers)
+    parentenv <- parent.frame()
+    if (length(classes) != length(handlers))
+        stop("condition handlers must be specified with a condition class")
+    tryCatchList(expr, classes, parentenv, handlers)
+}
+
 globalCallingHandlers <- function(...) .Internal(rportGlobalHandlers(list(...)))
 
 sys.calls <- function() .Internal(sys.calls())

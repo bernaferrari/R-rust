@@ -1,5 +1,21 @@
 use super::*;
 
+/// Metadata queries force the expression without requesting a dense vector.
+pub(super) fn metadata_operand(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (expr, _, _) =
+        pairlist_parts(heap, args).ok_or(EvalError::UnsupportedForm("wrong argument count"))?;
+    if expr == ValueId::MISSING {
+        return Err(EvalError::Condition("argument 1 is empty".into()).into());
+    }
+    let value = eval(heap, interner, expr, caller_env)?;
+    force_if_promise(heap, interner, value)
+}
+
 /// GNU's cheap typeof predicates — direct type matches without method
 /// dispatch or coercions.
 pub fn type_predicate_primitive(
@@ -9,7 +25,7 @@ pub fn type_predicate_primitive(
     caller_env: ValueId,
     primitive: PrimitiveId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let operands = [metadata_operand(heap, interner, args, caller_env)?];
     let object = heap.object(operands[0]);
     let answer = match primitive {
         // GNU's missing object is a SYMSXP — the defaultless formal exactly
@@ -32,7 +48,8 @@ pub fn type_predicate_primitive(
         ),
         IS_ATOMIC => matches!(
             object,
-            Some(RObject::Logical(_))
+            Some(RObject::Altrep(_))
+                | Some(RObject::Logical(_))
                 | Some(RObject::Integer(_))
                 | Some(RObject::Real(_))
                 | Some(RObject::Complex(_))
@@ -619,7 +636,7 @@ pub(super) fn typeof_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let operands = [metadata_operand(heap, interner, args, caller_env)?];
     let type_name = type_name(heap, operands[0]);
     Ok(heap.alloc(RObject::String(vec![interner.intern_string(type_name)])))
 }
@@ -629,6 +646,12 @@ pub(super) fn type_name(heap: &Heap, value: ValueId) -> &'static str {
         Some(RObject::Nil) => "NULL",
         None if value == ValueId::EMPTY_ENV => "environment",
         None => "NULL",
+        Some(RObject::Altrep(provider)) => match provider.logical_type() {
+            r_core::object::AltrepLogicalType::Integer => "integer",
+            r_core::object::AltrepLogicalType::Logical => "logical",
+            r_core::object::AltrepLogicalType::Real => "double",
+            r_core::object::AltrepLogicalType::Unknown => "unknown",
+        },
         Some(RObject::Logical(_)) => "logical",
         Some(RObject::Integer(_)) => "integer",
         Some(RObject::Real(_)) => "double",
@@ -651,7 +674,6 @@ pub(super) fn type_name(heap: &Heap, value: ValueId) -> &'static str {
         Some(RObject::S4Object) => "S4",
         Some(RObject::External(_)) => "externalptr",
         Some(RObject::WeakRef { .. }) => "weakref",
-        _ => "unknown",
     }
 }
 
@@ -661,7 +683,9 @@ pub(super) fn is_vector_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let operands = [metadata_operand(heap, interner, args, caller_env)?];
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(operands[0]);
     let mode = match heap.object(args) {
         Some(RObject::Pairlist { cdr, .. }) => match heap.object(*cdr) {
             Some(RObject::Pairlist { car, .. }) if *car != ValueId::MISSING => {
@@ -688,46 +712,24 @@ pub(super) fn is_vector_builtin(
         mode.as_str()
     };
     let object = heap.object(operands[0]);
-    let vector_type = matches!(
-        object,
-        Some(RObject::Real(_))
-            | Some(RObject::Integer(_))
-            | Some(RObject::Logical(_))
-            | Some(RObject::String(_))
-            | Some(RObject::Raw(_))
-            | Some(RObject::Complex(_))
-            | Some(RObject::List(_))
-            | Some(RObject::Expression(_))
-    );
-    let mut yes = if mode == "any" {
-        vector_type
-    } else if mode == "numeric" {
-        matches!(object, Some(RObject::Real(_)) | Some(RObject::Integer(_)))
-    } else {
-        let type_name = match object {
-            Some(RObject::Nil) => "NULL",
-            Some(RObject::Symbol { .. }) => "symbol",
-            Some(RObject::Pairlist { .. }) => "pairlist",
-            Some(RObject::Closure { .. }) => "closure",
-            Some(RObject::Environment { .. }) => "environment",
-            Some(RObject::Promise { .. }) => "promise",
-            Some(RObject::Language { .. }) => "language",
-            Some(RObject::Primitive(_)) => "builtin",
-            Some(RObject::Logical(_)) => "logical",
-            Some(RObject::Integer(_)) => "integer",
-            Some(RObject::Real(_)) => "double",
-            Some(RObject::Complex(_)) => "complex",
-            Some(RObject::String(_)) => "character",
-            Some(RObject::Expression(_)) => "expression",
-            Some(RObject::List(_)) => "list",
-            Some(RObject::Raw(_)) => "raw",
-            Some(RObject::Bytecode(_)) => "bytecode",
-            Some(RObject::S4Object) => "S4",
-            Some(RObject::External(_)) => "externalptr",
-            Some(RObject::WeakRef { .. }) => "weakref",
-            _ => "unknown",
-        };
-        mode == type_name
+    let kind = type_name(heap, operands[0]);
+    let mut yes = match mode {
+        "any" => matches!(
+            object,
+            Some(
+                RObject::Altrep(_)
+                    | RObject::Real(_)
+                    | RObject::Integer(_)
+                    | RObject::Logical(_)
+                    | RObject::String(_)
+                    | RObject::Raw(_)
+                    | RObject::Complex(_)
+                    | RObject::List(_)
+                    | RObject::Expression(_)
+            )
+        ),
+        "numeric" => matches!(kind, "integer" | "double"),
+        _ => mode == kind,
     };
     if yes {
         let mut cursor = heap
@@ -925,24 +927,14 @@ pub(super) fn is_numeric_builtin(
     {
         return Ok(result);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let value = metadata_operand(heap, interner, args, caller_env)?;
+    let kind = type_name(heap, value);
     let yes = match id {
-        // GNU's exact arrangement — integer and double answer
-        // TRUE regardless of class except the factor lattice,
-        // whose level-coding semantics GNU excludes explicitly.
-        IS_NUMERIC_FN => {
-            matches!(
-                heap.object(operands[0]),
-                Some(RObject::Real(_)) | Some(RObject::Integer(_))
-            ) && !is_factor(heap, interner, operands[0])
-        }
-        IS_INTEGER_FN => {
-            matches!(heap.object(operands[0]), Some(RObject::Integer(_)))
-                && !is_factor(heap, interner, operands[0])
-        }
-        IS_DOUBLE_FN => matches!(heap.object(operands[0]), Some(RObject::Real(_))),
-        IS_LOGICAL_FN => matches!(heap.object(operands[0]), Some(RObject::Logical(_))),
-        _ => matches!(heap.object(operands[0]), Some(RObject::String(_))),
+        IS_NUMERIC_FN => matches!(kind, "integer" | "double") && !is_factor(heap, interner, value),
+        IS_INTEGER_FN => kind == "integer" && !is_factor(heap, interner, value),
+        IS_DOUBLE_FN => kind == "double",
+        IS_LOGICAL_FN => kind == "logical",
+        _ => kind == "character",
     };
     Ok(heap.alloc(RObject::Logical(vec![yes as i32])))
 }

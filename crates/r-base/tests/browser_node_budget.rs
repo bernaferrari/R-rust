@@ -25,6 +25,54 @@ fn date_printing_and_local_s4_dispatch_fit_the_browser_arena() {
 }
 
 #[test]
+fn first_stats4_attach_collects_during_metadata_caching() {
+    let mut session = Session::new();
+    session.heap.limits.node_cap = Some(500_000);
+    session.heap.limits.memory_cap_bytes = Some(64 * 1024 * 1024);
+    session.heap.reset_peak_live_count();
+    let before = session.heap.mid_eval_collection_count();
+    session
+        .eval_script(
+            r#"
+            withCallingHandlers(library(stats4),
+                packageStartupMessage = function(m) stop("unexpected generic conflict"))
+            stopifnot("package:stats4" %in% search(), isClass("mle"), is.function(mle))
+            "#,
+        )
+        .unwrap();
+    assert!(session.heap.mid_eval_collection_count() > before);
+    assert!(session.heap.peak_live_count() <= 500_000);
+}
+
+#[test]
+fn return_collects_inside_a_promise_and_preserves_the_result_during_cleanup() {
+    let mut session = Session::new();
+    session.heap.limits.memory_cap_bytes = Some(64 * 1024 * 1024);
+    session.heap.reset_peak_payload_bytes();
+    let before = session.heap.mid_eval_collection_count();
+    // Allocate 72 MiB cumulatively under return(), then force another
+    // collection while the returned list is still in flight.
+    session
+        .eval_script(
+            r#"
+            relay <- function(x) {
+                on.exit({ gc(); cleaned <<- TRUE })
+                return(x)
+            }
+            cleaned <- FALSE
+            out <- relay({
+                for (i in 1:12) scratch <- raw(6291456L)
+                list(label="retained", value=42L)
+            })
+            stopifnot(cleaned, identical(out, list(label="retained", value=42L)))
+            "#,
+        )
+        .unwrap();
+    assert!(session.heap.mid_eval_collection_count() >= before + 2);
+    assert!(session.heap.peak_payload_bytes() <= 64 * 1024 * 1024);
+}
+
+#[test]
 fn collector_statistics_use_session_caps_and_pause_timing() {
     let mut session = Session::new();
     assert_eq!(session.eval_script("ncol(gc())").unwrap(), "[1] 6\n");

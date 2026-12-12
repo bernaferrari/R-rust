@@ -149,6 +149,24 @@ pub(crate) fn make_native_symbol_object(
 }
 
 pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
+    // Base registrations live in src/main/registration.c, outside the
+    // generated inventory of package init.c files.
+    let dtrco = NativeRoutineRegistration {
+        package: "base",
+        binding: ".F_dtrco",
+        symbol: "dtrco",
+        interface: "Fortran",
+        arity: 6,
+    };
+    let symbol = make_native_symbol_object(heap, interner, &dtrco);
+    let binding = interner.intern_symbol(dtrco.binding);
+    for target in [heap.packages.base_env_id, heap.packages.base_namespace_id]
+        .into_iter()
+        .flatten()
+    {
+        env::define(heap, target, binding, symbol)
+            .expect("base must admit registered symbols before namespace sealing");
+    }
     for registration in crate::native_inventory::baked_native_inventory() {
         let Some(namespace) = heap
             .packages

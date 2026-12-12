@@ -523,9 +523,7 @@ fn warning_with_condition(
             } else {
                 Some(warning_deparse1s(heap, interner, call))
             };
-        heap.conditions
-            .pending_warnings
-            .push((text.to_string(), attribution));
+        heap.defer_warning((text.to_string(), attribution));
     }
     Ok(())
 }
@@ -594,9 +592,7 @@ pub fn signal_deprecated_warning(
     } else {
         Some(warning_deparse1s(heap, interner, warning_call))
     };
-    heap.conditions
-        .pending_warnings
-        .push((text.to_string(), attribution));
+    heap.defer_warning((text.to_string(), attribution));
     Ok(())
 }
 

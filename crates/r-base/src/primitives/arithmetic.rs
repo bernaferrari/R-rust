@@ -3765,6 +3765,18 @@ pub fn stat_primitive(
                 };
                 Ok(heap.alloc(RObject::Real(vec![mean])))
             }
+            // A compact integer sequence has unit stride and no missing
+            // elements. Its midpoint is exact even across the i32 range.
+            Some(RObject::Altrep(provider)) => {
+                let mean = provider
+                    .compact_integer_sequence()
+                    .ok_or(EvalError::TypeError(
+                        "mean requires numeric or logical data",
+                    ))?
+                    .bounds()
+                    .map_or(f64::NAN, |(lo, hi)| (f64::from(lo) + f64::from(hi)) / 2.0);
+                Ok(heap.alloc(RObject::Real(vec![mean])))
+            }
             _ => Err(EvalError::TypeError("mean requires numeric or logical data").into()),
         };
     }
@@ -5327,9 +5339,7 @@ pub(super) fn complex_ctor(
             internal_transparent_call_text(heap, interner)
                 .unwrap_or_else(|| reconstruct_call_text(heap, interner, "complex", args)),
         );
-        heap.conditions
-            .pending_warnings
-            .push(("NAs introduced by coercion".to_string(), attribution));
+        heap.defer_warning(("NAs introduced by coercion".to_string(), attribution));
     }
     // GNU's argument matching exactly: exact-then-partial tagged
     // resolution consumes its formals first, untagged arguments then

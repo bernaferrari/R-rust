@@ -42,7 +42,14 @@ fn check_materialization(
             return Err(EvalError::TypeError("invalid ALTREP representation"));
         }
     };
-    heap.check_allocation(provider.len(), width)
+    heap.check_allocation(provider.len(), width)?;
+    if provider
+        .compact_integer_sequence()
+        .is_some_and(|s| !s.fits_dense())
+    {
+        return Err(EvalError::TypeError("allocation is too large"));
+    }
+    Ok(())
 }
 
 /// Immutable consumers borrow dense inputs and validate lazy inputs before

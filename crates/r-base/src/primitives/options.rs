@@ -162,7 +162,9 @@ pub fn options_primitive(
         // tools::assertCondition observes and muffles it before collecting
         // the following error.
         for (name, value) in &supplied {
-            if name == "max.print" && real_outside_integer_range(heap, *value) {
+            if matches!(name.as_str(), "max.print" | "nwarnings")
+                && real_outside_integer_range(heap, *value)
+            {
                 // GNU's findCall attribution exactly — the primitive's own
                 // invocation names the warning, not the innermost context.
                 crate::primitives::conditions::signal_warning_with_call(
@@ -204,6 +206,9 @@ pub fn options_primitive(
                     (name, old)
                 } else {
                     let value = checked_option_value(heap, &name, value)?;
+                    if name == "nwarnings" {
+                        heap.conditions.pending_warnings.clear();
+                    }
                     let old = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
                     let slot = heap.eval.options.iter().position(|(key, _)| *key == name);
                     match (slot, value) {
@@ -349,9 +354,8 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         };
     }
     let integer = match name {
-        "max.print" | "digits" | "width" | "warn" | "warning.length" | "expressions" => {
-            first_integer_like_gnu(heap, value)
-        }
+        "max.print" | "nwarnings" | "digits" | "width" | "warn" | "warning.length"
+        | "expressions" => first_integer_like_gnu(heap, value),
         _ => return Ok(value),
     };
     let error = match name {
@@ -362,6 +366,7 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         "expressions" if !(25..=500000).contains(&integer) => {
             "invalid 'expressions' parameter, allowed 25...500000"
         }
+        "nwarnings" if integer < 1 => "invalid value for 'nwarnings'",
         "max.print" if integer < 1 => "invalid value for 'max.print'",
         "warn" if integer == r_core::object::NA_INTEGER => "invalid value for 'warn'",
         "warning.length" if !(100..=8170).contains(&integer) => {

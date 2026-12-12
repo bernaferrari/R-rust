@@ -77,3 +77,18 @@ fn closure_identity_ignores_only_outer_source_attributes_by_default() {
         )
         .unwrap();
 }
+
+#[test]
+fn source_exprs_respects_original_lines_blanks_and_prompts() {
+    let output=Session::new().eval_script(r##"
+for (text in list(c("1;2+","","3"), c("# header", " 1;2", "", "  3  ", "# tail"),c("1;","2+","3"))) {
+ p <- parse(text=text,keep.source=TRUE)
+ source(exprs=p,echo=TRUE)
+ source(exprs=p,echo=TRUE,prompt.echo="R> ",continue.echo=".. ", skip.echo=1,spaced=FALSE)
+}
+"##).unwrap();
+    assert_eq!(
+        output,
+        "> 1;2+\n[1] 1\n+ 3\n+ 3\n[1] 5\nR> 1;2+\n[1] 1\n.. 3\n.. 3\n[1] 5\n> # header\n>  1;2\n[1] 1\n[1] 2\n>   3  \n[1] 3\n> # tail\nR>  1;2\n[1] 1\n[1] 2\nR>   3  \n[1] 3\nR> # tail\n> 1;\n[1] 1\n> 2+\n+ 3\n[1] 5\nR> 1;\n[1] 1\nR> 2+\n.. 3\n[1] 5\n"
+    );
+}

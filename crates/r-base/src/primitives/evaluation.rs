@@ -242,18 +242,15 @@ pub fn return_form(
     Err(RSignal::Return(value, Some(caller_env)))
 }
 
-/// break/next at their own evaluation site exactly as GNU's findcontext:
-/// when a loop of the innermost function encloses the jump the raw signal
-/// unwinds to it; otherwise GNU raises 'no loop for break/next, jumping
-/// to top level' right here — an ordinary catchable condition — rather
-/// than letting the jump cross the closure boundary into a caller's loop.
-pub fn loop_jump_or_site_error(heap: &Heap, is_break: bool) -> EvalResult {
-    let boundary = heap.eval.closure_loop_depths.last().copied().unwrap_or(0);
-    if heap.eval.loop_depth > boundary {
+/// A loop jump belongs to the environment evaluating the expression.
+/// A promise may cross helper closures on its way back to that loop.
+/// A break written in the helper's own body has no such target.
+pub fn loop_jump_or_site_error(heap: &Heap, caller_env: ValueId, is_break: bool) -> EvalResult {
+    if heap.eval.loop_frames.contains(&caller_env) {
         return Err(if is_break {
-            RSignal::Break
+            RSignal::Break(caller_env)
         } else {
-            RSignal::Next
+            RSignal::Next(caller_env)
         });
     }
     Err(RSignal::from(EvalError::Condition(
@@ -280,12 +277,12 @@ pub fn while_form(
         if !truthy(heap, test)? {
             return Ok(ValueId::NIL);
         }
-        heap.eval.loop_depth += 1;
+        heap.eval.loop_frames.push(caller_env);
         let outcome = eval(heap, interner, parts[1], caller_env);
-        heap.eval.loop_depth -= 1;
+        heap.eval.loop_frames.pop();
         match outcome {
-            Err(RSignal::Break) => return Ok(ValueId::NIL),
-            Err(RSignal::Next) => continue,
+            Err(RSignal::Break(target)) if target == caller_env => return Ok(ValueId::NIL),
+            Err(RSignal::Next(target)) if target == caller_env => continue,
             other => {
                 let _ = other?;
             }
@@ -305,12 +302,12 @@ pub fn repeat_form(
         return Err(EvalError::UnsupportedForm("repeat arity").into());
     }
     loop {
-        heap.eval.loop_depth += 1;
+        heap.eval.loop_frames.push(caller_env);
         let outcome = eval(heap, interner, parts[0], caller_env);
-        heap.eval.loop_depth -= 1;
+        heap.eval.loop_frames.pop();
         match outcome {
-            Err(RSignal::Break) => return Ok(ValueId::NIL),
-            Err(RSignal::Next) => continue,
+            Err(RSignal::Break(target)) if target == caller_env => return Ok(ValueId::NIL),
+            Err(RSignal::Next(target)) if target == caller_env => continue,
             other => {
                 let _ = other?;
             }
@@ -345,12 +342,12 @@ pub fn for_form(
     for element in elements {
         r_core::env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
-        heap.eval.loop_depth += 1;
+        heap.eval.loop_frames.push(caller_env);
         let outcome = eval(heap, interner, parts[2], caller_env);
-        heap.eval.loop_depth -= 1;
+        heap.eval.loop_frames.pop();
         match outcome {
-            Err(RSignal::Break) => break,
-            Err(RSignal::Next) => continue,
+            Err(RSignal::Break(target)) if target == caller_env => break,
+            Err(RSignal::Next(target)) if target == caller_env => continue,
             other => {
                 let _ = other?;
             }
@@ -1555,50 +1552,6 @@ pub fn substitute_in_tree(
     expr
 }
 
-/// The bquote tree walk: a call headed by the symbol `.` evaluates its
-/// single argument in the caller's frame and splices the value;
-/// pairlist tags ride through the rebuild exactly as GNU.
-pub fn bquote_splice(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    expr: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    if let Some(RObject::Language { car, cdr, tag }) = heap.object(expr).cloned() {
-        let is_dot = match heap.object(car) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name) == ".",
-            _ => false,
-        };
-        if is_dot {
-            let arg = match heap.object(cdr) {
-                Some(RObject::Pairlist { car, .. }) => Some(*car),
-                _ => None,
-            };
-            if let Some(inner) = arg {
-                let evaluated = eval(heap, interner, inner, caller_env)?;
-                return force_if_promise(heap, interner, evaluated);
-            }
-        }
-        let new_car = bquote_splice(heap, interner, car, caller_env)?;
-        let new_cdr = bquote_splice(heap, interner, cdr, caller_env)?;
-        return Ok(heap.alloc(RObject::Language {
-            car: new_car,
-            cdr: new_cdr,
-            tag,
-        }));
-    }
-    if let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(expr).cloned() {
-        let new_car = bquote_splice(heap, interner, car, caller_env)?;
-        let new_cdr = bquote_splice(heap, interner, cdr, caller_env)?;
-        return Ok(heap.alloc(RObject::Pairlist {
-            car: new_car,
-            cdr: new_cdr,
-            tag,
-        }));
-    }
-    Ok(expr)
-}
-
 /// Decompose a language object into its element list exactly as GNU's
 /// pairlist reading arranges — the head at position one, the argument
 /// cars following in order.
@@ -2245,6 +2198,52 @@ pub(super) fn on_exit_builtin(
     Ok(ValueId::NIL)
 }
 
+/// A promise can be forced by a deeper helper. Only closure frames
+/// through the environment evaluating the expression are visible to sys.*.
+fn visible_contexts(heap: &Heap, caller_env: ValueId) -> Vec<r_core::heap::ContextFrame> {
+    let mut contexts: Vec<_> = heap
+        .eval
+        .contexts
+        .iter()
+        .copied()
+        .filter(|ctx| ctx.closure != ValueId::NIL)
+        .collect();
+    let depth = contexts
+        .iter()
+        .rposition(|ctx| ctx.frame == caller_env)
+        .map(|i| i + 1)
+        .unwrap_or_else(|| {
+            if Some(caller_env) == heap.packages.global_env_id {
+                0
+            } else {
+                contexts.len()
+            }
+        });
+    contexts.truncate(depth);
+    contexts
+}
+
+pub(super) fn sys_calls(heap: &mut Heap, wrapper: ValueId) -> ValueId {
+    let caller = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == wrapper && ctx.closure != ValueId::NIL)
+        .map_or(wrapper, |ctx| ctx.callenv);
+    let mut calls = ValueId::NIL;
+    for ctx in visible_contexts(heap, caller).into_iter().rev() {
+        if ctx.call != ValueId::NIL {
+            calls = heap.alloc(RObject::Pairlist {
+                car: ctx.call,
+                cdr: calls,
+                tag: ValueId::NIL,
+            });
+        }
+    }
+    calls
+}
+
 pub(super) fn sys_context_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2263,29 +2262,8 @@ pub(super) fn sys_context_builtin(
     } else {
         i64::from(id == SYS_PARENT)
     };
-    // GNU's frame lattice exactly — only closure activations count as
-    // frames, the CTXT_CCODE contexts eval and friends push riding the
-    // stack for attribution and traceback without entering the numbering
-    // exactly as R_sysparent's callflag discipline arranges.
-    let closure_contexts: Vec<_> = heap
-        .eval
-        .contexts
-        .iter()
-        .copied()
-        .filter(|ctx| ctx.closure != ValueId::NIL)
-        .collect();
-    let contexts = &closure_contexts;
-    let depth = contexts
-        .iter()
-        .rposition(|ctx| ctx.frame == caller_env)
-        .map(|i| i + 1)
-        .unwrap_or_else(|| {
-            if Some(caller_env) == heap.packages.global_env_id {
-                0
-            } else {
-                contexts.len()
-            }
-        });
+    let contexts = visible_contexts(heap, caller_env);
+    let depth = contexts.len();
     if id == SYS_NFRAME {
         return Ok(heap.alloc(RObject::Integer(vec![depth as i32])));
     }

@@ -165,6 +165,131 @@ pub fn extract_s3_dispatch(
     Ok(None)
 }
 
+// Integer sequences support scalar reads. A dense copy would prevent
+// extracting even a single element from a long vector.
+fn index_source(heap: &mut Heap, source: ValueId) -> EvalResult {
+    if matches!(heap.object(source), Some(RObject::Altrep(provider)) if provider.compact_integer_sequence().is_some())
+    {
+        Ok(source)
+    } else {
+        materialize_operand(heap, source)
+    }
+}
+
+fn compact_subset(heap: &mut Heap, source: ValueId, index: ValueId) -> EvalResult {
+    let Some(RObject::Altrep(provider)) = heap.object(source) else {
+        return Err(EvalError::TypeError("invalid ALTREP representation").into());
+    };
+    let Some(seq) = provider.compact_integer_sequence() else {
+        return Err(EvalError::TypeError("invalid ALTREP representation").into());
+    };
+    let n = provider.len();
+    let take = |i: usize| provider.elt_int(i).unwrap_or(r_core::object::NA_INTEGER);
+    let check = |size: usize| -> Result<(), EvalError> {
+        heap.check_allocation(size, size_of::<i32>())?;
+        if size > (1 << 30) / size_of::<i32>() {
+            return Err(EvalError::TypeError("allocation is too large"));
+        }
+        Ok(())
+    };
+    let out = match heap.object(index) {
+        _ if index == ValueId::NIL => Vec::new(),
+        Some(RObject::Logical(flags)) => {
+            if flags.is_empty() || flags.iter().all(|&f| f == 0) {
+                Vec::new()
+            } else if flags.len() <= n && flags.iter().all(|&f| f == 1) {
+                return Ok(source);
+            } else {
+                let extent = n.max(flags.len());
+                let count = (extent / flags.len()) * flags.iter().filter(|&&f| f != 0).count()
+                    + flags[..extent % flags.len()]
+                        .iter()
+                        .filter(|&&f| f != 0)
+                        .count();
+                check(count)?;
+                let mut out = Vec::with_capacity(count);
+                for start in (0..extent).step_by(flags.len()) {
+                    for (offset, &flag) in flags.iter().take(extent - start).enumerate() {
+                        if flag != 0 {
+                            out.push(if flag == 1 {
+                                take(start + offset)
+                            } else {
+                                r_core::object::NA_INTEGER
+                            });
+                        }
+                    }
+                }
+                out
+            }
+        }
+        Some(RObject::String(names)) => {
+            check(names.len())?;
+            vec![r_core::object::NA_INTEGER; names.len()]
+        }
+        Some(RObject::Integer(_) | RObject::Real(_)) => {
+            let count = vector_length(heap, index).unwrap_or(0);
+            check(count)?;
+            heap.check_allocation(count, size_of::<usize>())?;
+            let mut positives = Vec::new();
+            let mut excluded = Vec::new();
+            let mut negative = false;
+            for k in 0..count {
+                let pos = match heap.object(index) {
+                    Some(RObject::Integer(v)) if v[k] != r_core::object::NA_INTEGER => {
+                        f64::from(v[k])
+                    }
+                    Some(RObject::Real(v)) => v[k].trunc(),
+                    _ => f64::NAN,
+                };
+                if !pos.is_finite() {
+                    positives.push(r_core::object::NA_INTEGER);
+                } else if pos < 0.0 {
+                    negative = true;
+                    if -pos <= n as f64 {
+                        excluded.push((-pos) as usize - 1);
+                    }
+                } else if pos > 0.0 {
+                    positives.push(take(pos as usize - 1));
+                }
+            }
+            if !negative {
+                positives
+            } else {
+                if !positives.is_empty() {
+                    return Err(EvalError::Condition(
+                        "only 0's may be mixed with negative subscripts".into(),
+                    )
+                    .into());
+                }
+                excluded.sort_unstable();
+                excluded.dedup();
+                let len = n - excluded.len();
+                let start = excluded
+                    .iter()
+                    .enumerate()
+                    .take_while(|(i, p)| *i == **p)
+                    .count();
+                if excluded.get(start).is_none_or(|&p| p == start + len) && len > 0 {
+                    let range = r_core::altrep::CompactSeq::new(len, take(start), seq.increment())
+                        .ok_or(EvalError::TypeError("invalid ALTREP representation"))?;
+                    return Ok(heap.alloc(RObject::Altrep(std::rc::Rc::new(range))));
+                }
+                check(len)?;
+                let mut out = Vec::with_capacity(len);
+                let mut from = 0;
+                for until in excluded {
+                    out.extend((from..until).map(take));
+                    from = until + 1;
+                }
+                out.extend((from..n).map(take));
+                out
+            }
+        }
+        _ => return Err(EvalError::TypeError("unsupported subscript type").into()),
+    };
+    Ok(heap.alloc(RObject::Integer(out)))
+}
+
 pub fn subset_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -177,6 +302,8 @@ pub fn subset_primitive(
     // pre-forced once so dispatch, method invocation and fallback share the
     // same cached evaluation.
     let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
     if dispatch
         && let Some(result) =
             s4::dispatch_primitive(heap, interner, SUBSET, prepared_source, args, caller_env)?
@@ -201,7 +328,16 @@ pub fn subset_primitive(
         } else {
             prepared_source
         };
-    let prepared_source = materialize_operand(heap, prepared_source)?;
+    let prepared_source = roots.protect(
+        if heap
+            .get(prepared_source)
+            .is_some_and(|slot| slot.attrib == ValueId::NIL)
+        {
+            index_source(heap, prepared_source)?
+        } else {
+            materialize_operand(heap, prepared_source)?
+        },
+    );
     let prepared = prepare_subset_call(heap, interner, args, caller_env)?;
     if prepared.subscripts.len() >= 2 {
         return multi_subscript_subset(
@@ -224,7 +360,11 @@ pub fn subset_primitive(
             let index = eval(heap, interner, raw_index, caller_env)?;
             let index = force_if_promise(heap, interner, index)?;
             let index = materialize_operand(heap, index)?;
-            subset_impl(heap, interner, prepared_source, index)?
+            if matches!(heap.object(prepared_source), Some(RObject::Altrep(_))) {
+                compact_subset(heap, prepared_source, index)?
+            } else {
+                subset_impl(heap, interner, prepared_source, index)?
+            }
         }
     };
 
@@ -2739,6 +2879,12 @@ pub(super) fn extract_element_at(heap: &mut Heap, source: ValueId, position: usi
             }
         };
     }
+    if let Some(RObject::Altrep(provider)) = heap.object(source) {
+        let value = provider
+            .elt_int(position)
+            .ok_or(EvalError::TypeError("subscript out of bounds"))?;
+        return Ok(heap.alloc(RObject::Integer(vec![value])));
+    }
     extract_scalar!(Logical);
     extract_scalar!(Integer);
     extract_scalar!(Real);
@@ -2975,6 +3121,8 @@ pub fn extract_primitive_with_dispatch(
     // GNU's internal genericity exactly — classed objects dispatch their
     // `[[.class` method for `[[` while `.subset2` bypasses S3/S4 dispatch.
     let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
     if dispatch {
         if let Some(result) =
             s4::dispatch_primitive(heap, interner, EXTRACT, prepared_source, args, caller_env)?
@@ -2991,7 +3139,7 @@ pub fn extract_primitive_with_dispatch(
     }
 
     let prepared = prepare_extract_call(heap, interner, args, caller_env)?;
-    let source = materialize_operand(heap, prepared_source)?;
+    let source = index_source(heap, prepared_source)?;
     let nsubs = prepared.subscripts.len();
     if nsubs == 0 {
         return Err(EvalError::Condition("no index specified".to_string()).into());

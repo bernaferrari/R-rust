@@ -105,9 +105,9 @@ pub use environment::{
 pub(crate) use evaluation::{build_traceback_pairlist, make_srcfilecopy};
 mod evaluation;
 pub use evaluation::{
-    alist_primitive, assign_form, bquote_splice, brace_form, for_form, function_form, gc_primitive,
-    if_form, internal_transparent_call_text, is_ordered_classed, language_elements,
-    language_rebuild, loop_jump_or_site_error, matchcall_primitive, parse_primitive, parse_source,
+    alist_primitive, assign_form, brace_form, for_form, function_form, gc_primitive, if_form,
+    internal_transparent_call_text, is_ordered_classed, language_elements, language_rebuild,
+    loop_jump_or_site_error, matchcall_primitive, parse_primitive, parse_source,
     reconstruct_call_text, repeat_form, return_form, sequence_elements, substitute_in_tree,
     substitute_primitive, switch_primitive, truthy, trycatch_primitive, while_form,
 };
@@ -311,18 +311,18 @@ use primitive_ids::{
     ASPLIT, ASSIGN, ASSIGN_FN, AT_ASSIGN, AT_OP, ATAN, ATAN2, ATANH, ATTACH, ATTR, ATTR_ASSIGN,
     ATTRIBUTES, ATTRIBUTES_ASSIGN, AVE, AXIS_FN, BACKSOLVE, BARPLOT, BASEENV, BASENAME, BESSEL_I,
     BESSEL_J, BESSEL_K, BESSEL_Y, BETA, BINDING_IS_ACTIVE, BINDING_IS_LOCKED, BINDTEXTDOMAIN,
-    BODY_FN, BOX_FN, BOXPLOT, BOXPLOT_STATS, BQUOTE, BRACE, BREAK, BROWSER_FN, BUILTINS, BY_FN,
-    BZFILE, C_PKG_DEP_SCAN, CACHE_CLASS, CALL_FN, CAPABILITIES, CAPTURE_OUTPUT, CAT, CBIND,
-    CEILING, CHAR_TO_RAW, CHARACTER_CTOR, CHAREXPAND, CHARMATCH, CHARTR, CHOOSE, CLASS,
-    CLASS_ASSIGN, CLOSE_FN, CM_COLORS, COL_FN, COLMEANS, COLNAMES, COLNAMES_ASSIGN, COLON,
-    COLORS_FN, COLOURS_FN, COLSUMS, COMMENT_ASSIGN, COMMENT_FN, COMPLETE_CASES, COMPLEX_CTOR,
-    COMPUTE_RESTARTS, CONCAT, CONDITION_CALL, CONDITION_MESSAGE, CONJ_C, COR_FN, COS, COSH, COSPI,
-    CROSSPROD, CSTACK_INFO, CUMMAX, CUMMIN, CUMPROD, CUMSUM, CUMVAR, CURVE_FN, CUT, D_DERIV,
-    DATA_FN, DATA_FRAME, DATAMATRIX, DATE_FN, DBETA, DBINOM, DCAUCHY, DCHISQ, DECLARE, DENSITY_FN,
-    DEPARSE1, DERIV, DERIV3, DETACH, DEV_CUR, DEV_LIST, DEV_NEXT, DEV_OFF, DEV_PREV, DEV_SET, DEXP,
-    DF, DGAMMA, DGEOM, DGET, DHYPER, DIAG, DIFF, DIGAMMA, DIM, DIM_ASSIGN, DIMNAMES,
-    DIMNAMES_ASSIGN, DIR_CREATE, DIR_EXISTS, DIRNAME, DIV, DMULTINOM, DNBINOM, DNORM, DO_CALL,
-    DOLLAR, DOLLAR_ASSIGN, DOT_C, DOT_CALL, DOT_CLASS2, DOT_EXTERNAL, DOT_EXTERNAL2, DOT_FORTRAN,
+    BODY_FN, BOX_FN, BOXPLOT, BOXPLOT_STATS, BRACE, BREAK, BROWSER_FN, BUILTINS, BY_FN, BZFILE,
+    C_PKG_DEP_SCAN, CACHE_CLASS, CALL_FN, CAPABILITIES, CAPTURE_OUTPUT, CAT, CBIND, CEILING,
+    CHAR_TO_RAW, CHARACTER_CTOR, CHAREXPAND, CHARMATCH, CHARTR, CHOOSE, CLASS, CLASS_ASSIGN,
+    CLOSE_FN, CM_COLORS, COL_FN, COLMEANS, COLNAMES, COLNAMES_ASSIGN, COLON, COLORS_FN, COLOURS_FN,
+    COLSUMS, COMMENT_ASSIGN, COMMENT_FN, COMPLETE_CASES, COMPLEX_CTOR, COMPUTE_RESTARTS, CONCAT,
+    CONDITION_CALL, CONDITION_MESSAGE, CONJ_C, COR_FN, COS, COSH, COSPI, CROSSPROD, CSTACK_INFO,
+    CUMMAX, CUMMIN, CUMPROD, CUMSUM, CUMVAR, CURVE_FN, CUT, D_DERIV, DATA_FN, DATA_FRAME,
+    DATAMATRIX, DATE_FN, DBETA, DBINOM, DCAUCHY, DCHISQ, DECLARE, DENSITY_FN, DEPARSE1, DERIV,
+    DERIV3, DETACH, DEV_CUR, DEV_LIST, DEV_NEXT, DEV_OFF, DEV_PREV, DEV_SET, DEXP, DF, DGAMMA,
+    DGEOM, DGET, DHYPER, DIAG, DIFF, DIGAMMA, DIM, DIM_ASSIGN, DIMNAMES, DIMNAMES_ASSIGN,
+    DIR_CREATE, DIR_EXISTS, DIRNAME, DIV, DMULTINOM, DNBINOM, DNORM, DO_CALL, DOLLAR,
+    DOLLAR_ASSIGN, DOT_C, DOT_CALL, DOT_CLASS2, DOT_EXTERNAL, DOT_EXTERNAL2, DOT_FORTRAN,
     DOT_SUBSET, DOT_SUBSET2, DOTCHART, DOTS_ELT, DOTS_LENGTH, DOTS_NAMES, DPOIS, DPUT, DROP_FN,
     DROPLEVELS, DT, DUNIF, DUPLICATED, DWEIBULL, EIGEN_GENERAL, EMPTYENV, ENC2NATIVE, ENC2UTF8,
     ENCODING_ASSIGN, ENCODING_FN, ENDSWITH, ENV_IS_LOCKED, ENV2LIST, ENVIRONMENT,
@@ -1084,8 +1084,8 @@ fn call_delegated_primitive(
         WHILE => while_form(heap, interner, args, caller_env),
         REPEAT => repeat_form(heap, interner, args, caller_env),
         FOR => for_form(heap, interner, args, caller_env),
-        BREAK => loop_jump_or_site_error(heap, true),
-        NEXT => loop_jump_or_site_error(heap, false),
+        BREAK => loop_jump_or_site_error(heap, caller_env, true),
+        NEXT => loop_jump_or_site_error(heap, caller_env, false),
         LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
         FUNCTION => function_form(heap, interner, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
@@ -1256,7 +1256,7 @@ fn call_delegated_primitive(
                 crate::session::save_last_warning(heap, interner, &pending);
                 let block = format!(
                     "In addition: {}",
-                    crate::session::format_warning_block(&pending)
+                    crate::session::format_warning_block(&pending, heap.warning_limit())
                 );
                 heap.io.emit_message(&block);
             }
@@ -1779,19 +1779,16 @@ fn call_primitive_cold(
         WHILE => while_form(heap, interner, args, caller_env),
         REPEAT => repeat_form(heap, interner, args, caller_env),
         FOR => for_form(heap, interner, args, caller_env),
-        BREAK => loop_jump_or_site_error(heap, true),
-        NEXT => loop_jump_or_site_error(heap, false),
+        BREAK => loop_jump_or_site_error(heap, caller_env, true),
+        NEXT => loop_jump_or_site_error(heap, caller_env, false),
         LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
         FUNCTION => function_form(heap, interner, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
         SUBSET | DOT_SUBSET => subset_primitive(heap, interner, args, caller_env, id == SUBSET),
         LENGTH => length_primitive(heap, interner, args, caller_env),
         COLON => colon_primitive(heap, interner, args, caller_env),
-        PAREN => {
-            // `(x)` — identity: evaluate the single grouped expression.
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            Ok(operands[0])
-        }
+        // Grouping evaluates once without demanding dense vector storage.
+        PAREN => types::metadata_operand(heap, interner, args, caller_env),
         AND | OR => logic_elementwise(heap, interner, id, args, caller_env),
         NOT => logic_not(heap, interner, args, caller_env),
         SHORT_AND | SHORT_OR => logic_short_circuit(heap, interner, id, args, caller_env),
@@ -2152,26 +2149,7 @@ fn call_primitive_cold(
                                         interner.intern_string(&addr),
                                     ])));
                                 }
-                                "sys.calls" => {
-                                    let mut calls = ValueId::NIL;
-                                    let stack: Vec<_> = heap
-                                        .eval
-                                        .contexts
-                                        .iter()
-                                        .rev()
-                                        .skip(1)
-                                        .map(|ctx| ctx.call)
-                                        .filter(|call| *call != ValueId::NIL)
-                                        .collect();
-                                    for call in stack {
-                                        calls = heap.alloc(RObject::Pairlist {
-                                            car: call,
-                                            cdr: calls,
-                                            tag: ValueId::NIL,
-                                        });
-                                    }
-                                    return Ok(calls);
-                                }
+                                "sys.calls" => return Ok(evaluation::sys_calls(heap, caller_env)),
                                 "open" => {
                                     return connections::open_connection_internal(
                                         heap, interner, inner_args, caller_env,
@@ -2547,7 +2525,7 @@ fn call_primitive_cold(
                                     let text =
                                         string_operand(heap, interner, ops[0]).unwrap_or_default();
                                     if !heap.conditions.warn_suppressed {
-                                        heap.conditions.pending_warnings.push((text, None));
+                                        heap.defer_warning((text, None));
                                     }
                                     heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
@@ -2917,15 +2895,6 @@ fn call_primitive_cold(
         }
         AVE => apply::ave_builtin(heap, interner, args, caller_env),
         BACKSOLVE => linalg::backsolve_builtin(heap, interner, args, caller_env),
-        BQUOTE => {
-            // Quasiquotation exactly as GNU — .(expr) splices the value
-            // of expr into the tree; everything else rebuilds structurally.
-            let parts = raw_args(heap, args);
-            if parts.is_empty() {
-                return Err(EvalError::TypeError("bquote requires an expression").into());
-            }
-            bquote_splice(heap, interner, parts[0], caller_env)
-        }
         CALL_FN => evaluation::call_builtin(heap, interner, args, caller_env),
         CHAR_TO_RAW => strings::char_to_raw_builtin(heap, interner, args, caller_env),
         ICONV => iconv::iconv_builtin(heap, interner, args, caller_env),
@@ -3322,7 +3291,7 @@ fn call_primitive_cold(
                 crate::session::save_last_warning(heap, interner, &pending);
                 let block = format!(
                     "In addition: {}",
-                    crate::session::format_warning_block(&pending)
+                    crate::session::format_warning_block(&pending, heap.warning_limit())
                 );
                 heap.io.emit_message(&block);
             }

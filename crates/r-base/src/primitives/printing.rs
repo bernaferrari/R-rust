@@ -420,12 +420,25 @@ pub fn print_default_internal_primitive(
     let use_source = print_control_logical(heap, interner, entry(7), "useSource")?.unwrap_or(true);
     let forward_args = filtered_print_forward_args(heap, control_pairlist, operands[2]);
 
-    let root_source_text =
-        if use_source && matches!(heap.object(source), Some(RObject::Closure { .. })) {
-            closure_source_text(heap, interner, source)
+    // Rendering attributes separately detaches the class and slots. An
+    // S4 closure needs them while deparsing its new(...) constructor.
+    let root_source_text = if matches!(heap.object(source), Some(RObject::Closure { .. })) {
+        if use_source && let Some(text) = closure_source_text(heap, interner, source) {
+            Some(text)
+        } else if heap.get(source).is_some_and(|slot| slot.flags.s4) {
+            use r_core::print::{DEFAULT_DEPARSE_OPTS, SHOWATTRIBUTES, try_deparse_with_control};
+            Some(try_deparse_with_control(
+                heap,
+                interner,
+                source,
+                DEFAULT_DEPARSE_OPTS & !SHOWATTRIBUTES,
+            )?)
         } else {
             None
-        };
+        }
+    } else {
+        None
+    };
     recursive::render(
         heap,
         interner,

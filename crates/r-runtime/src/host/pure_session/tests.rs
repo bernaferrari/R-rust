@@ -881,6 +881,51 @@ fn eval_expression_loop_allocation_peak_plateaus() {
     assert_extent_peak_plateaus("eval-expression", eval_gc_churn);
 }
 
+// Keep the original embedding fixtures intact. Count mid-evaluation
+// collections separately from bootstrap and end-of-script maintenance.
+fn check_gc_torture(label: &str, exercise: impl FnOnce(&mut PureSession)) {
+    let started = web_time::Instant::now();
+    let mut session = PureSession::new();
+    let before = session.inner().heap.mid_eval_collection_count();
+    exercise(&mut session);
+    let heap = &session.inner().heap;
+    let collections = heap.mid_eval_collection_count() - before;
+    eprintln!(
+        "{label} elapsed={:?} mid_eval_collections={collections}",
+        started.elapsed()
+    );
+    assert!(collections > 0, "{label} never collected mid-evaluation");
+    assert_eq!(heap.arena.gctorture_gap, 0, "{label} left torture enabled");
+}
+
+#[test]
+fn continuation_metadata_survives_gc_torture() {
+    check_gc_torture("S4 continuation", |session| {
+        let output = session
+            .eval_output(
+                "local({ setClass('A'); setClass('B',contains='A'); setClass('C',contains='B'); setGeneric('f',function(x)standardGeneric('f')); setMethod('f','A',function(x)'A'); setMethod('f','B',function(x)paste('B',callNextMethod())); setMethod('f','C',function(x)paste('C',callNextMethod())); gctorture(TRUE); on.exit(gctorture(FALSE)); f(new('C')) })",
+            )
+            .expect("dispatch under GC torture");
+        assert_eq!(output.trim(), "[1] \"C B A\"");
+    });
+}
+
+#[test]
+#[cfg(feature = "renderplot-device")]
+fn record_serialization_survives_gc_torture() {
+    check_gc_torture("graphics recording", |session| {
+        let png = session
+            .render_with_dimensions(
+                "gctorture(TRUE); plot(1:3, c(1,4,9), col='blue'); saved <- serialize(recordPlot(), NULL); gctorture(FALSE); plot.new(); replayPlot(unserialize(saved))",
+                320,
+                240,
+            )
+            .expect("record serialization under GC torture");
+        assert!(png.len() > 256);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    });
+}
+
 #[test]
 fn with_calling_handlers_body_loop_collects_mid_evaluation() {
     // Registration itself is not the proof — the allocation-heavy loop

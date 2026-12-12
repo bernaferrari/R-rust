@@ -825,6 +825,10 @@ fn echo_deparsed_expression(
     prefixed.push_str(config.prompt);
     prefixed.push_str(&dep.replace('\n', &format!("\n{}", config.continue_prompt)));
     let nd = prefixed.chars().count().saturating_sub(1);
+    emit_echo_text(heap, config, &prefixed, nd);
+}
+
+fn emit_echo_text(heap: &mut Heap, config: &EchoConfig<'_>, prefixed: &str, nd: usize) {
     let do_trunc = nd > config.max_deparse_length;
     let take = if do_trunc {
         config.max_deparse_length
@@ -848,6 +852,90 @@ fn echo_deparsed_expression(
         }
     }
     heap.emit("\n");
+}
+
+/// Echo retained parse text once per physical line. GNU source.R uses
+/// the first line number relative to the previous expression, even when
+/// two expressions share a line and the continuation starts with blanks.
+fn echo_saved_span(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    srcref: ValueId,
+    lastshown: &mut usize,
+    tail: bool,
+    config: &EchoConfig<'_>,
+) -> bool {
+    let Some((first, last)) = srcref_line_span(heap, srcref) else {
+        return false;
+    };
+    if last <= *lastshown {
+        return true;
+    }
+    let Some(src) = get_attrib(heap, interner, srcref, "srcfile") else {
+        return false;
+    };
+    let Some(binding) = r_core::env::lookup_in_frame(heap, src, interner.intern_symbol("lines"))
+    else {
+        return false;
+    };
+    let Some(RObject::String(lines)) = heap.object(binding.value) else {
+        return false;
+    };
+    let end = last.min(lines.len());
+    if *lastshown >= end {
+        return false;
+    }
+    let mut start = *lastshown;
+    *lastshown = last;
+    while start < end
+        && interner
+            .string_text(lines[start])
+            .trim_matches([' ', '\t'])
+            .is_empty()
+    {
+        start += 1;
+    }
+    if start == end {
+        return true;
+    }
+    let leading = if tail {
+        end - start
+    } else {
+        first.min(end).saturating_sub(start)
+    };
+    // paste0 recycles the nonblank lines against the two rep.int
+    // prefix counts when removing blanks makes the first count negative.
+    let count = if tail {
+        end - start
+    } else {
+        end - first.min(start)
+    };
+    let mut text = String::new();
+    let mut chars = 0usize;
+    for n in 0..count {
+        let prefix = if n < leading {
+            config.prompt
+        } else {
+            config.continue_prompt
+        };
+        let line = interner.string_text(lines[start + n % (end - start)]);
+        for part in [if n == 0 { "" } else { "\n" }, prefix, line] {
+            for ch in part
+                .chars()
+                .take((config.max_deparse_length + 1).saturating_sub(chars))
+            {
+                text.push(ch);
+                chars += 1;
+            }
+        }
+        if chars > config.max_deparse_length {
+            break;
+        }
+    }
+    if chars > 0 {
+        emit_echo_text(heap, config, &text, chars);
+    }
+    true
 }
 
 /// The echo-control arguments source() and withAutoprint() share:
@@ -929,7 +1017,9 @@ pub fn source_primitive(
     // GNU's expr arrangement exactly — a list of language objects evaluates
     // in place of file input, echo prefixing each with the prompt and
     // continuation lines exactly as source(echo = TRUE) arranges.
-    let raw_args = raw_args(heap, args);
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    roots.protect(caller_env);
     let mut expr_input: Option<ValueId> = None;
     let mut echo = false;
     let mut print_eval: Option<bool> = None;
@@ -955,7 +1045,8 @@ pub fn source_primitive(
                     if let Some(tname) = tag_name {
                         if tname == "expr" || tname == "exprs" {
                             let evaluated = eval(heap, interner, car, caller_env)?;
-                            expr_input = Some(force_if_promise(heap, interner, evaluated)?);
+                            expr_input =
+                                Some(roots.protect(force_if_promise(heap, interner, evaluated)?));
                         } else if tname == "echo" {
                             let evaluated = eval(heap, interner, car, caller_env)?;
                             let evaluated = force_if_promise(heap, interner, evaluated)?;
@@ -969,7 +1060,7 @@ pub fn source_primitive(
                         } else if tname == "local" {
                             let evaluated = eval(heap, interner, car, caller_env)?;
                             let evaluated = force_if_promise(heap, interner, evaluated)?;
-                            exprs_local = Some(evaluated);
+                            exprs_local = Some(roots.protect(evaluated));
                         }
                     }
                     cursor = cdr;
@@ -979,7 +1070,6 @@ pub fn source_primitive(
         }
     }
     let print_eval = print_eval.unwrap_or(echo);
-    let _ = raw_args;
     if let Some(expr_value) = expr_input {
         let mut exprs: Vec<ValueId> = Vec::new();
         match heap.object(expr_value) {
@@ -998,8 +1088,33 @@ pub fn source_primitive(
                     })
                     .unwrap_or_else(|| default.to_string())
             };
-        let prompt = option_text(heap, interner, "prompt", "> ");
-        let continue_prompt = option_text(heap, interner, "continue", "+ ");
+        let mut prompt = option_text(heap, interner, "prompt", "> ");
+        let mut continue_prompt = option_text(heap, interner, "continue", "+ ");
+        let mut spaced = false;
+        let mut skip = 0;
+        if echo {
+            for (arg, tag) in raw_args_tagged(heap, args) {
+                let name = pairlist_tag_text(heap, interner, tag);
+                if !matches!(
+                    name.as_str(),
+                    "prompt.echo" | "continue.echo" | "spaced" | "skip.echo"
+                ) {
+                    continue;
+                }
+                let value = eval(heap, interner, arg, caller_env)?;
+                let value = force_if_promise(heap, interner, value)?;
+                match name.as_str() {
+                    "prompt.echo" => {
+                        prompt = string_operand(heap, interner, value).unwrap_or_default()
+                    }
+                    "continue.echo" => {
+                        continue_prompt = string_operand(heap, interner, value).unwrap_or_default()
+                    }
+                    "spaced" => spaced = logical_scalar(heap, value),
+                    _ => skip = first_real(heap, value)? as usize,
+                }
+            }
+        }
         let (width_cutoff, deparse_control, max_deparse_length) =
             echo_control_args(heap, interner, args, caller_env)?;
         // GNU's envir lattice exactly — isTRUE(local) evaluating in the
@@ -1020,21 +1135,32 @@ pub fn source_primitive(
         let mut last = ValueId::NIL;
         let mut last_visible = false;
         let mut ran_any = false;
-        for expr in exprs {
-            if echo {
-                echo_deparsed_expression(
-                    heap,
-                    interner,
-                    expr,
-                    &EchoConfig {
-                        prompt: &prompt,
-                        continue_prompt: &continue_prompt,
-                        width_cutoff,
-                        control: deparse_control,
-                        max_deparse_length,
-                        spaced: false,
-                    },
-                );
+        let refs = get_attrib(heap, interner, expr_value, "srcref")
+            .and_then(|id| match heap.object(id) {
+                Some(RObject::List(refs)) => Some(refs.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let tail = get_attrib(heap, interner, expr_value, "wholeSrcref");
+        let config = EchoConfig {
+            prompt: &prompt,
+            continue_prompt: &continue_prompt,
+            width_cutoff,
+            control: deparse_control,
+            max_deparse_length,
+            spaced,
+        };
+        let mut lastshown = refs
+            .first()
+            .and_then(|&r| srcref_line_span(heap, r))
+            .map_or(0, |(_, end)| skip.min(end.saturating_sub(1)));
+        for (index, expr) in exprs.into_iter().enumerate() {
+            if echo
+                && !refs.get(index).is_some_and(|&r| {
+                    echo_saved_span(heap, interner, r, &mut lastshown, false, &config)
+                })
+            {
+                echo_deparsed_expression(heap, interner, expr, &config);
             }
             ran_any = true;
             last = eval(heap, interner, expr, target_env)?;
@@ -1055,6 +1181,9 @@ pub fn source_primitive(
                 });
                 let _ = call_primitive(heap, interner, PRINT, print_args, target_env)?;
             }
+        }
+        if echo && let Some(tail) = tail {
+            echo_saved_span(heap, interner, tail, &mut lastshown, true, &config);
         }
         heap.eval.visible = false;
         // GNU's invisible(yy) exactly — source answers the final

@@ -45,6 +45,7 @@ impl EvalState {
         self.eval_roots.extend_roots(out);
         out.push(self.primitive_call);
         out.extend(self.group_continuation.map(|(args, _)| args));
+        out.extend(self.loop_frames.iter().copied());
         for context in &self.contexts {
             out.push(context.frame);
             out.push(context.call);

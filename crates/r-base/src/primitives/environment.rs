@@ -754,7 +754,7 @@ pub fn assign_primitive(
         None => return Err(EvalError::Condition("invalid first argument".to_string()).into()),
     };
     if name_count > 1 {
-        heap.conditions.pending_warnings.push((
+        heap.defer_warning((
             "only the first element is used as variable name".to_string(),
             None,
         ));

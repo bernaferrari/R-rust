@@ -2354,13 +2354,15 @@ fn deparse_language(
     };
     if op_text.is_none() {
         let head = deparse_at_depth(ctx, heap, interner, car, depth + 1);
+        // A subscript used as a function (e.g. value[[3L]](cond) in
+        // tryCatch) binds directly. Preserve explicit grouping once.
         let unparenthesized_head = matches!(
             heap.object(car),
             Some(RObject::Language { car: head_car, .. })
                 if matches!(
                     heap.object(*head_car),
                     Some(RObject::Symbol { name, .. })
-                        if matches!(interner.symbol_name(*name), "::" | ":::" | "$" | "@")
+                        if matches!(interner.symbol_name(*name), "::" | ":::" | "$" | "@" | "[" | "[[" | "(")
                 )
         );
         if unparenthesized_head {
@@ -2888,6 +2890,23 @@ mod tests {
                 deparse(&heap, &interner, null_call),
                 format!("({keyword})(NULL)")
             );
+        }
+    }
+
+    #[test]
+    fn subscript_and_grouped_heads_do_not_gain_parentheses() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        for source in [
+            "value[[3L]](cond)",
+            "x[1](y)",
+            "x[[1L]][[2L]](y)",
+            "(x + y)(a)",
+            "(x)(a)",
+            "(x[[1L]]())(y)",
+        ] {
+            let expr = parse_one(source, &mut heap, &mut interner);
+            assert_eq!(deparse(&heap, &interner, expr), source);
         }
     }
 
