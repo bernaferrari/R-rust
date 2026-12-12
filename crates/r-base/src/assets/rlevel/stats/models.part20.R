@@ -44,10 +44,17 @@ reformulate <- function(termlabels, response = NULL, intercept = TRUE, env = par
 # GNU's formula generic exactly — the terms extraction lattice.
 formula <- function(x, ...) UseMethod("formula")
 
-# GNU's model.offset exactly — the (offset) extraction exactly as the
-# arrangement arranges.
-model.offset <- function(x) x[["(offset)"]]
-
+# Offsets can come from the model call and from one or more terms.
+model.offset <- function(x) {
+    offsets <- attr(attr(x, "terms"), "offset")
+    if (length(offsets)) {
+        ans <- .subset2(x, "(offset)") %||% 0
+        for (i in offsets) ans <- ans + x[[i]]
+    } else ans <- .subset2(x, "(offset)")
+    if (!is.null(ans) && !is.numeric(ans))
+        stop("'offset' must be numeric")
+    ans
+}
 
 # GNU's is.empty.model exactly — the empty-rhs lattice exactly as the
 # terms arrangement arranges.

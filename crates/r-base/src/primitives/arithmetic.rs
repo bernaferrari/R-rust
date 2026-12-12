@@ -2396,9 +2396,8 @@ pub fn reduction(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's variadic shape: every unlabeled argument concatenates into the
-    // reduction input; the tagged na.rm strips NA positions instead of
-    // poisoning.
+    // Evaluate each argument once. Keep argument boundaries for sum,
+    // which accumulates each vector separately before combining totals.
     let roots = heap.eval.eval_roots.frame();
     let mut inputs: Vec<ValueId> = Vec::new();
     let mut evaluated_args = Vec::new();
@@ -2526,60 +2525,65 @@ pub fn reduction(
         }
     }
 
-    let combined = if reduction_inputs.is_empty() {
-        // GNU seeds prod in REALSXP even when every input is NULL or
-        // absent; sum seeds an integer zero, while min/max use their
-        // real infinities after the no-non-missing warning.
-        if op == PROD {
-            heap.alloc(RObject::Real(Vec::new()))
-        } else {
-            heap.alloc(RObject::Logical(Vec::new()))
-        }
-    } else if matches!(op, MIN | MAX)
-        && reduction_inputs
-            .iter()
-            .any(|v| matches!(heap.object(*v), Some(RObject::String(_))))
-    {
-        // GNU summary.c (PR#17160): when any argument to min/max is character,
-        // all arguments coerce to character (with logical -> integer "0"/"1"
-        // before string conversion, matching GNU's summary coercion order).
-        let na_int = r_core::object::NA_INTEGER;
-        let na_str = interner.intern_string("\0NA");
-        let mut out = Vec::new();
-        for &inp in &reduction_inputs {
-            match heap.object(inp).cloned() {
-                Some(RObject::String(vals)) => out.extend(vals),
-                Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
-                    for v in vals {
-                        if v == na_int {
-                            out.push(na_str);
-                        } else {
-                            out.push(interner.intern_string(&v.to_string()));
+    let folded = if op == SUM {
+        let total = sum_arguments(heap, &reduction_inputs, na_rm)?;
+        heap.alloc(total)
+    } else {
+        let combined = if reduction_inputs.is_empty() {
+            // GNU seeds prod in REALSXP for absent or NULL inputs.
+            // min/max use their
+            // real infinities after the no-non-missing warning.
+            if op == PROD {
+                heap.alloc(RObject::Real(Vec::new()))
+            } else {
+                heap.alloc(RObject::Logical(Vec::new()))
+            }
+        } else if matches!(op, MIN | MAX)
+            && reduction_inputs
+                .iter()
+                .any(|v| matches!(heap.object(*v), Some(RObject::String(_))))
+        {
+            // GNU summary.c (PR#17160): when any argument to min/max is character,
+            // all arguments coerce to character (with logical -> integer "0"/"1"
+            // before string conversion, matching GNU's summary coercion order).
+            let na_int = r_core::object::NA_INTEGER;
+            let na_str = interner.intern_string("\0NA");
+            let mut out = Vec::new();
+            for &inp in &reduction_inputs {
+                match heap.object(inp).cloned() {
+                    Some(RObject::String(vals)) => out.extend(vals),
+                    Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+                        for v in vals {
+                            if v == na_int {
+                                out.push(na_str);
+                            } else {
+                                out.push(interner.intern_string(&v.to_string()));
+                            }
                         }
                     }
-                }
-                Some(RObject::Real(vals)) => {
-                    for v in vals {
-                        if v.is_nan() {
-                            out.push(na_str);
-                        } else {
-                            out.push(interner.intern_string(&r_core::print::format_real(v)));
+                    Some(RObject::Real(vals)) => {
+                        for v in vals {
+                            if v.is_nan() {
+                                out.push(na_str);
+                            } else {
+                                out.push(interner.intern_string(&r_core::print::format_real(v)));
+                            }
                         }
                     }
-                }
-                _ => {
-                    let coerced = coercion::coerce_character(heap, interner, inp)?;
-                    if let Some(RObject::String(vals)) = heap.object(coerced).cloned() {
-                        out.extend(vals);
+                    _ => {
+                        let coerced = coercion::coerce_character(heap, interner, inp)?;
+                        if let Some(RObject::String(vals)) = heap.object(coerced).cloned() {
+                            out.extend(vals);
+                        }
                     }
                 }
             }
-        }
-        heap.alloc(RObject::String(out))
-    } else {
-        concat_vectors(heap, &reduction_inputs)?
+            heap.alloc(RObject::String(out))
+        } else {
+            concat_vectors(heap, &reduction_inputs)?
+        };
+        reduction_fold(heap, interner, op, combined, na_rm, caller_env)?
     };
-    let folded = reduction_fold(heap, interner, op, combined, na_rm, caller_env)?;
     if let Some(source) = first_input {
         if matches!(op, MIN | MAX)
             && (is_date_classed(heap, interner, source)
@@ -2679,23 +2683,11 @@ pub fn concat_vectors(heap: &mut Heap, inputs: &[ValueId]) -> Result<ValueId, Ev
     Ok(heap.alloc(RObject::Real(out)))
 }
 
-/// GNU accumulates integer inputs in a wider type and promotes results
-/// outside the nonmissing R integer range to double.
-fn integer_sum_result(sum: i128) -> RObject {
-    if let Ok(sum) = i32::try_from(sum)
-        && sum != r_core::object::NA_INTEGER
-    {
-        RObject::Integer(vec![sum])
-    } else {
-        RObject::Real(vec![sum as f64])
-    }
-}
-
-fn sum_integer(values: &[i32], na_rm: bool) -> RObject {
+fn sum_integer(values: &[i32], na_rm: bool) -> Option<f64> {
     use r_core::object::NA_INTEGER;
 
     if !na_rm && values.contains(&NA_INTEGER) {
-        return RObject::Integer(vec![NA_INTEGER]);
+        return None;
     }
     // Any u32-sized vector of i32s has a sum that fits in i64.
     let len = values.len();
@@ -2707,14 +2699,14 @@ fn sum_integer(values: &[i32], na_rm: bool) -> RObject {
         }
     }
     let iter = values.iter().copied();
-    integer_sum_result(if na_rm {
+    Some(if na_rm {
         total(iter.filter(|&value| value != NA_INTEGER), len)
     } else {
         total(iter, len)
-    })
+    } as f64)
 }
 
-fn sum_real(values: &[f64], na_rm: bool) -> RObject {
+fn sum_real(values: &[f64], na_rm: bool) -> f64 {
     use r_core::object::NA_REAL_BITS;
 
     let iter = values.iter().copied();
@@ -2726,7 +2718,7 @@ fn sum_real(values: &[f64], na_rm: bool) -> RObject {
     };
     // Ordinary vectors need only the ordered fold. When it produces NaN,
     // an input carrying R's missing-value payload takes precedence.
-    let sum = if !na_rm
+    if !na_rm
         && sum.is_nan()
         && values
             .iter()
@@ -2735,37 +2727,76 @@ fn sum_real(values: &[f64], na_rm: bool) -> RObject {
         f64::from_bits(NA_REAL_BITS)
     } else {
         sum
-    };
-    RObject::Real(vec![sum])
+    }
 }
 
-fn sum_vector(heap: &Heap, input: ValueId, na_rm: bool) -> Result<RObject, EvalError> {
-    let sequence_sum = heap.sequence_sum(input);
-    Ok(match heap.object(input) {
-        Some(RObject::Integer(values) | RObject::Logical(values)) => match sequence_sum {
-            Some(sum) if sum < f64::from(-i32::MAX) || sum > f64::from(i32::MAX) => {
-                RObject::Real(vec![sum])
+/// As in GNU summary.c, choose a result type before visiting elements, then
+/// add one subtotal per argument. Flattening changes rounding and needlessly
+/// materializes compact sequences.
+fn sum_arguments(heap: &Heap, inputs: &[ValueId], na_rm: bool) -> Result<RObject, EvalError> {
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+
+    let complex = inputs
+        .iter()
+        .any(|&v| matches!(heap.object(v), Some(RObject::Complex(_))));
+    let mut integer = !complex
+        && !inputs
+            .iter()
+            .any(|&v| matches!(heap.object(v), Some(RObject::Real(_))));
+    let mut total = RComplex { r: 0.0, i: 0.0 };
+    for &input in inputs {
+        let part = match heap.object(input) {
+            Some(RObject::Integer(values) | RObject::Logical(values)) => {
+                let Some(part) = heap
+                    .sequence_sum(input)
+                    .or_else(|| sum_integer(values, na_rm))
+                else {
+                    let missing = f64::from_bits(NA_REAL_BITS);
+                    return Ok(if complex {
+                        RObject::Complex(vec![RComplex {
+                            r: missing,
+                            i: missing,
+                        }])
+                    } else if integer {
+                        RObject::Integer(vec![NA_INTEGER])
+                    } else {
+                        RObject::Real(vec![missing])
+                    });
+                };
+                part
             }
-            Some(sum) => RObject::Integer(vec![sum as i32]),
-            None => sum_integer(values, na_rm),
-        },
-        Some(RObject::Real(values)) => match sequence_sum {
-            Some(sum) => RObject::Real(vec![sum]),
-            None => sum_real(values, na_rm),
-        },
-        Some(RObject::Complex(values)) => {
-            let mut sr = 0.0f64;
-            let mut si = 0.0f64;
-            for c in values {
-                if na_rm && (c.r.is_nan() || c.i.is_nan()) {
-                    continue;
+            Some(RObject::Real(values)) => heap
+                .sequence_sum(input)
+                .unwrap_or_else(|| sum_real(values, na_rm)),
+            Some(RObject::Complex(values)) => {
+                let mut subtotal = RComplex { r: 0.0, i: 0.0 };
+                for z in values {
+                    if na_rm && (z.r.is_nan() || z.i.is_nan()) {
+                        continue;
+                    }
+                    subtotal.r += z.r;
+                    subtotal.i += z.i;
                 }
-                sr += c.r;
-                si += c.i;
+                if !total.i.is_nan() {
+                    total.i += subtotal.i;
+                }
+                subtotal.r
             }
-            RObject::Complex(vec![r_core::object::RComplex { r: sr, i: si }])
+            _ => return Err(EvalError::TypeError("invalid sum argument")),
+        };
+        // Keep the first NaN payload across argument boundaries. Once an
+        // integer total overflows, cancellation cannot demote it back.
+        if !total.r.is_nan() {
+            total.r += part;
         }
-        _ => sum_real(&reals_of_value(heap, input)?, na_rm),
+        integer &= total.r.abs() <= f64::from(i32::MAX);
+    }
+    Ok(if complex {
+        RObject::Complex(vec![total])
+    } else if integer {
+        RObject::Integer(vec![total.r as i32])
+    } else {
+        RObject::Real(vec![total.r])
     })
 }
 
@@ -2777,10 +2808,6 @@ fn reduction_fold(
     na_rm: bool,
     caller_env: ValueId,
 ) -> EvalResult {
-    if op == SUM {
-        let result = sum_vector(heap, input, na_rm)?;
-        return Ok(heap.alloc(result));
-    }
     // GNU's character extreme lattice exactly as summary.c arranges — the
     // variadic combine already coerced every argument through the character
     // discipline, so the fold here compares lexicographically; NA positions
@@ -7318,11 +7345,18 @@ pub(super) fn re_c_builtin(
     {
         return Ok(value);
     }
-    let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
+    // A missing noncomplex value has a zero imaginary component. General
+    // complex coercion would turn it into a pair of missing values.
+    let real_input = matches!(
+        heap.object(operand),
+        Some(RObject::Logical(_) | RObject::Integer(_) | RObject::Real(_))
+    );
+    let vals = as_complex_vec(heap, interner, operand).map_err(RSignal::from)?;
     let out: Vec<f64> = vals
         .iter()
         .map(|z| match id {
             RE_C => z.r,
+            IM_C if real_input => 0.0,
             IM_C => z.i,
             MOD_C => (z.r * z.r + z.i * z.i).sqrt(),
             _ => z.i.atan2(z.r),

@@ -437,6 +437,28 @@ fn break_and_next_survive_loop_collections() {
 }
 
 #[test]
+fn bounded_switch_s3_method_collects_discarded_block_values() {
+    let mut session = PureSession::new();
+    session.set_resource_limits(crate::host::values::RResourceLimits {
+        max_eval_depth: 0,
+        max_execution_time_ms: 0,
+        max_alloc_bytes: 64 * 1024 * 1024,
+        max_arena_nodes: 500_000,
+    });
+    session.eval("f <- function(x) UseMethod('f')");
+    session.eval(
+        "f.default <- function(x) {
+             numeric(2000000); numeric(2000000); numeric(2000000)
+             numeric(2000000); numeric(2000000); x + 1
+         }",
+    );
+    let before = session.session.heap.mid_eval_collection_count();
+    let result = session.eval("switch('a', a=f(41), b=stop('wrong branch'))");
+    assert_eq!(result.typed, RValue::Real(Some(42.0)));
+    assert!(session.session.heap.mid_eval_collection_count() > before);
+}
+
+#[test]
 fn opaque_primitive_extent_vetoes_loop_collection() {
     // The coverage contract's other half: loops under a genuinely
     // opaque primitive's dynamic extent — here sqrt's argument
@@ -2979,4 +3001,197 @@ fn null_evaluates_to_null() {
     let mut session = PureSession::new();
     let result = session.eval("NULL");
     assert_eq!(result.typed, RValue::Null);
+}
+fn assert_gc_dispatch(code: &str, collects: bool) {
+    let mut session = PureSession::new();
+    session.set_resource_limits(crate::host::values::RResourceLimits {
+        max_eval_depth: 0,
+        max_execution_time_ms: 0,
+        max_alloc_bytes: 64 * 1024 * 1024,
+        max_arena_nodes: 500_000,
+    });
+    session.eval("0");
+    let heap = &session.session.heap;
+    let before = heap.mid_eval_collection_count();
+    let depth = heap.eval.eval_roots.frame_depth();
+    let result = session.eval(code);
+    assert!(
+        !matches!(result.typed, RValue::Error(_)),
+        "{:?}",
+        result.typed
+    );
+    let heap = &session.session.heap;
+    assert_eq!(heap.mid_eval_collection_count() > before, collects);
+    assert_eq!(heap.eval.eval_roots.frame_depth(), depth);
+    assert!(!heap.opaque_primitive_active());
+    assert!(heap.eval.s3_dispatch.is_empty());
+    assert!(heap.eval.contexts.is_empty());
+    assert!(heap.conditions.calling_handlers.is_empty());
+    assert!(heap.conditions.restart_stack.is_empty());
+}
+
+#[test]
+fn bounded_gc_nested_s3_promises() {
+    assert_gc_dispatch(
+        r#"inner <- function(x, ...) UseMethod("inner")
+inner.k <- function(x, extra) {
+    invisible(gc()); for (.poll in 1L) NULL
+    stopifnot(.Generic == "inner", .Method == "inner.k")
+    returned <- extra
+    invisible(gc()); for (.poll in 1L) NULL
+    list(as.numeric(x), returned)
+}
+outer <- function(x, ...) UseMethod("outer")
+outer.k <- function(x, ...) {
+    held <- list("alive", 1:3)
+    nested <- switch("take", ignored=stop("bad branch"), take=inner(x, ...))
+    invisible(gc()); for (.poll in 1L) NULL
+    stopifnot(.Generic == "outer", .Method == "outer.k")
+    list(held, nested)
+}
+answer <- switch(2L, stop("bad branch"), outer(structure(13,class="k"), extra=41+1))
+stopifnot(identical(answer, list(list("alive",1:3),list(13,42))))"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_return_through_cleanup() {
+    assert_gc_dispatch(
+        r#"f <- function(x) { on.exit({ invisible(gc()); for (.poll in 1L) NULL; cleanup <<- c(cleanup, "generic") }); UseMethod("f"); stop("after") }
+f.default <- function(x) {
+    on.exit({ invisible(gc()); for (.poll in 1L) NULL; cleanup <<- c(cleanup, "method") })
+    switch("go", go={
+        invisible(gc()); for (.poll in 1L) NULL
+        return(list(42, paste0("value",x)))
+    })
+    stop("after switch")
+}
+cleanup <- character()
+answer <- f(9L)
+stopifnot(identical(answer, list(42, "value9")), identical(cleanup, c("method","generic")))"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_caught_error_and_finally() {
+    assert_gc_dispatch(
+        r#"bad <- function(x) UseMethod("bad")
+bad.default <- function(x) {
+    on.exit({ invisible(gc()); for (.poll in 1L) NULL; cleanup <<- 41 })
+    switch("stop", stop={ invisible(gc()); for (.poll in 1L) NULL; stop("expected error") })
+}
+cleanup <- 0
+answer <- tryCatch(bad(1), error=function(e) { invisible(gc()); for (.poll in 1L) NULL; list(conditionMessage(e), cleanup) },
+                   finally={ invisible(gc()); for (.poll in 1L) NULL; cleanup <- 42 })
+stopifnot(identical(answer, list("expected error",41)), cleanup==42)"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_restart_across_cleanup() {
+    assert_gc_dispatch(
+        r#"f <- function(x) UseMethod("f")
+f.default <- function(x) {
+    on.exit({ invisible(gc()); for (.poll in 1L) NULL; cleanup <<- TRUE })
+    switch("go", go={ invisible(gc()); for (.poll in 1L) NULL; invokeRestart("send", list(x, "ok")) })
+}
+cleanup <- FALSE
+answer <- withRestarts(f(42),send=function(v) { invisible(gc()); for (.poll in 1L) NULL; v })
+stopifnot(cleanup, identical(answer,list(42,"ok")))"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_selection_and_fallthrough() {
+    assert_gc_dispatch(
+        r#"choose <- function(x, ...) switch(x, one=, two={ invisible(gc()); for (.poll in 1L) NULL; list(..1, ..2) }, stop("default"))
+answer <- choose("one", 40+2, list("held"))
+stopifnot(identical(answer, list(42,list("held"))))"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_active_call_and_dots() {
+    assert_gc_dispatch(
+        r#"f <- function(x, ...) UseMethod("f")
+f.k <- function(x, ...) {
+    call <- match.call()
+    invisible(gc()); for (.poll in 1L) NULL
+    after <- match.call(); stopifnot(identical(call,after))
+    list(as.character(call[[1L]]),..1, ..1)
+}
+count <- 0L
+answer <- f(structure(1,class="k"), {count <<- count + 1L; 42})
+stopifnot(identical(answer,list("f.k",42,42)), count==1L)"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_promise_forcing_reentrance() {
+    assert_gc_dispatch(
+        r#"g <- function(x) UseMethod("g")
+g.default <- function(x) { invisible(gc()); for (.poll in 1L) NULL; 42 }
+f <- function(x) {
+    value <- x
+    invisible(gc()); for (.poll in 1L) NULL
+    list(value, x)
+}
+answer <- f(switch("yes", yes=g(1)))
+stopifnot(identical(answer,list(42,42)))"#,
+        true,
+    );
+}
+
+#[test]
+fn bounded_gc_opaque_parent() {
+    assert_gc_dispatch(
+        r#"f <- function(x) UseMethod("f")
+f.default <- function(x) { invisible(gc()); for (.poll in 1L) NULL; x }
+answer <- sqrt(switch("yes", yes=f(49)))
+stopifnot(answer==7)"#,
+        false,
+    );
+}
+
+#[test]
+fn bounded_gc_selector_veto() {
+    assert_gc_dispatch(
+        r#"answer <- switch({ invisible(gc()); for (.poll in 1L) NULL; "first" },first=42,second=stop("bad branch"))
+stopifnot(answer==42)"#,
+        false,
+    );
+}
+
+#[test]
+fn bounded_gc_method_setup_veto() {
+    assert_gc_dispatch(
+        r#"f <- function(x) UseMethod("f")
+f.default <- function(x) x
+answer <- f({ invisible(gc()); for (.poll in 1L) NULL; 42 })
+stopifnot(answer==42)"#,
+        false,
+    );
+}
+
+#[test]
+fn bounded_gc_uncaught_dispatch_error_restores_state() {
+    let mut session = PureSession::new();
+    session.eval("f <- function(x) UseMethod('f')");
+    session.eval("f.default <- function(x) { gc(); for (i in 1L) NULL; stop('expected') }");
+    let before = session.session.heap.mid_eval_collection_count();
+    let result = session.eval("switch('yes', yes=f(1))");
+    assert_eq!(result.typed, RValue::Error("expected".to_string()));
+    let heap = &session.session.heap;
+    assert!(heap.mid_eval_collection_count() > before);
+    assert!(!heap.opaque_primitive_active());
+    assert!(heap.eval.s3_dispatch.is_empty());
+    assert!(heap.eval.contexts.is_empty());
+    assert_eq!(heap.eval.eval_roots.frame_depth(), 0);
+    assert_eq!(session.eval("switch('yes', yes=42)").value, 42.0);
 }

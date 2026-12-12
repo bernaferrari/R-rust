@@ -1249,6 +1249,7 @@ pub fn usemethod_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let selection = heap.enter_opaque_primitive();
     let matched = eval_matched_args(heap, interner, args, caller_env, &["generic", "object"])?;
     let generic = match matched[0] {
         Some(v) => string_operand(heap, interner, v).unwrap_or_default(),
@@ -1378,6 +1379,12 @@ pub fn usemethod_primitive(
             // supplied lattice arranges.
             let result = match supplied {
                 Some(arg_node) => {
+                    // s3_dispatch roots the object. Closure application roots
+                    // its arguments, method and bindings before running user
+                    // code. Primitive methods retain the veto.
+                    if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                        drop(selection);
+                    }
                     s3_apply_args_named(heap, interner, method, arg_node, caller_env, Some(sym))
                 }
                 None => s3_apply(heap, interner, method, object, caller_env),

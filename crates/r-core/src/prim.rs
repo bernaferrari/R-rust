@@ -560,6 +560,12 @@ pub fn match_raw_args(
     args: ValueId,
     names: &[&str],
 ) -> Result<Vec<Option<ValueId>>, RSignal> {
+    // A trailing ... accepts unused actuals without evaluating them.
+    // Only the fixed formals contribute slots to the result.
+    let (names, dots) = match names.strip_suffix(&["..."]) {
+        Some(fixed) => (fixed, true),
+        None => (names, false),
+    };
     let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
     let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
     let mut cursor = args;
@@ -636,6 +642,9 @@ pub fn match_raw_args(
                     tag
                 ))));
             }
+        }
+        if dots {
+            return Ok(slots);
         }
         let parts: Vec<String> = unused
             .iter()

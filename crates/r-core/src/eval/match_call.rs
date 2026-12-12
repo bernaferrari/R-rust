@@ -194,6 +194,8 @@ fn pairlist(heap: &mut Heap, entries: &[(Option<SymId>, ValueId)]) -> ValueId {
     tail
 }
 
+pub const MATCH_CALL_FORMALS: [&str; 4] = ["definition", "call", "expand.dots", "envir"];
+
 /// Reconstruct the source call from the supplied expressions. No argument
 /// promises are forced. GNU's subDots represents forwarded expressions as ..N.
 pub fn reconstruct_call(
@@ -216,8 +218,13 @@ pub fn reconstruct_call(
     else {
         return Err(EvalError::TypeError("invalid 'call' argument").into());
     };
-    let Some(&RObject::Closure { formals, .. }) = heap.object(definition) else {
-        return Err(EvalError::TypeError("invalid 'definition' argument").into());
+    let formals = match heap.object(definition) {
+        Some(RObject::Closure { formals, .. }) => collect_formals(heap, *formals),
+        Some(RObject::Primitive(crate::primitive_ids::MATCHCALL)) => MATCH_CALL_FORMALS
+            .into_iter()
+            .map(|name| (interner.intern_symbol(name), ValueId::MISSING))
+            .collect(),
+        _ => return Err(EvalError::TypeError("invalid 'definition' argument").into()),
     };
     if !matches!(heap.object(env), Some(RObject::Environment { .. })) {
         return Err(EvalError::TypeError("'envir' must be an environment").into());
@@ -249,7 +256,6 @@ pub fn reconstruct_call(
         }
         actuals.splice(index..=index, replacement);
     }
-    let formals = collect_formals(heap, formals);
     let matches = match_arguments(heap, interner, &formals, &actuals)?;
     let mut entries = Vec::new();
     for (i, (name, _)) in formals.iter().enumerate() {

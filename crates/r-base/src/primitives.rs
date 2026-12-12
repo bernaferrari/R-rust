@@ -506,17 +506,7 @@ pub fn call_primitive(
     // rides a scoped frame across them so a safepoint inside a calling
     // handler can never sweep the value the primitive already produced.
     let drain_roots = heap.eval.eval_roots.frame();
-    match &result {
-        Ok(value) | Err(RSignal::Return(value, _)) => {
-            drain_roots.protect(*value);
-        }
-        Err(RSignal::RestartInvoke { args, .. }) => {
-            for value in args {
-                drain_roots.protect(*value);
-            }
-        }
-        Err(RSignal::Break | RSignal::Next | RSignal::Error(_)) => {}
-    }
+    r_core::eval::protect_eval_result_payload(&drain_roots, &result);
     let drained = heap.math.warnings.drain();
     if !drained.is_empty() {
         // GNU's warning-call attribution exactly as findCall answers it:
@@ -2194,6 +2184,11 @@ fn call_primitive_cold(
                                     return bits::convert(
                                         heap, interner, &head, inner_args, caller_env,
                                     );
+                                }
+                                "rportGlibcTime" => {
+                                    return Ok(heap.alloc(RObject::Logical(vec![i32::from(
+                                        cfg!(all(target_os = "linux", target_env = "gnu")),
+                                    )])));
                                 }
                                 "rportTimezoneName" => {
                                     let name = system::system_timezone_name(heap);

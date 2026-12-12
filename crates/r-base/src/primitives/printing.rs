@@ -970,7 +970,7 @@ pub fn sprintf_primitive(
                         // fractional, infinite, NaN, and out-of-range values
                         // reject the conversion rather than truncating.
                         let invalid = vals.iter().any(|v| {
-                            if v.to_bits() == r_core::object::NA_REAL_BITS {
+                            if r_core::object::is_na_real(*v) {
                                 false
                             } else {
                                 !v.is_finite()
@@ -1221,16 +1221,13 @@ pub fn format_spec(
             _ => 0.0,
         }
     };
-    // GNU's NA lattice exactly as sprintf.c arranges — numeric missingness
-    // rendering the two letters regardless of conversion exactly as the
-    // string arrangement arranges, integer NA and the NA_real payload both
-    // answering before any digit formatting.
+    // Arithmetic can quiet a missing real without changing its NA payload.
+    // Recognize both forms before applying numeric format flags.
     let is_na_value = |heap: &Heap| -> bool {
         match heap.object(input) {
             Some(RObject::Real(values)) => values
                 .get(i)
-                .map(|v| v.to_bits() == r_core::object::NA_REAL_BITS)
-                .unwrap_or(false),
+                .is_some_and(|&v| r_core::object::is_na_real(v)),
             Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => values
                 .get(i)
                 .map(|&v| v == r_core::object::NA_INTEGER)

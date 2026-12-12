@@ -84,7 +84,7 @@ bzip2 and xz containers through Rust implementations. Gzip preserves GNU's
 container metadata and decoded payload; compressed block choices and file
 sizes can differ. Exported files can be imported into another session.
 
-User files are limited to 1 MiB each, 8 MiB per session and 128 entries.
+User files are limited to 8 MiB per session and 128 entries. Each host upload is limited to 1 MiB.
 Bundled R resources do not consume this quota. Replacing or moving one makes it a user file.
 Invalid paths or rejected replacements preserve existing stored bytes.
 Anonymous `file("")` connections are session-owned, support GNU read/write

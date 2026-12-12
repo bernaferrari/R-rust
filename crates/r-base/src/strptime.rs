@@ -1213,6 +1213,30 @@ fn tzone_attr_values(zone: &str) -> Vec<String> {
     vec![zone.to_string()]
 }
 
+/// POSIXct instants carry the offset of their own era. An invalid
+/// instant has no era. Only GNU's UTC and GMT conversions unconditionally
+/// fill the zone and offset, even for NA, NaN and infinite seconds.
+pub(crate) fn local_from_epoch(seconds: f64, zone: &str) -> Broken {
+    if exact_scalar_zero_zone(zone) {
+        return Broken {
+            gmtoff: 0.0,
+            zone_override: Some(zone.to_owned()),
+            ..broken_from_epoch(seconds)
+        };
+    }
+    if !seconds.is_finite() {
+        return broken_from_epoch(seconds);
+    }
+    let offset = tz_offset_at(zone, seconds);
+    let mut row = broken_from_epoch(seconds + offset);
+    if row.valid {
+        row.gmtoff = offset;
+        row.isdst = i64::from(zone_isdst_at(zone, seconds));
+        row.zone_override = zone_abbrev_at(zone, seconds);
+    }
+    row
+}
+
 pub fn broken_from_epoch(seconds: f64) -> Broken {
     if !seconds.is_finite() {
         // GNU's non-finite lattice exactly — the seconds component carries
@@ -1235,7 +1259,7 @@ pub fn broken_from_epoch(seconds: f64) -> Broken {
         };
     }
     let days = (seconds / 86400.0).floor() as i64;
-    if days.abs() > 1_000_000_000_000 {
+    if days.unsigned_abs() > 1_000_000_000_000 {
         return Broken {
             sec: seconds,
             min: NA_I,

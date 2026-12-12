@@ -406,11 +406,14 @@ pub(super) fn execute(
             };
             match action {
                 Action::Block(steps) if primitive == Some(ids::BRACE) => {
-                    let mut last = ValueId::NIL;
-                    for step in steps {
-                        last = eval_checked(heap, names, step.source, env, Some(step))?;
+                    let Some((last, leading)) = steps.split_last() else {
+                        return Ok(ValueId::NIL);
+                    };
+                    for step in leading {
+                        eval_checked(heap, names, step.source, env, Some(step))?;
+                        super::collect_between_statements(heap);
                     }
-                    Ok(last)
+                    eval_checked(heap, names, last.source, env, Some(last))
                 }
                 Action::Folded(op, v) if Some(op.primitive()) == primitive => {
                     heap.eval.visible = true;

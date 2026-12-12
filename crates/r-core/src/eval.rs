@@ -11,7 +11,7 @@
 
 pub mod jit;
 mod match_call;
-pub use match_call::{match_fixed_arguments, reconstruct_call};
+pub use match_call::{MATCH_CALL_FORMALS, match_fixed_arguments, reconstruct_call};
 
 use crate::env;
 use crate::heap::{ContextFrame, Heap};
@@ -679,7 +679,7 @@ fn control_args(heap: &Heap, args: ValueId) -> Vec<ValueId> {
 /// where collection can run — a loop safepoint or an on.exit handler
 /// chain — roots through this one helper, so the coverage question has
 /// exactly one answer.
-pub(crate) fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalResult) {
+pub fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalResult) {
     match outcome {
         Ok(value) => {
             frame.protect(*value);
@@ -765,6 +765,14 @@ pub(crate) fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &Eva
     heap.note_mid_eval_collection();
 }
 
+// A bounded session can exhaust its byte budget in a straight-line block
+// before reaching a loop. Discarded values are dead at this boundary.
+fn collect_between_statements(heap: &mut Heap) {
+    if heap.limits.memory_cap_bytes.is_some() {
+        maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
+    }
+}
+
 /// `{ ... }` — sequence evaluation in the same environment, value and
 /// visibility of the last expression; empty blocks yield NIL exactly as the
 /// primitive implementation this core form replaces.
@@ -787,6 +795,8 @@ fn brace_form(
             }
         });
     let prev_srcref = heap.eval.current_srcref;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect_all(&[prev_srcref, args]);
     for (idx, expr) in leading.iter().enumerate() {
         if let Some(ref refs) = srcrefs
             && let Some(&sr) = refs.get(idx + 1)
@@ -800,6 +810,7 @@ fn brace_form(
             heap.eval.current_srcref = prev_srcref;
             return Err(err);
         }
+        collect_between_statements(heap);
     }
     if let Some(ref refs) = srcrefs
         && let Some(&sr) = refs.get(leading.len() + 1)
@@ -1401,7 +1412,18 @@ fn call(
                     // Replace/restore keeps nested primitive dispatches exact.
                     let saved_call = heap.eval.primitive_call;
                     heap.eval.primitive_call = call_expr;
-                    let opaque = heap.enter_opaque_primitive();
+                    // switch and UseMethod own the guard through selection.
+                    // Their selected expression or closure runs with ordinary
+                    // evaluator roots. Any enclosing opaque guard still wins.
+                    let transparent = matches!(
+                        id,
+                        crate::primitive_ids::SWITCH | crate::primitive_ids::USEMETHOD
+                    );
+                    let roots = transparent.then(|| heap.eval.eval_roots.frame());
+                    if let Some(roots) = &roots {
+                        roots.protect_all(&[saved_call, call_expr, args, caller_env]);
+                    }
+                    let opaque = (!transparent).then(|| heap.enter_opaque_primitive());
                     let dispatched = match heap.eval.primitive_dispatcher {
                         Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
                         None => Err(RSignal::Error(EvalError::TypeError(

@@ -174,7 +174,7 @@ pub fn signal_condition(
     let mut local = std::mem::take(&mut heap.conditions.calling_handlers);
     let mut global = std::mem::take(&mut heap.conditions.global_handlers);
     for entry in local.iter().chain(&global) {
-        root.protect(entry.handler);
+        root.protect_all(&[entry.handler, entry.call]);
     }
     let mut outcome = Ok(());
     let mut cursor = local.len() + global.len();

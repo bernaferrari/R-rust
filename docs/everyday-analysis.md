@@ -15,10 +15,24 @@ places. This covers a specific package version and analysis. Arbitrary
 shared libraries remain unsupported.
 
 Of 21 workflows, 19 must pass on each target to reach 90% and 20 to
-reach 95%. Every declared
-workflow stays in the denominator. A pass requires a measured result, and an
+reach 95%. Every declared workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
+
+At `981bfe89a`, **21 of 21 workflows passed** on both native Rport and
+production Wasm. The ten fresh-session checks included loading R6,
+KernSmooth, nnet, poorman and tinyplot from pinned sources. The two
+tinyplot runs on each target produced single-page PDFs with both panels,
+the expected labels and points. A separate rejection test confirmed that
+an unsupported compiled package left the session and user file intact.
+[Version 2 scorecard](ci-checkpoints/everyday-analysis-v2-981bfe89a.json)
+
+[CI run 48929960924](https://github.com/bernaferrari/R-rust/actions/runs/48929960924)
+passed all 1,285 exact conformance cases. The broader upstream suite
+recorded 39 passes, 16 failures and 30 skips. The 100,000-row autoregression
+passed natively and exceeded the 64 MiB browser session budget. The same
+browser session recovered, and independent 10,000- and 25,000-row fits
+matched GNU R.
 
 At `0b0096bb`, all **20 workflows** passed on native ARM and production
 Wasm against pinned GNU R. Restoring lazy `ifelse()` branch evaluation and

@@ -926,11 +926,11 @@ format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...)
             expansion <- .rportYconv(tm$year, 1900, FALSE, TRUE)
         } else if (d == "Y") {
             year <- 1900 + tm$year
-            ## R_PAD_YEARS_BY_ZERO defaults to yes exactly as the portable
-            ## lattice arranges — an explicit pad suppresses the default.
-            if (!nzchar(pad)) {
+            ## glibc leaves a bare %Y unpadded. GNU's internal tzcode
+            ## pads to four places on the portable and macOS targets.
+            if (!nzchar(pad) && (width >= 0 || !.Internal(rportGlibcTime()))) {
                 pad <- "0"
-                width <- 4
+                if (width < 0) width <- 4
             }
             numfmt <- "%"
             if (pad == "0" || pad == "+") numfmt <- paste0(numfmt, "0")

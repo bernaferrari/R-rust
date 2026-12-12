@@ -554,6 +554,7 @@ pub fn switch_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let selection = heap.enter_opaque_primitive();
     // Read the raw pairlist — the selector is the first argument, the
     // alternatives follow with their tags.
     let mut cursor = args;
@@ -661,6 +662,8 @@ pub fn switch_primitive(
     };
     match selected {
         Some(i) => {
+            // Only the selected expression remains live, rooted by eval.
+            drop(selection);
             let value = eval(heap, interner, alternatives[i].1, caller_env)?;
             force_if_promise(heap, interner, value)
         }
@@ -1597,7 +1600,7 @@ pub fn matchcall_primitive(
         heap,
         interner,
         args,
-        ["definition", "call", "expand.dots", "envir"],
+        r_core::eval::MATCH_CALL_FORMALS,
     )?;
     let roots = heap.eval.eval_roots.frame();
     for value in slots.iter_mut().flatten() {
@@ -1609,14 +1612,25 @@ pub fn matchcall_primitive(
         .contexts
         .iter()
         .rev()
-        .find(|ctx| ctx.frame == caller_env);
+        // eval and stopifnot reuse the caller's frame for diagnostics.
+        // Only a closure activation supplies the defaults for match.call.
+        .find(|ctx| ctx.frame == caller_env && ctx.closure != ValueId::NIL)
+        .copied();
     let definition = slots[0]
         .filter(|v| *v != ValueId::NIL)
         .or_else(|| context.map(|c| c.closure))
-        .unwrap_or(ValueId::NIL);
+        .unwrap_or_else(|| {
+            // At top level GNU sys.parent() is zero, so match.call
+            // describes its own invocation, preserving the user's alias.
+            if heap.packages.global_env_id == Some(caller_env) {
+                heap.alloc(RObject::Primitive(MATCHCALL))
+            } else {
+                ValueId::NIL
+            }
+        });
     let call = slots[1]
         .or_else(|| context.map(|c| c.call))
-        .unwrap_or(ValueId::NIL);
+        .unwrap_or(heap.eval.primitive_call);
     let expand = match slots[2] {
         Some(value) => coerce_logical_scalar(heap, value)?
             .ok_or(EvalError::TypeError("invalid 'expand.dots' argument"))?,

@@ -11,9 +11,6 @@ DF2formula <- function(x, env = parent.frame()) {
     environment(ff) <- env
     ff
 }
-model.offset <- function(frame) {
-    NULL
-}
 model.weights <- function(frame) {
     NULL
 }

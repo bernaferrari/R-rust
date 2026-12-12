@@ -300,7 +300,8 @@ session files. File connections support read, overwrite and append; update modes
 such as `r+` and seeking are not implemented. This is a bounded file store, not
 full desktop filesystem compatibility.
 
-The store permits 128 user files, 1 MiB per file and 8 MiB of file contents per session.
+The store permits 128 user files and 8 MiB of file contents per session.
+Each host upload is limited to 1 MiB.
 Bundled R resources do not consume this quota. Replacing or moving one makes it a user file.
 Paths are relative and reject traversal components. Capacity failures preserve
 the existing stored contents. These limits cover stored file bytes only: they do
