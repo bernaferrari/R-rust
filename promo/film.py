@@ -94,50 +94,36 @@ def box(x, y, w, h, r, col, a=1):
     c.drawRoundRect(s.Rect.MakeXYWH(x, y, w, h), r, r, paint(col, a))
 
 
-def waves(t, amount):
+def waves(t):
+    # Each strand travels in from its own edge and keeps its phase as it settles.
+    phase = (t - 21) * 0.72
     for i in range(36):
         v = i / 35
-        pts = [
-            (
-                x,
-                540
-                + amount
-                * (
-                    430 * (2 * v - 1)
-                    + 180 * math.sin(x * 0.004 + t * 1.6 + v * 4)
-                    + 100 * math.sin(x * 0.006 - t + v * 3)
-                ),
-            )
-            for x in range(-10, 1940, 10)
-        ]
-        for side in [-1, 1]:
+        arrival = ease((t - 19.08 - 0.24 * v) / 1.65)
+        offset = 650 * (1 - arrival)
+        for side in (-1, 1):
             ribbon = [
                 (
                     960
                     + side
                     * (
-                        717
+                        735
+                        + offset
                         + 400 * (v - 0.5)
-                        + 144 * math.sin(y * 0.004 + t * 1.22 + v * 2.1 + side)
-                        + 36 * math.sin(y * 0.009 - t)
+                        + 128 * math.sin(y * 0.004 + phase + v * 2.1 + side)
+                        + 30 * math.sin(y * 0.009 - phase)
                     ),
                     y,
                 )
                 for y in range(-10, 1100, 7)
             ]
-            if amount > 1:
-                line(
-                    ribbon,
-                    6 if i == 17 else 2,
-                    peach if i == 17 else mint,
-                    (0.96 if i == 17 else 0.59) * (amount - 1) / 2.7,
-                )
-        line(
-            pts,
-            4 if i == 17 else 2,
-            peach if i == 17 else mint,
-            (0.94 if i == 17 else 0.48) * (1 - (amount - 1) / 2.7),
-        )
+            accent = i == 17
+            line(
+                ribbon,
+                6 if accent else 2,
+                peach if accent else mint,
+                (0.96 if accent else 0.59) * arrival,
+            )
 
 
 def opening(t):
@@ -310,15 +296,10 @@ def frame(t):
             text(msg, 960, 492 + i * 211 + 75 * (1 - a), 212, [ink, orange][i], i, a)
         c.restore()
     if t > 19:
-        u = ease((t - 19) / 1.06)
-        c.save()
-        c.clipRect(s.Rect.MakeXYWH(0, 540 - 541 * u, 1920, 1082 * u))
-        c.clear(ink)
-        waves(t, 1 + ease((t - 19.76) / 1.2) * 2.7)
-        c.restore()
+        box(0, 0, 1920, 1080, 0, ink, ease((t - 19) / 0.78))
+        waves(t)
         v = out((t - 19.79) / 0.93)
         if v:
-            dot(960, 540, 415 * v, ink)
             text("rove.", 960, 549 + 80 * (1 - v), 342, paper, 0, v)
             text(
                 "R belongs everywhere.", 960, 695, 82, peach, 1, out((t - 20.35) / 0.74)
