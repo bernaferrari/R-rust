@@ -318,6 +318,8 @@ pub struct EvalState {
     /// Session options as insertion-ordered name/value pairs — GNU's
     /// options list in miniature; reads fall back to width's default.
     pub options: Vec<(String, ValueId)>,
+    /// Prevent recursive page creation in a user-supplied device callback.
+    pub opening_default_device: bool,
     /// The lazily-allocated width fallback value — 80 exactly as GNU's
     /// default, allocated on first use so the heap owns the object.
     pub options_width_fallback: Option<ValueId>,

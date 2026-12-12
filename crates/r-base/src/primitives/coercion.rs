@@ -498,10 +498,10 @@ pub fn coerce_character(
             .iter()
             .map(|&v| interner.intern_string(&format!("{v:02x}")))
             .collect(),
-        // GNU's list coercion exactly — one output string per top-level
+        // Lists and expressions produce one string per top-level
         // element: length-one atomics render as scalars while larger or
         // nested payloads contribute their deparsed object representation.
-        Some(RObject::List(items)) => {
+        Some(RObject::List(items) | RObject::Expression(items)) => {
             let mut gathered: Vec<r_core::intern::InternedStr> = Vec::new();
             for item in items.clone() {
                 let text =

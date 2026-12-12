@@ -60,18 +60,24 @@ grid.draw <- function(x, recording = TRUE) {
         gp <- x$gp
         unsupported <- setdiff(names(gp), c("col", "fill", "fontsize", "cex", "lineheight", "lwd"))
         if (length(unsupported)) stop(paste("unsupported grid graphical parameter:", unsupported[1L]))
-        hj <- resolveHJust(x$just, x$hjust)
-        vj <- resolveVJust(x$just, x$vjust)
-        size <- .param(gp, "fontsize", .rootFontsize()) * .param(gp, "cex", 1)
+        if (!inherits(x, "circle")) {
+            hj <- resolveHJust(x$just, x$hjust)
+            vj <- resolveVJust(x$just, x$vjust)
+        }
+        size <- .fontSize(gp)
         line <- size * .param(gp, "lineheight", 1.2)
         col <- .param(gp, "col", "black")
-        if (inherits(x, "rect"))
-            .Internal(rportGrid("rect", x$x, x$y, x$width, x$height, hj, vj,
+        if (inherits(x, "circle"))
+            .Internal(rportGrid("circle", .resolveUnit(x$x), .resolveUnit(x$y), .resolveUnit(x$r),
+                                .param(gp, "fill", "transparent"), col, .param(gp, "lwd", 1), line))
+        else if (inherits(x, "rect"))
+            .Internal(rportGrid("rect", .resolveUnit(x$x), .resolveUnit(x$y),
+                                .resolveUnit(x$width), .resolveUnit(x$height), hj, vj,
                                 .param(gp, "fill", "transparent"), col,
                                 .param(gp, "lwd", 1), line))
         else if (inherits(x, "text")) {
             if (isTRUE(x$check.overlap)) stop("grid text overlap checking is unsupported")
-            .Internal(rportGrid("text", x$x, x$y, as.character(x$label), hj, vj,
+            .Internal(rportGrid("text", .resolveUnit(x$x), .resolveUnit(x$y), .labels(x$label), hj, vj,
                                 size, col, x$rot, line))
         } else stop("unsupported grid grob")
     }
@@ -79,12 +85,10 @@ grid.draw <- function(x, recording = TRUE) {
     invisible(NULL)
 }
 
-# The root gpar exactly as GNU's initGPar: fontsize is the device
-# pointsize, the rest are the engine defaults.
-.rootFontsize <- function() as.numeric(graphics::par("ps"))
 get.gpar <- function(names = NULL) {
+    font <- .Internal(rportGrid("font"))
     gp <- list(fill = "transparent", col = "black", lty = "solid", lwd = 1,
-               cex = 1, fontsize = .rootFontsize(), lineheight = 1.2,
+               cex = font[2L], fontsize = font[1L], lineheight = 1.2,
                font = 1L, fontfamily = "", alpha = 1, lineend = "round",
                linejoin = "round", linemitre = 10, lex = 1)
     if (!is.null(names)) {
@@ -100,9 +104,9 @@ print.gpar <- function(x, ...) {
 }
 
 .unitNames <- c("npc", "cm", "inches", "lines", "native", "null", "snpc", "mm",
-                "points", "picas", "bigpts", "dida", "cicero", "scaledpts")
-.unitName <- function(code)
-    if (code == 18L) "char" else .unitNames[code + 1L]
+                "points", "picas", "bigpts", "dida", "cicero", "scaledpts",
+                "strwidth", "strheight", NA, NA, "char", NA, NA, "grobwidth", "grobheight")
+.unitName <- function(code) .unitNames[code + 1L]
 .unitPairs <- function(x) {
     if (inherits(x, "simpleUnit"))
         return(list(values = as.numeric(unclass(x)),
@@ -146,8 +150,8 @@ convertUnit <- function(x, unitTo, axisFrom = "x", typeFrom = "location",
     din <- .Internal(rportGrid("inches"))
     extentFrom <- if (axisFrom == "x") din[1L] else din[2L]
     extentTo <- if (axisTo == "x") din[1L] else din[2L]
-    fs <- .rootFontsize()
-    p <- .unitPairs(x)
+    fs <- .fontSize(NULL)
+    p <- .unitPairs(.resolveUnit(x))
     inches <- mapply(.unitInches, p$values, p$codes,
                      MoreArgs = list(extent = extentFrom, fs = fs))
     per <- .unitInches(1, unname(codeTo), extentTo, fs)

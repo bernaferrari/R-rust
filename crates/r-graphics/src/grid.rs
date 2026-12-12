@@ -77,29 +77,59 @@ impl UnitVector {
         Ok(value * scale)
     }
 
-    fn layout_lengths(&self, axis: f64, snpc: f64, line: f64) -> Result<Vec<f64>, EvalError> {
-        let mut fixed = 0.0;
-        let mut weight = 0.0;
-        let mut lengths = Vec::with_capacity(self.0.len());
+    fn layout_axis(&self, axis: f64, snpc: f64, line: f64) -> Result<LayoutAxis, EvalError> {
+        let mut space = axis;
+        let mut weights = vec![0.0; self.0.len()];
+        let mut lengths = vec![0.0; self.0.len()];
         for (index, &(value, code)) in self.0.iter().enumerate() {
             if code == 5 {
-                weight += value;
-                lengths.push(0.0);
+                weights[index] = value;
             } else {
-                let size = self.points(index, axis, snpc, line)?;
-                fixed += size;
-                lengths.push(size);
+                lengths[index] = self.points(index, axis, snpc, line)?;
+                space -= lengths[index];
             }
         }
-        if weight > 0.0 {
-            let remaining = (axis - fixed).max(0.0) / weight;
-            for (length, &(value, code)) in lengths.iter_mut().zip(&self.0) {
-                if code == 5 {
-                    *length = remaining * value;
-                }
+        Ok(LayoutAxis {
+            space: space.max(0.0),
+            weights,
+            lengths,
+        })
+    }
+}
+
+struct LayoutAxis {
+    space: f64,
+    weights: Vec<f64>,
+    lengths: Vec<f64>,
+}
+
+impl LayoutAxis {
+    fn scale(&self) -> f64 {
+        let total = self.weights.iter().sum::<f64>();
+        if total > 0.0 {
+            self.space / total
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    // Allocate the respected null tracks at the common physical scale,
+    // then distribute the remaining space among the independent tracks.
+    fn finish(mut self, respect: &[bool], scale: f64) -> Vec<f64> {
+        for (i, &shared) in respect.iter().enumerate() {
+            if shared && self.weights[i] > 0.0 {
+                self.lengths[i] = self.weights[i] * scale;
+                self.space -= self.lengths[i];
+                self.weights[i] = 0.0;
             }
         }
-        Ok(lengths)
+        let local = self.scale().max(0.0);
+        for (length, weight) in self.lengths.iter_mut().zip(self.weights) {
+            if weight > 0.0 {
+                *length = weight * local;
+            }
+        }
+        self.lengths
     }
 }
 
@@ -144,14 +174,34 @@ fn viewport(
     interner: &SymbolInterner,
     operands: &[ValueId],
 ) -> Result<GridViewport, EvalError> {
-    let [x, y, w, h, hj, vj, row, col, widths, heights] = *operands else {
+    let [
+        x,
+        y,
+        w,
+        h,
+        hj,
+        vj,
+        row,
+        col,
+        widths,
+        heights,
+        respect,
+        fontsize,
+        cex,
+    ] = *operands
+    else {
         return Err(EvalError::TypeError("invalid grid viewport"));
     };
     let (dw, dh) = heap.graphics.layout.device_size();
-    // One grid line is the root gpar fontsize (the device pointsize)
-    // times lineheight 1.2.
-    let line = heap.graphics.device_pointsize() * 1.2;
+    let fontsize = numbers(heap, fontsize)?[0];
+    let cex = numbers(heap, cex)?[0];
+    let line = fontsize * cex * 1.2;
+    if !line.is_finite() || fontsize <= 0.0 || cex <= 0.0 {
+        return Err(EvalError::TypeError("invalid viewport font size"));
+    }
     let root = GridViewport {
+        fontsize: heap.graphics.device_pointsize(),
+        cex: 1.0,
         left: 0.0,
         bottom: 0.0,
         width: dw,
@@ -192,17 +242,36 @@ fn viewport(
         return Err(EvalError::TypeError("invalid grid viewport geometry"));
     }
     let snpc = width.min(height);
-    let columns = if widths == ValueId::NIL {
-        Vec::new()
+    let (columns, rows) = if widths == ValueId::NIL && heights == ValueId::NIL {
+        (Vec::new(), Vec::new())
     } else {
-        UnitVector::read(heap, interner, widths)?.layout_lengths(width, snpc, line)?
-    };
-    let rows = if heights == ValueId::NIL {
-        Vec::new()
-    } else {
-        UnitVector::read(heap, interner, heights)?.layout_lengths(height, snpc, line)?
+        let x = UnitVector::read(heap, interner, widths)?.layout_axis(width, snpc, line)?;
+        let y = UnitVector::read(heap, interner, heights)?.layout_axis(height, snpc, line)?;
+        let scale = x.scale().min(y.scale());
+        let mask = numbers(heap, respect)?;
+        let mut cols = vec![false; x.lengths.len()];
+        let mut rows = vec![false; y.lengths.len()];
+        if mask.len() == 1 {
+            cols.fill(mask[0] != 0.0);
+            rows.fill(mask[0] != 0.0);
+        } else {
+            if cols.len().checked_mul(rows.len()) != Some(mask.len()) {
+                return Err(EvalError::TypeError("invalid layout respect matrix"));
+            }
+            for (col, cells) in cols.iter_mut().zip(mask.chunks_exact(rows.len())) {
+                for (row, cell) in rows.iter_mut().zip(cells) {
+                    if *cell != 0.0 {
+                        *col = true;
+                        *row = true;
+                    }
+                }
+            }
+        }
+        (x.finish(&cols, scale), y.finish(&rows, scale))
     };
     Ok(GridViewport {
+        fontsize,
+        cex,
         left,
         bottom,
         width,
@@ -261,6 +330,7 @@ pub fn grid_device(
     let drawing_count = heap.graphics.scene().operations().len();
     match (action.as_str(), operands) {
         ("newpage", []) => {
+            crate::devices::ensure_page_device(heap, interner, caller_env)?;
             heap.graphics.clear_scene();
             heap.graphics.grid.drawing_operations = 1;
         }
@@ -269,6 +339,39 @@ pub fn grid_device(
                 heap.graphics.clear_scene();
                 heap.graphics.grid.drawing_operations = 1;
             }
+        }
+        ("font", []) => {
+            let grid = &heap.graphics.grid;
+            let (size, cex) = grid
+                .viewports
+                .get(&grid.path)
+                .map_or((heap.graphics.device_pointsize(), 1.0), |vp| {
+                    (vp.fontsize, vp.cex)
+                });
+            return Ok(heap.alloc(RObject::Real(vec![size, cex])));
+        }
+        ("measure", &[labels, size, height]) => {
+            let size = numbers(heap, size)?;
+            let height = numbers(heap, height)?[0] != 0.0;
+            let Some(RObject::String(labels)) = heap.object(labels) else {
+                return Err(EvalError::TypeError("invalid grid labels").into());
+            };
+            let mut extents = Vec::with_capacity(labels.len());
+            for (i, label) in labels.iter().enumerate() {
+                let text = interner.string_text(*label);
+                let font_size = size[i % size.len()] as f32;
+                if !font_size.is_finite() || font_size <= 0.0 {
+                    return Err(EvalError::TypeError("invalid grid font size").into());
+                }
+                let metrics = default_font_book().measure_text(text, font_size, FontFace::Plain);
+                let points = if height {
+                    metrics.ascent + metrics.descent
+                } else {
+                    metrics.width
+                };
+                extents.push(f64::from(points) / 72.0);
+            }
+            return Ok(heap.alloc(RObject::Real(extents)));
         }
         ("inches", []) => {
             return Ok(heap.alloc(RObject::Real(vec![vw / 72.0, vh / 72.0])));
@@ -352,6 +455,37 @@ pub fn grid_device(
                 heap.check_allocation(next.saturating_add(grid.viewport_bytes), 1)?;
                 heap.graphics.grid.command_bytes = next;
                 heap.graphics.grid.commands.push((kind, bytes));
+            }
+        }
+        ("circle", &[x, y, r, fill, col, lwd, line]) => {
+            let x = UnitVector::read(heap, interner, x)?;
+            let y = UnitVector::read(heap, interner, y)?;
+            let r = UnitVector::read(heap, interner, r)?;
+            let lwd = numbers(heap, lwd)?;
+            let line = numbers(heap, line)?;
+            let count = x.0.len().max(y.0.len()).max(r.0.len());
+            for i in 0..count {
+                let line = line[i % line.len()];
+                let radius = r
+                    .points(i, vw, snpc, line)?
+                    .min(r.points(i, vh, snpc, line)?);
+                let cx = left + x.points(i, vw, snpc, line)?;
+                let cy = dh - bottom - y.points(i, vh, snpc, line)?;
+                if ![cx, cy, radius].iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let fill = resolve_rcolor(heap, interner, fill, i).unwrap_or_default();
+                let border = resolve_rcolor(heap, interner, col, i).unwrap_or_default();
+                let mut stroke = Stroke::new(lwd[i % lwd.len()] as f32, border);
+                stroke.cap = LineCap::Round;
+                stroke.join = LineJoin::Round;
+                stroke.miter_limit = 10.0;
+                let path = Path {
+                    fill,
+                    stroke,
+                    ..Path::circle(cx as f32, cy as f32, radius as f32)
+                };
+                heap.graphics.scene_mut().push(DrawOperation::Path(path));
             }
         }
         ("rect", &[x, y, w, h, hj, vj, fill, col, lwd, line]) => {
@@ -442,7 +576,7 @@ pub fn grid_device(
         }
         _ => return Err(EvalError::TypeError("invalid grid device operation").into()),
     }
-    if matches!(action.as_str(), "rect" | "text") {
+    if matches!(action.as_str(), "rect" | "text" | "circle") {
         heap.graphics.grid.drawing_operations +=
             heap.graphics.scene().operations().len() - drawing_count;
     }

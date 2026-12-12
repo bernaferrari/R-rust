@@ -165,6 +165,8 @@ pub enum DeviceKind {
 
 #[derive(Debug, Clone)]
 pub struct GridViewport {
+    pub fontsize: f64,
+    pub cex: f64,
     pub left: f64,
     pub bottom: f64,
     pub width: f64,

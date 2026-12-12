@@ -377,10 +377,11 @@ pub fn layout_primitive(
 /// preselected cell.
 pub fn plot_new_primitive(
     heap: &mut Heap,
-    _interner: &mut SymbolInterner,
+    interner: &mut SymbolInterner,
     _args: ValueId,
-    _caller_env: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
+    crate::devices::ensure_page_device(heap, interner, caller_env)?;
     let (regions, clear, transition) = heap.graphics.prepare_plot_figure();
     // GNU's figure-margins validation — a nonpositive plot region in
     // either dimension rejects the frame exactly as

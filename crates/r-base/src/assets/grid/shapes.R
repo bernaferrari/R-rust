@@ -76,3 +76,26 @@ grid.text <- function(label, x=unit(0.5, "npc"), y=unit(0.5, "npc"),
     grid.draw(tg)
   invisible(tg)
 }
+
+circleGrob <- function(x=0.5, y=0.5, r=0.5,
+                       default.units="npc",
+                       name=NULL, gp=gpar(), vp=NULL) {
+  if (!is.unit(x))
+    x <- unit(x, default.units)
+  if (!is.unit(y))
+    y <- unit(y, default.units)
+  if (!is.unit(r))
+    r <- unit(r, default.units)
+  grob(x=x, y=y, r=r, name=name, gp=gp, vp=vp, cl="circle")
+}
+
+grid.circle <- function(x=0.5, y=0.5, r=0.5,
+                        default.units="npc",
+                        name=NULL, gp=gpar(), draw=TRUE, vp=NULL) {
+  cg <- circleGrob(x=x, y=y, r=r,
+                   default.units=default.units,
+                   name=name, gp=gp, vp=vp)
+  if (draw)
+    grid.draw(cg)
+  invisible(cg)
+}

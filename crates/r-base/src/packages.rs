@@ -1459,6 +1459,7 @@ pub(crate) fn load_grid_namespace(
     let ns = roots.protect(env::new_environment(heap, base));
     for source in [
         include_str!("assets/grid/grid.R"),
+        include_str!("assets/grid/metrics.R"),
         include_str!("assets/grid/just.R"),
         include_str!("assets/grid/shapes.R"),
         include_str!("assets/grid/trees.R"),
@@ -1493,6 +1494,12 @@ pub(crate) fn load_grid_namespace(
         "print.unit",
         "as.character.unit",
         "print.gpar",
+        "stringWidth",
+        "stringHeight",
+        "grobWidth",
+        "grobHeight",
+        "circleGrob",
+        "grid.circle",
         "rectGrob",
         "textGrob",
         "grid.rect",

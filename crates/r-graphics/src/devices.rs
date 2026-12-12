@@ -13,6 +13,67 @@ use r_core::prim::{eval_matched_args, logical_or_na, reals_of_value, string_oper
 
 pub use r_graphics_engine::scene_to_svg;
 
+/// Invoke an explicitly configured default device only when no device
+/// is open. Without a device option the portable host owns the scene.
+pub(crate) fn ensure_page_device(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    if heap.graphics.current_device_number() != 1 {
+        return Ok(());
+    }
+    let Some(&(_, value)) = heap.eval.options.iter().find(|(name, _)| name == "device") else {
+        return Ok(());
+    };
+    let invalid =
+        EvalError::TypeError("no active device and default getOption(\"device\") is invalid");
+    if heap.eval.opening_default_device {
+        return Err(invalid.into());
+    }
+    heap.eval.opening_default_device = true;
+    let result = invoke_device_option(heap, interner, caller_env, value);
+    heap.eval.opening_default_device = false;
+    result?;
+    if heap.graphics.current_device_number() == 1 {
+        return Err(invalid.into());
+    }
+    Ok(())
+}
+
+fn invoke_device_option(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    value: ValueId,
+) -> EvalResult {
+    let missing = EvalError::TypeError("no active or default device");
+    let env = heap.packages.global_env_id.unwrap_or(caller_env);
+    let function = match heap.object(value) {
+        Some(RObject::String(names)) if names.len() == 1 => {
+            let name = interner.string_text(names[0]).to_owned();
+            let symbol = interner.intern_symbol(&name);
+            let (_, binding) =
+                r_core::env::lookup(heap, env, symbol).ok_or_else(|| missing.clone())?;
+            r_core::eval::force_if_promise(heap, interner, binding.value)?
+        }
+        _ => value,
+    };
+    if !matches!(
+        heap.object(function),
+        Some(RObject::Closure { .. } | RObject::Primitive(_))
+    ) {
+        return Err(missing.into());
+    }
+    let roots = heap.eval.eval_roots.frame();
+    let call = roots.protect(heap.alloc(RObject::Language {
+        car: function,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    }));
+    r_core::eval::eval(heap, interner, call, env)
+}
+
 /// Rasterize one recorded scene into PNG bytes — the Vello CPU renderer
 /// replays operations exactly as the facade's headless pipeline does,
 /// vector glyphs and all, no GPU anywhere in the chain.

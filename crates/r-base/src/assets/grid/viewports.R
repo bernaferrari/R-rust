@@ -1,27 +1,38 @@
 grid.layout <- function(nrow = 1, ncol = 1,
                         widths = unit(rep(1, ncol), "null"),
-                        heights = unit(rep(1, nrow), "null")) {
+                        heights = unit(rep(1, nrow), "null"), respect = FALSE) {
     if (nrow < 1 || ncol < 1 || !is.unit(widths) || !is.unit(heights) ||
         length(widths) != ncol || length(heights) != nrow)
         stop("invalid grid layout")
-    structure(list(widths = widths, heights = heights), class = "layout")
+    if (is.matrix(respect)) {
+        if (NROW(respect) != nrow || NCOL(respect) != ncol)
+            stop("invalid 'respect' matrix")
+    } else if (length(respect) != 1L) stop("invalid 'respect' argument")
+    structure(list(widths = widths, heights = heights, respect = as.numeric(respect)), class = "layout")
 }
 
 viewport <- function(x = .5, y = .5, width = 1, height = 1, default.units = "npc",
-                     just = "centre", layout = NULL, layout.pos.row = NULL,
+                     just = "centre", gp = gpar(), layout = NULL, layout.pos.row = NULL,
                      layout.pos.col = NULL, name = NULL) {
+    if (!is.gpar(gp)) stop("invalid viewport 'gp' value")
+    if (length(setdiff(names(gp), c("fontsize", "cex"))))
+        stop("unsupported viewport graphical parameter")
     if (!is.null(layout) && !inherits(layout, "layout")) stop("invalid grid layout")
     structure(list(x = unit(x, default.units), y = unit(y, default.units),
                    width = unit(width, default.units), height = unit(height, default.units),
                    hjust = resolveHJust(just, NULL), vjust = resolveVJust(just, NULL),
-                   layout = layout, row = layout.pos.row, col = layout.pos.col, name = name),
+                   gp = gp, layout = layout, row = layout.pos.row, col = layout.pos.col, name = name),
               class = "viewport")
 }
 
 .pushViewport <- function(vp, record) {
     if (!inherits(vp, "viewport")) stop("invalid viewport")
-    .Internal(rportGrid("push", vp$name, vp$x, vp$y, vp$width, vp$height, vp$hjust, vp$vjust,
-                        vp$row, vp$col, vp$layout$widths, vp$layout$heights))
+    font <- .Internal(rportGrid("font"))
+    .Internal(rportGrid("push", vp$name, .resolveUnit(vp$x), .resolveUnit(vp$y),
+                        .resolveUnit(vp$width), .resolveUnit(vp$height), vp$hjust, vp$vjust,
+                        vp$row, vp$col, .resolveUnit(vp$layout$widths), .resolveUnit(vp$layout$heights),
+                        vp$layout$respect, .param(vp$gp, "fontsize", font[1L]),
+                        font[2L] * .param(vp$gp, "cex", 1)))
     if (record) .Internal(rportGrid("record", "push", vp))
     invisible(NULL)
 }
