@@ -157,7 +157,7 @@ impl Assignment {
         let roots = heap.eval.eval_roots.frame();
         let rhs = roots.protect(match self.rhs {
             Load::Variable(_, name) => eval_symbol(heap, names, name, env)?,
-            Load::Literal(value) => value,
+            Load::Literal(value) => heap.load_constant(names, value)?,
         });
         let lhs = roots.protect(eval_symbol(heap, names, self.lhs, env)?);
         // Keep the compiler's expressions for substitute(), but do not
@@ -180,11 +180,10 @@ impl Assignment {
                 ValueId::MISSING
             }
             Load::Variable(expr, _) => expr,
-            Load::Literal(value) => heap.alloc(RObject::Promise {
-                expr: value,
-                env,
-                value,
-            }),
+            Load::Literal(expr) => {
+                let value = heap.load_constant(names, expr)?;
+                heap.alloc(RObject::Promise { expr, env, value })
+            }
         };
         let args = pair(heap, value, ValueId::NIL, self.value_tag);
         let args = pair(heap, index, args, ValueId::NIL);

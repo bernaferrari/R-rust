@@ -8,10 +8,15 @@ mod flags;
 pub(super) mod layout;
 mod lexical;
 mod tables;
+use super::admission::BuildError;
 use charset::{Kind, boundary, set};
 use classes::class;
 use flags::{Flags, flags_text, parse_flags};
 use lexical::{property_set, quote_end, quoted, scalar_end};
+use r_core::{
+    eval::EvalError,
+    heap::{Heap, WorkspaceCharge},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Newline {
@@ -1425,17 +1430,48 @@ pub(super) fn not_empty_atstart(source: &str) -> bool {
     startup_settings(source).not_empty_atstart
 }
 
-pub(super) fn prepare(source: &str, caseless: bool, mode: Mode) -> Result<String, &'static str> {
+pub(super) fn prepare(
+    heap: &mut Heap,
+    source: &str,
+    caseless: bool,
+    mode: Mode,
+) -> Result<(String, WorkspaceCharge), BuildError> {
     let mut length = 0usize;
+    let mut opens = 0usize;
+    let _flags = heap.reserve_workspace(
+        source
+            .matches('(')
+            .count()
+            .saturating_mul(4 * size_of::<Flags>())
+            .saturating_add(256),
+    )?;
     walk(source, caseless, mode, |text| {
-        length = length.saturating_add(text.len())
-    })?;
+        length = length.saturating_add(text.len());
+        opens = opens.saturating_add(text.matches('(').count());
+    })
+    .map_err(|_| BuildError::Syntax)?;
     if length > 4 * 1024 * 1024 {
-        return Err("regex workspace exceeds session memory limit");
+        return Err(EvalError::TypeError("regex workspace exceeds session memory limit").into());
     }
+    // Assertions can add a pair of edits per open. Include simultaneous
+    // source and output strings, a possible case prefix and Vec growth.
+    let edits = 8 * size_of::<(usize, usize, &str)>() + 4 * size_of::<usize>() + 16;
+    let charge = heap.reserve_workspace(
+        length
+            .saturating_mul(3)
+            .saturating_add(opens.saturating_mul(edits))
+            .saturating_add(512),
+    )?;
     let mut output = String::with_capacity(length);
-    walk(source, caseless, mode, |text| output.push_str(text))?;
-    normalize_assertion_repeats(output)
+    walk(source, caseless, mode, |text| output.push_str(text)).map_err(|_| BuildError::Syntax)?;
+    let lowered = normalize_assertion_repeats(output).map_err(|reason| {
+        if reason.contains("memory limit") {
+            BuildError::Session(EvalError::TypeError(reason))
+        } else {
+            BuildError::Syntax
+        }
+    })?;
+    Ok((lowered, charge))
 }
 
 // Assertions are zero-width, so PCRE2 reduces a positive repeat count

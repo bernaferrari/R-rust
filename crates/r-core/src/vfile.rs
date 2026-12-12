@@ -147,6 +147,53 @@ pub fn file_len(heap: &Heap, path: &str) -> io::Result<usize> {
     usize::try_from(std::fs::metadata(host)?.len()).map_err(io::Error::other)
 }
 
+/// Open the destination before reading the source, including when the source
+/// is missing. Snapshot the original length so aliases cannot grow the input
+/// indefinitely when a file is appended to itself.
+pub fn append_file(heap: &mut Heap, target: &str, source: &str) -> io::Result<()> {
+    use std::io::{Read, Write};
+    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(target) {
+        if browser_bytes(heap, target).is_none() {
+            write_file(heap, target, &[])?;
+        }
+        let length = file_len(heap, source)?;
+        let _charge = heap
+            .reserve_workspace(length)
+            .map_err(|_| io::Error::other("memory limit exceeded"))?;
+        let snapshot = read_file_at(heap, source, 0, length)?;
+        return write_file_at(heap, target, 0, true, &snapshot).map(|_| ());
+    }
+    let policy = heap.io.path_policy.as_ref();
+    let dest = crate::path_policy::resolve_host_write_path(policy, target)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dest)?;
+    if let Some(bytes) = browser_bytes(heap, source) {
+        return file.write_all(bytes);
+    }
+    let path = crate::path_policy::resolve_host_path(policy, source)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let input = std::fs::File::open(path)?;
+    let meta = input.metadata()?;
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut reader = input.take(meta.len());
+    let mut buffer = [0u8; 8192];
+    while reader.limit() != 0 {
+        heap.check_numerical_limits()
+            .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, "file append interrupted"))?;
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        file.write_all(&buffer[..count])?;
+    }
+    Ok(())
+}
+
 /// Overwrite at an offset, or append to the current end of the backing file.
 /// Return the position immediately after the write, including any zero-filled gap.
 pub fn write_file_at(

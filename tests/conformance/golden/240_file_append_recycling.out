@@ -4,3 +4,20 @@
 [1] "a" "x" "y" "x" "z"
 [1] "b" "y"
 [1] FALSE
+[1] "nothing to append to"
+[1] "nothing to append to"
+logical(0)
+[1] FALSE
+[1] "invalid 'file1' argument"
+[1] "invalid 'file2' argument"
+[1] FALSE
+[1] FALSE
+[1] TRUE
+[1] TRUE
+[1] TRUE
+[1] 00 0a 0d ff 00 0a 0d ff
+[1] FALSE  TRUE
+[1] TRUE TRUE
+[1] 00 0a 0d ff
+logical(0)
+[1] TRUE TRUE

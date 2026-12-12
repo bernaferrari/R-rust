@@ -70,7 +70,7 @@ fn decode(heap: &Heap, chunk: &BytecodeChunk) -> Result<Instruction, Decode> {
         return match load(heap, chunk)? {
             Argument::Literal { value, .. } => Ok(Instruction {
                 source: value,
-                op: Op::Constant,
+                op: Op::PoolConstant,
             }),
             Argument::Variable(symbol) => {
                 let Some(RObject::Symbol { name, .. }) = heap.object(symbol) else {
@@ -145,7 +145,7 @@ pub(super) fn arguments(
             Argument::Variable(symbol) => (symbol, ValueId::UNBOUND),
             // Keep the expression for substitute() and the literal as
             // its cached value. NULL is distinct from an unforced promise.
-            Argument::Literal { source, value } => (source, value),
+            Argument::Literal { source, value } => (source, heap.load_constant(names, value)?),
         };
         let promise = heap.alloc(RObject::Promise { expr, env, value });
         roots.protect(promise);

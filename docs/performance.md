@@ -429,3 +429,35 @@ dominated and unchanged. The math micro-benches are warmup-noisy at the
 µs scale (34–51µs dnorm/pnorm post vs 29–44µs pre in clean runs) — same
 magnitude, no sustained regression. Numbers recorded in the commit that
 landed the nightly Miri gates.
+
+## Native profiler coverage
+
+Run the probe on macOS or Linux with the pinned GNU R installation and a
+release native runner from the conformance build.
+
+```sh
+python3 scripts/profile_workloads.py /path/to/native-r > profile.json
+```
+
+The probe verifies the GNU manifest and runs `scripts/profile_oracle.R` to
+count GNU samples of native matrix multiplication, sleep and, when available,
+waiting for two forked workers. For both engines it separately measures the
+same unprofiled control, blocking child process and 640 by 640 matrix product
+in a single interpreter and a pair of concurrent interpreter processes.
+Each product's first element must agree with a direct dot product and match
+the GNU result at 12 significant digits.
+
+All clock durations are in seconds. `process_cpu` covers the interpreter
+process, `child_cpu` covers its waited-for children, and `thread_cpu` uses
+Linux schedstat when readable. An unavailable thread clock is null.
+`matmul_overlap` estimates simultaneous work from wall-clock timestamps.
+The Python coordinator's thread and process clocks include launching and
+waiting for independent workers. Neither includes CPU used by those
+processes. These measurements do not test an in-process parallel BLAS.
+
+The current native runtime reports `capabilities("Rprof")` as false.
+Consequently, Rport's clock measurements give no count of delivered or
+missed samples. A future sampler should distinguish elapsed waiting from
+CPU work, keep worker costs separate, and record the calling frame at
+a safe evaluator boundary after a long kernel releases its operands.
+Timing results depend on host load and have no pass threshold.

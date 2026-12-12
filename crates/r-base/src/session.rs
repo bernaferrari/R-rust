@@ -506,6 +506,12 @@ impl Session {
         if let Some(warnings) = drain.warnings {
             full.append_diagnostic(&warnings, &mut self.heap.io);
         }
+        if self.heap.modified_constants(true) {
+            full.append_diagnostic(
+                "ERROR: compiler constants were modified!\n",
+                &mut self.heap.io,
+            );
+        }
         full
     }
 

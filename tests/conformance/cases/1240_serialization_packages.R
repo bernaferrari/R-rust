@@ -1,3 +1,9 @@
+# Force a bundled closure defined in another namespace before naming its owner.
+local({
+    method <- get("print.bitstring", envir = asNamespace("utils"), inherits = FALSE)
+    stopifnot(is.function(method), identical(environment(method), asNamespace("tools")),
+              identical(method, tools::.print.via.format))
+})
 # GNU load.R and saveload.c. Each file and connection is local to this probe.
 local({
     f <- tempfile()

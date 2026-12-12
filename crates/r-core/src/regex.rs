@@ -470,7 +470,10 @@ fn match_concat(mut nodes: &[Node], chars: &[char], mut pos: usize) -> Option<us
                 Node::Repeat(_, min, max) => (*min, *max),
                 _ => (0, usize::MAX),
             };
-            let mut positions = vec![pos];
+            // Repeated groups and compound expressions use the tagged
+            // engine. Each consuming simple atom advances one scalar,
+            // so backtrack over the offsets directly, without a subject-
+            // sized vector. Zero-width matches terminate below.
             let mut current = pos;
             let mut count = 0;
             while count < max {
@@ -485,14 +488,12 @@ fn match_concat(mut nodes: &[Node], chars: &[char], mut pos: usize) -> Option<us
                     }
                     break;
                 }
-                positions.push(next);
+                debug_assert_eq!(next, current + 1);
                 current = next;
             }
-            positions
-                .get(min..)?
-                .iter()
+            (pos.checked_add(min)?..=current)
                 .rev()
-                .find_map(|&end| match_concat(&nodes[1..], chars, end))
+                .find_map(|end| match_concat(&nodes[1..], chars, end))
         }
         Node::Opt(inner) => {
             if let Some(next) = match_single(inner, chars, pos)

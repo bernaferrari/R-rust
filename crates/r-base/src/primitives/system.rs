@@ -1675,51 +1675,42 @@ pub(super) fn file_append_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Pairwise recycled append exactly as GNU — result length is
-    // the longer operand, each element the success of its pair.
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let targets = string_vec(heap, interner, operands[0]);
-    let sources = string_vec(heap, interner, operands[1]);
+    let Some(RObject::String(targets)) = heap.object(operands[0]) else {
+        return Err(EvalError::TypeError("invalid 'file1' argument").into());
+    };
+    let Some(RObject::String(sources)) = heap.object(operands[1]) else {
+        return Err(EvalError::TypeError("invalid 'file2' argument").into());
+    };
+    if targets.is_empty() {
+        return Err(EvalError::TypeError("nothing to append to").into());
+    }
+    if sources.is_empty() {
+        return Ok(heap.alloc(RObject::Logical(Vec::new())));
+    }
     let n = targets.len().max(sources.len());
-    let mut out = Vec::with_capacity(n);
+    heap.check_allocation(n, size_of::<i32>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
     for i in 0..n {
-        let target = &targets[i % targets.len().max(1)];
-        let source = &sources[i % sources.len().max(1)];
-        // Append is read-concatenate-write through the virtual
-        // layer exactly as the flat store arranges — the bytes
-        // either side travel the same contract.
-        let virtual_mode = heap.io.browser_files_enabled
-            || heap.io.browser_files.contains_key(source)
-            || heap.io.browser_files.contains_key(target);
-        let success = if virtual_mode {
-            match r_core::vfile::read_file(heap, source) {
-                Ok(bytes) => {
-                    let mut combined = r_core::vfile::read_file(heap, target).unwrap_or_default();
-                    combined.extend_from_slice(&bytes);
-                    r_core::vfile::write_file(heap, target, &combined).is_ok()
-                }
-                Err(_) => false,
-            }
-        } else {
-            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), source)
-                .and_then(|host_source| std::fs::read(&host_source).ok())
-                .and_then(|bytes| {
-                    use std::io::Write;
-                    r_core::path_policy::resolve_host_write_path(
-                        heap.io.path_policy.as_ref(),
-                        target,
-                    )
-                    .and_then(|host_target| {
-                        std::fs::OpenOptions::new()
-                            .append(true)
-                            .open(&host_target)
-                            .and_then(|mut f| f.write_all(&bytes))
-                            .ok()
-                    })
-                })
-                .is_some()
+        heap.check_numerical_limits()?;
+        let path = |id| {
+            let Some(RObject::String(paths)) = heap.object(id) else {
+                unreachable!()
+            };
+            interner.string_text(paths[i % paths.len()])
         };
-        out.push(success as i32);
+        let target = path(operands[0]);
+        let source = path(operands[1]);
+        let result = r_core::vfile::append_file(heap, target, source);
+        if result
+            .as_ref()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+        {
+            heap.check_numerical_limits()?;
+        }
+        out.push(i32::from(result.is_ok()));
     }
     Ok(heap.alloc(RObject::Logical(out)))
 }

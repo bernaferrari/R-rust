@@ -411,6 +411,19 @@ fn eval_entry_guard(heap: &mut Heap) -> Result<(), RSignal> {
     Ok(())
 }
 
+fn finish_evaluation(heap: &mut Heap, previous_signal: bool, result: EvalResult) -> EvalResult {
+    heap.conditions.error_signaled = previous_signal
+        || (heap.conditions.error_signaled && matches!(result, Err(RSignal::Error(_))));
+    if heap.limits.eval_depth == 1 {
+        heap.conditions.error_signaled = false;
+    }
+    heap.limits.eval_depth -= 1;
+    if heap.limits.eval_depth == 0 && heap.modified_constants(result.is_err()) {
+        return Err(EvalError::TypeError("compiler constants were modified!").into());
+    }
+    result
+}
+
 // Both execution modes share depth, GC rooting, deadline and cancellation checks.
 #[inline]
 fn eval_checked(
@@ -441,13 +454,7 @@ fn eval_checked(
         }
         other => other,
     };
-    heap.conditions.error_signaled = previous_signal
-        || (heap.conditions.error_signaled && matches!(result, Err(RSignal::Error(_))));
-    if heap.limits.eval_depth == 1 {
-        heap.conditions.error_signaled = false;
-    }
-    heap.limits.eval_depth -= 1;
-    result
+    finish_evaluation(heap, previous_signal, result)
 }
 
 fn eval_node(
@@ -1585,7 +1592,13 @@ pub(crate) fn call(
                     drop(opaque);
                     heap.eval.special_internal_env = saved_special;
                     heap.eval.primitive_call = saved_call;
-                    dispatched
+                    if id == p::DOT_CALL
+                        && let Err(error) = heap.check_after_dot_call()
+                    {
+                        Err(error.into())
+                    } else {
+                        dispatched
+                    }
                 }
             }
         }
@@ -1742,13 +1755,7 @@ pub fn eval_replacement_setter(
         }
         other => other,
     };
-    heap.conditions.error_signaled = previous_signal
-        || (heap.conditions.error_signaled && matches!(result, Err(RSignal::Error(_))));
-    if heap.limits.eval_depth == 1 {
-        heap.conditions.error_signaled = false;
-    }
-    heap.limits.eval_depth -= 1;
-    result
+    finish_evaluation(heap, previous_signal, result)
 }
 
 /// Apply a closure: match arguments to formals as lazy promises, then

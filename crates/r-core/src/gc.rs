@@ -303,6 +303,8 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     }
 
     // ---------- sweep ----------
+    // The original graph is still available even for a dead weak key.
+    heap.sweep_constants(|id| is_marked(&marks, id));
     heap.retain_sequence_sums(|id| is_marked(&marks, id));
     // A dead closure releases its bytecode in the same round exactly as
     // GNU's lost body edge arranges; the association itself leaves the

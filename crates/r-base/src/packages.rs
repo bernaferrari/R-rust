@@ -530,12 +530,19 @@ fn decode_record_with_references(
         encountered.borrow_mut().push(key.to_string());
         placeholders.get(key).copied()
     };
-    let root = r_core::rbg1::decode_rds_with_persistent_resolver(
+    let root = r_core::rbg1::decode_bundled_rds(
         heap,
         interner,
         &frame,
         default_env,
-        Some(&resolver),
+        &resolver,
+        |heap, interner, name| {
+            // A baked reference can reactivate a session-owned namespace,
+            // never search library paths or run external package code.
+            asset_for_package(name)?;
+            heap.packages.namespace_runtime.get(name)?.namespace_env?;
+            crate::primitives::load_namespace_impl(heap, interner, name).ok()
+        },
     )?;
     Some((root, encountered.into_inner()))
 }
@@ -734,9 +741,11 @@ pub fn load_package_variable(
         .unwrap_or(ValueId::EMPTY_ENV);
     let (value, encountered) =
         decode_record_with_references(heap, interner, package, offset, size, namespace)?;
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
     rewrite_bytecode_bodies(heap, value);
     for key in encountered {
-        let _ = ensure_reference_materialized(heap, interner, package, &key);
+        ensure_reference_materialized(heap, interner, package, &key)?;
     }
     Some(value)
 }

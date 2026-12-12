@@ -6,6 +6,8 @@ use crate::object::{RObject, Slot};
 
 mod alloc;
 mod altrep;
+mod constants;
+mod duplicate;
 mod finalizers;
 mod intrinsic;
 mod pressure;
@@ -18,6 +20,7 @@ pub use state::{
 
 pub use alloc::payload_estimate;
 pub use altrep::AltrepMaterializeError;
+pub use duplicate::disassemble_bytecode;
 pub use pressure::DiagnosticCharge;
 pub use pressure::WorkspaceCharge;
 pub use roots::OpaquePrimitiveGuard;

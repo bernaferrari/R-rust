@@ -432,6 +432,48 @@ pub fn decode_payload_with_persistent_resolver(
     default_env: ValueId,
     persistent_resolver: Option<&PersistentResolver<'_>>,
 ) -> Option<ValueId> {
+    decode_graph(
+        heap,
+        interner,
+        payload,
+        default_env,
+        persistent_resolver,
+        None,
+    )
+}
+
+type NamespaceLoader = fn(&mut Heap, &mut SymbolInterner, &str) -> Option<ValueId>;
+
+/// A trusted package asset may refer to another bundled namespace which
+/// has been initialized but is currently dormant. Public decoders do not
+/// have a loader and can only reference already loaded namespaces.
+pub fn decode_bundled_rds(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    bytes: &[u8],
+    default_env: ValueId,
+    persistent_resolver: &PersistentResolver<'_>,
+    load_namespace: NamespaceLoader,
+) -> Option<ValueId> {
+    let payload = decode_frame_payload(bytes)?;
+    decode_graph(
+        heap,
+        interner,
+        &payload,
+        default_env,
+        Some(persistent_resolver),
+        Some(load_namespace),
+    )
+}
+
+fn decode_graph(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    payload: &[u8],
+    default_env: ValueId,
+    persistent_resolver: Option<&PersistentResolver<'_>>,
+    load_namespace: Option<NamespaceLoader>,
+) -> Option<ValueId> {
     let mut cursor = Cursor { payload, pos: 0 };
     let node_count = cursor.u32()? as usize;
     if node_count == 0 || node_count > (1 << 28) {
@@ -461,6 +503,17 @@ pub fn decode_payload_with_persistent_resolver(
     }
 
     unpack_bytecode(heap, &mut nodes)?;
+
+    // Namespace activation may register deferred methods. Complete it
+    // before allocating any partially linked graph objects.
+    if let Some(load) = load_namespace {
+        for node in nodes.iter().filter(|node| node.tag == T_NAMESPACE) {
+            let name = std::str::from_utf8(&node.data).ok()?;
+            if !heap.packages.package_registry.contains_key(name) {
+                load(heap, interner, name)?;
+            }
+        }
+    }
 
     // Pass 2a: allocate every object with its final type. CHAR nodes never
     // become heap objects — they are string content, materializing into the
@@ -594,8 +647,8 @@ pub fn decode_payload_with_persistent_resolver(
                 // Named namespace references resolve through the loaded
                 // package registry exactly as the canonical reader resolves
                 // them through the namespace loader.
-                let name = String::from_utf8(node.data.clone()).unwrap_or_default();
-                heap.packages.package_registry.get(&name).copied()?
+                let name = std::str::from_utf8(&node.data).ok()?;
+                heap.packages.package_registry.get(name).copied()?
             }
             T_PERSIST_NS => {
                 let key = String::from_utf8(node.data.clone()).unwrap_or_default();
@@ -847,6 +900,15 @@ pub fn decode_payload_with_persistent_resolver(
                 frame.insert(sym, car);
             }
             cursor = cdr;
+        }
+    }
+
+    // Pool entries may reference later records. Register only after linking.
+    if heap.checking_constants() {
+        for (node, &id) in nodes.iter().zip(&ids) {
+            if node.tag == T_BCODE {
+                heap.register_pool(id)?;
+            }
         }
     }
 

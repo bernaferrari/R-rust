@@ -216,28 +216,76 @@ Compiler/bytecode and lazy-load formats, broader methods behavior, advanced grid
 and device semantics, font/device typography, host-state isolation and total
 resource accounting remain substantial work alongside package support.
 
-## Compiled-closure import and dispatch follow-up
+## GNU bytecode import and dispatch
 
-GNU R bytecode version 12 instruction framing is checked against all 129 pinned
-opcode widths. A bounded adapter now executes imported version-12 closure bodies
-using literal/constant loads, argument lookup (`GETVAR`), forward conditional
-branches (`BRIFNOT`), `INVISIBLE`, and `RETURN`. It checks pool indices,
-instruction boundaries, stack underflow, merge depths and reachable returns,
-with a 64-slot operand-stack bound. The explicit dialect marker keeps GNU
-instructions separate from the private VM. Values come from instructions and
-constants even when the separately retained source disagrees. The necessary
-symbol and language constants serialize back to GNU R, checked by executing
-emitted bytes in the pinned oracle.
+The target is GNU R r90451, commit `bac583951b728e97b9786804d3b4081f0fe18df5`.
+The bytecode version is independent of the version 2 or 3 serialization
+container. In that revision's `src/include/Defn.h`, a `BCODESXP` uses
+`CAR` for instructions, `CDR` for the constant pool and `TAG` for the
+expression cache. GNU's `src/main/serialize.c` writes the following fields
+through `WriteBC` and `WriteBC1`.
 
-Other validated compiled closure bodies still use their retained source. This
-supports interpreted execution of the tested compiler-produced closures,
-including defaults, branches, captured environments, nested functions and loops,
-but does not preserve their compiled-body identity or independently modified
-bytecode behavior. This is **not** a complete GNU bytecode VM. Standalone GNU
-bytecode objects and serialization of the private VM dialect still fail explicitly. Compiler package APIs, older bytecode versions, namespace
-restoration, package lazy-load databases and full wire-format parity remain open.
-The reproducible fixtures and their GNU R generator live in
-`crates/r-embed/tests/fixtures/generate-compiled-closures.R`.
+1. The outer record has a count for the shared language-cell reference table.
+2. Each code block starts with a serialized integer vector. Word zero is
+   the bytecode version. Each subsequent instruction is an opcode followed
+   by its fixed number of operand words. Branch destinations count from
+   word zero. GNU serializes decoded words even on threaded builds.
+3. A count precedes the tagged pool entries. Nested code blocks share the
+   outer reference table. Language and pairlist entries can define or reuse
+   cells with `BCREPDEF` and `BCREPREF`. Ordinary entries carry a serialized
+   R value. `ReadBC1` initializes the expression cache to NULL.
+
+The pure runtime stores decoded words as little-endian i32 bytes. It traces
+constant IDs through the bytecode object. A live compiled closure retains
+that object in the heap's compiled-body table and exposes constant zero as
+its source expression. The separate baked RBG1 format requires the GNU
+dialect marker before it can use the same opcode widths.
+
+GNU `R_bcEncode` accepts versions 9 through 12 and normalizes them to 12.
+Public unserialization can recover an incompatible closure's source.
+Unknown instructions and incomplete operand sequences in supported code
+fail during decoding. Installed-package reads and `lazyLoadDBfetch` check
+each block before forcing a promise, including nested code. Their errors
+identify the record's file, offset and length. They reject incompatible
+versions, absent source pools, out-of-range pool operands and direct jumps
+into data or beyond the stream.
+
+Framing alone never enables a new operation. The imported-code adapter in
+`crates/r-core/src/eval/jit/imported.rs` recognizes specific load, call,
+switch and replacement plans. It checks their required operand types and
+control flow before execution. Other well-framed closures can evaluate the
+retained expression. Consequently an independently edited opcode stream
+can diverge from GNU outside those plans.
+
+Set `R_CHECK_CONSTANTS` before creating a native session to enable GNU's
+diagnostics for imported constants. The default of zero keeps no snapshots.
+Negative values duplicate loaded literal graphs. Positive levels register
+pools after the reader links their cells. The registry retains charged Rust
+snapshots keyed by generational IDs. It does not root bytecode. Before a
+dead code object is swept, the collector compares its graph and releases
+its record. It also checks live pools from level 2 upward. All collections
+here are full, so levels 2 and 3 have the same effect. Other checks run
+every thousand registrations, at top-level errors and at session shutdown.
+Level 4 adds a check after registered `.Call` dispatch and level 5 provides
+extra context on that diagnostic.
+
+This runtime compares ordered edges by handle and numbers by bit pattern.
+Reference objects retain identity. Replacing an edge with a distinct but
+equal object can therefore be diagnosed. A failed check disables the
+registry in that session and reports a recoverable diagnostic. The host
+stays alive and diagnostics omit potentially large or private values.
+
+To verify the ABI, use Python 3 and a GNU R Git clone containing the commit
+pinned by `oracle/r-oracle.json`. The check reads that revision directly
+without changing the checkout. It compares all 129 entries against the
+enum and `OP` definitions in `eval.c` and both tables in `cmp.R`.
+
+```sh
+python3 scripts/check_bytecode_abi.py --r-source /path/to/r-source
+scripts/cargo_dev.sh test -p r-core --lib gnuser::bytecode
+scripts/cargo_dev.sh test -p r-base --lib bytecode_version_validation
+scripts/cargo_dev.sh test -p r-runtime --test imported_bytecode --test gnu_lazyload --test gnu_lazyload_writer
+```
 
 Environment serialization now preserves binding frames, shared/cyclic references,
 parents and environment locks; imported GNU hash buckets are restored as bindings.

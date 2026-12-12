@@ -3,6 +3,7 @@
 //! intact for bodyCode, disassembly and serialization.
 
 use super::*;
+use r_core::heap::disassemble_bytecode;
 
 /// `.Internal(bodyCode(x))` — GNU builtin.c do_bodyCode: the raw body slot
 /// of a closure. A compiled closure's body slot holds the BCODESXP object,
@@ -47,212 +48,102 @@ pub(super) fn disassemble_internal(
     disassemble_bytecode(heap, interner, operands[0])
 }
 
-fn disassemble_bytecode(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    code: ValueId,
-) -> EvalResult {
-    let Some(RObject::Bytecode(chunk)) = heap.object(code) else {
-        return Err(EvalError::Condition("argument is not a byte code object".into()).into());
-    };
-    // GNU serializes the byte-code instruction stream in its decoded integer
-    // form — R_bcDecode's output — so the imported little-endian words are
-    // exactly the opcode vector the disassembler prints, version number first.
-    let chunk = chunk.clone();
-    let words: Vec<i32> = chunk
-        .code
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| i32::from_le_bytes(*word))
-        .collect();
-    let constants = chunk.constants.clone();
-    let code_vector = heap.alloc(RObject::Integer(words));
-    let mut disassembled = Vec::with_capacity(constants.len());
-    for constant in constants {
-        if matches!(heap.object(constant), Some(RObject::Bytecode(_))) {
-            disassembled.push(disassemble_bytecode(heap, interner, constant)?);
-        } else {
-            disassembled.push(deep_duplicate(heap, constant));
-        }
-    }
-    let constant_list = heap.alloc(RObject::List(disassembled));
-    let dot_code = heap.alloc(RObject::Symbol {
-        name: interner.intern_symbol(".Code"),
-        value: ValueId::UNBOUND,
-        internal: ValueId::NIL,
-    });
-    Ok(heap.alloc(RObject::List(vec![dot_code, code_vector, constant_list])))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// GNU duplicate.c's duplicate() lattice: atomic payloads copy by value and
-/// list-family children duplicate recursively, while symbols, environments,
-/// promises, primitives, bytecode, weak references, and external payloads
-/// return shared exactly as GNU's early-return cases arrange. Closure
-/// children share their edges — only the node and its attributes copy —
-/// exactly as duplicate1's CLOSXP case arranges. Attribute chains duplicate
-/// per node with deep values, exactly as DUPLICATE_ATTRIB arranges.
-pub(super) fn deep_duplicate(heap: &mut Heap, value: ValueId) -> ValueId {
-    let Some(slot) = heap.get(value) else {
-        return value;
-    };
-    let attrib = slot.attrib;
-    let body = slot.body.clone();
-    let duplicated = match body {
-        RObject::Nil
-        | RObject::Symbol { .. }
-        | RObject::Environment { .. }
-        | RObject::Promise { .. }
-        | RObject::Primitive(_)
-        | RObject::Bytecode(_)
-        | RObject::WeakRef { .. }
-        | RObject::External(_)
-        | RObject::Altrep(_)
-        | RObject::S4Object => return value,
-        RObject::Logical(values) => RObject::Logical(values),
-        RObject::Integer(values) => RObject::Integer(values),
-        RObject::Real(values) => RObject::Real(values),
-        RObject::Complex(values) => RObject::Complex(values),
-        RObject::String(values) => RObject::String(values),
-        RObject::Raw(values) => RObject::Raw(values),
-        RObject::Closure { formals, body, env } => RObject::Closure { formals, body, env },
-        RObject::List(items) => RObject::List(
-            items
-                .iter()
-                .map(|&item| deep_duplicate(heap, item))
-                .collect(),
-        ),
-        RObject::Expression(items) => RObject::Expression(
-            items
-                .iter()
-                .map(|&item| deep_duplicate(heap, item))
-                .collect(),
-        ),
-        RObject::Pairlist { .. } | RObject::Language { .. } => {
-            return duplicate_chain(heap, value);
-        }
-    };
-    let copy = heap.alloc(duplicated);
-    let copied_attrib = duplicate_attrib_chain(heap, attrib);
-    if copied_attrib != ValueId::NIL
-        && let Some(slot) = heap.get_mut(copy)
-    {
-        slot.attrib = copied_attrib;
+    fn code(heap: &mut Heap, constants: Vec<ValueId>) -> ValueId {
+        heap.alloc(RObject::Bytecode(std::rc::Rc::new(
+            r_core::object::BytecodeChunk {
+                code: [12_i32, 17, 1]
+                    .into_iter()
+                    .flat_map(i32::to_le_bytes)
+                    .collect(),
+                constants,
+            },
+        )))
     }
-    copy
-}
 
-/// The pairlist/language chain spine exactly as duplicate_list arranges —
-/// GNU builds every duplicated cell with CONS and then patches only the
-/// head's type back to LANGSXP, so a call's argument cells are pairlist
-/// nodes exactly as the parser and importer arrange them. The spine walk
-/// is iterative while element duplication recurses, and each node's own
-/// attribute chain copies beside it. A non-chain final tail duplicates as
-/// an ordinary child exactly as a dotted-pair ending arranges.
-fn duplicate_chain(heap: &mut Heap, head: ValueId) -> ValueId {
-    let head_is_language = matches!(heap.object(head), Some(RObject::Language { .. }));
-    let mut first = ValueId::NIL;
-    let mut last = ValueId::NIL;
-    let mut cursor = head;
-    let mut at_head = true;
-    while let Some(slot) = heap.get(cursor) {
-        let attrib = slot.attrib;
-        let (car, cdr, tag) = match &slot.body {
-            RObject::Pairlist { car, cdr, tag } | RObject::Language { car, cdr, tag } => {
-                (*car, *cdr, *tag)
-            }
-            _ => break,
+    fn at(heap: &Heap, id: ValueId, index: usize) -> ValueId {
+        let Some(RObject::List(items)) = heap.object(id) else {
+            panic!("expected a list")
         };
-        let car_copy = deep_duplicate(heap, car);
-        let node = if at_head && head_is_language {
-            heap.alloc(RObject::Language {
-                car: car_copy,
-                cdr: ValueId::NIL,
-                tag,
-            })
-        } else {
-            heap.alloc(RObject::Pairlist {
-                car: car_copy,
-                cdr: ValueId::NIL,
-                tag,
-            })
-        };
-        at_head = false;
-        let copied_attrib = duplicate_attrib_chain(heap, attrib);
-        if copied_attrib != ValueId::NIL
-            && let Some(node_slot) = heap.get_mut(node)
-        {
-            node_slot.attrib = copied_attrib;
-        }
-        if first == ValueId::NIL {
-            first = node;
-        }
-        link_tail(heap, last, node);
-        last = node;
-        if cdr == ValueId::NIL {
-            break;
-        }
-        if matches!(
-            heap.object(cdr),
-            Some(RObject::Pairlist { .. }) | Some(RObject::Language { .. })
-        ) {
-            cursor = cdr;
-        } else {
-            // A dotted-pair ending — the final tail is an ordinary object,
-            // duplicated exactly as duplicate1's recursion would answer it.
-            let tail_copy = deep_duplicate(heap, cdr);
-            link_tail(heap, last, tail_copy);
-            break;
-        }
+        items[index]
     }
-    first
-}
 
-fn link_tail(heap: &mut Heap, node: ValueId, tail: ValueId) {
-    if node != ValueId::NIL
-        && let Some(slot) = heap.get_mut(node)
-    {
-        match &mut slot.body {
-            RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. } => *cdr = tail,
-            _ => {}
-        }
-    }
-}
-
-/// Attribute chains are pairlist spines exactly as DUPLICATE_ATTRIB's
-/// duplicate1 recursion arranges — the values deep-duplicate while the
-/// name tags, always interned symbols, copy shared.
-fn duplicate_attrib_chain(heap: &mut Heap, attrib: ValueId) -> ValueId {
-    if attrib == ValueId::NIL {
-        return ValueId::NIL;
-    }
-    if !matches!(heap.object(attrib), Some(RObject::Pairlist { .. })) {
-        return deep_duplicate(heap, attrib);
-    }
-    let mut first = ValueId::NIL;
-    let mut last = ValueId::NIL;
-    let mut cursor = attrib;
-    while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
-        let (car, cdr, tag) = (*car, *cdr, *tag);
-        let car_copy = deep_duplicate(heap, car);
-        let node = heap.alloc(RObject::Pairlist {
-            car: car_copy,
+    #[test]
+    fn disassembly_copies_shared_cyclic_cells_and_constant_attributes() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let number = heap.alloc(RObject::Integer(vec![42]));
+        let cell = heap.alloc(RObject::Pairlist {
+            car: number,
             cdr: ValueId::NIL,
-            tag,
+            tag: ValueId::NIL,
         });
-        if first == ValueId::NIL {
-            first = node;
-        }
-        if last != ValueId::NIL
-            && let Some(RObject::Pairlist { cdr: tail, .. }) = heap.object_mut(last)
-        {
-            *tail = node;
-        }
-        last = node;
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+        let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(cell) else {
+            unreachable!()
+        };
+        *cdr = cell;
+        let items = heap.alloc(RObject::List(vec![cell, cell]));
+        heap.get_mut(items).unwrap().attrib = cell;
+        let source = code(&mut heap, vec![items]);
+        let result = disassemble_bytecode(&mut heap, &mut names, source).unwrap();
+        let copy = at(&heap, at(&heap, result, 2), 0);
+        let copied_cell = at(&heap, copy, 0);
+        assert_ne!(copy, items);
+        assert_ne!(copied_cell, cell);
+        assert_eq!(at(&heap, copy, 1), copied_cell);
+        assert_eq!(heap.get(copy).unwrap().attrib, copied_cell);
+        let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(copied_cell) else {
+            unreachable!()
+        };
+        assert_eq!(*cdr, copied_cell);
+        let copied_number = *car;
+        assert_ne!(copied_number, number);
+        let Some(RObject::Integer(v)) = heap.object_mut(copied_number) else {
+            unreachable!()
+        };
+        v[0] = 0;
+        assert!(matches!(heap.object(number),Some(RObject::Integer(v)) if v==&[42]));
     }
-    first
+
+    #[test]
+    fn nested_bytecode_and_ordinary_lists_do_not_recurse_on_the_host_stack() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let depth = if cfg!(miri) { 32 } else { 4096 };
+        let mut source = ValueId::NIL;
+        for _ in 0..depth {
+            source = heap.alloc(RObject::List(vec![source]));
+        }
+        for _ in 0..depth {
+            source = code(&mut heap, vec![source]);
+        }
+        let mut value = disassemble_bytecode(&mut heap, &mut names, source).unwrap();
+        for _ in 0..depth {
+            value = at(&heap, at(&heap, value, 2), 0);
+        }
+        for _ in 0..depth {
+            value = at(&heap, value, 0);
+        }
+        assert_eq!(value, ValueId::NIL);
+    }
+
+    #[test]
+    fn disassembly_denial_releases_workspace_without_copying_a_constant() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let id = code(&mut heap, vec![ValueId::NIL]);
+        let before = heap.payload_bytes();
+        let count = heap.live_count();
+        heap.limits.memory_cap_bytes = Some(before + 1);
+        assert!(disassemble_bytecode(&mut heap, &mut names, id).is_err());
+        assert_eq!(heap.payload_bytes(), before);
+        heap.limits.memory_cap_bytes = None;
+        heap.limits.node_cap = Some(count + 3);
+        assert!(disassemble_bytecode(&mut heap, &mut names, id).is_err());
+        assert_eq!(heap.live_count(), count);
+        assert_eq!(heap.payload_bytes(), before);
+    }
 }

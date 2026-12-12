@@ -353,3 +353,35 @@ Actual browser reset includes six original GNU fixtures. This is a partial join
 of demonstrated behavior, with original budgets and constructor policies retained;
 it does not promote presence hints or unresolved registrations to passing behavior,
 or replace the latest complete d684 inventories.
+
+## Measuring namespace bindings and scoped behavior
+
+Use a fresh census directory from the pinned generator above. Supply the
+native conformance executable and the optimized runtime directory produced
+by the website build. The output path must be new.
+
+```sh
+python3 scripts/probe_namespace_bindings.py /tmp/gnu-r-census \
+  --runner /path/to/native-r --wasm-dir target/website-runtime \
+  --output /tmp/rport-binding-results
+```
+
+The probe rechecks the pinned Rscript launcher, census digests, and Binaryen
+receipt. Each batch starts fresh GNU R, native and Node Wasm sessions. Direct
+lookups disable inheritance. Re-exports such as graphics::plot instead use
+getExportedValue. The GNU result must agree with the original reflection
+before a row can be published. A failed package load is recorded as
+`unavailable`. A missing binding is `absent`. Failures forcing an existing
+binding are `lookup_error`. The remaining rows distinguish `same_type` from
+`different_type`. A primitive and a closure can implement the same operation
+while differing in type.
+
+In functions.csv, behavior_fixtures links the primary binding to reviewed
+cases in behavior/behaviors.csv by fixture path. Each case records its input
+hash, scope, target, exit status, and output files. Only the exact comparisons
+labelled verified establish behavior for that input on that target. Unlisted
+operations and options remain untested. The original census status columns
+are preserved. The behavior suite also runs independently with
+`scripts/probe_namespace_behaviors.py` and the same three named arguments.
+Neither report infers correctness from the number of bindings. The native
+registration join remains a separate report.

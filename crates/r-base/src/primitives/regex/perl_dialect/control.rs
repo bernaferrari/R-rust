@@ -2,8 +2,13 @@
 //! source rewrite. Only the compiler walks the AST recursively. At run time
 //! choices, assertions, cuts and marks share a single explicit stack. Thus a
 //! mark disappears precisely when backtracking or an atomic exit crosses it.
+use super::super::admission::{self, BuildError, Delegate};
 use super::{ControlVerb as Verb, parse_limit, scan_controls, startup_settings};
-use fancy_regex::{Assertion, Expr, LookAround, Regex, RegexInput};
+use fancy_regex::{Assertion, Expr, LookAround, RegexInput};
+use r_core::{
+    eval::EvalError,
+    heap::{Heap, WorkspaceCharge},
+};
 
 const WORKSPACE: usize = 4 * 1024 * 1024;
 const MAX_STEPS: usize = 1_000_000;
@@ -12,6 +17,37 @@ const DEPTH: &str = "matching depth limit exceeded";
 const HEAP: &str = "heap limit exceeded";
 type Span = (usize, usize);
 type Result<T> = std::result::Result<T, &'static str>;
+// PCRE match limits are warnings. A host memory or cancellation failure
+// must instead stop the operation, even under suppressWarnings().
+pub(in super::super) enum RunError {
+    Limit(&'static str),
+    Session(EvalError),
+}
+
+impl From<&'static str> for RunError {
+    fn from(limit: &'static str) -> Self {
+        Self::Limit(limit)
+    }
+}
+
+impl From<EvalError> for RunError {
+    fn from(error: EvalError) -> Self {
+        Self::Session(error)
+    }
+}
+
+pub(in super::super) struct Captures {
+    spans: Vec<Span>,
+    _state: WorkspaceCharge,
+}
+
+impl std::ops::Deref for Captures {
+    type Target = [Span];
+    fn deref(&self) -> &[Span] {
+        &self.spans
+    }
+}
+
 const UNSET: usize = usize::MAX;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -51,7 +87,7 @@ impl Interior {
 }
 enum Op {
     Literal(String),
-    Atom(Box<Regex>, Interior),
+    Atom(Box<Delegate>, Interior),
     Open(usize),
     Close(usize),
     Jump(usize),
@@ -81,6 +117,7 @@ enum Op {
 pub(crate) struct Program {
     pub(in super::super) code_units: bool,
     code: Vec<Op>,
+    _code_charge: Option<WorkspaceCharge>,
     pub(crate) names: Vec<Option<String>>,
     repeats: usize,
     repeat_depth: usize,
@@ -112,10 +149,12 @@ enum Frame {
 
 impl Program {
     pub(in super::super) fn compile(
+        heap: &mut Heap,
         pattern: &str,
         caseless: bool,
         mode: super::Mode,
-    ) -> Option<Self> {
+    ) -> std::result::Result<Self, BuildError> {
+        let _scanner = admission::scan(heap, pattern)?;
         let startup = startup_settings(pattern);
         let mut program = Self {
             not_empty: startup.not_empty,
@@ -128,7 +167,9 @@ impl Program {
                 let slot = &mut program.limits[[0, 1, 1, 2][kind]];
                 *slot = Some(value);
             }
-            at += super::startup_verb(&pattern[at..])?.0;
+            at += super::startup_verb(&pattern[at..])
+                .ok_or(BuildError::Syntax)?
+                .0;
         }
         let (mut tokens, _, _) = scan_controls(pattern);
         let mut source = String::new();
@@ -149,16 +190,24 @@ impl Program {
             from = t.end;
         }
         source.push_str(&pattern[from..]);
-        let mut source = super::prepare(&source, caseless, mode).ok()?;
+        let (mut source, _source_charge) = super::prepare(heap, &source, caseless, mode)?;
         if caseless {
             source.insert_str(0, "(?i)");
         }
         if source.len() > 32 * 1024 {
-            return None;
+            return Err(BuildError::Syntax);
         }
-        let tree = Expr::parse_tree(&source).ok()?;
+        let _parser = admission::tree(heap, &source)?;
+        let tree = Expr::parse_tree(&source).map_err(|_| BuildError::Syntax)?;
+        // A repeat emits at most four ops in addition to its child.
+        // Allow for geometric growth of code, names and literal data.
+        let op_count = (4 * source.len() + 4).min(8192);
+        let bytes = 4 * op_count * size_of::<Op>()
+            + 4 * (source.len() + 4) * size_of::<Option<String>>()
+            + 4 * pattern.len();
+        program._code_charge = Some(heap.reserve_workspace(bytes)?);
         if tree.contains_subroutines {
-            return None;
+            return Err(BuildError::Syntax);
         }
         if mode != super::Mode::Unicode {
             tokens.retain(|t| t.kind != Verb::CodeUnit);
@@ -166,12 +215,12 @@ impl Program {
         program.code_units = tokens.iter().any(|t| t.kind == Verb::CodeUnit);
         let mut verbs = tokens.into_iter();
         program.names.push(None);
-        program.emit(&tree.expr, &mut verbs, 0, 0)?;
+        program.emit(heap, &tree.expr, &mut verbs, 0, 0)?;
         if verbs.next().is_some() || program.code.len() > 8192 {
-            return None;
+            return Err(BuildError::Syntax);
         }
         for (name, group) in tree.named_groups {
-            *program.names.get_mut(group)? = Some(name);
+            *program.names.get_mut(group).ok_or(BuildError::Syntax)? = Some(name);
         }
         if !startup.no_start_opt {
             program.first = program.first_atom();
@@ -203,7 +252,7 @@ impl Program {
                 }
             }
         }
-        Some(program)
+        Ok(program)
     }
 
     fn first_atom(&self) -> Option<usize> {
@@ -238,20 +287,21 @@ impl Program {
 
     fn emit(
         &mut self,
+        heap: &mut Heap,
         expr: &Expr,
         verbs: &mut std::vec::IntoIter<super::ScannedControl>,
         depth: usize,
         scope: usize,
-    ) -> Option<()> {
+    ) -> std::result::Result<(), BuildError> {
         if depth > 48 || self.code.len() >= 8192 {
-            return None;
+            return Err(BuildError::Syntax);
         }
         let next = depth + 1;
         match expr {
             Expr::Empty => {}
             Expr::Concat(parts) => {
                 for e in parts {
-                    self.emit(e, verbs, next, scope)?
+                    self.emit(heap, e, verbs, next, scope)?
                 }
             }
             Expr::Alt(parts) => {
@@ -265,7 +315,7 @@ impl Program {
                         // skipping repeat exits and already completed inner groups.
                         self.code.push(Op::Split(0, id));
                     }
-                    self.emit(e, verbs, next, id)?;
+                    self.emit(heap, e, verbs, next, id)?;
                     if i + 1 < parts.len() {
                         jumps.push(self.code.len());
                         self.code.push(Op::Jump(0));
@@ -280,7 +330,7 @@ impl Program {
                 let n = self.names.len();
                 self.names.push(None);
                 self.code.push(Op::Open(n));
-                self.emit(e, verbs, next, scope)?;
+                self.emit(heap, e, verbs, next, scope)?;
                 self.code.push(Op::Close(n));
             }
             Expr::Repeat {
@@ -295,7 +345,7 @@ impl Program {
                 let pc = self.code.len();
                 self.code.push(Op::Jump(0));
                 self.repeat_depth += 1;
-                self.emit(child, verbs, next, scope)?;
+                self.emit(heap, child, verbs, next, scope)?;
                 self.repeat_depth -= 1;
                 self.code.push(Op::Jump(pc));
                 self.code[pc] = Op::Loop {
@@ -323,16 +373,16 @@ impl Program {
                     Expr::LookAround(_, LookAround::LookAhead) => (Region::Positive, 0),
                     Expr::LookAround(_, LookAround::LookAheadNeg) => (Region::Negative, 0),
                     Expr::LookAround(_, LookAround::LookBehind) => {
-                        (Region::Positive, width(e, next)?)
+                        (Region::Positive, width(e, next).ok_or(BuildError::Syntax)?)
                     }
                     Expr::LookAround(_, LookAround::LookBehindNeg) => {
-                        (Region::Negative, width(e, next)?)
+                        (Region::Negative, width(e, next).ok_or(BuildError::Syntax)?)
                     }
                     _ => (Region::Atomic, 0),
                 };
                 let pc = self.code.len();
                 self.code.push(Op::Jump(0));
-                self.emit(e, verbs, next, scope)?;
+                self.emit(heap, e, verbs, next, scope)?;
                 self.code.push(Op::Leave);
                 self.code[pc] = Op::Enter(region, self.code.len(), behind);
             }
@@ -346,24 +396,24 @@ impl Program {
                 let group = match **condition {
                     Expr::BackrefExistsCondition { group, .. } => Some(group),
                     Expr::LookAround(..) => {
-                        self.emit(condition, verbs, next, 0)?;
+                        self.emit(heap, condition, verbs, next, 0)?;
                         self.code.push(Op::Seal);
                         None
                     }
-                    _ => return None,
+                    _ => return Err(BuildError::Syntax),
                 };
-                self.emit(true_branch, verbs, next, scope)?;
+                self.emit(heap, true_branch, verbs, next, scope)?;
                 let jump = self.code.len();
                 self.code.push(Op::Jump(0));
                 self.code[test] = match group {
                     Some(group) => Op::IfMissing(group, self.code.len()),
                     None => Op::Split(self.code.len(), 0),
                 };
-                self.emit(false_branch, verbs, next, scope)?;
+                self.emit(heap, false_branch, verbs, next, scope)?;
                 self.code[jump] = Op::Jump(self.code.len());
             }
             Expr::BacktrackingControlVerb(_) => {
-                let t = verbs.next()?;
+                let t = verbs.next().ok_or(BuildError::Syntax)?;
                 self.code.push(Op::Verb(t.kind, t.name, scope));
             }
             Expr::KeepOut => self.code.push(Op::Keep),
@@ -386,19 +436,15 @@ impl Program {
                 expr.to_str(&mut source, 0);
                 self.atoms += 1;
                 if self.atoms > 32 {
-                    return None;
+                    return Err(BuildError::Syntax);
                 }
-                let regex = fancy_regex::RegexBuilder::new(&source)
-                    .delegate_size_limit(WORKSPACE / 64)
-                    .delegate_dfa_size_limit(WORKSPACE / 64)
-                    .build()
-                    .ok()?;
+                let regex = Delegate::atom(heap, &source)?.map_err(|_| BuildError::Syntax)?;
                 self.code
                     .push(Op::Atom(Box::new(regex), Interior::for_atom(expr)));
             }
-            _ => return None,
+            _ => return Err(BuildError::Syntax),
         }
-        Some(())
+        Ok(())
     }
     fn atom(op: &Op, text: &str, pos: usize, origin: usize) -> Result<Option<usize>> {
         match op {
@@ -464,27 +510,28 @@ impl Program {
         Ok(())
     }
 
-    pub(crate) fn run(&self, text: &str, start: usize) -> Result<Option<Vec<Span>>> {
-        self.run_from(text, start, 0)
-    }
     /// Keep absolute byte offsets even for a fresh suffix beginning in
     /// the middle of a UTF-8 scalar. No invalid str slice is constructed.
     pub(in super::super) fn run_from(
         &self,
+        heap: &mut Heap,
         text: &str,
         start: usize,
         origin: usize,
-    ) -> Result<Option<Vec<Span>>> {
+    ) -> std::result::Result<Option<Captures>, RunError> {
         if start > text.len() || origin > start {
             return Ok(None);
         }
         if self.limits[2] == Some(0) {
-            return Err(HEAP);
+            return Err(HEAP.into());
         }
+        heap.check_numerical_limits()?;
         let mut steps = MAX_STEPS;
+        let mut _frame_charge = None;
         let mut stack = Vec::new();
-        let frame_bytes =
-            size_of::<Frame>() + (self.names.len() + self.repeats) * size_of::<Span>();
+        let state_bytes = (self.names.len() + self.repeats) * size_of::<Span>();
+        let state_charge = heap.reserve_workspace(state_bytes)?;
+        let frame_bytes = size_of::<Frame>() + state_bytes;
         // Bound both peak space (including Vec growth) and cumulative work
         // for copies of large states, independent of the requested limits.
         let max_frames = WORKSPACE / 2 / frame_bytes;
@@ -529,7 +576,21 @@ impl Program {
             loop {
                 steps = steps.checked_sub(1).ok_or(MATCH)?;
                 if stack.len() >= max_frames {
-                    return Err(HEAP);
+                    return Err(HEAP.into());
+                }
+                // Each instruction can push at most one frame. Reserve
+                // before cloning captures and counters, retaining the old
+                // allocation until the new stack capacity is installed.
+                if stack.len() == stack.capacity() {
+                    let count = (stack.len() * 2).max(4).min(max_frames);
+                    let charge = heap.reserve_workspace(count * frame_bytes)?;
+                    stack
+                        .try_reserve_exact(count - stack.len())
+                        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+                    _frame_charge = Some(charge);
+                }
+                if steps.is_multiple_of(1024) {
+                    heap.check_numerical_limits()?;
                 }
                 let pc = s.pc;
                 s.pc += 1;
@@ -701,7 +762,10 @@ impl Program {
                                 span.1 = s.pos;
                             }
                         }
-                        return Ok(Some(s.captures));
+                        return Ok(Some(Captures {
+                            spans: s.captures,
+                            _state: state_charge,
+                        }));
                     }
                     fail = true;
                 }
@@ -723,7 +787,7 @@ impl Program {
                             } else if id != 0 {
                                 calls += 1;
                                 if self.limits[0].is_some_and(|n| calls > n as usize) {
-                                    return Err(MATCH);
+                                    return Err(MATCH.into());
                                 }
                             }
                             break;
@@ -799,9 +863,48 @@ mod tests {
     use super::*;
 
     fn run(pattern: &str, text: &str) -> Result<Option<Vec<Span>>> {
-        Program::compile(pattern, false, super::super::Mode::Unicode)
-            .expect("valid control program")
-            .run(text, 0)
+        Program::compile(
+            &mut Heap::new(),
+            pattern,
+            false,
+            super::super::Mode::Unicode,
+        )
+        .expect("valid control program")
+        .run_from(&mut Heap::new(), text, 0, 0)
+        .map(|m| m.map(|captures| captures.spans))
+        .map_err(|err| match err {
+            RunError::Limit(reason) => reason,
+            RunError::Session(error) => panic!("unexpected session error {error:?}"),
+        })
+    }
+
+    #[test]
+    fn backtracking_frame_denial_releases_tags_and_allows_retry() {
+        let mut heap = Heap::new();
+        let re = Program::compile(
+            &mut heap,
+            "(*LIMIT_MATCH=100000)(a)+",
+            false,
+            super::super::Mode::Unicode,
+        )
+        .unwrap();
+        let baseline = heap.payload_bytes();
+        let cap = baseline + 4096;
+        heap.limits.memory_cap_bytes = Some(cap);
+        assert!(matches!(
+            re.run_from(&mut heap, &"a".repeat(512), 0, 0),
+            Err(RunError::Session(EvalError::TypeError(
+                "memory limit exceeded"
+            )))
+        ));
+        assert_eq!(heap.payload_bytes(), baseline);
+        assert!(!heap.limits.memory_cap_tripped);
+        let found = re.run_from(&mut heap, "aa", 0, 0).ok().flatten().unwrap();
+        assert_eq!(found[0], (0, 2));
+        assert!(heap.payload_bytes() > baseline);
+        drop(found);
+        assert_eq!(heap.payload_bytes(), baseline);
+        assert_eq!(heap.limits.memory_cap_bytes, Some(cap));
     }
 
     #[test]
@@ -848,6 +951,8 @@ mod tests {
             Ok(Some(vec![(0, 1)]))
         );
         let deep = format!("{}a(*ACCEPT){}", "(".repeat(128), ")".repeat(128));
-        assert!(Program::compile(&deep, false, super::super::Mode::Unicode).is_none());
+        assert!(
+            Program::compile(&mut Heap::new(), &deep, false, super::super::Mode::Unicode).is_err()
+        );
     }
 }

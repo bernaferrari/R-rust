@@ -129,6 +129,7 @@ enum Op {
     Switch(Box<imported::switch::Switch>),
     Subassign2(Box<imported::subassign2::Assignment>),
     InvalidBytecode,
+    PoolConstant,
     Constant,
     Variable(SymId),
     Call {
@@ -476,6 +477,10 @@ pub(super) fn execute(
         Op::Subassign2(codelet) => codelet.execute(heap, names, env, code.source),
         Op::InvalidBytecode => {
             Err(EvalError::Condition("invalid byte code constant".into()).into())
+        }
+        Op::PoolConstant => {
+            heap.eval.visible = true;
+            heap.load_constant(names, code.source)
         }
         Op::Constant => {
             heap.eval.visible = true;

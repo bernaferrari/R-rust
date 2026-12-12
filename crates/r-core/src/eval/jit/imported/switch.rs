@@ -293,7 +293,7 @@ impl Switch {
                 }
                 Step::Load(value) => {
                     heap.eval.visible = true;
-                    stack.push(value);
+                    stack.push(roots.protect(heap.load_constant(names, value)?));
                 }
                 Step::Set(name) => {
                     let value = *stack.last().ok_or_else(invalid)?;

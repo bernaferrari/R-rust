@@ -148,6 +148,7 @@ pub(super) enum Uncaught {
 /// Generational slots, garbage collection and live allocation counters.
 #[derive(Debug, Default)]
 pub struct Arena {
+    pub(super) constants: super::constants::Registry,
     /// Non-slot payload retained for geterrmessage(), charged until replaced.
     pub(super) err_message: Vec<u8>,
     pub(super) uncaught: Uncaught,

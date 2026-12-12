@@ -4,6 +4,10 @@
 //! frontiers, charging edits only on character transitions.
 
 use super::{Anchor, Node, parse_pattern, validate_bounded};
+use crate::{
+    eval::EvalError,
+    heap::{Heap, WorkspaceCharge},
+};
 use std::collections::VecDeque;
 
 // Keep the parser stack shallow on Wasm, and charge every expanded node,
@@ -18,6 +22,55 @@ enum State {
     Assert(Anchor, usize),
     Split(usize, usize),
     Consume(Node, usize),
+}
+
+// Count synthetic splits as well as consuming states. Compute counted
+// repetitions arithmetically, without expanding a subtree during sizing.
+#[derive(Default)]
+struct Layout {
+    states: usize,
+    classes: usize,
+}
+
+impl Layout {
+    fn plan(node: &Node) -> Self {
+        match node {
+            Node::Group(inner, _) => Self::plan(inner),
+            Node::Concat(parts) | Node::Alt(parts) => {
+                let mut result = Self::default();
+                if matches!(node, Node::Alt(_)) {
+                    result.states = parts.len().saturating_sub(1);
+                }
+                for part in parts {
+                    let child = Self::plan(part);
+                    result.states = result.states.saturating_add(child.states);
+                    result.classes = result.classes.saturating_add(child.classes);
+                }
+                result
+            }
+            Node::Star(inner, _) | Node::Opt(inner) => Self::repeated(inner, 1, 1),
+            Node::Plus(inner, _) => Self::repeated(inner, 2, 1),
+            Node::Repeat(inner, min, max) => {
+                if *max == usize::MAX {
+                    Self::repeated(inner, min.saturating_add(1), 1)
+                } else {
+                    Self::repeated(inner, (*max).max(*min), max.saturating_sub(*min))
+                }
+            }
+            _ => Self {
+                states: 1,
+                classes: class_size(node),
+            },
+        }
+    }
+
+    fn repeated(inner: &Node, copies: usize, splits: usize) -> Self {
+        let child = Self::plan(inner);
+        Self {
+            states: child.states.saturating_mul(copies).saturating_add(splits),
+            classes: child.classes.saturating_mul(copies),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -274,6 +327,47 @@ impl ApproxPattern {
         bounds: [f64; 5],
         native: crate::locale::NativeEncoding,
     ) -> Result<Self, String> {
+        Self::build(pattern, fixed, ignore_case, costs, bounds, native, |_| {
+            Ok(())
+        })
+        .map(|(re, ())| re)
+    }
+
+    /// The caller retains the reservation alongside the compiled matcher
+    /// until the last subject has been examined.
+    pub fn new_in_session(
+        heap: &mut Heap,
+        pattern: &str,
+        fixed: bool,
+        ignore_case: bool,
+        costs: [u32; 3],
+        bounds: [f64; 5],
+    ) -> Result<(Self, WorkspaceCharge), String> {
+        Self::build(
+            pattern,
+            fixed,
+            ignore_case,
+            costs,
+            bounds,
+            heap.io.native_encoding,
+            |bytes| {
+                heap.reserve_workspace(bytes).map_err(|error| match error {
+                    EvalError::TypeError(reason) => reason.to_owned(),
+                    _ => TOO_LARGE.to_owned(),
+                })
+            },
+        )
+    }
+
+    fn build<T>(
+        pattern: &str,
+        fixed: bool,
+        ignore_case: bool,
+        costs: [u32; 3],
+        bounds: [f64; 5],
+        native: crate::locale::NativeEncoding,
+        mut reserve: impl FnMut(usize) -> Result<T, String>,
+    ) -> Result<(Self, T), String> {
         let len = pattern.chars().take(MAX_PROGRAM + 1).count();
         if len == 0 {
             return Err("'pattern' must be a non-empty character string".into());
@@ -281,25 +375,55 @@ impl ApproxPattern {
         if len > MAX_PROGRAM {
             return Err(TOO_LARGE.into());
         }
-        let mut program = Program::default();
-        let accept = program.push(State::Accept)?;
         let mut backrefs = false;
-        let start = if fixed {
-            pattern.chars().rev().try_fold(accept, |next, ch| {
-                program.push(State::Consume(Node::Char(ch), next))
-            })?
+        // Validation and parsing have their own transient wide input.
+        // Hold the syntax tree until the copied states are fully admitted.
+        let _syntax;
+        let tree = if fixed {
+            None
         } else {
-            // Run this guard before either recursive parser. It counts an
-            // opening group even inside unsupported extension syntax.
             check_depth(pattern)?;
+            _syntax = reserve(
+                len * (4 * size_of::<Node>() + 4 * size_of::<(char, char)>() + size_of::<char>()),
+            )?;
             backrefs = validate_bounded(pattern, MAX_DEPTH as i32)
                 .map_err(|error| format!("regcomp error:  '{}'", error.reason()))?;
             let (mut tree, _) = parse_pattern(pattern);
             if native != crate::locale::NativeEncoding::Utf8 {
                 tree.configure_classes(false, true);
             }
-            program.compile(&tree, accept)?
+            Some(tree)
         };
+        let layout = tree.as_ref().map_or(
+            Layout {
+                states: len,
+                classes: 0,
+            },
+            Layout::plan,
+        );
+        if layout.states > MAX_PROGRAM || layout.classes > MAX_PROGRAM {
+            return Err(TOO_LARGE.into());
+        }
+        let count = layout.states + 1; // accepting state
+        let frontier = size_of::<Option<Score>>() + 2 * size_of::<usize>() + size_of::<bool>();
+        let charge = reserve(
+            count * (size_of::<State>() + 2 * frontier)
+                + layout.classes * size_of::<(char, char)>(),
+        )?;
+        let mut program = Program::default();
+        program
+            .states
+            .try_reserve_exact(count)
+            .map_err(|_| TOO_LARGE)?;
+        let accept = program.push(State::Accept)?;
+        let start = if let Some(tree) = &tree {
+            program.compile(tree, accept)?
+        } else {
+            pattern.chars().rev().try_fold(accept, |next, ch| {
+                program.push(State::Consume(Node::Char(ch), next))
+            })?
+        };
+        debug_assert_eq!(program.states.len(), count);
         let limit = |value: f64, scale: f64| {
             if value.is_nan() {
                 i32::MAX as u32
@@ -325,15 +449,18 @@ impl ApproxPattern {
             total: limit(bounds[4], 1.0),
         };
         let size = program.states.len();
-        Ok(Self {
-            program,
-            start,
-            backrefs,
-            ignore_case,
-            limits,
-            current: Frontier::new(size)?,
-            next: Frontier::new(size)?,
-        })
+        Ok((
+            Self {
+                program,
+                start,
+                backrefs,
+                ignore_case,
+                limits,
+                current: Frontier::new(size)?,
+                next: Frontier::new(size)?,
+            },
+            charge,
+        ))
     }
 
     /// Backreferences need a capture-aware engine only in exact mode.
@@ -439,6 +566,28 @@ fn check_depth(pattern: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_classes_and_both_frontiers_are_admitted_before_compiling() {
+        let mut heap = Heap::new();
+        let baseline = heap.payload_bytes();
+        let cap = baseline + 64 * 1024;
+        heap.limits.memory_cap_bytes = Some(cap);
+        let compile = |h: &mut Heap, p: &str| {
+            ApproxPattern::new_in_session(h, p, false, false, [1; 3], [0.; 5])
+        };
+        let failure = compile(&mut heap, "([a-z]|b|c|d){255}");
+        assert!(matches!(failure, Err(ref reason) if reason == "memory limit exceeded"));
+        assert_eq!(heap.payload_bytes(), baseline);
+        for p in ["a*", "a+", "a{2,}", "a{0,3}", "(a|b|[x-z])?", "(a?)*"] {
+            let (mut matcher, charge) = compile(&mut heap, p).unwrap();
+            assert!(heap.payload_bytes() > baseline);
+            assert!(matcher.is_match("aa").unwrap());
+            drop((matcher, charge));
+            assert_eq!(heap.payload_bytes(), baseline);
+        }
+        assert_eq!(heap.limits.memory_cap_bytes, Some(cap));
+    }
 
     #[test]
     fn frontier_improvements_do_not_duplicate_pending_or_visited_entries() {

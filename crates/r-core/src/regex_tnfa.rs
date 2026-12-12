@@ -1446,18 +1446,37 @@ impl TaggedNfa {
         ))
     }
 
+    // One entry per state on each of the two alternating frontiers.
+    // The destination index is reused after seeding the current frontier.
+    // A transition also needs a candidate and the best tags seen so far.
+    pub(crate) fn search_workspace(&self) -> usize {
+        let tags = self.num_tags.saturating_mul(size_of::<isize>());
+        let entry = size_of::<(usize, Vec<isize>)>().saturating_add(tags);
+        let per_state = entry.saturating_mul(2).saturating_add(size_of::<usize>());
+        let captures = self
+            .submatches
+            .len()
+            .saturating_mul(size_of::<Option<(usize, usize)>>() + size_of::<(isize, isize)>());
+        self.transitions
+            .len()
+            .saturating_mul(per_state)
+            .saturating_add(tags.saturating_mul(2))
+            .saturating_add(captures)
+    }
+
     pub(crate) fn find(&self, chars: &[char], offset: usize) -> Option<PosixCaptureMatch> {
         let mut pos = offset;
-        let mut reach: Vec<(usize, Vec<isize>)> = Vec::new();
-        let mut state_indices: std::collections::HashMap<usize, usize> =
-            std::collections::HashMap::new();
+        let states = self.transitions.len();
+        let mut reach: Vec<(usize, Vec<isize>)> = Vec::with_capacity(states);
+        let mut next_reach: Vec<(usize, Vec<isize>)> = Vec::with_capacity(states);
+        let mut state_indices = vec![usize::MAX; states];
         let mut match_end = None;
         let mut match_tags = vec![-1isize; self.num_tags];
 
         loop {
             if match_end.is_none() {
                 for initial in &self.initial {
-                    if state_indices.contains_key(&initial.position)
+                    if state_indices[initial.position] != usize::MAX
                         || !Anchor::at(initial.assertions, chars, pos, offset)
                     {
                         continue;
@@ -1470,9 +1489,9 @@ impl TaggedNfa {
                     }
                     if initial.position == self.final_state {
                         match_end = Some(pos);
-                        match_tags = tags.clone();
+                        match_tags.clone_from(&tags);
                     }
-                    state_indices.insert(initial.position, reach.len());
+                    state_indices[initial.position] = reach.len();
                     reach.push((initial.position, tags));
                 }
             } else if reach.is_empty() {
@@ -1481,6 +1500,11 @@ impl TaggedNfa {
 
             if pos >= chars.len() {
                 break;
+            }
+
+            // Clear even the entries about to be discarded by minimal matching.
+            for &(state, _) in &reach {
+                state_indices[state] = usize::MAX;
             }
 
             // tre-match-parallel.c discards states that are still inside
@@ -1497,10 +1521,6 @@ impl TaggedNfa {
             }
             let input = chars[pos];
             let end_pos = pos + 1;
-            let mut next_reach: Vec<(usize, Vec<isize>)> = Vec::new();
-            let mut next_indices: std::collections::HashMap<usize, usize> =
-                std::collections::HashMap::new();
-
             for (state, tags) in &reach {
                 for transition in &self.transitions[*state] {
                     if !transition.symbol.matches(input)
@@ -1516,32 +1536,32 @@ impl TaggedNfa {
                         }
                     }
 
-                    if let Some(existing) = next_indices.get(&transition.dest).copied() {
-                        let incumbent = next_reach[existing].1.clone();
-                        if tag_order(&self.tag_directions, &candidate, &incumbent) {
-                            next_reach[existing].1 = candidate.clone();
+                    let existing = state_indices[transition.dest];
+                    if existing != usize::MAX {
+                        if tag_order(&self.tag_directions, &candidate, &next_reach[existing].1) {
                             if transition.dest == self.final_state {
                                 match_end = Some(end_pos);
-                                match_tags = candidate.clone();
+                                match_tags.clone_from(&candidate);
                             }
+                            next_reach[existing].1 = candidate;
                         }
                     } else {
-                        next_indices.insert(transition.dest, next_reach.len());
-                        next_reach.push((transition.dest, candidate.clone()));
                         if transition.dest == self.final_state
                             && (match_end.is_none()
                                 || candidate.first().copied().unwrap_or(-1)
                                     <= match_tags.first().copied().unwrap_or(-1))
                         {
                             match_end = Some(end_pos);
-                            match_tags = candidate.clone();
+                            match_tags.clone_from(&candidate);
                         }
+                        state_indices[transition.dest] = next_reach.len();
+                        next_reach.push((transition.dest, candidate));
                     }
                 }
             }
 
-            reach = next_reach;
-            state_indices = next_indices;
+            reach.clear();
+            std::mem::swap(&mut reach, &mut next_reach);
             pos += 1;
         }
 
@@ -1580,7 +1600,7 @@ impl TaggedNfa {
         // group did not participate. TRE removes any child capture that is not
         // contained in every parent capture.
         for index in 1..self.submatches.len() {
-            for parent in self.submatches[index].parents.clone() {
+            for &parent in &self.submatches[index].parents {
                 let (child_start, child_end) = raw[index];
                 let (parent_start, parent_end) = raw[parent];
                 if child_start < parent_start || child_end > parent_end {

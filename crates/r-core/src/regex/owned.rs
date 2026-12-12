@@ -102,7 +102,9 @@ impl SessionPattern {
                         }
                         Ok(())
                     })?;
-                storage.resize(heap, retained)?;
+                // Admit a reusable search frontier before publishing the
+                // pattern. A denial must not be interpreted as no match.
+                storage.resize(heap, retained.saturating_add(nfa.search_workspace()))?;
                 tables = Some(storage);
                 Some(nfa)
             } else if tagged_search {
@@ -142,6 +144,49 @@ impl SessionPattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontier_and_tags_are_charged_alongside_retained_tables() {
+        let pattern = "((a|ab)+)(b)?";
+        let mut heap = Heap::new();
+        let baseline = heap.payload_bytes();
+        let p = SessionPattern::captures(&mut heap, pattern).unwrap();
+        let compiled = &p.compiled;
+        let (nfa, retained) =
+            TaggedNfa::compile_reserved(&compiled.node, compiled.group_count, |_| Ok(())).unwrap();
+        let workspace = nfa.search_workspace();
+        let tree = size_of::<PosixPattern>() + tree_bytes(&compiled.node);
+        let total = baseline + tree + retained + workspace;
+        assert_eq!(heap.payload_bytes(), total);
+        let cap = total + 1;
+        heap.limits.memory_cap_bytes = Some(cap);
+        assert!(heap.reserve_workspace(2).is_err());
+        for _ in 0..3 {
+            let found = p
+                .find_captures(&['x', 'a', 'b', 'a', 'b'], 1)
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.captures[0], Some((1, 5)));
+        }
+        drop(p);
+        assert_eq!(heap.payload_bytes(), baseline);
+        let charge = heap.reserve_workspace(2).unwrap();
+        drop(charge);
+        assert_eq!(heap.limits.memory_cap_bytes, Some(cap));
+    }
+
+    #[test]
+    fn greedy_scalar_repetition_backtracks_at_scalar_boundaries() {
+        let mut heap = Heap::new();
+        let p = SessionPattern::search(&mut heap, "é{2,4}é!").unwrap();
+        assert!(!p.compiled.tagged_search);
+        assert_eq!(p.find(&['é', 'é', 'é', '!'], 0), Some((0, 4)));
+        assert_eq!(p.find(&['é', 'é', '!'], 0), None);
+        assert_eq!(
+            p.find(&['x', 'é', 'é', 'é', 'é', 'é', '!'], 1),
+            Some((1, 7))
+        );
+    }
 
     #[test]
     fn compilation_denial_drops_earlier_reservations_and_can_retry() {

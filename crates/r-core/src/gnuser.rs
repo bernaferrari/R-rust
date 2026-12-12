@@ -2392,11 +2392,54 @@ fn read_bytecode(
         Cell,
         FinishCell(ValueId),
     }
+    // Account for unfinished code blocks, partial constants, and the work
+    // stack in the same budget as enclosing wire vectors. Hooks inherit this
+    // charge via Reader::pending_bytes. Growth is geometric but fallible.
+    fn reserve<T>(
+        heap: &Heap,
+        reader: &mut Reader<'_>,
+        stack: &mut Vec<T>,
+        extra: usize,
+    ) -> Option<()> {
+        let needed = stack.len().checked_add(extra)?;
+        if needed <= stack.capacity() {
+            return Some(());
+        }
+        let target = needed.max(stack.capacity().checked_mul(2)?).max(4);
+        let old = stack.capacity().checked_mul(size_of::<T>())?;
+        heap.check_allocation(
+            reader
+                .pending_bytes
+                .checked_add(target.checked_mul(size_of::<T>())?)?,
+            1,
+        )
+        .ok()?;
+        stack.try_reserve_exact(target - stack.len()).ok()?;
+        reader.pending_bytes = reader
+            .pending_bytes
+            .checked_sub(old)?
+            .checked_add(stack.capacity().checked_mul(size_of::<T>())?)?;
+        Some(())
+    }
+
     let ref_count = usize::try_from(reader.in_int()?).ok()?;
-    let mut refs = std::collections::HashMap::new();
-    let mut tasks = vec![Task::Code];
+    // BCREPDEF only defines pairlist and language cells, so NIL marks a
+    // slot for which no definition has been read yet.
+    let mut refs = reader.vector(heap, ref_count, 4, size_of::<ValueId>())?;
+    refs.resize(ref_count, ValueId::NIL);
+    let mut tasks = Vec::new();
+    reserve(heap, reader, &mut tasks, 1)?;
+    tasks.push(Task::Code);
+    let mut pools = Vec::new();
     let mut values = Vec::new();
+    let mut steps = 0usize;
     while let Some(task) = tasks.pop() {
+        if steps.is_multiple_of(1024) {
+            heap.check_numerical_limits().ok()?;
+        }
+        steps += 1;
+        reserve(heap, reader, &mut tasks, 3)?;
+        reserve(heap, reader, &mut values, 1)?;
         match task {
             Task::Code => {
                 let opcodes = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
@@ -2448,6 +2491,7 @@ fn read_bytecode(
                     .ok()?;
                 let mut code = Vec::new();
                 code.try_reserve_exact(bytes).ok()?;
+                reader.pending_bytes = reader.pending_bytes.checked_add(code.capacity())?;
                 code.extend_from_slice(&version.to_le_bytes());
                 for word in &words[1..] {
                     code.extend_from_slice(&word.to_le_bytes());
@@ -2463,9 +2507,22 @@ fn read_bytecode(
                 start,
                 remaining: 0,
             } => {
-                let constants = values.split_off(start);
+                let count = values.len().checked_sub(start)?;
+                let bytes = count.checked_mul(size_of::<ValueId>())?;
+                heap.check_allocation(reader.pending_bytes.checked_add(bytes)?, 1)
+                    .ok()?;
+                let mut constants = Vec::new();
+                constants.try_reserve_exact(count).ok()?;
+                constants.extend(values.drain(start..));
+                // The allocated bytecode slot takes ownership of both vectors.
+                reader.pending_bytes = reader.pending_bytes.checked_sub(code.capacity())?;
                 let chunk = crate::object::BytecodeChunk { code, constants };
-                values.push(heap.alloc_decoded(RObject::Bytecode(std::rc::Rc::new(chunk)))?);
+                let object = heap.alloc_decoded(RObject::Bytecode(std::rc::Rc::new(chunk)))?;
+                if heap.checking_constants() {
+                    reserve(heap, reader, &mut pools, 1)?;
+                    pools.push(object);
+                }
+                values.push(object);
             }
             Task::Constants {
                 code,
@@ -2486,13 +2543,17 @@ fn read_bytecode(
                     continue;
                 }
                 if kind == BCREPREF {
-                    values.push(*refs.get(&reader.in_int()?)?);
+                    let id = *refs.get(usize::try_from(reader.in_int()?).ok()?)?;
+                    if id == ValueId::NIL {
+                        return None;
+                    }
+                    values.push(id);
                     continue;
                 }
                 let mut index = None;
                 if kind == BCREPDEF {
-                    let slot = reader.in_int()?;
-                    if usize::try_from(slot).ok()? >= ref_count || refs.contains_key(&slot) {
+                    let slot = usize::try_from(reader.in_int()?).ok()?;
+                    if *refs.get(slot)? != ValueId::NIL {
                         return None;
                     }
                     index = Some(slot);
@@ -2521,7 +2582,7 @@ fn read_bytecode(
                     let node = heap.alloc_decoded(node)?;
                     heap.get_mut(node)?.attrib = attrib;
                     if let Some(index) = index {
-                        refs.insert(index, node);
+                        refs[index] = node;
                     }
                     tasks.extend([Task::FinishCell(node), Task::Cell, Task::Cell]);
                 } else if index.is_some() {
@@ -2548,6 +2609,13 @@ fn read_bytecode(
                 }
                 values.push(node);
             }
+        }
+    }
+    // Wait until BCREPDEF shells, including shared outer cells, are filled.
+    if !pools.is_empty() {
+        let _parents = heap.reserve_workspace(reader.pending_bytes).ok()?;
+        for object in pools {
+            heap.register_pool(object)?;
         }
     }
     values.pop()
@@ -2993,6 +3061,41 @@ fn decode_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytecode_work_stack_and_reference_slots_are_bounded_before_growth() {
+        let decode = |heap: &mut Heap, bytes: &[u8]| {
+            let mut input = bytes;
+            let mut names = SymbolInterner::new();
+            let mut reader = Reader::new(heap, &mut input, bytes.len(), 0, None);
+            read_bytecode(heap, &mut names, &mut reader, ValueId::NIL, &|_| None)
+        };
+        let mut heap = Heap::new();
+        let depth = if cfg!(miri) { 32 } else { 4096 };
+        let mut words = vec![1_i32];
+        for _ in 0..depth {
+            // One INTSXP and a pool containing one nested BCODESXP.
+            words.extend([13, 3, 12, 17, 1, 1, 21]);
+        }
+        words.pop();
+        words.extend([0, 254]);
+        let wire = words
+            .into_iter()
+            .flat_map(i32::to_be_bytes)
+            .collect::<Vec<_>>();
+        let before = heap.payload_bytes();
+        heap.limits.memory_cap_bytes = Some(before + 1024);
+        assert!(decode(&mut heap, &wire).is_none());
+        assert!(heap.payload_bytes() <= before + 1024);
+        assert!(!heap.limits.memory_cap_tripped);
+        heap.limits.memory_cap_bytes = None;
+        assert!(decode(&mut heap, &wire).is_some());
+        let mut invalid = wire;
+        invalid[..4].copy_from_slice(&i32::MAX.to_be_bytes());
+        let count = heap.live_count();
+        assert!(decode(&mut heap, &invalid).is_none());
+        assert_eq!(count, heap.live_count());
+    }
 
     #[test]
     fn streamed_rds_crosses_refills_and_reports_logical_consumption() {
