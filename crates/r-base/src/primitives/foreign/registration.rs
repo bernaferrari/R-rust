@@ -56,7 +56,8 @@ fn trim_package(
     interner: &mut SymbolInterner,
     args: &mut Vec<Actual>,
     caller_env: ValueId,
-) -> Result<(), RSignal> {
+) -> Result<Option<ValueId>, RSignal> {
+    let mut package = None;
     let mut used = 0;
     let mut skip = false;
     let mut keep = 0;
@@ -83,13 +84,42 @@ fn trim_package(
                 EvalError::TypeError("PACKAGE argument must be a single character string").into(),
             );
         }
+        package = Some(value);
         if skip && last {
             keep = 0;
         }
         skip = true;
     }
     args.truncate(keep);
-    Ok(())
+    Ok(package)
+}
+
+fn unresolved_external(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    name: ValueId,
+    package: Option<ValueId>,
+) -> RSignal {
+    let text = |id| {
+        let RObject::String(values) = heap.object(id)? else {
+            return None;
+        };
+        let s = interner.string_text(*values.first()?);
+        Some(if s == "\0NA" { "NA" } else { s })
+    };
+    let Some(name) = text(name) else {
+        return EvalError::TypeError(INVALID_SYMBOL).into();
+    };
+    let message = if let Some(package) = package.and_then(text) {
+        let package = package.strip_prefix("package:").unwrap_or(package);
+        if package.is_empty() {
+            return EvalError::TypeError("PACKAGE = \"\" is invalid").into();
+        }
+        format!("\"{name}\" not available for .External() for package \"{package}\"")
+    } else {
+        format!("C symbol name \"{name}\" not in load table")
+    };
+    EvalError::Condition(message).into()
 }
 
 // naokfind consumes all PACKAGE and DUP controls. Only the final NAOK
@@ -210,7 +240,12 @@ pub(super) fn invoke(
             EvalError::TypeError("the first argument should not be named").into(),
         ));
     }
+    // Baked External routines require a registered reference. A string
+    // must still force its actuals and process PACKAGE before lookup fails.
+    let external_name = matches!(primitive, DOT_EXTERNAL | DOT_EXTERNAL2)
+        && matches!(heap.object(first), Some(RObject::String(_)));
     let address = match heap.object(first) {
+        _ if external_name => first,
         Some(RObject::List(items)) => items.get(1).copied().unwrap_or(ValueId::NIL),
         Some(RObject::External(_)) => first,
         // Existing pure-Rust primitive aliases do not load host symbols.
@@ -261,7 +296,11 @@ pub(super) fn invoke(
         let actual = if buffers {
             trim_buffers(heap, interner, &mut evaluated, caller_env)?
         } else {
-            trim_package(heap, interner, &mut evaluated, caller_env)?;
+            let package = trim_package(heap, interner, &mut evaluated, caller_env)?;
+            if external_name {
+                let error = unresolved_external(heap, interner, first, package);
+                return Err(registration_error(heap, interner, error));
+            }
             evaluated.len()
         };
         check_registration(heap, address, interface, actual)

@@ -2374,6 +2374,17 @@ fn dispatch_foreign(
                     })
                     .into());
                 }
+                // stats/src/complete_cases.c consumes the evaluated tail of
+                // .External's pairlist. The shared implementation forces each
+                // argument once, including promises cached by PACKAGE handling.
+                if registration.package == "stats"
+                    && registration.interface == "External"
+                    && registration.symbol == "compcases"
+                {
+                    let (_, data, _) =
+                        pairlist_parts(heap, args).expect("routine argument evaluated");
+                    return dataframe::complete_cases_builtin(heap, interner, data, caller_env);
+                }
                 if registration.package == "stats"
                     && registration.interface == "External"
                     && matches!(registration.symbol, "doD" | "deriv")

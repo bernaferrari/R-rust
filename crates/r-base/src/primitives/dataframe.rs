@@ -4421,131 +4421,198 @@ pub fn datamatrix_primitive(
     copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from)
 }
 
+// GNU stats/src/complete_cases.c first determines a common case count,
+// then scans values. A non-vector fails during the first pass, but an
+// unsupported vector (e.g. raw) fails only after every length agrees.
+#[derive(Default)]
+struct CaseExtent {
+    rows: Option<usize>,
+    scan_error: Option<EvalError>,
+}
+
+impl CaseExtent {
+    const MISMATCH: EvalError = EvalError::TypeError("not all arguments have the same length");
+
+    fn include(&mut self, n: usize) -> Result<(), EvalError> {
+        if self.rows.is_some_and(|len| len != n) {
+            return Err(Self::MISMATCH);
+        }
+        self.rows = Some(n);
+        Ok(())
+    }
+
+    fn empty_list(
+        &mut self,
+        heap: &Heap,
+        interner: &SymbolInterner,
+        id: ValueId,
+    ) -> Result<(), EvalError> {
+        // A bare list() contributes no count. A zero-column data frame
+        // still has row names, possibly stored as c(NA_integer_, -n).
+        let Some(rn) = get_attrib(heap, interner, id, "row.names") else {
+            return Ok(());
+        };
+        let compact = match heap.object(rn) {
+            Some(RObject::Integer(v)) if v.len() == 2 && v[0] == r_core::object::NA_INTEGER => {
+                Some(v[1].unsigned_abs() as usize)
+            }
+            _ => None,
+        };
+        let n = compact.unwrap_or_else(|| vector_length(heap, rn).unwrap_or(0));
+        if self.rows.is_none() || n == 0 {
+            return self.include(n);
+        }
+        // In the second-operand case GNU's compcases compares against
+        // INTEGER(u)[0] of the expanded names, not their length.
+        let first = if compact.is_some() {
+            Some(1)
+        } else {
+            heap.object(rn)
+                .and_then(|obj| r_core::altrep::int_elt(obj, 0))
+        };
+        let first = first
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or(Self::MISMATCH)?;
+        self.include(first)
+    }
+
+    fn column(
+        &mut self,
+        heap: &Heap,
+        interner: &SymbolInterner,
+        id: ValueId,
+        list_member: bool,
+    ) -> Result<(), EvalError> {
+        let invalid =
+            |kind: &str| EvalError::Condition(format!("invalid 'type' ({kind}) of argument"));
+        let Some(len) = heap.object(id).and_then(r_core::altrep::vector_len) else {
+            return Err(invalid(if list_member {
+                "unknown"
+            } else {
+                r_core::prim::type_name(heap, id)
+            }));
+        };
+        let rows = match get_attrib(heap, interner, id, "dim").and_then(|dim| heap.object(dim)) {
+            Some(RObject::Integer(dims)) if dims.len() == 2 => dims[0].max(0) as usize,
+            _ => len,
+        };
+        self.include(rows)?;
+        if len != 0
+            && !matches!(
+                heap.object(id),
+                Some(
+                    RObject::Integer(_)
+                        | RObject::Logical(_)
+                        | RObject::Real(_)
+                        | RObject::Complex(_)
+                        | RObject::String(_)
+                        | RObject::Altrep(_)
+                )
+            )
+        {
+            self.scan_error
+                .get_or_insert_with(|| invalid(r_core::prim::type_name(heap, id)));
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn complete_cases_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's arrangement: data frames and lists flatten to their
-    // columns, two-dimensional operands measure rows, anything
-    // else measures elements; row counts must all conform.
     let arity = raw_args(heap, args).len();
-    let operands = eval_args(heap, interner, args, caller_env, arity)?;
-    struct Measure {
-        row_count: usize,
-        columns: Vec<(ValueId, usize)>,
-    }
-    let mut measures = Vec::new();
-    for operand in &operands {
-        // NULL represents absent optional columns (e.g. weights in lsfit).
-        // It contributes no case count, unlike a zero-length atomic vector.
-        if *operand == ValueId::NIL {
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, arity, &roots)?;
+    let mut extent = CaseExtent::default();
+    for &id in &operands {
+        if id == ValueId::NIL {
             continue;
         }
-        let dims: Option<Vec<usize>> = match get_attrib(heap, interner, *operand, "dim") {
-            Some(d) => match heap.object(d) {
-                Some(RObject::Integer(dv)) if dv.len() == 2 => {
-                    Some(dv.iter().map(|x| (*x).max(0) as usize).collect())
-                }
-                _ => None,
-            },
-            None => None,
-        };
-        if let Some(dv) = dims {
-            measures.push(Measure {
-                row_count: dv[0],
-                columns: vec![(*operand, dv[1])],
-            });
-            continue;
-        }
-        match heap.object(*operand) {
+        match heap.object(id) {
+            Some(RObject::List(cols)) if cols.is_empty() => {
+                extent.empty_list(heap, interner, id)?
+            }
             Some(RObject::List(cols)) => {
-                let row_count = if cols.is_empty() {
-                    match get_attrib(heap, interner, *operand, "row.names") {
-                        // Automatic row names store c(NA, -n) compactly;
-                        // their vector length is metadata, not the frame's
-                        // row count. GNU's zero-column complete.cases
-                        // therefore still measures n rows.
-                        Some(rn) => match heap.object(rn) {
-                            Some(RObject::Integer(v))
-                                if v.len() == 2 && v[0] == r_core::object::NA_INTEGER =>
-                            {
-                                v[1].unsigned_abs() as usize
-                            }
-                            _ => vector_length(heap, rn).unwrap_or(0),
-                        },
-                        None => 0,
+                for (i, &col) in cols.iter().enumerate() {
+                    if i.is_multiple_of(4096) {
+                        heap.check_numerical_limits()?;
                     }
-                } else {
-                    vector_length(heap, cols[0]).unwrap_or(0)
-                };
-                let mut flat = Vec::new();
-                for col in cols {
-                    let n = vector_length(heap, *col).unwrap_or(0);
-                    if n != row_count && row_count != 0 {
-                        return Err(EvalError::Condition(
-                            "not all arguments have the same length".to_string(),
-                        )
-                        .into());
-                    }
-                    if matches!(heap.object(*col), Some(RObject::List(_))) {
-                        return Err(EvalError::Condition(
-                            "invalid type (list) for variable".to_string(),
-                        )
-                        .into());
-                    }
-                    flat.push((*col, 1));
+                    extent.column(heap, interner, col, true)?;
                 }
-                measures.push(Measure {
-                    row_count,
-                    columns: flat,
-                });
             }
-            Some(RObject::Real(_))
-            | Some(RObject::Integer(_))
-            | Some(RObject::Logical(_))
-            | Some(RObject::String(_))
-            | Some(RObject::Complex(_))
-            | Some(RObject::Raw(_)) => {
-                let n = vector_length(heap, *operand).unwrap_or(0);
-                measures.push(Measure {
-                    row_count: n,
-                    columns: vec![(*operand, 1)],
-                });
-            }
-            _ => {
-                return Err(
-                    EvalError::Condition("invalid type for complete.cases".to_string()).into(),
-                );
-            }
-        }
-    }
-    let len = measures
-        .first()
-        .ok_or(EvalError::TypeError(
-            "no input has determined the number of cases",
-        ))?
-        .row_count;
-    for m in &measures[1..] {
-        if m.row_count != len {
-            return Err(
-                EvalError::Condition("not all arguments have the same length".to_string()).into(),
-            );
-        }
-    }
-    heap.check_allocation(len, size_of::<i32>())?;
-    let mut out = vec![1i32; len];
-    for m in &measures {
-        for &(col_id, ncols) in &m.columns {
-            for (i, cell) in out.iter_mut().enumerate() {
-                if *cell != 1 {
-                    continue;
-                }
-                for col in 0..ncols {
-                    if element_is_na(heap, interner, col_id, col * len + i) {
-                        *cell = 0;
+            Some(RObject::Pairlist { .. }) => {
+                let mut tail = id;
+                for i in 0..heap.live_count() {
+                    if i.is_multiple_of(4096) {
+                        heap.check_numerical_limits()?;
+                    }
+                    let Some((car, cdr, _)) = pairlist_parts(heap, tail) else {
                         break;
+                    };
+                    extent.column(heap, interner, car, false)?;
+                    tail = cdr;
+                    if tail == ValueId::NIL {
+                        break;
+                    }
+                }
+                if tail != ValueId::NIL {
+                    return Err(EvalError::TypeError("invalid pairlist").into());
+                }
+                // The pinned GNU second pass also requests LENGTH on the
+                // pairlist itself, which is not a vector.
+                extent.scan_error.get_or_insert(EvalError::TypeError(
+                    "long vectors not supported yet: complete_cases.c:188",
+                ));
+            }
+            _ => extent.column(heap, interner, id, false)?,
+        }
+    }
+    let rows = extent.rows.ok_or(EvalError::TypeError(
+        "no input has determined the number of cases",
+    ))?;
+    if let Some(error) = extent.scan_error {
+        return Err(error.into());
+    }
+    heap.check_allocation(rows, size_of::<i32>())?;
+    heap.check_numerical_limits()?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(rows)
+        .map_err(|_| EvalError::TypeError("memory limit exceeded"))?;
+    out.resize(rows, 1i32);
+    if rows != 0 {
+        // Traverse each stored element exactly once. Matrix columns are
+        // contiguous, including matrices nested inside a list/data frame.
+        for id in operands {
+            let cols = match heap.object(id) {
+                Some(RObject::List(cols)) => cols.as_slice(),
+                _ if id == ValueId::NIL => continue,
+                _ => std::slice::from_ref(&id),
+            };
+            for &col in cols {
+                let Some(obj) = heap.object(col) else {
+                    continue;
+                };
+                let len = r_core::altrep::vector_len(obj).unwrap_or_default();
+                for i in 0..len {
+                    if i.is_multiple_of(16384) {
+                        heap.check_numerical_limits()?;
+                    }
+                    let missing = if matches!(obj, RObject::Altrep(_)) {
+                        r_core::altrep::real_elt(obj, i)
+                            .map(f64::is_nan)
+                            .or_else(|| {
+                                r_core::altrep::int_elt(obj, i)
+                                    .map(|x| x == r_core::object::NA_INTEGER)
+                            })
+                            .ok_or(EvalError::TypeError("invalid ALTREP representation"))?
+                    } else {
+                        element_is_na(heap, interner, col, i)
+                    };
+                    if missing {
+                        out[i % rows] = 0;
                     }
                 }
             }
