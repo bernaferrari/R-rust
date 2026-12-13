@@ -2027,8 +2027,52 @@ fn escape_literal_bytes_regex(bytes: &[u8]) -> String {
     out
 }
 
-fn mapped_index(mapped: &str, byte_pos: usize) -> usize {
-    mapped[..byte_pos].chars().count()
+/// One scalar in the mapped string represents one original byte. Captures
+/// can precede or follow the match (lookaround), so a forward-only cursor
+/// is insufficient. Store one count and a start-bit mask per 64 bytes.
+struct ByteOffsets {
+    blocks: Vec<(usize, u64)>,
+    _charge: WorkspaceCharge,
+}
+
+impl ByteOffsets {
+    fn new(heap: &mut Heap, mapped: &str, original_len: usize) -> Result<Self, EvalError> {
+        let count = if mapped.len() == original_len {
+            0 // ASCII offsets already coincide.
+        } else {
+            mapped.len().div_ceil(64)
+        };
+        let (mut blocks, charge) = workspace_vec(heap, count)?;
+        let mut before = 0;
+        for (index, chunk) in mapped.as_bytes().chunks(64).take(count).enumerate() {
+            if index.is_multiple_of(512) {
+                heap.check_numerical_limits()?;
+            }
+            let mut starts = 0u64;
+            for (bit, &byte) in chunk.iter().enumerate() {
+                if byte & 0xc0 != 0x80 {
+                    starts |= 1 << bit;
+                }
+            }
+            blocks.push((before, starts));
+            before += starts.count_ones() as usize;
+        }
+        Ok(Self {
+            blocks,
+            _charge: charge,
+        })
+    }
+
+    fn position(&self, offset: usize) -> usize {
+        if offset == 0 || self.blocks.is_empty() {
+            return offset;
+        }
+        // Look up the last byte of the prefix, including the case where
+        // the subject ends exactly on a block boundary.
+        let last = offset - 1;
+        let (before, starts) = self.blocks[last / 64];
+        before + (starts << (63 - last % 64)).count_ones() as usize
+    }
 }
 
 fn byte_snapshot(
@@ -2046,7 +2090,7 @@ fn expand_perl_replacement_bytes(
     heap: &mut Heap,
     replacement: &[u8],
     subject: &[u8],
-    mapped: &str,
+    offsets: &ByteOffsets,
     caps: &PerlCaptures<'_>,
     out: &mut ReplacementOutput,
 ) -> Result<(), EvalError> {
@@ -2068,8 +2112,8 @@ fn expand_perl_replacement_bytes(
             b'E' => mode = None,
             d @ b'1'..=b'9' => {
                 if let Some(group) = caps.get((d - b'0') as usize) {
-                    let start = mapped_index(mapped, group.start());
-                    let end = mapped_index(mapped, group.end());
+                    let start = offsets.position(group.start());
+                    let end = offsets.position(group.end());
                     let capture = &subject[start..end];
                     let start = out.bytes.len();
                     out.append(heap, capture)?;
@@ -2324,6 +2368,7 @@ fn regex_bytes_substitute(
             continue;
         }
         let (mapped, _mapped) = position_text(heap, interner, original, true)?;
+        let mut index = None;
         let mut result = ReplacementOutput::default();
         let mut copied = 0usize;
         let mut cursor = 0usize;
@@ -2335,20 +2380,23 @@ fn regex_bytes_substitute(
                 break;
             };
             let m = caps.get(0).unwrap();
-            let start = mapped_index(&mapped, m.start());
-            let end = mapped_index(&mapped, m.end());
-            if Some(end) != last_end {
+            if Some(m.end()) != last_end {
                 if replacement_missing {
                     missing = true;
                     break;
                 }
+                let offsets = match &index {
+                    Some(offsets) => offsets,
+                    None => index.insert(ByteOffsets::new(heap, &mapped, subject.len())?),
+                };
+                let start = offsets.position(m.start());
                 result.append(heap, &subject[copied..start])?;
                 match replacement_mode {
                     BytesReplacementMode::Perl => expand_perl_replacement_bytes(
                         heap,
                         &replacement,
                         &subject,
-                        &mapped,
+                        offsets,
                         &caps,
                         &mut result,
                     )?,
@@ -2366,8 +2414,8 @@ fn regex_bytes_substitute(
                             }
                             caps.get(group).map(|capture| {
                                 (
-                                    mapped_index(&mapped, capture.start()),
-                                    mapped_index(&mapped, capture.end()),
+                                    offsets.position(capture.start()),
+                                    offsets.position(capture.end()),
                                 )
                             })
                         });
@@ -2383,8 +2431,8 @@ fn regex_bytes_substitute(
                     // literal string; backslashes have no adjuster meaning.
                     BytesReplacementMode::Fixed => result.append(heap, &replacement)?,
                 }
-                copied = end;
-                last_end = Some(end);
+                copied = offsets.position(m.end());
+                last_end = Some(m.end());
                 if op == SUB_FN {
                     break;
                 }

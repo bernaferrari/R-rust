@@ -1539,12 +1539,15 @@ fn comparison_inner(
         }
     }
 
-    // Pairlists are not generic vectors, even when the other argument
-    // could coerce their contents to character. Check shape before warning.
-    if operands
-        .iter()
-        .any(|&v| matches!(heap.object(v), Some(RObject::Pairlist { .. })))
-    {
+    // GNU relop.c checks isVector after Ops dispatch and language
+    // conversion, before recycling, coercion or an empty-vector result.
+    if operands.iter().any(|&v| {
+        v != ValueId::NIL
+            && heap
+                .object(v)
+                .and_then(r_core::altrep::vector_len)
+                .is_none()
+    }) {
         let operator = dispatch::ops_generic_name(op);
         return Err(EvalError::Condition(format!(
             "comparison ({operator}) is possible only for atomic and list types"
@@ -1557,6 +1560,12 @@ fn comparison_inner(
     ) && dim_values(heap, a) != dim_values(heap, b)
     {
         return Err(EvalError::Condition("non-conformable arrays".to_owned()).into());
+    }
+    // GNU treats NULL as integer(0). In particular a raw operand
+    // requires no promotion when there are no elements to compare.
+    if operands.contains(&ValueId::NIL) {
+        let result = heap.alloc(RObject::Logical(Vec::new()));
+        return finalize_array_binary_result(heap, interner, operands[0], operands[1], result);
     }
     // GNU relop.c length-mismatch warning: whenever both operands are
     // non-empty and the longer length is not a multiple of the shorter,
@@ -1582,41 +1591,6 @@ fn comparison_inner(
         }
     }
 
-    // GNU's raw comparison exactly — byte vectors compare elementwise as
-    // unsigned integers across all six operators exactly as relop.c
-    // arranges, the usual recycling discipline applying.
-    if matches!(heap.object(operands[0]), Some(RObject::Raw(_)))
-        && matches!(heap.object(operands[1]), Some(RObject::Raw(_)))
-    {
-        let lefts = match heap.object(operands[0]) {
-            Some(RObject::Raw(v)) => v.clone(),
-            _ => Vec::new(),
-        };
-        let rights = match heap.object(operands[1]) {
-            Some(RObject::Raw(v)) => v.clone(),
-            _ => Vec::new(),
-        };
-        let len = lefts.len().max(rights.len());
-        if len == 0 || lefts.is_empty() || rights.is_empty() {
-            return Ok(heap.alloc(RObject::Logical(vec![])));
-        }
-        let out: Vec<i32> = (0..len)
-            .map(|i| {
-                let a = lefts[i % lefts.len()];
-                let b = rights[i % rights.len()];
-                let result = match op {
-                    LT => a < b,
-                    GT => a > b,
-                    LE => a <= b,
-                    GE => a >= b,
-                    EQ => a == b,
-                    _ => a != b,
-                };
-                result as i32
-            })
-            .collect();
-        return Ok(heap.alloc(RObject::Logical(out)));
-    }
     // GNU relop.c coerces a Raw operand up to the other operand's atomic type
     // (logical, integer, double, complex, or character) when only one side is Raw.
     let operands = {
@@ -1627,7 +1601,7 @@ fn comparison_inner(
                              other_id: ValueId|
          -> Option<ValueId> {
             let bytes = match heap.object(raw_id) {
-                Some(RObject::Raw(v)) => v.clone(),
+                Some(RObject::Raw(v)) => v,
                 _ => return None,
             };
             let coerced = match heap.object(other_id) {
@@ -1698,10 +1672,7 @@ fn comparison_inner(
     );
     let mut operands = operands;
     if !frame_involved && (left_list || right_list) {
-        if operands
-            .iter()
-            .any(|&v| v == ValueId::NIL || vector_length(heap, v) == Some(0))
-        {
+        if operands.iter().any(|&v| vector_length(heap, v) == Some(0)) {
             let result = heap.alloc(RObject::Logical(vec![]));
             return finalize_array_binary_result(heap, interner, original[0], original[1], result);
         }
@@ -1711,33 +1682,61 @@ fn comparison_inner(
             )));
         }
         let (list_idx, atom_idx) = if left_list { (0, 1) } else { (1, 0) };
+        let list = operands[list_idx];
         let coerced = match heap.object(operands[atom_idx]) {
-            Some(RObject::String(_)) => coerce_character(heap, interner, operands[list_idx])?,
-            _ if matches!(
-                heap.object(operands[list_idx]),
-                Some(RObject::Expression(_))
-            ) =>
-            {
-                let target = super::types::type_name(heap, operands[atom_idx]);
-                return Err(EvalError::Condition(format!(
-                    "'list' object cannot be coerced to type '{target}'"
-                ))
-                .into());
+            Some(RObject::String(_)) => coerce_character(heap, interner, list),
+            Some(RObject::Complex(_)) => coercion::coerce_complex(heap, interner, list, caller_env),
+            Some(RObject::Real(_)) => {
+                coercion::coerce_double(heap, interner, list, Some(caller_env))
             }
-            Some(RObject::Real(_)) | Some(RObject::Complex(_)) => {
-                coerce_real(heap, interner, operands[list_idx])?
-            }
-            Some(RObject::Integer(_)) => {
-                coerce_integer(heap, interner, operands[list_idx], caller_env)?
-            }
-            Some(RObject::Logical(_)) => coerce_logical(heap, interner, operands[list_idx])?,
+            Some(RObject::Integer(_)) => coerce_integer(heap, interner, list, caller_env),
+            Some(RObject::Logical(_)) => coerce_logical(heap, interner, list),
+            Some(RObject::Raw(_)) => coercion::coerce_raw(heap, interner, list, caller_env),
             _ => {
-                return Err(RSignal::Error(EvalError::TypeError(
-                    "comparison of these types is not implemented",
-                )));
+                return Err(
+                    EvalError::TypeError("comparison of these types is not implemented").into(),
+                );
             }
         };
-        operands[list_idx] = coerced;
+        // coerceVectorList signals error(), which inherits the closure
+        // call. Errors from relop.c itself use the operator's call.
+        operands[list_idx] = converted_roots.protect(coerced.inspect_err(|signal| {
+            if matches!(signal, RSignal::Error(_)) && heap.conditions.error_call == ValueId::NIL {
+                let call = r_core::apply::condition_call(heap, interner);
+                let call = if call == ValueId::NIL {
+                    ValueId::NO_CALL
+                } else {
+                    call
+                };
+                r_core::eval::set_error_call(heap, interner, call);
+            }
+        })?);
+    }
+    // A list compared with raw becomes a raw vector too.
+    if let (Some(RObject::Raw(lefts)), Some(RObject::Raw(rights))) =
+        (heap.object(operands[0]), heap.object(operands[1]))
+    {
+        let len = lefts.len().max(rights.len());
+        if lefts.is_empty() || rights.is_empty() {
+            return Ok(heap.alloc(RObject::Logical(vec![])));
+        }
+        heap.check_allocation(len, size_of::<i32>())?;
+        let out: Vec<i32> = (0..len)
+            .map(|i| {
+                let a = lefts[i % lefts.len()];
+                let b = rights[i % rights.len()];
+                let result = match op {
+                    LT => a < b,
+                    GT => a > b,
+                    LE => a <= b,
+                    GE => a >= b,
+                    EQ => a == b,
+                    _ => a != b,
+                };
+                result as i32
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Logical(out)));
     }
     // GNU's Ops.data.frame exactly: a frame measured against an atomic
     // vector answers the column-wise logical matrix — column j against

@@ -1,5 +1,6 @@
 //! Symmetric tridiagonal and general Schur eigenvalue solvers.
 
+mod general;
 mod symmetric;
 pub(crate) use symmetric::reflector as real_reflector;
 pub use symmetric::solve as symmetric_eigen;
@@ -62,12 +63,21 @@ pub fn eigen_general_primitive(
         });
         return decompose(heap, interner, a, only_values, true);
     }
-    let data = reals_of_value(heap, x)?;
+    let mut data = reals_of_value(heap, x)?;
     if data.len() != size {
         return Err(invalid_size().into());
     }
     if data.iter().any(|v| !v.is_finite()) {
         return Err(invalid_entry().into());
+    }
+    // DHSEQR selects its unblocked real double-shift kernel below
+    // this crossover. Eigenvector requests still require the full
+    // Schur vectors and back substitution supplied by faer.
+    if only_values && n <= general::CROSSOVER {
+        let values = general::solve(&mut data, n, || heap.check_numerical_limits())?
+            .ok_or_else(|| EvalError::Condition("eigen decomposition failed".to_string()))?;
+        drop(data);
+        return assemble(heap, interner, values, Vec::new(), false);
     }
     let a = faer::Mat::from_fn(n, n, |i, j| data[i + j * n]);
     decompose(heap, interner, a, only_values, false)
@@ -122,6 +132,18 @@ fn decompose<T: faer::traits::ComplexField<Real = f64>>(
             vectors.push(col);
         }
     }
+    assemble(heap, interner, values, vectors, complex_input)
+}
+
+fn assemble(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: Vec<(f64, f64)>,
+    vectors: Vec<Vec<(f64, f64)>>,
+    complex_input: bool,
+) -> EvalResult {
+    let n = values.len();
+    let only_values = vectors.is_empty();
     // Sort by decreasing modulus. Real conjugate pairs have a positive
     // imaginary member first. For complex inputs preserve the solver's ties.
     let mut order: Vec<usize> = (0..n).collect();

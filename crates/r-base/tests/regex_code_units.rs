@@ -85,3 +85,29 @@ fn pcre_empty_matches_resume_at_utf8_code_units_and_scalar_escapes_allow_blanks(
             stopifnot(grepl(p,"éA",perl=TRUE))
     "#).unwrap();
 }
+
+#[test]
+fn byte_mode_projects_captures_across_block_boundaries_and_lookaround() {
+    Session::new()
+        .eval_script(
+            r##"
+for (k in c(0L, 1L, 15L, 31L, 32L, 33L, 63L, 64L, 65L, 129L)) {
+    prefix <- strrep("a", k)
+    x <- paste0(prefix, "éxbéxb")
+    for (p in c("(?<=é)(x)(?=b)", "(x)", "(x)|(z)")) {
+        y <- gsub(p, "[\\1]", x, perl=TRUE, useBytes=TRUE)
+        stopifnot(identical(charToRaw(y), charToRaw(paste0(prefix, "é[x]bé[x]b"))))
+    }
+    z <- gsub("(?<=(é))x(?=(b))", "\\2\\1", x, perl=TRUE, useBytes=TRUE)
+    stopifnot(identical(charToRaw(z), charToRaw(paste0(prefix, "ébébébéb"))))
+}
+
+    for (k in c(16L, 32L, 64L, 257L)) {
+        x <- strrep("é", k)
+        stopifnot(identical(charToRaw(gsub("(é)", "[\\1]", x, perl=TRUE, useBytes=TRUE)),
+                            charToRaw(strrep("[é]", k))))
+    }
+"##,
+        )
+        .expect("byte-mode global matching preserves original bytes");
+}

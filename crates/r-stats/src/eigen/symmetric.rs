@@ -11,7 +11,7 @@ use crate::{
 const EPS: f64 = f64::EPSILON * 0.5;
 const TINY: f64 = f64::MIN_POSITIVE;
 
-fn hypot(x: f64, y: f64) -> f64 {
+pub(super) fn hypot(x: f64, y: f64) -> f64 {
     let w = x.abs().max(y.abs());
     let z = x.abs().min(y.abs());
     if z == 0.0 || w.is_infinite() {

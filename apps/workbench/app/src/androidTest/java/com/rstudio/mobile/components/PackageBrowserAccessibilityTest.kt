@@ -1,14 +1,17 @@
 package com.rstudio.mobile.components
 
 import android.view.KeyEvent
+import android.view.Window
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -17,6 +20,9 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.rport.uniffi.PackageInfo
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -26,7 +32,7 @@ import org.junit.runner.RunWith
 @Suppress("DEPRECATION")
 @RunWith(AndroidJUnit4::class)
 class PackageBrowserAccessibilityTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private fun pkg(name: String, title: String = "", removable: Boolean = true) = PackageInfo(
         name, "1.0", title, "", "MIT", "", "", "", false, "/packages/$name",
         if (removable) "/home/R/library" else "/bundled/library",
@@ -84,22 +90,57 @@ class PackageBrowserAccessibilityTest {
     }
 
     @Test fun keyboardTabCanReachAndActivateContextualLoad() {
-        val loads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val loads = CopyOnWriteArrayList<String>()
         compose.setContent { MaterialTheme { PackageBrowser(listOf(beta), emptySet(), {}, { loads += it }) } }
         val load = compose.onNodeWithContentDescription("Load beta")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        var reached = false
-        for (attempt in 0 until 12) {
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
-            compose.waitForIdle()
-            reached = try { load.assertIsFocused(); true } catch (_: AssertionError) { false }
-            if (reached) break
+        val activity = compose.activity
+        val window = compose.runOnIdle { activity.window }
+        compose.waitUntil(5000) { compose.runOnUiThread { window.decorView.hasWindowFocus() } }
+
+        // Compose can be idle while a Tab is still in the input pipeline.
+        // Observe dispatch after the real window handler returns so a stale
+        // focus snapshot cannot cause us to queue an extra Tab before Enter.
+        val dispatched = LinkedBlockingQueue<Pair<Int, Int>>()
+        val original = compose.runOnIdle { checkNotNull(window.callback) }
+        val observer = object : Window.Callback by original {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                val handled = original.dispatchKeyEvent(event)
+                if (event.keyCode == KeyEvent.KEYCODE_TAB || event.keyCode == KeyEvent.KEYCODE_ENTER) {
+                    dispatched.add(event.keyCode to event.action)
+                }
+                return handled
+            }
         }
-        assertTrue("Hardware Tab navigation must reach package Load", reached)
-        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
-        // InputDispatcher can deliver Enter after the first idle frame.
-        // Wait for delivery without injecting a second activation.
-        compose.waitUntil(5000) { loads.isNotEmpty() }
-        compose.runOnIdle { assertEquals(listOf("beta"), loads) }
+
+        fun press(key: Int) {
+            instrumentation.sendKeyDownUpSync(key)
+            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                assertEquals(
+                    "Window dispatch of ${KeyEvent.keyCodeToString(key)} action $action",
+                    key to action,
+                    dispatched.poll(5, TimeUnit.SECONDS),
+                )
+            }
+            compose.waitForIdle()
+        }
+
+        compose.runOnUiThread { window.callback = observer }
+        try {
+            for (attempt in 0 until 12) {
+                press(KeyEvent.KEYCODE_TAB)
+                if (isFocused().matches(load.fetchSemanticsNode())) break
+            }
+            load.assertIsFocused()
+            compose.runOnIdle { assertTrue("Tab must not activate Load", loads.isEmpty()) }
+            press(KeyEvent.KEYCODE_ENTER)
+            compose.waitUntil(5000) { loads.isNotEmpty() }
+            compose.runOnIdle {
+                assertEquals(listOf("beta"), loads)
+                assertTrue("Unexpected extra key events: $dispatched", dispatched.isEmpty())
+            }
+        } finally {
+            compose.runOnUiThread { window.callback = original }
+        }
     }
 }
