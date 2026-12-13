@@ -175,6 +175,19 @@ pub fn options_primitive(
                     heap.eval.primitive_call,
                 )?;
             }
+            if name == "matprod"
+                && let Some(RObject::String(v)) = heap.object(*value)
+                && v.first()
+                    .is_some_and(|&s| interner.string_text(s) == "default.simd")
+            {
+                conditions::signal_warning_with_call(
+                    heap,
+                    interner,
+                    "OpenMP SIMD is not supported in this build of R",
+                    caller_env,
+                    heap.eval.primitive_call,
+                )?;
+            }
             if name == "OutDec"
                 && let Some(RObject::String(values)) = heap.object(*value)
                 && values.len() == 1
@@ -205,6 +218,12 @@ pub fn options_primitive(
                     let old = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
                     (name, old)
                 } else {
+                    if name == "matprod"
+                        && value != ValueId::NIL
+                        && !matches!(heap.object(value),Some(RObject::String(v)) if v.first().is_some_and(|&s|matches!(interner.string_text(s),"default"|"internal"|"blas"|"default.simd")))
+                    {
+                        return Err(EvalError::Condition("invalid value for 'matprod'".into()));
+                    }
                     let value = checked_option_value(heap, &name, value)?;
                     if name == "nwarnings" {
                         heap.conditions.pending_warnings.clear();

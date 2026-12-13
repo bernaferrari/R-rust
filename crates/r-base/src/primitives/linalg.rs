@@ -191,7 +191,8 @@ pub(super) fn la_zgecon_internal(
     let lda = n;
     let anorm = crate::lapack::zlange(norm, n, n, &vals, lda.max(1));
     let mut lu = vals;
-    let (info, _pivots) = crate::lapack::zgetrf(n, n, &mut lu, lda);
+    let (info, _pivots) =
+        crate::lapack::zgetrf(n, n, &mut lu, lda, || heap.check_numerical_limits())?;
     if info < 0 {
         return Err(RSignal::Error(EvalError::Condition(format!(
             "error code {info} from Lapack routine 'zgetrf()'"
@@ -363,368 +364,351 @@ pub(super) fn la_ztrcon_internal(
     Ok(heap.alloc(RObject::Real(vec![rcond])))
 }
 
-/// GNU's solve exactly as Lapack dgesv arranges: LU factorization with
-/// partial pivoting in dgetf2's operation order, then dgetrs's forward
-/// and backward triangular passes. solve(a) inverts through the identity
-/// exactly as GNU; vector right-hand sides return vectors exactly as
-/// GNU's shape discipline.
+// src/modules/lapack/Lapack.c: La_solve and La_solve_cmplx. Validate
+// both shapes before allocating an inverse or factoring a singular system.
+struct SolveShape {
+    n: usize,
+    p: usize,
+    matrix: bool,
+    complex: bool,
+}
+
+impl SolveShape {
+    fn new(
+        heap: &Heap,
+        interner: &SymbolInterner,
+        a: ValueId,
+        b: Option<ValueId>,
+    ) -> Result<Self, EvalError> {
+        let complex = matches!(heap.object(a), Some(RObject::Complex(_)))
+            || b.is_some_and(|id| matches!(heap.object(id), Some(RObject::Complex(_))));
+        if !complex
+            && !matches!(
+                r_core::prim::type_name(heap, a),
+                "double" | "integer" | "logical"
+            )
+        {
+            return Err(EvalError::TypeError("'a' must be a numeric matrix"));
+        }
+        let len = vector_length(heap, a).unwrap_or(0);
+        let (n, m) = la_matrix_dims(heap, interner, a).unwrap_or((len, 1));
+        if n == 0 {
+            return Err(EvalError::TypeError("'a' is 0-diml"));
+        }
+        if n != m {
+            return Err(EvalError::Condition(format!(
+                "'a' ({n} x {m}) must be square"
+            )));
+        }
+        if n.checked_mul(n) != Some(len) || n > i32::MAX as usize {
+            return Err(EvalError::TypeError("invalid dimensions for 'a'"));
+        }
+        let (p, matrix) = if let Some(b) = b {
+            let dims = la_matrix_dims(heap, interner, b);
+            let blen = vector_length(heap, b).unwrap_or(0);
+            let (rows, cols) = dims.unwrap_or((blen, 1));
+            if cols == 0 {
+                return Err(EvalError::TypeError("no right-hand side in 'b'"));
+            }
+            if rows != n {
+                return Err(EvalError::Condition(format!(
+                    "'b' ({rows} x {cols}) must be compatible with 'a' ({n} x {n})"
+                )));
+            }
+            if rows.checked_mul(cols) != Some(blen) || cols > i32::MAX as usize {
+                return Err(EvalError::TypeError("invalid dimensions for 'b'"));
+            }
+            (cols, dims.is_some())
+        } else {
+            (n, true)
+        };
+        Ok(Self {
+            n,
+            p,
+            matrix,
+            complex,
+        })
+    }
+
+    fn admit(&self, heap: &Heap) -> Result<(), EvalError> {
+        let Self { n, p, complex, .. } = *self;
+        // LU + pivots, the in-place RHS, and the condition estimator's
+        // two vectors, column sums and (real only) sign vector. Complex
+        // copy-out converts C64 to RComplex after the factors are dropped.
+        let width = if complex {
+            size_of::<crate::lapack::C64>()
+        } else {
+            size_of::<f64>()
+        };
+        let workspace = size_of::<usize>()
+            + 2 * width
+            + 2 * size_of::<f64>()
+            + if complex { 0 } else { size_of::<i32>() };
+        let lu = n.saturating_mul(n).saturating_mul(width);
+        let rhs = n.saturating_mul(p).saturating_mul(width);
+        let extra = lu.saturating_add(n.saturating_mul(workspace));
+        heap.check_allocation(
+            rhs.saturating_add(if complex { extra.max(rhs) } else { extra }),
+            1,
+        )?;
+        heap.check_numerical_limits()
+    }
+
+    fn attach(
+        &self,
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        result: ValueId,
+        a: ValueId,
+        b: Option<ValueId>,
+    ) {
+        let labels = |id, index: usize| {
+            let dimnames = get_attrib(heap, interner, id, "dimnames")?;
+            let RObject::List(names) = heap.object(dimnames)? else {
+                return None;
+            };
+            names
+                .get(index)
+                .copied()
+                .filter(|&value| value != ValueId::NIL)
+        };
+        let rows = labels(a, 1);
+        let cols = match b {
+            Some(id) => labels(id, 1),
+            None if get_attrib(heap, interner, a, "dim").is_none() => {
+                get_attrib(heap, interner, a, "names")
+            }
+            None => labels(a, 0),
+        };
+        // This is a fresh answer. Install attributes without duplicating
+        // the entire solution for each dim/dimnames assignment.
+        if self.matrix {
+            let dim = heap.alloc(RObject::Integer(vec![self.n as i32, self.p as i32]));
+            arithmetic::install_attribute_in_place(heap, interner, result, "dim", dim);
+            // GNU's complex bridge requires both dimnames components.
+            let keep_labels = if self.complex {
+                rows.is_some() && cols.is_some()
+            } else {
+                rows.is_some() || cols.is_some()
+            };
+            if keep_labels {
+                let names = heap.alloc(RObject::List(vec![
+                    rows.unwrap_or(ValueId::NIL),
+                    cols.unwrap_or(ValueId::NIL),
+                ]));
+                arithmetic::install_attribute_in_place(heap, interner, result, "dimnames", names);
+            }
+        } else if let Some(names) = rows {
+            arithmetic::install_attribute_in_place(heap, interner, result, "names", names);
+        }
+    }
+}
+
+fn check_solve_info(info: i32, routine: &str) -> Result<(), EvalError> {
+    if info > 0 {
+        return Err(EvalError::Condition(format!(
+            "Lapack routine {routine}: system is exactly singular: U[{info},{info}] = 0"
+        )));
+    }
+    if info < 0 {
+        return Err(EvalError::Condition(format!(
+            "argument {} of Lapack routine {routine} had invalid value",
+            -info
+        )));
+    }
+    Ok(())
+}
+
+fn check_solve_condition(rcond: f64, tol: f64) -> Result<(), EvalError> {
+    if rcond < tol {
+        let text = r_core::graphics::axis_scales::c_format_g(rcond);
+        return Err(EvalError::Condition(format!(
+            "system is computationally singular: reciprocal condition number = {text}"
+        )));
+    }
+    Ok(())
+}
+
+fn solve_identity<T: Copy>(n: usize, zero: T, one: T) -> Vec<T> {
+    let mut values = vec![zero; n * n];
+    for i in 0..n {
+        values[i * n + i] = one;
+    }
+    values
+}
+
+fn solve_columns<T>(
+    heap: &Heap,
+    pivots: &[usize],
+    rhs: &mut [T],
+    mut triangular: impl FnMut(crate::lapack::Uplo, crate::lapack::Diag, &mut [T]),
+) -> Result<(), EvalError> {
+    use crate::lapack::{Diag, Uplo};
+    for column in rhs.chunks_exact_mut(pivots.len()) {
+        heap.check_numerical_limits()?;
+        for (j, &pivot) in pivots.iter().enumerate() {
+            column.swap(j, pivot);
+        }
+        triangular(Uplo::Lower, Diag::Unit, column);
+        triangular(Uplo::Upper, Diag::NonUnit, column);
+    }
+    Ok(())
+}
+
+fn solve_real(
+    heap: &Heap,
+    a: ValueId,
+    b: Option<ValueId>,
+    n: usize,
+    tol: f64,
+) -> Result<RObject, EvalError> {
+    use crate::lapack::{Trans, dgecon, dgetrf, dlange, dtrsv};
+    let mut lu = reals_of_value(heap, a)?;
+    let mut rhs = if let Some(b) = b {
+        reals_of_value(heap, b)?
+    } else {
+        solve_identity(n, 0., 1.)
+    };
+    let (info, pivots) = dgetrf(n, n, &mut lu, n, || heap.check_numerical_limits())?;
+    check_solve_info(info, "dgesv")?;
+    solve_columns(heap, &pivots, &mut rhs, |uplo, diag, column| {
+        dtrsv(uplo, Trans::None, diag, n, &lu, n, column)
+    })?;
+    // LAPACK 3.11 and later must not run xGECON on non-finite factors.
+    // GNU factors a coerced A in place, but copies an already-double A.
+    if tol > 0. && lu.iter().all(|x| x.is_finite()) {
+        heap.check_numerical_limits()?;
+        let original = match heap.object(a) {
+            Some(RObject::Real(x)) => x,
+            _ => &lu,
+        };
+        let norm = dlange('O', n, n, original, n);
+        check_solve_condition(dgecon(true, n, &lu, n, norm).0, tol)?;
+    }
+    Ok(RObject::Real(rhs))
+}
+
+fn solve_complex(
+    heap: &Heap,
+    a: ValueId,
+    b: Option<ValueId>,
+    n: usize,
+    tol: f64,
+) -> Result<RObject, EvalError> {
+    use crate::lapack::{C64, Trans, zgecon, zgetrf, zlange, ztrsv};
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+    let values = |id| -> Result<Vec<C64>, EvalError> {
+        Ok(match heap.object(id) {
+            Some(RObject::Complex(v)) => v.iter().map(|z| C64 { r: z.r, i: z.i }).collect(),
+            Some(RObject::Real(v)) => v.iter().map(|&r| C64 { r, i: 0. }).collect(),
+            Some(RObject::Integer(v) | RObject::Logical(v)) => v
+                .iter()
+                .map(|&x| C64 {
+                    r: if x == NA_INTEGER {
+                        f64::from_bits(NA_REAL_BITS)
+                    } else {
+                        f64::from(x)
+                    },
+                    i: 0.,
+                })
+                .collect(),
+            _ => return Err(EvalError::TypeError("numeric argument expected")),
+        })
+    };
+    let mut lu = values(a)?;
+    let mut rhs = if let Some(b) = b {
+        values(b)?
+    } else {
+        solve_identity(n, C64::ZERO, C64::ONE)
+    };
+    let original_norm = (tol > 0. && matches!(heap.object(a), Some(RObject::Complex(_))))
+        .then(|| zlange('O', n, n, &lu, n));
+    let (info, pivots) = zgetrf(n, n, &mut lu, n, || heap.check_numerical_limits())?;
+    check_solve_info(info, "zgesv")?;
+    solve_columns(heap, &pivots, &mut rhs, |uplo, diag, column| {
+        ztrsv(uplo, Trans::None, diag, n, &lu, n, column)
+    })?;
+    if tol > 0. && lu.iter().all(|z| z.r.is_finite() && z.i.is_finite()) {
+        heap.check_numerical_limits()?;
+        let norm = original_norm.unwrap_or_else(|| zlange('O', n, n, &lu, n));
+        check_solve_condition(zgecon(true, n, &lu, n, norm).0, tol)?;
+    }
+    drop(lu);
+    drop(pivots);
+    Ok(RObject::Complex(
+        rhs.into_iter()
+            .map(|z| RComplex { r: z.r, i: z.i })
+            .collect(),
+    ))
+}
+
 pub fn solve_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's formals exactly — a, b, tol binding by tag or position
-    // exactly as the closure's matching arranges; the raw positional
-    // scan misread a tagged tol as the right-hand side.
-    let slots = eval_matched_args(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &["a", "b", "tol", "LINPACK"],
-    )?;
-    let mut positional: Vec<ValueId> = Vec::new();
-    for slot in slots.iter().take(3) {
-        match slot {
-            Some(v) => positional.push(*v),
-            None => break,
+    let roots = heap.eval.eval_roots.frame();
+    let mut slots =
+        r_core::prim::match_raw_args(heap, interner, args, &["a", "b", "tol", "LINPACK", "..."])?;
+    if slots[3].is_some_and(|v| v != ValueId::MISSING) {
+        return Err(
+            EvalError::TypeError("the LINPACK argument has been defunct since R 3.1.0").into(),
+        );
+    }
+    for slot in slots.iter_mut().take(3) {
+        if let Some(expr) = slot.filter(|&id| id != ValueId::MISSING) {
+            let value = eval(heap, interner, expr, caller_env)?;
+            let value = roots.protect(force_if_promise(heap, interner, value)?);
+            *slot = Some(value);
+        } else {
+            *slot = None;
         }
     }
-    if positional.is_empty() {
-        return Err(EvalError::TypeError("solve requires a matrix").into());
-    }
-    let a_val = positional[0];
-    let a_dims: Vec<usize> = match get_attrib(heap, interner, a_val, "dim") {
-        Some(d) => match heap.object(d) {
-            Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
-            Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
-            _ => Vec::new(),
-        },
-        // solve.default calls as.matrix(a), turning a vector into a column.
-        None => vec![vector_length(heap, a_val).unwrap_or(0), 1],
+    let a = slots[0].ok_or(EvalError::TypeError(
+        "argument \"a\" is missing, with no default",
+    ))?;
+    let b = slots[1];
+    let tol = slots[2].map_or(f64::EPSILON, |id| {
+        r_core::prim::first_real(heap, id).unwrap_or(f64::NAN)
+    });
+    // Reject incompatible compact sequences using their length metadata.
+    // Materialization may consume the remaining budget even for valid shapes.
+    let shape = SolveShape::new(heap, interner, a, b)?;
+    shape.admit(heap)?;
+    let coerce = |heap: &mut Heap, interner: &mut SymbolInterner, id| -> EvalResult {
+        let id = r_core::prim::materialize_operand(heap, id)?;
+        if matches!(
+            heap.object(id),
+            Some(
+                RObject::Real(_) | RObject::Integer(_) | RObject::Logical(_) | RObject::Complex(_)
+            )
+        ) {
+            Ok(id)
+        } else if shape.complex {
+            coercion::coerce_complex(heap, interner, id, caller_env)
+        } else {
+            coercion::coerce_double(heap, interner, id, Some(caller_env))
+        }
     };
-    if a_dims.len() != 2 || a_dims[0] != a_dims[1] {
-        return Err(EvalError::Condition("solve requires a square matrix".to_string()).into());
-    }
-    let n = a_dims[0];
-    let a_vals = reals_of_value(heap, a_val).map_err(RSignal::from)?;
-    // Column-major working copy exactly as Lapack's storage.
-    let mut lu: Vec<f64> = (0..n * n)
-        .map(|idx| a_vals.get(idx).copied().unwrap_or(0.0))
-        .collect();
-    let mut pivots = vec![0usize; n];
-    // dgetf2 exactly: column by column, pivot on the maximum magnitude
-    // at or below the diagonal, scale below, rank-one update trailing.
-    let mut singular = false;
-    let mut singular_index = 0usize;
-    for j in 0..n {
-        let mut piv = j;
-        let mut best = lu[j * n + j].abs();
-        for i in (j + 1)..n {
-            let mag = lu[j * n + i].abs();
-            if mag > best {
-                best = mag;
-                piv = i;
-            }
-        }
-        pivots[j] = piv;
-        if lu[j * n + piv] == 0.0 && !singular {
-            singular = true;
-            singular_index = j;
-        }
-        if piv != j {
-            for col in 0..n {
-                lu.swap(col * n + j, col * n + piv);
-            }
-        }
-        if lu[j * n + j] != 0.0 && j + 1 < n {
-            let inv = 1.0 / lu[j * n + j];
-            for i in (j + 1)..n {
-                lu[j * n + i] *= inv;
-            }
-            for col in (j + 1)..n {
-                for i in (j + 1)..n {
-                    lu[col * n + i] -= lu[j * n + i] * lu[col * n + j];
-                }
-            }
-        }
-    }
-    if singular {
-        return Err(EvalError::Condition(format!(
-            "Lapack routine dgesv: system is exactly singular: U[{},{}] = 0",
-            singular_index + 1,
-            singular_index + 1
-        ))
-        .into());
-    }
-    // GNU's La_solve conditioning exactly: with tol positive the LU
-    // factorization feeds a reciprocal condition estimate — rcond below
-    // tol is the computationally-singular error before any solve runs.
-    let tol = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(2.220446049250313e-16);
-    if tol > 0.0 {
-        // dlange's 1-norm of the original exactly — the maximum column
-        // sum of magnitudes.
-        let anorm: f64 = (0..n)
-            .map(|col| {
-                (0..n)
-                    .map(|row| a_vals.get(col * n + row).copied().unwrap_or(0.0).abs())
-                    .sum::<f64>()
-            })
-            .fold(0.0, f64::max);
-        // The 1-norm inverse estimate exactly as dgecon's dlacn2 —
-        // Hager/Higham's reverse-communication iteration solving A and
-        // A-transpose systems against the existing factorization. O(n)
-        // workspace, O(n^2) per iteration: no inverse materializes.
-        // lu_solve applies the pivots, unit-forward L, backward U
-        // exactly as dgetrs; lu_solve_transpose runs U-transpose
-        // forward, L-transpose backward, and the inverse pivot order.
-        let lu_solve = |x: &mut [f64]| {
-            for (j, &pivot) in pivots.iter().enumerate().take(n) {
-                if pivot != j {
-                    x.swap(j, pivot);
-                }
-            }
-            for j in 0..n {
-                if x[j] != 0.0 {
-                    for i in (j + 1)..n {
-                        x[i] -= lu[j * n + i] * x[j];
-                    }
-                }
-            }
-            for j in (0..n).rev() {
-                x[j] /= lu[j * n + j];
-                if j > 0 && x[j] != 0.0 {
-                    for i in 0..j {
-                        x[i] -= lu[j * n + i] * x[j];
-                    }
-                }
-            }
-        };
-        let lu_solve_transpose = |x: &mut [f64]| {
-            // U-transpose is lower triangular with the U diagonal.
-            for i in 0..n {
-                let mut acc = x[i];
-                for j in 0..i {
-                    acc -= lu[i * n + j] * x[j];
-                }
-                x[i] = acc / lu[i * n + i];
-            }
-            // L-transpose is unit upper triangular.
-            for i in (0..n).rev() {
-                let mut acc = x[i];
-                for j in (i + 1)..n {
-                    acc -= lu[i * n + j] * x[j];
-                }
-                x[i] = acc;
-            }
-            // The inverse permutation applies the interchanges in
-            // reverse exactly as P-transpose arranges.
-            for j in (0..n).rev() {
-                if pivots[j] != j {
-                    x.swap(j, pivots[j]);
-                }
-            }
-        };
-        let invnorm: f64 = {
-            let scale = 1.0 / n as f64;
-            let mut x = vec![scale; n];
-            let mut est = 0.0f64;
-            let mut last_j: Option<usize> = None;
-            for _ in 0..5 {
-                let mut y = x.clone();
-                lu_solve(&mut y);
-                let gamma: f64 = y.iter().map(|v| v.abs()).sum();
-                let sign: Vec<f64> = y
-                    .iter()
-                    .map(|v| if *v < 0.0 { -1.0 } else { 1.0 })
-                    .collect();
-                let mut z = sign;
-                lu_solve_transpose(&mut z);
-                let (j, zmax) = z
-                    .iter()
-                    .enumerate()
-                    .fold((0usize, 0.0f64), |(bi, bv), (i, v)| {
-                        if v.abs() > bv { (i, v.abs()) } else { (bi, bv) }
-                    });
-                let ztx: f64 = z.iter().zip(x.iter()).map(|(a, b)| a * b).sum();
-                // The argmax test exactly as Higham's convergence check —
-                // no gain beyond the current combination ends the walk,
-                // and a repeated argmax index stops the cycling.
-                if zmax <= ztx || last_j == Some(j) {
-                    est = gamma;
-                    break;
-                }
-                est = gamma;
-                last_j = Some(j);
-                x = vec![0.0; n];
-                x[j] = 1.0;
-            }
-            // The alternating-vector final bound exactly as dlacn2's
-            // epilogue — the scaled harmonic sign pattern catches the
-            // estimate the sign walk misses.
-            let mut alt: Vec<f64> = (0..n)
-                .map(|i| {
-                    let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-                    sign * (1.0 + i as f64 / (n.saturating_sub(1).max(1)) as f64)
-                })
-                .collect();
-            lu_solve(&mut alt);
-            let alt_norm: f64 = alt.iter().map(|v| v.abs()).sum();
-            let alt_est = 2.0 * alt_norm / (3.0 * n as f64);
-            est.max(alt_est)
-        };
-        let rcond = if anorm > 0.0 && invnorm > 0.0 {
-            1.0 / (anorm * invnorm)
-        } else {
-            0.0
-        };
-        if rcond < tol {
-            // GNU's %g exactly: six significant digits, scientific below
-            // 1e-4, trailing zeros stripped.
-            let abs = rcond.abs();
-            let exp = if abs == 0.0 {
-                0
-            } else {
-                abs.log10().floor() as i32
-            };
-            let text = if !(-4..6).contains(&exp) {
-                let raw = format!("{:.5e}", rcond);
-                match raw.split_once('e') {
-                    Some((mant, ex)) => {
-                        let mant = mant.trim_end_matches('0').trim_end_matches('.');
-                        let ex_num: i32 = ex.parse().unwrap_or(0);
-                        format!("{mant}e{ex_num:+03}")
-                    }
-                    None => raw,
-                }
-            } else {
-                let decimals = (5 - exp).max(0) as usize;
-                let raw = format!("{:.*}", decimals, rcond);
-                raw.trim_end_matches('0').trim_end_matches('.').to_string()
-            };
-            return Err(EvalError::Condition(format!(
-                "system is computationally singular: reciprocal condition number = {text}"
-            ))
-            .into());
-        }
-    }
-    // The right-hand side: matrix or vector exactly as GNU, the inverse
-    // form solving against the identity when b is missing.
-    let (b_vals, ncols, b_was_matrix) = if let Some(b_val) = slots[1] {
-        let b_is_matrix = get_attrib(heap, interner, b_val, "dim").is_some();
-        let b_dims: Vec<usize> = match get_attrib(heap, interner, b_val, "dim") {
-            Some(d) => match heap.object(d) {
-                Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
-                Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
-        let vals = reals_of_value(heap, b_val).map_err(RSignal::from)?;
-        let cols = if b_is_matrix {
-            *b_dims.get(1).unwrap_or(&1)
-        } else {
-            1
-        };
-        (vals, cols, b_is_matrix)
-    } else {
-        let mut ident = vec![0.0f64; n * n];
-        for i in 0..n {
-            ident[i * n + i] = 1.0;
-        }
-        (ident, n, true)
-    };
-    // dgetrs exactly: apply the pivot interchanges, unit-forward then
-    // backward triangular passes per column.
-    let mut out = vec![0.0f64; n * ncols];
-    for col in 0..ncols {
-        let mut x: Vec<f64> = (0..n)
-            .map(|i| b_vals.get(col * n + i).copied().unwrap_or(0.0))
-            .collect();
-        #[allow(clippy::needless_range_loop)] // index arithmetic is the algorithm
-        for j in 0..n {
-            if pivots[j] != j {
-                x.swap(j, pivots[j]);
-            }
-        }
-        for j in 0..n {
-            if x[j] != 0.0 {
-                for i in (j + 1)..n {
-                    x[i] -= lu[j * n + i] * x[j];
-                }
-            }
-        }
-        for j in (0..n).rev() {
-            x[j] /= lu[j * n + j];
-            if j > 0 && x[j] != 0.0 {
-                for i in 0..j {
-                    x[i] -= lu[j * n + i] * x[j];
-                }
-            }
-        }
-        for i in 0..n {
-            out[col * n + i] = x[i];
-        }
-    }
-    let result = heap.alloc(RObject::Real(out));
-    if b_was_matrix {
-        let dim_vec = heap.alloc(RObject::Integer(vec![n as i32, ncols as i32]));
-        let result =
-            copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
-        // GNU's dimnames lattice exactly — the inverse reads rows from
-        // a's column names and columns from a's row names; the right-hand
-        // side form keeps a's column names on rows and b's column names
-        // on columns, absent pieces staying NULL exactly as GNU arranges.
-        let a_dn = get_attrib(heap, interner, a_val, "dimnames");
-        let row_names = a_dn.and_then(|dn| match heap.object(dn) {
-            Some(RObject::List(items)) => {
-                items.get(1).copied().filter(|value| *value != ValueId::NIL)
-            }
-            _ => None,
-        });
-        let col_names = if positional.len() > 1 || slots[1].is_some() {
-            let b_val = slots[1].unwrap_or(ValueId::NIL);
-            get_attrib(heap, interner, b_val, "dimnames").and_then(|dn| match heap.object(dn) {
-                Some(RObject::List(items)) => {
-                    items.get(1).copied().filter(|value| *value != ValueId::NIL)
-                }
-                _ => None,
-            })
-        } else if get_attrib(heap, interner, a_val, "dim").is_none() {
-            get_attrib(heap, interner, a_val, "names")
-        } else {
-            a_dn.and_then(|dn| match heap.object(dn) {
-                Some(RObject::List(items)) => items
-                    .first()
-                    .copied()
-                    .filter(|value| *value != ValueId::NIL),
-                _ => None,
-            })
-        };
-        if row_names.is_some() || col_names.is_some() {
-            let nil_row = row_names.unwrap_or(ValueId::NIL);
-            let nil_col = col_names.unwrap_or(ValueId::NIL);
-            let dn_list = heap.alloc(RObject::List(vec![nil_row, nil_col]));
-            return copy_with_attrib(heap, interner, result, "dimnames", dn_list)
-                .map_err(RSignal::from);
-        }
-        return Ok(result);
-    }
-    // Vector right-hand sides answer a vector named by a's column names,
-    // again only when that component itself is non-NULL exactly as
-    // La_solve's `if (!isNull(Adn))` / `VECTOR_ELT(Adn, 1)` lattice arranges.
-    if let Some(colnames) = get_attrib(heap, interner, a_val, "dimnames").and_then(|dn| match heap
-        .object(dn)
+    let lhs = roots.protect(coerce(heap, interner, a)?);
+    let rhs = b
+        .map(|id| coerce(heap, interner, id).map(|value| roots.protect(value)))
+        .transpose()?;
+    // Coercion can itself invoke warning handlers.
+    if vector_length(heap, lhs) != Some(shape.n * shape.n)
+        || rhs.is_some_and(|id| vector_length(heap, id) != Some(shape.n * shape.p))
     {
-        Some(RObject::List(items)) => items.get(1).copied().filter(|value| *value != ValueId::NIL),
-        _ => None,
-    }) {
-        return copy_with_attrib(heap, interner, result, "names", colnames).map_err(RSignal::from);
+        return Err(EvalError::TypeError("invalid dimensions after coercion").into());
     }
+    shape.admit(heap)?;
+    let answer = if shape.complex {
+        solve_complex(heap, lhs, rhs, shape.n, tol)?
+    } else {
+        solve_real(heap, lhs, rhs, shape.n, tol)?
+    };
+    let result = roots.protect(heap.alloc(answer));
+    shape.attach(heap, interner, result, a, b);
     Ok(result)
 }
 

@@ -118,18 +118,13 @@ def parse_init(path: Path) -> dict[str, list[tuple[str, int]]]:
         clean = "\n".join(lines)
         entries: list[tuple[str, int]] = []
 
-        def direct_entry(match: re.Match[str]) -> str:
-            entries.append((match.group(1), int(match.group(2))))
-            return "\n"
-
-        clean = re.sub(
-            r"\{\s*\"([^\"]+)\"\s*,\s*\(DL_FUNC\)\s*[^,}]+,\s*(-?\d+)\s*\}\s*,?",
-            direct_entry,
-            clean,
-        )
-
-        def macro_entry(match: re.Match[str]) -> str:
-            macro, symbol, explicit_arity = match.group(1), match.group(2), match.group(3)
+        # Direct records and macro calls can be interleaved. Consume them
+        # in source order, as exposed by getDLLRegisteredRoutines().
+        def entry(match: re.Match[str]) -> str:
+            direct, arity_text, macro, symbol, explicit_arity = match.groups()
+            if direct is not None:
+                entries.append((direct, int(arity_text)))
+                return "\n"
             if explicit_arity is not None:
                 arity = int(explicit_arity)
             elif macro in macro_arities:
@@ -144,8 +139,9 @@ def parse_init(path: Path) -> dict[str, list[tuple[str, int]]]:
             return "\n"
 
         clean = re.sub(
+            r'\{\s*"([^"]+)"\s*,\s*\(DL_FUNC\)\s*[^,}]+,\s*(-?\d+)\s*\}\s*,?|'
             r"\b([A-Z][A-Z0-9_]*)\s*\(\s*([A-Za-z_]\w*)\s*(?:,\s*(-?\d+)\s*)?\)\s*,?",
-            macro_entry,
+            entry,
             clean,
         )
         leftovers = " ".join(

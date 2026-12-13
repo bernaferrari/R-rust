@@ -6,7 +6,9 @@ use crate::unicode_case::{mapped_range_contains, simple_lowercase, simple_upperc
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Classes {
     names: u16,
-    pub(crate) ignore_case: bool,
+    pub(super) folded_literal: bool,
+    ignore_case: bool,
+    named_ignore_case: bool,
     single_byte: bool,
 }
 
@@ -59,7 +61,7 @@ impl Classes {
         if self.names != 0
             && (!self.single_byte || u32::from(ch) <= 255)
             && (self.named(ch)
-                || self.ignore_case
+                || self.named_ignore_case
                     && (self.named(simple_lowercase(ch)) || self.named(simple_uppercase(ch))))
         {
             return true;
@@ -75,7 +77,12 @@ impl Classes {
 }
 
 impl super::Node {
-    pub(crate) fn configure_classes(&mut self, ignore_case: bool, single_byte: bool) {
+    pub(crate) fn configure_classes(
+        &mut self,
+        ignore_case: bool,
+        single_byte: bool,
+        wide_named_case: Option<bool>,
+    ) {
         use super::Node;
         match self {
             Node::Char(c) if ignore_case => {
@@ -87,6 +94,7 @@ impl super::Node {
                         negate: false,
                         classes: Classes {
                             ignore_case: true,
+                            folded_literal: true,
                             ..Classes::default()
                         },
                         ranges: vec![],
@@ -95,18 +103,19 @@ impl super::Node {
                 }
             }
             Node::Class { classes, .. } => {
+                // TRE expands narrow named classes while parsing. Wide
+                // named classes are tested at match time with the original
+                // REG_ICASE, independently of scoped literal/range folding.
+                classes.named_ignore_case = classes.names != 0
+                    && if single_byte {
+                        ignore_case
+                    } else {
+                        wide_named_case.unwrap_or(ignore_case)
+                    };
                 classes.ignore_case = ignore_case;
                 classes.single_byte = single_byte && classes.names != 0;
             }
-            Node::Star(inner, _)
-            | Node::Plus(inner, _)
-            | Node::Opt(inner)
-            | Node::Group(inner, _)
-            | Node::Repeat(inner, ..) => inner.configure_classes(ignore_case, single_byte),
-            Node::Concat(nodes) | Node::Alt(nodes) => nodes
-                .iter_mut()
-                .for_each(|node| node.configure_classes(ignore_case, single_byte)),
-            Node::Anchor(_) | Node::Any | Node::Char(_) => {}
+            _ => {}
         }
     }
 }

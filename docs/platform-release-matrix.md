@@ -4,31 +4,27 @@ This repository tracks the release gaps with executable checks instead of prose-
 
 ## GitHub Workflows
 
-Two workflows carry the automated release bar (all Rust jobs install the
-pinned toolchain from `rust-toolchain.toml`):
+The automated release checks run in two workflows.
 
 | Workflow | Jobs | Notes |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | `fmt`, `clippy`, `test`, `conformance`, `wasm`, `web-release` | PR gate. Conformance validates the immutable oracle manifest, builds/restores the exact pinned GNU R trunk oracle (r90451, commit `bac58395`), and runs three-way comparisons against checked-in goldens and the live oracle with `RPORT_REQUIRE_PINNED_ORACLE=1`, then the whole-script differential (`scripts/script_diff_parity.sh`). The generated reports record the actual case counts and outcomes; this table describes the configured checks and does not assert that a particular revision passed. Version-sensitive cases use the pinned oracle; older contributor engines may report expected skips. |
+| `.github/workflows/ci.yml` | `fmt`, `clippy`, `test`, `conformance`, `wasm`, `web-release`, `windows-desktop`, `android-package`, package and upstream comparisons, static audits | PR gate. Conformance validates the immutable oracle manifest, builds/restores the exact pinned GNU R trunk oracle (r90451, commit `bac58395`), and runs three-way comparisons against checked-in goldens and the live oracle with `RPORT_REQUIRE_PINNED_ORACLE=1`, then the whole-script differential (`scripts/script_diff_parity.sh`). The generated reports record the actual case counts and outcomes; this table describes the configured checks and does not assert that a particular revision passed. Version-sensitive cases use the pinned oracle; older contributor engines may report expected skips. |
 | `.github/workflows/nightly.yml` | `miri`, `gc-torture` | Nightly: Miri over the `sexp::` safe-layer test subset, plus a GC-torture differential (`scripts/gc_torture_stress.sh`) that runs stock R and the Rust runner through the same allocation-heavy case under `gctorture(TRUE)`. |
 
 The former `parity-gate.yml`, `android-baseline.yml`, and
 `desktop-host-smoke.yml` workflows were removed as superseded: their checks
 live in `scripts/release_gate.sh` (local signoff) and in the CI jobs above.
-Android packaging coverage belongs in a nightly workflow if/when it needs a
-scheduled runner; today it stays a local release-gate check.
+CI builds an ARM64 debug APK and checks for the Rust library. Device testing
+remains a separate release check.
 
 ## Desktop Host
 
 | Tracker | Coverage | Command |
 | --- | --- | --- |
 | `rport-899` | macOS host parity | `scripts/desktop_host_smoke.sh` (local) |
-| `rport-z03` | Windows host parity | `scripts/desktop_host_smoke.sh` (local) |
+| `rport-z03` | Windows host parity | `scripts/desktop_host_smoke.sh` (CI and local) |
 
-The dedicated desktop-host-smoke CI workflow was removed. The smoke script
-launches the desktop CLI, verifies the banner, and confirms a clean shutdown
-from `q()`; host-parity signoff is a local gate step, not a PR-blocking CI
-run.
+The Windows CI job checks piped script execution, output and error recovery.
 
 
 ## Android Baseline

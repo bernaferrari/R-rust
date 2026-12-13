@@ -2,11 +2,12 @@
 //! jumps. Validate the complete entry, body, exit and optional surrounding
 //! statements before any operand can force a promise or write a binding.
 use super::super::{EvalResult, MAX_BLOCK, SymbolInterner, eval_checked};
+use super::switch::Layout;
 use super::{
     BytecodeChunk, Decode, Heap, Instruction, Op, RETURN, RObject, VERSION, ValueId, Word,
     constant, switch,
 };
-use crate::eval::{condition_truth, force_if_promise, run_for, run_while};
+use crate::eval::{RSignal, condition_truth, force_if_promise, run_for, run_while};
 use crate::intern::SymId;
 
 const BRIFNOT: Word = 3_i32.to_le_bytes();
@@ -64,7 +65,16 @@ pub(super) fn decode(
     if !matches!(heap.object(source), Some(RObject::Language { .. })) {
         return Err(Decode::Invalid);
     }
-    let part = |slice: &[Word]| switch::fragment(heap, chunk, slice, source);
+    let part = |slice: &[Word]| switch::fragment(heap, chunk, slice, source, Layout::Fragment);
+    let body = |start, end, next, exit| {
+        switch::fragment(
+            heap,
+            chunk,
+            &words[start..end],
+            source,
+            Layout::Body { start, next, exit },
+        )
+    };
     let (header, input, body, tail) = match op {
         [STARTFOR, _, var, step, ..] => {
             let symbol = constant(chunk, *var)?;
@@ -88,18 +98,20 @@ pub(super) fn decode(
                     name: *name,
                 },
                 part(&words[1..pc])?,
-                part(&words[start..step - 1])?,
+                body(start, step - 1, step, step + 2)?,
                 tail,
             )
         }
         [BRIFNOT, _, exit, ..] => {
             let start = pc + 3;
             let exit = target(*exit)?;
+            // A forward if without a matching back edge belongs to the
+            // ordinary block decoder.
             if exit < start + 3 || exit >= words.len() {
-                return Err(Decode::Unsupported);
+                return Ok(None);
             }
             let [POP, GOTO, back, LDNULL, tail @ ..] = &words[exit - 3..] else {
-                return Err(Decode::Unsupported);
+                return Ok(None);
             };
             let test = target(*back)?;
             if test == 0 || test >= pc {
@@ -113,7 +125,7 @@ pub(super) fn decode(
             (
                 Header::While { init },
                 part(&words[test..pc])?,
-                part(&words[start..exit - 3])?,
+                body(start, exit - 3, test, exit)?,
                 tail,
             )
         }
@@ -161,7 +173,7 @@ impl Loop {
                     seq,
                     (self.body.source, Some(&self.body)),
                     |heap, names, item| switch::assign(heap, names, env, *symbol, item),
-                )?
+                )
             }
             Header::While { init } => {
                 if let Some(first) = init {
@@ -179,8 +191,14 @@ impl Loop {
                             crate::eval::set_error_call(heap, names, self.input.source);
                         })
                     },
-                )?
+                )
             }
+        };
+        // The body uses the evaluator's signal path, so a return payload
+        // survives the iteration GC boundary and bypasses the loop trailer.
+        let value = match value {
+            Err(RSignal::Return(value, Some(target))) if target == env => return Ok(value),
+            other => other?,
         };
         match &self.after {
             Some(after) => run(heap, names, after),

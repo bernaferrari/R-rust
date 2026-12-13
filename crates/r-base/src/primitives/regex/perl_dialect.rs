@@ -7,11 +7,12 @@ pub(super) mod control;
 mod flags;
 pub(super) mod layout;
 mod lexical;
+mod restricted;
 mod tables;
 use super::admission::BuildError;
 use charset::{Kind, boundary, set};
 use classes::class;
-use flags::{Flags, flags_text, parse_flags};
+use flags::{Flags, backend_flags, parse_flags};
 use lexical::{property_set, quote_end, quoted, scalar_end};
 use r_core::{
     eval::EvalError,
@@ -41,32 +42,50 @@ enum StartupVerb {
 }
 
 #[derive(Clone, Copy)]
-enum AlphaAssertion {
+enum AlphaGroup {
+    SingleScriptAtom,
     PositiveLookahead,
     NegativeLookahead,
     PositiveLookbehind,
     NegativeLookbehind,
 }
 
-fn alpha_assertion_verb(rest: &str) -> Option<(usize, AlphaAssertion)> {
+fn alpha_group_verb(rest: &str) -> Option<(usize, AlphaGroup)> {
+    // A single scalar is always a valid script run, including unassigned
+    // and private-use characters. Only lower a single deterministic atom:
+    // the closing parenthesis must immediately follow it. Multiple atoms,
+    // quantified bodies and alternatives need run-wide script validation.
+    for prefix in ["(*script_run:", "(*sr:", "(*atomic_script_run:", "(*asr:"] {
+        if let Some(body) = rest.strip_prefix(prefix) {
+            let (atom, end) = endpoint(body.as_bytes(), 0)?;
+            if matches!(atom, Endpoint::CharacterType)
+                || matches!(atom, Endpoint::Literal(c) if c.is_alphanumeric() || c=='.')
+            {
+                return (body.as_bytes().get(end) == Some(&b')'))
+                    .then_some((prefix.len(), AlphaGroup::SingleScriptAtom));
+            }
+            return None;
+        }
+    }
     let fixed = [
-        ("(*positive_lookahead:", AlphaAssertion::PositiveLookahead),
-        ("(*negative_lookahead:", AlphaAssertion::NegativeLookahead),
-        ("(*positive_lookbehind:", AlphaAssertion::PositiveLookbehind),
-        ("(*negative_lookbehind:", AlphaAssertion::NegativeLookbehind),
-        ("(*pla:", AlphaAssertion::PositiveLookahead),
-        ("(*nla:", AlphaAssertion::NegativeLookahead),
-        ("(*plb:", AlphaAssertion::PositiveLookbehind),
-        ("(*nlb:", AlphaAssertion::NegativeLookbehind),
+        ("(*positive_lookahead:", AlphaGroup::PositiveLookahead),
+        ("(*negative_lookahead:", AlphaGroup::NegativeLookahead),
+        ("(*positive_lookbehind:", AlphaGroup::PositiveLookbehind),
+        ("(*negative_lookbehind:", AlphaGroup::NegativeLookbehind),
+        ("(*pla:", AlphaGroup::PositiveLookahead),
+        ("(*nla:", AlphaGroup::NegativeLookahead),
+        ("(*plb:", AlphaGroup::PositiveLookbehind),
+        ("(*nlb:", AlphaGroup::NegativeLookbehind),
     ];
     fixed
         .into_iter()
         .find_map(|(text, kind)| rest.starts_with(text).then_some((text.len(), kind)))
 }
 
-impl AlphaAssertion {
+impl AlphaGroup {
     fn opener(self) -> &'static str {
         match self {
+            Self::SingleScriptAtom => "(?:",
             Self::PositiveLookahead => "(?=",
             Self::NegativeLookahead => "(?!",
             Self::PositiveLookbehind => "(?<=",
@@ -351,7 +370,7 @@ fn walk(
                 depth += 1;
             }
             flags = updated;
-            flags_text(flags, scoped, &mut emit);
+            backend_flags(flags, scoped, &mut emit);
             at = next;
             continue;
         }
@@ -360,6 +379,18 @@ fn walk(
                 let Some(&escape) = bytes.get(at + 1) else {
                     return Err("trailing pattern escape");
                 };
+                if flags.restricted() {
+                    if matches!(escape, b'1'..=b'9' | b'k' | b'g') {
+                        return Err("unsupported restricted case-insensitive reference");
+                    }
+                    if let Some((Endpoint::Literal(c), end)) = endpoint(bytes, at)
+                        && let Some(atom) = restricted::literal(c)
+                    {
+                        emit(atom);
+                        at = end;
+                        continue;
+                    }
+                }
                 if let Some((end, kind, negative)) = property_set(source, at) {
                     set(kind, negative, true, flags, &mut emit);
                     at = end;
@@ -369,9 +400,29 @@ fn walk(
                     at = next;
                     continue;
                 }
+                if flags.restricted()
+                    && matches!(escape, b'p' | b'P')
+                    && bytes.get(at + 2) == Some(&b'{')
+                {
+                    let end = source[at + 3..].find('}').ok_or("missing property end")? + at + 4;
+                    emit(&source[at..end]);
+                    at = end;
+                    continue;
+                }
                 if escape == b'Q' {
                     let (end, next) = quote_end(source, at + 2);
-                    if end > at + 2 {
+                    if flags.restricted() {
+                        for c in source[at + 2..end].chars() {
+                            if let Some(atom) = restricted::literal(c) {
+                                emit(atom);
+                            } else {
+                                let mut buf = [0; 4];
+                                emit("(?-x:");
+                                quoted(c.encode_utf8(&mut buf), false, &mut emit);
+                                emit(")");
+                            }
+                        }
+                    } else if end > at + 2 {
                         emit("(?-x:");
                         quoted(&source[at + 2..end], false, &mut emit);
                         emit(")");
@@ -418,13 +469,28 @@ fn walk(
                     stack[depth] = flags;
                 }
                 depth += 1;
-                if track_groups && source[at..].starts_with("(?:") {
+                let rest = &source[at..];
+                if flags.restricted() && rest.starts_with("(?P=") {
+                    return Err("unsupported restricted case-insensitive reference");
+                }
+                if flags.restricted()
+                    && (rest.starts_with("(?P<")
+                        || (rest.starts_with("(?<")
+                            && !rest.starts_with("(?<=")
+                            && !rest.starts_with("(?<!"))
+                        || rest.starts_with("(?'"))
+                {
+                    let close = if rest.starts_with("(?'") { '\'' } else { '>' };
+                    let end = rest[3..].find(close).ok_or("unterminated capture name")? + 4;
+                    emit(&rest[..end]);
+                    at += end;
+                } else if track_groups && source[at..].starts_with("(?:") {
                     // Preserve the distinction between (?:a)+ and a+ when
                     // counting group iterations. The backend otherwise
                     // erases this non-capturing group in its parsed tree.
                     emit("(?:(?=)");
                     at += 3;
-                } else if let Some((len, assertion)) = alpha_assertion_verb(&source[at..]) {
+                } else if let Some((len, assertion)) = alpha_group_verb(&source[at..]) {
                     emit(assertion.opener());
                     at += len;
                 } else {
@@ -458,7 +524,13 @@ fn walk(
             }
             _ => {
                 let end = scalar_end(source, at);
-                emit(&source[at..end]);
+                if flags.restricted()
+                    && let Some(atom) = source[at..end].chars().next().and_then(restricted::literal)
+                {
+                    emit(atom);
+                } else {
+                    emit(&source[at..end]);
+                }
                 at = end;
             }
         }
@@ -541,11 +613,8 @@ pub(super) fn diagnose(source: &str, utf8: bool) -> Option<(String, usize)> {
             },
             b'(' => {
                 if bytes[i..].starts_with(b"(*") {
-                    if let Some((verb_len, _assertion)) = alpha_assertion_verb(&source[i..]) {
-                        // PCRE's alphabetic assertion spellings are alternatives
-                        // to the `(?=`, `(?!`, `(?<=`, and `(?<!` openers. The
-                        // assertion contents, not the verb name, are the group
-                        // body that follows the colon.
+                    if let Some((verb_len, _group)) = alpha_group_verb(&source[i..]) {
+                        // Scan the group contents after the alphabetic opener.
                         depth += 1;
                         i += verb_len;
                         repeatable = false;
@@ -662,7 +731,10 @@ pub(super) fn diagnose(source: &str, utf8: bool) -> Option<(String, usize)> {
                     }
                     let mut j = i + 2;
                     while j < len
-                        && matches!(bytes[j], b'i' | b'm' | b's' | b'x' | b'U' | b'J' | b'-')
+                        && matches!(
+                            bytes[j],
+                            b'i' | b'r' | b'm' | b's' | b'x' | b'U' | b'J' | b'-'
+                        )
                     {
                         j += 1;
                     }

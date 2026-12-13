@@ -70,7 +70,10 @@ fn entries(heap: &Heap, package: &str) -> Vec<Entry> {
             })
         })
         .collect::<Vec<_>>();
-    let inventory = crate::native_inventory::native_inventory_for_package(package);
+    let inventory = match package {
+        "base" => super::BASE_REGISTRATIONS,
+        _ => crate::native_inventory::native_inventory_for_package(package),
+    };
     entries.sort_by_key(|entry| {
         inventory
             .iter()

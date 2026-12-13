@@ -3162,7 +3162,8 @@ pub(super) fn add_task_callback_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 4, &roots)?;
     let func = operands[0];
     let data = operands[1];
     let use_data = logical_scalar(heap, operands[2]);
@@ -3175,8 +3176,10 @@ pub(super) fn add_task_callback_builtin(
     };
     heap.eval.next_task_callback_id += 1;
     let id = heap.eval.next_task_callback_id;
-    let name = supplied_name.unwrap_or_else(|| id.to_string());
+    // GNU names anonymous handlers by their current one-based position.
+    // The session ID remains unique for removing a handler after execution.
     let zero_based_pos = heap.eval.task_callbacks.len() as i32;
+    let name = supplied_name.unwrap_or_else(|| (zero_based_pos + 1).to_string());
     heap.eval
         .task_callbacks
         .push(r_core::heap::TaskCallbackEntry {

@@ -2328,6 +2328,21 @@ pub fn foreign_interface_stub(
         args,
         caller_env,
         |heap, interner, args| {
+            if primitive == DOT_CALL
+                && let Some((address, data, _)) = pairlist_parts(heap, args)
+                && let Some(registration) = native_registration_of(heap, address)
+                && registration.package == "base"
+            {
+                // The checked symbol selected by registration::invoke owns
+                // both the interface and arity. Pass only its actual arguments.
+                let handler = match registration.symbol {
+                    "R_addTaskCallback" => evaluation::add_task_callback_builtin,
+                    "R_getTaskCallbackNames" => evaluation::get_task_callback_names_builtin,
+                    "R_removeTaskCallback" => evaluation::remove_task_callback_builtin,
+                    _ => return Err(EvalError::TypeError("unknown base callback").into()),
+                };
+                return handler(heap, interner, data, caller_env);
+            }
             if matches!(primitive, DOT_CALL | EXTERNAL_GRAPHICS) {
                 return super::call_primitive_cold(heap, interner, primitive, args, caller_env);
             }
@@ -2822,7 +2837,7 @@ fn dispatch_foreign(
             let first_value = eval(heap, interner, raw_tagged[0].0, caller_env)?;
             let first = force_if_promise(heap, interner, first_value)?;
             if let Some(registration) = native_registration_of(heap, first)
-                && ((registration.package == "base" && registration.symbol == "dtrco")
+                && (registration.package == "base"
                     || (registration.package == "KernSmooth" && registration.symbol == "linbin")
                     || (registration.package == "stats"
                         && matches!(
@@ -2855,8 +2870,14 @@ fn dispatch_foreign(
                 if registration.package == "KernSmooth" {
                     return kernsmooth_linbin(heap, interner, &native_tagged, &values);
                 }
-                if registration.symbol == "dtrco" {
-                    return linpack::estimate(heap, interner, &native_tagged, &values);
+                if registration.package == "base" {
+                    return linpack::dispatch(
+                        heap,
+                        interner,
+                        &native_tagged,
+                        &values,
+                        registration.symbol,
+                    );
                 }
                 if registration.symbol == "eureka" {
                     return ar::eureka(heap, interner, &native_tagged, &values);

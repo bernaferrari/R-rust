@@ -275,6 +275,10 @@ impl Size {
                 chars,
                 ..
             } => Self::leaf((chars.len() + ranges.len() + if *negate { 2 } else { 0 }).max(1)),
+            Node::Backref(_) => Self {
+                depth: usize::MAX,
+                ..Self::leaf(1)
+            },
             Node::Anchor(_) => Self::leaf(0),
             Node::Group(inner, _) => {
                 let mut s = Self::measure(inner);
@@ -285,8 +289,8 @@ impl Size {
             }
             Node::Star(inner, _) => Self::measure(inner).repeat(0, usize::MAX),
             Node::Plus(inner, _) => Self::measure(inner).repeat(1, usize::MAX),
-            Node::Opt(inner) => Self::measure(inner).repeat(0, 1),
-            Node::Repeat(inner, min, max) => Self::measure(inner).repeat(*min, *max),
+            Node::Opt(inner, _) => Self::measure(inner).repeat(0, 1),
+            Node::Repeat(inner, min, max, _) => Self::measure(inner).repeat(*min, *max),
             Node::Alt(parts) => parts
                 .iter()
                 .map(Self::measure)
@@ -507,6 +511,7 @@ impl TreeBuilder {
                     })
                 }
             }
+            Node::Backref(_) => unreachable!("backreferences require the capture-aware graph"),
             Node::Anchor(anchor) => {
                 self.push(TaggedKind::Literal(TaggedLiteral::Assertion(*anchor as u8)))
             }
@@ -557,22 +562,26 @@ impl TreeBuilder {
                 self.nodes[id].minimal = !greedy;
                 id
             }
-            Node::Opt(inner) => {
+            Node::Opt(inner, greedy) => {
                 let arg = self.build(inner);
-                self.push(TaggedKind::Iteration {
+                let id = self.push(TaggedKind::Iteration {
                     arg,
                     min: 0,
                     max: 1,
-                })
+                });
+                self.nodes[id].minimal = !greedy;
+                id
             }
-            Node::Repeat(_, 0, 0) => self.push(TaggedKind::Literal(TaggedLiteral::Empty)),
-            Node::Repeat(inner, min, max) => {
+            Node::Repeat(_, 0, 0, _) => self.push(TaggedKind::Literal(TaggedLiteral::Empty)),
+            Node::Repeat(inner, min, max, greedy) => {
                 let arg = self.build(inner);
-                self.push(TaggedKind::Iteration {
+                let id = self.push(TaggedKind::Iteration {
                     arg,
                     min: *min,
                     max: *max,
-                })
+                });
+                self.nodes[id].minimal = !greedy;
+                id
             }
         }
     }
@@ -601,10 +610,10 @@ fn collect_group_parents(node: &Node, ancestors: &mut Vec<usize>, out: &mut [Vec
             collect_group_parents(inner, ancestors, out);
             ancestors.pop();
         }
-        Node::Repeat(_, 0, 0) => {}
+        Node::Repeat(_, 0, 0, _) => {}
         Node::Star(inner, _)
         | Node::Plus(inner, _)
-        | Node::Opt(inner)
+        | Node::Opt(inner, _)
         | Node::Repeat(inner, ..) => {
             collect_group_parents(inner, ancestors, out);
         }

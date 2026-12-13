@@ -74,7 +74,43 @@ jobs:
         run: bash scripts/test_android_global_scanner.sh
 
       - name: Reject empty bindings and inconsistent release manifests
-        run: python3 -m unittest scripts.tests.test_package_release_artifacts
+        run: python3 -m unittest scripts.tests.test_package_release_artifacts scripts.tests.test_generate_uniffi_bindings
+
+      - name: Read pinned GNU source revision
+        id: upstream
+        run: echo "commit=$(jq -er .source.commit oracle/r-oracle.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: wch/r-source
+          ref: ${{ steps.upstream.outputs.commit }}
+          path: r-source
+          persist-credentials: false
+      - name: Validate Rust port map against the pinned source
+        run: scripts/check_upstream_port_map.sh
+
+  android-package:
+    name: Android ARM64 workbench APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      NDK_VERSION: "29.0.14206865"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Android build dependencies
+        run: |
+          sdkmanager "platforms;android-35" "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          scripts/cargo_dev.sh install cargo-ndk --version 4.1.2 --locked
+      - name: Verify the APK includes the Rust runtime
+        run: bash scripts/android_package_smoke.sh --check
 
   clippy:
     name: Clippy
@@ -209,6 +245,9 @@ jobs:
           --test package_startup --test package_reset --test package_callbacks
           --test namespace_queries --test s4_namespace
           --test condition_dispatch --test auto_print_dispatch
+
+      - name: Run the pure-R package corpus
+        run: scripts/pure_r_package_corpus.sh --check --report "${{ runner.temp }}/public-package-checkpoint/pure-r"
 
       - name: Upload durable public package evidence
         if: always()

@@ -9,13 +9,14 @@ mod approx;
 mod classes;
 pub(crate) use classes::Classes;
 mod owned;
-pub use approx::ApproxPattern;
+pub use approx::{ApproxPattern, BackrefPattern};
 pub use owned::SessionPattern;
 
 /// One compiled pattern — the AST the matcher walks.
 #[derive(Debug, Clone)]
 pub(crate) enum Node {
     Char(char),
+    Backref(usize),
     Any,
     Class {
         negate: bool,
@@ -26,8 +27,8 @@ pub(crate) enum Node {
     // The boolean selects greedy vs TRE's minimal (*? and +?) repetition.
     Star(Box<Node>, bool),
     Plus(Box<Node>, bool),
-    Opt(Box<Node>),
-    Repeat(Box<Node>, usize, usize),
+    Opt(Box<Node>, bool),
+    Repeat(Box<Node>, usize, usize, bool),
     Concat(Vec<Node>),
     Alt(Vec<Node>),
     /// A capturing group. The index is the POSIX subexpression number,
@@ -86,14 +87,48 @@ impl Anchor {
     }
 }
 
-/// Parse a pattern string into the node tree, returning the tree and the
-/// number of capturing groups.
+#[derive(Clone, Copy, Default)]
+struct Flags {
+    ignore_case: bool,
+    newline: bool,
+    ungreedy: bool,
+}
+
+struct ParseState {
+    next_group: usize,
+    flags: Flags,
+    single_byte: bool,
+    wide_named_case: Option<bool>,
+    backrefs: bool,
+}
+
 fn parse_pattern(pattern: &str) -> (Node, usize) {
+    parse_pattern_with_case(pattern, false, false)
+}
+
+fn parse_pattern_with_case(pattern: &str, ignore_case: bool, single_byte: bool) -> (Node, usize) {
+    parse_tree(pattern, ignore_case, single_byte, None, false)
+}
+fn parse_tree(
+    pattern: &str,
+    ignore_case: bool,
+    single_byte: bool,
+    wide_named_case: Option<bool>,
+    backrefs: bool,
+) -> (Node, usize) {
     let chars: Vec<char> = pattern.chars().collect();
-    let mut pos = 0usize;
-    let mut next_group = 1usize;
-    let node = parse_alternation(&chars, &mut pos, &mut next_group, 0);
-    (node, next_group - 1)
+    let mut state = ParseState {
+        next_group: 1,
+        flags: Flags {
+            ignore_case,
+            ..Flags::default()
+        },
+        single_byte,
+        wide_named_case,
+        backrefs,
+    };
+    let node = parse_alternation(&chars, &mut 0, &mut state, 0);
+    (node, state.next_group - 1)
 }
 
 #[cfg(test)]
@@ -101,11 +136,11 @@ pub(crate) fn parse_pattern_for_tnfa(pattern: &str) -> (Node, usize) {
     parse_pattern(pattern)
 }
 
-fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
-    let mut branches = vec![parse_concat(chars, pos, next_group, depth)];
+fn parse_alternation(chars: &[char], pos: &mut usize, state: &mut ParseState, depth: i32) -> Node {
+    let mut branches = vec![parse_concat(chars, pos, state, depth)];
     while *pos < chars.len() && chars[*pos] == '|' {
         *pos += 1;
-        branches.push(parse_concat(chars, pos, next_group, depth));
+        branches.push(parse_concat(chars, pos, state, depth));
     }
     if branches.len() == 1 {
         branches.pop().unwrap()
@@ -114,10 +149,10 @@ fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize, de
     }
 }
 
-fn parse_concat(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
+fn parse_concat(chars: &[char], pos: &mut usize, state: &mut ParseState, depth: i32) -> Node {
     let mut nodes = Vec::new();
     while *pos < chars.len() && chars[*pos] != '|' && chars[*pos] != ')' {
-        nodes.push(parse_quantified(chars, pos, next_group, depth));
+        nodes.push(parse_quantified(chars, pos, state, depth));
     }
     if nodes.len() == 1 {
         nodes.pop().unwrap()
@@ -126,25 +161,36 @@ fn parse_concat(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: 
     }
 }
 
-fn parse_quantified(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
-    let atom = parse_atom(chars, pos, next_group, depth);
+fn parse_quantified(chars: &[char], pos: &mut usize, state: &mut ParseState, depth: i32) -> Node {
+    // Configure leaves in their lexical scope. Applying case folding to the
+    // completed tree would overwrite nested (?-i:...) exceptions.
+    let group = chars.get(*pos) == Some(&'(');
+    let mut atom = parse_atom(chars, pos, state, depth);
+    if !group {
+        atom.configure_classes(
+            state.flags.ignore_case,
+            state.single_byte,
+            state.wide_named_case,
+        );
+    }
     if *pos >= chars.len() {
         return atom;
     }
     match chars[*pos] {
         '*' => {
             *pos += 1;
-            let greedy = !consume_question(chars, pos);
+            let greedy = consume_question(chars, pos) == state.flags.ungreedy;
             Node::Star(Box::new(atom), greedy)
         }
         '+' => {
             *pos += 1;
-            let greedy = !consume_question(chars, pos);
+            let greedy = consume_question(chars, pos) == state.flags.ungreedy;
             Node::Plus(Box::new(atom), greedy)
         }
         '?' => {
             *pos += 1;
-            Node::Opt(Box::new(atom))
+            let greedy = consume_question(chars, pos) == state.flags.ungreedy;
+            Node::Opt(Box::new(atom), greedy)
         }
         '{' => {
             let start = *pos;
@@ -177,10 +223,11 @@ fn parse_quantified(chars: &[char], pos: &mut usize, next_group: &mut usize, dep
                 return atom;
             }
             *pos = end + 1;
+            let greedy = consume_question(chars, pos) == state.flags.ungreedy;
             if min == 1 && max == 1 {
                 atom
             } else {
-                Node::Repeat(Box::new(atom), min, max)
+                Node::Repeat(Box::new(atom), min, max, greedy)
             }
         }
         _ => atom,
@@ -196,7 +243,7 @@ fn consume_question(chars: &[char], pos: &mut usize) -> bool {
     }
 }
 
-fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i32) -> Node {
+fn parse_atom(chars: &[char], pos: &mut usize, state: &mut ParseState, depth: i32) -> Node {
     if *pos >= chars.len() {
         return Node::Concat(vec![]);
     }
@@ -209,13 +256,47 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
                 *pos = chars.len();
                 return Node::Alt(Vec::new());
             }
-            let group = *next_group;
-            *next_group += 1;
-            let inner = parse_alternation(chars, pos, next_group, depth + 1);
+            let outer = state.flags;
+            let capture = chars.get(*pos) != Some(&'?');
+            let group = state.next_group;
+            if capture {
+                state.next_group += 1;
+            } else {
+                *pos += 1;
+                let mut enable = true;
+                // Keep in step with TreSyntaxParser::parse_group. A bare
+                // option affects the remainder of its enclosing group.
+                while let Some(&ch) = chars.get(*pos) {
+                    *pos += 1;
+                    match ch {
+                        '-' => enable = false,
+                        'i' => state.flags.ignore_case = enable,
+                        'U' => state.flags.ungreedy = enable,
+                        'n' => state.flags.newline = enable,
+                        'r' => {} // Association does not affect the whole-match span.
+                        ':' => break,
+                        '#' => {
+                            while *pos < chars.len() && chars[*pos] != ')' {
+                                *pos += 1;
+                            }
+                            *pos += usize::from(*pos < chars.len());
+                            return Node::Concat(Vec::new());
+                        }
+                        ')' => return Node::Concat(Vec::new()),
+                        _ => return Node::Alt(Vec::new()),
+                    }
+                }
+            }
+            let inner = parse_alternation(chars, pos, state, depth + 1);
+            state.flags = outer;
             if *pos < chars.len() && chars[*pos] == ')' {
                 *pos += 1;
             }
-            Node::Group(Box::new(inner), group)
+            if capture {
+                Node::Group(Box::new(inner), group)
+            } else {
+                inner
+            }
         }
         '[' => {
             *pos += 1;
@@ -256,7 +337,16 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
         }
         '.' => {
             *pos += 1;
-            Node::Any
+            if state.flags.newline {
+                Node::Class {
+                    negate: true,
+                    ranges: vec![],
+                    chars: vec!['\n'],
+                    classes: Classes::default(),
+                }
+            } else {
+                Node::Any
+            }
         }
         '^' => {
             *pos += 1;
@@ -274,6 +364,7 @@ fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize, depth: i3
                 // TRE's class escapes exactly as GNU compiles them — the
                 // whitespace, digit and word lattices R's patterns read.
                 match c {
+                    '1'..='9' if state.backrefs => Node::Backref(c as usize - '1' as usize),
                     '<' => Node::Anchor(Anchor::WordStart),
                     '>' => Node::Anchor(Anchor::WordEnd),
                     'b' => Node::Anchor(Anchor::Boundary),
@@ -361,15 +452,18 @@ fn needs_repetition_tags(node: &Node, grouped: bool) -> bool {
             true
         }
         Node::Group(inner, _) => needs_repetition_tags(inner, true),
-        Node::Opt(inner) | Node::Repeat(inner, ..) => {
-            grouped || matches!(**inner, Node::Group(..)) || needs_repetition_tags(inner, grouped)
+        // Simple backtracking subtracts a scalar per repetition. A
+        // noncapturing group can put a whole expression here instead.
+        Node::Opt(inner, true)
+        | Node::Repeat(inner, _, _, true)
+        | Node::Star(inner, true)
+        | Node::Plus(inner, true) => {
+            grouped || !matches!(**inner, Node::Char(_) | Node::Any | Node::Class { .. })
         }
-        Node::Star(inner, greedy) | Node::Plus(inner, greedy) => {
-            !greedy
-                || grouped
-                || matches!(**inner, Node::Group(..))
-                || needs_repetition_tags(inner, grouped)
-        }
+        Node::Star(_, false)
+        | Node::Plus(_, false)
+        | Node::Opt(_, false)
+        | Node::Repeat(_, _, _, false) => true,
         Node::Alt(parts) => {
             grouped
                 || parts
@@ -381,9 +475,14 @@ fn needs_repetition_tags(node: &Node, grouped: bool) -> bool {
             // path. Backtracking across several grows exponentially.
             let mut repeated = false;
             parts.iter().any(|part| {
+                // A scoped expression can need a shorter alternative
+                // to let the rest of the concatenation match.
+                if matches!(part, Node::Concat(_) | Node::Alt(_)) {
+                    return true;
+                }
                 if matches!(
                     part,
-                    Node::Star(..) | Node::Plus(..) | Node::Opt(_) | Node::Repeat(..)
+                    Node::Star(..) | Node::Plus(..) | Node::Opt(..) | Node::Repeat(..)
                 ) {
                     if repeated {
                         return true;
@@ -453,7 +552,7 @@ fn match_concat(mut nodes: &[Node], chars: &[char], mut pos: usize) -> Option<us
     while let Some((node, rest)) = nodes.split_first() {
         if matches!(
             node,
-            Node::Star(..) | Node::Plus(..) | Node::Repeat(..) | Node::Opt(_)
+            Node::Star(..) | Node::Plus(..) | Node::Repeat(..) | Node::Opt(..)
         ) {
             break;
         }
@@ -464,10 +563,10 @@ fn match_concat(mut nodes: &[Node], chars: &[char], mut pos: usize) -> Option<us
         return Some(pos);
     }
     match &nodes[0] {
-        Node::Star(inner, _) | Node::Plus(inner, _) | Node::Repeat(inner, _, _) => {
+        Node::Star(inner, _) | Node::Plus(inner, _) | Node::Repeat(inner, ..) => {
             let (min, max) = match &nodes[0] {
                 Node::Plus(_, _) => (1, usize::MAX),
-                Node::Repeat(_, min, max) => (*min, *max),
+                Node::Repeat(_, min, max, _) => (*min, *max),
                 _ => (0, usize::MAX),
             };
             // Repeated groups and compound expressions use the tagged
@@ -495,7 +594,7 @@ fn match_concat(mut nodes: &[Node], chars: &[char], mut pos: usize) -> Option<us
                 .rev()
                 .find_map(|end| match_concat(&nodes[1..], chars, end))
         }
-        Node::Opt(inner) => {
+        Node::Opt(inner, _) => {
             if let Some(next) = match_single(inner, chars, pos)
                 && let Some(end) = match_concat(&nodes[1..], chars, next)
             {
@@ -557,6 +656,7 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
                 None
             }
         }
+        Node::Backref(_) => None, // Only the capture-aware graph parses these.
         Node::Anchor(anchor) => Anchor::at(*anchor as u8, chars, pos, 0).then_some(pos),
         Node::Group(inner, _) => match_at(inner, chars, pos),
         Node::Alt(branches) => {
@@ -591,7 +691,7 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
             }
             Some(current)
         }
-        Node::Opt(inner) => match match_single(inner, chars, pos) {
+        Node::Opt(inner, _) => match match_single(inner, chars, pos) {
             Some(next) => Some(next),
             None => Some(pos),
         },
@@ -746,14 +846,20 @@ impl PosixRegexError {
 /// repetition operators, TRE's `(?...)` extensions, and its approximate-
 /// repetition grammar) without building the matching automaton.
 pub fn validate_posix_ere(pattern: &str) -> Result<(), PosixRegexError> {
-    validate_bounded(pattern, MAX_GROUP_DEPTH)?;
+    validate_posix_for_positions(pattern).map(|_| ())
+}
+
+/// Report real references while validating, excluding escaped backslashes,
+/// comments and bracket expressions.
+pub fn validate_posix_for_positions(pattern: &str) -> Result<bool, PosixRegexError> {
+    let backrefs = validate_bounded(pattern, MAX_GROUP_DEPTH)?;
     if pattern.contains(['(', '*', '+', '?', '{']) {
         let (node, _) = parse_pattern(pattern);
         if needs_repetition_tags(&node, false) && !crate::regex_tnfa::fits_workspace(&node) {
             return Err(PosixRegexError::Space);
         }
     }
-    Ok(())
+    Ok(backrefs)
 }
 
 fn validate_bounded(pattern: &str, max_depth: i32) -> Result<bool, PosixRegexError> {

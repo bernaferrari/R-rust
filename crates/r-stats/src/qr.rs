@@ -649,13 +649,13 @@ pub(crate) fn linpack_backsolve(
     n: usize,
     k: usize,
     b: &mut [f64],
-) -> Result<(), ()> {
+) -> Result<(), usize> {
     let ldx = n;
     for jj in 0..k {
         let j = k - 1 - jj;
         let d = packed[j + j * ldx];
         if d == 0.0 {
-            return Err(());
+            return Err(j + 1);
         }
         b[j] /= d;
         if j != 0 {
@@ -666,6 +666,143 @@ pub(crate) fn linpack_backsolve(
         }
     }
     Ok(())
+}
+
+/// Mutable work arrays for GNU base's registered dqrdc2 entry point.
+/// Pivot and scratch arrays are returned to the caller, including any
+/// untouched suffix. No workspace is allocated by the kernel.
+pub struct LinpackWork<'a> {
+    pub aux: &'a mut [f64],
+    pub pivot: &'a mut [i32],
+    pub work: &'a mut [f64],
+}
+
+pub fn linpack_factor(
+    x: &mut [f64],
+    ldx: usize,
+    n: usize,
+    p: usize,
+    tol: f64,
+    buffers: LinpackWork<'_>,
+) -> Result<i32, EvalError> {
+    if n > ldx
+        || p > i32::MAX as usize
+        || ldx.saturating_mul(p) > x.len()
+        || buffers.aux.len() < p
+        || buffers.pivot.len() < p
+        || buffers.work.len() < p.saturating_mul(2)
+    {
+        return Err(EvalError::TypeError("invalid dimensions in 'dqrdc2'"));
+    }
+    let mut rank = 0;
+    dqrdc2_impl(
+        x,
+        ldx,
+        n,
+        p,
+        tol,
+        &mut rank,
+        buffers.aux,
+        buffers.pivot,
+        buffers.work,
+    );
+    Ok(rank)
+}
+
+/// The five jobs in src/appl/dqrutl.f. Coefficients, residuals and
+/// fitted values alias the caller's y with the Q'y work array.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LinpackJob {
+    Qy,
+    Qty,
+    Coefficients,
+    Residuals,
+    Fitted,
+}
+
+pub struct LinpackQr<'a> {
+    pub packed: &'a [f64],
+    pub n: usize,
+    pub k: usize,
+    pub aux: &'a [f64],
+}
+
+impl LinpackQr<'_> {
+    /// Return dqrsl's last info value. For zero right-hand sides the
+    /// Fortran loop makes no call and leaves the supplied info untouched.
+    pub fn apply(
+        &self,
+        heap: &Heap,
+        job: LinpackJob,
+        ny: usize,
+        y: &mut [f64],
+        output: &mut [f64],
+    ) -> Result<Option<i32>, EvalError> {
+        let Self { packed, n, k, aux } = *self;
+        let width = if job == LinpackJob::Coefficients {
+            k
+        } else {
+            n
+        };
+        if k > n
+            || k > i32::MAX as usize
+            || n.saturating_mul(k) > packed.len()
+            || k > aux.len()
+            || n.saturating_mul(ny) > y.len()
+            || width.saturating_mul(ny) > output.len()
+        {
+            return Err(EvalError::TypeError("invalid dimensions in QR application"));
+        }
+        if n == 0 || ny == 0 {
+            return Ok(None);
+        }
+        if width == 0 {
+            return Ok(Some(0));
+        }
+        let mut info = 0;
+        for (rhs, result) in y
+            .chunks_exact_mut(n)
+            .zip(output.chunks_exact_mut(width))
+            .take(ny)
+        {
+            heap.check_numerical_limits()?;
+            // dqrsl's ju == 0 branch writes only element one of each
+            // output buffer, including the rank-zero reflector case.
+            if n == 1 || k == 0 {
+                match job {
+                    LinpackJob::Coefficients if packed[0] == 0.0 => info = 1,
+                    LinpackJob::Coefficients => result[0] = rhs[0] / packed[0],
+                    LinpackJob::Residuals => result[0] = 0.0,
+                    _ => result[0] = rhs[0],
+                }
+                continue;
+            }
+            match job {
+                LinpackJob::Qy | LinpackJob::Qty => {
+                    result.copy_from_slice(rhs);
+                    linpack_apply(packed, n, aux, k, result, job == LinpackJob::Qty);
+                }
+                LinpackJob::Coefficients => {
+                    linpack_apply(packed, n, aux, k, rhs, true);
+                    result.copy_from_slice(&rhs[..k]);
+                    if let Err(diagonal) = linpack_backsolve(packed, n, k, result) {
+                        info = diagonal as i32;
+                    }
+                }
+                LinpackJob::Residuals | LinpackJob::Fitted => {
+                    linpack_apply(packed, n, aux, k, rhs, true);
+                    result.copy_from_slice(rhs);
+                    if job == LinpackJob::Residuals {
+                        result[..k].fill(0.0);
+                    } else {
+                        result[k..].fill(0.0);
+                    }
+                    linpack_apply(packed, n, aux, k, result, false);
+                }
+            }
+        }
+        Ok(Some(info))
+    }
 }
 
 /// Vector-valued result of GNU's registered `Cdqrls` routine. Layouts are

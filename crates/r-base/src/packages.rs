@@ -154,6 +154,7 @@ struct RegisteredAddress {
     identity: std::rc::Rc<()>,
 }
 
+#[cfg(test)]
 pub(crate) fn make_native_symbol_object(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -238,24 +239,53 @@ fn native_symbol_list(
     r_core::prim::copy_with_attrib(heap, interner, object, "class", class).unwrap_or(object)
 }
 
-pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
-    // Base registrations live in src/main/registration.c, outside the
-    // generated inventory of package init.c files.
-    let dtrco = NativeRoutineRegistration {
+// src/main/registration.c is separate from the generated package init.c
+// inventory. Keep GNU registration order, including the hidden base bindings.
+const fn base_routine(
+    binding: &'static str,
+    symbol: &'static str,
+    interface: &'static str,
+    arity: i32,
+) -> NativeRoutineRegistration {
+    NativeRoutineRegistration {
         package: "base",
-        binding: ".F_dtrco",
-        symbol: "dtrco",
-        interface: "Fortran",
-        arity: 6,
-    };
-    let symbol = make_native_symbol_object(heap, interner, &dtrco);
-    let binding = interner.intern_symbol(dtrco.binding);
-    for target in [heap.packages.base_env_id, heap.packages.base_namespace_id]
-        .into_iter()
-        .flatten()
-    {
-        env::define(heap, target, binding, symbol)
-            .expect("base must admit registered symbols before namespace sealing");
+        binding,
+        symbol,
+        interface,
+        arity,
+    }
+}
+
+pub(crate) const BASE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
+    base_routine(".C_R_addTaskCallback", "R_addTaskCallback", "Call", 4),
+    base_routine(
+        ".C_R_getTaskCallbackNames",
+        "R_getTaskCallbackNames",
+        "Call",
+        0,
+    ),
+    base_routine(".C_R_removeTaskCallback", "R_removeTaskCallback", "Call", 1),
+    base_routine(".F_dqrcf", "dqrcf", "Fortran", 8),
+    base_routine(".F_dqrdc2", "dqrdc2", "Fortran", 9),
+    base_routine(".F_dqrqty", "dqrqty", "Fortran", 7),
+    base_routine(".F_dqrqy", "dqrqy", "Fortran", 7),
+    base_routine(".F_dqrrsd", "dqrrsd", "Fortran", 7),
+    base_routine(".F_dqrxb", "dqrxb", "Fortran", 7),
+    base_routine(".F_dtrco", "dtrco", "Fortran", 6),
+];
+
+pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
+    let dll = native_dll_info(heap, interner, "base");
+    for declaration in BASE_REGISTRATIONS {
+        let symbol = make_symbol_for_dll(heap, interner, declaration, dll);
+        let binding = interner.intern_symbol(declaration.binding);
+        for target in [heap.packages.base_env_id, heap.packages.base_namespace_id]
+            .into_iter()
+            .flatten()
+        {
+            env::define(heap, target, binding, symbol)
+                .expect("base must admit registered symbols before namespace sealing");
+        }
     }
     let mut providers = std::collections::BTreeMap::new();
     for registration in crate::native_inventory::baked_native_inventory() {

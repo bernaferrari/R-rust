@@ -2,8 +2,8 @@ addTaskCallback <- function(f, data = NULL, name = character())
 {
     if (!is.function(f))
         stop("handler must be a function")
-    val <- .Internal(addTaskCallback(f, data, !missing(data),
-                                     as.character(name)))
+    val <- .Call(.C_R_addTaskCallback, f, data, !missing(data),
+                 as.character(name))
     val + 1L
 }
 
@@ -11,10 +11,10 @@ removeTaskCallback <- function(id)
 {
     if (!is.character(id))
         id <- as.integer(id)
-    .Internal(removeTaskCallback(id))
+    .Call(.C_R_removeTaskCallback, id)
 }
 
-getTaskCallbackNames <- function() .Internal(getTaskCallbackNames())
+getTaskCallbackNames <- function() .Call(.C_R_getTaskCallbackNames)
 
 taskCallbackManager <- function(handlers = list(), registered = FALSE, verbose = FALSE)
 {

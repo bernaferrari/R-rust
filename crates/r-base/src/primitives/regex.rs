@@ -1647,11 +1647,32 @@ fn match_positions(
     } else {
         None
     };
-    if !fixed && !perl {
-        validate_tre_pattern(heap, interner, &pattern, caller_env)?;
-    }
-    let posix = (!fixed && !perl)
-        .then(|| r_core::regex::SessionPattern::search_with_case(heap, &pattern, ignore))
+    let wide_tre = wide && label.is_none();
+    let has_refs = if fixed || perl {
+        false
+    } else {
+        match r_core::regex::validate_posix_for_positions(&pattern) {
+            Ok(has_refs) => has_refs,
+            // Wide TRE passes a null narrow pattern to GNU reg_report.
+            Err(err) if wide_tre => {
+                return Err(EvalError::Condition(format!(
+                    "invalid regular expression, reason '{}'",
+                    err.reason()
+                ))
+                .into());
+            }
+            Err(err) => {
+                return Err(report_tre_compile_error(
+                    heap, interner, &pattern, err, caller_env,
+                ));
+            }
+        }
+    };
+    let mut backrefs = has_refs
+        .then(|| r_core::regex::BackrefPattern::new(heap, &pattern, ignore, wide_tre))
+        .transpose()?;
+    let posix = (!fixed && !perl && !has_refs)
+        .then(|| r_core::regex::SessionPattern::positions(heap, &pattern, ignore, wide_tre))
         .transpose()?;
     let count = compiled
         .as_ref()
@@ -1690,9 +1711,15 @@ fn match_positions(
             let (mut offsets, _offset_charge) = workspace_vec(heap, count.saturating_add(1))?;
             offsets.extend(text.char_indices().map(|(i, _)| i));
             offsets.push(text.len());
-            let (mut chars, _chars_charge) =
-                workspace_vec(heap, if posix.is_some() { count } else { 0 })?;
-            if posix.is_some() {
+            let (mut chars, _chars_charge) = workspace_vec(
+                heap,
+                if posix.is_some() || has_refs {
+                    count
+                } else {
+                    0
+                },
+            )?;
+            if posix.is_some() || has_refs {
                 chars.extend(text.chars());
             }
             let position = |i: usize| offsets.partition_point(|&b| b < i);
@@ -1791,6 +1818,9 @@ fn match_positions(
                         }
                         caps.get(0)
                             .map(|m| (original(m.start()), original(m.end())))
+                    } else if let Some(re) = &mut backrefs {
+                        re.find(heap, &chars, position(cursor))?
+                            .map(|(a, b)| (offsets[a], offsets[b]))
                     } else if let Some(re) = &posix {
                         re.find(&chars, position(cursor))
                             .map(|(a, b)| (offsets[a], offsets[b]))

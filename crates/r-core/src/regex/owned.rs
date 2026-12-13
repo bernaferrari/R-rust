@@ -2,8 +2,7 @@
 //! fully compiled before a subject is examined, so allocation failures
 //! cannot be confused with a search that found no match.
 use super::{
-    CaptureSearchOverflow, Node, PosixCaptureMatch, PosixPattern, needs_repetition_tags,
-    parse_pattern,
+    CaptureSearchOverflow, Node, PosixCaptureMatch, PosixPattern, needs_repetition_tags, parse_tree,
 };
 use crate::{
     eval::EvalError,
@@ -25,7 +24,7 @@ fn tree_bytes(node: &Node) -> usize {
         }
         Node::Star(inner, _)
         | Node::Plus(inner, _)
-        | Node::Opt(inner)
+        | Node::Opt(inner, _)
         | Node::Group(inner, _)
         | Node::Repeat(inner, ..) => size_of::<Node>() + tree_bytes(inner),
         Node::Alt(parts) | Node::Concat(parts) => {
@@ -49,7 +48,7 @@ impl SessionPattern {
         pattern: &str,
         ignore_case: bool,
     ) -> Result<Self, EvalError> {
-        Self::compile(heap, pattern, false, ignore_case)
+        Self::compile(heap, pattern, false, ignore_case, None)
     }
 
     pub fn captures_with_case(
@@ -57,7 +56,22 @@ impl SessionPattern {
         pattern: &str,
         ignore_case: bool,
     ) -> Result<Self, EvalError> {
-        Self::compile(heap, pattern, true, ignore_case)
+        Self::compile(heap, pattern, true, ignore_case, None)
+    }
+
+    pub fn positions(
+        heap: &mut Heap,
+        pattern: &str,
+        ignore_case: bool,
+        wide: bool,
+    ) -> Result<Self, EvalError> {
+        Self::compile(
+            heap,
+            pattern,
+            false,
+            ignore_case,
+            wide.then_some(ignore_case),
+        )
     }
 
     fn compile(
@@ -65,6 +79,7 @@ impl SessionPattern {
         pattern: &str,
         captures: bool,
         ignore_case: bool,
+        wide_named_case: Option<bool>,
     ) -> Result<Self, EvalError> {
         // Every retained concat consumes at least two atoms. Each '|' adds
         // at most two branch entries, and every box consumes an operator.
@@ -78,11 +93,9 @@ impl SessionPattern {
             )
             .saturating_add(descriptor);
         let mut syntax = heap.reserve_workspace(budget)?;
-        let (mut node, group_count) = parse_pattern(pattern);
         let single_byte = heap.io.native_encoding != crate::locale::NativeEncoding::Utf8;
-        if ignore_case || single_byte {
-            node.configure_classes(ignore_case, single_byte);
-        }
+        let (node, group_count) =
+            parse_tree(pattern, ignore_case, single_byte, wide_named_case, false);
         let tagged_search = needs_repetition_tags(&node, false);
         let mut compiled = Box::new(PosixPattern {
             node,
@@ -200,7 +213,7 @@ mod tests {
         ));
         assert_eq!(heap.payload_bytes(), base);
         // Let parsing succeed and reject only the tagged compiler.
-        let (node, _) = parse_pattern(pattern);
+        let (node, _) = super::super::parse_pattern(pattern);
         let work = workspace_bytes(&node).unwrap();
         heap.limits.memory_cap_bytes = Some(base + work);
         assert!(SessionPattern::captures(&mut heap, pattern).is_err());

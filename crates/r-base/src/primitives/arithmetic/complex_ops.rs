@@ -17,7 +17,7 @@ fn direction(z: Z) -> Z {
     }
 }
 
-pub(super) fn multiply(x: Z, y: Z) -> Z {
+pub(in crate::primitives) fn multiply(x: Z, y: Z) -> Z {
     let product = |a: Z, b: Z| Z {
         r: a.r * b.r - a.i * b.i,
         i: a.r * b.i + a.i * b.r,

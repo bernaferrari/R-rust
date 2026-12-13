@@ -1,10 +1,13 @@
 //! Real symmetric eigenproblems. Householder tridiagonalization and
 //! implicit shifts follow DSYTD2, DSTERF and DSTEQR from the LAPACK
 //! shipped in R's src/modules/lapack (bac583951b728e97b9786804d3b4081f0fe18df5).
-//! Vector jobs split the tridiagonal as in DSTEMR. Isolated pairs can
-//! use shifted LDLᵀ (DLARRE, DLASQ2). Larger blocks use implicit QL/QR.
+//! Vector jobs split the tridiagonal as in DSTEMR. Separated eigenvalues
+//! use a shifted LDLᵀ representation, with one additional shift for
+//! clusters. Unresolved blocks fall back to implicit QL/QR.
 //! See docs/license-provenance.md for the netlib LAPACK license.
 //! Eigenvectors in a multiple eigenspace can differ by an orthogonal basis.
+mod dqds;
+mod rrr;
 mod split;
 use crate::{
     blas_madd,
@@ -412,9 +415,15 @@ pub fn solve<E>(
             let x = &a[k * n + k + 1..(k + 1) * n];
             for col in z.chunks_exact_mut(n) {
                 let y = &mut col[k + 1..];
-                let t = -tau[k] * ddot(x, y);
-                for (i, a) in y.iter_mut().enumerate() {
-                    *a = blas_madd(t, x[i], *a);
+                // DLARF1F forms the tail dot product with DGEMV before
+                // adding the implicit leading 1. DAXPY updates the first
+                // component in one rounding and DGER uses a scaled work
+                // vector for the remaining rows.
+                let dot = ddot(&x[1..], &y[1..]) + y[0];
+                y[0] = blas_madd(-tau[k], dot, y[0]);
+                let t = -tau[k] * dot;
+                for (value, &factor) in y[1..].iter_mut().zip(&x[1..]) {
+                    *value = blas_madd(t, factor, *value);
                 }
             }
         }

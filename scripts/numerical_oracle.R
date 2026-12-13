@@ -83,3 +83,28 @@ local({
         }
     }
 })
+
+# The last eigenvalues can straddle zero differently on fused and
+# non-fused BLAS builds, changing the number of dimensions returned.
+local({
+    record <- function(label, d) {
+        for (add in c(FALSE, TRUE)) {
+            fit <- cmdscale(d, k = 1L, add = add, eig = TRUE)
+            cat("cmdscale", label, add, sprintf("%.17g", fit$ac), sum(fit$eig > 0),
+                sprintf("%.17g", fit$eig), "\n")
+        }
+    }
+    distances <- as.matrix(eurodist)
+    for (n in c(4:14, 21)) {
+        record(n, as.dist(distances[seq_len(n), seq_len(n)]))
+    }
+    record("double", eurodist * 2)
+    record("half", eurodist / 2)
+    record("cars", dist(cars[1:8, ]))
+    record("city", dist(USArrests[1:10, ], method = "manhattan"))
+    record("triangle", as.dist(matrix(c(0,1,3, 1,0,1, 3,1,0), 3)))
+    record("square", dist(rbind(c(0,0), c(1,0), c(0,1), c(1,1)), method = "manhattan"))
+    record("line", dist(1:4))
+    record("econ", as.dist(matrix(c(0,1,2,3, 1,0,4,5, 2,4,0,9, 3,5,9,0), 4)))
+    record("rand", as.dist(matrix(c(0,7,2,1, 7,0,2,3, 2,2,0,8, 1,3,8,0), 4)))
+})

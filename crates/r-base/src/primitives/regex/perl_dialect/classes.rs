@@ -209,6 +209,12 @@ pub(super) fn class(
         }
         count += 1;
         match *part {
+            Part::Literal(a, b) if flags.restricted() => {
+                super::restricted::class(&source[a..b], false, more, emit)?;
+            }
+            Part::Quoted(a, b) if flags.restricted() => {
+                super::restricted::class(&source[a..b], true, false, emit)?;
+            }
             Part::Literal(a, b) => literal_class(&source[a..b], false, more, emit),
             Part::Quoted(a, b) => literal_class(&source[a..b], true, false, emit),
             Part::Set(kind, neg, unicode) => set(kind, neg, unicode, flags, emit),

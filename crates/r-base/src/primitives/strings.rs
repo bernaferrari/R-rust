@@ -2191,9 +2191,6 @@ pub fn strsplit_primitive(
             }
         }
     }
-    if texts.is_empty() || splits.is_empty() {
-        return Ok(heap.alloc(RObject::List(Vec::new())));
-    }
     let pcre_bytes = use_bytes || splits.iter().chain(&texts).all(|s| s.is_ascii());
     let regexes = if perl && !fixed {
         splits
@@ -2329,7 +2326,11 @@ pub fn strsplit_primitive(
             .collect();
         elements.push(roots.protect(heap.alloc(RObject::String(ids))));
     }
-    Ok(heap.alloc(RObject::List(elements)))
+    let result = roots.protect(heap.alloc(RObject::List(elements)));
+    if let Some(names) = slots[0].and_then(|x| get_attrib(heap, interner, x, "names")) {
+        arithmetic::install_attribute_in_place(heap, interner, result, "names", names);
+    }
+    Ok(result)
 }
 
 /// The .Internal receives the already-dispatched character vector and

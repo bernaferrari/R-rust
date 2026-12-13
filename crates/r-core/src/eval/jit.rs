@@ -156,7 +156,7 @@ enum Op {
 
 #[derive(Debug)]
 enum Action {
-    Promises(Box<[imported::Argument]>),
+    Promises(Box<[imported::calls::Actual]>),
     Dispatch,
     Block(Box<[Instruction]>),
     Assign(scalar::Assignment),
@@ -517,8 +517,14 @@ pub(super) fn execute(
                 {
                     let roots = heap.eval.eval_roots.frame();
                     roots.protect(callee);
-                    let actuals =
-                        imported::arguments(heap, names, env, promises, primitive.is_some())?;
+                    let actuals = imported::calls::arguments(
+                        heap,
+                        names,
+                        env,
+                        promises,
+                        primitive.is_some(),
+                        code.source,
+                    )?;
                     roots.protect(actuals);
                     call(heap, names, callee, actuals, env, code.source)
                 }

@@ -364,14 +364,21 @@ pub(crate) fn zlantr(
 /// zgetrf exactly as the reference unblocked factorization — izamax pivoting
 /// over the cabs1 magnitude, full-width row interchange, complex scaling
 /// below the diagonal, rank-one update in zgeru's column order.
-pub(crate) fn zgetrf(m: usize, n: usize, a: &mut [C64], lda: usize) -> (i32, Vec<usize>) {
+pub(crate) fn zgetrf<E>(
+    m: usize,
+    n: usize,
+    a: &mut [C64],
+    lda: usize,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<(i32, Vec<usize>), E> {
     if lda < m.max(1) {
-        return (-4, Vec::new());
+        return Ok((-4, Vec::new()));
     }
     let k = m.min(n);
     let mut pivots = vec![0usize; k];
     let mut info = 0i32;
     for j in 0..k {
+        check()?;
         let mut jp = j;
         let mut best = a[idx(j, j, lda)].cabs1();
         for i in (j + 1)..m {
@@ -408,7 +415,7 @@ pub(crate) fn zgetrf(m: usize, n: usize, a: &mut [C64], lda: usize) -> (i32, Vec
             }
         }
     }
-    (info, pivots)
+    Ok((info, pivots))
 }
 
 /// ztrsv exactly as the reference BLAS — incx=1, the transpose forms sharing

@@ -172,10 +172,13 @@ impl Groups {
 }
 
 /// A subroutine re-runs the target pattern, but PCRE restores its
-/// captures afterwards. Inlining a closed, non-recursive leaf as a
+/// captures afterwards. Inlining a closed, non-recursive body as a
 /// non-capturing group preserves that distinction from a backreference.
 enum Edit {
     Capture,
+    // Leave unmodified outside a call. Reading this capture in an
+    // inlined body would need an independent capture frame.
+    Read,
     Reset,
     Octal(u32),
     Reference(usize),
@@ -211,7 +214,9 @@ pub(in super::super) fn reserve_scan(
         .len()
         .saturating_mul(2)
         .saturating_add(opens.saturating_mul(4 * size_of::<Scope>()))
-        .saturating_add((opens + escapes).saturating_mul(4 * size_of::<(&str, usize)>()));
+        .saturating_add(
+            (opens + escapes).saturating_mul(4 * size_of::<(&str, usize, Option<usize>)>()),
+        );
     if names > 0 {
         bytes = bytes
             .saturating_add(1024)
@@ -273,15 +278,22 @@ pub(in super::super) fn groups(
         && layout
             .edits
             .iter()
-            .all(|(_, _, edit)| matches!(edit, Edit::Capture))
+            .all(|(_, _, edit)| matches!(edit, Edit::Capture | Edit::Read))
     {
         return Ok(None);
     }
+    // Account for old and new buffers during continuation stack growth.
+    let _frames = if layout
+        .edits
+        .iter()
+        .any(|(_, _, edit)| matches!(edit, Edit::Call(_)))
+    {
+        Some(heap.reserve_workspace(2 * MAX_DEPTH * size_of::<Frame>())?)
+    } else {
+        None
+    };
     let mut len = 0usize;
     emit(&layout, source, |s| len = len.saturating_add(s.len())).map_err(|_| invalid())?;
-    if len > 128 * 1024 {
-        return Err(invalid());
-    }
     let source_charge = heap.reserve_diagnostic(len)?;
     let mut emitted = String::new();
     emitted
@@ -303,93 +315,109 @@ pub(in super::super) fn groups(
     }))
 }
 
-/// A subroutine saves and restores its captures. For closed, nonrecursive
-/// bodies the same match can be emitted without any new capture slots.
-/// Use the scanner's opener spans so quoting, comments and classes remain
-/// intact. Calls that read captures inside the body need a real call frame.
-fn emit_body(
-    layout: &Layout,
-    source: &str,
-    a: usize,
-    b: usize,
-    push: &mut impl FnMut(&str),
-) -> Result<(), Diagnostic> {
-    let unsupported = || ("unsupported nested subroutine".into(), a);
-    let body = &source[a..b];
-    if body.contains(r"\g")
-        || body.contains(r"\k")
-        || body.contains("(?P=")
-        || body.contains("(?(")
-        || body
-            .as_bytes()
-            .windows(2)
-            .any(|p| p[0] == b'\\' && p[1].is_ascii_digit())
-    {
-        return Err(unsupported());
-    }
-    let first = layout.edits.partition_point(|(start, _, _)| *start < a);
-    let mut cursor = a;
-    for &(start, end, ref edit) in &layout.edits[first..] {
-        if start >= b {
-            break;
-        }
-        if end > b || !matches!(edit, Edit::Capture | Edit::Reset) {
-            return Err(unsupported());
-        }
-        push(&source[cursor..start]);
-        push("(?:");
-        cursor = end;
-    }
-    push(&source[cursor..b]);
-    Ok(())
+// PCRE restores the caller's captures when a subroutine returns. A
+// closed body can be expanded without allocating any capture slots.
+// Keep an explicit continuation stack so a cyclic pattern cannot
+// recurse on the native or Wasm stack.
+#[derive(Clone, Copy)]
+struct Frame {
+    group: usize,
+    cursor: usize,
+    end: usize,
+    next: usize,
 }
 
-// Measure the expanded source before allocating it. A short call or
-// backreference can refer to a large body or many physical captures.
+const MAX_DEPTH: usize = 64;
+const MAX_EXPANDED: usize = 128 * 1024;
+
 fn emit(layout: &Layout, source: &str, mut write: impl FnMut(&str)) -> Result<(), Diagnostic> {
-    let mut from = 0;
+    let mut frame = Frame {
+        group: 0,
+        cursor: 0,
+        end: source.len(),
+        next: 0,
+    };
+    let mut parents: Vec<Frame> = Vec::new();
     let mut len = 0usize;
-    for &(start, end, ref edit) in &layout.edits {
+    loop {
         let mut push = |s: &str| {
             len = len.saturating_add(s.len());
-            write(s);
+            if len <= MAX_EXPANDED {
+                write(s);
+            }
         };
-        push(&source[from..start]);
-        match edit {
-            Edit::Capture => push(&source[start..end]),
-            Edit::Reset => push("(?:"),
-            Edit::Octal(value) => push(&format!(r"\x{{{value:x}}}")),
-            Edit::Call(id) => {
-                let Some(&(a, b, flags)) = layout.bodies.get(id) else {
-                    return Err((MISSING.to_string(), start));
-                };
-                super::flags::flags_text(flags, true, &mut push);
-                emit_body(layout, source, a, b, &mut push)?;
-                push(")");
+        let entry = layout
+            .edits
+            .get(frame.next)
+            .filter(|(at, _, _)| *at < frame.end);
+        let stop = entry.map_or(frame.end, |(start, _, _)| *start);
+        if stop < frame.cursor {
+            return Err(("overlapping subroutine spans".into(), stop));
+        }
+        push(&source[frame.cursor..stop]);
+        if let Some(&(start, end, ref edit)) = entry {
+            let in_call = frame.group != 0;
+            if end > frame.end || (in_call && matches!(edit, Edit::Reference(_) | Edit::Read)) {
+                return Err(("subroutine requires a capture frame".into(), start));
             }
-            Edit::Reference(id) => {
-                let slots = layout
-                    .groups
-                    .slots
-                    .get(*id)
-                    .ok_or_else(|| (MISSING.to_string(), start))?;
-                push("(?:");
-                for (j, slot) in slots.iter().enumerate() {
-                    if j > 0 {
-                        push("|")
+            frame.cursor = end;
+            frame.next += 1;
+            match edit {
+                Edit::Capture if in_call => push("(?:"),
+                Edit::Read | Edit::Capture => push(&source[start..end]),
+                Edit::Reset => push("(?:"),
+                Edit::Octal(value) => push(&format!(r"\x{{{value:x}}}")),
+                Edit::Call(id) => {
+                    let Some(&(a, b, flags)) = layout.bodies.get(id) else {
+                        return Err((MISSING.to_string(), start));
+                    };
+                    if parents.len() == MAX_DEPTH
+                        || frame.group == *id
+                        || parents.iter().any(|f| f.group == *id)
+                    {
+                        return Err(("recursive or deeply nested subroutine".into(), start));
                     }
-                    push(r"\");
-                    push(&slot.to_string());
+                    super::flags::flags_text(flags, true, &mut push);
+                    parents.push(frame);
+                    frame = Frame {
+                        group: *id,
+                        cursor: a,
+                        end: b,
+                        next: layout.edits.partition_point(|(offset, _, _)| *offset < a),
+                    };
                 }
-                push(")");
+                Edit::Reference(id) => {
+                    let slots = layout
+                        .groups
+                        .slots
+                        .get(*id)
+                        .ok_or_else(|| (MISSING.to_string(), start))?;
+                    push("(?:");
+                    for (j, slot) in slots.iter().enumerate() {
+                        if j > 0 {
+                            push("|")
+                        }
+                        push(r"\");
+                        push(&slot.to_string());
+                    }
+                    push(")");
+                }
             }
+        } else if let Some(parent) = parents.pop() {
+            push(")");
+            frame = parent;
+        } else {
+            break;
         }
-        if len > 128 * 1024 {
-            return Err(("regular expression is too complex".into(), start));
+        // Enforce the byte limit during the measurement pass as well. A small acyclic call graph can
+        // otherwise take exponential time just to measure.
+        if len > MAX_EXPANDED {
+            return Err(("regular expression is too complex".into(), stop));
         }
-        from = end;
     }
-    write(&source[from..]);
+    if len > MAX_EXPANDED {
+        return Err(("regular expression is too complex".into(), source.len()));
+    }
     Ok(())
 }
 
@@ -487,7 +515,16 @@ fn scan(
             } else if let Some(&n) = names.get(target) {
                 n
             } else {
-                references.push((target, at + len - 1 - target.len()));
+                // Preserve edit order for forward calls, including those
+                // inside the body of another forward-referenced group.
+                let pending = layout.as_mut().and_then(|layout| {
+                    let slot = layout.edits.len();
+                    layout
+                        .edits
+                        .push((at, end, if call { Edit::Call(0) } else { Edit::Read }));
+                    call.then_some(slot)
+                });
+                references.push((target, at + len - 1 - target.len(), pending));
                 at = end;
                 continue;
             };
@@ -548,10 +585,13 @@ fn scan(
                         at = end;
                     } else {
                         let end = at + 1 + n;
-                        if let Some(layout) = &mut layout
-                            && has_reset
-                        {
-                            layout.edits.push((at, end, Edit::Reference(id)));
+                        if let Some(layout) = &mut layout {
+                            let edit = if has_reset {
+                                Edit::Reference(id)
+                            } else {
+                                Edit::Read
+                            };
+                            layout.edits.push((at, end, edit));
                         }
                         at = end;
                     }
@@ -583,7 +623,10 @@ fn scan(
                     }
                 {
                     let end = name_end(source, at + 3, close)?;
-                    references.push((&source[at + 3..end], at + 3));
+                    references.push((&source[at + 3..end], at + 3, None));
+                    if let Some(layout) = &mut layout {
+                        layout.edits.push((at, end + 1, Edit::Read));
+                    }
                     at = end + 1;
                 } else {
                     at = scalar_end(source, at + 1);
@@ -606,9 +649,17 @@ fn scan(
                 if rest.starts_with("(?P=") || rest.starts_with("(?&") {
                     let i = at + if rest.starts_with("(?P=") { 4 } else { 3 };
                     let end = name_end(source, i, b')')?;
-                    references.push((&source[i..end], i));
+                    references.push((&source[i..end], i, None));
+                    if let Some(layout) = &mut layout {
+                        layout.edits.push((at, end + 1, Edit::Read));
+                    }
                     at = end + 1;
                     continue;
+                }
+                if (rest.starts_with("(?(") || rest.starts_with("(?R)"))
+                    && let Some(layout) = &mut layout
+                {
+                    layout.edits.push((at, at + 2, Edit::Read));
                 }
                 stack.push(scope);
                 scope.reset = None;
@@ -722,9 +773,12 @@ fn scan(
             return Err((MISSING.into(), offset));
         }
     }
-    for (name, offset) in references {
-        if !names.contains_key(name) {
+    for (name, offset, pending) in references {
+        let Some(&id) = names.get(name) else {
             return Err((MISSING.into(), offset));
+        };
+        if let (Some(slot), Some(layout)) = (pending, &mut layout) {
+            layout.edits[slot].2 = Edit::Call(id);
         }
     }
     Ok(())
@@ -768,6 +822,28 @@ mod tests {
         assert!(groups(&mut heap, &many, false, invalid).is_err());
         let expanded = format!("({}){}", "a".repeat(8192), "(?1)".repeat(20));
         assert!(groups(&mut heap, &expanded, false, invalid).is_err());
+        assert_eq!(heap.payload_bytes(), base);
+    }
+
+    #[test]
+    fn cycles_capture_reads_and_exponential_expansion_decline_before_publication() {
+        let mut heap = Heap::new();
+        let base = heap.payload_bytes();
+        let invalid = || EvalError::TypeError("invalid pattern");
+        for pattern in [
+            r"(?<A>(?&A))",
+            r"(?<A>(?&B))(?<B>(?&A))",
+            r"(?<A>(a)\2)(?&A)",
+            r"(?<A>(?<B>a)\k<B>)(?&A)",
+        ] {
+            assert!(groups(&mut heap, pattern, false, invalid).is_err());
+            assert_eq!(heap.payload_bytes(), base);
+        }
+        let mut pattern = String::from("(a)");
+        for id in 1..24 {
+            pattern.push_str(&format!("((?{id})(?{id}))"));
+        }
+        assert!(groups(&mut heap, &pattern, false, invalid).is_err());
         assert_eq!(heap.payload_bytes(), base);
     }
 }

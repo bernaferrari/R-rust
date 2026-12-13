@@ -2369,6 +2369,20 @@ pub const STATS_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
     },
     NativeRoutineRegistration {
         package: "stats",
+        binding: "C_lowesw",
+        symbol: "lowesw",
+        interface: "Fortran",
+        arity: 4,
+    },
+    NativeRoutineRegistration {
+        package: "stats",
+        binding: "C_lowesp",
+        symbol: "lowesp",
+        interface: "Fortran",
+        arity: 7,
+    },
+    NativeRoutineRegistration {
+        package: "stats",
         binding: "C_setppr",
         symbol: "setppr",
         interface: "Fortran",
@@ -2450,34 +2464,6 @@ pub const STATS_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
         symbol: "stl",
         interface: "Fortran",
         arity: 17,
-    },
-    NativeRoutineRegistration {
-        package: "stats",
-        binding: "C_lowesw",
-        symbol: "lowesw",
-        interface: "Fortran",
-        arity: 4,
-    },
-    NativeRoutineRegistration {
-        package: "stats",
-        binding: "C_lowesp",
-        symbol: "lowesp",
-        interface: "Fortran",
-        arity: 7,
-    },
-    NativeRoutineRegistration {
-        package: "stats",
-        binding: "C_signrank_free",
-        symbol: "signrank_free",
-        interface: "External",
-        arity: 0,
-    },
-    NativeRoutineRegistration {
-        package: "stats",
-        binding: "C_wilcox_free",
-        symbol: "wilcox_free",
-        interface: "External",
-        arity: 0,
     },
     NativeRoutineRegistration {
         package: "stats",
@@ -2569,6 +2555,20 @@ pub const STATS_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
         symbol: "call_dqagi",
         interface: "External",
         arity: 7,
+    },
+    NativeRoutineRegistration {
+        package: "stats",
+        binding: "C_signrank_free",
+        symbol: "signrank_free",
+        interface: "External",
+        arity: 0,
+    },
+    NativeRoutineRegistration {
+        package: "stats",
+        binding: "C_wilcox_free",
+        symbol: "wilcox_free",
+        interface: "External",
+        arity: 0,
     },
 ];
 
@@ -2728,7 +2728,7 @@ pub const TOOLS_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
         binding: "C_codeFilesAppend",
         symbol: "codeFilesAppend",
         interface: "Call",
-        arity: 2,
+        arity: 3,
     },
     NativeRoutineRegistration {
         package: "tools",

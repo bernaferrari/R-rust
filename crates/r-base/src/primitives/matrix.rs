@@ -5,6 +5,7 @@ use super::*;
 /// argument spine; group dispatch then wraps those very values in promises
 /// so a side-effecting operand evaluates exactly once either way.
 fn eval_matrix_operands(
+    roots: &r_core::roots::RootFrame,
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
@@ -23,7 +24,7 @@ fn eval_matrix_operands(
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
-        operands.push(materialize_operand(heap, forced)?);
+        operands.push(roots.protect(materialize_operand(heap, forced)?));
         if cdr == ValueId::NIL {
             break;
         }
@@ -1597,6 +1598,111 @@ fn max_col(
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
+// Matrix shape promotion is handled by the caller. Keep both inputs
+// borrowed so a transpose, integer widening or a real/complex product
+// never requires another full matrix on the Wasm heap.
+fn matrix_product(
+    heap: &Heap,
+    op: PrimitiveId,
+    pair: [ValueId; 2],
+    (rows, inner, columns): (usize, usize, usize),
+) -> Result<RObject, EvalError> {
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+    let entries = |id| {
+        heap.object(id)
+            .ok_or(EvalError::TypeError("invalid matrix operand"))
+    };
+    let a = entries(pair[0])?;
+    let b = entries(pair[1])?;
+    let real = |obj: &RObject, i| match obj {
+        RObject::Real(v) => v[i],
+        RObject::Logical(v) | RObject::Integer(v) => {
+            if v[i] == NA_INTEGER {
+                f64::from_bits(NA_REAL_BITS)
+            } else {
+                v[i] as f64
+            }
+        }
+        _ => unreachable!("validated real matrix operand"),
+    };
+    let complex = |obj: &RObject, i| match obj {
+        RObject::Complex(v) => v[i],
+        _ => RComplex {
+            r: real(obj, i),
+            i: 0.0,
+        },
+    };
+    let count = rows
+        .checked_mul(columns)
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    fn allocate<T>(heap: &Heap, count: usize) -> Result<Vec<T>, EvalError> {
+        heap.check_numerical_limits()?;
+        heap.check_allocation(count, size_of::<T>())?;
+        if count > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<T>() {
+            return Err(EvalError::TypeError("allocation is too large"));
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(count)
+            .map_err(|_| EvalError::TypeError("memory limit exceeded"))?;
+        Ok(values)
+    }
+    // These are strides in the original column-major storage. The
+    // transpose in crossprod and tcrossprod does not conjugate.
+    let (ai, ak) = if op == CROSSPROD {
+        (inner, 1)
+    } else {
+        (1, rows)
+    };
+    let (bj, bk) = if op == TCROSSPROD {
+        (1, columns)
+    } else {
+        (inner, 1)
+    };
+    let mut budget = 0u16;
+    let mut step = || {
+        budget = budget.wrapping_add(1);
+        if budget == 0 {
+            heap.check_numerical_limits()?;
+        }
+        Ok::<(), EvalError>(())
+    };
+    if matches!(a, RObject::Complex(_)) || matches!(b, RObject::Complex(_)) {
+        let mut out = allocate(heap, count)?;
+        for cell in 0..count {
+            step()?;
+            let left = (cell % rows) * ai;
+            let right = (cell / rows) * bj;
+            let mut sum = RComplex { r: 0., i: 0. };
+            for k in 0..inner {
+                step()?;
+                let product = arithmetic::complex_ops::multiply(
+                    complex(a, left + k * ak),
+                    complex(b, right + k * bk),
+                );
+                sum.r += product.r;
+                sum.i += product.i;
+            }
+            out.push(sum);
+        }
+        Ok(RObject::Complex(out))
+    } else {
+        let mut out = allocate(heap, count)?;
+        for cell in 0..count {
+            step()?;
+            let left = (cell % rows) * ai;
+            let right = (cell / rows) * bj;
+            let mut sum = 0.;
+            for k in 0..inner {
+                step()?;
+                sum = r_stats::blas_madd(real(a, left + k * ak), real(b, right + k * bk), sum);
+            }
+            out.push(sum);
+        }
+        Ok(RObject::Real(out))
+    }
+}
+
 pub fn matrix_ops_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1611,28 +1717,12 @@ pub fn matrix_ops_primitive(
             _ => None,
         })
     };
-    let reals_of = |heap: &Heap, v: ValueId| -> Vec<f64> {
-        match heap.object(v) {
-            Some(RObject::Real(vals)) => vals.clone(),
-            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals
-                .iter()
-                .map(|&x| {
-                    if x == r_core::object::NA_INTEGER {
-                        f64::from_bits(r_core::object::NA_REAL_BITS)
-                    } else {
-                        x as f64
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
-    };
-
     if op == MAXCOL {
         return max_col(heap, interner, args, caller_env);
     }
 
-    let operands = eval_matrix_operands(heap, interner, args, caller_env)?;
+    let roots = heap.eval.eval_roots.frame();
+    let operands = eval_matrix_operands(&roots, heap, interner, args, caller_env)?;
     let min_nargs = if op == MATRIX_MULT { 2 } else { 1 };
     if operands.len() < min_nargs {
         let generic = match op {
@@ -1700,18 +1790,6 @@ pub fn matrix_ops_primitive(
             return Err(EvalError::TypeError("non-conformable arguments").into());
         }
     }
-    let result_size =
-        |heap: &Heap, rows: usize, cols: usize, bytes: usize| -> Result<usize, EvalError> {
-            let count = rows
-                .checked_mul(cols)
-                .ok_or(EvalError::TypeError("allocation is too large"))?;
-            heap.check_allocation(count, bytes)?;
-            if count > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / bytes {
-                return Err(EvalError::TypeError("allocation is too large"));
-            }
-            Ok(count)
-        };
-
     if op == MATRIX_MULT {
         // GNU's vector promotion exactly: two dimensionless operands are
         // row-by-column and must have the same length. Against a matrix a
@@ -1826,66 +1904,8 @@ pub fn matrix_ops_primitive(
             }
             copy_with_attrib(heap, interner, shaped, "dimnames", dn).map_err(RSignal::from)
         };
-        // GNU's complex domain exactly: either operand complex lifts the
-        // whole product into complex arithmetic, real parts reading zero
-        // for real operands exactly as the widening lattice arranges.
-        let any_complex = matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
-            || matches!(heap.object(operands[1]), Some(RObject::Complex(_)));
-        if any_complex {
-            let cplx_of = |heap: &Heap, v: ValueId| -> Vec<(f64, f64)> {
-                match heap.object(v) {
-                    Some(RObject::Complex(vals)) => vals.iter().map(|c| (c.r, c.i)).collect(),
-                    _ => reals_of(heap, v).iter().map(|r| (*r, 0.0)).collect(),
-                }
-            };
-            let a = cplx_of(heap, operands[0]);
-            let b = cplx_of(heap, operands[1]);
-            let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(result_size(
-                heap,
-                ar,
-                bc,
-                size_of::<r_core::object::RComplex>(),
-            )?);
-            for j in 0..bc {
-                for i in 0..ar {
-                    let mut sr = 0.0;
-                    let mut si = 0.0;
-                    for k in 0..ac {
-                        let (ar_, ai_) = a[k * ar + i];
-                        let (br_, bi_) = b[j * br + k];
-                        sr += ar_ * br_ - ai_ * bi_;
-                        si += ar_ * bi_ + ai_ * br_;
-                    }
-                    out.push(r_core::object::RComplex { r: sr, i: si });
-                }
-            }
-            let result = heap.alloc(RObject::Complex(out));
-            let dim_vec = heap.alloc(RObject::Integer(vec![ar as i32, bc as i32]));
-            let shaped =
-                copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
-            return attach_matmul_dimnames(
-                heap,
-                interner,
-                shaped,
-                operands[0],
-                operands[1],
-                d1.is_some(),
-                d2.is_some(),
-            );
-        }
-        let a = reals_of(heap, operands[0]);
-        let b = reals_of(heap, operands[1]);
-        let mut out = vec![0.0f64; result_size(heap, ar, bc, size_of::<f64>())?];
-        for i in 0..ar {
-            for j in 0..bc {
-                let mut sum = 0.0;
-                for k in 0..ac {
-                    sum = r_stats::blas_madd(a[k * ar + i], b[j * br + k], sum);
-                }
-                out[j * ar + i] = sum;
-            }
-        }
-        let result = heap.alloc(RObject::Real(out));
+        let product = matrix_product(heap, op, [operands[0], operands[1]], (ar, ac, bc))?;
+        let result = heap.alloc(product);
         let dim_vec = heap.alloc(RObject::Integer(vec![ar as i32, bc as i32]));
         let shaped =
             copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
@@ -1905,10 +1925,8 @@ pub fn matrix_ops_primitive(
     // tcrossprod(x, y) is x %*% t(y) — the transpose folding into the
     // indexing rather than materializing.
     if operands.len() >= 2 {
-        let pair = operands[..2].to_vec();
+        let pair = [operands[0], operands[1]];
         if pair[1] != ValueId::NIL {
-            let xa = reals_of(heap, pair[0]);
-            let xb = reals_of(heap, pair[1]);
             // GNU's coherence-driven promotion exactly: dimensionless
             // operands coerce to the orientation answering a conformable
             // product — the column vector first, the row vector when the
@@ -1956,74 +1974,8 @@ pub fn matrix_ops_primitive(
                 }
                 (ac, ar, br)
             };
-            // GNU's complex domain exactly: either operand complex lifts
-            // the whole product, crossprod in R being the plain transpose
-            // product without conjugation.
-            let any_complex = matches!(heap.object(pair[0]), Some(RObject::Complex(_)))
-                || matches!(heap.object(pair[1]), Some(RObject::Complex(_)));
-            if any_complex {
-                let cxa: Vec<(f64, f64)> = match heap.object(pair[0]) {
-                    Some(RObject::Complex(vals)) => vals.iter().map(|c| (c.r, c.i)).collect(),
-                    _ => xa.iter().map(|r| (*r, 0.0)).collect(),
-                };
-                let cxb: Vec<(f64, f64)> = match heap.object(pair[1]) {
-                    Some(RObject::Complex(vals)) => vals.iter().map(|c| (c.r, c.i)).collect(),
-                    _ => xb.iter().map(|r| (*r, 0.0)).collect(),
-                };
-                let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(result_size(
-                    heap,
-                    out_r,
-                    out_c,
-                    size_of::<r_core::object::RComplex>(),
-                )?);
-                for j in 0..out_c {
-                    for i in 0..out_r {
-                        let mut sr = 0.0;
-                        let mut si = 0.0;
-                        for k in 0..inner {
-                            let (ar_, ai_) = if op == CROSSPROD {
-                                cxa[i * ar + k]
-                            } else {
-                                cxa[k * ar + i]
-                            };
-                            let (br_, bi_) = if op == CROSSPROD {
-                                cxb[j * br + k]
-                            } else {
-                                cxb[k * br + j]
-                            };
-                            sr += ar_ * br_ - ai_ * bi_;
-                            si += ar_ * bi_ + ai_ * br_;
-                        }
-                        out.push(r_core::object::RComplex { r: sr, i: si });
-                    }
-                }
-                let result = heap.alloc(RObject::Complex(out));
-                let dim_vec = heap.alloc(RObject::Integer(vec![out_r as i32, out_c as i32]));
-                let shaped = copy_with_attrib(heap, interner, result, "dim", dim_vec)
-                    .map_err(RSignal::from)?;
-                return crossprod_dimnames(heap, interner, shaped, pair[0], Some(pair[1]), op);
-            }
-            let mut out = vec![0.0f64; result_size(heap, out_r, out_c, size_of::<f64>())?];
-            for i in 0..out_r {
-                for j in 0..out_c {
-                    let mut sum = 0.0;
-                    for k in 0..inner {
-                        let av = if op == CROSSPROD {
-                            xa[i * ar + k]
-                        } else {
-                            xa[k * ar + i]
-                        };
-                        let bv = if op == CROSSPROD {
-                            xb[j * br + k]
-                        } else {
-                            xb[k * br + j]
-                        };
-                        sum = r_stats::blas_madd(av, bv, sum);
-                    }
-                    out[j * out_r + i] = sum;
-                }
-            }
-            let result = heap.alloc(RObject::Real(out));
+            let product = matrix_product(heap, op, pair, (out_r, inner, out_c))?;
+            let result = heap.alloc(product);
             let dim_vec = heap.alloc(RObject::Integer(vec![out_r as i32, out_c as i32]));
             let shaped =
                 copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
@@ -2042,72 +1994,9 @@ pub fn matrix_ops_primitive(
             (n, 1)
         }
     };
-    // GNU's complex domain exactly: complex input lifts the single-argument
-    // product into complex arithmetic, no conjugation exactly as the
-    // two-argument path arranges.
-    if let Some(RObject::Complex(cvals)) = heap.object(operands[0]) {
-        let cvals: Vec<(f64, f64)> = cvals.iter().map(|c| (c.r, c.i)).collect();
-        let (out_dim, count) = if op == CROSSPROD { (nc, nr) } else { (nr, nc) };
-        let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(result_size(
-            heap,
-            out_dim,
-            out_dim,
-            size_of::<r_core::object::RComplex>(),
-        )?);
-        for j in 0..out_dim {
-            for i in 0..out_dim {
-                let mut sr = 0.0;
-                let mut si = 0.0;
-                for k in 0..count {
-                    let (ar_, ai_) = if op == CROSSPROD {
-                        cvals[i * nr + k]
-                    } else {
-                        cvals[k * nr + i]
-                    };
-                    let (br_, bi_) = if op == CROSSPROD {
-                        cvals[j * nr + k]
-                    } else {
-                        cvals[k * nr + j]
-                    };
-                    sr += ar_ * br_ - ai_ * bi_;
-                    si += ar_ * bi_ + ai_ * br_;
-                }
-                out.push(r_core::object::RComplex { r: sr, i: si });
-            }
-        }
-        let result = heap.alloc(RObject::Complex(out));
-        let dim_vec = heap.alloc(RObject::Integer(vec![out_dim as i32, out_dim as i32]));
-        let shaped =
-            copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
-        return crossprod_dimnames(heap, interner, shaped, operands[0], None, op);
-    }
-    let vals = reals_of(heap, operands[0]);
-    let (out_dim, result_vals): (usize, Vec<f64>) = if op == CROSSPROD {
-        let mut out = vec![0.0f64; result_size(heap, nc, nc, size_of::<f64>())?];
-        for i in 0..nc {
-            for j in 0..nc {
-                let mut sum = 0.0;
-                for k in 0..nr {
-                    sum = r_stats::blas_madd(vals[i * nr + k], vals[j * nr + k], sum);
-                }
-                out[j * nc + i] = sum;
-            }
-        }
-        (nc, out)
-    } else {
-        let mut out = vec![0.0f64; result_size(heap, nr, nr, size_of::<f64>())?];
-        for i in 0..nr {
-            for j in 0..nr {
-                let mut sum = 0.0;
-                for k in 0..nc {
-                    sum = r_stats::blas_madd(vals[k * nr + i], vals[k * nr + j], sum);
-                }
-                out[j * nr + i] = sum;
-            }
-        }
-        (nr, out)
-    };
-    let result = heap.alloc(RObject::Real(result_vals));
+    let (out_dim, inner) = if op == CROSSPROD { (nc, nr) } else { (nr, nc) };
+    let product = matrix_product(heap, op, [operands[0]; 2], (out_dim, inner, out_dim))?;
+    let result = heap.alloc(product);
     let dim_vec = heap.alloc(RObject::Integer(vec![out_dim as i32, out_dim as i32]));
     let shaped = copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
     crossprod_dimnames(heap, interner, shaped, operands[0], None, op)

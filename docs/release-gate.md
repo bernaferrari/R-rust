@@ -9,7 +9,8 @@ repeatable gate with subsystem labels in the output.
 [CI](../.github/workflows/ci.yml) checks formatting, strict Clippy, embedded R
 sources, the public safe API, Android global declarations, and the scanner's
 regression fixtures. It also runs the Windows host smoke test, workspace and
-package tests, Wasm checks, and the browser release build and tests.
+package tests, the checked-in Kotlin binding comparison, Android APK packaging,
+the pure-R package corpus, upstream source map, Wasm checks, and the browser release build and tests.
 Separate jobs combine the workspace, exact-oracle conformance, and upstream
 results. Check each combined result before reporting a complete pass.
 
@@ -19,8 +20,7 @@ The conformance jobs and local release gate use the GNU R revision recorded in
 stress tests. Its floating R release and development builds track compatibility
 drift separately.
 
-Local signoff also covers the Android toolchain and library size, performance,
-the pure-R package corpus, and the upstream port map. The full local gate adds
+Local signoff also covers the Android toolchain, library size and performance. The full local gate adds
 desktop smoke tests, the checked-in Kotlin binding comparison, and Android
 Gradle packaging. Run the separate release bundle check below to verify the
 files intended for distribution.
@@ -94,7 +94,9 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 - The exact C R oracle installed by `scripts/install_r_oracle.sh`, with its
   printed `bin` directory prepended to `PATH`
 - Python 3 for conformance artifact validation
-- Android SDK/NDK for the default Android target check
+- Android SDK and NDK for the default Android target check. CI uses platform 35,
+  NDK 29.0.14206865 and the Rust target `aarch64-linux-android`.
+- For APK packaging, run `scripts/cargo_dev.sh install cargo-ndk --version 4.1.2 --locked`.
 - Java 17 and Gradle wrapper support for `--full` Android packaging
 - The binding script installs the `uniffi-bindgen` version from `Cargo.lock`
   for `--full` if the installed CLI differs

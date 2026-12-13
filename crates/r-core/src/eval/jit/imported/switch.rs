@@ -2,15 +2,15 @@
 //! stop("empty alternative ...") call that may return and fall through
 //! into the no-match LDNULL. Prove both depths at that join, not just one.
 use super::super::{
-    Action, EvalError, EvalResult, MAX_BLOCK, SymId, SymbolInterner, call, eval_symbol, ids,
+    EvalError, EvalResult, MAX_BLOCK, SymId, SymbolInterner, call, eval_symbol, ids,
 };
 use super::{
-    BytecodeChunk, CALL, Decode, GETFUN, GETVAR, Heap, Instruction, LDCONST, Op, RETURN, RObject,
+    BytecodeChunk, Decode, GETFUN, GETVAR, Heap, Instruction, LDCONST, Op, RETURN, RObject,
     VERSION, ValueId, Word, constant,
 };
 
 const SWITCH: Word = 102_i32.to_le_bytes();
-const PUSHCONSTARG: Word = 34_i32.to_le_bytes();
+const BRIFNOT: Word = 3_i32.to_le_bytes();
 const GOTO: Word = 2_i32.to_le_bytes();
 const POP: Word = 4_i32.to_le_bytes();
 const INVISIBLE: Word = 15_i32.to_le_bytes();
@@ -25,16 +25,15 @@ enum Step {
     Load(ValueId),
     Logical(bool),
     Binary(ids::PrimitiveId, ValueId, [ValueId; 2]),
-    Call {
-        name: SymId,
-        source: ValueId,
-        args: ValueId,
-        value: ValueId,
-    },
+    Call(usize),
     Set(ValueId),
     Pop,
     Invisible,
     Jump(usize),
+    Branch(ValueId, usize),
+    Next,
+    Break,
+    LoopReturn,
     Return,
 }
 
@@ -49,6 +48,7 @@ pub(in crate::eval::jit) struct Switch {
 #[derive(Debug)]
 pub(in crate::eval::jit) struct Block {
     steps: Box<[Option<(Step, usize)>]>,
+    calls: Box<[Instruction]>,
 }
 
 fn symbol(heap: &Heap, id: ValueId) -> Result<SymId, Decode> {
@@ -83,7 +83,7 @@ pub(super) fn decode(
                 words,
                 [
                     VERSION,
-                    GETVAR | LDCONST | LDNULL | LDTRUE | LDFALSE,
+                    GETVAR | LDCONST | LDNULL | LDTRUE | LDFALSE | GETFUN,
                     ..,
                     RETURN
                 ]
@@ -94,7 +94,7 @@ pub(super) fn decode(
         let source = *chunk.constants.first().ok_or(Decode::Invalid)?;
         let mut incoming = [0u64; MAX_BLOCK];
         incoming[1] = 1; // one entry, empty stack
-        let block = validate(heap, chunk, words, 1, incoming, false)?;
+        let block = validate(heap, chunk, words, 1, incoming, Layout::Program)?;
         return Ok(Some(Instruction {
             source,
             op: Op::Block(block),
@@ -136,7 +136,7 @@ pub(super) fn decode(
         selector,
         source,
         offsets: offsets.into_boxed_slice(),
-        block: validate(heap, chunk, words, pc, incoming, false)?,
+        block: validate(heap, chunk, words, pc, incoming, Layout::Switch)?,
     };
     Ok(Some(Instruction {
         source,
@@ -191,13 +191,56 @@ pub(super) fn binary(word: Word) -> Option<ids::PrimitiveId> {
     })
 }
 
-// Loop fragments are single-entry blocks. Require exactly one value
-// at the synthetic RETURN and no unvalidated jumps inside a fragment.
+// GNU targets are absolute word offsets. Only the structured loop decoder
+// can designate the two external destinations that re-enter its controller.
+// Every other accepted jump advances within one fully verified block.
+#[derive(Clone, Copy)]
+pub(super) enum Layout {
+    Program,
+    Switch,
+    Fragment,
+    Body {
+        start: usize,
+        next: usize,
+        exit: usize,
+    },
+}
+
+impl Layout {
+    fn local(self, word: Word) -> Result<usize, Decode> {
+        let absolute = usize::try_from(i32::from_le_bytes(word)).map_err(|_| Decode::Invalid)?;
+        match self {
+            Self::Body { start, .. } => {
+                // Word zero in the synthetic fragment holds the version.
+                Ok(absolute.checked_sub(start).ok_or(Decode::Invalid)? + 1)
+            }
+            Self::Fragment => Err(Decode::Unsupported),
+            _ => Ok(absolute),
+        }
+    }
+
+    fn jump(self, word: Word) -> Result<Step, Decode> {
+        if let Self::Body { next, exit, .. } = self {
+            let dest = i32::from_le_bytes(word) as usize;
+            if dest == next {
+                return Ok(Step::Next);
+            }
+            if dest == exit {
+                return Ok(Step::Break);
+            }
+        }
+        Ok(Step::Jump(self.local(word)?))
+    }
+}
+
+// Loop fragments return a single value unless a control transfer leaves
+// the body. The artificial RETURN corresponds to the original trailing POP.
 pub(super) fn fragment(
     heap: &Heap,
     chunk: &BytecodeChunk,
     words: &[Word],
     source: ValueId,
+    layout: Layout,
 ) -> Result<Instruction, Decode> {
     if words.is_empty() || words.len() > MAX_BLOCK - 2 {
         return Err(Decode::Invalid);
@@ -208,7 +251,7 @@ pub(super) fn fragment(
     code.push(RETURN);
     let mut incoming = [0u64; MAX_BLOCK];
     incoming[1] = 1;
-    let block = validate(heap, chunk, &code, 1, incoming, true)?;
+    let block = validate(heap, chunk, &code, 1, incoming, layout)?;
     Ok(Instruction {
         source,
         op: Op::Block(block),
@@ -221,10 +264,11 @@ fn validate(
     words: &[Word],
     mut pc: usize,
     mut incoming: [u64; MAX_BLOCK],
-    in_loop: bool,
+    layout: Layout,
 ) -> Result<Block, Decode> {
-    let linear = pc == 1;
+    let in_loop = matches!(layout, Layout::Fragment | Layout::Body { .. });
     let mut steps = vec![None; words.len()];
+    let mut calls = Vec::new();
     while pc < words.len() {
         let (op, width) = match &words[pc..] {
             [GETVAR, i, ..] => (Step::Get(symbol(heap, constant(chunk, *i)?)?), 2),
@@ -232,24 +276,11 @@ fn validate(
             [LDNULL, ..] => (Step::Load(ValueId::NIL), 1),
             [LDTRUE, ..] => (Step::Logical(true), 1),
             [LDFALSE, ..] => (Step::Logical(false), 1),
-            [GETFUN, fun, PUSHCONSTARG, arg, CALL, i, ..] if !linear => {
-                // GETFUN and CALL form a complete frame with one literal.
-                // CALL retains its source separately from the code operands.
-                let source = constant(chunk, *i)?;
-                let Some(RObject::Language { cdr, .. }) = heap.object(source) else {
-                    return Err(Decode::Invalid);
-                };
-                let name = symbol(heap, constant(chunk, *fun)?)?;
-                let value = constant(chunk, *arg)?;
-                (
-                    Step::Call {
-                        name,
-                        source,
-                        args: *cdr,
-                        value,
-                    },
-                    6,
-                )
+            [GETFUN, ..] => {
+                let (instruction, width) = super::calls::decode(heap, chunk, &words[pc..])?;
+                let index = calls.len();
+                calls.push(instruction);
+                (Step::Call(index), width)
             }
             [opcode, index, ..] if in_loop && binary(*opcode).is_some() => {
                 let primitive = binary(*opcode).ok_or(Decode::Unsupported)?;
@@ -271,7 +302,18 @@ fn validate(
             }
             [POP, ..] => (Step::Pop, 1),
             [INVISIBLE, ..] => (Step::Invisible, 1),
-            [GOTO, i, ..] if !linear => (Step::Jump(i32::from_le_bytes(*i) as usize), 2),
+            [GOTO, i, ..] => (layout.jump(*i)?, 2),
+            [BRIFNOT, call, target, ..] => {
+                let source = constant(chunk, *call)?;
+                if !matches!(heap.object(source), Some(RObject::Language { .. })) {
+                    return Err(Decode::Invalid);
+                }
+                (Step::Branch(source, layout.local(*target)?), 3)
+            }
+            [RETURN, _, ..] if matches!(layout, Layout::Body { .. }) => (Step::LoopReturn, 1),
+            [RETURN, _, ..] if matches!(layout, Layout::Fragment) => {
+                return Err(Decode::Unsupported);
+            }
             [RETURN, ..] => (Step::Return, 1),
             _ => return Err(Decode::Unsupported),
         };
@@ -281,38 +323,58 @@ fn validate(
         }
         steps[pc] = Some((op, next));
         let depths = incoming[pc];
-        if linear && matches!(op, Step::Return) && (depths != 2 || next != words.len()) {
-            return Err(Decode::Invalid);
+        // Validate even dead jumps. GNU emits an unreachable GOTO after
+        // a return, break or next in the first arm of an if expression.
+        if let Step::Jump(dest) | Step::Branch(_, dest) = op {
+            if dest < next {
+                return Err(Decode::Unsupported);
+            }
+            if dest >= words.len() {
+                return Err(Decode::Invalid);
+            }
         }
         if depths != 0 {
             let after = match op {
-                Step::Call { .. } | Step::Get(_) | Step::Load(_) | Step::Logical(_) => depths << 1,
-                Step::Return | Step::Pop | Step::Set(_) if depths & 1 != 0 => {
+                Step::Call(_) | Step::Get(_) | Step::Load(_) | Step::Logical(_) => depths << 1,
+                Step::Return | Step::LoopReturn
+                    if !matches!(layout, Layout::Switch) && depths != 2 =>
+                {
+                    return Err(Decode::Invalid);
+                }
+                Step::Next | Step::Break if depths != 1 => return Err(Decode::Invalid),
+                Step::Return | Step::Pop | Step::Set(_) | Step::Branch(..) if depths & 1 != 0 => {
                     return Err(Decode::Invalid);
                 }
                 Step::Binary(..) if depths & 3 != 0 => return Err(Decode::Invalid),
-                Step::Binary(..) | Step::Pop => depths >> 1,
+                Step::Binary(..) | Step::Pop | Step::Branch(..) => depths >> 1,
                 _ => depths,
             };
-            if !matches!(op, Step::Return) {
-                let dest = if let Step::Jump(dest) = op {
-                    dest
-                } else {
-                    next
-                };
-                if dest < next {
-                    return Err(Decode::Unsupported);
+            match op {
+                Step::Return | Step::LoopReturn | Step::Break | Step::Next => {}
+                Step::Jump(dest) => incoming[dest] |= after,
+                _ => {
+                    if let Step::Branch(_, dest) = op {
+                        incoming[dest] |= after;
+                    }
+                    if next >= words.len() {
+                        return Err(Decode::Invalid);
+                    }
+                    incoming[next] |= after;
                 }
-                if dest >= words.len() {
-                    return Err(Decode::Invalid);
-                }
-                incoming[dest] |= after;
             }
         }
         pc = next;
     }
+    for &(op, _) in steps.iter().flatten() {
+        if let Step::Jump(dest) | Step::Branch(_, dest) = op
+            && steps[dest].is_none()
+        {
+            return Err(Decode::Invalid);
+        }
+    }
     Ok(Block {
         steps: steps.into_boxed_slice(),
+        calls: calls.into_boxed_slice(),
     })
 }
 
@@ -417,24 +479,26 @@ impl Block {
             pc = next;
             match step {
                 Step::Jump(dest) => pc = dest,
+                Step::Branch(source, dest) => {
+                    let test = stack.pop().ok_or_else(invalid)?;
+                    let test = crate::eval::force_if_promise(heap, names, test)?;
+                    if !crate::eval::condition_truth(heap, Some(names), test).inspect_err(|_| {
+                        crate::eval::set_error_call(heap, names, source);
+                    })? {
+                        pc = dest;
+                    }
+                }
+                Step::Next => return Err(crate::eval::RSignal::Next(env)),
+                Step::Break => return Err(crate::eval::RSignal::Break(env)),
+                Step::LoopReturn => {
+                    let value = stack.pop().ok_or_else(invalid)?;
+                    return Err(crate::eval::RSignal::Return(value, Some(env)));
+                }
                 Step::Get(name) => stack.push(roots.protect(eval_symbol(heap, names, name, env)?)),
-                Step::Call {
-                    name,
-                    source,
-                    args,
-                    value,
-                } => {
-                    let literal = super::Argument::Literal {
-                        source: value,
-                        value,
-                    };
-                    let action = Action::Promises(Box::new([literal]));
-                    let instruction = Instruction {
-                        source,
-                        op: Op::Call { name, args, action },
-                    };
+                Step::Call(index) => {
+                    let instruction = self.calls.get(index).ok_or_else(invalid)?;
                     stack.push(roots.protect(super::super::execute(
-                        &instruction,
+                        instruction,
                         heap,
                         names,
                         env,

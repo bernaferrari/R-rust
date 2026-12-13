@@ -43,8 +43,8 @@ pub use coercion::{
     unify_slice_elements,
 };
 use coercion::{
-    complex_output, copy_shallow_attributes, first_as_integer, first_as_logical,
-    integer_dim_vector, matrix_rows_cols, numeric_as_complex, scalar_logical_value,
+    copy_shallow_attributes, first_as_integer, first_as_logical, matrix_rows_cols,
+    scalar_logical_value,
 };
 
 mod conditions;
@@ -212,27 +212,29 @@ pub use serialization::{
 mod splines_native;
 use splines_native::{spline_basis_native_adapter, spline_value_native_adapter};
 
+mod fourier;
 mod htest_native;
 mod port_native;
 mod stats_direct;
+pub use fourier::{fft_c_primitive, fft_primitive};
+use fourier::{fft_native_adapter, mvfft_native_adapter};
 mod stats_native;
 use stats_native::{
     approx_native_adapter, approx_test_native_adapter, arima_css_native_adapter,
     arima_gradtrans_native_adapter, arima_invtrans_native_adapter, arima_like_native_adapter,
     arima_trans_pars_native_adapter, arima_undo_pars_native_adapter, cdqrls_native_adapter,
     cfilter_native_adapter, dpermdist1_native_adapter, dpermdist2_native_adapter, dpq_entry_for,
-    dpq_native_adapter, fft_native_adapter, getq0_native_adapter, getq0bis_native_adapter,
-    kalman_fore_native_adapter, kalman_like_native_adapter, kalman_smooth_native_adapter,
-    mono_fc_native_adapter, mvfft_native_adapter, named_list_element, nextn_native_adapter,
-    pacf1_native_adapter, rfilter_native_adapter, scalar_numeric_value, spline_coef_native_adapter,
-    spline_eval_native_adapter, spline_eval_primitive, spline_fit_primitive, strict_integer_vector,
-    strict_real_vector, tsconv_native_adapter,
+    dpq_native_adapter, getq0_native_adapter, getq0bis_native_adapter, kalman_fore_native_adapter,
+    kalman_like_native_adapter, kalman_smooth_native_adapter, mono_fc_native_adapter,
+    named_list_element, nextn_native_adapter, pacf1_native_adapter, rfilter_native_adapter,
+    scalar_numeric_value, spline_coef_native_adapter, spline_eval_native_adapter,
+    spline_eval_primitive, spline_fit_primitive, strict_integer_vector, strict_real_vector,
+    tsconv_native_adapter,
 };
 pub use stats_native::{
-    arima_like_primitive, bincode_primitive, fft_c_primitive, fft_primitive, getq0_primitive,
-    kalman_fore_primitive, kalman_like_primitive, kalman_smooth_primitive, legacy_stats_closure,
-    pansari_primitive, polyroot_primitive, rowsum_df_primitive, rowsum_matrix_primitive,
-    stl_fit_primitive,
+    arima_like_primitive, bincode_primitive, getq0_primitive, kalman_fore_primitive,
+    kalman_like_primitive, kalman_smooth_primitive, legacy_stats_closure, pansari_primitive,
+    polyroot_primitive, rowsum_df_primitive, rowsum_matrix_primitive, stl_fit_primitive,
 };
 
 mod bits;

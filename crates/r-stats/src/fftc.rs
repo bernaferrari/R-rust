@@ -24,75 +24,158 @@ use std::f64::consts::FRAC_PI_4;
 pub enum FftError {
     /// The length has more prime factors than the algorithm has room for.
     Factorization,
+    Allocation,
+    Interrupted,
 }
 
-/// A transform of the interleaved (real, imaginary) pairs in `data`.
+/// A shape borrows only dimension metadata. Planning does not allocate.
+#[derive(Clone, Copy)]
+pub enum Layout<'a> {
+    Vector,
+    Array(&'a [usize]),
+    Columns { rows: usize, columns: usize },
+}
+
+pub struct Plan<'a> {
+    layout: Layout<'a>,
+    len: usize,
+    work: usize,
+    permutation: usize,
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(layout: Layout<'a>, len: usize) -> Result<Self, FftError> {
+        let mut plan = Self {
+            layout,
+            len,
+            work: 0,
+            permutation: 0,
+        };
+        let dimensions = match layout {
+            Layout::Vector => std::slice::from_ref(&len),
+            Layout::Array(dims) => {
+                if len == 0 && dims.contains(&0) {
+                    return Ok(plan);
+                }
+                if dims.iter().try_fold(1usize, |n, &d| n.checked_mul(d)) != Some(len) {
+                    return Err(FftError::Factorization);
+                }
+                dims
+            }
+            Layout::Columns { ref rows, columns } => {
+                if rows.checked_mul(columns) != Some(len) {
+                    return Err(FftError::Factorization);
+                }
+                std::slice::from_ref(rows)
+            }
+        };
+        if len <= 1 {
+            return Ok(plan);
+        }
+        for &n in dimensions {
+            if n > 1 {
+                let f = factorize(n)?;
+                plan.work = plan.work.max(
+                    f.max_factor
+                        .checked_mul(4)
+                        .and_then(|n| n.checked_add(8))
+                        .ok_or(FftError::Allocation)?,
+                );
+                plan.permutation = plan.permutation.max(
+                    f.max_permutation
+                        .checked_add(2 * 24 + 8)
+                        .ok_or(FftError::Allocation)?,
+                );
+            }
+        }
+        plan.workspace_bytes()?;
+        Ok(plan)
+    }
+
+    /// Reuse both arrays across every axis and column. The caller can
+    /// reserve this peak against its session budget before running.
+    pub fn workspace_bytes(&self) -> Result<usize, FftError> {
+        self.work
+            .checked_add(self.permutation)
+            .and_then(|n| n.checked_mul(size_of::<i64>()))
+            .ok_or(FftError::Allocation)
+    }
+
+    pub fn execute(
+        &self,
+        data: &mut [f64],
+        inverse: bool,
+        keep_going: impl Fn() -> bool,
+    ) -> Result<(), FftError> {
+        if self.len.checked_mul(2) != Some(data.len()) {
+            return Err(FftError::Factorization);
+        }
+        if !keep_going() {
+            return Err(FftError::Interrupted);
+        }
+        if self.len <= 1 {
+            return Ok(());
+        }
+        let mut work = Vec::new();
+        let mut np = Vec::new();
+        work.try_reserve_exact(self.work)
+            .map_err(|_| FftError::Allocation)?;
+        np.try_reserve_exact(self.permutation)
+            .map_err(|_| FftError::Allocation)?;
+        work.resize(self.work, 0.);
+        np.resize(self.permutation, 0);
+        let mut run = |data: &mut [f64], extent: usize, span: usize| {
+            if !keep_going() {
+                return Err(FftError::Interrupted);
+            }
+            let factors = factorize(extent)?;
+            butterflies(
+                data,
+                extent as i64,
+                span as i64,
+                if inverse { 2 } else { -2 },
+                factors,
+                (&mut work, &mut np),
+                &keep_going,
+            )
+        };
+        match self.layout {
+            Layout::Vector => run(data, self.len, self.len)?,
+            Layout::Array(dims) => {
+                let mut span = 1;
+                for &d in dims {
+                    if d > 1 {
+                        span *= d;
+                        run(data, d, span)?;
+                    }
+                }
+            }
+            Layout::Columns { rows, .. } if rows > 1 => {
+                for col in data.chunks_exact_mut(2 * rows) {
+                    run(col, rows, rows)?;
+                }
+            }
+            Layout::Columns { .. } => {}
+        }
+        Ok(())
+    }
+}
+
 pub fn fft_vector(data: &mut [f64], inverse: bool) -> Result<(), FftError> {
-    let count = data.len() / 2;
-    if count > 1 {
-        transform(data, 1, count, 1, inverse)?;
-    }
-    Ok(())
+    Plan::new(Layout::Vector, data.len() / 2)?.execute(data, inverse, || true)
 }
 
-/// The transform of every dimension of an array whose extents are `dims`, one dimension after
-/// the other.
 pub fn fft_array(data: &mut [f64], dims: &[usize], inverse: bool) -> Result<(), FftError> {
-    for &extent in dims {
-        if extent > 1 {
-            factorize(extent)?;
-        }
-    }
-    let mut segments = data.len() / 2;
-    let mut extent = 1;
-    let mut spacing = 1;
-    for &dim in dims {
-        if dim > 1 {
-            spacing *= extent;
-            extent = dim;
-            segments /= extent;
-            transform(data, segments, extent, spacing, inverse)?;
-        }
-    }
-    Ok(())
+    Plan::new(Layout::Array(dims), data.len() / 2)?.execute(data, inverse, || true)
 }
 
-/// The transform of each of the `columns` columns of `rows` values.
 pub fn fft_columns(
     data: &mut [f64],
     rows: usize,
     columns: usize,
     inverse: bool,
 ) -> Result<(), FftError> {
-    if rows > 1 {
-        factorize(rows)?;
-        for column in 0..columns {
-            transform(&mut data[2 * column * rows..], 1, rows, 1, inverse)?;
-        }
-    }
-    Ok(())
-}
-
-fn transform(
-    data: &mut [f64],
-    segments: usize,
-    extent: usize,
-    spacing: usize,
-    inverse: bool,
-) -> Result<(), FftError> {
-    let factors = factorize(extent)?;
-    let span = extent * spacing;
-    let total = span * segments;
-    let sign = if inverse { 2 } else { -2 };
-    butterflies(
-        data,
-        total as i64,
-        extent as i64,
-        span as i64,
-        sign,
-        factors,
-    );
-    Ok(())
+    Plan::new(Layout::Columns { rows, columns }, data.len() / 2)?.execute(data, inverse, || true)
 }
 
 /// The factors of the series length: the square factors first, then the square-free ones, then
@@ -107,6 +190,9 @@ struct Factors {
 
 /// GNU R's `fft_factor`.
 fn factorize(n: usize) -> Result<Factors, FftError> {
+    if !(2..=i32::MAX as usize).contains(&n) {
+        return Err(FftError::Factorization);
+    }
     let mut nfac = [0i64; 24];
     let mut count = 0usize;
     let mut remaining = n as i64;
@@ -154,7 +240,13 @@ fn factorize(n: usize) -> Result<Factors, FftError> {
                 count += 1;
                 remaining /= j;
             }
-            if j > i32::MAX as i64 - 2 {
+            // A remaining prime is the last factor. Avoid trial division
+            // up to the prime itself before cancellation can be polled.
+            if j > remaining / j {
+                if remaining > 1 {
+                    nfac[count] = remaining;
+                    count += 1;
+                }
                 break;
             }
             j = ((j + 1) / 2) * 2 + 1;
@@ -241,7 +333,16 @@ enum Step {
     clippy::too_many_lines,
     unused_assignments
 )]
-fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factors: Factors) {
+fn butterflies(
+    data: &mut [f64],
+    n: i64,
+    nspan: i64,
+    isn: i64,
+    factors: Factors,
+    buffers: (&mut [f64], &mut [i64]),
+    keep_going: &impl Fn() -> bool,
+) -> Result<(), FftError> {
+    let ntot = (data.len() / 2) as i64;
     let Factors {
         mut nfac,
         count: m,
@@ -252,8 +353,18 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
     let m = m as i64;
     let mut kt = kt as i64;
     let scratch = scratch as i64;
-    let mut work = vec![0.0f64; 4 * scratch as usize + 8];
-    let mut np = vec![0i64; max_permutation + 2 * 24 + 8];
+    let (work, np) = buffers;
+    work[..4 * scratch as usize + 8].fill(0.);
+    np[..max_permutation + 2 * 24 + 8].fill(0);
+    let mut ticks = 0u16;
+    macro_rules! checkpoint {
+        () => {
+            ticks = ticks.wrapping_add(1);
+            if ticks.is_multiple_of(4096) && !keep_going() {
+                return Err(FftError::Interrupted);
+            }
+        };
+    }
 
     macro_rules! a {
         ($k:expr) => {
@@ -353,6 +464,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
     let mut step = Step::Start;
 
     'machine: loop {
+        checkpoint!();
         match step {
             Step::Start => {
                 dr = (8.0 * jc as f64) / kspan as f64;
@@ -369,7 +481,9 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 kspan /= 2;
                 k1 = kspan + 2;
                 loop {
+                    checkpoint!();
                     loop {
+                        checkpoint!();
                         k2 = kk + kspan;
                         ak = a!(k2);
                         bk = b!(k2);
@@ -407,6 +521,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             }
             Step::L80 => {
                 loop {
+                    checkpoint!();
                     k2 = kk + kspan;
                     ak = a!(kk) - a!(k2);
                     bk = b!(kk) - b!(k2);
@@ -671,6 +786,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 sk!(jf) = 0.0;
                 j = 1;
                 while j < k {
+                    checkpoint!();
                     ck!(j) = ck!(k).mul_add(c1, sk!(k) * s1);
                     sk!(j) = ck!(k).mul_add(s1, -(sk!(k) * c1));
                     k -= 1;
@@ -690,6 +806,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 j = 1;
                 k1 += kspan;
                 loop {
+                    checkpoint!();
                     k2 -= kspan;
                     j += 1;
                     at!(j) = a!(k1) + a!(k2);
@@ -710,6 +827,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 k2 = kk + kspnn;
                 j = 1;
                 loop {
+                    checkpoint!();
                     k1 += kspan;
                     k2 -= kspan;
                     jj = j;
@@ -719,6 +837,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                     bj = 0.0;
                     k = 2;
                     while k < jf {
+                        checkpoint!();
                         ak = at!(k).mul_add(ck!(jj), ak);
                         bk = bt!(k).mul_add(ck!(jj), bk);
                         k += 1;
@@ -764,11 +883,14 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 s1 = sd;
                 mm = kspan.min(klim);
                 loop {
+                    checkpoint!();
                     c1 = c2;
                     s2 = s1;
                     kk += kspan;
                     loop {
+                        checkpoint!();
                         loop {
+                            checkpoint!();
                             ak = a!(kk);
                             a!(kk) = c2.mul_add(ak, -(b!(kk) * s2));
                             b!(kk) = s2.mul_add(ak, b!(kk) * c2);
@@ -820,6 +942,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 np!(k + 1) = jc;
                 j = 1;
                 while j < k {
+                    checkpoint!();
                     np!(j + 1) = np!(j) / nfac[(j - 1) as usize];
                     np!(k) = np!(k + 1) * nfac[(j - 1) as usize];
                     j += 1;
@@ -838,6 +961,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             }
             Step::Permute370 => {
                 loop {
+                    checkpoint!();
                     ak = a!(kk);
                     a!(kk) = a!(k2);
                     a!(k2) = ak;
@@ -854,6 +978,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             }
             Step::Permute380 => {
                 loop {
+                    checkpoint!();
                     k2 -= np!(j);
                     j += 1;
                     k2 += np!(j + 1);
@@ -863,6 +988,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 }
                 j = 1;
                 loop {
+                    checkpoint!();
                     if kk < k2 {
                         step = Step::Permute370;
                         continue 'machine;
@@ -882,6 +1008,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             Step::Permute400 => {
                 k = kk + jc;
                 loop {
+                    checkpoint!();
                     ak = a!(kk);
                     a!(kk) = a!(k2);
                     a!(k2) = ak;
@@ -908,7 +1035,9 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             }
             Step::Permute410 => {
                 loop {
+                    checkpoint!();
                     loop {
+                        checkpoint!();
                         k2 -= np!(j);
                         j += 1;
                         k2 += np!(j + 1);
@@ -918,6 +1047,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                     }
                     j = 1;
                     loop {
+                        checkpoint!();
                         if kk < k2 {
                             step = Step::Permute400;
                             continue 'machine;
@@ -937,7 +1067,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             }
             Step::L440 => {
                 if 2 * kt + 1 >= m {
-                    return;
+                    return Ok(());
                 }
                 kspnn = np!(kt + 1);
                 // Permutation for the square-free factors. From here `nfac` holds the
@@ -946,6 +1076,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 nfac[nn_cycle as usize] = 1;
                 j = nn_cycle;
                 while j > kt {
+                    checkpoint!();
                     nfac[(j - 1) as usize] *= nfac[j as usize];
                     j -= 1;
                 }
@@ -986,6 +1117,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             }
             Step::Cycles => {
                 loop {
+                    checkpoint!();
                     j += 1;
                     kk = np!(j);
                     if kk >= 0 {
@@ -994,6 +1126,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 }
                 if kk != j {
                     loop {
+                        checkpoint!();
                         k = kk;
                         kk = np!(k);
                         np!(k) = -kk;
@@ -1013,6 +1146,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
             }
             Step::Reorder => {
                 loop {
+                    checkpoint!();
                     j -= 1;
                     if np!(j) >= 0 {
                         break;
@@ -1029,16 +1163,19 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 k1 = kk + kspan;
                 k2 = 1;
                 while k1 != kk {
+                    checkpoint!();
                     at!(k2) = a!(k1);
                     bt!(k2) = b!(k1);
                     k1 -= inc;
                     k2 += 1;
                 }
                 loop {
+                    checkpoint!();
                     k1 = kk + kspan;
                     k2 = k1 - jc * (k + np!(k));
                     k = -np!(k);
                     loop {
+                        checkpoint!();
                         a!(k1) = a!(k2);
                         b!(k1) = b!(k2);
                         k1 -= inc;
@@ -1055,6 +1192,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                 k1 = kk + kspan;
                 k2 = 1;
                 while k1 > kk {
+                    checkpoint!();
                     a!(k1) = at!(k2);
                     b!(k1) = bt!(k2);
                     k1 -= inc;
@@ -1077,7 +1215,7 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
                     step = Step::Reorder;
                     continue;
                 }
-                return;
+                return Ok(());
             }
         }
     }
@@ -1094,4 +1232,48 @@ pub fn fft_complex(input: &[(f64, f64)], inverse: bool) -> Vec<(f64, f64)> {
     }
     let _ = fft_vector(&mut data, inverse);
     data.chunks_exact(2).map(|z| (z[0], z[1])).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn workspace_tracks_the_largest_axis_and_is_shared_by_columns() {
+        let prime = Plan::new(Layout::Vector, 257).unwrap();
+        let columns = Plan::new(
+            Layout::Columns {
+                rows: 257,
+                columns: 8192,
+            },
+            257 * 8192,
+        )
+        .unwrap();
+        assert_eq!(columns.workspace_bytes(), prime.workspace_bytes());
+        assert!(prime.workspace_bytes().unwrap() > 4 * 257 * size_of::<f64>());
+        assert_eq!(
+            Plan::new(Layout::Array(&[0, usize::MAX]), 0)
+                .unwrap()
+                .workspace_bytes(),
+            Ok(0)
+        );
+        assert!(Plan::new(Layout::Array(&[usize::MAX, 2]), 2).is_err());
+        assert!(fft_columns(&mut [0.; 8], 2, 3, false).is_err());
+        assert!(fft_vector(&mut [0.; 3], false).is_err());
+    }
+
+    #[test]
+    fn cancellation_reaches_a_single_prime_butterfly() {
+        let n = 65537;
+        let plan = Plan::new(Layout::Vector, n).unwrap();
+        let mut input = vec![1.; 2 * n];
+        let polls = Cell::new(0);
+        let result = plan.execute(&mut input, false, || {
+            polls.set(polls.get() + 1);
+            polls.get() < 4
+        });
+        assert_eq!(result, Err(FftError::Interrupted));
+        assert_eq!(polls.get(), 4);
+    }
 }

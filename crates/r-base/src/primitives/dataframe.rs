@@ -4092,7 +4092,6 @@ fn bind_primitive_with_deparse_level(
     // the source value in each atomic lane so the result mode can coerce
     // exactly once after the type lattice has been decided.
     let cell = |heap: &Heap,
-                interner: &SymbolInterner,
                 operand: ValueId,
                 row: usize|
      -> (i32, f64, r_core::object::RComplex, u8, String) {
@@ -4194,13 +4193,6 @@ fn bind_primitive_with_deparse_level(
                     format!("{v:02x}"),
                 )
             }
-            Some(RObject::String(vals)) => {
-                let s = vals
-                    .get(idx)
-                    .map(|x| interner.string_text(*x).to_string())
-                    .unwrap_or_default();
-                (0, f64::NAN, nan_complex, 0, s)
-            }
             _ => (0, f64::NAN, nan_complex, 0, String::new()),
         }
     };
@@ -4211,7 +4203,7 @@ fn bind_primitive_with_deparse_level(
     let mut ints = Vec::with_capacity(total);
     let mut reals = Vec::with_capacity(total);
     let mut complexes = Vec::with_capacity(total);
-    let mut texts: Vec<String> = Vec::with_capacity(total);
+    let mut texts = Vec::with_capacity(if rank == 6 { total } else { 0 });
     let mut cell_refs: Vec<(ValueId, usize)> = Vec::with_capacity(total);
     for flat in 0..total {
         let row = flat % nrow;
@@ -4234,8 +4226,30 @@ fn bind_primitive_with_deparse_level(
             // arranges; cell's modulo recycles vectors correctly
             (operands[k], local_row + col * rows_i.max(1))
         };
-        cell_refs.push((operand, element_row));
-        let (iv, rv, zv, bv, tv) = cell(heap, interner, operand, element_row);
+        if rank == 7 {
+            cell_refs.push((operand, element_row));
+            continue;
+        }
+        // As in GNU's xcopyStringWithRecycle, keep each original string
+        // entry. Decoding a bytes-marked cell can lose both the encoding
+        // and any octets that are not valid UTF-8.
+        if rank == 6
+            && let Some(RObject::String(values)) = heap.object(operand)
+        {
+            let index = element_row % values.len().max(1);
+            texts.push(
+                values
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| interner.intern_string("\0NA")),
+            );
+            continue;
+        }
+        let (iv, rv, zv, bv, tv) = cell(heap, operand, element_row);
+        if rank == 6 {
+            texts.push(interner.intern_string(&tv));
+            continue;
+        }
         ints.push(iv);
         reals.push(rv);
         complexes.push(zv);
@@ -4248,7 +4262,6 @@ fn bind_primitive_with_deparse_level(
         } else {
             i32::from(iv != 0)
         });
-        texts.push(tv);
     }
     let matrix = if rank == 7 {
         // GNU's VECSXP bind lane: list operands contribute their cells
@@ -4306,11 +4319,7 @@ fn bind_primitive_with_deparse_level(
         heap.alloc(RObject::List(items))
     } else {
         match rank {
-            6 => {
-                let interned: Vec<r_core::intern::InternedStr> =
-                    texts.iter().map(|s| interner.intern_string(s)).collect();
-                heap.alloc(RObject::String(interned))
-            }
+            6 => heap.alloc(RObject::String(texts)),
             5 => heap.alloc(RObject::Complex(complexes)),
             4 => heap.alloc(RObject::Real(reals)),
             3 => heap.alloc(RObject::Integer(ints)),

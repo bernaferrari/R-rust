@@ -1,9 +1,128 @@
 //! Base `.F_*` Fortran routines (GNU `src/main/registration.c`, `FDEF`).
 
 use super::*;
+use r_stats::qr::{LinpackJob, LinpackQr, LinpackWork, linpack_factor};
+
+pub(super) fn dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+    symbol: &str,
+) -> EvalResult {
+    if symbol == "dtrco" {
+        return estimate(heap, interner, tagged, values);
+    }
+    let expected = match symbol {
+        "dqrdc2" => 9,
+        "dqrcf" => 8,
+        "dqrqty" | "dqrqy" | "dqrrsd" | "dqrxb" => 7,
+        _ => return Err(EvalError::TypeError("unknown base Fortran routine").into()),
+    };
+    if values.len() != expected {
+        return Err(incorrect_foreign_count(symbol, values.len(), expected));
+    }
+    heap.check_numerical_limits()?;
+    // Check the aggregate copied storage before cloning any caller buffer.
+    // Read-only packed factors and auxiliaries are borrowed on application.
+    let copied: &[usize] = match symbol {
+        "dqrdc2" => &[0, 5, 6, 7, 8],
+        "dqrcf" => &[4, 6, 7],
+        _ => &[4, 6],
+    };
+    let bytes = copied.iter().try_fold(0usize, |total, &i| {
+        let bytes = match heap.object(values[i]) {
+            Some(RObject::Real(v)) => std::mem::size_of_val(v.as_slice()),
+            Some(RObject::Integer(v)) => std::mem::size_of_val(v.as_slice()),
+            _ => return Err(foreign_type_error(symbol, i, "a numeric vector")),
+        };
+        Ok(total.saturating_add(bytes))
+    })?;
+    heap.check_allocation(bytes, 1)?;
+    let dimension = |i: usize| {
+        let Some(RObject::Integer(v)) = heap.object(values[i]) else {
+            return Err(foreign_type_error(symbol, i, "an integer vector"));
+        };
+        require_foreign_length(symbol, i, v.len(), 1)?;
+        usize::try_from(v[0]).map_err(|_| foreign_type_error(symbol, i, "a nonnegative dimension"))
+    };
+    let real = |i: usize| match heap.object(values[i]) {
+        Some(RObject::Real(v)) => Ok(v.as_slice()),
+        _ => Err(foreign_type_error(symbol, i, "a double vector")),
+    };
+
+    let roots = heap.eval.eval_roots.frame();
+    if symbol == "dqrdc2" {
+        let (ldx, n, p) = (dimension(1)?, dimension(2)?, dimension(3)?);
+        let tol = real(4)?;
+        require_foreign_length(symbol, 4, tol.len(), 1)?;
+        let mut x = real(0)?.to_vec();
+        let mut rank = foreign_integer_arg(heap, values, 5, symbol)?;
+        require_foreign_length(symbol, 5, rank.len(), 1)?;
+        let mut aux = real(6)?.to_vec();
+        let mut pivot = foreign_integer_arg(heap, values, 7, symbol)?;
+        let mut work = real(8)?.to_vec();
+        rank[0] = linpack_factor(
+            &mut x,
+            ldx,
+            n,
+            p,
+            tol[0],
+            LinpackWork {
+                aux: &mut aux,
+                pivot: &mut pivot,
+                work: &mut work,
+            },
+        )?;
+        let updates = [
+            (0, roots.protect(real_copyback(heap, values[0], x))),
+            (5, roots.protect(integer_copyback(heap, values[5], rank))),
+            (6, roots.protect(real_copyback(heap, values[6], aux))),
+            (7, roots.protect(integer_copyback(heap, values[7], pivot))),
+            (8, roots.protect(real_copyback(heap, values[8], work))),
+        ];
+        return foreign_copyback_result(heap, interner, tagged, values, &updates);
+    }
+    let job = match symbol {
+        "dqrqy" => LinpackJob::Qy,
+        "dqrqty" => LinpackJob::Qty,
+        "dqrcf" => LinpackJob::Coefficients,
+        "dqrrsd" => LinpackJob::Residuals,
+        "dqrxb" => LinpackJob::Fitted,
+        _ => return Err(EvalError::TypeError("unknown QR job").into()),
+    };
+    let qr = LinpackQr {
+        packed: real(0)?,
+        n: dimension(1)?,
+        k: dimension(2)?,
+        aux: real(3)?,
+    };
+    let mut y = real(4)?.to_vec();
+    let ny = dimension(5)?;
+    let mut result = real(6)?.to_vec();
+    let info = if job == LinpackJob::Coefficients {
+        let v = foreign_integer_arg(heap, values, 7, symbol)?;
+        require_foreign_length(symbol, 7, v.len(), 1)?;
+        Some(v)
+    } else {
+        None
+    };
+    let status = qr.apply(heap, job, ny, &mut y, &mut result)?;
+    let mut updates = vec![(6, roots.protect(real_copyback(heap, values[6], result)))];
+    if !matches!(job, LinpackJob::Qy | LinpackJob::Qty) {
+        updates.push((4, roots.protect(real_copyback(heap, values[4], y))));
+    }
+    if let Some(mut data) = info {
+        if let Some(code) = status {
+            data[0] = code;
+        }
+        updates.push((7, roots.protect(integer_copyback(heap, values[7], data))));
+    }
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
 
 /// `.Fortran(.F_dtrco, t, ldt, n, rcond, z, job)` (`src/appl/dtrco.f`).
-pub(super) fn estimate(
+fn estimate(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     tagged: &[(ValueId, ValueId)],

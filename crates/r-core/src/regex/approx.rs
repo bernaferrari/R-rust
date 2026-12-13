@@ -3,11 +3,13 @@
 //! the existing expression tree into a Thompson graph and advance two
 //! frontiers, charging edits only on character transitions.
 
-use super::{Anchor, Node, parse_pattern, validate_bounded};
+mod backrefs;
+use super::{Anchor, Node, parse_pattern_with_case, validate_bounded};
 use crate::{
     eval::EvalError,
     heap::{Heap, WorkspaceCharge},
 };
+pub use backrefs::BackrefPattern;
 use std::collections::VecDeque;
 
 // Keep the parser stack shallow on Wasm, and charge every expanded node,
@@ -20,6 +22,9 @@ const TOO_LARGE: &str = "approximate regular expression is too complex";
 enum State {
     Accept,
     Assert(Anchor, usize),
+    Open(usize, usize),
+    Close(usize, usize),
+    Backref(usize, usize),
     Split(usize, usize),
     Consume(Node, usize),
 }
@@ -33,28 +38,34 @@ struct Layout {
 }
 
 impl Layout {
-    fn plan(node: &Node) -> Self {
+    fn plan(node: &Node, captures: bool) -> Self {
         match node {
-            Node::Group(inner, _) => Self::plan(inner),
+            Node::Group(inner, group) => {
+                let mut layout = Self::plan(inner, captures);
+                if captures && *group <= 9 {
+                    layout.states = layout.states.saturating_add(2);
+                }
+                layout
+            }
             Node::Concat(parts) | Node::Alt(parts) => {
                 let mut result = Self::default();
                 if matches!(node, Node::Alt(_)) {
                     result.states = parts.len().saturating_sub(1);
                 }
                 for part in parts {
-                    let child = Self::plan(part);
+                    let child = Self::plan(part, captures);
                     result.states = result.states.saturating_add(child.states);
                     result.classes = result.classes.saturating_add(child.classes);
                 }
                 result
             }
-            Node::Star(inner, _) | Node::Opt(inner) => Self::repeated(inner, 1, 1),
-            Node::Plus(inner, _) => Self::repeated(inner, 2, 1),
-            Node::Repeat(inner, min, max) => {
+            Node::Star(inner, _) | Node::Opt(inner, _) => Self::repeated(inner, captures, 1, 1),
+            Node::Plus(inner, _) => Self::repeated(inner, captures, 2, 1),
+            Node::Repeat(inner, min, max, _) => {
                 if *max == usize::MAX {
-                    Self::repeated(inner, min.saturating_add(1), 1)
+                    Self::repeated(inner, captures, min.saturating_add(1), 1)
                 } else {
-                    Self::repeated(inner, (*max).max(*min), max.saturating_sub(*min))
+                    Self::repeated(inner, captures, (*max).max(*min), max.saturating_sub(*min))
                 }
             }
             _ => Self {
@@ -64,8 +75,8 @@ impl Layout {
         }
     }
 
-    fn repeated(inner: &Node, copies: usize, splits: usize) -> Self {
-        let child = Self::plan(inner);
+    fn repeated(inner: &Node, captures: bool, copies: usize, splits: usize) -> Self {
+        let child = Self::plan(inner, captures);
         Self {
             states: child.states.saturating_mul(copies).saturating_add(splits),
             classes: child.classes.saturating_mul(copies),
@@ -76,6 +87,7 @@ impl Layout {
 #[derive(Default)]
 struct Program {
     states: Vec<State>,
+    captures: bool,
     size: usize,
 }
 
@@ -108,6 +120,12 @@ impl Program {
                 self.push(State::Consume(node.clone(), exit))
             }
             Node::Anchor(anchor) => self.push(State::Assert(*anchor, exit)),
+            Node::Group(inner, group) if self.captures && *group <= 9 => {
+                let close = self.push(State::Close(*group - 1, exit))?;
+                let start = self.compile(inner, close)?;
+                self.push(State::Open(*group - 1, start))
+            }
+            Node::Backref(group) => self.push(State::Backref(*group, exit)),
             Node::Group(inner, _) => self.compile(inner, exit),
             Node::Concat(parts) => parts
                 .iter()
@@ -118,14 +136,21 @@ impl Program {
                 let mut entry = self.compile(branches.next().ok_or(TOO_LARGE)?, exit)?;
                 for branch in branches {
                     let alternative = self.compile(branch, exit)?;
-                    entry = self.push(State::Split(entry, alternative))?;
+                    // The capture-aware VM visits the right arm first so
+                    // repetitions try their continuation before extending.
+                    // Explicit alternatives must retain source order.
+                    entry = self.push(if self.captures {
+                        State::Split(alternative, entry)
+                    } else {
+                        State::Split(entry, alternative)
+                    })?;
                 }
                 Ok(entry)
             }
-            Node::Opt(inner) => self.repeat(inner, 0, 1, exit),
+            Node::Opt(inner, _) => self.repeat(inner, 0, 1, exit),
             Node::Star(inner, _) => self.repeat(inner, 0, usize::MAX, exit),
             Node::Plus(inner, _) => self.repeat(inner, 1, usize::MAX, exit),
-            Node::Repeat(inner, min, max) => self.repeat(inner, *min, *max, exit),
+            Node::Repeat(inner, min, max, _) => self.repeat(inner, *min, *max, exit),
         }
     }
 
@@ -177,11 +202,7 @@ fn accepts(atom: &Node, ch: char, ignore_case: bool) -> bool {
             ranges,
             chars,
             classes,
-        } => {
-            let mut tests = *classes;
-            tests.ignore_case = ignore_case;
-            tests.matches(ch, ranges, chars) != *negate
-        }
+        } => classes.matches(ch, ranges, chars) != *negate,
         _ => unreachable!("only character nodes consume input"),
     }
 }
@@ -388,10 +409,11 @@ impl ApproxPattern {
             )?;
             backrefs = validate_bounded(pattern, MAX_DEPTH as i32)
                 .map_err(|error| format!("regcomp error:  '{}'", error.reason()))?;
-            let (mut tree, _) = parse_pattern(pattern);
-            if native != crate::locale::NativeEncoding::Utf8 {
-                tree.configure_classes(false, true);
-            }
+            let (tree, _) = parse_pattern_with_case(
+                pattern,
+                ignore_case,
+                native != crate::locale::NativeEncoding::Utf8,
+            );
             Some(tree)
         };
         let layout = tree.as_ref().map_or(
@@ -399,7 +421,7 @@ impl ApproxPattern {
                 states: len,
                 classes: 0,
             },
-            Layout::plan,
+            |node| Layout::plan(node, false),
         );
         if layout.states > MAX_PROGRAM || layout.classes > MAX_PROGRAM {
             return Err(TOO_LARGE.into());
@@ -454,7 +476,7 @@ impl ApproxPattern {
                 program,
                 start,
                 backrefs,
-                ignore_case,
+                ignore_case: fixed && ignore_case,
                 limits,
                 current: Frontier::new(size)?,
                 next: Frontier::new(size)?,
@@ -496,6 +518,9 @@ impl ApproxPattern {
                 let score = self.current.best[id].expect("a queued state has a score");
                 match &self.program.states[id] {
                     State::Accept => return Ok(true),
+                    State::Open(..) | State::Close(..) | State::Backref(..) => {
+                        unreachable!("approximate searches omit capture boundaries")
+                    }
                     State::Assert(anchor, to) => {
                         if Anchor::accepts(*anchor as u8, previous, input) {
                             self.current.offer(*to, score);

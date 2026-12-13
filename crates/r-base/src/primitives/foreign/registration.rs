@@ -94,7 +94,8 @@ fn trim_package(
     Ok(package)
 }
 
-fn unresolved_external(
+fn unresolved_name(
+    interface: &str,
     heap: &Heap,
     interner: &SymbolInterner,
     name: ValueId,
@@ -111,13 +112,22 @@ fn unresolved_external(
         return EvalError::TypeError(INVALID_SYMBOL).into();
     };
     let message = if let Some(package) = package.and_then(text) {
-        let package = package.strip_prefix("package:").unwrap_or(package);
+        let package = if interface == "Fortran" {
+            package
+        } else {
+            package.strip_prefix("package:").unwrap_or(package)
+        };
         if package.is_empty() {
             return EvalError::TypeError("PACKAGE = \"\" is invalid").into();
         }
-        format!("\"{name}\" not available for .External() for package \"{package}\"")
+        format!("\"{name}\" not available for .{interface}() for package \"{package}\"")
     } else {
-        format!("C symbol name \"{name}\" not in load table")
+        let family = if interface == "Fortran" {
+            "Fortran"
+        } else {
+            "C"
+        };
+        format!("{family} symbol name \"{name}\" not in load table")
     };
     EvalError::Condition(message).into()
 }
@@ -129,7 +139,8 @@ fn trim_buffers(
     interner: &mut SymbolInterner,
     args: &mut Vec<Actual>,
     caller_env: ValueId,
-) -> Result<usize, RSignal> {
+) -> Result<(usize, Option<ValueId>), RSignal> {
+    let mut package = None;
     let mut packages = 0;
     let mut naoks = 0;
     let mut dups = 0;
@@ -155,6 +166,7 @@ fn trim_buffers(
                         .into());
                     }
                 }
+                package = Some(value);
                 packages += 1;
                 (packages > 2).then_some("'PACKAGE' used more than once")
             }
@@ -183,7 +195,7 @@ fn trim_buffers(
         dotcode_naok_value(heap, control.2)?;
         args.push(control);
     }
-    Ok(keep)
+    Ok((keep, package))
 }
 
 // dotcode.c uses errorcall for call shape, address and arity. Argument
@@ -240,12 +252,21 @@ pub(super) fn invoke(
             EvalError::TypeError("the first argument should not be named").into(),
         ));
     }
-    // Baked External routines require a registered reference. A string
-    // must still force its actuals and process PACKAGE before lookup fails.
-    let external_name = matches!(primitive, DOT_EXTERNAL | DOT_EXTERNAL2)
-        && matches!(heap.object(first), Some(RObject::String(_)));
+    // External and base's forceSymbols registrations require an address.
+    // Preserve the separate string aliases used by other Rust adapters.
+    let unresolved = match heap.object(first) {
+        Some(RObject::String(_)) if matches!(primitive, DOT_EXTERNAL | DOT_EXTERNAL2) => true,
+        Some(RObject::String(names)) if matches!(primitive, DOT_FORTRAN | DOT_CALL) => {
+            names.first().is_some_and(|id| {
+                crate::packages::BASE_REGISTRATIONS
+                    .iter()
+                    .any(|entry| entry.symbol == interner.string_text(*id))
+            })
+        }
+        _ => false,
+    };
     let address = match heap.object(first) {
-        _ if external_name => first,
+        _ if unresolved => first,
         Some(RObject::List(items)) => items.get(1).copied().unwrap_or(ValueId::NIL),
         Some(RObject::External(_)) => first,
         // Existing pure-Rust primitive aliases do not load host symbols.
@@ -293,16 +314,16 @@ pub(super) fn invoke(
             let value = roots.protect(force_if_promise(heap, interner, value)?);
             evaluated.push((expr, tag, value));
         }
-        let actual = if buffers {
+        let (actual, package) = if buffers {
             trim_buffers(heap, interner, &mut evaluated, caller_env)?
         } else {
             let package = trim_package(heap, interner, &mut evaluated, caller_env)?;
-            if external_name {
-                let error = unresolved_external(heap, interner, first, package);
-                return Err(registration_error(heap, interner, error));
-            }
-            evaluated.len()
+            (evaluated.len(), package)
         };
+        if unresolved {
+            let error = unresolved_name(interface, heap, interner, first, package);
+            return Err(registration_error(heap, interner, error));
+        }
         check_registration(heap, address, interface, actual)
             .map_err(|error| registration_error(heap, interner, error))?;
         rest = ValueId::NIL;

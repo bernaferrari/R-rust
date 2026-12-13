@@ -15,6 +15,8 @@ struct Argument {
 }
 
 enum Operand {
+    Missing,
+    Dots,
     Leaf(i32),
     Call(Box<Plan>),
 }
@@ -95,6 +97,11 @@ impl Planner<'_> {
                 } else {
                     return None;
                 }
+            } else if value == ValueId::MISSING {
+                Operand::Missing
+            } else if matches!(self.heap.object(value), Some(RObject::Symbol { name, .. }) if self.names.symbol_name(*name) == "...")
+            {
+                Operand::Dots
             } else if let Some(op) = load_op(self.heap, self.names, value) {
                 Operand::Leaf(op)
             } else {
@@ -112,14 +119,24 @@ impl Planner<'_> {
                 return None;
             }
         }
-        let op = if self.optimize > 0 && args.iter().all(|arg| arg.tag == ValueId::NIL) {
-            operator(self.heap, self.env, &self.scopes, name, args.len()).filter(|op| {
-                !matches!(op, Inline::Opcode(22) | Inline::For)
-                    || matches!(args[0].kind, Operand::Leaf(20))
-            })
-        } else {
-            None
-        };
+        // DOMISSING and DODOTS only have meaning inside an argument frame.
+        // In particular, never inline an assignment or arithmetic operator
+        // on the assumption that ... contributes one stack operand.
+        let frame_only = args
+            .iter()
+            .any(|arg| matches!(arg.kind, Operand::Missing | Operand::Dots));
+        if frame_only && (closure || binds || matches!(label, "{" | "while")) {
+            return None;
+        }
+        let op =
+            if !frame_only && self.optimize > 0 && args.iter().all(|arg| arg.tag == ValueId::NIL) {
+                operator(self.heap, self.env, &self.scopes, name, args.len()).filter(|op| {
+                    !matches!(op, Inline::Opcode(22) | Inline::For)
+                        || matches!(args[0].kind, Operand::Leaf(20))
+                })
+            } else {
+                None
+            };
         if op.is_some() {
             self.inlined.push(name);
         }
@@ -349,6 +366,9 @@ impl Code {
         // A simple promise reports the enclosing call. A nested call
         // supplies its own location unless folded into a literal.
         let loc = match &arg.kind {
+            Operand::Missing | Operand::Dots => {
+                return Err(EvalError::TypeError("invalid promise operand"));
+            }
             Operand::Leaf(op) => code.leaf(heap, arg.value, *op, parent),
             Operand::Call(plan) => code.expression(heap, names, plan, parent, true)?,
         };
@@ -371,6 +391,7 @@ impl Code {
         tail: bool,
     ) -> Result<i32, EvalError> {
         match &arg.kind {
+            Operand::Missing | Operand::Dots => Err(EvalError::TypeError("invalid inline operand")),
             Operand::Leaf(load) => Ok(self.leaf(heap, arg.value, *load, arg.value)),
             Operand::Call(plan) => self.expression(heap, names, plan, arg.value, tail),
         }
@@ -554,6 +575,13 @@ impl Code {
         let mut promises = Vec::new();
         for arg in &plan.args {
             match &arg.kind {
+                Operand::Missing => self.emit(loc, &[30]), // DOMISSING
+                Operand::Dots => {
+                    // The forwarded cells carry their own names. A source
+                    // tag on the ... expression never replaces those names.
+                    self.emit(loc, &[32]); // DODOTS
+                    continue;
+                }
                 Operand::Leaf(load @ 17..=19) => self.emit(loc, &[*load + 18]),
                 Operand::Leaf(16) => {
                     let index = self.put(heap, arg.value);

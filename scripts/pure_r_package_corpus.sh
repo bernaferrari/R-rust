@@ -59,7 +59,7 @@ fi
 
 LOG="$REPORT_DIR/cargo-test.log"
 status=0
-if env RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" cargo test -p r-runtime package -- --nocapture >"$LOG" 2>&1; then
+if env RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" "$ROOT_DIR/scripts/cargo_dev.sh" test -p r-runtime package -- --nocapture >"$LOG" 2>&1; then
     status=0
 else
     status=$?

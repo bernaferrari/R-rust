@@ -155,6 +155,17 @@ fn real_data(
 ) -> Result<Vec<f64>, RSignal> {
     let len = vector_length(heap, a).ok_or_else(invalid_matrix)?;
     heap.check_allocation(len, size_of::<f64>())?;
+    copy_real_data(heap, interner, caller, a, len)
+}
+
+// The caller has already validated the length and admitted the copy.
+fn copy_real_data(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller: ValueId,
+    a: ValueId,
+    len: usize,
+) -> Result<Vec<f64>, RSignal> {
     let mut coercion = Coercion::default();
     let data = match heap.object(a) {
         Some(RObject::Real(data)) => data.clone(),
@@ -215,15 +226,14 @@ fn eigen_symmetric(
     let only_values = logical_flag(heap, interner, flag)
         .ok_or(EvalError::TypeError("invalid 'only.values' argument"))?;
     let len = n * n;
-    // dimensions() verified the square and input length. Charge the
-    // private copy, optional basis and all three linear work vectors
-    // before allocating. The basis is moved to the heap without a clone.
+    // dimensions() verified the square and input length. In addition
+    // to the copy, basis and three reduction vectors, vector jobs can
+    // need seven linear buffers for the shifted tridiagonal solver.
     let elements = len
         .saturating_mul(if only_values { 1 } else { 2 })
-        .saturating_add(n.saturating_mul(3));
-    heap.check_allocation(elements, size_of::<f64>())?;
-    let mut matrix = real_data(heap, interner, caller, a)?;
-    let workspace = heap.reserve_diagnostic(elements.saturating_mul(size_of::<f64>()))?;
+        .saturating_add(n.saturating_mul(if only_values || n < 3 { 3 } else { 10 }));
+    let workspace = heap.reserve_workspace(elements.saturating_mul(size_of::<f64>()))?;
+    let mut matrix = copy_real_data(heap, interner, caller, a, len)?;
     let mut vectors = (!only_values).then(|| vec![0.0; len]);
     let values = r_stats::symmetric_eigen(&mut matrix, n, vectors.as_deref_mut(), || {
         heap.check_numerical_limits()

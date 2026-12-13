@@ -3,7 +3,7 @@ use r_core::support::extended::{Extended, USE_EXTENDED};
 use r_math::special::mlutils::R_pow_di as pow_di;
 use std::borrow::Cow;
 
-mod complex_ops;
+pub(super) mod complex_ops;
 mod subtotal;
 
 /// Evaluate every actual operand of an Ops call before entering the

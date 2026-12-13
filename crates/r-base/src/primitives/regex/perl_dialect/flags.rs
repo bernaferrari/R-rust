@@ -6,6 +6,7 @@ pub(super) struct Flags {
     pub(super) duplicate_names: bool,
     pub(super) darwin_bytes: bool,
     i: bool,
+    restrict: bool,
     m: bool,
     s: bool,
     x: bool,
@@ -26,6 +27,9 @@ impl Flags {
     }
     pub(super) fn caseless(self) -> bool {
         self.i
+    }
+    pub(super) fn restricted(self) -> bool {
+        self.i && self.restrict
     }
     pub(super) fn extended(self) -> bool {
         self.x
@@ -78,6 +82,7 @@ pub(super) fn parse_flags(
         }
         if byte == b'^' {
             flags.i = false;
+            flags.restrict = false;
             flags.m = false;
             flags.s = false;
             flags.x = false;
@@ -87,6 +92,7 @@ pub(super) fn parse_flags(
             match byte {
                 b'J' => flags.duplicate_names = enabled,
                 b'i' => flags.i = enabled,
+                b'r' => flags.restrict = enabled,
                 b'm' => flags.m = enabled,
                 b's' => flags.s = enabled,
                 b'x' => {
@@ -136,6 +142,16 @@ pub(super) fn parse_flags(
     None
 }
 pub(super) fn flags_text(flags: Flags, scoped: bool, emit: &mut impl FnMut(&str)) {
+    // Subroutine expansion emits PCRE source, not backend syntax. Restore
+    // its definition-site restriction even when the caller changed it.
+    write_flags(flags, scoped, true, emit);
+}
+
+pub(super) fn backend_flags(flags: Flags, scoped: bool, emit: &mut impl FnMut(&str)) {
+    write_flags(flags, scoped, false, emit);
+}
+
+fn write_flags(flags: Flags, scoped: bool, pcre: bool, emit: &mut impl FnMut(&str)) {
     let values = [
         (flags.i, "i"),
         (flags.m, "m"),
@@ -149,8 +165,14 @@ pub(super) fn flags_text(flags: Flags, scoped: bool, emit: &mut impl FnMut(&str)
             emit(name);
         }
     }
-    if values.iter().any(|(yes, _)| !yes) {
+    if pcre && flags.restrict {
+        emit("r");
+    }
+    if (pcre && !flags.restrict) || values.iter().any(|(yes, _)| !yes) {
         emit("-");
+        if pcre && !flags.restrict {
+            emit("r");
+        }
         for (yes, name) in values {
             if !yes {
                 emit(name);
