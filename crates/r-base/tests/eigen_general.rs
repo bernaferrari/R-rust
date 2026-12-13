@@ -68,3 +68,19 @@ for (scale in c(0.5,1,2)) {
             .unwrap();
     }
 }
+
+// Pinned Linux x86-64 GNU R reports these dimensions in reg-tests-1a
+// (with the additive constant) and reg-tests-1b (without it).
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn classical_scaling_preserves_the_linux_oracle_ranks() {
+    Session::new()
+        .eval_script(
+            r#"
+a <- cmdscale(eurodist,k=1L,add=TRUE,eig=TRUE)
+b <- cmdscale(eurodist,k=1L,add=FALSE,eig=TRUE)
+stopifnot(sum(a$eig > 0) == 19L, sum(b$eig > 0) == 11L)
+"#,
+        )
+        .unwrap();
+}

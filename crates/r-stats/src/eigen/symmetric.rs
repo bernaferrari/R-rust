@@ -1,13 +1,16 @@
 //! Real symmetric eigenproblems. Householder tridiagonalization and
 //! implicit shifts follow DSYTD2, DSTERF and DSTEQR from the LAPACK
 //! shipped in R's src/modules/lapack (bac583951b728e97b9786804d3b4081f0fe18df5).
-//! The vector path uses implicit QL/QR. GNU typically uses MRRR.
+//! Vector jobs split the tridiagonal as in DSTEMR. Isolated pairs can
+//! use shifted LDLᵀ (DLARRE, DLASQ2). Larger blocks use implicit QL/QR.
 //! See docs/license-provenance.md for the netlib LAPACK license.
 //! Eigenvectors in a multiple eigenspace can differ by an orthogonal basis.
+mod split;
 use crate::{
     blas_madd,
     qr::{ddot, dnrm2},
 };
+use split::{isolated_pair, split_tridiagonal};
 const EPS: f64 = f64::EPSILON * 0.5;
 const TINY: f64 = f64::MIN_POSITIVE;
 
@@ -63,7 +66,6 @@ fn reduce<E>(
     d: &mut [f64],
     e: &mut [f64],
     tau: &mut [f64],
-    madd: impl Fn(f64, f64, f64) -> f64,
     poll: &impl Fn() -> Result<(), E>,
 ) -> Result<(), E> {
     let n = d.len();
@@ -81,21 +83,21 @@ fn reduce<E>(
                 let col = &rest[j * n + first..(j + 1) * n];
                 let c = t * x[j];
                 let mut sum = 0.0;
-                y[j] = madd(c, col[j], y[j]);
+                y[j] = blas_madd(c, col[j], y[j]);
                 for i in j + 1..x.len() {
-                    y[i] = madd(c, col[i], y[i]);
-                    sum = madd(col[i], x[i], sum);
+                    y[i] = blas_madd(c, col[i], y[i]);
+                    sum = blas_madd(col[i], x[i], sum);
                 }
-                y[j] = madd(t, sum, y[j]);
+                y[j] = blas_madd(t, sum, y[j]);
             }
             let c = -0.5 * t * ddot(x, y);
             for (yi, &xi) in y.iter_mut().zip(x.iter()) {
-                *yi = madd(c, xi, *yi);
+                *yi = blas_madd(c, xi, *yi);
             }
             for j in 0..x.len() {
                 let col = &mut rest[j * n + first..(j + 1) * n];
                 for i in j..x.len() {
-                    col[i] = madd(-y[i], x[j], madd(-x[i], y[j], col[i]));
+                    col[i] = blas_madd(-y[i], x[j], blas_madd(-x[i], y[j], col[i]));
                 }
             }
         }
@@ -137,6 +139,7 @@ fn pair(a: f64, b: f64, c: f64) -> (f64, f64, f64, f64) {
         (r1, r2, cos, sin)
     }
 }
+
 fn givens(f: f64, g: f64) -> (f64, f64, f64) {
     if g == 0.0 {
         return (1.0, 0.0, f);
@@ -212,7 +215,11 @@ fn block<E>(
         if m == l + 1 {
             let i = if z.is_none() { at(l) } else { edge(l) };
             let j = if z.is_none() { at(m) } else { i + 1 };
-            let (r1, r2, c, s) = pair(d[i], b, d[j]);
+            let (r1, r2, c, s) = if z.is_some() && top == 1 {
+                isolated_pair(d[i], b, d[j])
+            } else {
+                pair(d[i], b, d[j])
+            };
             if let Some(z) = z.as_deref_mut() {
                 rotate(z, n, i, c, s);
             }
@@ -326,17 +333,8 @@ pub fn solve<E>(
             *t *= scale;
         }
     }
-    // DSTEQR can choose opposite orientations after a single rounded
-    // rank-two update, even for separated eigenvalues. Fuse the
-    // tridiagonal reduction updates on every vector target to keep
-    // the reference orientation without changing signs afterwards.
-    // DSTERF follows the platform BLAS policy for values-only calls.
-    let madd = if vectors.is_some() {
-        f64::mul_add
-    } else {
-        blas_madd
-    };
-    reduce(a, &mut d, &mut e, &mut tau, madd, &poll)?;
+    // DSYTD2 uses the same BLAS rounding policy for either job.
+    reduce(a, &mut d, &mut e, &mut tau, &poll)?;
     if let Some(z) = vectors.as_deref_mut() {
         // DSTEMR treats a 2-by-2 block directly, even when its
         // off-diagonal is zero. This fixes the repeated-root basis.
@@ -360,6 +358,7 @@ pub fn solve<E>(
         for i in 0..n {
             z[i + i * n] = 1.0;
         }
+        split_tridiagonal(&mut d, &mut e, z, &poll)?;
     }
     let mut remaining = 30 * n;
     let mut first = 0;
@@ -449,8 +448,58 @@ pub fn solve<E>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn shifted_two_row_subproblems_remain_orthogonal_and_reconstruct() {
+        // The third, disconnected row forces the absolute-accuracy path.
+        for (a, b, c) in [
+            (1., -1., 1.),
+            (2., 3., -7.),
+            (-1., -2., -4.),
+            (8., -1., -2.),
+        ] {
+            let data = [a, b, 0., b, c, 0., 0., 0., 0.];
+            let mut z = [0.; 9];
+            let roots = solve(&mut { data }, 3, Some(&mut z), ok).unwrap().unwrap();
+            for row in 0..3 {
+                for col in 0..3 {
+                    let v = (0..3)
+                        .map(|i| z[row + 3 * i] * roots[i] * z[col + 3 * i])
+                        .sum::<f64>();
+                    let dot = (0..3).map(|i| z[row + 3 * i] * z[col + 3 * i]).sum::<f64>();
+                    let expected = if row == col { 1. } else { 0. };
+                    assert!((dot - expected).abs() < 8. * f64::EPSILON);
+                    assert!(
+                        (v - data[row + 3 * col]).abs()
+                            < 64. * f64::EPSILON * a.abs().max(b.abs()).max(c.abs())
+                    );
+                }
+            }
+        }
+    }
+
     fn ok() -> Result<(), ()> {
         Ok(())
+    }
+
+    #[test]
+    fn isolated_block_matches_reference_line_spectrum() {
+        // cmdscale(dist(1:4), eig=TRUE) on pinned GNU R (Darwin arm64).
+        let x = [-1.5, -0.5, 0.5, 1.5];
+        let mut a: [f64; 16] = std::array::from_fn(|i| x[i % 4] * x[i / 4]);
+        let mut z = [0.; 16];
+        let d = solve(&mut a, 4, Some(&mut z), ok).unwrap().unwrap();
+        if crate::FUSED_BLAS {
+            assert_eq!(
+                d,
+                [
+                    6.514542574286673e-17,
+                    6.570575831096709e-17,
+                    1.7763568394002505e-15,
+                    5.
+                ]
+            );
+        }
+        assert!(z[12] > 0.);
     }
 
     #[test]
