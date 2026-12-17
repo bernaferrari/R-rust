@@ -316,7 +316,26 @@ impl Heap {
     /// the wide-vector loop garbage mid-evaluation collection exists for).
     pub fn gc_pressure(&self) -> bool {
         self.arena.allocations_since_gc >= self.gc_allocation_threshold()
-            || self.payload_bytes() >= self.arena.next_gc_byte_threshold
+            || self.payload_bytes() >= self.gc_byte_threshold()
+    }
+
+    /// Live payload byte count that triggers collection.
+    ///
+    /// With a bounded memory cap the geometric doubling threshold can exceed
+    /// remaining headroom (especially once physical slot pages are accounted
+    /// in `payload_bytes`). Collect halfway through the available headroom
+    /// above the surviving bytes from the last sweep — the byte analogue of
+    /// [`Heap::gc_allocation_threshold`].
+    pub fn gc_byte_threshold(&self) -> usize {
+        self.limits
+            .memory_cap_bytes
+            .map_or(self.arena.next_gc_byte_threshold, |cap| {
+                let survivors = self.arena.surviving_payload_bytes.min(cap);
+                let headroom = cap.saturating_sub(survivors);
+                let margin = (headroom / 2).max(256 * 1024).min(headroom);
+                let bounded = survivors.saturating_add(margin);
+                self.arena.next_gc_byte_threshold.min(bounded)
+            })
     }
 
     /// Allocation count since the previous sweep that triggers collection.
@@ -365,7 +384,9 @@ impl Heap {
         // heap-size-proportional trigger, with the floor keeping tiny heaps
         // from collecting every few allocations.
         self.arena.next_gc_threshold = (surviving.max(256) * 2).max(1024);
-        self.arena.next_gc_byte_threshold = self.payload_bytes().saturating_mul(2).max(256 * 1024);
+        let surviving_bytes = self.payload_bytes();
+        self.arena.surviving_payload_bytes = surviving_bytes;
+        self.arena.next_gc_byte_threshold = surviving_bytes.saturating_mul(2).max(256 * 1024);
     }
 
     pub fn collection_count(&self) -> usize {
@@ -627,5 +648,28 @@ mod rank_cache_tests {
         heap.math = r_math::MathState::default();
         assert_eq!(heap.payload_bytes(), base);
         assert_eq!(heap.rank_distribution(1, density), Ok(first));
+    }
+
+    #[test]
+    fn gc_byte_threshold_bounds_geometric_doubling_within_memory_cap() {
+        let mut heap = Heap::new();
+        heap.set_resident_limit(None);
+        // Simulate a 32 MiB surviving resident baseline after collection.
+        heap.admit_payload(32 * 1024 * 1024);
+        heap.note_collection(1);
+        let surviving = heap.payload_bytes();
+        assert!(heap.gc_byte_threshold() >= surviving * 2);
+
+        // Under a 64 MiB cap, the threshold must stay halfway through the
+        // remaining headroom instead of exceeding or matching the cap itself.
+        let cap = 64 * 1024 * 1024;
+        heap.set_resident_limit(Some(cap));
+        let bounded = heap.gc_byte_threshold();
+        assert_eq!(bounded, surviving + (cap - surviving) / 2);
+        assert!(bounded < cap);
+
+        // Tiny remaining headroom never pushes the threshold above the cap.
+        heap.set_resident_limit(Some(surviving + 4096));
+        assert_eq!(heap.gc_byte_threshold(), surviving + 4096);
     }
 }

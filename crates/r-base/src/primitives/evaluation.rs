@@ -524,7 +524,7 @@ pub fn gc_primitive(
     let nodes = heap.live_count();
     let bytes = heap.payload_bytes();
     let trigger = heap.gc_allocation_threshold();
-    let byte_trigger = heap.arena.next_gc_byte_threshold;
+    let byte_trigger = heap.gc_byte_threshold();
     let peak = heap.peak_live_count();
     let peak_bytes = heap.peak_payload_bytes();
     let na = f64::from_bits(r_core::object::NA_REAL_BITS);

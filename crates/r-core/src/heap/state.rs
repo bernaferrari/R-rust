@@ -212,6 +212,7 @@ pub struct Arena {
     /// exactly the occupancy mid-evaluation collection exists to bound.
     /// Grows geometrically with the surviving payload after each round.
     pub next_gc_byte_threshold: usize,
+    pub(super) surviving_payload_bytes: usize,
     pub(super) allocations_since_gc: usize,
     /// High-water mark of live payload bytes since the last reset — the
     /// honest memory-bound measurement: object counts proxy allocation
