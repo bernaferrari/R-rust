@@ -76,7 +76,7 @@ impl Heap {
         if self.get_mut(old).is_none() {
             return false;
         }
-        let Ok([SlotState::Occupied(before), SlotState::Occupied(after)]) =
+        let Some([SlotState::Occupied(before), SlotState::Occupied(after)]) =
             self.arena.slots.get_disjoint_mut([i, j])
         else {
             return false;

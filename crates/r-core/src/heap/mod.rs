@@ -13,10 +13,12 @@ mod intrinsic;
 mod pressure;
 mod roots;
 mod state;
+mod storage;
 pub use state::{
     Arena, ConditionState, EvalState, IoState, OutputDiversion, PackageState, ResourceLimits,
     SessionClock, SinkOwnership, StatsFortranCommon, TaskCallbackEntry,
 };
+pub(crate) use storage::spare;
 
 pub use alloc::payload_estimate;
 pub use altrep::AltrepMaterializeError;
@@ -416,8 +418,11 @@ impl Runtime {
     // Only use after invalidating package edges or for the separately traced binding.
     fn slot_mut(&mut self, id: ValueId) -> Option<&mut Slot> {
         let index = id.slot_index()?;
+        self.settle_storage();
         match self.arena.slots.get_mut(index)? {
             SlotState::Occupied(slot) if slot.generation == id.generation() => {
+                self.arena.borrowed_storage =
+                    Some((index, payload_estimate(&slot.body), spare(&slot.body)));
                 self.arena.atomic_leaf_generations[index] = 0;
                 slot.compact_integer_sequence = false;
                 if matches!(slot.body, RObject::Integer(_) | RObject::Real(_)) {

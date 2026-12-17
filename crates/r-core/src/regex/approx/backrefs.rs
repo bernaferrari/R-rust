@@ -81,9 +81,7 @@ impl BackrefPattern {
         if len > MAX_PROGRAM {
             return Err(EvalError::TypeError(LIMIT));
         }
-        let _syntax = heap.reserve_workspace(
-            len * (4 * size_of::<Node>() + 4 * size_of::<(char, char)>() + size_of::<char>()),
-        )?;
+        let _syntax = heap.reserve_workspace(crate::regex::owned::syntax_bytes(len))?;
         let single_byte = heap.io.native_encoding != crate::locale::NativeEncoding::Utf8;
         let (tree, _) = parse_tree(
             pattern,

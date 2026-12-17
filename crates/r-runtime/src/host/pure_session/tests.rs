@@ -1610,6 +1610,69 @@ fn generous_memory_cap_lets_evaluation_finish() {
 }
 
 #[test]
+fn rendering_scene_and_file_devices_account_for_retained_bytes() {
+    let mut session = PureSession::new();
+    session.enable_browser_files();
+    session.set_memory_cap_bytes(Some(64 * 1024 * 1024));
+    let before = session.payload_bytes();
+    session
+        .eval_output(
+            r#"
+            pdf("multi.pdf", width = 6, height = 6)
+            plot(1:200, (1:200)^2)
+            plot(1:200, sin(1:200))
+            "#,
+        )
+        .expect("multi-page pdf recording");
+    let while_open = session.payload_bytes();
+    let scene_bytes = session.session.heap.graphics.scene_bytes();
+    assert!(scene_bytes > 0, "open file device scenes must be charged");
+    assert!(
+        while_open > before,
+        "payload_bytes must include retained file device scenes: before={before} while_open={while_open}"
+    );
+    session.eval_output("dev.off()").expect("close multi.pdf");
+    assert!(
+        r_core::vfile::file_exists(&session.session.heap, "multi.pdf"),
+        "closed multi.pdf must be written to virtual store"
+    );
+    assert!(
+        session.session.heap.graphics.scene_bytes() < scene_bytes,
+        "closing file device must release its scene_bytes"
+    );
+}
+
+#[test]
+fn render_plot_scene_rejects_snapshot_when_memory_cap_is_too_tight() {
+    let mut session = PureSession::new();
+    session.set_memory_cap_bytes(Some(64 * 1024 * 1024));
+    let baseline = session.eval_output("1 + 1");
+    assert!(baseline.is_ok());
+    let scene = session
+        .record_scene("plot(1:500, 1:500)", 400, 400)
+        .expect("generous cap scene succeeds");
+    let scene_bytes = scene.retained_bytes();
+    assert!(scene_bytes > 0);
+
+    // Leave enough room to draw the plot once, but not enough to coexist with
+    // the cloned snapshot returned by record_scene.
+    let before = session.payload_bytes();
+    session.set_memory_cap_bytes(Some(before + scene_bytes + scene_bytes / 4));
+    let err = session
+        .record_scene("plot(1:500, 1:500)", 400, 400)
+        .expect_err("tight cap must reject snapshot coexistence or drawing");
+    assert!(
+        err.contains("memory limit"),
+        "expected memory limit error, got: {err}"
+    );
+    // Same session recovers once the cap is raised.
+    session.set_memory_cap_bytes(Some(64 * 1024 * 1024));
+    session
+        .eval_output("1 + 2")
+        .expect("session must recover after cap is raised");
+}
+
+#[test]
 fn output_cap_truncates_runaway_emission() {
     let mut session = PureSession::new();
     session.set_output_limit(Some(256));

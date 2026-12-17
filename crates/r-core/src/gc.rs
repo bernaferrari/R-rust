@@ -201,7 +201,8 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
 
     // Keep marks contiguous. Duplicate edges can be rejected without reading
     // the much larger object slots, and the sweep can skip intact objects.
-    let mut marks = vec![0; heap.arena.slots.len()];
+    let mut marks = std::mem::take(&mut heap.arena.marks);
+    marks.fill(0);
     PackageReachability::extend(heap, &mut marks, &mut worklist);
     let mut weak_edges = Vec::new();
     mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
@@ -316,7 +317,10 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // walk is the same measure either way.
     let mut freed_payload = 0usize;
     let mut swept_weakrefs = Vec::new();
-    for (index, generation) in marks.into_iter().enumerate() {
+    heap.arena.marks = marks;
+    heap.settle_storage();
+    for index in 0..heap.arena.marks.len() {
+        let generation = heap.arena.marks[index];
         if generation != 0 {
             continue;
         }
@@ -327,6 +331,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
                 swept_weakrefs.push(ValueId::new(index as u32, generation));
             }
             freed_payload += crate::heap::payload_estimate(&slot.body);
+            heap.arena.padding -= crate::heap::spare(&slot.body);
             *state = SlotState::Free {
                 generation,
                 next_free: heap.arena.free_head,

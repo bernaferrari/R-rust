@@ -79,6 +79,7 @@ pub struct GraphicsParState {
     /// embedders replay onto any target.
     scene: Scene,
     file_pages: Vec<Scene>,
+    page_payload: usize,
     recording_start: Option<usize>,
     pub grid: GridState,
     /// File-backed device target exactly as GNU's one-active-device
@@ -288,6 +289,7 @@ struct DeviceStateSnapshot {
     device_height: f64,
     scene: Scene,
     file_pages: Vec<Scene>,
+    page_payload: usize,
     recording_start: Option<usize>,
     grid: GridState,
     device_file: Option<String>,
@@ -350,6 +352,7 @@ impl HostDeviceSuspension {
 /// finished scene if R closes it while a different device remains open.
 #[derive(Debug, Default)]
 struct HostBoundaryState {
+    suspended_bytes: usize,
     number: Option<usize>,
     closed: Option<(u32, Scene)>,
 }
@@ -358,7 +361,7 @@ struct HostBoundaryState {
 pub fn take_file_device(heap: &mut Heap) -> Option<SuspendedFileDevice> {
     let graphics = &mut heap.graphics;
     graphics.device_file.as_ref()?;
-    let state = graphics.device_state_snapshot();
+    let state = graphics.take_device_state();
     graphics.device_file = None;
     Some(SuspendedFileDevice {
         null_slot: std::mem::replace(&mut graphics.device_slots[0], DeviceSlot::Free),
@@ -383,6 +386,9 @@ pub fn suspend_file_device(heap: &mut Heap) -> HostDeviceSuspension {
         graphics.activate_free_slot();
     }
     graphics.host_boundary = Some(HostBoundaryState {
+        suspended_bytes: file_device.as_ref().map_or(0, |file| {
+            file.state.scene_bytes() + file.null_slot.scene_bytes()
+        }),
         number: Some(graphics.current_device),
         closed: None,
     });
@@ -440,6 +446,51 @@ pub struct PlotFigureTransition {
 
 const SCENE_BYTE_LIMIT: usize = 16 * 1024 * 1024;
 
+fn take_scene(scene: &mut Scene) -> Scene {
+    let (width, height) = scene.dimensions();
+    std::mem::replace(
+        scene,
+        Scene::with_byte_limit(width, height, SCENE_BYTE_LIMIT),
+    )
+}
+
+impl DeviceSlot {
+    fn scene_bytes(&self) -> usize {
+        match self {
+            Self::Banked(state) => state.scene_bytes(),
+            _ => 0,
+        }
+    }
+}
+
+impl DeviceStateSnapshot {
+    fn scene_bytes(&self) -> usize {
+        self.scene.retained_bytes()
+            + self.page_payload
+            + self.file_pages.capacity() * size_of::<Scene>()
+    }
+}
+
+impl GraphicsParState {
+    /// Include all open devices and the file device lent to a host capture.
+    /// Completed pages are cached so heap admission never walks their drawings.
+    pub fn scene_bytes(&self) -> usize {
+        let active = self.scene.retained_bytes()
+            + self.page_payload
+            + self.file_pages.capacity() * size_of::<Scene>();
+        let boundary = self.host_boundary.as_ref().map_or(0, |b| {
+            b.suspended_bytes + b.closed.as_ref().map_or(0, |(_, s)| s.retained_bytes())
+        });
+        active
+            + boundary
+            + self
+                .device_slots
+                .iter()
+                .map(DeviceSlot::scene_bytes)
+                .sum::<usize>()
+    }
+}
+
 impl Default for GraphicsParState {
     fn default() -> Self {
         Self::new()
@@ -457,6 +508,7 @@ impl GraphicsParState {
             device_height: 504.0,
             scene: Scene::with_byte_limit(504, 504, SCENE_BYTE_LIMIT),
             file_pages: Vec::new(),
+            page_payload: 0,
             recording_start: Some(0),
             grid: GridState::default(),
             device_file: None,
@@ -557,6 +609,7 @@ impl GraphicsParState {
                 .scene
                 .remaining_bytes()
                 .saturating_sub(size_of::<Scene>());
+            self.page_payload += self.scene.retained_bytes();
             self.file_pages.push(std::mem::replace(
                 &mut self.scene,
                 Scene::with_byte_limit(width, height, remaining),
@@ -579,7 +632,7 @@ impl GraphicsParState {
     /// Capture the complete device-local context. The host-boundary
     /// bookkeeping is deliberately excluded: it describes a temporary
     /// ownership handoff, not the device being captured.
-    fn device_state_snapshot(&self) -> DeviceStateSnapshot {
+    fn take_device_state(&mut self) -> DeviceStateSnapshot {
         DeviceStateSnapshot {
             layout: self.layout.clone(),
             overrides: self.overrides.clone(),
@@ -587,8 +640,9 @@ impl GraphicsParState {
             frame_started: self.frame_started,
             device_width: self.device_width,
             device_height: self.device_height,
-            scene: self.scene.clone(),
-            file_pages: self.file_pages.clone(),
+            scene: take_scene(&mut self.scene),
+            file_pages: std::mem::take(&mut self.file_pages),
+            page_payload: std::mem::take(&mut self.page_payload),
             recording_start: self.recording_start,
             grid: self.grid.clone(),
             device_file: self.device_file.clone(),
@@ -610,6 +664,7 @@ impl GraphicsParState {
         self.device_height = state.device_height;
         self.scene = state.scene;
         self.file_pages = state.file_pages;
+        self.page_payload = state.page_payload;
         self.recording_start = state.recording_start;
         self.grid = state.grid;
         self.device_file = state.device_file;
@@ -635,7 +690,7 @@ impl GraphicsParState {
         while self.device_slots.len() <= current_index {
             self.device_slots.push(DeviceSlot::Free);
         }
-        let banked = self.device_state_snapshot();
+        let banked = self.take_device_state();
         self.device_slots[current_index] = DeviceSlot::Banked(Box::new(banked));
         // A new device starts from GInit's parameter set exactly as GNU's
         // baseCallback(GE_InitState) arranges — nothing leaks from the
@@ -656,6 +711,7 @@ impl GraphicsParState {
         self.device_file = Some(filename);
         self.device_kind = kind;
         self.file_pages.clear();
+        self.page_payload = 0;
         self.recording_start = None;
         self.frame_started = false;
         self.activate_free_slot();
@@ -667,7 +723,7 @@ impl GraphicsParState {
         if self.current_device != 1 || self.reopen_host_device() {
             return;
         }
-        self.device_slots[0] = DeviceSlot::Banked(Box::new(Self::new().device_state_snapshot()));
+        self.device_slots[0] = DeviceSlot::Banked(Box::new(Self::new().take_device_state()));
         self.activate_free_slot();
     }
 
@@ -685,6 +741,7 @@ impl GraphicsParState {
         self.device_slots[0] = DeviceSlot::Free;
         self.activate_free_slot();
         self.host_boundary = Some(HostBoundaryState {
+            suspended_bytes: self.host_boundary.as_ref().map_or(0, |b| b.suspended_bytes),
             number: Some(self.current_device),
             closed: None,
         });
@@ -810,34 +867,35 @@ impl GraphicsParState {
         }
     }
 
-    /// The pending output one open file device flushes at close exactly
-    /// as GNU's dev->close serialization reads the device: the active
-    /// fields for the current device, the banked context for an idle
-    /// one. Cloned so the caller can mutate the session while writing.
-    pub fn device_render_parts(
-        &self,
+    /// Transfer the pending output to the close path without cloning the
+    /// recording. A lookup of an idle slot or host surface changes nothing.
+    /// The caller must finish the close even on serialization failure.
+    pub fn take_device_render_parts(
+        &mut self,
         which: usize,
     ) -> Option<(String, DeviceKind, Vec<Scene>, Scene)> {
-        match self.device_slots.get(which - 1) {
-            Some(DeviceSlot::Current) => {
-                let file = self.device_file.clone()?;
+        match self.device_slots.get_mut(which.checked_sub(1)?)? {
+            DeviceSlot::Current => {
+                let file = self.device_file.take()?;
+                self.page_payload = 0;
                 Some((
                     file,
                     self.device_kind.clone(),
-                    self.file_pages.clone(),
-                    self.scene.clone(),
+                    std::mem::take(&mut self.file_pages),
+                    take_scene(&mut self.scene),
                 ))
             }
-            Some(DeviceSlot::Banked(state)) => {
-                let file = state.device_file.clone()?;
+            DeviceSlot::Banked(state) => {
+                let file = state.device_file.take()?;
+                state.page_payload = 0;
                 Some((
                     file,
                     state.device_kind.clone(),
-                    state.file_pages.clone(),
-                    state.scene.clone(),
+                    std::mem::take(&mut state.file_pages),
+                    take_scene(&mut state.scene),
                 ))
             }
-            _ => None,
+            DeviceSlot::Free => None,
         }
     }
 
@@ -870,7 +928,7 @@ impl GraphicsParState {
                     return 1;
                 }
                 DeviceSlot::Current => {
-                    boundary.closed = Some((self.page_count, self.scene.clone()))
+                    boundary.closed = Some((self.page_count, take_scene(&mut self.scene)))
                 }
                 DeviceSlot::Free => unreachable!(),
             }
@@ -894,6 +952,7 @@ impl GraphicsParState {
         } else {
             self.set_device_size(504.0, 504.0);
             self.file_pages.clear();
+            self.page_payload = 0;
             self.recording_start = Some(0);
             self.frame_started = false;
             self.device_file = None;
@@ -921,7 +980,7 @@ impl GraphicsParState {
             while self.device_slots.len() <= current_index {
                 self.device_slots.push(DeviceSlot::Free);
             }
-            let banked = self.device_state_snapshot();
+            let banked = self.take_device_state();
             self.device_slots[current_index] = DeviceSlot::Banked(Box::new(banked));
             let state = std::mem::replace(&mut self.device_slots[which - 1], DeviceSlot::Current);
             if let DeviceSlot::Banked(state) = state {
@@ -1387,8 +1446,10 @@ mod grid_display_list_tests {
         assert!(heap.payload_bytes() > retained);
         heap.graphics.clear_scene();
         assert!(heap.graphics.grid.named_grob("first").is_none());
-        assert_eq!(heap.payload_bytes(), retained);
+        let scene_bytes = heap.graphics.scene_bytes();
+        assert!(scene_bytes > 0);
+        assert_eq!(heap.payload_bytes(), retained + scene_bytes);
         drop(snapshot);
-        assert_eq!(heap.payload_bytes(), baseline);
+        assert_eq!(heap.payload_bytes(), baseline + scene_bytes);
     }
 }

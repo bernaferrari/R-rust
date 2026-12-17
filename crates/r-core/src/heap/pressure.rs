@@ -254,8 +254,15 @@ impl Heap {
     pub fn payload_bytes(&self) -> usize {
         // A math state owns its buffers even across GC. Derive this term
         // from the owner so replacing or dropping it cannot strand a charge.
-        self.arena
-            .payload_bytes
+        let (logical, padding) = self.adjusted_storage();
+        let overhead = if self.arena.account_storage {
+            self.storage_overhead(padding)
+        } else {
+            0
+        };
+        logical
+            .saturating_add(overhead)
+            .saturating_add(self.graphics.scene_bytes())
             .saturating_add(self.arena.workspace_bytes.get())
             .saturating_add(self.math.rank_cache_bytes())
     }
@@ -275,8 +282,10 @@ impl Heap {
             .limits
             .memory_cap_bytes
             .unwrap_or(usize::MAX)
-            .saturating_sub(self.arena.payload_bytes)
-            .saturating_sub(self.arena.workspace_bytes.get())
+            .saturating_sub(
+                self.payload_bytes()
+                    .saturating_sub(self.math.rank_cache_bytes()),
+            )
             .checked_sub(output)
             .ok_or(EvalError::TypeError("memory limit exceeded"))?;
         let result = self.math.with_rank_limit(available, calculate);

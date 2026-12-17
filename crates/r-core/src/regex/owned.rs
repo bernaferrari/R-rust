@@ -34,7 +34,37 @@ fn tree_bytes(node: &Node) -> usize {
     }
 }
 
+// The parser's wide input, class intervals and geometric vector growth
+// overlap. Include up to four nodes per scalar for concatenations, boxes
+// and the two branches of a case-insensitive backreference literal.
+pub(super) fn syntax_bytes(count: usize) -> usize {
+    count.saturating_mul(4 * size_of::<Node>() + 4 * size_of::<(char, char)>() + size_of::<char>())
+}
+
 impl SessionPattern {
+    /// Diagnostic validation also decodes a wide pattern and can build a
+    /// temporary tree for tagged workspace sizing. Keep admission failures
+    /// distinct from syntax errors so callers never warn and continue.
+    pub fn validate(
+        heap: &mut Heap,
+        pattern: &str,
+    ) -> Result<Result<bool, super::PosixRegexError>, EvalError> {
+        let len = pattern.chars().count();
+        let bytes = if pattern.contains(['(', '*', '+', '?', '{']) {
+            syntax_bytes(len)
+        } else {
+            len.saturating_mul(size_of::<char>())
+        };
+        let _validation = heap.reserve_workspace(bytes)?;
+        Ok(super::validate_posix_for_positions(pattern))
+    }
+
+    pub fn supports_captures(heap: &mut Heap, pattern: &str) -> Result<bool, EvalError> {
+        let _scan =
+            heap.reserve_workspace(pattern.chars().count().saturating_mul(size_of::<char>()))?;
+        Ok(super::capture_engine_supports(pattern))
+    }
+
     pub fn search(heap: &mut Heap, pattern: &str) -> Result<Self, EvalError> {
         Self::search_with_case(heap, pattern, false)
     }
@@ -81,17 +111,8 @@ impl SessionPattern {
         ignore_case: bool,
         wide_named_case: Option<bool>,
     ) -> Result<Self, EvalError> {
-        // Every retained concat consumes at least two atoms. Each '|' adds
-        // at most two branch entries, and every box consumes an operator.
-        // With geometric vector growth this bounds node capacity by four
-        // per scalar, plus class intervals and the parser's wide input.
-        let count = pattern.chars().count();
         let descriptor = size_of::<PosixPattern>();
-        let budget = count
-            .saturating_mul(
-                4 * size_of::<Node>() + 4 * size_of::<(char, char)>() + size_of::<char>(),
-            )
-            .saturating_add(descriptor);
+        let budget = syntax_bytes(pattern.chars().count()).saturating_add(descriptor);
         let mut syntax = heap.reserve_workspace(budget)?;
         let single_byte = heap.io.native_encoding != crate::locale::NativeEncoding::Utf8;
         let (node, group_count) =

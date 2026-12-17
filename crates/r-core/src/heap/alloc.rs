@@ -20,7 +20,19 @@ impl Heap {
                 self.arena.gctorture_wait = self.arena.gctorture_gap;
             }
         }
-        self.admit_payload(payload_estimate(&body));
+        self.settle_storage();
+        // Existing infallible call sites must still receive a valid handle.
+        // Latch even transient growth across the cap for the next boundary.
+        if self.arena.account_storage
+            && self.limits.memory_cap_bytes.is_some()
+            && self
+                .check_allocation(self.allocation_cost(&body), 1)
+                .is_err()
+        {
+            self.limits.memory_cap_tripped = true;
+        }
+        self.arena.padding += super::spare(&body);
+        let payload = payload_estimate(&body);
         // Weakref allocation is registration exactly as GNU's NewWeakRef:
         // a live key enters the heap-owned ordering table before the object
         // can be exposed to user code. NIL-key references are unregistered
@@ -78,6 +90,7 @@ impl Heap {
                 self.arena
                     .slots
                     .push(SlotState::Occupied(make_slot(generation)));
+                self.arena.marks.push(0);
                 self.arena
                     .atomic_leaf_generations
                     .push(if atomic_leaf { generation } else { 0 });
@@ -86,6 +99,7 @@ impl Heap {
                 ValueId::new(slot_index, generation)
             }
         };
+        self.admit_payload(payload);
         if registers_weakref {
             self.register_weakref(id);
         }

@@ -2,7 +2,6 @@
 
 use super::Heap;
 use crate::altrep::materialization_is_valid;
-use crate::heap::payload_estimate;
 use crate::id::ValueId;
 use crate::object::RObject;
 
@@ -52,10 +51,8 @@ impl Heap {
     /// Returns `Ok(true)` when this call expanded an ALTREP and `Ok(false)`
     /// when the object was already an ordinary non-ALTREP value.
     pub fn materialize_altrep(&mut self, id: ValueId) -> Result<bool, AltrepMaterializeError> {
-        let (provider, old_payload) = match self.object(id) {
-            Some(object @ RObject::Altrep(provider)) => {
-                (provider.clone(), payload_estimate(object))
-            }
+        let provider = match self.object(id) {
+            Some(RObject::Altrep(provider)) => provider.clone(),
             Some(_) => return Ok(false),
             None => return Err(AltrepMaterializeError::MissingObject),
         };
@@ -65,7 +62,6 @@ impl Heap {
         if !materialization_is_valid(provider.as_ref(), &body) {
             return Err(AltrepMaterializeError::InvalidMaterialization);
         }
-        let new_payload = payload_estimate(&body);
         let Some(slot) = self.get_mut(id) else {
             return Err(AltrepMaterializeError::MissingObject);
         };
@@ -74,11 +70,7 @@ impl Heap {
         // A subsequent mutable borrow drops this provenance in slot_mut.
         slot.compact_integer_sequence = provider.compact_integer_sequence().is_some()
             || provider.compact_real_sequence().is_some();
-        if new_payload >= old_payload {
-            self.admit_payload(new_payload - old_payload);
-        } else {
-            self.dec_payload(old_payload - new_payload);
-        }
+        self.settle_storage();
         Ok(true)
     }
 }

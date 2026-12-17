@@ -103,6 +103,12 @@ impl DisplayList {
         }
     }
 
+    /// Owned recording buffers, including spare operation slots. The scene
+    /// header lives in the owning device or its vector of completed pages.
+    pub fn retained_bytes(&self) -> usize {
+        self.operations.capacity() * size_of::<DrawOperation>() + self.payload
+    }
+
     pub fn remaining_bytes(&self) -> usize {
         self.byte_limit
             .saturating_sub(self.operations.capacity() * size_of::<DrawOperation>())

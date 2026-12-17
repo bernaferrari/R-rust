@@ -1261,6 +1261,10 @@ impl Session {
             }
             full.append_warnings(&warnings, self.heap.warning_limit(), &mut self.heap.io);
         }
+        // Teardown allocations (finalizers, warning storage) belong to the
+        // already-failing statement and must not poison the next expression.
+        self.heap.limits.memory_cap_tripped = false;
+        self.heap.limits.node_cap_tripped = false;
         composed
     }
 
@@ -1280,6 +1284,8 @@ impl Session {
             Ok(expressions) => expressions,
             Err(error) => {
                 full.append_diagnostic(&self.render_parse_error(&error).text, &mut self.heap.io);
+                self.heap.limits.memory_cap_tripped = false;
+                self.heap.limits.node_cap_tripped = false;
                 full.error = Some(error.0);
                 return full;
             }
@@ -1292,6 +1298,8 @@ impl Session {
                         &self.render_parse_error(&error).text,
                         &mut self.heap.io,
                     );
+                    self.heap.limits.memory_cap_tripped = false;
+                    self.heap.limits.node_cap_tripped = false;
                     full.error = Some(error.0);
                     return full;
                 }
@@ -1320,6 +1328,8 @@ impl Session {
                     if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                         append_capture_to_full(&mut full, self.take_output_capture());
                         self.drain_finalizers_into_full(&mut full);
+                        self.heap.limits.memory_cap_tripped = false;
+                        self.heap.limits.node_cap_tripped = false;
                         let line = format!("Error: {text}\n");
                         full.append_diagnostic(&line, &mut self.heap.io);
                         full.error = Some(text);
@@ -1376,11 +1386,12 @@ impl Session {
                     }
                     // Transfer owned text to the caller. The session only
                     // retains the independently admitted diagnostic above.
-                    full.error = Some(
-                        project_signal(&mut self.heap, signal, source)
-                            .text
-                            .into_owned(),
-                    );
+                    let text = project_signal(&mut self.heap, signal, source)
+                        .text
+                        .into_owned();
+                    self.heap.limits.memory_cap_tripped = false;
+                    self.heap.limits.node_cap_tripped = false;
+                    full.error = Some(text);
                     return full;
                 }
             }

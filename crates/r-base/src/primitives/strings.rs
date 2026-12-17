@@ -2125,12 +2125,20 @@ pub fn strsplit_primitive(
     let perl = flag(slots[3])?;
     let use_bytes = flag(slots[4])?;
     let (_, perl) = regex::fixed_flags(heap, interner, caller_env, fixed, false, perl)?;
-    let Some(Some(RObject::String(values))) = slots[0].map(|v| heap.object(v)) else {
+    let x = slots[0].unwrap_or(ValueId::NIL);
+    if !matches!(heap.object(x), Some(RObject::String(_))) {
         return Err(EvalError::TypeError("non-character argument").into());
-    };
-    let originals = values.clone();
+    }
+    let (originals, _original_charge) = regex::subject_snapshot(heap, x)?;
     // The public wrapper coerces split to character, including logical NA.
-    let mut delimiters = transform_strings(heap, interner, slots[1].unwrap_or(ValueId::NIL))?;
+    let delimiter = slots[1].unwrap_or(ValueId::NIL);
+    let count = vector_length(heap, delimiter).unwrap_or(0);
+    let _delimiter_charge = heap.reserve_workspace(
+        count
+            .max(4)
+            .saturating_mul(size_of::<r_core::intern::InternedStr>()),
+    )?;
+    let mut delimiters = transform_strings(heap, interner, delimiter)?;
     if delimiters.is_empty() {
         delimiters.push(interner.intern_string(""));
     }
@@ -2172,46 +2180,55 @@ pub fn strsplit_primitive(
             );
         }
     }
-    let decode = |&id| {
-        if use_bytes {
-            regex::bytes_as_regex_text(interner.string_bytes(id))
-        } else {
-            interner.utf8_text(id).into_owned()
-        }
-    };
-    let texts: Vec<_> = originals.iter().map(decode).collect();
-    let splits: Vec<_> = delimiters.iter().map(decode).collect();
+    let (mut splits, _split_charge) = regex::workspace_vec(heap, delimiters.len())?;
+    for &id in &delimiters {
+        heap.check_numerical_limits()?;
+        splits.push(regex::position_text(heap, interner, id, use_bytes)?);
+    }
     if !fixed && !perl {
         // GNU compiles every delimiter, including a delimiter recycled
         // against no text or a missing text. Preserve warning order.
-        for split in &splits {
+        for (split, _) in &splits {
             if !split.is_empty() && split != "\0NA" {
                 regex_workspace_guard(split)?;
                 regex::validate_tre_pattern(heap, interner, split, caller_env)?;
             }
         }
     }
-    let pcre_bytes = use_bytes || splits.iter().chain(&texts).all(|s| s.is_ascii());
-    let regexes = if perl && !fixed {
-        splits
-            .iter()
-            .map(|s| {
-                if s == "\0NA" {
-                    Ok(None)
-                } else {
-                    regex::compile_perl_with_report(
-                        heap, interner, s, false, pcre_bytes, caller_env,
-                    )
-                    .map(Some)
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?
+    let pcre_bytes = use_bytes
+        || (splits.iter().all(|(s, _)| s.is_ascii())
+            && originals
+                .iter()
+                .all(|&id| interner.string_bytes(id).is_ascii()));
+    let (mut regexes, _regex_charge) =
+        regex::workspace_vec(heap, if perl && !fixed { splits.len() } else { 0 })?;
+    if perl && !fixed {
+        for (s, _) in &splits {
+            regexes.push(if s == "\0NA" {
+                None
+            } else {
+                Some(regex::compile_perl_with_report(
+                    heap, interner, s, false, pcre_bytes, caller_env,
+                )?)
+            });
+        }
+    }
+    let (mut elements, element_charge) = regex::workspace_vec(heap, originals.len())?;
+    let mark = if use_bytes {
+        if have_bytes {
+            EncMark::Bytes
+        } else {
+            EncMark::Unknown
+        }
+    } else if utf8 {
+        EncMark::Utf8
     } else {
-        Vec::new()
+        EncMark::Unknown
     };
-    let mut elements = Vec::with_capacity(texts.len());
-    for (i, text) in texts.iter().enumerate() {
-        let split = &splits[i % splits.len()];
+    for (i, &original) in originals.iter().enumerate() {
+        heap.check_numerical_limits()?;
+        let split = &splits[i % splits.len()].0;
+        let (text, _text_charge) = regex::position_text(heap, interner, original, use_bytes)?;
         if text == "\0NA" || split == "\0NA" {
             elements.push(roots.protect(heap.alloc(RObject::String(vec![originals[i]]))));
             continue;
@@ -2241,91 +2258,65 @@ pub fn strsplit_primitive(
             elements.push(roots.protect(heap.alloc(RObject::String(vec![missing]))));
             continue;
         }
-        let pieces: Vec<String> = if split.is_empty() {
-            text.chars().map(|c| c.to_string()).collect()
+        let mut pieces = regex::SplitPieces::default();
+        if split.is_empty() {
+            for (at, ch) in text.char_indices() {
+                pieces.push(
+                    heap,
+                    interner,
+                    &text[at..at + ch.len_utf8()],
+                    use_bytes,
+                    mark,
+                )?;
+            }
         } else if let Some(Some(re)) = regexes.get(i % splits.len()) {
-            if let Some(ids) = re.split_code_units(text, i, heap, interner, caller_env)? {
+            if let Some(ids) = re.split_code_units(&text, i, heap, interner, caller_env)? {
                 elements.push(roots.protect(heap.alloc(RObject::String(ids))));
                 continue;
             }
-            // GNU passes the remaining suffix as a fresh subject. A
-            // lookbehind cannot inspect bytes consumed by a previous match.
-            let mut out = Vec::new();
+            // A lookbehind cannot inspect bytes consumed by a previous match.
             let mut rest = text.as_str();
             while !rest.is_empty() {
-                let Some(m) = re.find_delimiter(rest, i, heap, interner, caller_env)? else {
-                    out.push(rest.to_owned());
-                    break;
+                let (stop, next) = match re.find_delimiter(rest, i, heap, interner, caller_env)? {
+                    None => (rest.len(), rest.len()),
+                    Some(m) if m.end() == 0 => {
+                        let size = rest.ceil_char_boundary(1);
+                        (size, size)
+                    }
+                    Some(m) => (m.start(), m.end()),
                 };
-                if m.end() == 0 {
-                    let size = rest.chars().next().unwrap().len_utf8();
-                    out.push(rest[..size].to_owned());
-                    rest = &rest[size..];
-                } else {
-                    out.push(rest[..m.start()].to_owned());
-                    rest = &rest[m.end()..];
-                }
+                pieces.push(heap, interner, &rest[..stop], use_bytes, mark)?;
+                rest = &rest[next..];
             }
-            out
         } else if fixed {
-            let mut out: Vec<String> = text.split(split.as_str()).map(|s| s.to_string()).collect();
-            if out.last().is_some_and(|s| s.is_empty()) {
-                out.pop();
+            for field in text.split_terminator(split.as_str()) {
+                pieces.push(heap, interner, field, use_bytes, mark)?;
             }
-            out
         } else {
-            // Each remaining suffix is a fresh input for ^. Reuse the
-            // compiled automaton and the original character buffer.
+            // Each suffix is a fresh input for ^. Project disjoint character
+            // spans back to borrowed UTF-8 slices without an offset table.
             let pattern = r_core::regex::SessionPattern::search(heap, split)?;
-            let chars: Vec<char> = text.chars().collect();
+            let (chars, _wide_charge) = regex::wide_chars(heap, &text)?;
             let mut rest = chars.as_slice();
-            let mut out = Vec::new();
+            let mut source = text.as_str();
             while !rest.is_empty() {
-                match pattern.find(rest, 0) {
-                    Some((0, 0)) => {
-                        // Empty separators at the cursor consume and emit
-                        // one full character, guaranteeing progress.
-                        out.push(rest[0].to_string());
-                        rest = &rest[1..];
-                    }
-                    Some((start, end)) => {
-                        out.push(rest[..start].iter().collect());
-                        rest = &rest[end..];
-                    }
-                    None => {
-                        out.push(rest.iter().collect());
-                        break;
-                    }
-                }
+                let (start, end) = match pattern.find(rest, 0) {
+                    Some((0, 0)) => (1, 1),
+                    Some(span) => span,
+                    None => (rest.len(), rest.len()),
+                };
+                let stop = rest[..start].iter().map(|c| c.len_utf8()).sum::<usize>();
+                let next = stop + rest[start..end].iter().map(|c| c.len_utf8()).sum::<usize>();
+                pieces.push(heap, interner, &source[..stop], use_bytes, mark)?;
+                source = &source[next..];
+                rest = &rest[end..];
             }
-            out
-        };
-        let ids = pieces
-            .iter()
-            .map(|s| {
-                if use_bytes {
-                    // The regex subject above maps one input byte to one scalar.
-                    let bytes: Vec<_> = s.chars().map(|ch| ch as u8).collect();
-                    let mark = if have_bytes {
-                        EncMark::Bytes
-                    } else {
-                        EncMark::Unknown
-                    };
-                    interner.intern_bytes_marked(&bytes, mark)
-                } else {
-                    interner.intern_string_marked(
-                        s,
-                        if utf8 {
-                            EncMark::Utf8
-                        } else {
-                            EncMark::Unknown
-                        },
-                    )
-                }
-            })
-            .collect();
+        }
+        let ids = pieces.finish(heap)?;
         elements.push(roots.protect(heap.alloc(RObject::String(ids))));
     }
+    drop(element_charge);
+    heap.check_allocation(elements.len(), 8)?;
     let result = roots.protect(heap.alloc(RObject::List(elements)));
     if let Some(names) = slots[0].and_then(|x| get_attrib(heap, interner, x, "names")) {
         arithmetic::install_attribute_in_place(heap, interner, result, "names", names);

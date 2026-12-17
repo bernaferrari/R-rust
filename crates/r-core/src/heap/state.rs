@@ -2,7 +2,6 @@
 
 use super::{
     CallingHandlerEntry, NamespaceRuntime, PrimitiveDispatcher, RestartEntry, S4ClassTable,
-    SlotState,
 };
 use crate::id::ValueId;
 
@@ -153,7 +152,11 @@ pub struct Arena {
     pub(super) err_message: Vec<u8>,
     pub(super) uncaught: Uncaught,
     pub(super) workspace_bytes: std::rc::Rc<std::cell::Cell<usize>>,
-    pub(crate) slots: Vec<SlotState>,
+    pub(crate) slots: super::storage::Slots,
+    pub(crate) marks: Vec<u32>,
+    pub(crate) padding: usize,
+    pub(super) borrowed_storage: Option<(usize, usize, usize)>,
+    pub(super) account_storage: bool,
     /// A nonzero generation identifies a live atomic slot with no edges.
     /// Mutable access clears the entry before attributes or type can change.
     pub(crate) atomic_leaf_generations: Vec<u32>,

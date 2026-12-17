@@ -404,9 +404,7 @@ impl ApproxPattern {
             None
         } else {
             check_depth(pattern)?;
-            _syntax = reserve(
-                len * (4 * size_of::<Node>() + 4 * size_of::<(char, char)>() + size_of::<char>()),
-            )?;
+            _syntax = reserve(crate::regex::owned::syntax_bytes(len))?;
             backrefs = validate_bounded(pattern, MAX_DEPTH as i32)
                 .map_err(|error| format!("regcomp error:  '{}'", error.reason()))?;
             let (tree, _) = parse_pattern_with_case(

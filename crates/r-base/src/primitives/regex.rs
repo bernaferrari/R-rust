@@ -14,7 +14,10 @@ const STRING_ELEMENT_BYTES: usize = 8;
 
 /// The owner stays live across nested calls and GC. At publication the
 /// caller drops the ticket immediately before transferring the Vec to R.
-fn workspace_vec<T>(heap: &mut Heap, count: usize) -> Result<(Vec<T>, WorkspaceCharge), EvalError> {
+pub(super) fn workspace_vec<T>(
+    heap: &mut Heap,
+    count: usize,
+) -> Result<(Vec<T>, WorkspaceCharge), EvalError> {
     let charge = heap.reserve_workspace(count.saturating_mul(size_of::<T>()))?;
     let mut values = Vec::new();
     values
@@ -23,7 +26,7 @@ fn workspace_vec<T>(heap: &mut Heap, count: usize) -> Result<(Vec<T>, WorkspaceC
     Ok((values, charge))
 }
 
-fn subject_snapshot(
+pub(super) fn subject_snapshot(
     heap: &mut Heap,
     x: ValueId,
 ) -> Result<(Vec<InternedStr>, WorkspaceCharge), EvalError> {
@@ -32,7 +35,10 @@ fn subject_snapshot(
     Ok((values, charge))
 }
 
-fn wide_chars(heap: &mut Heap, text: &str) -> Result<(Vec<char>, WorkspaceCharge), EvalError> {
+pub(super) fn wide_chars(
+    heap: &mut Heap,
+    text: &str,
+) -> Result<(Vec<char>, WorkspaceCharge), EvalError> {
     let (mut values, charge) = workspace_vec(heap, text.chars().count())?;
     values.extend(text.chars());
     Ok((values, charge))
@@ -85,8 +91,8 @@ pub(super) fn validate_tre_pattern(
     pattern: &str,
     caller_env: ValueId,
 ) -> Result<(), RSignal> {
-    match r_core::regex::validate_posix_ere(pattern) {
-        Ok(()) => Ok(()),
+    match r_core::regex::SessionPattern::validate(heap, pattern)? {
+        Ok(_) => Ok(()),
         Err(error) => Err(report_tre_compile_error(
             heap, interner, pattern, error, caller_env,
         )),
@@ -695,7 +701,8 @@ pub fn grep_primitive(
         regex_workspace_guard(&pattern)?;
         validate_tre_pattern(heap, interner, &pattern, caller_env)?;
     }
-    let extensions = !fixed && !perl && !r_core::regex::capture_engine_supports(&pattern);
+    let extensions =
+        !fixed && !perl && !r_core::regex::SessionPattern::supports_captures(heap, &pattern)?;
     let extended = if extensions {
         let _expanded = admission::scan(heap, &pattern)?;
         Delegate::build(
@@ -944,7 +951,7 @@ fn translation_warning(
     signal_warning(heap, names, &warning, env)
 }
 
-fn position_text(
+pub(super) fn position_text(
     heap: &mut Heap,
     names: &SymbolInterner,
     id: InternedStr,
@@ -1042,6 +1049,46 @@ struct MatchRows {
     capture_charge: Option<r_core::heap::DiagnosticCharge>,
 }
 
+/// Borrow each split field directly from the current subject. Only byte
+/// mode needs scratch storage to reverse the one-byte-to-one-scalar map.
+#[derive(Default)]
+pub(super) struct SplitPieces {
+    ids: Vec<InternedStr>,
+    charge: Option<WorkspaceCharge>,
+}
+
+impl SplitPieces {
+    pub(super) fn push(
+        &mut self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        piece: &str,
+        bytes: bool,
+        mark: r_core::intern::EncMark,
+    ) -> Result<(), EvalError> {
+        if self.ids.len().is_multiple_of(512) {
+            heap.check_numerical_limits()?;
+        }
+        let length = self.ids.len() + 1;
+        MatchRows::grow(heap, &mut self.ids, &mut self.charge, length)?;
+        let id = if bytes && !piece.is_ascii() {
+            let (mut raw, _charge) = workspace_vec(heap, piece.chars().count())?;
+            raw.extend(piece.chars().map(|c| c as u8));
+            names.intern_bytes_marked_checked(heap, &raw, mark, 0)?
+        } else {
+            names.intern_bytes_marked_checked(heap, piece.as_bytes(), mark, 0)?
+        };
+        self.ids.push(id);
+        Ok(())
+    }
+
+    pub(super) fn finish(self, heap: &mut Heap) -> Result<Vec<InternedStr>, EvalError> {
+        drop(self.charge);
+        heap.check_allocation(self.ids.len(), STRING_ELEMENT_BYTES)?;
+        Ok(self.ids)
+    }
+}
+
 impl MatchRows {
     // Admit the replacement alongside the old buffer. Keep each charge
     // until its vector is dropped or moves into the R heap.
@@ -1053,11 +1100,10 @@ impl MatchRows {
     ) -> Result<(), EvalError> {
         if required > buffer.capacity() {
             let capacity = required.max(buffer.capacity().saturating_mul(2));
-            heap.check_allocation(capacity, size_of::<T>())?;
+            let ticket = heap.reserve_workspace(capacity.saturating_mul(size_of::<T>()))?;
             let mut next = Vec::new();
             next.try_reserve_exact(capacity)
                 .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-            let ticket = heap.reserve_diagnostic(next.capacity() * size_of::<T>())?;
             next.append(buffer);
             *buffer = next;
             *charge = Some(ticket);
@@ -1651,7 +1697,7 @@ fn match_positions(
     let has_refs = if fixed || perl {
         false
     } else {
-        match r_core::regex::validate_posix_for_positions(&pattern) {
+        match r_core::regex::SessionPattern::validate(heap, &pattern)? {
             Ok(has_refs) => has_refs,
             // Wide TRE passes a null narrow pattern to GNU reg_report.
             Err(err) if wide_tre => {
@@ -1928,10 +1974,10 @@ pub fn regexec_primitive(
         !fixed,
         caller_env,
     )?;
-    if !fixed && let Err(error) = r_core::regex::validate_posix_ere(&pattern) {
+    if !fixed && let Err(error) = r_core::regex::SessionPattern::validate(heap, &pattern)? {
         return Err(EvalError::Condition(format!("regcomp error: '{}'", error.reason())).into());
     }
-    let posix = (!fixed && r_core::regex::capture_engine_supports(&pattern))
+    let posix = (!fixed && r_core::regex::SessionPattern::supports_captures(heap, &pattern)?)
         .then(|| r_core::regex::SessionPattern::captures_with_case(heap, &pattern, ignore))
         .transpose()?;
     let mut compiled = None;
@@ -2036,10 +2082,6 @@ fn regex_scalar_operand_id(
         )?;
     }
     Ok(first)
-}
-
-pub(super) fn bytes_as_regex_text(bytes: &[u8]) -> String {
-    bytes.iter().map(|&b| char::from(b)).collect()
 }
 
 fn bytes_regex_is_literal(bytes: &[u8]) -> bool {
@@ -2730,7 +2772,7 @@ pub fn gsub_primitive(
         // byte-mapped coordinate system, including case variants.
         if !fixed {
             validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
-            if r_core::regex::capture_engine_supports(&pattern_raw) {
+            if r_core::regex::SessionPattern::supports_captures(heap, &pattern_raw)? {
                 let out = posix_bytes_substitute(
                     heap,
                     interner,
@@ -2866,7 +2908,7 @@ pub fn gsub_primitive(
     });
     let tagged = !fixed
         && (pattern_raw.contains('|') || pattern_raw.contains("[:") || class_escape || ignore_case)
-        && r_core::regex::capture_engine_supports(&pattern_raw);
+        && r_core::regex::SessionPattern::supports_captures(heap, &pattern_raw)?;
     let ascii_fold = ignore_case && use_bytes;
     let fancy = if fixed || tagged {
         None

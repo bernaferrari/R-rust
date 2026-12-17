@@ -277,11 +277,11 @@ impl PureSession {
         self.max_execution_time_ms = limits.max_execution_time_ms;
         self.session.heap.limits.max_eval_depth = limits.max_eval_depth as usize;
         self.session.heap.limits.eval_deadline = None;
-        self.session.heap.limits.memory_cap_bytes = if limits.max_alloc_bytes == 0 {
+        self.set_memory_cap_bytes(if limits.max_alloc_bytes == 0 {
             None
         } else {
             Some(limits.max_alloc_bytes as usize)
-        };
+        });
         self.session.heap.limits.node_cap = if limits.max_arena_nodes == 0 {
             None
         } else {
@@ -322,7 +322,7 @@ impl PureSession {
     /// past the cap unwinds evaluation with a memory-limit error exactly
     /// as the facade's arena cap contract.
     pub fn set_memory_cap_bytes(&mut self, cap: Option<usize>) {
-        self.session.heap.limits.memory_cap_bytes = cap;
+        self.session.heap.set_resident_limit(cap);
     }
 
     /// Current heap payload bytes — the occupancy measure the cap polls.

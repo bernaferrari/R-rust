@@ -1019,7 +1019,23 @@ pub fn write_device_output(
     pages: &[r_graphics_engine::Scene],
     scene: &r_graphics_engine::Scene,
 ) -> Result<(), RSignal> {
+    // The device has already been detached. Keep its recording charged
+    // until all pages have been serialized, including on an implicit close.
+    let recording = pages.iter().fold(scene.retained_bytes(), |total, page| {
+        total
+            .saturating_add(size_of::<r_graphics_engine::Scene>())
+            .saturating_add(page.retained_bytes())
+    });
+    let _recording = heap.reserve_workspace(recording)?;
     let write = |heap: &mut Heap, name: &str, bytes: Vec<u8>| -> Result<(), RSignal> {
+        // The encoder has finished. Its output is still live when a
+        // browser write copies the bytes into the virtual file store.
+        let _output = heap.reserve_workspace(bytes.capacity())?;
+        let _copy = if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(name) {
+            Some(heap.reserve_workspace(bytes.len())?)
+        } else {
+            None
+        };
         r_core::vfile::write_file(heap, name, &bytes)
             .map_err(|_| RSignal::from(EvalError::TypeError("cannot open device file")))
     };
@@ -1036,15 +1052,19 @@ pub fn write_device_output(
                     continue;
                 }
                 #[cfg(feature = "renderplot-device")]
-                if let Some((width, height)) = png_dimensions(&kind, page) {
+                let canvas = if let Some((width, height)) = png_dimensions(&kind, page) {
                     let workspace =
                         r_device_android_headless::VelloRenderer::workspace_bytes(width, height)
                             .map_err(EvalError::Condition)?;
-                    heap.check_allocation(1, workspace)?;
-                }
-                if let Some(bytes) =
-                    encode_file_device(kind.clone(), &[], page).map_err(EvalError::Condition)?
-                {
+                    Some(heap.reserve_workspace(workspace)?)
+                } else {
+                    None
+                };
+                let encoded =
+                    encode_file_device(kind.clone(), &[], page).map_err(EvalError::Condition)?;
+                #[cfg(feature = "renderplot-device")]
+                drop(canvas);
+                if let Some(bytes) = encoded {
                     write(heap, &expand_page_filename(file, index + 1), bytes)?;
                 }
             }
@@ -1073,9 +1093,29 @@ pub fn write_device_output(
             } else {
                 pages.split_last().unwrap_or((scene, &[]))
             };
-            if let Some(bytes) =
-                encode_file_device(kind, previous, last).map_err(EvalError::Condition)?
-            {
+            // Multi-page PDF/PostScript encoders build a contiguous slice of
+            // pages before writing; admit that temporary copy when present.
+            let pages_copy = if !previous.is_empty()
+                && matches!(
+                    kind,
+                    DeviceKind::Pdf { discard: false, .. } | DeviceKind::PostScript { .. }
+                ) {
+                let copy_bytes =
+                    previous
+                        .iter()
+                        .chain(std::iter::once(last))
+                        .fold(0usize, |total, page| {
+                            total
+                                .saturating_add(size_of::<r_graphics_engine::Scene>())
+                                .saturating_add(page.retained_bytes())
+                        });
+                Some(heap.reserve_workspace(copy_bytes)?)
+            } else {
+                None
+            };
+            let encoded = encode_file_device(kind, previous, last).map_err(EvalError::Condition)?;
+            drop(pages_copy);
+            if let Some(bytes) = encoded {
                 write(heap, &expand_page_filename(file, 1), bytes)?;
             }
         }
@@ -1247,7 +1287,8 @@ pub fn dev_off_primitive(
     check_device_binding(heap, interner)?;
     if which >= 2
         && heap.graphics.device_number_open(which as usize)
-        && let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(which as usize)
+        && let Some((file, kind, pages, scene)) =
+            heap.graphics.take_device_render_parts(which as usize)
     {
         // Device closure is a state transition even when serialization
         // or the output path fails — exactly as GNU's close-then-report

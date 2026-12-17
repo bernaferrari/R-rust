@@ -46,27 +46,29 @@ impl PureSession {
 
     // Reserve raster and encoder storage before evaluating the user's script.
     // Holding it out of the payload budget also bounds allocations during the plot.
-    fn canvas_payload_cap(
-        &self,
+    fn reserve_canvas(
+        &mut self,
         width: u32,
         height: u32,
-    ) -> Result<Option<usize>, super::facade::RSessionError> {
-        let heap = &self.session.heap;
+    ) -> Result<Option<r_core::heap::WorkspaceCharge>, super::facade::RSessionError> {
         #[cfg(feature = "renderplot-device")]
         {
             let bytes = r_device_android_headless::VelloRenderer::workspace_bytes(width, height)
                 .map_err(super::facade::RSessionError::RenderError)?;
-            heap.check_allocation(bytes, 1).map_err(|_| {
-                super::facade::RSessionError::RenderError(
-                    "plot exceeds session memory limit".to_string(),
-                )
-            })?;
-            Ok(heap.limits.memory_cap_bytes.map(|limit| limit - bytes))
+            self.session
+                .heap
+                .reserve_workspace(bytes)
+                .map(Some)
+                .map_err(|_| {
+                    super::facade::RSessionError::RenderError(
+                        "plot exceeds session memory limit".to_string(),
+                    )
+                })
         }
         #[cfg(not(feature = "renderplot-device"))]
         {
             let _ = (width, height);
-            Ok(heap.limits.memory_cap_bytes)
+            Ok(None)
         }
     }
 
@@ -92,7 +94,7 @@ impl PureSession {
                 "plot exceeds 16M-pixel limit".to_string(),
             ));
         }
-        let canvas_cap = self.canvas_payload_cap(width, height)?;
+        let _canvas = self.reserve_canvas(width, height)?;
         let suspended = self.begin_capture();
         let heap = &mut self.session.heap;
         if suspended.file_device().is_some()
@@ -103,11 +105,8 @@ impl PureSession {
             heap.graphics.clear_scene();
         }
         let before = heap.graphics.host_surface_progress();
-        let saved_cap =
-            std::mem::replace(&mut self.session.heap.limits.memory_cap_bytes, canvas_cap);
         self.begin_evaluation();
         let full = self.session.eval_full(code);
-        self.session.heap.limits.memory_cap_bytes = saved_cap;
         let drew = self.session.heap.graphics.host_surface_progress() != before;
         let scene = self.session.heap.graphics.host_surface_scene();
         let png = if drew && !scene.operations().is_empty() {
@@ -161,18 +160,15 @@ impl PureSession {
                 "plot exceeds 16M-pixel limit".to_string(),
             ));
         }
-        let canvas_cap = self.canvas_payload_cap(width, height)?;
+        let _canvas = self.reserve_canvas(width, height)?;
         let suspended = self.begin_capture();
         self.session
             .heap
             .graphics
             .set_device_size(f64::from(width), f64::from(height));
         self.session.heap.graphics.clear_scene();
-        let saved_cap =
-            std::mem::replace(&mut self.session.heap.limits.memory_cap_bytes, canvas_cap);
         self.begin_evaluation();
         let full = self.session.eval_full(code);
-        self.session.heap.limits.memory_cap_bytes = saved_cap;
         // Rasterize before reconciliation exactly as the render contract
         // owns the live scene until the result is produced; the error
         // path carries the same obligation, so the outcome is computed
@@ -214,13 +210,25 @@ impl PureSession {
         self.session.heap.graphics.clear_scene();
         let before = self.session.heap.graphics.scene().operations().len();
         let evaluated = self.eval_output(code);
-        let scene = self.session.heap.graphics.host_surface_scene();
+        let heap = &mut self.session.heap;
+        let scene = heap.graphics.host_surface_scene();
+        // The returned snapshot and the original coexist through reconciliation.
+        let mut snapshot = None;
         let outcome = match evaluated {
             Err(error) => Err(error),
-            Ok(_) if scene.operations().len() > before => Ok(scene.clone()),
+            Ok(_) if scene.operations().len() > before => {
+                match heap.reserve_workspace(scene.retained_bytes()) {
+                    Ok(charge) => {
+                        snapshot = Some(charge);
+                        Ok(heap.graphics.host_surface_scene().clone())
+                    }
+                    Err(_) => Err("plot snapshot exceeds session memory limit".to_string()),
+                }
+            }
             Ok(_) => Err("evaluation drew no plot".to_string()),
         };
         self.end_capture(suspended);
+        drop(snapshot);
         outcome
     }
 
@@ -253,7 +261,8 @@ impl PureSession {
         // file devices from closing. Leave host-owned surfaces untouched.
         let heap = &mut self.session.heap;
         for number in heap.graphics.open_file_device_numbers() {
-            if let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(number) {
+            if let Some((file, kind, pages, scene)) = heap.graphics.take_device_render_parts(number)
+            {
                 heap.graphics.finish_device_close(number);
                 let _ = r_base::primitives::write_device_output(heap, &file, kind, &pages, &scene);
             }

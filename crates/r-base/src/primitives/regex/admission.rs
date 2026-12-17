@@ -54,6 +54,7 @@ pub(super) struct Delegate {
     regex: fancy_regex::Regex,
     _program: WorkspaceCharge,
     _limits: WorkspaceCharge,
+    _captures: WorkspaceCharge,
 }
 
 impl std::ops::Deref for Delegate {
@@ -112,11 +113,19 @@ impl Delegate {
                 {
                     nfa = (nfa * 2).min(max_nfa)
                 }
-                built => {
-                    return Ok(built.map(|regex| Self {
+                Err(error) => return Ok(Err(error)),
+                Ok(regex) => {
+                    // An empty-match retry may keep the first capture set
+                    // alive while searching for its nonempty successor.
+                    let slots = regex.captures_len().saturating_mul(2);
+                    let captures = heap.reserve_workspace(
+                        slots.saturating_mul(size_of::<Option<(usize, usize)>>()),
+                    )?;
+                    return Ok(Ok(Self {
                         regex,
                         _program: program,
                         _limits: limits,
+                        _captures: captures,
                     }));
                 }
             }
