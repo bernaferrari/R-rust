@@ -825,15 +825,22 @@ enum Codec {
 }
 
 impl Compressed<'_> {
+    fn window_bytes(&self) -> usize {
+        match self.codec {
+            Codec::Zlib | Codec::Bzip2 => 0,
+            Codec::Lzma2 => self
+                .expected
+                .clamp(4096, lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT)
+                .next_power_of_two() as usize,
+        }
+    }
+
     fn open(&self) -> Box<dyn Read + '_> {
         match self.codec {
             Codec::Zlib => Box::new(flate2::bufread::ZlibDecoder::new(self.bytes)),
             Codec::Bzip2 => Box::new(bzip2::bufread::BzDecoder::new(self.bytes)),
             Codec::Lzma2 => {
-                let window = self
-                    .expected
-                    .clamp(4096, lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT)
-                    .next_power_of_two();
+                let window = self.window_bytes() as u32;
                 Box::new(lzma_rust2::Lzma2Reader::new(self.bytes, window, None))
             }
         }
@@ -1061,6 +1068,19 @@ pub(crate) fn fetch_record(
             }
         }
     };
+    let codec_window = match &record {
+        Record::Stored(_) => None,
+        Record::Compressed(compressed_record) => {
+            let stream_buf = (compressed_record.expected as usize).clamp(1, 8192);
+            heap.check_allocation(stream_buf, 1)?;
+            let window = compressed_record.window_bytes();
+            if window > 0 {
+                Some(heap.reserve_workspace(window)?)
+            } else {
+                None
+            }
+        }
+    };
     let issue = std::cell::Cell::new(None);
     let decoded = record
         .decode(
@@ -1074,6 +1094,7 @@ pub(crate) fn fetch_record(
             }),
         )
         .map_err(|_| corrupt())?;
+    drop(codec_window);
     if let Some(error) = failure.take() {
         return Err(error);
     }
@@ -1095,6 +1116,14 @@ pub(crate) fn fetch_record(
     Ok(value)
 }
 
+fn eval_error_message(error: r_core::eval::EvalError) -> String {
+    match error {
+        r_core::eval::EvalError::TypeError(msg) => msg.to_string(),
+        r_core::eval::EvalError::Condition(msg) => msg,
+        other => format!("{other:?}"),
+    }
+}
+
 fn decode_database_record(
     heap: &mut r_core::heap::Heap,
     interner: &mut SymbolInterner,
@@ -1105,13 +1134,27 @@ fn decode_database_record(
     placeholders: &std::collections::HashMap<String, ValueId>,
 ) -> Result<(ValueId, Vec<String>), String> {
     let LazyDatabaseBacking::SessionFile(path) = backing;
-    let raw = vfile::read_file_at(
-        heap,
-        path,
-        usize::try_from(pair.0).map_err(|_| "lazy database offset overflow".to_string())?,
-        usize::try_from(pair.1).map_err(|_| "lazy database length overflow".to_string())?,
-    )
-    .map_err(|error| {
+    let offset =
+        usize::try_from(pair.0).map_err(|_| "lazy database offset overflow".to_string())?;
+    let length =
+        usize::try_from(pair.1).map_err(|_| "lazy database length overflow".to_string())?;
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| "lazy database extent overflow".to_string())?;
+    let available = vfile::file_len(heap, path).map_err(|error| {
+        format!(
+            "cannot read lazy-load database '{path}' at offset {} length {}: {error}",
+            pair.0, pair.1
+        )
+    })?;
+    if end > available {
+        return Err(format!(
+            "cannot read lazy-load database '{path}' at offset {} length {}: unexpected end of file",
+            pair.0, pair.1
+        ));
+    }
+    let encoded = heap.reserve_workspace(length).map_err(eval_error_message)?;
+    let raw = vfile::read_file_at(heap, path, offset, length).map_err(|error| {
         format!(
             "cannot read lazy-load database '{path}' at offset {} length {}: {error}",
             pair.0, pair.1
@@ -1124,6 +1167,20 @@ fn decode_database_record(
         )
     };
     let record = record_envelope(&raw, compressed).ok_or_else(invalid_envelope)?;
+    let codec_window = match &record {
+        Record::Stored(_) => None,
+        Record::Compressed(compressed_record) => {
+            let stream_buf = (compressed_record.expected as usize).clamp(1, 8192);
+            heap.check_allocation(stream_buf, 1)
+                .map_err(eval_error_message)?;
+            let window = compressed_record.window_bytes();
+            if window > 0 {
+                Some(heap.reserve_workspace(window).map_err(eval_error_message)?)
+            } else {
+                None
+            }
+        }
+    };
     let encountered = std::cell::RefCell::new(Vec::new());
     let resolver = |names: &[String]| {
         let [key] = names else {
@@ -1133,7 +1190,7 @@ fn decode_database_record(
         placeholders.get(key).copied()
     };
     let issue = std::cell::Cell::new(None);
-    let Some((value, _)) = record
+    let decoded = record
         .decode(
             heap,
             interner,
@@ -1143,22 +1200,23 @@ fn decode_database_record(
                 issue: &issue,
             }),
         )
-        .map_err(|_| invalid_envelope())?
-    else {
+        .map_err(|_| invalid_envelope())?;
+    drop(codec_window);
+    drop(raw);
+    drop(encoded);
+    heap.check_numerical_limits().map_err(eval_error_message)?;
+    let Some((value, _)) = decoded else {
         if let Some(problem) = issue.get() {
-            return Err(bytecode_error(
-                path,
-                pair.0 as usize,
-                pair.1 as usize,
-                problem,
-            ));
+            return Err(bytecode_error(path, offset, length, problem));
+        }
+        if heap.limits.memory_cap_tripped {
+            return Err("memory limit exceeded".to_string());
         }
         return Err(format!(
             "lazy-load database '{path}' record at offset {} length {} is not a valid GNU serialization stream",
             pair.0, pair.1
         ));
     };
-    drop(raw);
     let roots = heap.eval.eval_roots.frame();
     roots.protect(value);
     // GNU forces a promise if the serialized record itself is one. Package
@@ -1201,7 +1259,9 @@ fn lazy_entry_token(database_index: usize, environment_key: &str, name: &str) ->
 /// Materialize one persistent environment and every reference encountered
 /// while decoding it. The placeholder exists before any fetch, exactly as
 /// lazyload.R's envhook cache arranges, so cyclic environment graphs close
-/// over one identity rather than recursing forever.
+/// over one identity rather than recursing forever. Decode and validate every
+/// reachable reference before installing bindings or marking any key loaded so
+/// a budget or I/O failure leaves every placeholder cleanly retryable.
 fn ensure_database_reference_materialized(
     heap: &mut r_core::heap::Heap,
     interner: &mut SymbolInterner,
@@ -1209,6 +1269,15 @@ fn ensure_database_reference_materialized(
     database_index: usize,
     key: &str,
 ) -> Result<ValueId, String> {
+    let placeholders = heap
+        .packages
+        .namespace_runtime
+        .get(package)
+        .and_then(|runtime| runtime.lazy_databases.get(database_index))
+        .map(|database| database.reference_envs.clone())
+        .unwrap_or_default();
+    let roots = heap.eval.eval_roots.frame();
+    let mut decoded = Vec::new();
     let mut queue = vec![key.to_string()];
     let mut queued = std::collections::HashSet::new();
     queued.insert(key.to_string());
@@ -1226,21 +1295,6 @@ fn ensure_database_reference_materialized(
             reference_parts(heap, package, database_index, &current).ok_or_else(|| {
                 format!("lazy-load reference '{current}' is missing from package '{package}'")
             })?;
-        if let Some(database) = heap
-            .packages
-            .namespace_runtime
-            .get_mut(package)
-            .and_then(|runtime| runtime.lazy_databases.get_mut(database_index))
-        {
-            database.materialized_references.insert(current.clone());
-        }
-        let placeholders = heap
-            .packages
-            .namespace_runtime
-            .get(package)
-            .and_then(|runtime| runtime.lazy_databases.get(database_index))
-            .map(|database| database.reference_envs.clone())
-            .unwrap_or_default();
         let eager = match &reference {
             LazyReferenceKey::Eager(offset, size) => (*offset, *size),
             LazyReferenceKey::Split { eager, .. } => *eager,
@@ -1254,6 +1308,22 @@ fn ensure_database_reference_materialized(
             namespace,
             &placeholders,
         )?;
+        roots.protect(record);
+        if vector_elements(heap, record).len() != 5
+            || !matches!(heap.object(environment), Some(RObject::Environment { .. }))
+        {
+            return Err(format!(
+                "lazy-load reference '{current}' in package '{package}' is not a GNU environment record"
+            ));
+        }
+        decoded.push((current, reference, environment, namespace, record));
+        for dependency in encountered {
+            if queued.insert(dependency.clone()) {
+                queue.push(dependency);
+            }
+        }
+    }
+    for (current, reference, environment, namespace, record) in decoded {
         crate::packages::install_reference_record(heap, interner, environment, record)
             .ok_or_else(|| format!("lazy-load reference '{current}' in package '{package}' is not a GNU environment record"))?;
         if let LazyReferenceKey::Split { lazy, .. } = &reference {
@@ -1265,10 +1335,13 @@ fn ensure_database_reference_materialized(
                 let _ = env::define(heap, environment, interner.intern_symbol(name), promise);
             }
         }
-        for dependency in encountered {
-            if queued.insert(dependency.clone()) {
-                queue.push(dependency);
-            }
+        if let Some(database) = heap
+            .packages
+            .namespace_runtime
+            .get_mut(package)
+            .and_then(|runtime| runtime.lazy_databases.get_mut(database_index))
+        {
+            database.materialized_references.insert(current);
         }
     }
     heap.packages
@@ -1345,11 +1418,18 @@ fn attach_database(
 ) -> Result<usize, String> {
     let index_path = format!("{filebase}.rdx");
     let data_path = format!("{filebase}.rdb");
+    let index_len = vfile::file_len(heap, &index_path)
+        .map_err(|error| format!("cannot read lazy-load index '{index_path}': {error}"))?;
+    let index_charge = heap
+        .reserve_workspace(index_len)
+        .map_err(eval_error_message)?;
     let index_bytes = vfile::read_file(heap, &index_path)
         .map_err(|error| format!("cannot read lazy-load index '{index_path}': {error}"))?;
-    let (variables, references, compressed) =
-        decode_database_index(heap, interner, &index_bytes, namespace)
-            .ok_or_else(|| format!("lazy-load index '{index_path}' is not a GNU database index"))?;
+    let decoded = decode_database_index(heap, interner, &index_bytes, namespace);
+    drop(index_bytes);
+    drop(index_charge);
+    let (variables, references, compressed) = decoded
+        .ok_or_else(|| format!("lazy-load index '{index_path}' is not a GNU database index"))?;
 
     let database_index = heap
         .packages
@@ -1492,19 +1572,25 @@ pub(crate) fn install_namespace_database(
     env::define(heap, metadata, interner.intern_symbol("path"), path)
         .map_err(|_| "cannot install lazy namespace path".to_string())?;
 
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(metadata);
     let exports_sym = interner.intern_symbol("exports");
     let exports = env::lookup_in_frame(heap, metadata, exports_sym)
         .map(|binding| binding.value)
         .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
         .unwrap_or(fallback_exports);
+    roots.protect(exports);
     if env::lookup_in_frame(heap, metadata, exports_sym).is_none() {
         env::define(heap, metadata, exports_sym, exports)
             .map_err(|_| "cannot install lazy exports metadata".to_string())?;
     }
     let lazydata_sym = interner.intern_symbol("lazydata");
-    let lazydata = env::lookup_in_frame(heap, metadata, lazydata_sym)
+    let mut lazydata = env::lookup_in_frame(heap, metadata, lazydata_sym)
         .map(|binding| binding.value)
         .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })));
+    if let Some(env_id) = lazydata {
+        roots.protect(env_id);
+    }
 
     install_database_promises(
         heap,
@@ -1532,15 +1618,17 @@ pub(crate) fn install_namespace_database(
     if vfile::file_exists(heap, &format!("{data}.rdx"))
         && vfile::file_exists(heap, &format!("{data}.rdb"))
     {
-        let data_env = lazydata.unwrap_or_else(|| env::new_environment(heap, ValueId::EMPTY_ENV));
+        let data_env = lazydata.unwrap_or_else(|| {
+            let created = env::new_environment(heap, ValueId::EMPTY_ENV);
+            roots.protect(created);
+            created
+        });
         let index = attach_database(heap, interner, package, namespace, &data)?;
         install_database_promises(heap, interner, package, index, data_env, true, false)?;
         if lazydata.is_none() {
             env::define(heap, metadata, lazydata_sym, data_env)
                 .map_err(|_| "cannot install lazydata metadata".to_string())?;
-        }
-        if let Some(runtime) = heap.packages.namespace_runtime.get_mut(package) {
-            runtime.lazydata_env = Some(data_env);
+            lazydata = Some(data_env);
         }
     }
 
@@ -2123,5 +2211,294 @@ parsed <- parse(text="a <- 1\na", keep.source=TRUE)
                 Some(payload.as_slice())
             );
         }
+    }
+
+    #[test]
+    fn installed_package_reader_admits_compressed_records_before_allocation_and_recovers() {
+        let mut session = crate::session::Session::new();
+        vfile::enable_browser_files(&mut session.heap);
+        vfile::browser_create_dir(&mut session.heap, "/pkg/R", true).expect("create /pkg/R");
+        // Build an incompressible raw payload so the compressed .rdb record
+        // itself is large enough to exceed a tight session memory cap.
+        let mut raw = Vec::with_capacity(64 * 1024);
+        let mut state: u32 = 0x1234_5678;
+        for _ in 0..(64 * 1024) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            raw.push((state >> 24) as u8);
+        }
+        let big = session.heap.alloc(RObject::Raw(raw));
+        let archive = write_database(
+            &mut session.heap,
+            &mut session.interner,
+            &[("big_blob".to_string(), big)],
+            3,
+        )
+        .expect("write db");
+        assert!(
+            archive.rdb.len() > 32 * 1024,
+            "compressed record must be large enough to test pre-read admission"
+        );
+        store_database(&mut session.heap, "/pkg/R/budgetpkg", &archive).expect("store db");
+
+        let namespace = env::new_environment(&mut session.heap, ValueId::EMPTY_ENV);
+        attach_database(
+            &mut session.heap,
+            &mut session.interner,
+            "budgetpkg",
+            namespace,
+            "/pkg/R/budgetpkg",
+        )
+        .expect("attach db");
+
+        let baseline = session.heap.payload_bytes();
+        session.heap.limits.memory_cap_bytes = Some(baseline + 4096);
+        let err = load_database_variable_result(
+            &mut session.heap,
+            &mut session.interner,
+            "budgetpkg",
+            "big_blob",
+        )
+        .expect_err("oversize compressed record must be rejected before allocation");
+        assert!(
+            err.contains("memory limit exceeded"),
+            "unexpected err: {err}"
+        );
+        assert!(
+            !session.heap.limits.memory_cap_tripped,
+            "pre-read budget denial must not trip sticky allocation flag"
+        );
+
+        session.heap.limits.memory_cap_bytes = Some(baseline + 8 * 1024 * 1024);
+        let loaded = load_database_variable_result(
+            &mut session.heap,
+            &mut session.interner,
+            "budgetpkg",
+            "big_blob",
+        )
+        .expect("same database recovers once budget is raised");
+        assert!(matches!(
+            session.heap.object(loaded),
+            Some(RObject::Raw(bytes)) if bytes.len() == 64 * 1024
+        ));
+    }
+
+    #[test]
+    fn failed_shared_environment_decode_does_not_mark_reference_materialized() {
+        let mut session = crate::session::Session::new();
+        vfile::enable_browser_files(&mut session.heap);
+        vfile::browser_create_dir(&mut session.heap, "/pkg/R", true).expect("create /pkg/R");
+        session
+            .eval_script(
+                r#"
+                src <- new.env(parent = emptyenv())
+                shared <- new.env(parent = emptyenv())
+                # Put a large incompressible vector inside the shared env so
+                # decoding the reference itself exceeds a tight memory cap.
+                shared$secret <- 42L
+                shared$payload <- as.raw(((seq_len(40000L) * 1103515245L + 12345L) %% 256L))
+                src$holder <- shared
+                src$reader <- local({
+                    e <- shared
+                    function() e$secret
+                })
+                "#,
+            )
+            .expect("prepare shared-env source");
+        let holder_sym = session.interner.intern_symbol("holder");
+        let reader_sym = session.interner.intern_symbol("reader");
+        let src_sym = session.interner.intern_symbol("src");
+        let src = env::lookup_in_frame(&session.heap, session.global_env, src_sym)
+            .expect("src env")
+            .value;
+        let holder_val = env::lookup_in_frame(&session.heap, src, holder_sym)
+            .expect("holder")
+            .value;
+        let reader_val = env::lookup_in_frame(&session.heap, src, reader_sym)
+            .expect("reader")
+            .value;
+        let archive = write_database(
+            &mut session.heap,
+            &mut session.interner,
+            &[
+                ("holder".to_string(), holder_val),
+                ("reader".to_string(), reader_val),
+            ],
+            3,
+        )
+        .expect("write db");
+        assert!(
+            !archive.references.is_empty(),
+            "database must emit at least one persistent shared environment reference"
+        );
+        store_database(&mut session.heap, "/pkg/R/refpkg", &archive).expect("store db");
+
+        let namespace = env::new_environment(&mut session.heap, ValueId::EMPTY_ENV);
+        attach_database(
+            &mut session.heap,
+            &mut session.interner,
+            "refpkg",
+            namespace,
+            "/pkg/R/refpkg",
+        )
+        .expect("attach db");
+
+        // Reject while decoding the shared environment reference record: the
+        // small holder record decodes, then ensure_database_reference_materialized
+        // hits the cap while decoding the large shared environment record.
+        let baseline = session.heap.payload_bytes();
+        session.heap.limits.memory_cap_bytes = Some(baseline + 1024);
+        let err = load_database_variable_result(
+            &mut session.heap,
+            &mut session.interner,
+            "refpkg",
+            "holder",
+        )
+        .expect_err("shared env decode must fail under tight budget");
+        assert!(
+            err.contains("memory limit exceeded"),
+            "unexpected err: {err}"
+        );
+
+        let materialized_after_fail = session
+            .heap
+            .packages
+            .namespace_runtime
+            .get("refpkg")
+            .and_then(|rt| rt.lazy_databases.first())
+            .map(|db| db.materialized_references.len())
+            .unwrap_or(usize::MAX);
+        assert_eq!(
+            materialized_after_fail, 0,
+            "failed decode must not mark shared environment as materialized"
+        );
+
+        // Raise budget and retry: the shared environment must now materialize
+        // with its bindings intact.
+        session.heap.limits.memory_cap_bytes = Some(baseline + 8 * 1024 * 1024);
+        let holder = load_database_variable_result(
+            &mut session.heap,
+            &mut session.interner,
+            "refpkg",
+            "holder",
+        )
+        .expect("retry succeeds once budget allows decoding shared env");
+        let secret_sym = session.interner.intern_symbol("secret");
+        let secret = env::lookup_in_frame(&session.heap, holder, secret_sym)
+            .expect("shared environment binding must be populated on retry")
+            .value;
+        assert!(matches!(
+            session.heap.object(secret),
+            Some(RObject::Integer(vals)) if vals == &vec![42]
+        ));
+    }
+
+    #[test]
+    fn install_namespace_database_retains_freshly_created_lazydata_environment() {
+        let mut session = crate::session::Session::new();
+        vfile::enable_browser_files(&mut session.heap);
+        vfile::browser_create_dir(&mut session.heap, "/lib/freshld/R", true).expect("create R dir");
+        vfile::browser_create_dir(&mut session.heap, "/lib/freshld/data", true)
+            .expect("create data dir");
+        session
+            .eval_script(
+                r#"
+                code_src <- new.env(parent = emptyenv())
+                meta <- new.env(parent = emptyenv())
+                exps <- new.env(parent = emptyenv())
+                exps$greet <- "greet"
+                meta$exports <- exps
+                # Deliberately omit meta$lazydata so install_namespace_database
+                # must create a fresh lazydata environment when data/Rdata exists.
+                code_src$.__NAMESPACE__. <- meta
+                code_src$greet <- function() "hi"
+
+                data_src <- new.env(parent = emptyenv())
+                data_src$fresh_dataset <- c(7L, 8L, 9L)
+                "#,
+            )
+            .expect("prepare code and lazydata envs");
+        let code_sym = session.interner.intern_symbol("code_src");
+        let code_src = env::lookup_in_frame(&session.heap, session.global_env, code_sym)
+            .expect("code_src")
+            .value;
+        let meta_sym = session.interner.intern_symbol(".__NAMESPACE__.");
+        let greet_sym = session.interner.intern_symbol("greet");
+        let meta_val = env::lookup_in_frame(&session.heap, code_src, meta_sym)
+            .expect(".__NAMESPACE__.")
+            .value;
+        let greet_val = env::lookup_in_frame(&session.heap, code_src, greet_sym)
+            .expect("greet")
+            .value;
+        let data_sym = session.interner.intern_symbol("data_src");
+        let data_src = env::lookup_in_frame(&session.heap, session.global_env, data_sym)
+            .expect("data_src")
+            .value;
+        let ds_sym = session.interner.intern_symbol("fresh_dataset");
+        let ds_val = env::lookup_in_frame(&session.heap, data_src, ds_sym)
+            .expect("fresh_dataset")
+            .value;
+
+        let code_db = write_database(
+            &mut session.heap,
+            &mut session.interner,
+            &[
+                (".__NAMESPACE__.".to_string(), meta_val),
+                ("greet".to_string(), greet_val),
+            ],
+            1,
+        )
+        .expect("code db");
+        let data_db = write_database(
+            &mut session.heap,
+            &mut session.interner,
+            &[("fresh_dataset".to_string(), ds_val)],
+            1,
+        )
+        .expect("data db");
+        store_database(&mut session.heap, "/lib/freshld/R/freshld", &code_db)
+            .expect("store code db");
+        store_database(&mut session.heap, "/lib/freshld/data/Rdata", &data_db)
+            .expect("store data db");
+        vfile::write_file(
+            &mut session.heap,
+            "/lib/freshld/DESCRIPTION",
+            b"Package: freshld\nVersion: 0.1.0\nLazyData: true\n",
+        )
+        .expect("write DESCRIPTION");
+        vfile::write_file(
+            &mut session.heap,
+            "/lib/freshld/NAMESPACE",
+            b"export(greet)\n",
+        )
+        .expect("write NAMESPACE");
+
+        session
+            .eval_script(
+                r#"
+                .libPaths("/lib")
+                gctorture(TRUE)
+                library(freshld)
+                gctorture(FALSE)
+                ld <- getNamespaceInfo("freshld", "lazydata")
+                stopifnot(is.environment(ld))
+                stopifnot(identical(freshld::fresh_dataset, c(7L, 8L, 9L)))
+                stopifnot(identical(fresh_dataset, c(7L, 8L, 9L)))
+                data(fresh_dataset, package = "freshld")
+                stopifnot(identical(fresh_dataset, c(7L, 8L, 9L)))
+                stopifnot(identical(greet(), "hi"))
+                "#,
+            )
+            .expect("freshly created lazydata environment must survive and expose datasets");
+
+        let runtime_ld = session
+            .heap
+            .packages
+            .namespace_runtime
+            .get("freshld")
+            .and_then(|rt| rt.lazydata_env);
+        assert!(
+            runtime_ld.is_some(),
+            "NamespaceRuntime::lazydata_env must retain the freshly created lazydata environment"
+        );
     }
 }

@@ -1178,7 +1178,7 @@ fn load(
     saved.protect(imports);
     let namespace = env::new_environment(heap, imports);
     saved.protect(namespace);
-    let metadata = env::new_environment(heap, ValueId::EMPTY_ENV);
+    let mut metadata = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(metadata);
     let mut exports = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(exports);
@@ -1235,11 +1235,14 @@ fn load(
         // closure environments cross as NAMESPACESXP self references and must
         // resolve to this in-progress identity rather than a fresh substitute.
         heap.register_loaded_namespace(package, namespace);
-        let (_, loaded_exports, _) = crate::lazyload::install_namespace_database(
+        let (loaded_metadata, loaded_exports, _) = crate::lazyload::install_namespace_database(
             heap, interner, package, namespace, dir, exports,
         )
         .map_err(EvalError::Condition)?;
+        metadata = loaded_metadata;
+        saved.protect(metadata);
         exports = loaded_exports;
+        saved.protect(exports);
     }
 
     if let Some(directives) = &directives {
