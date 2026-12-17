@@ -1249,7 +1249,12 @@ pub fn subset2_assign_primitive(
     if idx_len > 1
         && matches!(
             heap.object(object),
-            Some(RObject::List(_) | RObject::Pairlist { .. } | RObject::Language { .. })
+            Some(
+                RObject::List(_)
+                    | RObject::Expression(_)
+                    | RObject::Pairlist { .. }
+                    | RObject::Language { .. }
+            )
         )
     {
         let roots = heap.eval.eval_roots.frame();
@@ -1427,7 +1432,8 @@ pub fn subset2_assign_primitive(
         value
     };
 
-    if let Some(RObject::List(items)) = heap.object(object) {
+    if let Some(RObject::List(items) | RObject::Expression(items)) = heap.object(object) {
+        let is_expression = matches!(heap.object(object), Some(RObject::Expression(_)));
         let items = items.clone();
         let empty_id = interner.intern_string("");
         let source_names = get_attrib(heap, interner, object, "names");
@@ -1492,7 +1498,11 @@ pub fn subset2_assign_primitive(
                 }
             }
         }
-        let result = heap.alloc(RObject::List(new_items));
+        let result = if is_expression {
+            heap.alloc(RObject::Expression(new_items))
+        } else {
+            heap.alloc(RObject::List(new_items))
+        };
         // Deleting the final named element retains names=character(0).
         let has_names =
             source_names.is_some() || names.iter().any(|n| !interner.string_bytes(*n).is_empty());

@@ -24,17 +24,28 @@ pub struct SessionClock {
     started_at: web_time::SystemTime,
 }
 
+fn wall_clock_now() -> web_time::SystemTime {
+    #[cfg(miri)]
+    {
+        web_time::SystemTime::UNIX_EPOCH
+    }
+    #[cfg(not(miri))]
+    {
+        web_time::SystemTime::now()
+    }
+}
+
 impl Default for SessionClock {
     fn default() -> Self {
         Self {
-            started_at: web_time::SystemTime::now(),
+            started_at: wall_clock_now(),
         }
     }
 }
 
 impl SessionClock {
     pub fn elapsed_seconds(&self) -> f64 {
-        let elapsed = match web_time::SystemTime::now().duration_since(self.started_at) {
+        let elapsed = match wall_clock_now().duration_since(self.started_at) {
             Ok(duration) => duration.as_secs_f64(),
             Err(error) => -error.duration().as_secs_f64(),
         };

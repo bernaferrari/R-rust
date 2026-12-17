@@ -62,7 +62,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Install ripgrep for the safe API audit
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sources=/etc/apt/sources.list.d/ubuntu.sources
+            if [[ ! -s "$sources" ]]; then
+              sources=/etc/apt/sources.list
+            fi
+            apt=(sudo apt-get -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+            "${apt[@]}" update
+            "${apt[@]}" install -y ripgrep
+          fi
 
       - name: Check app-facing safe API policy
         run: bash scripts/audit_safe_api.sh
