@@ -51,3 +51,20 @@ stopifnot(ct[,"0"]== 1:50,
         )
         .expect("margin assignment validates rank and coerces dimnames");
 }
+
+#[test]
+fn dimnames_coerces_symbol_lists_and_na_and_rejects_non_vectors() {
+    Session::new()
+        .eval_script(
+            r#"
+m <- matrix(1:4, 2L, 2L)
+dimnames(m) <- list(NULL, list(quote(Asym), quote(lrc)))
+stopifnot(identical(dimnames(m), list(NULL, c("Asym", "lrc"))))
+dimnames(m) <- list(c(1, NA), c(TRUE, NA))
+stopifnot(identical(dimnames(m), list(c("1", NA_character_), c("TRUE", NA_character_))))
+err <- tryCatch({ dimnames(m) <- list(NULL, new.env()) }, error = conditionMessage)
+stopifnot(identical(err, "invalid type (environment) for 'dimnames' (must be a vector)"))
+"#,
+        )
+        .expect("dimnames symbol-list coercion and non-vector rejection");
+}

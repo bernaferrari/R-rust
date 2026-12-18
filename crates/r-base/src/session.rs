@@ -5242,6 +5242,34 @@ unlink(tmp)
             .expect("connections/POSIXct median GNU oracle regression");
     }
 
+    #[test]
+    fn close_all_connections_and_compiled_curve_regression() {
+        let mut session = Session::new();
+        let script = r#"
+tmp <- tempfile()
+zz <- file(tmp, open = "wt")
+sink(zz)
+sink(zz, type = "message")
+cat("captured\n")
+closeAllConnections()
+stopifnot(nrow(showConnections()) == 0L,
+          identical(sink.number(), 0L),
+          identical(sink.number(type = "message"), 2L))
+unlink(tmp)
+
+res <- plot(cos, xlim = c(-5, 5), n = 11, axes = FALSE)
+stopifnot(identical(length(res$x), 11L),
+          all.equal(res$y, cos(res$x)))
+compiled_curve <- compiler::cmpfun(function() curve(5 * exp(-x), 0.1, 10, n = 5, axes = FALSE))
+res2 <- compiled_curve()
+stopifnot(identical(length(res2$x), 5L),
+          all.equal(res2$y, 5 * exp(-res2$x)))
+"#;
+        session
+            .eval_script(script)
+            .expect("closeAllConnections and compiled curve regression");
+    }
+
     /// GNU Bessel surface exactly: all four base wrappers resolve through
     /// their .Internal kernels, and negative integer orders of I reflect to
     /// the positive-order values bit-identically.

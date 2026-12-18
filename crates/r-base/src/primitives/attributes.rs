@@ -959,8 +959,8 @@ pub fn attrib_replacement(
             if matches!(heap.object(value), Some(RObject::String(_))) {
                 Ok(value)
             } else {
-                let texts = strings_of_value(heap, interner, value).map_err(RSignal::from)?;
-                Ok(heap.alloc(RObject::String(texts)))
+                let materialized = materialize_operand(heap, value)?;
+                coercion::coerce_character(heap, interner, materialized)
             }
         };
         let rows_value = coerce(heap, interner, elements[0])?;
@@ -1021,8 +1021,27 @@ fn set_dimnames(
             let mut element = items.get(index).copied().unwrap_or(ValueId::NIL);
             if element != ValueId::NIL {
                 if !matches!(heap.object(element), Some(RObject::String(_))) {
-                    let texts = strings_of_value(heap, interner, element).map_err(RSignal::from)?;
-                    element = heap.alloc(RObject::String(texts));
+                    let materialized = materialize_operand(heap, element)?;
+                    if !matches!(
+                        heap.object(materialized),
+                        Some(
+                            RObject::Logical(_)
+                                | RObject::Integer(_)
+                                | RObject::Real(_)
+                                | RObject::Complex(_)
+                                | RObject::Raw(_)
+                                | RObject::String(_)
+                                | RObject::List(_)
+                                | RObject::Expression(_)
+                        )
+                    ) {
+                        let source = r_core::prim::type_name(heap, materialized);
+                        return Err(EvalError::Condition(format!(
+                            "invalid type ({source}) for 'dimnames' (must be a vector)"
+                        ))
+                        .into());
+                    }
+                    element = coercion::coerce_character(heap, interner, materialized)?;
                 }
                 let len = vector_length(heap, element).unwrap_or(0);
                 if len == 0 {

@@ -287,6 +287,18 @@ showConnections <- function(all = FALSE)
     else ans[, , drop = FALSE]
 }
 
+closeAllConnections <- function()
+{
+    if(sink.number() > 0L)
+        for(i in seq_len(sink.number())) sink()
+    sink(type = "message")
+    gc() # to run finalizers
+    set <- getAllConnections()
+    set <- set[set > 2L]
+    for(i in seq_along(set)) close(getConnection(set[i]))
+    invisible()
+}
+
 
 readBin <- function(con, what, n = 1L, size = NA_integer_, signed = TRUE,
                     endian = .Platform$endian)

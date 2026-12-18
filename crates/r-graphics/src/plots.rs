@@ -877,10 +877,22 @@ pub fn curve_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     // The raw first element is the unevaluated expression exactly as
-    // substitute(expr) captures it.
+    // substitute(expr) captures it. Bytecode callers wrap non-special
+    // primitive arguments in an unforced promise (possibly holding a
+    // compiled chunk whose constant pool slot 0 is the source AST), so
+    // unwrap both before inspecting the expression.
     let raw_expr = match heap.object(args) {
         Some(RObject::Pairlist { car, .. }) => *car,
         _ => ValueId::NIL,
+    };
+    let raw_expr = match heap.object(raw_expr) {
+        Some(RObject::Promise { expr, value, .. }) if *value == ValueId::UNBOUND => {
+            match heap.object(*expr) {
+                Some(RObject::Bytecode(chunk)) => chunk.constants.first().copied().unwrap_or(*expr),
+                _ => *expr,
+            }
+        }
+        _ => raw_expr,
     };
     // The expression itself must never evaluate in the caller
     // environment — match the remaining arguments against GNU's curve
