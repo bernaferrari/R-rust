@@ -2055,9 +2055,10 @@ pub fn apply_closure_with_bindings(
     let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
     let result = eval_checked(heap, interner, body, frame, code.as_deref());
     heap.conditions.calling_handlers.truncate(handler_depth);
+    let final_result = finish_closure_activation(heap, interner, frame, result);
     heap.eval.current_srcref = call_srcref;
     heap.eval.contexts.pop();
-    finish_closure_activation(heap, interner, frame, result)
+    final_result
 }
 
 fn return_value_for_frame(outcome: &EvalResult, frame: ValueId) -> Option<ValueId> {
@@ -2137,6 +2138,7 @@ pub fn finish_closure_activation(
             }
         }
         heap.eval.exiting_frames.pop();
+        heap.eval.exit_handlers.remove(&frame);
         heap.eval.exit_return_value = saved_exit_return_value;
         heap.eval.visible = handler_return_visible.unwrap_or(body_visible);
         return match outcome {
