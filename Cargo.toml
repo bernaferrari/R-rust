@@ -37,3 +37,9 @@ libc = "0.2"
 
 [patch.crates-io]
 vello_cpu = { path = "vendor/vello_cpu" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
