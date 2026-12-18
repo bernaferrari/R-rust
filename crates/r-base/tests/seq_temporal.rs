@@ -29,3 +29,25 @@ show('lt days', seq(start, as.POSIXlt(as.Date('2005-01-05')), 'days'))
         )
     );
 }
+
+#[test]
+fn seq_compiled_caller_forwards_missing_end_promise() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            r#"
+seq_wrap <- compiler::cmpfun(function(beg, end, by, length.out = NULL) {
+  seq(beg, end, by = by, length.out = length.out)
+})
+cat("num=", paste(seq_wrap(1, by = 2, length.out = 4), collapse = ","), "\n", sep = "")
+t0 <- as.POSIXct("2000-01-01 00:00:00", tz = "UTC")
+pt <- seq_wrap(t0, by = "1 day", length.out = 3)
+cat("posix=", length(pt), "|", paste(as.numeric(pt), collapse = ","), "\n", sep = "")
+"#,
+        )
+        .expect("compiled seq caller forwarding missing end");
+    assert_eq!(
+        output,
+        "num=1,3,5,7\nposix=3|946684800,946771200,946857600\n"
+    );
+}

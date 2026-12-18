@@ -1397,11 +1397,26 @@ fn bare_actual_forwards_missing(
     expr: ValueId,
     caller_env: ValueId,
 ) -> bool {
-    let Some(RObject::Symbol { name, .. }) = heap.object(expr) else {
-        return false;
+    if expr == ValueId::MISSING {
+        return true;
+    }
+    let (mut frame, mut name) = match heap.object(expr) {
+        Some(RObject::Symbol { name, .. }) => (caller_env, *name),
+        Some(RObject::Promise {
+            expr: inner,
+            env,
+            value,
+        }) if *value == ValueId::UNBOUND => {
+            if *inner == ValueId::MISSING {
+                return true;
+            }
+            let Some(RObject::Symbol { name, .. }) = heap.object(*inner) else {
+                return false;
+            };
+            (*env, *name)
+        }
+        _ => return false,
     };
-    let mut frame = caller_env;
-    let mut name = *name;
     let mut visited = std::collections::HashSet::new();
     while visited.insert((frame, name)) {
         let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) else {
@@ -1415,6 +1430,9 @@ fn bare_actual_forwards_missing(
         };
         if *value != ValueId::UNBOUND {
             return false;
+        }
+        if *expr == ValueId::MISSING {
+            return true;
         }
         let Some(RObject::Symbol { name: next, .. }) = heap.object(*expr) else {
             return false;
