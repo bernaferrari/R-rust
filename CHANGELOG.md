@@ -40,14 +40,36 @@ compatibility claims are defined by the maintained docs and executable checks.
     rejection in `Summary`/`range`, `:` ALTREP/length warnings +
     `_R_CHECK_LENGTH_COLON_`, `predict.lm` `newdata` row-mismatch warnings, and
     `base::closeAllConnections()`.
-- **Verification checkpoint (`d1cd2aa2e` against pinned GNU R 4.7.0 r90451):**
+- **Modern `base` R 4.3–4.7, `graphics`/`utils` 100%, and `grid` 82.3% (`29a28547b`, `c2ec896a8`, `0103df404`):**
+  - Added 22 pure-Rust `DirectInternal` handlers (`sys.parents`, `Sys.sleep`,
+    `Sys.glob`, `readline`, `isatty`, `isIncomplete`, `truncate`,
+    `readRenviron`, `importIntoEnv`, `La_version`, `compilerVersion`,
+    `setTimeLimit`, `setSessionTimeLimit`, `mem.maxNSize`, `mem.maxVSize`,
+    `icuGetCollate`, `icuSetCollate`, `browserText`, `browserCondition`,
+    `browserSetDebug`, `debugOnOff`, `curlVersion`) and ~124 missing `base`
+    functions and S3 methods (`sort_by`, `grepv`, `array2DF`, `slice.index`,
+    `use`, `Summary.ordered`, `Summary.difftime`, `c.difftime`,
+    `split.Date`/`split.POSIXct`, `rep.Date`, `sort.POSIXlt`,
+    `length<-.{Date,POSIXct,difftime,factor}`, `as.data.frame.*`,
+    `as.POSIXct.*`/`as.POSIXlt.*`, `parseNamespaceFile`, `namespaceExport`,
+    `namespaceImport*`, `registerS3methods`, `print.DLL*`, `suspendInterrupts`,
+    `allowInterrupts`, `packageNotFoundError`, etc.), lifting `base` coverage
+    from **87.9% to 96.7%** (1,368/1,415).
+  - Re-exported `graphics::plot` (88/88 = **100%**) and added `utils::osVersion`
+    (238/238 = **100%**).
+  - Added real vector rendering in `r-graphics` for `grid` `lines`, `segments`,
+    `polygon`, `points`, and `char` units, plus 162 pure-R `grid` shape, axis,
+    frame, unit-algebra, viewport-combinator, and grob-tree exports, lifting
+    `grid` from **17.3% to 82.3%** (205/249).
+- **Verification checkpoint (`0103df404` against pinned GNU R 4.7.0 r90451):**
   **1,309 / 1,309 (100%)** exact-oracle conformance cases pass (`0` failed, `0`
   xfail, `0` skipped), **15 / 15** curated upstream slices pass byte-exact,
   **10 / 10** whole-script diff parity checks pass, **47 / 70** whole upstream
   drivers are enabled (**43** byte-exact, **47 / 47** exiting `0`), and
   **10 / 13** standard R packages (`stats`, `graphics`, `grDevices`, `utils`,
   `datasets`, `methods`, `splines`, `stats4`, `compiler`, `tools`) reach 100%
-  exported-symbol coverage (**93.9%** across the 7 default packages).
+  exported-symbol coverage (**98.3%** across the 7 default packages; **96.1%**
+  across all 13 standard packages).
 - **Build footprint (`8de452cee`):** lightened `[profile.dev]` debuginfo so
   incremental local builds stay compact.
 

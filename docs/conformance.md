@@ -4,12 +4,15 @@
 It is the release-facing proof that a checked-in fixture behaves the same in
 both engines.
 
-On 2026-12-18 (HEAD `d1cd2aa2e`), the full 8-shard release conformance run
+On 2026-12-18 (HEAD `0103df404`), the full 8-shard release conformance run
 against the pinned GNU R 4.7.0 r90451 oracle (`RPORT_REQUIRE_PINNED_ORACLE=1`)
 passed **1,309/1,309 (100%)** curated cases with zero failures, xfails, or
 skips, alongside **15/15** curated upstream GNU R slices, **10/10** whole-script
-diff checks, and **47/70** enabled whole upstream GNU R drivers (**43**
-byte-exact under `--strict`, **47/47** exiting `0`). See
+diff checks, **47/70** enabled whole upstream GNU R drivers (**43**
+byte-exact under `--strict`, **47/47** exiting `0`), **98.3%** exported-symbol
+coverage across the default 7 packages (**96.7%** `base`, **100%** `stats`,
+`graphics`, `grDevices`, `utils`, `datasets`, `methods`), and **96.1%** across
+all 13 standard packages (**82.3%** `grid`). See
 [docs/compatibility-review.md](compatibility-review.md) for the full
 per-package export census and upstream driver breakdown.
 

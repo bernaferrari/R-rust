@@ -5,7 +5,7 @@ Fortran runtime. Keep the release label experimental: strong conformance on the
 standard library and language core does not imply compatibility with arbitrary
 compiled CRAN packages, native host sockets, or untrusted code.
 
-## Current measured scope (`d1cd2aa2e`, 2026-12-18)
+## Current measured scope (`0103df404`, 2026-12-18)
 
 Measured on x86_64 Linux against the pinned GNU R 4.7.0 r90451 oracle
 (`bac583951b728e97b9786804d3b4081f0fe18df5`, `RPORT_REQUIRE_PINNED_ORACLE=1`):
@@ -20,11 +20,10 @@ Measured on x86_64 Linux against the pinned GNU R 4.7.0 r90451 oracle
 | Out-of-scope host/Windows/network/CRAN skips | **11 / 23** | `reg-win.R`, `internet.R`, `internet2.R`, `download.file.R`, `libcurl.R`, `sockets.R`, `test-system.R`, `CRANtools.R`, `reg-packages.R`, `isas-tests.Rin`, `no-segfault.Rin` (`51 / 59 = 86.4%` of in-scope upstream drivers execute cleanly to exit `0`) |
 | GNU R v12 bytecode VM (`compiler` + `bcEval`) | **129 / 129 opcodes (100%)** | Full lowering and bytecode execution in pure Rust |
 
-### Standard R package exported-symbol census (`d1cd2aa2e`)
+### Standard R package exported-symbol census (`0103df404`)
 
-Measured directly via `getNamespaceExports()` (plus `ls(baseenv(), all.names = TRUE)`
-for `base` and `ls("package:datasets")` for `datasets`) comparing `target/release/r-host-cli`
-against pinned GNU R 4.7.0 `Rscript --vanilla`:
+Measured directly via `ls("package:<pkg>", all.names = TRUE)` comparing
+`target/release/r-host-cli` against pinned GNU R 4.7.0 `Rscript --vanilla`:
 
 | Package | GNU R 4.7.0 | Present in Rport | Coverage | Status |
 | --- | ---: | ---: | ---: | --- |
@@ -38,11 +37,11 @@ against pinned GNU R 4.7.0 `Rscript --vanilla`:
 | `stats4` | 28 | 28 | **100.0%** | Complete export surface |
 | `splines` | 13 | 13 | **100.0%** | Complete export surface |
 | `compiler` | 9 | 9 | **100.0%** | Complete export surface |
-| `base` | 1,415 | 1,244 | **87.9%** | Missing entries are mostly S3 methods handled internally, dot-internal helpers, sockets/DLL loaders (`dyn.load`, `socketConnection`, `fifo`), and newer 4.x helpers (`sort_by`, `grepv`, `array2DF`, `use`) |
-| `grid` | 249 | 43 | **17.3%** | Core viewports, units, primitives, and plotmath work; full grob/edit tree API remains in progress |
-| `parallel` | 38 | 0 | **0.0%** | Not yet implemented |
-| **Default 7 packages** (`base`..`methods`) | **2,816** | **2,645** | **93.9%** | |
-| **All 13 standard packages** | **3,295** | **2,878** | **87.3%** | **10 / 13 packages at 100%** |
+| `base` | 1,415 | 1,368 | **96.7%** | Remaining gaps are host-only C-DLL/socket/archive bindings (`dyn.load`, `socketConnection`, `fifo`, `curlGetHeaders`, `unz`, `zstdfile`), internal dot-helpers, and a handful of hot-path Rust-dispatched S3 methods |
+| `grid` | 249 | 205 | **82.3%** | Core viewports, layouts, units, vector drawing (`rect`/`circle`/`text`/`lines`/`segments`/`polygon`/`points`), axes, frames, and grob trees work; advanced compositing groups/patterns/glyphs remain unimplemented |
+| `parallel` | 38 | 0 | **0.0%** | OS fork/socket multiprocessing not yet implemented |
+| **Default 7 packages** (`base`..`methods`) | **2,816** | **2,769** | **98.3%** | |
+| **All 13 standard packages** | **3,295** | **3,166** | **96.1%** | **10 / 13 packages at 100%** |
 
 Presence of an export does not by itself prove identical behavior on every
 edge case; behavioral parity is established by the conformance and upstream
