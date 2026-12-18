@@ -2529,6 +2529,7 @@ pub fn reduction(
     let mut inputs: Vec<ValueId> = Vec::new();
     let mut evaluated_args = Vec::new();
     let mut na_rm = false;
+    let mut seen_na_rm = false;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         if car == ValueId::MISSING {
@@ -2545,6 +2546,23 @@ pub fn reduction(
             _ => None,
         };
         if tag_name.as_deref() == Some("na.rm") {
+            if seen_na_rm {
+                let call = r_core::apply::condition_call(heap, interner);
+                r_core::eval::set_error_call(
+                    heap,
+                    interner,
+                    if call == ValueId::NIL {
+                        ValueId::NO_CALL
+                    } else {
+                        call
+                    },
+                );
+                return Err(EvalError::TypeError(
+                    "formal argument \"na.rm\" matched by multiple actual arguments",
+                )
+                .into());
+            }
+            seen_na_rm = true;
             na_rm = matches!(
                 heap.object(value),
                 Some(RObject::Logical(v)) if !v.is_empty() && v[0] != 0 && v[0] != r_core::object::NA_INTEGER
@@ -4594,6 +4612,8 @@ pub fn range_primitive(
     let mut evaluated_args: Vec<ValueId> = Vec::new();
     let mut na_rm = false;
     let mut finite = false;
+    let mut seen_na_rm = false;
+    let mut seen_finite = false;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let evaluated = eval(heap, interner, car, caller_env)?;
@@ -4604,8 +4624,42 @@ pub fn range_primitive(
             _ => None,
         };
         if tag_name.as_deref() == Some("na.rm") {
+            if seen_na_rm {
+                let call = r_core::apply::condition_call(heap, interner);
+                r_core::eval::set_error_call(
+                    heap,
+                    interner,
+                    if call == ValueId::NIL {
+                        ValueId::NO_CALL
+                    } else {
+                        call
+                    },
+                );
+                return Err(EvalError::TypeError(
+                    "formal argument \"na.rm\" matched by multiple actual arguments",
+                )
+                .into());
+            }
+            seen_na_rm = true;
             na_rm = logical_scalar(heap, value);
         } else if tag_name.as_deref() == Some("finite") {
+            if seen_finite {
+                let call = r_core::apply::condition_call(heap, interner);
+                r_core::eval::set_error_call(
+                    heap,
+                    interner,
+                    if call == ValueId::NIL {
+                        ValueId::NO_CALL
+                    } else {
+                        call
+                    },
+                );
+                return Err(EvalError::TypeError(
+                    "formal argument \"finite\" matched by multiple actual arguments",
+                )
+                .into());
+            }
+            seen_finite = true;
             finite = logical_scalar(heap, value);
         } else {
             inputs.push(value);

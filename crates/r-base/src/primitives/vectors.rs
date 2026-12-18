@@ -754,21 +754,65 @@ pub fn colon_primitive(
                 .map_err(RSignal::from);
         }
     }
-    let numeric = |value: ValueId| -> Result<(f64, bool), RSignal> {
-        match heap.object(value) {
-            Some(RObject::Integer(v) | RObject::Logical(v)) if !v.is_empty() => {
-                if v[0] == r_core::object::NA_INTEGER {
-                    Ok((f64::NAN, true))
-                } else {
-                    Ok((v[0] as f64, true))
+    let colon_trap = heap
+        .io
+        .environment_value("_R_CHECK_LENGTH_COLON_")
+        .is_some_and(|val| {
+            matches!(
+                val.as_str(),
+                "T" | "True" | "TRUE" | "true" | "1" | "yes" | "YES" | "Yes"
+            )
+        });
+    let extract_endpoint =
+        |heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId| -> Result<f64, RSignal> {
+            let len_and_first = match heap.object(value) {
+                Some(RObject::Integer(v) | RObject::Logical(v)) if !v.is_empty() => Some((
+                    v.len(),
+                    if v[0] == r_core::object::NA_INTEGER {
+                        f64::NAN
+                    } else {
+                        v[0] as f64
+                    },
+                )),
+                Some(RObject::Real(v)) if !v.is_empty() => Some((v.len(), v[0])),
+                Some(obj @ RObject::Altrep(_)) => {
+                    let len = r_core::altrep::vector_len(obj).unwrap_or(0);
+                    if len == 0 {
+                        None
+                    } else if let Some(first) = r_core::altrep::int_elt(obj, 0) {
+                        Some((
+                            len,
+                            if first == r_core::object::NA_INTEGER {
+                                f64::NAN
+                            } else {
+                                first as f64
+                            },
+                        ))
+                    } else {
+                        r_core::altrep::real_elt(obj, 0).map(|first| (len, first))
+                    }
                 }
+                _ => None,
+            };
+            let Some((len, first)) = len_and_first else {
+                return Err(EvalError::TypeError("NA/NaN argument").into());
+            };
+            if len > 1 {
+                if colon_trap {
+                    return Err(EvalError::TypeError("numerical expression has length > 1").into());
+                }
+                conditions::signal_warning_with_call(
+                    heap,
+                    interner,
+                    &format!("numerical expression has {len} elements: only the first used"),
+                    caller_env,
+                    heap.eval.primitive_call,
+                )?;
             }
-            Some(RObject::Real(v)) if !v.is_empty() => Ok((v[0], false)),
-            _ => Err(EvalError::TypeError("NA/NaN argument").into()),
-        }
-    };
-    let (from, _from_type) = numeric(operands[0])?;
-    let (to, _to_type) = numeric(operands[1])?;
+            Ok(first)
+        };
+    let from = extract_endpoint(heap, interner, operands[0])?;
+    let to = extract_endpoint(heap, interner, operands[1])?;
     if from.is_nan() || to.is_nan() {
         return Err(EvalError::Condition("NA/NaN argument".to_string()).into());
     }

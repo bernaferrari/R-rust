@@ -30,6 +30,11 @@ predict.lm <-
                          xlev = object$xlevels)
         if(!is.null(cl <- attr(Terms, "dataClasses"))) .checkMFClasses(cl, m)
         X <- model.matrix(Terms, m, contrasts.arg = object$contrasts)
+        if(is.data.frame(newdata) && nrow(newdata) != nrow(m))
+            warning(gettextf("'newdata' had %d %s but variables found have %d %s",
+                             nrow(newdata), ngettext(nrow(newdata), "row", "rows"),
+                             nrow(m), ngettext(nrow(m), "row", "rows")),
+                    call. = FALSE, domain = NA)
         if(type != "terms") {
            offset <- model.offset(m)
            if(!is.null(addO <- object$call$offset)) {

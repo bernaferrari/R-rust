@@ -7751,4 +7751,69 @@ stopifnot(identical(coef(structure(1, class = "foo")), "the coef.foo() method"))
             output.output
         );
     }
+
+    #[test]
+    fn expression_duplicated_summary_dup_narm_colon_length_and_predict_newdata_regression() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+options(warn = 1)
+
+# 1. duplicated / anyDuplicated / unique on expressions
+expr9 <- expression(1, 0+1, x+1, x+2, x+1, (x)+1, 1, (1), (x+1))
+l9 <- as.list(expr9)
+ch9 <- vapply(l9, deparse, "")
+stopifnot(identical(anyDuplicated(l9), 5L),
+          identical(anyDuplicated(l9), anyDuplicated(expr9)),
+          identical(duplicated(expr9), duplicated(ch9)),
+          identical(unique(expr9), expr9[-c(5, 7)]))
+
+# 2. Summary-group duplicate na.rm / finite error
+mT <- tryCatch(sum(3, 4, na.rm = 5, 6, NA, 8, na.rm = TRUE), error = identity)
+mF <- tryCatch(min(3, 4, na.rm = 5, 6, NA, 8, na.rm = FALSE), error = identity)
+mR <- tryCatch(range(1:3, finite = TRUE, finite = FALSE), error = identity)
+stopifnot(inherits(mT, "error"),
+          inherits(mF, "error"),
+          isTRUE(all.equal(mT, mF)),
+          grepl('formal argument "na.rm" matched by multiple', conditionMessage(mT)),
+          grepl('formal argument "finite" matched by multiple', conditionMessage(mR)))
+
+# 3. colon length > 1 warning and _R_CHECK_LENGTH_COLON_ error
+a <- 1:2
+Sys.setenv("_R_CHECK_LENGTH_COLON_" = "true")
+stopifnot(identical(tryCatch(a:1, error = conditionMessage), "numerical expression has length > 1"),
+          identical(tryCatch(2:a, error = conditionMessage), "numerical expression has length > 1"))
+Sys.unsetenv("_R_CHECK_LENGTH_COLON_")
+stopifnot(identical(a:1, 1L), identical(2:a, 2:1))
+
+# 4. predict.lm newdata row-count mismatch warning
+x <- 1:10
+y <- 2 * x + 1
+fit <- lm(y ~ x)
+invisible(predict(fit, newdata = data.frame(z = 1:2)))
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+        assert!(
+            output.output.contains(
+                "Warning in a:1 :\n  numerical expression has 2 elements: only the first used"
+            ),
+            "missing a:1 length warning:\n{}",
+            output.output
+        );
+        assert!(
+            output.output.contains(
+                "Warning in 2:a :\n  numerical expression has 2 elements: only the first used"
+            ),
+            "missing 2:a length warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("'newdata' had 2 rows but variables found have 10 rows"),
+            "missing predict.lm newdata warning:\n{}",
+            output.output
+        );
+    }
 }

@@ -1386,7 +1386,7 @@ pub(super) fn duplicated_builtin(
     {
         incomparables_value = Some(value);
     }
-    if let Some(RObject::List(values)) = heap.object(positional[0]) {
+    if let Some(RObject::List(values) | RObject::Expression(values)) = heap.object(positional[0]) {
         let mut duplicated = vec![0; values.len()];
         let forward = 0..values.len();
         let mut order: Box<dyn Iterator<Item = usize>> = if from_last {
