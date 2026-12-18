@@ -1955,6 +1955,11 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match registry::direct_internal(&head) {
+                                Some(DirectInternal::Quit) => {
+                                    return system::quit_builtin(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 Some(DirectInternal::SetFileTime) => {
                                     return system::set_file_time(
                                         heap, interner, inner_args, caller_env,
@@ -3805,6 +3810,9 @@ fn call_primitive_cold(
                     }
                     ("tools", "delim_match") if values.len() == 2 => {
                         tools_delim_match_native_adapter(heap, interner, &values)
+                    }
+                    ("tools", "deparseRd") if values.len() == 2 => {
+                        rd::deparse_rd_call(heap, interner, values[0], values[1])
                     }
                     ("graphics", "C_contourDef") => Ok(heap.alloc(RObject::Logical(vec![1]))),
                     ("grDevices", "R_GAxisPars") => {

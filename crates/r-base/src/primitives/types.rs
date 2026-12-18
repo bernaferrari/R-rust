@@ -1074,9 +1074,16 @@ pub(super) fn inherits_builtin(
     } else {
         false
     };
-    // inherits uses class(x). The longer .class2 chain belongs to method dispatch.
-    let class = super::attributes::data_class(heap, interner, x);
-    let classes = string_vec(heap, interner, class);
+    // inherits uses class(x), except S4 objects expand through
+    // methods:::.extendsForS3 (matching GNU R_data_class2 / Rf_inherits2).
+    let classes = if heap.get(x).is_some_and(|slot| slot.flags.s4)
+        && get_attrib(heap, interner, x, "class").is_some()
+    {
+        super::dispatch::dispatch_classes(heap, interner, x)?
+    } else {
+        let class = super::attributes::data_class(heap, interner, x);
+        string_vec(heap, interner, class)
+    };
     let wanted = string_vec(heap, interner, what);
     if which {
         let positions = wanted

@@ -151,6 +151,11 @@ pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[
     ),
     (
         "base",
+        "CITATION",
+        include_bytes!("assets/packages/base/CITATION"),
+    ),
+    (
+        "base",
         "help/aliases.rds",
         include_bytes!("assets/packages/base/aliases.rds"),
     ),

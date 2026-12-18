@@ -39,13 +39,15 @@ find.package <- function(package = NULL, lib.loc = NULL, quiet = FALSE,
 }
 
 quit <- function(save = "default", status = 0, runLast = TRUE)
+    .Internal(quit(save, status, runLast))
+q <- quit
+
+.Last.sys <- function()
 {
     if (isNamespaceLoaded("grDevices")) {
         tryCatch(grDevices::graphics.off(), error = function(e) NULL)
     }
-    invisible(NULL)
 }
-q <- quit
 
 .Device <- "null device"
 .Devices <- list("null device")

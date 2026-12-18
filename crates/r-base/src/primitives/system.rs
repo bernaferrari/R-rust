@@ -390,6 +390,48 @@ pub(super) fn sys_getenv_builtin(
     // as.character before the two-argument internal entry. rport exposes the
     // same public surface directly, so preserve that coercion here.
     let values = eval_matched_args(heap, interner, args, caller_env, &["x", "unset", "names"])?;
+    let (names_true, names_false) = match values[2].and_then(|value| heap.object(value).cloned()) {
+        Some(RObject::Logical(items)) => match items.first().copied() {
+            Some(1) => (true, false),
+            Some(0) => (false, true),
+            _ => (false, false),
+        },
+        _ => (false, false),
+    };
+    let x_is_null = matches!(values[0], None | Some(ValueId::NIL));
+    if x_is_null {
+        let mut entries: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        if heap.io.host_process_allowed() {
+            for (k, v) in std::env::vars() {
+                entries.insert(k, v);
+            }
+        }
+        for (k, v) in &heap.io.env_vars {
+            match v {
+                Some(val) => {
+                    entries.insert(k.clone(), val.clone());
+                }
+                None => {
+                    entries.remove(k);
+                }
+            }
+        }
+        let keys: Vec<r_core::intern::InternedStr> =
+            entries.keys().map(|k| interner.intern_string(k)).collect();
+        let vals: Vec<r_core::intern::InternedStr> = entries
+            .values()
+            .map(|v| interner.intern_string(v))
+            .collect();
+        let result = heap.alloc(RObject::String(vals));
+        if names_false {
+            return Ok(result);
+        }
+        let names_vec = heap.alloc(RObject::String(keys));
+        let named = names_assign_core(heap, interner, result, names_vec)?;
+        let class_vec = heap.alloc(RObject::String(vec![interner.intern_string("Dlist")]));
+        return copy_with_attrib(heap, interner, named, "class", class_vec).map_err(RSignal::from);
+    }
     let names_arg = match values[0] {
         Some(value) => coerce_character(heap, interner, value)?,
         None => ValueId::NIL,
@@ -407,6 +449,30 @@ pub(super) fn sys_getenv_builtin(
     }
     let unset_text = unset_values[0].clone();
     let names = string_vec(heap, interner, names_arg);
+    if names.is_empty() {
+        let mut entries: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        if heap.io.host_process_allowed() {
+            for (k, v) in std::env::vars() {
+                entries.insert(k, v);
+            }
+        }
+        for (k, v) in &heap.io.env_vars {
+            match v {
+                Some(val) => {
+                    entries.insert(k.clone(), val.clone());
+                }
+                None => {
+                    entries.remove(k);
+                }
+            }
+        }
+        let pairs: Vec<r_core::intern::InternedStr> = entries
+            .iter()
+            .map(|(k, v)| interner.intern_string(&format!("{k}={v}")))
+            .collect();
+        return Ok(heap.alloc(RObject::String(pairs)));
+    }
     let out: Vec<r_core::intern::InternedStr> = names
         .iter()
         .map(|n| {
@@ -431,14 +497,6 @@ pub(super) fn sys_getenv_builtin(
     // getenv.R: isTRUE(names) always attaches names; otherwise a vectorized
     // query attaches them unless isFALSE(names). Numeric nonzero is not TRUE
     // for this surface exactly as GNU's isTRUE/isFALSE arrange.
-    let (names_true, names_false) = match values[2].and_then(|value| heap.object(value).cloned()) {
-        Some(RObject::Logical(items)) => match items.first().copied() {
-            Some(1) => (true, false),
-            Some(0) => (false, true),
-            _ => (false, false),
-        },
-        _ => (false, false),
-    };
     if names_true || (names.len() > 1 && !names_false) {
         let name_ids: Vec<r_core::intern::InternedStr> =
             names.iter().map(|n| interner.intern_string(n)).collect();
@@ -1801,16 +1859,14 @@ fn accessible(heap: &Heap, path: &str, mode: i32) -> bool {
     if path.is_empty() || path == "\0NA" {
         return false;
     }
-    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
+    let is_virtual_dir =
+        r_core::vfile::browser_dir_exists(heap, path) || virtual_dir_exists(heap, path);
+    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) || is_virtual_dir {
         let metadata = r_core::vfile::browser_metadata(heap, path);
-        let permissions = metadata.mode.unwrap_or_else(|| {
-            if r_core::vfile::browser_dir_exists(heap, path) {
-                0o755
-            } else {
-                0o644
-            }
-        });
-        return r_core::vfile::file_exists(heap, path)
+        let permissions = metadata
+            .mode
+            .unwrap_or(if is_virtual_dir { 0o755 } else { 0o644 });
+        return (r_core::vfile::file_exists(heap, path) || is_virtual_dir)
             && ((permissions >> 6) as i32 & mode) == mode;
     }
     let resolve = if mode & 2 != 0 {
@@ -2147,4 +2203,65 @@ pub(super) fn system_timezone_name(heap: &Heap) -> Option<String> {
         return None;
     }
     Some(zone.to_owned())
+}
+
+pub(super) fn quit_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let Some(RObject::String(save_vec)) = heap.object(operands[0]) else {
+        return Err(EvalError::TypeError("invalid 'save' argument").into());
+    };
+    let Some(&save_id) = save_vec.first() else {
+        return Err(EvalError::TypeError("invalid 'save' argument").into());
+    };
+    let save = interner.string_text(save_id);
+    if save == "\0NA" {
+        return Err(EvalError::TypeError("invalid 'save' argument").into());
+    }
+    if !matches!(save, "default" | "no" | "yes" | "ask" | "noask") {
+        return Err(EvalError::Condition("unrecognized value of 'save'".to_string()).into());
+    }
+    let status = first_as_integer(heap, operands[1]);
+    if status == r_core::object::NA_INTEGER {
+        return Err(EvalError::TypeError("invalid 'status' argument").into());
+    }
+    let run_last = match coerce_logical_scalar(heap, operands[2])? {
+        Some(flag) => flag,
+        None => return Err(EvalError::TypeError("invalid 'runLast' argument").into()),
+    };
+    if run_last {
+        let global_env = heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV);
+        let base_env = heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV);
+        for (hook_name, env) in [(".Last", global_env), (".Last.sys", base_env)] {
+            let sym = interner.intern_symbol(hook_name);
+            let found = r_core::env::lookup(heap, env, sym)
+                .filter(|(_, binding)| !binding.active)
+                .map(|(_, binding)| binding.value);
+            if let Some(val) = found
+                && matches!(
+                    heap.object(val),
+                    Some(RObject::Closure { .. } | RObject::Primitive { .. })
+                )
+            {
+                let sym_obj = heap.alloc(RObject::Symbol {
+                    name: sym,
+                    value: ValueId::NIL,
+                    internal: ValueId::NIL,
+                });
+                let call = heap.alloc(RObject::Language {
+                    car: sym_obj,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(call);
+                let _ = eval(heap, interner, call, env)?;
+            }
+        }
+    }
+    Err(RSignal::Quit(status))
 }

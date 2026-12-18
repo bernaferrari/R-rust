@@ -2146,10 +2146,12 @@ pub(super) enum DirectInternal {
     Sample,
     Warning,
     DfltWarn,
+    Quit,
 }
 
 pub(super) fn direct_internal(name: &str) -> Option<DirectInternal> {
     match name {
+        "quit" => Some(DirectInternal::Quit),
         "setFileTime" => Some(DirectInternal::SetFileTime),
         "commandArgs" => Some(DirectInternal::CommandArgs),
         "getLoadedDLLs" => Some(DirectInternal::GetLoadedDlls),

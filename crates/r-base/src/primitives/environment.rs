@@ -211,10 +211,21 @@ pub fn dollar_primitive(
     }
     if let Some(class_attr) = get_attrib(heap, interner, object, "class") {
         let classes = string_vec(heap, interner, class_attr);
+        let base_s3_table = heap.packages.base_namespace_id.and_then(|base_ns| {
+            let tbl_sym = interner.intern_symbol(".__S3MethodsTable__.");
+            r_core::env::lookup_in_frame(heap, base_ns, tbl_sym).map(|b| b.value)
+        });
         for (index, cls) in classes.iter().enumerate() {
             let sym = interner.intern_symbol(&format!("$.{cls}"));
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-                let method = force_if_promise(heap, interner, binding.value)?;
+            let found = r_core::env::lookup(heap, caller_env, sym)
+                .map(|(_, binding)| binding.value)
+                .or_else(|| {
+                    base_s3_table.and_then(|tbl| {
+                        r_core::env::lookup_in_frame(heap, tbl, sym).map(|b| b.value)
+                    })
+                });
+            if let Some(found_val) = found {
+                let method = force_if_promise(heap, interner, found_val)?;
                 if matches!(heap.object(method), Some(RObject::Closure { .. })) {
                     let obj_prom = heap.alloc(RObject::Promise {
                         expr: object,
@@ -473,10 +484,21 @@ pub fn dollar_assign_primitive(
     let name_val = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
     if let Some(class_attr) = get_attrib(heap, interner, object, "class") {
         let classes = string_vec(heap, interner, class_attr);
+        let base_s3_table = heap.packages.base_namespace_id.and_then(|base_ns| {
+            let tbl_sym = interner.intern_symbol(".__S3MethodsTable__.");
+            r_core::env::lookup_in_frame(heap, base_ns, tbl_sym).map(|b| b.value)
+        });
         for (index, cls) in classes.iter().enumerate() {
             let sym = interner.intern_symbol(&format!("$<-.{cls}"));
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-                let method = force_if_promise(heap, interner, binding.value)?;
+            let found = r_core::env::lookup(heap, caller_env, sym)
+                .map(|(_, binding)| binding.value)
+                .or_else(|| {
+                    base_s3_table.and_then(|tbl| {
+                        r_core::env::lookup_in_frame(heap, tbl, sym).map(|b| b.value)
+                    })
+                });
+            if let Some(found_val) = found {
+                let method = force_if_promise(heap, interner, found_val)?;
                 if matches!(heap.object(method), Some(RObject::Closure { .. })) {
                     let obj_prom = heap.alloc(RObject::Promise {
                         expr: object,

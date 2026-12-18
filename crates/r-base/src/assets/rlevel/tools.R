@@ -335,3 +335,10 @@ function(package, dir, lib.loc = NULL, stages = "build")
 
     db
 }
+
+# Re-initialize the JSS bibstyle so closures constructed by `label(..., style = plain)`
+# capture live promises rather than the unforced `plain` symbol baked into tools.rdb.
+if (exists("bibstyle", envir = environment(), inherits = FALSE) &&
+    exists("make_bibstyle_JSS", envir = environment(), inherits = FALSE)) {
+    bibstyle("JSS", .init = TRUE)
+}

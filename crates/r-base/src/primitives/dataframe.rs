@@ -3555,110 +3555,22 @@ fn bind_primitive_with_deparse_level(
     for &operand in &operands {
         materialize_operand(heap, operand)?;
     }
-    // GNU's cbind.data.frame exactly — any frame operand promotes the
-    // whole bind to the data-frame lattice: frames splice their columns
-    // columnwise, plain vectors contributing single tagged columns,
-    // lengths recycling to the longest exactly as GNU arranges.
-    if op == CBIND
-        && operands
-            .iter()
-            .any(|o| data_frame_shape(heap, interner, *o).is_some())
-    {
-        let mut out_columns: Vec<ValueId> = Vec::new();
-        let mut out_names: Vec<String> = Vec::new();
-        let mut nrows = 0usize;
-        // GNU's cbind.data.frame answers through data.frame(), whose
-        // row.names lattice inherits the first frame operand's labels.
-        let mut frame_row_names: Option<ValueId> = None;
-        for (pos, operand) in operands.iter().enumerate() {
-            if data_frame_shape(heap, interner, *operand).is_some() {
-                if frame_row_names.is_none() {
-                    frame_row_names = get_attrib(heap, interner, *operand, "row.names");
-                }
-                let col_names: Vec<String> = get_attrib(heap, interner, *operand, "names")
-                    .map(|id| string_vec(heap, interner, id))
-                    .unwrap_or_default();
-                if let Some(RObject::List(items)) = heap.object(*operand) {
-                    for (i, item) in items.iter().enumerate() {
-                        out_names.push(col_names.get(i).cloned().unwrap_or_default());
-                        out_columns.push(*item);
-                        nrows = nrows.max(vector_length(heap, *item).unwrap_or(0));
-                    }
-                }
-                if let Some(rn) = get_attrib(heap, interner, *operand, "row.names")
-                    && vector_length(heap, *operand).unwrap_or(0) == 0
-                {
-                    nrows = nrows.max(vector_length(heap, rn).unwrap_or(0));
-                }
-            } else {
-                let len = vector_length(heap, *operand).unwrap_or(0);
-                if len == 0 {
-                    continue;
-                }
-                nrows = nrows.max(len);
-                out_names.push(tags.get(pos).cloned().flatten().unwrap_or_else(|| {
-                    // cbind.data.frame delegates to data.frame(check.names =
-                    // FALSE), whose labels always come from the original
-                    // expressions rather than cbind's deparse.level lattice.
-                    operand_exprs
-                        .get(pos)
-                        .map(|expr| data_frame_expression_name(heap, interner, *expr))
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| format!("Var.{}", out_names.len() + 1))
-                }));
-                out_columns.push(*operand);
-            }
-        }
-        // Recycle shorter columns to nrows exactly as GNU's lattice.
-        let mut recycled: Vec<ValueId> = Vec::new();
-        for col in &out_columns {
-            let len = vector_length(heap, *col).unwrap_or(0);
-            if len == nrows {
-                recycled.push(*col);
-                continue;
-            }
-            if len == 0 || !nrows.is_multiple_of(len) {
-                recycled.push(*col);
-                continue;
-            }
-            let reps = nrows / len;
-            let args_list = {
-                let mut node = ValueId::NIL;
-                let times = heap.alloc(RObject::Real(vec![reps as f64]));
-                node = heap.alloc(RObject::Pairlist {
-                    car: times,
-                    cdr: node,
-                    tag: ValueId::NIL,
-                });
-                heap.alloc(RObject::Pairlist {
-                    car: *col,
-                    cdr: node,
-                    tag: ValueId::NIL,
-                })
-            };
-            let repd = rep_dispatch(heap, interner, args_list, caller_env).unwrap_or(*col);
-            recycled.push(repd);
-        }
-        let frame = build_data_frame(heap, interner, recycled, out_names)?;
-        if let Some(rn) = frame_row_names
-            && rn != ValueId::NIL
-            && vector_length(heap, rn).unwrap_or(0) == nrows
-            && nrows > 0
-        {
-            return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
-        }
-        return Ok(frame);
-    }
-    // GNU's rbind.data.frame dispatch: when any operand is a data.frame,
-    // delegate to base::rbind.data.frame with already-evaluated promises so
+    // GNU's cbind.data.frame and rbind.data.frame dispatch: when any operand
+    // is a data.frame, delegate to base::cbind.data.frame / base::rbind.data.frame
+    // with already-evaluated promises so matrix/array/S3 column expansion,
     // smart row.names, factor level unioning, column permutation, and
     // make.row.names/stringsAsFactors match GNU R verbatim.
-    if op == RBIND
+    if (op == CBIND || op == RBIND)
         && operands
             .iter()
             .any(|o| data_frame_shape(heap, interner, *o).is_some())
     {
-        let method_sym = interner.intern_symbol("rbind.data.frame");
+        let method_name = if op == CBIND {
+            "cbind.data.frame"
+        } else {
+            "rbind.data.frame"
+        };
+        let method_sym = interner.intern_symbol(method_name);
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
             let method = force_if_promise(heap, interner, binding.value)?;
             if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {

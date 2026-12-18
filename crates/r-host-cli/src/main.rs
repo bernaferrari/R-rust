@@ -584,8 +584,9 @@ fn main() -> Result<()> {
 
     let outcome = run_commands(&mut session, &interrupts, interactive, input);
     session.close()?;
-    if !outcome? {
-        std::process::exit(1);
+    let status = outcome?;
+    if status != 0 {
+        std::process::exit(status);
     }
     Ok(())
 }
@@ -595,7 +596,7 @@ fn run_commands(
     interrupts: &Interrupts,
     interactive: bool,
     mut input: Option<Box<dyn BufRead>>,
-) -> Result<bool> {
+) -> Result<i32> {
     // Backing store for `history()`: the Rust-side list is authoritative and
     // mirrored into the session after every executed command.
     let mut history: Vec<String> = Vec::new();
@@ -683,10 +684,6 @@ fn run_commands(
         }
 
         let command = std::mem::take(&mut pending);
-        let trimmed = command.trim();
-        if trimmed == "q()" || trimmed == "quit()" {
-            break;
-        }
 
         let Some(token) = interrupts.begin() else {
             continue;
@@ -694,10 +691,14 @@ fn run_commands(
         let result = session.eval_cancellable(&command, &token);
         interrupts.finish();
 
-        if !result? && !interactive {
+        let ok = result?;
+        if let Some(status) = session.session.take_quit_status() {
+            return Ok(status);
+        }
+        if !ok && !interactive {
             // Rscript emits the failure epilogue before exit callbacks.
             eprintln!("Execution halted");
-            return Ok(false);
+            return Ok(1);
         }
 
         // Batch scripts do not need an ever-growing R copy of their source.
@@ -716,7 +717,7 @@ fn run_commands(
         line_num += 1;
     }
 
-    Ok(true)
+    Ok(0)
 }
 
 #[cfg(test)]

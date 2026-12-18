@@ -505,6 +505,7 @@ pub fn xtabs_primitive(
     let mut na_rm = false;
     let mut na_action_name: Option<String> = None;
     let mut add_na = false;
+    let mut exclude_arg: Option<ValueId> = None;
     {
         let mut cursor = args;
         for _ in 0..100_000 {
@@ -551,6 +552,7 @@ pub fn xtabs_primitive(
                     Some("drop.unused.levels") => drop_unused = logical_scalar(heap, value),
                     Some("na.rm") => na_rm = logical_scalar(heap, value),
                     Some("addNA") => add_na = logical_scalar(heap, value),
+                    Some("exclude") => exclude_arg = Some(value),
                     _ => {}
                 }
             }
@@ -777,23 +779,92 @@ pub fn xtabs_primitive(
         return Err(EvalError::TypeError("xtabs requires terms").into());
     }
     let n = columns[0].len();
-    // GNU's level arrangement exactly — factor columns bin through the
-    // level ladder in level order, non-factor columns through the sorted
-    // unique of observed values; drop.unused.levels prunes the unobserved.
+    // GNU's level arrangement exactly — factor columns preserve their level
+    // ladder (including an NA level when constructed with exclude = NULL) and
+    // apply `exclude` only when explicitly supplied; non-factor columns apply
+    // `exclude` (defaulting to c(NA, NaN) unless addNA = TRUE) and sort unique
+    // values with NA last, then addNA / drop.unused.levels run in order.
+    let has_exclude = exclude_arg.is_some();
+    let exclude_vals: Vec<String> = match exclude_arg {
+        Some(ValueId::NIL) => Vec::new(),
+        Some(val) => match heap.object(val) {
+            Some(RObject::String(vals)) => vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect(),
+            Some(RObject::Integer(vals)) => vals
+                .iter()
+                .map(|&v| {
+                    if v == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else {
+                        v.to_string()
+                    }
+                })
+                .collect(),
+            Some(RObject::Real(vals)) => vals
+                .iter()
+                .map(|&v| {
+                    if v.is_nan() {
+                        "\0NA".to_string()
+                    } else {
+                        r_core::print::format_real(v)
+                    }
+                })
+                .collect(),
+            Some(RObject::Logical(vals)) => vals
+                .iter()
+                .map(|&v| {
+                    if v == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else if v != 0 {
+                        "TRUE".to_string()
+                    } else {
+                        "FALSE".to_string()
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        None => {
+            if add_na {
+                Vec::new()
+            } else {
+                vec!["\0NA".to_string(), "NaN".to_string()]
+            }
+        }
+    };
     let levels: Vec<Vec<String>> = columns
         .iter()
         .enumerate()
         .map(|(j, col)| {
             let mut lv: Vec<String> = match &factor_levels[j] {
-                Some(ladder) => ladder.clone(),
+                Some(ladder) => {
+                    let mut out = ladder.clone();
+                    if has_exclude {
+                        out.retain(|l| !exclude_vals.iter().any(|e| e == l));
+                    }
+                    out
+                }
                 None => {
-                    let mut u: Vec<String> = col.clone();
+                    let mut has_na = false;
+                    let mut u: Vec<String> = Vec::new();
+                    for item in col {
+                        if item == "\0NA" {
+                            has_na = true;
+                        } else {
+                            u.push(item.clone());
+                        }
+                    }
                     u.sort();
                     u.dedup();
+                    if has_na {
+                        u.push("\0NA".to_string());
+                    }
+                    u.retain(|l| !exclude_vals.iter().any(|e| e == l));
                     u
                 }
             };
-            lv.retain(|l| l != "\0NA");
             if drop_unused {
                 lv.retain(|l| col.iter().any(|observed| observed == l));
             }
@@ -880,15 +951,16 @@ pub fn xtabs_primitive(
         let mut valid = true;
         for (j, col) in columns.iter().enumerate() {
             let text = &col[row];
-            // GNU's addNA binning exactly — missing entries ride the
-            // explicit NA level when the column carries one, otherwise
-            // the row drops exactly as the default lattice arranges.
+            let has_na_level = levels[j].iter().any(|l| l == "\0NA");
+            // GNU's addNA / factor-NA binning exactly — missing entries ride
+            // the explicit NA level whenever the column carries one; otherwise
+            // the row drops.
             let missingish = text == "\0NA" || (add_na && (text == " NA" || text == "NA"));
-            if text == "\0NA" && !add_na {
+            if text == "\0NA" && !has_na_level {
                 valid = false;
                 break;
             }
-            let probe = if missingish && levels[j].iter().any(|l| l == "\0NA") {
+            let probe = if missingish && has_na_level {
                 "\0NA"
             } else {
                 text.as_str()

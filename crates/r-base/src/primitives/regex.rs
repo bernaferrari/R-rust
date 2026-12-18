@@ -1938,7 +1938,7 @@ fn match_positions(
 /// pcre_config — the fixed capability quadruple. The new world's regex
 /// engine is Unicode-correct throughout, JIT-less, and stack-safe.
 pub fn pcre_config_primitive(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
-    let vals = heap.alloc(RObject::Logical(vec![1, 1, 1, 1]));
+    let vals = heap.alloc(RObject::Logical(vec![1, 1, 1, 0]));
     let names: Vec<_> = ["UTF-8", "Unicode properties", "JIT", "stack"]
         .iter()
         .map(|n| interner.intern_string(n))

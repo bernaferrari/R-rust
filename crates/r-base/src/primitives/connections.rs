@@ -1122,7 +1122,67 @@ pub struct ConnState {
     pub compression_buf: Vec<u8>,
     /// Stack of lines pushed back via `pushBack()` (top-of-stack = next line read).
     pub pushback: Vec<String>,
-    latin1_text: bool,
+    text_encoding: TextEncoding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum TextEncoding {
+    #[default]
+    Native,
+    Latin1,
+    Utf16Le,
+    Utf16Be,
+    Utf16,
+}
+
+impl TextEncoding {
+    fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "" | "native.enc" | "utf-8" | "utf8" | "utf-8-bom" => Some(Self::Native),
+            "latin1" | "iso-8859-1" => Some(Self::Latin1),
+            "ucs-2le" | "ucs2le" | "utf-16le" | "utf16le" => Some(Self::Utf16Le),
+            "ucs-2be" | "ucs2be" | "utf-16be" | "utf16be" => Some(Self::Utf16Be),
+            "ucs-2" | "ucs2" | "utf-16" | "utf16" => Some(Self::Utf16),
+            _ => None,
+        }
+    }
+
+    fn is_utf16(self) -> bool {
+        matches!(self, Self::Utf16Le | Self::Utf16Be | Self::Utf16)
+    }
+
+    fn decode_utf16(self, bytes: &[u8]) -> Vec<u8> {
+        let (little_endian, payload) = match self {
+            Self::Utf16Le => (true, bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes)),
+            Self::Utf16Be => (false, bytes.strip_prefix(&[0xFE, 0xFF]).unwrap_or(bytes)),
+            Self::Utf16 => {
+                if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+                    (true, rest)
+                } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+                    (false, rest)
+                } else {
+                    (cfg!(target_endian = "little"), bytes)
+                }
+            }
+            _ => return bytes.to_vec(),
+        };
+        let units: Vec<u16> = payload
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| {
+                if little_endian {
+                    u16::from_le_bytes(c)
+                } else {
+                    u16::from_be_bytes(c)
+                }
+            })
+            .collect();
+        let text: String = char::decode_utf16(units)
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+        text.into_bytes()
+    }
 }
 
 #[derive(Default)]
@@ -1356,16 +1416,12 @@ pub fn file_primitive(
         )?;
     }
     // GNU validates the marked encoding before registering the connection:
-    // only the native/UTF-8/latin1 input lattice is accepted. An unknown
-    // encoding raises "invalid connection" and leaves no table entry behind.
+    // an unknown encoding raises "invalid connection" and leaves no table entry behind.
     let encoding = bound[3]
         .and_then(|id| string_operand(heap, interner, id))
         .unwrap_or_default();
-    let latin1 = match encoding.to_ascii_lowercase().as_str() {
-        "latin1" | "iso-8859-1" => true,
-        "" | "native.enc" | "utf-8" | "utf8" => false,
-        _ => return Err(EvalError::Condition("invalid connection".to_string()).into()),
-    };
+    let text_encoding = TextEncoding::parse(&encoding)
+        .ok_or_else(|| EvalError::Condition("invalid connection".to_string()))?;
     if !bound[5].is_some_and(|v| logical_scalar(heap, v)) && system::directory_exists(heap, &path) {
         signal_warning(
             heap,
@@ -1375,8 +1431,33 @@ pub fn file_primitive(
         )?;
     }
     heap.eval.visible = true;
-    let connection = open_file_connection(heap, interner, path, mode, "file", caller_env)?;
-    with_conn(heap, connection, |state| state.latin1_text = latin1);
+    let connection = open_file_connection(
+        heap,
+        interner,
+        path.clone(),
+        mode.clone(),
+        "file",
+        caller_env,
+    )?;
+    let decoded_utf16 = if text_encoding.is_utf16()
+        && !mode.contains('b')
+        && !mode.is_empty()
+        && (mode.starts_with('r') || mode.contains('+'))
+    {
+        r_core::vfile::read_file(heap, &path)
+            .ok()
+            .map(|raw| text_encoding.decode_utf16(&raw))
+    } else {
+        None
+    };
+    with_conn(heap, connection, |state| {
+        state.text_encoding = text_encoding;
+        if let Some(decoded) = decoded_utf16 {
+            state.input = FileInput::default();
+            state.read_buf = decoded;
+            state.cursor = 0;
+        }
+    });
     Ok(connection)
 }
 
@@ -1628,7 +1709,7 @@ pub fn open_file_connection(
         compression: None,
         compression_buf: Vec::new(),
         pushback: Vec::new(),
-        latin1_text: false,
+        text_encoding: TextEncoding::Native,
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
@@ -2115,7 +2196,7 @@ pub fn pipe_primitive(
         compression: None,
         compression_buf: Vec::new(),
         pushback: Vec::new(),
-        latin1_text: false,
+        text_encoding: TextEncoding::Native,
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -2343,19 +2424,29 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
 pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
-            state
-                .path
-                .clone()
-                .map(|path| (path, state.mode.clone(), state.compression.is_some()))
+            state.path.clone().map(|path| {
+                (
+                    path,
+                    state.mode.clone(),
+                    state.compression.is_some(),
+                    state.text_encoding,
+                )
+            })
         } else {
             None
         }
     })
     .flatten();
-    let Some((path, mode, compressed_flavor)) = needed else {
+    let Some((path, mode, compressed_flavor, text_encoding)) = needed else {
         return Ok(());
     };
-    let (input, plain) = FileInput::open(heap, &path, &mode, compressed_flavor)?;
+    let (input, plain) = if text_encoding.is_utf16() && !mode.contains('b') && !compressed_flavor {
+        let raw = r_core::vfile::read_file(heap, &path)
+            .map_err(|_| EvalError::TypeError("cannot open the connection"))?;
+        (FileInput::default(), text_encoding.decode_utf16(&raw))
+    } else {
+        FileInput::open(heap, &path, &mode, compressed_flavor)?
+    };
     let opened = with_conn(heap, con, |state| {
         state.open = true;
         state.readable = true;
@@ -2451,16 +2542,24 @@ fn open_connection(
                 open_error(heap, interner, caller_env, &description, flavor, error)
             })?;
         }
+        let text_encoding = with_conn(heap, con, |state| state.text_encoding).unwrap_or_default();
         let (input, plain) = if readable {
-            FileInput::open_reporting(
-                heap,
-                interner,
-                caller_env,
-                &path,
-                &description,
-                &mode,
-                flavor,
-            )?
+            if text_encoding.is_utf16() && !mode.contains('b') {
+                let raw = r_core::vfile::read_file(heap, &path).map_err(|error| {
+                    open_error(heap, interner, caller_env, &description, flavor, error)
+                })?;
+                (FileInput::default(), text_encoding.decode_utf16(&raw))
+            } else {
+                FileInput::open_reporting(
+                    heap,
+                    interner,
+                    caller_env,
+                    &path,
+                    &description,
+                    &mode,
+                    flavor,
+                )?
+            }
         } else {
             Default::default()
         };
@@ -2581,7 +2680,10 @@ fn write_text_payload(
     con: ValueId,
     text: &str,
 ) -> Result<(), EvalError> {
-    if with_conn(heap, con, |state| state.latin1_text && !state.binary()).unwrap_or(false)
+    if with_conn(heap, con, |state| {
+        state.text_encoding == TextEncoding::Latin1 && !state.binary()
+    })
+    .unwrap_or(false)
         && !text.is_ascii()
     {
         let bytes = r_core::locale::translate_char_to_native(
@@ -2901,7 +3003,7 @@ pub fn rawconnection_primitive(
         compression: None,
         compression_buf: Vec::new(),
         pushback: Vec::new(),
-        latin1_text: false,
+        text_encoding: TextEncoding::Native,
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -2981,7 +3083,7 @@ fn make_text_connection(
         compression_buf: Vec::new(),
         positions: FilePositions::default(),
         pushback: Vec::new(),
-        latin1_text: false,
+        text_encoding: TextEncoding::Native,
     };
     if let Some((env, sym)) = target
         && r_core::env::binding_is_locked(heap, env, sym)

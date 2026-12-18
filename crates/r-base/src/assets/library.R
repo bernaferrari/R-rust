@@ -272,10 +272,10 @@ library <- function(package, help, pos = 2, lib.loc = NULL, character.only = FAL
 require <- function(package, lib.loc = NULL, quietly = FALSE, warn.conflicts,
                     character.only = FALSE, mask.ok, exclude, include.only,
                     attach.required = missing(include.only)) {
-    pkg <- if (character.only) package else as.character(substitute(package))
-    if (paste0("package:", pkg) %in% search()) return(invisible(TRUE))
-    if (!quietly) packageStartupMessage(sprintf("Loading required package: %s", pkg))
-    ok <- tryCatch(library(pkg, lib.loc = lib.loc, character.only = TRUE,
+    if (!character.only) package <- as.character(substitute(package))
+    if (paste0("package:", package) %in% search()) return(invisible(TRUE))
+    if (!quietly) packageStartupMessage(sprintf("Loading required package: %s", package))
+    ok <- tryCatch(library(package, lib.loc = lib.loc, character.only = TRUE,
                            logical.return = TRUE, warn.conflicts = warn.conflicts,
                            quietly = quietly, mask.ok = mask.ok, exclude = exclude,
                            include.only = include.only, attach.required = attach.required),

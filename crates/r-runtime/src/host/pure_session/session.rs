@@ -208,6 +208,11 @@ impl PureSession {
         }
     }
 
+    /// Consume the exit status recorded by `q()` / `quit()`, if any.
+    pub fn take_quit_status(&mut self) -> Option<i32> {
+        self.session.take_quit_status()
+    }
+
     /// Evaluate a native script with ordered stdout and diagnostic writes.
     /// Returns false on an R error after delivering its diagnostics.
     pub fn eval_to_streams(

@@ -211,7 +211,7 @@ is <- function(object, class2)
 defaultPrototype <- function() {
     x <- .defaultPrototype
     attributes(x) <- NULL
-    x
+    asS4(x)
 }
 
 ## Wrap `value` (an SClassExtension S4 object) in list() before combining

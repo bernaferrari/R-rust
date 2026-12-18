@@ -110,6 +110,9 @@ pub enum RSignal {
     /// GNU's built-in abort restart jumps to the session boundary.
     /// It runs cleanup but must bypass error and condition handlers.
     Abort,
+    /// `q()` / `quit()` clean session termination with an exit status code.
+    /// Unwinds out of evaluation and bypasses error/condition handlers.
+    Quit(i32),
     /// An evaluation error condition.
     Error(EvalError),
     /// `invokeRestart` unwinding to the owning withRestarts frame — the
@@ -787,7 +790,7 @@ pub fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &Ev
         Err(RSignal::Break(target) | RSignal::Next(target)) => {
             frame.protect(*target);
         }
-        Err(RSignal::Abort | RSignal::Error(_)) => {}
+        Err(RSignal::Abort | RSignal::Quit(_) | RSignal::Error(_)) => {}
     }
 }
 

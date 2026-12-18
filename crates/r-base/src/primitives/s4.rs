@@ -734,6 +734,13 @@ pub fn s4_slot_get(
         Some(RObject::List(_)) => "list",
         Some(RObject::Closure { .. }) => "closure",
         Some(RObject::Environment { .. }) => "environment",
+        Some(RObject::S4Object) => {
+            if heap.get(obj).is_some_and(|s| s.flags.s4) {
+                "S4"
+            } else {
+                "object"
+            }
+        }
         _ => "NULL",
     };
     Err(EvalError::Condition(format!(

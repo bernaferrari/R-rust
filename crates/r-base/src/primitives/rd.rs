@@ -79,6 +79,7 @@ struct RdParser {
     macros: HashMap<String, (usize, String)>,
     new_macros: Vec<(String, String)>,
     expansions: usize,
+    dynamic_flag: i32,
 }
 
 impl RdParser {
@@ -89,6 +90,7 @@ impl RdParser {
             macros: initial_macros,
             new_macros: Vec::new(),
             expansions: 0,
+            dynamic_flag: 0,
         }
     }
 
@@ -425,9 +427,25 @@ impl RdParser {
                             attach_rd_tag(heap, interner, empty, &macro_name)?
                         };
 
-                        let node = if let Some(opt_text) = option {
-                            let opt_val = alloc_tagged_string(heap, interner, &opt_text, "TEXT")?;
+                        let node = if let Some(ref opt_text) = option {
+                            let opt_val = alloc_tagged_string(heap, interner, opt_text, "TEXT")?;
                             copy_with_attrib(heap, interner, node, "Rd_option", opt_val)
+                                .map_err(RSignal::from)?
+                        } else {
+                            node
+                        };
+                        let node = if macro_name == "\\Sexpr" {
+                            // GNU gramRd.y dynamicFlag bits: 2=build, 4=install, 8=render;
+                            // an explicit stage=... picks that stage, otherwise default 10 (2|8).
+                            let flag = match option.as_deref() {
+                                Some(opt) if opt.contains("stage=build") => 2,
+                                Some(opt) if opt.contains("stage=install") => 4,
+                                Some(opt) if opt.contains("stage=render") => 8,
+                                _ => 10,
+                            };
+                            self.dynamic_flag |= flag;
+                            let flag_val = heap.alloc(RObject::Integer(vec![flag]));
+                            copy_with_attrib(heap, interner, node, "dynamicFlag", flag_val)
                                 .map_err(RSignal::from)?
                         } else {
                             node
@@ -626,5 +644,177 @@ pub(super) fn parse_rd_external(
     let rd_list = heap.alloc(RObject::List(nodes));
     let cls = heap.alloc(RObject::String(vec![interner.intern_string("Rd")]));
     let rd_list = copy_with_attrib(heap, interner, rd_list, "class", cls).map_err(RSignal::from)?;
+    let rd_list = if parser.dynamic_flag != 0 {
+        let flag_val = heap.alloc(RObject::Integer(vec![parser.dynamic_flag]));
+        copy_with_attrib(heap, interner, rd_list, "dynamicFlag", flag_val).map_err(RSignal::from)?
+    } else {
+        rd_list
+    };
     copy_with_attrib(heap, interner, rd_list, "macros", macros_env).map_err(RSignal::from)
+}
+
+/// `.Call(C_deparseRd, element, state)` — GNU `tools::deparseRd` (`gramRd.c`).
+/// Escapes `%`, `\`, `{`, `}` according to `(braceDepth, inRString, mode, inEqn, quoteBraces)`
+/// and returns `list(deparsed_string, updated_state)`.
+pub(super) fn deparse_rd_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    element: ValueId,
+    state_val: ValueId,
+) -> EvalResult {
+    let text = match heap.object(element) {
+        Some(RObject::String(vals)) if !vals.is_empty() => {
+            interner.string_text(vals[0]).to_string()
+        }
+        _ => return Err(EvalError::TypeError("element must be a character scalar").into()),
+    };
+    let mut state: Vec<i32> = match heap.object(state_val) {
+        Some(RObject::Integer(vals)) => vals.clone(),
+        Some(RObject::Real(vals)) => vals.iter().map(|&v| v as i32).collect(),
+        _ => return Err(EvalError::TypeError("state must be an integer vector").into()),
+    };
+    if state.len() < 5 {
+        return Err(EvalError::TypeError("state must have length 5").into());
+    }
+    let mut brace_depth = state[0];
+    let mut in_r_string = state[1];
+    let mode = state[2]; // 1=RLIKE, 2=LATEXLIKE, 3=VERB, 4=INOPTION, 5=COMMENT, 6=UNKNOWN
+    let in_eqn = state[3] != 0;
+    let quote_braces = state[4] != 0 || mode == 2;
+
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut escaped_in_r_str = false;
+
+    while let Some(ch) = chars.next() {
+        if in_eqn {
+            if mode == 1 {
+                if in_r_string != 0 {
+                    if !escaped_in_r_str && ch as i32 == in_r_string {
+                        in_r_string = 0;
+                    }
+                    escaped_in_r_str = ch == '\\' && !escaped_in_r_str;
+                } else if matches!(ch, '"' | '\'' | '`') {
+                    in_r_string = ch as i32;
+                    escaped_in_r_str = false;
+                }
+            }
+            if quote_braces {
+                match ch {
+                    '\\' => {
+                        if matches!(chars.peek(), Some('{' | '}')) {
+                            out.push('\\');
+                            out.push('\\');
+                            if let Some(brace) = chars.next() {
+                                out.push(brace);
+                            }
+                            continue;
+                        }
+                        out.push(ch);
+                    }
+                    '{' | '}' => {
+                        out.push('\\');
+                        out.push(ch);
+                    }
+                    _ => out.push(ch),
+                }
+            } else {
+                out.push(ch);
+            }
+            continue;
+        }
+
+        if mode == 5 {
+            if quote_braces {
+                match ch {
+                    '\\' => {
+                        if matches!(chars.peek(), Some('{' | '}')) {
+                            out.push('\\');
+                            out.push('\\');
+                            if let Some(brace) = chars.next() {
+                                out.push(brace);
+                            }
+                            continue;
+                        }
+                        out.push(ch);
+                    }
+                    '{' | '}' => {
+                        out.push('\\');
+                        out.push(ch);
+                    }
+                    _ => out.push(ch),
+                }
+            } else {
+                out.push(ch);
+            }
+            continue;
+        }
+
+        if mode == 6 {
+            out.push(ch);
+            continue;
+        }
+
+        if mode == 1 && in_r_string != 0 {
+            if !escaped_in_r_str && ch as i32 == in_r_string {
+                in_r_string = 0;
+                out.push(ch);
+                continue;
+            }
+            escaped_in_r_str = ch == '\\' && !escaped_in_r_str;
+            match ch {
+                '%' => {
+                    out.push('\\');
+                    out.push('%');
+                }
+                '{' | '}' if quote_braces => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                _ => out.push(ch),
+            }
+            continue;
+        }
+
+        match ch {
+            '"' | '\'' | '`' if mode == 1 => {
+                in_r_string = ch as i32;
+                escaped_in_r_str = false;
+                out.push(ch);
+            }
+            '%' => {
+                out.push('\\');
+                out.push('%');
+            }
+            '\\' => {
+                out.push('\\');
+                out.push('\\');
+            }
+            '{' => {
+                if quote_braces {
+                    out.push('\\');
+                    out.push('{');
+                } else {
+                    brace_depth += 1;
+                    out.push('{');
+                }
+            }
+            '}' => {
+                if quote_braces || brace_depth == 0 {
+                    out.push('\\');
+                    out.push('}');
+                } else {
+                    brace_depth -= 1;
+                    out.push('}');
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+
+    state[0] = brace_depth;
+    state[1] = in_r_string;
+    let deparsed = heap.alloc(RObject::String(vec![interner.intern_string(&out)]));
+    let state_out = heap.alloc(RObject::Integer(state));
+    Ok(heap.alloc(RObject::List(vec![deparsed, state_out])))
 }

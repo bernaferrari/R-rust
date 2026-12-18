@@ -1676,19 +1676,29 @@ pub(super) fn withvisible_builtin(
 pub(super) fn recall_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    _caller_env: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
     let recall_error = || {
         RSignal::Error(EvalError::Condition(
             "'Recall' called from outside a closure".to_string(),
         ))
     };
-    let len = heap.eval.contexts.len();
-    if len < 2 {
+    let Some(recall_idx) = heap
+        .eval
+        .contexts
+        .iter()
+        .rposition(|ctx| ctx.frame == caller_env)
+    else {
         return Err(recall_error());
-    }
-    let recall_ctx = heap.eval.contexts[len - 1];
-    let target_ctx = heap.eval.contexts[len - 2];
+    };
+    let recall_ctx = heap.eval.contexts[recall_idx];
+    let Some(&target_ctx) = heap.eval.contexts[..recall_idx]
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == recall_ctx.callenv)
+    else {
+        return Err(recall_error());
+    };
     let Some(RObject::Closure { formals, body, env }) = heap.object(target_ctx.closure).cloned()
     else {
         return Err(recall_error());

@@ -2709,10 +2709,41 @@ pub fn nextmethod_primitive(
     };
     let mut candidates = remaining.clone();
     candidates.push("default".to_string());
+    let s3_tbl_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let generic_call_env =
+        r_core::env::lookup_in_frame(heap, method_env, interner.intern_symbol(".GenericCallEnv"))
+            .map(|b| b.value)
+            .filter(|&v| v != ValueId::UNBOUND);
+    let generic_def_table =
+        r_core::env::lookup_in_frame(heap, method_env, interner.intern_symbol(".GenericDefEnv"))
+            .map(|b| b.value)
+            .filter(|&v| v != ValueId::UNBOUND)
+            .and_then(|def_env| r_core::env::lookup_in_frame(heap, def_env, s3_tbl_sym))
+            .map(|b| b.value);
+    let base_s3_table = heap
+        .packages
+        .base_namespace_id
+        .and_then(|base_ns| r_core::env::lookup_in_frame(heap, base_ns, s3_tbl_sym))
+        .map(|b| b.value);
     for (index, class) in candidates.iter().enumerate() {
         let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-        if let Some((_, binding)) = r_core::env::lookup(heap, method_env, sym) {
-            let method = force_if_promise(heap, interner, binding.value)?;
+        let found = r_core::env::lookup(heap, method_env, sym)
+            .map(|(_, binding)| binding.value)
+            .or_else(|| {
+                generic_call_env.and_then(|env| {
+                    r_core::env::lookup(heap, env, sym).map(|(_, binding)| binding.value)
+                })
+            })
+            .or_else(|| {
+                generic_def_table
+                    .and_then(|tbl| r_core::env::lookup_in_frame(heap, tbl, sym).map(|b| b.value))
+            })
+            .or_else(|| {
+                base_s3_table
+                    .and_then(|tbl| r_core::env::lookup_in_frame(heap, tbl, sym).map(|b| b.value))
+            });
+        if let Some(found_val) = found {
+            let method = force_if_promise(heap, interner, found_val)?;
             let next_remaining: Vec<String> = if index < remaining.len() {
                 remaining[index + 1..].to_vec()
             } else {

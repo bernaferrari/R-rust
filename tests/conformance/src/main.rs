@@ -45,6 +45,9 @@ fn main() {
         eprintln!("failed to write conformance output: {error}");
         std::process::exit(2);
     }
+    if let Some(status) = full.quit_status {
+        std::process::exit(status);
+    }
     if failed {
         std::process::exit(1);
     }

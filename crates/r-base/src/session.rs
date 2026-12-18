@@ -264,6 +264,8 @@ pub struct Session {
     /// The user workspace — evaluation environment for every top-level
     /// expression, enclosed by the primitive-carrying base environment.
     pub global_env: ValueId,
+    /// Exit status captured when `q()` / `quit()` terminated evaluation.
+    last_quit_status: Option<i32>,
 }
 
 impl Default for Session {
@@ -298,6 +300,7 @@ impl Session {
             heap,
             interner,
             global_env,
+            last_quit_status: None,
         };
         // Bootstrap evaluates the bundled R sources outside the normal
         // statement boundary. Reclaim their temporary allocations before
@@ -313,6 +316,11 @@ impl Session {
     /// A virtual filesystem or host path policy still forbids access.
     pub fn enable_host_process_capabilities(&mut self) {
         self.heap.io.enable_host_process_capabilities();
+    }
+
+    /// Consume the exit status recorded by `q()` / `quit()`, if any.
+    pub fn take_quit_status(&mut self) -> Option<i32> {
+        self.last_quit_status.take()
     }
 
     /// Boundary maintenance after one top-level expression — the safe
@@ -607,9 +615,9 @@ impl Session {
     }
 
     fn compose_uncaught_error(&mut self, signal: &RSignal) -> ProjectedError {
-        // abort is a jump to top level, not a condition. Hosts still
-        // receive failure status but there is no R error or traceback.
-        if matches!(signal, RSignal::Abort) {
+        // abort and quit are jumps to top level, not conditions. Hosts still
+        // receive status/exit-code handling with no R error or traceback.
+        if matches!(signal, RSignal::Abort | RSignal::Quit(_)) {
             return ProjectedError {
                 text: std::borrow::Cow::Borrowed(""),
                 _charge: None,
@@ -1101,6 +1109,15 @@ impl Session {
             })?;
             let value = match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => value,
+                Err(RSignal::Quit(status)) => {
+                    self.last_quit_status = Some(status);
+                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
+                    self.drain_finalizers_into_output();
+                    if status == 0 {
+                        break;
+                    }
+                    return Err(SessionError::Eval(RSignal::Quit(status)));
+                }
                 Err(signal) => {
                     // The uncaught composition precedes the maintenance
                     // clear exactly as GNU's errbuf arrangement renders
@@ -1194,6 +1211,15 @@ impl Session {
             })?;
             last = match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                 Ok(value) => value,
+                Err(RSignal::Quit(status)) => {
+                    self.last_quit_status = Some(status);
+                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
+                    self.drain_finalizers_into_output();
+                    if status == 0 {
+                        return Ok(ValueId::NIL);
+                    }
+                    return Err(SessionError::Eval(RSignal::Quit(status)));
+                }
                 Err(signal) => {
                     let (signal, _source) = self.hold_uncaught(signal);
                     self.compose_uncaught_error(&signal);
@@ -1374,6 +1400,25 @@ impl Session {
                     full.value = Some(value);
                     full.visible = visible;
                 }
+                Err(RSignal::Quit(status)) => {
+                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
+                    append_capture_to_full(&mut full, self.take_output_capture());
+                    if !self.heap.conditions.pending_warnings.is_empty() {
+                        let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
+                        save_last_warning(&mut self.heap, &mut self.interner, &pending);
+                        full.append_warnings(
+                            &pending,
+                            self.heap.warning_limit(),
+                            &mut self.heap.io,
+                        );
+                    }
+                    self.drain_finalizers_into_full(&mut full);
+                    self.heap.limits.memory_cap_tripped = false;
+                    self.heap.limits.node_cap_tripped = false;
+                    full.quit_status = Some(status);
+                    self.last_quit_status = Some(status);
+                    return full;
+                }
                 Err(signal) => {
                     let (signal, source) = self.hold_uncaught(signal);
                     self.report_statement_error(&mut full, &signal, &script.initial);
@@ -1538,6 +1583,9 @@ pub struct FullEval {
     /// GNU-rendered error text when evaluation aborted. Like the output
     /// streams, this buffer belongs to the caller and can outlive Session.
     pub error: Option<String>,
+    /// Exit status requested by `q()` / `quit()`, when evaluation exited via
+    /// clean session termination rather than falling off the end of input.
+    pub quit_status: Option<i32>,
 }
 
 /// Store the flushed warning batch into `baseenv()[["last.warning"]]` as a
@@ -1646,6 +1694,7 @@ fn visit_warning_block(
 pub fn render_eval_error(signal: &RSignal) -> String {
     match signal {
         RSignal::Abort => "execution aborted".to_string(),
+        RSignal::Quit(_) => "session quit".to_string(),
         RSignal::Error(error) if let Some((_, message)) = error.stack_overflow() => {
             message.to_string()
         }

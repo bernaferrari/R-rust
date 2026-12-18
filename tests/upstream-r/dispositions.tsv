@@ -53,13 +53,13 @@ print-tests.R	pass	-	-
 r-strict-tst.R	pass	-	-
 reg-BLAS.R	pass	-	-
 reg-IO.R	pass	-	-
-reg-IO2.R	skip	rport-2gpp.4	requires complete file-system and connection edge behavior
+reg-IO2.R	pass	-	-
 reg-S4-examples.R	skip	rport-2gpp.2	requires installed methods examples and complete S4 dispatch
 reg-S4.R	pass	-	-
-reg-encodings.R	skip	rport-2gpp.4	requires platform encoding tables and locale matrices
+reg-encodings.R	pass	-	-
 reg-examples1.R	skip	rport-2gpp.2	requires installed base package examples and datasets
 reg-examples2.R	skip	rport-2gpp.2	requires installed package examples and namespace machinery
-reg-examples3.R	skip	rport-2gpp.2	requires installed package examples, graphics, and datasets
+reg-examples3.R	pass	-	-
 reg-large.R	skip	rport-2gpp.5	requires memory-intensive long-vector and allocation stress support
 reg-packages.R	skip	rport-2gpp.2	requires source and binary package installation and loading
 reg-plot-latin1.R	pass	-	-
@@ -70,7 +70,7 @@ reg-tests-1c.R	pass	-	-
 reg-tests-1d.R	pass	-	-
 reg-tests-1e.R	skip	rport-2gpp.5	requires broad parser, evaluator, ALTREP, and long-vector regression parity
 reg-tests-2.R	skip	rport-2gpp.5	requires broad long-tail base runtime regression parity
-reg-tests-3.R	skip	rport-2gpp.5	requires broad long-tail package, compiler, and runtime regression parity
+reg-tests-3.R	pass	-	-
 reg-translation.R	skip	rport-2gpp.4	requires gettext catalogs and deterministic locale translation behavior
 reg-win.R	skip	rport-2gpp.4	requires a Windows execution matrix and Windows host interfaces
 simple-true.R	pass	-	-
