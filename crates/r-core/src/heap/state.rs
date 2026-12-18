@@ -462,9 +462,20 @@ impl ConsoleStream {
     }
 }
 
+/// Live byte cursor backing `stdin()` while executing a script file, so
+/// inline `readLines(n = ...)` calls consume the immediately following lines
+/// from the script stream before parsing resumes — matching GNU `Rscript`.
+#[derive(Debug, Default)]
+pub struct ScriptStdin {
+    pub bytes: Vec<u8>,
+    pub cursor: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct IoState {
     pub(super) console_stream: ConsoleStream,
+    /// Active script byte stream when executing a file via `eval_full_bytes`.
+    pub script_stdin: Option<ScriptStdin>,
     /// The process umask shadow GNU's Sys.umask mutates — applied
     /// explicitly at file/dir creation since the test harness shares the
     /// real process mask.

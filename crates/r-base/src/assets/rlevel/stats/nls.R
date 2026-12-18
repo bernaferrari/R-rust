@@ -143,6 +143,8 @@ nls <- function(formula, data, start, control = list(), trace = FALSE,
     if (trace) trace_line()
     fac <- 1
     converged <- FALSE
+    stop_code <- 0L
+    stop_msg <- "converged"
     iter <- 0L
     for (iter in seq_len(ctrl$maxiter)) {
         convNew <- conv_crit()
@@ -170,16 +172,29 @@ nls <- function(formula, data, start, control = list(), trace = FALSE,
         }
         if (!accepted) {
             assign_pars(old_vals)
-            stop(sprintf("step factor %g reduced below 'minFactor' of %g", fac, ctrl$minFactor))
+            stop_code <- 2L
+            stop_msg <- sprintf("step factor %g reduced below 'minFactor' of %g", fac, ctrl$minFactor)
+            if (isTRUE(ctrl$warnOnly)) {
+                warning(stop_msg)
+                break
+            }
+            stop(stop_msg)
         }
         if (trace) trace_line()
     }
-    if (!converged) {
+    if (!converged && stop_code == 0L) {
         convNew <- conv_crit()
         if (is.finite(convNew) && convNew <= ctrl$tol) converged <- TRUE
     }
-    if (!converged)
-        stop(sprintf("number of iterations exceeded maximum of %d", ctrl$maxiter))
+    if (!converged && stop_code == 0L) {
+        stop_code <- 1L
+        stop_msg <- sprintf("number of iterations exceeded maximum of %d", ctrl$maxiter)
+        if (isTRUE(ctrl$warnOnly)) {
+            warning(stop_msg)
+        } else {
+            stop(stop_msg)
+        }
+    }
 
     names(vals) <- theta
     all_pars <- if (algorithm == "plinear") c(vals, c(.lin = state$lin)) else vals
@@ -212,10 +227,11 @@ nls <- function(formula, data, start, control = list(), trace = FALSE,
                    coefficients = all_pars,
                    data = substitute(data),
                    weights = if (missing(weights)) NULL else wts,
-                   convInfo = list(isConv = TRUE, finIter = iter - 1L, finTol = conv_crit()),
+                   convInfo = list(isConv = converged, finIter = iter - 1L, finTol = conv_crit(),
+                                   stopCode = stop_code, stopMessage = stop_msg),
                    control = ctrl,
                    call = match.call(),
-                   conv = TRUE),
+                   conv = converged),
               class = "nls")
 }
 coef.nls <- function(object, ...) object$coefficients

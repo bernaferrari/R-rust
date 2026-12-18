@@ -1,8 +1,8 @@
 {
   "curatedFixtures": 1309,
   "wholeDrivers": 70,
-  "expectedPass": 45,
+  "expectedPass": 46,
   "expectedFailures": 0,
-  "skipped": 25,
+  "skipped": 24,
   "packagesWithProbes": 11
 }

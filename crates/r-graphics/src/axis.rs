@@ -144,6 +144,13 @@ pub(crate) fn label_strings(
                     .next()
             })
             .collect(),
+        Some(RObject::Expression(items)) => items
+            .iter()
+            .map(|item| Some(r_core::print::deparse(heap, interner, *item)))
+            .collect(),
+        Some(RObject::Language { .. } | RObject::Symbol { .. }) => {
+            vec![Some(r_core::print::deparse(heap, interner, value))]
+        }
         _ if value == ValueId::NIL => Vec::new(),
         _ => {
             return Err(condition("invalid type for axis labels".to_string()));

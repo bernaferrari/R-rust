@@ -1521,6 +1521,246 @@ impl Session {
         }
         full
     }
+
+    /// Evaluate a raw script byte stream matching GNU `Rscript`: when the file
+    /// contains non-UTF-8 inline data (such as Latin-1 lines read by
+    /// `readLines(n = ...)`) or reads inline from `stdin()`, parse one
+    /// complete top-level chunk at a time while exposing the live byte cursor
+    /// to `stdin()`. Plain UTF-8 scripts without inline stdin reads delegate
+    /// directly to `eval_full`.
+    pub fn eval_full_bytes(&mut self, bytes: &[u8]) -> FullEval {
+        if let Ok(source) = std::str::from_utf8(bytes)
+            && !source.contains("readLines()")
+            && !source.contains("readLines(n")
+            && !source.contains("readLines(stdin")
+        {
+            return self.eval_full(source);
+        }
+        let previous = self
+            .heap
+            .io
+            .script_stdin
+            .replace(r_core::heap::ScriptStdin {
+                bytes: bytes.to_vec(),
+                cursor: 0,
+            });
+        let full = self.eval_full_bytes_streaming();
+        self.heap.io.script_stdin = previous;
+        full
+    }
+
+    fn eval_full_bytes_streaming(&mut self) -> FullEval {
+        self.heap.io.output_bytes_emitted = 0;
+        self.heap.io.output_capture_truncated = false;
+        let mut full = FullEval {
+            stderr_ranges: self.heap.io.message_ranges.as_ref().map(|_| Vec::new()),
+            ..FullEval::default()
+        };
+        while let Some((start, total_len)) = self
+            .heap
+            .io
+            .script_stdin
+            .as_ref()
+            .map(|s| (s.cursor, s.bytes.len()))
+        {
+            if start >= total_len {
+                break;
+            }
+            let mut end = start;
+            let parsed_exprs = loop {
+                end = match self
+                    .heap
+                    .io
+                    .script_stdin
+                    .as_ref()
+                    .and_then(|s| s.bytes[end..].iter().position(|&b| b == b'\n'))
+                {
+                    Some(offset) => end + offset + 1,
+                    None => total_len,
+                };
+                let chunk_bytes = self
+                    .heap
+                    .io
+                    .script_stdin
+                    .as_ref()
+                    .map(|s| s.bytes[start..end].to_vec())
+                    .unwrap_or_default();
+                let chunk_text = match String::from_utf8(chunk_bytes) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        if self.heap.io.native_encoding != r_core::locale::NativeEncoding::Utf8 {
+                            err.into_bytes().into_iter().map(char::from).collect()
+                        } else {
+                            let parse_err =
+                                ParseError("unexpected invalid token".to_string(), None);
+                            full.append_diagnostic(
+                                &self.render_parse_error(&parse_err).text,
+                                &mut self.heap.io,
+                            );
+                            full.error = Some(parse_err.0);
+                            return full;
+                        }
+                    }
+                };
+                match parse_native_expressions(&chunk_text, &mut self.heap, &mut self.interner) {
+                    Ok(exprs) => break exprs,
+                    Err(error) if error.is_incomplete() && end < total_len => continue,
+                    Err(error) => {
+                        full.append_diagnostic(
+                            &self.render_parse_error(&error).text,
+                            &mut self.heap.io,
+                        );
+                        self.heap.limits.memory_cap_tripped = false;
+                        self.heap.limits.node_cap_tripped = false;
+                        full.error = Some(error.0);
+                        return full;
+                    }
+                }
+            };
+            if let Some(stdin) = self.heap.io.script_stdin.as_mut() {
+                stdin.cursor = end;
+            }
+            if parsed_exprs.is_empty() {
+                continue;
+            }
+            let mut pending = parsed_exprs;
+            let roots = self.heap.eval.eval_roots.frame();
+            for &expr in &pending {
+                roots.protect(expr);
+            }
+            for expr_index in 0..pending.len() {
+                let expr = pending[expr_index];
+                if !self.heap.conditions.parse_warning_schedule.is_empty() {
+                    let mut remaining = Vec::new();
+                    for (idx, message) in
+                        std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
+                    {
+                        if idx == expr_index {
+                            self.heap.defer_warning((message, None));
+                        } else {
+                            remaining.push((idx, message));
+                        }
+                    }
+                    self.heap.conditions.parse_warning_schedule = remaining;
+                }
+                match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
+                    Ok(value) => {
+                        let visible = self.heap.eval.visible;
+                        let retired = std::mem::replace(&mut pending[expr_index], ValueId::NIL);
+                        roots.retire(expr_index, retired);
+                        if let Err(text) = self.boundary_maintenance(value, &pending) {
+                            append_capture_to_full(&mut full, self.take_output_capture());
+                            self.drain_finalizers_into_full(&mut full);
+                            self.heap.limits.memory_cap_tripped = false;
+                            self.heap.limits.node_cap_tripped = false;
+                            let line = format!("Error: {text}\n");
+                            full.append_diagnostic(&line, &mut self.heap.io);
+                            full.error = Some(text);
+                            return full;
+                        }
+                        self.heap.set_last_value(&mut self.interner, value);
+                        let print_signal = if visible {
+                            self.auto_print_value(value).err()
+                        } else {
+                            None
+                        };
+                        if let Some(signal) = print_signal {
+                            let (signal, _source) = self.hold_uncaught(signal);
+                            let composed =
+                                self.report_statement_error(&mut full, &signal, &pending);
+                            if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
+                                && let Some(quit_status) =
+                                    self.run_error_option_handler(&mut full, &pending)
+                            {
+                                if let Some(status) = quit_status {
+                                    full.quit_status = Some(status);
+                                    self.last_quit_status = Some(status);
+                                    return full;
+                                }
+                                continue;
+                            }
+                            if self.catch_script_errors_enabled() {
+                                continue;
+                            }
+                            full.error = Some(composed.text.into_owned());
+                            return full;
+                        }
+                        append_capture_to_full(&mut full, self.take_output_capture());
+                        if !self.heap.conditions.pending_warnings.is_empty() {
+                            let pending_warn =
+                                std::mem::take(&mut self.heap.conditions.pending_warnings);
+                            save_last_warning(&mut self.heap, &mut self.interner, &pending_warn);
+                            full.append_warnings(
+                                &pending_warn,
+                                self.heap.warning_limit(),
+                                &mut self.heap.io,
+                            );
+                        }
+                        self.drain_finalizers_into_full(&mut full);
+                        self.run_task_callbacks(expr, value, true, visible);
+                        append_capture_to_full(&mut full, self.take_output_capture());
+                        full.value = Some(value);
+                        full.visible = visible;
+                    }
+                    Err(RSignal::Quit(status)) => {
+                        let _ = self.boundary_maintenance(ValueId::NIL, &pending);
+                        append_capture_to_full(&mut full, self.take_output_capture());
+                        if !self.heap.conditions.pending_warnings.is_empty() {
+                            let pending_warn =
+                                std::mem::take(&mut self.heap.conditions.pending_warnings);
+                            save_last_warning(&mut self.heap, &mut self.interner, &pending_warn);
+                            full.append_warnings(
+                                &pending_warn,
+                                self.heap.warning_limit(),
+                                &mut self.heap.io,
+                            );
+                        }
+                        self.drain_finalizers_into_full(&mut full);
+                        self.heap.limits.memory_cap_tripped = false;
+                        self.heap.limits.node_cap_tripped = false;
+                        full.quit_status = Some(status);
+                        self.last_quit_status = Some(status);
+                        return full;
+                    }
+                    Err(signal) => {
+                        let (signal, source) = self.hold_uncaught(signal);
+                        self.report_statement_error(&mut full, &signal, &pending);
+                        if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
+                            && let Some(quit_status) =
+                                self.run_error_option_handler(&mut full, &pending)
+                        {
+                            if let Some(status) = quit_status {
+                                full.quit_status = Some(status);
+                                self.last_quit_status = Some(status);
+                                return full;
+                            }
+                            continue;
+                        }
+                        if self.catch_script_errors_enabled() {
+                            continue;
+                        }
+                        let text = project_signal(&mut self.heap, signal, source)
+                            .text
+                            .into_owned();
+                        self.heap.limits.memory_cap_tripped = false;
+                        self.heap.limits.node_cap_tripped = false;
+                        full.error = Some(text);
+                        return full;
+                    }
+                }
+            }
+        }
+        if self.heap.io.output_capture_truncated {
+            let marker = "\n[captured console output truncated by runtime limit]";
+            self.heap.io.stream_fragment(false, marker.as_bytes());
+            full.stdout.push_str(marker);
+            full.stdout_bytes.extend_from_slice(marker.as_bytes());
+            full.output.push_str(marker);
+            full.output_bytes.extend_from_slice(marker.as_bytes());
+            full.emission_output.push_str(marker);
+        }
+        full
+    }
 }
 
 struct OutputCapture {
@@ -7146,8 +7386,71 @@ sm <- summary(fm1)
 stopifnot(inherits(sm, "summary.nls"),
           identical(rownames(sm$coefficients), c("Asym", "lrc")),
           all(is.finite(sm$coefficients)))
+Chick.1 <- ChickWeight[ChickWeight$Chick == 1, ]
+fm_logis <- nls(weight ~ SSlogis(Time, Asym, xmid, scal), data = Chick.1)
+warned <- FALSE
+fm_warn <- withCallingHandlers(
+    update(fm_logis, control = nls.control(tol = 1e-9, warnOnly = TRUE)),
+    warning = function(w) { warned <<- TRUE; invokeRestart("muffleWarning") }
+)
+stopifnot(inherits(fm_warn, "nls"), warned, !fm_warn$convInfo$isConv)
 "#,
             )
-            .expect("nls plinear, selfStart, and summary.nls Rmat regression");
+            .expect("nls plinear, selfStart, summary.nls Rmat, and warnOnly regression");
+    }
+
+    #[test]
+    fn constr_optim_barrier_gradient_and_axis_expression_labels_regression() {
+        Session::new()
+            .eval_script(
+                r#"
+fr <- function(x) {
+    x1 <- x[1]
+    x2 <- x[2]
+    100 * (x2 - x1 * x1)^2 + (1 - x1)^2
+}
+grr <- function(x) {
+    x1 <- x[1]
+    x2 <- x[2]
+    c(-400 * x1 * (x2 - x1 * x1) - 2 * (1 - x1),
+       200 *      (x2 - x1 * x1))
+}
+res <- constrOptim(c(-1.2, 0.9), fr, grr, ui = rbind(c(-1, 0), c(0, -1)), ci = c(-1, -1))
+stopifnot(identical(res$convergence, 0L),
+          all(abs(res$par - c(1, 1)) < 1e-3),
+          res$value < 1e-5)
+
+plot(0:5, 0:5, type = "n", axes = FALSE)
+axis(2, at = c(2.5, 5), labels = expression(frac(phi[1], 2), phi[1]), pos = 0, las = 1)
+axis(1, at = 1, labels = quote(alpha + beta))
+"#,
+            )
+            .expect("constrOptim analytic barrier gradient and axis plotmath labels regression");
+    }
+
+    #[test]
+    fn readlines_preserves_raw_bytes_and_inline_script_stdin() {
+        let mut session = Session::new();
+        let mut script = Vec::new();
+        script.extend_from_slice(b"inp <- readLines(n = 2)\n");
+        script.extend_from_slice(b"caf\xe9\n");
+        script.extend_from_slice(b"\xe9\xe8\n");
+        script.extend_from_slice(
+            b"stopifnot(identical(charToRaw(inp[1]), as.raw(c(0x63, 0x61, 0x66, 0xe9))),\n",
+        );
+        script
+            .extend_from_slice(b"          identical(charToRaw(inp[2]), as.raw(c(0xe9, 0xe8))))\n");
+        script.extend_from_slice(b"tf <- tempfile()\nwriteBin(as.raw(c(0xe9, 0x0a)), tf)\n");
+        script.extend_from_slice(b"from_file <- readLines(tf, encoding = \"latin1\")\n");
+        script.extend_from_slice(b"stopifnot(identical(charToRaw(from_file), as.raw(0xe9)),\n");
+        script.extend_from_slice(
+            b"          identical(Encoding(from_file), \"latin1\"))\nunlink(tf)\n",
+        );
+        let full = session.eval_full_bytes(&script);
+        assert!(
+            full.error.is_none(),
+            "expected raw-byte readLines and inline script stdin to succeed: {:?}",
+            full.error
+        );
     }
 }

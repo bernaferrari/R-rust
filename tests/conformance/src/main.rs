@@ -14,7 +14,7 @@ fn main() {
         }
     };
 
-    let code = match fs::read_to_string(&path) {
+    let code = match fs::read(&path) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("failed to read case file {}: {}", path.display(), err);
@@ -26,10 +26,11 @@ fn main() {
     // the rport-c2v5f.11 runtime cutover. The conformance harness captures
     // Rscript with stdout and stderr redirected into one file, so emit the
     // session's chronological transcript rather than discarding stdout when
-    // a later expression raises. eval_full preserves exactly that ordering.
+    // a later expression raises. eval_full_bytes preserves both that ordering
+    // and raw-byte inline stdin streams (e.g. utf8-regex.R).
     let mut session = r_runtime::value::session::Session::new();
     session.enable_host_process_capabilities();
-    let full = session.eval_full(&code);
+    let full = session.eval_full_bytes(&code);
     let failed = full.error.is_some();
     // Rscript's redirected transcript is a byte stream, not a Unicode
     // string. The byte lane preserves invalid native bytes in their exact

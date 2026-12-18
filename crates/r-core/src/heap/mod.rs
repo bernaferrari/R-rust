@@ -16,7 +16,7 @@ mod state;
 mod storage;
 pub use state::{
     Arena, ConditionState, EvalState, IoState, OutputDiversion, PackageState, ResourceLimits,
-    SessionClock, SinkOwnership, StatsFortranCommon, TaskCallbackEntry,
+    ScriptStdin, SessionClock, SinkOwnership, StatsFortranCommon, TaskCallbackEntry,
 };
 pub(crate) use storage::spare;
 

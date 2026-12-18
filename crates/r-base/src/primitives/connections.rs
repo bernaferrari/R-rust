@@ -753,18 +753,43 @@ pub fn readlines_primitive(
     };
     let ok = flag(slots[2], true, "invalid 'ok' argument")?;
     let warn_incomplete = flag(slots[3], true, "invalid 'warn' argument")?;
-    if let Some(enc) = slots[4]
-        && !matches!(heap.object(enc), Some(RObject::String(v)) if v.len()==1)
-    {
-        return Err(EvalError::TypeError("invalid 'encoding' value").into());
-    }
+    let enc_mark = if let Some(enc) = slots[4] {
+        let Some(RObject::String(v)) = heap.object(enc) else {
+            return Err(EvalError::TypeError("invalid 'encoding' value").into());
+        };
+        if v.len() != 1 {
+            return Err(EvalError::TypeError("invalid 'encoding' value").into());
+        }
+        match interner.string_text(v[0]) {
+            "UTF-8" => r_core::intern::EncMark::Utf8,
+            "latin1" => r_core::intern::EncMark::Latin1,
+            "bytes" => r_core::intern::EncMark::Bytes,
+            _ => r_core::intern::EncMark::Unknown,
+        }
+    } else {
+        r_core::intern::EncMark::Unknown
+    };
     let skip_nul = flag(slots[5], false, "invalid 'skipNul' argument")?;
     let description = with_conn(heap, con_arg, |state| state.description.clone())
         .or_else(|| string_operand(heap, interner, con_arg));
-    let content = if connection_index(heap, con_arg) == Some(0) {
-        // Batch stdin is at EOF exactly as GNU's non-interactive terminal
-        // connection — no bytes, hence character(0) after line splitting.
-        String::new()
+    let content: Vec<u8> = if connection_index(heap, con_arg) == Some(0) {
+        if let Some(stdin) = heap.io.script_stdin.as_mut() {
+            let rest = &stdin.bytes[stdin.cursor.min(stdin.bytes.len())..];
+            let count = match n_limit {
+                Some(n) => text_line_records(rest)
+                    .take(n)
+                    .map(|(_, consumed)| consumed)
+                    .sum(),
+                None => rest.len(),
+            };
+            let chunk = rest[..count].to_vec();
+            stdin.cursor += count;
+            chunk
+        } else {
+            // Batch stdin with no attached script stream is at EOF exactly as
+            // GNU's non-interactive terminal connection — character(0).
+            Vec::new()
+        }
     } else if is_connection(heap, con_arg) {
         if with_conn(heap, con_arg, |s| !s.open && s.kind == ConnKind::File) == Some(true) {
             open_connection(heap, interner, con_arg, "r".to_string(), caller_env)?;
@@ -783,7 +808,7 @@ pub fn readlines_primitive(
             return Err(EvalError::TypeError("invalid connection").into());
         }
         state.begin_read();
-        let mut text = String::new();
+        let mut buf: Vec<u8> = Vec::new();
         let mut pb_taken = 0usize;
         while !state.pushback.is_empty() {
             if let Some(lim) = n_limit
@@ -793,18 +818,19 @@ pub fn readlines_primitive(
             }
             if let Some(line) = state.pushback.pop() {
                 let extra = line.len().saturating_add(1);
-                heap.check_allocation(text.len().saturating_add(extra), 1)?;
-                text.try_reserve_exact(extra)
+                heap.check_allocation(buf.len().saturating_add(extra), 1)?;
+                buf.try_reserve_exact(extra)
                     .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-                text.push_str(&line);
-                text.push('\n');
+                buf.extend_from_slice(line.as_bytes());
+                buf.push(b'\n');
                 pb_taken += 1;
             }
         }
         let remaining = n_limit.map(|n| n.saturating_sub(pb_taken));
         if remaining != Some(0) {
             if let Some(prefix) = state.take_scan_prefix() {
-                text.push(prefix);
+                let mut tmp = [0u8; 4];
+                buf.extend_from_slice(prefix.encode_utf8(&mut tmp).as_bytes());
             }
             let window = state.window(heap, remaining.map_or(Request::All, Request::Lines))?;
             let rest = state.remaining(&window);
@@ -816,28 +842,16 @@ pub fn readlines_primitive(
                 None => rest.len(),
             };
             let bytes = &rest[..count];
-            let bound = bytes
-                .utf8_chunks()
-                .try_fold(0usize, |n, part| {
-                    n.checked_add(part.valid().len())
-                        .and_then(|n| n.checked_add(3 * usize::from(!part.invalid().is_empty())))
-                })
-                .ok_or(EvalError::TypeError("allocation is too large"))?;
-            heap.check_allocation(text.len().saturating_add(bound), 1)?;
-            text.try_reserve_exact(bound)
+            heap.check_allocation(buf.len().saturating_add(bytes.len()), 1)?;
+            buf.try_reserve_exact(bytes.len())
                 .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-            for part in bytes.utf8_chunks() {
-                text.push_str(part.valid());
-                if !part.invalid().is_empty() {
-                    text.push(char::REPLACEMENT_CHARACTER);
-                }
-            }
+            buf.extend_from_slice(bytes);
             let start = state.cursor;
             state.cursor += count;
             let end = state.input_len(heap)?;
             state.finish_text_read(start, end);
         }
-        text
+        buf
     } else {
         let path = string_operand(heap, interner, con_arg).ok_or(EvalError::TypeError(
             "readLines connection must be a filename",
@@ -846,11 +860,10 @@ pub fn readlines_primitive(
         let (source, plain) =
             FileInput::open_reporting(heap, interner, caller_env, &path, &path, "r", "file")?;
         let window = source.window(heap, 0, n_limit.map_or(Request::All, Request::Lines))?;
-        let bytes = window.map_or(plain, |w| w.bytes);
-        String::from_utf8(bytes).map_err(|_| EvalError::TypeError("readLines: cannot open file"))?
+        window.map_or(plain, |w| w.bytes)
     };
     let _content = heap.reserve_workspace(content.capacity())?;
-    let count = text_line_records(content.as_bytes())
+    let count = text_line_records(&content)
         .take(n_limit.unwrap_or(usize::MAX))
         .count();
     heap.check_allocation(count, size_of::<r_core::intern::InternedStr>())?;
@@ -859,17 +872,13 @@ pub fn readlines_primitive(
     lines
         .try_reserve_exact(count)
         .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-    for (index, (bytes, consumed)) in text_line_records(content.as_bytes())
-        .take(count)
-        .enumerate()
-    {
+    for (index, (bytes, consumed)) in text_line_records(&content).take(count).enumerate() {
         incomplete = bytes.len() == consumed;
-        let line = std::str::from_utf8(bytes).expect("line boundaries are ASCII");
-        let mut stripped;
+        let mut stripped: Vec<u8>;
         let _scratch;
-        let text = match line.split_once('\0') {
-            None => line,
-            Some((prefix, _)) if !skip_nul => {
+        let line_bytes: &[u8] = match bytes.iter().position(|&b| b == 0) {
+            None => bytes,
+            Some(pos) if !skip_nul => {
                 if warn_incomplete {
                     signal_warning(
                         heap,
@@ -878,27 +887,29 @@ pub fn readlines_primitive(
                         caller_env,
                     )?;
                 }
-                prefix
+                &bytes[..pos]
             }
             Some(_) => {
-                _scratch = heap.reserve_workspace(line.len())?;
-                stripped = String::new();
+                _scratch = heap.reserve_workspace(bytes.len())?;
+                stripped = Vec::new();
                 stripped
-                    .try_reserve_exact(line.len())
+                    .try_reserve_exact(bytes.len())
                     .map_err(|_| EvalError::TypeError("allocation is too large"))?;
-                stripped.extend(line.chars().filter(|&c| c != '\0'));
+                stripped.extend(bytes.iter().copied().filter(|&b| b != 0));
                 &stripped
             }
         };
         // GNU do_readLines tests the first returned record of each call
         // after skipNul filtering, even when the connection is midstream.
-        let text = if index == 0 && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8
-        {
-            text.strip_prefix('\u{feff}').unwrap_or(text)
-        } else {
-            text
-        };
-        lines.push(interner.intern_string(text));
+        let line_bytes =
+            if index == 0 && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8 {
+                line_bytes
+                    .strip_prefix(&[0xEF, 0xBB, 0xBF])
+                    .unwrap_or(line_bytes)
+            } else {
+                line_bytes
+            };
+        lines.push(interner.intern_bytes_marked(line_bytes, enc_mark));
     }
     if warn_incomplete && incomplete {
         let where_ = description.unwrap_or_default();
