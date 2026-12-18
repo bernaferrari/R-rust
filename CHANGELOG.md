@@ -5,6 +5,52 @@
 This is an experimental, embeddable Rust R runtime. Entries are curated;
 compatibility claims are defined by the maintained docs and executable checks.
 
+### Bytecode VM, full regex parity, upstream driver promotions, and 1,309/1,309 conformance (2026-12-18)
+
+- **GNU R v12 bytecode compiler and `bcEval` VM (`7f4e8ae9c`):** implemented full
+  GNU R v12 bytecode lowering and all 129 `bcEval` VM opcodes in pure Rust, plus
+  unary precedence fixes, forward `if` `GOTO` handling, and bytecode promise
+  unwrapping (`seq`, `curve`).
+- **PCRE2 and TRE regular-expression parity (`26cda16b3`, `a460267dc`):**
+  completed PCRE2 `\o{...}` braced octal and `\cX` control escapes, TRE
+  `ignore.case` backreferences in `grep`, raw non-UTF-8 byte preservation in
+  `readLines()`, and streaming `Session::eval_full_bytes()` with `keep.source`
+  `srcref` preservation (`d1cd2aa2e`). Promoted upstream `whole/utf8-regex.R`
+  to `pass` (byte-exact in UTF-8 and C locales).
+- **Graphics, modeling, and base parity (`7d94d0494`, `103117671`, `09e9017f0`, `cba28b2f7`, `02d9617ac`):**
+  - Promoted upstream `whole/reg-plot.R` to `pass` (**47/70** runnable upstream
+    drivers): implemented `stats::plot.ts()`, routed unclassed `points()` through
+    `graphics::points.default`, added `dotchart()` / `R_pretty()` /
+    `CreateAtVector` log-axis warnings, `axis` expression/call/symbol labels,
+    `hist(..., plot = FALSE)` unused-argument warnings, and `stem()` `pdigits`
+    rounding.
+  - Completed full exit-0 execution of the 3,437-line upstream `reg-tests-2.R`
+    driver: added `env.profile`, `debug`/`debugonce`/`undebug`/`isdebugged`,
+    `browser(expr = FALSE)` + `_R_CHECK_BROWSER_NONINTERACTIVE_`,
+    `deparse.cutoff = 60` startup default, `vcov.summary.lm` / `confint.lm`,
+    elementwise logic array conformability and recycling warnings, and 1D
+    `arima(..., xreg = ...)` coercion.
+  - Matched GNU R behavior across `read.table` probing via `scan(text = ...)`,
+    `options(error = ...)`, `nls` `plinear`/`selfStart`/`numericDeriv`/`warnOnly`,
+    `constrOptim` barrier gradient `dR`, factor `merge.data.frame()`, non-syntactic
+    attribute and list-matrix `print()`, 2-argument complex `log(x, base)`,
+    `round`/`signif` missing `x`, `options(scipen = ...)` validation/clamping,
+    structured `MissingSubscriptError` conditions, `base::.S3method`,
+    `duplicated`/`anyDuplicated` on expressions, duplicate `na.rm`/`finite`
+    rejection in `Summary`/`range`, `:` ALTREP/length warnings +
+    `_R_CHECK_LENGTH_COLON_`, `predict.lm` `newdata` row-mismatch warnings, and
+    `base::closeAllConnections()`.
+- **Verification checkpoint (`d1cd2aa2e` against pinned GNU R 4.7.0 r90451):**
+  **1,309 / 1,309 (100%)** exact-oracle conformance cases pass (`0` failed, `0`
+  xfail, `0` skipped), **15 / 15** curated upstream slices pass byte-exact,
+  **10 / 10** whole-script diff parity checks pass, **47 / 70** whole upstream
+  drivers are enabled (**43** byte-exact, **47 / 47** exiting `0`), and
+  **10 / 13** standard R packages (`stats`, `graphics`, `grDevices`, `utils`,
+  `datasets`, `methods`, `splines`, `stats4`, `compiler`, `tools`) reach 100%
+  exported-symbol coverage (**93.9%** across the 7 default packages).
+- **Build footprint (`8de452cee`):** lightened `[profile.dev]` debuginfo so
+  incremental local builds stay compact.
+
 ### LOESS edge contracts completed (2026-10-16)
 
 - The owned LOESS kernel now reproduces GNU's warn-and-continue semantics

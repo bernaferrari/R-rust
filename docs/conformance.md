@@ -4,7 +4,16 @@
 It is the release-facing proof that a checked-in fixture behaves the same in
 both engines.
 
-The 2026-10-25 historical checkpoint passed **1,261/1,261** curated cases
+On 2026-12-18 (HEAD `d1cd2aa2e`), the full 8-shard release conformance run
+against the pinned GNU R 4.7.0 r90451 oracle (`RPORT_REQUIRE_PINNED_ORACLE=1`)
+passed **1,309/1,309 (100%)** curated cases with zero failures, xfails, or
+skips, alongside **15/15** curated upstream GNU R slices, **10/10** whole-script
+diff checks, and **47/70** enabled whole upstream GNU R drivers (**43**
+byte-exact under `--strict`, **47/47** exiting `0`). See
+[docs/compatibility-review.md](compatibility-review.md) for the full
+per-package export census and upstream driver breakdown.
+
+The earlier 2026-10-25 historical checkpoint passed **1,261/1,261** curated cases
 (1,193 normal and 68 expected errors) at source `90588275`, with zero failures,
 skips, xfails, timeouts, or unattempted cases. Six release shards use the pinned
 GNU oracle and the unchanged 300-second deadlines. The

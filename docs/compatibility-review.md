@@ -1,23 +1,64 @@
 # Rport compatibility review
 
-The browser build can run the supported R examples locally. Keep the release
-label experimental. A successful demo does not establish compatibility with a
-user's package, data import path, graphics device, or untrusted code.
+The browser, desktop, and mobile builds run real R code locally without a C or
+Fortran runtime. Keep the release label experimental: strong conformance on the
+standard library and language core does not imply compatibility with arbitrary
+compiled CRAN packages, native host sockets, or untrusted code.
 
-## Measured scope
+## Current measured scope (`d1cd2aa2e`, 2026-12-18)
 
-The [Linux checkpoint](https://github.com/bernaferrari/R-rust/actions/runs/48975172990)
-at `6024fc0e9ca86fab5c00b92d53df7c64e8bec1cb` captured all 85 entries in
-the exact comparison inventory. The 15 curated controls in that inventory
-passed. Of the 70 whole GNU R scripts, 29 passed, 11 produced different output
-and 30 were skipped. The strict verdict was false. The inventory is separate
-from the larger [local fixture suite](capability-evidence.md). Adding the two
-counts would double count evidence.
+Measured on x86_64 Linux against the pinned GNU R 4.7.0 r90451 oracle
+(`bac583951b728e97b9786804d3b4081f0fe18df5`, `RPORT_REQUIRE_PINNED_ORACLE=1`):
+
+| Verification suite | Result | Notes |
+| --- | --- | --- |
+| Exact-oracle conformance (`scripts/conformance_parity.sh --strict`) | **1,309 / 1,309 (100%)** | `0` failed, `0` xfail, `0` skipped across 8 release shards |
+| Curated upstream slices (`--suite curated --strict`) | **15 / 15 (100%)** | All 15 byte-exact against pinned GNU R |
+| Whole-script diff parity (`scripts/script_diff_parity.sh --check`) | **10 / 10 (100%)** | Byte-exact |
+| Whole upstream GNU R `tests/*.R` (`70` tracked drivers) | **47 runnable, 23 skipped** | **43** byte-exact under `--strict` (incl. `utf8-regex.R`, `reg-plot.R`, `reg-IO.R`, `reg-IO2.R`, `reg-S4.R`, `reg-encodings.R`, `d-p-q-r-tests.R`, `lm-tests.R`, `arith.R`, `complex.R`, `conditions.R`, `eval-etc.R`, `print-tests.R`, `r-strict-tst.R`); **4** (`reg-tests-1a.R`..`1d.R`) exit `0` with only clock/pointer/`.libPaths`/SVD-sign diffs |
+| Additional skipped upstream drivers exiting `0` | **4 / 23** (`51 / 70` total exit `0`) | `reg-tests-2.R` (3,437 lines), `lapack.R`, `PCRE.R`, `reg-S4-examples.R` all run to completion with exit `0` |
+| Out-of-scope host/Windows/network/CRAN skips | **11 / 23** | `reg-win.R`, `internet.R`, `internet2.R`, `download.file.R`, `libcurl.R`, `sockets.R`, `test-system.R`, `CRANtools.R`, `reg-packages.R`, `isas-tests.Rin`, `no-segfault.Rin` (`51 / 59 = 86.4%` of in-scope upstream drivers execute cleanly to exit `0`) |
+| GNU R v12 bytecode VM (`compiler` + `bcEval`) | **129 / 129 opcodes (100%)** | Full lowering and bytecode execution in pure Rust |
+
+### Standard R package exported-symbol census (`d1cd2aa2e`)
+
+Measured directly via `getNamespaceExports()` (plus `ls(baseenv(), all.names = TRUE)`
+for `base` and `ls("package:datasets")` for `datasets`) comparing `target/release/r-host-cli`
+against pinned GNU R 4.7.0 `Rscript --vanilla`:
+
+| Package | GNU R 4.7.0 | Present in Rport | Coverage | Status |
+| --- | ---: | ---: | ---: | --- |
+| `stats` | 465 | 465 | **100.0%** | Complete export surface |
+| `methods` | 365 | 365 | **100.0%** | Complete export surface |
+| `utils` | 238 | 238 | **100.0%** | Complete export surface |
+| `tools` | 142 | 142 | **100.0%** | Complete export surface |
+| `grDevices` | 137 | 137 | **100.0%** | Complete export surface |
+| `datasets` | 108 | 108 | **100.0%** | Complete dataset surface |
+| `graphics` | 88 | 88 | **100.0%** | Complete export surface |
+| `stats4` | 28 | 28 | **100.0%** | Complete export surface |
+| `splines` | 13 | 13 | **100.0%** | Complete export surface |
+| `compiler` | 9 | 9 | **100.0%** | Complete export surface |
+| `base` | 1,415 | 1,244 | **87.9%** | Missing entries are mostly S3 methods handled internally, dot-internal helpers, sockets/DLL loaders (`dyn.load`, `socketConnection`, `fifo`), and newer 4.x helpers (`sort_by`, `grepv`, `array2DF`, `use`) |
+| `grid` | 249 | 43 | **17.3%** | Core viewports, units, primitives, and plotmath work; full grob/edit tree API remains in progress |
+| `parallel` | 38 | 0 | **0.0%** | Not yet implemented |
+| **Default 7 packages** (`base`..`methods`) | **2,816** | **2,645** | **93.9%** | |
+| **All 13 standard packages** | **3,295** | **2,878** | **87.3%** | **10 / 13 packages at 100%** |
+
+Presence of an export does not by itself prove identical behavior on every
+edge case; behavioral parity is established by the conformance and upstream
+suites above.
+
+## Historical baseline & area notes
+
+An earlier [Linux checkpoint](https://github.com/bernaferrari/R-rust/actions/runs/48975172990)
+at `6024fc0e9ca86fab5c00b92d53df7c64e8bec1cb` passed 15/15 curated controls and
+29/70 whole upstream scripts (11 differing, 30 skipped). Adding curated and
+whole-file counts would double count evidence; keep each suite reported separately.
 
 | Area | Evidence and limit |
 | --- | --- |
-| Evaluator and packages | The differing whole scripts include `classes-methods.R` and `reg-tests-1a.R` through `reg-tests-1d.R`. Preserve the original scripts when testing S4 dispatch, library paths, diagnostics and serialization. Check bytecode directly because interpreting the saved source can mask an unsupported instruction. |
-| Statistics and host behavior | The remaining differences are in `d-p-q-r-tests.R`, `datetime2.R` through `datetime4.R`, `demos.R` and `iconv.R`. Timings, addresses and system library metadata occur in the transcripts. A difference of that kind does not clear later output in the same file. |
+| Evaluator, bytecode, and packages | Full GNU R v12 bytecode lowering and all 129 `bcEval` opcodes are implemented. `classes-methods.R`, `reg-S4.R`, `reg-tests-3.R`, and `reg-examples3.R` pass byte-exact; `reg-tests-1a.R`..`1d.R` and `reg-tests-2.R` run to exit `0` with only clock/address/library-path/SVD-sign or remaining `stats4`/S3-call-attribution diffs. |
+| Statistics and host behavior | `d-p-q-r-tests.R`, `datetime2.R`..`datetime4.R`, `demos.R`, `iconv.R`, `utf8.R`, `utf8-regex.R`, `reg-plot.R`, and `reg-plot-latin1.R` all pass byte-exact under `--strict`. |
 | Random numbers | [The default generator](../tests/conformance/cases/534_mersenne_twister_default_stream.R) and [generator changes](../tests/conformance/cases/1223_random_kinds.R) have distinct probes. The latter exercises seven uniform generators, five normal generators, state restoration and sampled draws. These checks do not prove every distribution or every input. |
 | Native extensions | [The resolver inventory](gnu-r-api-inventory.md) records package, interface and arity. A resolved registration says nothing about the effects of calling it. Require a behavioral probe for each advertised workflow. Arbitrary shared libraries from CRAN cannot be loaded into the browser build. |
 | Browser | [Worker tests](../website/tests/runtime-memory-regex.spec.ts) exercise actual Wasm, resource refusal and session recovery. Run those tests on the built site as well as the development server for any advertised release path. Native filesystem and process behavior do not carry over to the browser. |

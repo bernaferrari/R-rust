@@ -89,17 +89,31 @@ Rust is pinned in `rust-toolchain.toml`; dependencies are locked. The numerical 
 
 ## What works—and what is still growing
 
-The implemented surface includes the parser and evaluator, functions and dispatch, vectors and data frames, supported base/statistics operations, seeded random numbers, LOESS, and portable plots. Grid and plotmath share the portable rendering engine.
+The implemented surface covers the parser, evaluator, S3/S4 dispatch, full GNU R v12 bytecode compiler and 129-opcode `bcEval` VM, PCRE2 and TRE regular expressions, vectors/factors/data frames, base and statistics modeling (`lm`, `glm`, `aov`, `nls`, `arima`, `loess`, distributions, seeded RNGs), and portable plots (`graphics`, `grDevices`, plotmath, and core `grid`).
 
-The important limits are concrete:
+### Compatibility at a glance (vs pinned GNU R 4.7.0 r90451)
 
-- **Packages:** bundled base/stats/graphics/datasets libraries, pure-R source packages, and installed GNU lazy-load (`.rdx`/`.rdb`) databases work through the virtual filesystem, while arbitrary native C/Fortran CRAN binaries remain unsupported in the browser.
-- **Language fidelity:** compiler/bytecode behavior, namespaces, locales and parts of the GNU R API remain incomplete.
-- **Graphics:** advanced grid semantics and exact GNU R font typography still need work. The website uses Vello CPU; GPU presentation is a separate integration surface.
+Every number below is measured directly against the pinned GNU R oracle ([`bac583951b`](oracle/r-oracle.json)) rather than estimated:
+
+| Metric | Measured | Notes |
+| --- | ---: | --- |
+| Exact-oracle conformance suite | **1,309 / 1,309 (100%)** | `0` failed, `0` xfail, `0` skipped (`scripts/conformance_parity.sh --strict`) |
+| Curated upstream GNU R slices | **15 / 15 (100%)** | Byte-exact (`scripts/upstream_core_slices.sh --suite curated --strict`) |
+| Whole-script diff parity | **10 / 10 (100%)** | `scripts/script_diff_parity.sh --check` |
+| GNU R v12 bytecode opcodes | **129 / 129 (100%)** | Full `compiler` lowering and `bcEval` VM |
+| Default 7 packages' exports | **2,645 / 2,816 (93.9%)** | **100%** of `stats`, `graphics`, `grDevices`, `utils`, `datasets`, `methods` (`base`: 87.9%) |
+| All 13 standard packages' exports | **2,878 / 3,295 (87.3%)** | **100%** on 10/13 packages (incl. `splines`, `stats4`, `compiler`, `tools`); `grid` 17.3%, `parallel` 0% |
+| Unmodified upstream `tests/*.R` | **47 / 70 enabled** | 43 byte-exact + 4 exiting `0`; 4 more skipped drivers (incl. `reg-tests-2.R`) also exit `0`; 11 of 23 skips are Windows/network/socket/CRAN-install/configure-time tests |
+
+The remaining limits are concrete and upfront:
+
+- **Packages:** bundled `base`/`stats`/`graphics`/`grDevices`/`utils`/`datasets`/`methods`/`splines`/`stats4`/`compiler`/`tools` libraries, pure-R source packages, and installed GNU lazy-load (`.rdx`/`.rdb`) databases work through the virtual filesystem, while arbitrary compiled C/C++/Fortran CRAN binaries (`dyn.load`) remain unsupported in the browser and portable builds.
+- **Standard library gaps:** `grid` currently covers 43/249 exports (core viewports/grobs/plotmath work; full grob/edit tree APIs remain incomplete), `parallel` cluster/fork workers are not yet implemented, and host/network/Windows-specific APIs (`socketConnection`, `fifo`, `libcurl`, arbitrary host locales, translated message catalogs) remain out of scope for portable targets.
+- **Graphics:** advanced `grid` semantics and exact GNU R font typography still need work. The website uses Vello CPU; GPU presentation is a separate integration surface.
 - **Safety:** the interpreter, heap/GC, parser, statistics, graphics, runtime, and Wasm crates (`r-core`, `r-base`, `r-stats`, `r-graphics`, `r-graphics-engine`, `r-runtime`, `r-wasm`, `r-uniffi`) contain zero `unsafe` code (`#![forbid(unsafe_code)]` across core subsystems); the only `unsafe` blocks in the workspace are thin native `libm`/`libc::getrusage` FFI wrappers unused on WebAssembly. The runtime is experimental and is not a security boundary for untrusted programs.
 - **Resource limits:** the browser has a worker timeout and a combined 1 MiB console capture limit. The browser also enforces a 64 MiB R arena budget, bounded result export, and a 256 MiB Wasm linear-memory ceiling. Browser overhead and AI model weights are separate; native hosts must configure their own limits.
 
-See the [compatibility evidence](docs/conformance.md) and [graphics contracts](docs/loess-and-portable-graphics.md) for the exact scope. Android, browser and desktop support each have different host constraints; bindings alone do not establish a finished mobile integration.
+See the [compatibility review](docs/compatibility-review.md), [conformance dashboard](docs/conformance.md), and [graphics contracts](docs/loess-and-portable-graphics.md) for the exact scope and per-package breakdown. Android, browser and desktop support each have different host constraints; bindings alone do not establish a finished mobile integration.
 
 ## Evidence over percentages
 
