@@ -163,4 +163,50 @@ mod tests {
         assert!(matches!(heap.object(*first), Some(RObject::Symbol { .. })));
         assert_eq!(first, second);
     }
+
+    #[test]
+    fn prefix_unary_operators_follow_gnu_precedence_in_any_operand_position() {
+        fn sexpr(heap: &Heap, names: &SymbolInterner, id: ValueId) -> String {
+            match heap.object(id) {
+                Some(RObject::Symbol { name, .. }) => names.symbol_name(*name).to_string(),
+                Some(RObject::Real(v)) => format!("{}", v[0]),
+                Some(RObject::Language { car, cdr, .. }) => {
+                    let mut out = format!("({}", sexpr(heap, names, *car));
+                    let mut cur = *cdr;
+                    while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cur) {
+                        out.push(' ');
+                        out.push_str(&sexpr(heap, names, *car));
+                        cur = *cdr;
+                    }
+                    out.push(')');
+                    out
+                }
+                other => panic!("unexpected parsed node: {other:?}"),
+            }
+        }
+
+        let cases = [
+            ("~+-!?x", "(~ (+ (- (! (? x)))))"),
+            ("a + ?b + c", "(+ a (? (+ b c)))"),
+            ("a + ?b ? c", "(? (+ a (? b)) c)"),
+            ("a + ~b & c", "(+ a (~ (& b c)))"),
+            ("a + !b | c", "(| (+ a (! b)) c)"),
+            ("a + !b == c", "(+ a (! (== b c)))"),
+            ("a == !b == c", "(== a (! (== b c)))"),
+            ("2^?a", "(^ 2 (? a))"),
+            ("-\n1", "(- 1)"),
+        ];
+        for (source, expected) in cases {
+            let mut heap = Heap::new();
+            let mut interner = SymbolInterner::new();
+            let parsed = parse_native_expressions(source, &mut heap, &mut interner)
+                .unwrap_or_else(|e| panic!("failed to parse `{source}`: {e:?}"));
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(
+                sexpr(&heap, &interner, parsed[0]),
+                expected,
+                "mismatch for `{source}`"
+            );
+        }
+    }
 }

@@ -77,3 +77,37 @@ fn direct_loop_execution_validates_all_edges_before_assignment() {
     let result = env::lookup_in_frame(&heap, frame, y).unwrap().value;
     assert!(matches!(heap.object(result),Some(RObject::Logical(v)) if v==&[0]));
 }
+
+#[test]
+fn if_branch_setvar_at_pool_index_four_is_not_misread_as_while_loop() {
+    let mut heap = Heap::new();
+    let mut names = SymbolInterner::new();
+    let frame = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+    let x = names.intern_symbol("x");
+    let x_sym = heap.install_symbol_object(x, ValueId::UNBOUND, ValueId::NIL);
+    let init = heap.alloc(RObject::Integer(vec![10]));
+    env::define(&mut heap, frame, x, init).unwrap();
+    let dummy_call = heap.alloc(RObject::Language {
+        car: x_sym,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let one = heap.alloc(RObject::Integer(vec![1]));
+    // Pool places `x_sym` at index 4 (equal to the numeric POP opcode 4).
+    // `if (FALSE) x <- 1; x` emits:
+    //   0: VERSION(12)
+    //   1: LDFALSE(19)
+    //   2: BRIFNOT(3) 2 11
+    //   5: LDCONST(16) 3
+    //   7: SETVAR(22) 4   <-- operand 4 == POP!
+    //   9: GOTO(2) 12     <-- forward jump over LDNULL
+    //  11: LDNULL(17)
+    //  12: POP(4)
+    //  13: GETVAR(20) 4
+    //  15: RETURN(1)
+    let pool = [dummy_call, dummy_call, dummy_call, one, x_sym];
+    let words = [12, 19, 3, 2, 11, 16, 3, 22, 4, 2, 12, 17, 4, 20, 4, 1];
+    let bc = code(&mut heap, &words, &pool);
+    let value = eval_bytecode(&mut heap, &mut names, bc, frame).unwrap();
+    assert!(matches!(heap.object(value), Some(RObject::Integer(v)) if v == &[10]));
+}

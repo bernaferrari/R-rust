@@ -119,7 +119,13 @@ pub(super) fn decode(
                 return Ok(None);
             };
             let test = target(*back)?;
-            if test == 0 || test >= pc {
+            // Forward jumps (including an `if (cond) var <- expr` whose
+            // `SETVAR` operand happens to equal pool index 4 == `POP` right
+            // before `GOTO after_null; LDNULL`) are not while-loop back edges.
+            if test >= pc {
+                return Ok(None);
+            }
+            if test == 0 {
                 return Err(Decode::Invalid);
             }
             let init = match &words[1..test] {

@@ -13,23 +13,14 @@ impl<'h, 'i> Parser<'h, 'i> {
     }
 
     /// Help operator, gram.y's lowest-precedence `%left '?'` tier:
-    /// `?topic` (unary) and `topic ? help` (binary, left-associative).
+    /// `?topic` (unary, handled uniformly in `parse_unary`) and
+    /// `topic ? help` (binary, left-associative).
     pub fn parse_help(&mut self) -> Result<ValueId, ParseError> {
-        let mut left = if self.peek() == &Token::Question {
-            self.advance();
-            self.skip_newlines();
-            let operand = self.parse_help_operand()?;
-            {
-                let op = self.install_symbol("?");
-                self.lang2(op, operand)?
-            }
-        } else {
-            self.parse_assignment()?
-        };
+        let mut left = self.parse_assignment()?;
         while self.peek() == &Token::Question {
             self.advance();
             self.skip_newlines();
-            let right = self.parse_help_rhs()?;
+            let right = self.parse_assignment()?;
             {
                 let op = self.install_symbol("?");
                 left = self.lang3(op, left, right)?;
@@ -38,28 +29,15 @@ impl<'h, 'i> Parser<'h, 'i> {
         Ok(left)
     }
 
-    /// Prefix operand: a chain of leading `?`s (`??x` is `?`(`?`(x))),
-    /// otherwise an assignment-level expression. A following binary `?`
-    /// binds looser, per the reduce in gram.y.
+    /// Prefix operand: assignment-level expression (leading `?` chains
+    /// recurse through `parse_unary`).
     pub fn parse_help_operand(&mut self) -> Result<ValueId, ParseError> {
-        if self.peek() == &Token::Question {
-            self.advance();
-            self.skip_newlines();
-            let operand = self.parse_help_operand()?;
-            {
-                let op = self.install_symbol("?");
-                return self.lang2(op, operand);
-            }
-        }
         self.parse_assignment()
     }
 
-    /// Binary `?` right-hand side: assignment level, optionally prefixed
-    /// by unary `?`s (`a ? ?b` is `` ?`(a, `?`(b)) ``).
+    /// Binary `?` right-hand side: assignment level (leading `?` chains
+    /// recurse through `parse_unary`).
     pub fn parse_help_rhs(&mut self) -> Result<ValueId, ParseError> {
-        if self.peek() == &Token::Question {
-            return self.parse_help_operand();
-        }
         self.parse_assignment()
     }
 
@@ -102,18 +80,8 @@ impl<'h, 'i> Parser<'h, 'i> {
         }
     }
 
-    /// tilde: or ('~' or)*
+    /// tilde: or ('~' or)* (prefix `~` is handled uniformly in `parse_unary`)
     pub fn parse_tilde(&mut self) -> Result<ValueId, ParseError> {
-        if self.peek() == &Token::Tilde {
-            self.advance();
-            self.skip_newlines();
-            let right = self.parse_or()?;
-            {
-                let op = self.install_symbol("~");
-                return self.lang2(op, right);
-            }
-        }
-
         let mut left = self.parse_or()?;
         loop {
             // EatLines (gram.y): a newline before a binary operator
@@ -213,16 +181,7 @@ impl<'h, 'i> Parser<'h, 'i> {
     }
 
     pub fn parse_not(&mut self) -> Result<ValueId, ParseError> {
-        if self.peek() == &Token::Not {
-            self.advance();
-            let operand = self.parse_comparison()?;
-            {
-                let op = self.install_symbol("!");
-                self.lang2(op, operand)
-            }
-        } else {
-            self.parse_comparison()
-        }
+        self.parse_comparison()
     }
 
     /// Comparison operators. gram.y declares these %nonassoc, so after one
@@ -256,15 +215,6 @@ impl<'h, 'i> Parser<'h, 'i> {
     }
 
     pub fn parse_addition(&mut self) -> Result<ValueId, ParseError> {
-        if self.peek() == &Token::Tilde {
-            self.advance();
-            self.skip_newlines();
-            let body = self.parse_addition()?;
-            {
-                let op = self.install_symbol("~");
-                return self.lang2(op, body);
-            }
-        }
         let mut left = self.parse_multiplication()?;
         loop {
             // EatLines (gram.y): see the group gate in parse_tilde below.
@@ -612,21 +562,32 @@ impl<'h, 'i> Parser<'h, 'i> {
         Ok(left)
     }
 
-    /// Parse a sign chain without changing power precedence.  A second sign
-    /// is another unary expression (`--2`), while a normal operand goes
-    /// through power first (`-x^2`).
+    /// Parse a unary operand without changing power precedence. A second
+    /// prefix operator (`--2`, `-!x`, `-~x`, `-?x`) recurses through
+    /// `parse_unary`, while a normal operand goes through power first (`-x^2`).
     pub fn parse_unary_operand(&mut self) -> Result<ValueId, ParseError> {
-        if matches!(self.peek(), Token::Minus | Token::Plus | Token::Not) {
+        if matches!(
+            self.peek(),
+            Token::Minus | Token::Plus | Token::Not | Token::Tilde | Token::Question
+        ) {
             self.parse_unary()
         } else {
             self.parse_power()
         }
     }
 
+    /// All prefix operators from GNU R's `gram.y` (`-`, `+`, `!`, `~`, `?`).
+    /// In Bison, any unary rule may appear in any operand position (`a + ?b`,
+    /// `2^~a`, `~+-!?x`), while each operator's `%prec` bounds how far right
+    /// its operand extends: `-`/`+` bind tighter than `*`/`+` (below `^`),
+    /// `!` parses at comparison level, `~` at `|`/`||` level, and `?` at
+    /// assignment level.
     pub fn parse_unary(&mut self) -> Result<ValueId, ParseError> {
         match self.peek() {
             Token::Minus => {
+                self.parse_stack_guard()?;
                 self.advance();
+                self.skip_newlines();
                 // R's power operator binds tighter than a unary sign:
                 // `-x^2` is `-(x^2)`.  parse_power also delegates the
                 // exponent back to parse_unary, so `2^-2` remains valid.
@@ -637,7 +598,9 @@ impl<'h, 'i> Parser<'h, 'i> {
                 }
             }
             Token::Plus => {
+                self.parse_stack_guard()?;
                 self.advance();
+                self.skip_newlines();
                 let operand = self.parse_unary_operand()?;
                 {
                     // stock R keeps the call: `+"a"` errors at runtime
@@ -647,10 +610,32 @@ impl<'h, 'i> Parser<'h, 'i> {
                 }
             }
             Token::Not => {
+                self.parse_stack_guard()?;
                 self.advance();
-                let operand = self.parse_unary_operand()?;
+                self.skip_newlines();
+                let operand = self.parse_comparison()?;
                 {
                     let op = self.install_symbol("!");
+                    self.lang2(op, operand)
+                }
+            }
+            Token::Tilde => {
+                self.parse_stack_guard()?;
+                self.advance();
+                self.skip_newlines();
+                let operand = self.parse_or()?;
+                {
+                    let op = self.install_symbol("~");
+                    self.lang2(op, operand)
+                }
+            }
+            Token::Question => {
+                self.parse_stack_guard()?;
+                self.advance();
+                self.skip_newlines();
+                let operand = self.parse_assignment()?;
+                {
+                    let op = self.install_symbol("?");
                     self.lang2(op, operand)
                 }
             }
