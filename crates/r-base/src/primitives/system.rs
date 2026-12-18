@@ -2265,3 +2265,306 @@ pub(super) fn quit_builtin(
     }
     Err(RSignal::Quit(status))
 }
+
+pub(super) fn sys_sleep_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ops = eval_args(heap, interner, args, caller_env, 1)?;
+    let secs = match heap.object(ops[0]) {
+        Some(RObject::Real(v)) if v.len() == 1 && v[0].is_finite() && v[0] >= 0.0 => v[0],
+        Some(RObject::Integer(v))
+            if v.len() == 1 && v[0] != r_core::object::NA_INTEGER && v[0] >= 0 =>
+        {
+            f64::from(v[0])
+        }
+        _ => return Err(EvalError::Condition("invalid 'time' value".to_string()).into()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if secs > 0.0 {
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = secs;
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
+fn glob_match_segment(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    fn rec(p: &[char], t: &[char]) -> bool {
+        let mut pi = 0;
+        let mut ti = 0;
+        while pi < p.len() {
+            match p[pi] {
+                '*' => {
+                    while pi < p.len() && p[pi] == '*' {
+                        pi += 1;
+                    }
+                    if pi == p.len() {
+                        return true;
+                    }
+                    for k in ti..=t.len() {
+                        if rec(&p[pi..], &t[k..]) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                '?' => {
+                    if ti >= t.len() {
+                        return false;
+                    }
+                    pi += 1;
+                    ti += 1;
+                }
+                '[' => {
+                    if ti >= t.len() {
+                        return false;
+                    }
+                    let mut j = pi + 1;
+                    let negate = j < p.len() && (p[j] == '!' || p[j] == '^');
+                    if negate {
+                        j += 1;
+                    }
+                    let start = j;
+                    while j < p.len() && (j == start || p[j] != ']') {
+                        j += 1;
+                    }
+                    if j >= p.len() {
+                        if t[ti] != '[' {
+                            return false;
+                        }
+                        pi += 1;
+                        ti += 1;
+                    } else {
+                        let ch = t[ti];
+                        let mut matched = false;
+                        let mut k = start;
+                        while k < j {
+                            if k + 2 < j && p[k + 1] == '-' {
+                                if ch >= p[k] && ch <= p[k + 2] {
+                                    matched = true;
+                                }
+                                k += 3;
+                            } else {
+                                if ch == p[k] {
+                                    matched = true;
+                                }
+                                k += 1;
+                            }
+                        }
+                        if matched == negate {
+                            return false;
+                        }
+                        pi = j + 1;
+                        ti += 1;
+                    }
+                }
+                '\\' if pi + 1 < p.len() => {
+                    if ti >= t.len() || t[ti] != p[pi + 1] {
+                        return false;
+                    }
+                    pi += 2;
+                    ti += 1;
+                }
+                c => {
+                    if ti >= t.len() || t[ti] != c {
+                        return false;
+                    }
+                    pi += 1;
+                    ti += 1;
+                }
+            }
+        }
+        ti == t.len()
+    }
+    rec(&p, &t)
+}
+
+fn list_dir_entries_for_glob(heap: &Heap, dir: &str) -> Vec<(String, bool)> {
+    if heap.io.browser_files_enabled {
+        return r_core::vfile::browser_entries(heap, dir);
+    }
+    let query = if dir.is_empty() { "." } else { dir };
+    let Ok(rd) = std::fs::read_dir(query) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            out.push((name.to_string(), is_dir));
+        }
+    }
+    out
+}
+
+fn expand_single_glob(heap: &Heap, pattern: &str, dirmark: bool) -> Vec<String> {
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    let has_meta = pattern.contains(['*', '?', '[']);
+    if !has_meta {
+        if r_core::vfile::file_exists(heap, pattern) || directory_exists(heap, pattern) {
+            let mut s = pattern.to_string();
+            if dirmark && directory_exists(heap, pattern) && !s.ends_with('/') {
+                s.push('/');
+            }
+            return vec![s];
+        }
+        return Vec::new();
+    }
+    let abs = pattern.starts_with('/');
+    let segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return if abs {
+            vec!["/".to_string()]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut current: Vec<(String, bool)> =
+        vec![(if abs { "/".to_string() } else { String::new() }, true)];
+    for seg in segments {
+        let seg_has_meta = seg.contains(['*', '?', '[']);
+        let mut next: Vec<(String, bool)> = Vec::new();
+        for (base, is_dir) in &current {
+            if !*is_dir {
+                continue;
+            }
+            if !seg_has_meta {
+                let candidate = if base.is_empty() {
+                    seg.to_string()
+                } else if base == "/" {
+                    format!("/{seg}")
+                } else {
+                    format!("{base}/{seg}")
+                };
+                if directory_exists(heap, &candidate) {
+                    next.push((candidate, true));
+                } else if r_core::vfile::file_exists(heap, &candidate) {
+                    next.push((candidate, false));
+                }
+            } else {
+                let mut entries = list_dir_entries_for_glob(heap, base);
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, entry_is_dir) in entries {
+                    if name.starts_with('.') && !seg.starts_with('.') {
+                        continue;
+                    }
+                    if glob_match_segment(seg, &name) {
+                        let candidate = if base.is_empty() {
+                            name
+                        } else if base == "/" {
+                            format!("/{name}")
+                        } else {
+                            format!("{base}/{name}")
+                        };
+                        next.push((candidate, entry_is_dir));
+                    }
+                }
+            }
+        }
+        current = next;
+        if current.is_empty() {
+            break;
+        }
+    }
+    let mut out: Vec<String> = current
+        .into_iter()
+        .map(|(mut path, is_dir)| {
+            if dirmark && is_dir && !path.ends_with('/') {
+                path.push('/');
+            }
+            path
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+pub(super) fn sys_glob_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ops = eval_args(heap, interner, args, caller_env, 2)?;
+    let paths = string_vec(heap, interner, ops[0]);
+    let dirmark = logical_scalar(heap, ops[1]);
+    let mut matched = Vec::new();
+    for pat in paths {
+        if pat == "\0NA" {
+            continue;
+        }
+        matched.extend(expand_single_glob(heap, &pat, dirmark));
+    }
+    let ids = matched
+        .into_iter()
+        .map(|s| interner.intern_string(&s))
+        .collect();
+    Ok(heap.alloc(RObject::String(ids)))
+}
+
+pub(super) fn readline_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ops = eval_args(heap, interner, args, caller_env, 1)?;
+    let Some(RObject::String(vals)) = heap.object(ops[0]) else {
+        return Err(EvalError::Condition("invalid 'prompt' argument".to_string()).into());
+    };
+    if vals.len() != 1 {
+        return Err(EvalError::Condition("invalid 'prompt' argument".to_string()).into());
+    }
+    let empty = interner.intern_string("");
+    Ok(heap.alloc(RObject::String(vec![empty])))
+}
+
+pub(super) fn read_renviron_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ops = eval_args(heap, interner, args, caller_env, 1)?;
+    let expanded = expanded_paths(heap, interner, ops[0], "invalid 'path' argument")?
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let Ok(bytes) = r_core::vfile::read_file(heap, &expanded) else {
+        heap.eval.visible = false;
+        return Ok(heap.alloc(RObject::Logical(vec![0])));
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        let key = lhs.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut val = rhs.trim();
+        if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            val = &val[1..val.len() - 1];
+        }
+        heap.io
+            .env_vars
+            .insert(key.to_string(), Some(val.to_string()));
+    }
+    heap.eval.visible = false;
+    Ok(heap.alloc(RObject::Logical(vec![1])))
+}

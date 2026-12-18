@@ -7864,4 +7864,75 @@ options(op)
         let output = session.eval_full_bytes(script);
         assert!(output.error.is_none(), "{}", output.output);
     }
+
+    #[test]
+    fn modern_base_r4_functions_and_internals_match_gnu() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+# sort_by (R 4.4)
+df <- data.frame(g = c("b", "a", "a", "b"), x = c(2, 3, 1, 1))
+s1 <- sort_by(df, ~ g + x)
+stopifnot(identical(s1$g, c("a", "a", "b", "b")),
+          identical(s1$x, c(1, 3, 1, 2)),
+          identical(sort_by(c("c", "a", "b"), c(3, 1, 2)), c("a", "b", "c")))
+
+# grepv (R 4.5)
+stopifnot(identical(grepv("^a", c("apple", "banana", "apricot")), c("apple", "apricot")),
+          identical(grepv("^a", c("apple", "banana"), invert = TRUE), "banana"))
+
+# slice.index and array2DF (R 4.3)
+a <- array(1:6, dim = c(2, 3), dimnames = list(r = c("r1", "r2"), c = c("c1", "c2", "c3")))
+stopifnot(identical(slice.index(a, 1L), matrix(c(1L, 2L, 1L, 2L, 1L, 2L), 2, 3)),
+          identical(slice.index(a, "c"), matrix(c(1L, 1L, 2L, 2L, 3L, 3L), 2, 3)))
+adf <- array2DF(a)
+stopifnot(is.data.frame(adf), identical(nrow(adf), 6L), identical(adf$Value, 1:6))
+
+# unique.matrix / unique.array
+m <- matrix(c(1, 2, 1, 3, 4, 3), nrow = 3)
+stopifnot(identical(nrow(unique(m)), 2L), identical(nrow(unique.matrix(m)), 2L))
+
+# as.data.frame.* methods
+stopifnot(identical(as.data.frame.logical(c(TRUE, FALSE)), data.frame(`c(TRUE, FALSE)` = c(TRUE, FALSE), check.names = FALSE)),
+          identical(as.data.frame.ts(ts(1:3)), data.frame(x = ts(1:3))),
+          identical(dim.data.frame(df), c(4L, 2L)),
+          identical(levels.default(factor(c("a", "b"))), c("a", "b")))
+
+# sys.parents & sys.status
+f_inner <- function() sys.parents()
+f_outer <- function() f_inner()
+p <- f_outer()
+stopifnot(is.integer(p), length(p) >= 2L, tail(p, 1L) == length(p) - 1L)
+st <- sys.status()
+stopifnot(identical(names(st), c("sys.calls", "sys.parents", "sys.frames")))
+
+# Sys.sleep, Sys.glob, readRenviron, readline, isatty, isIncomplete
+stopifnot(is.null(Sys.sleep(0)))
+d <- tempfile("globdir")
+dir.create(d)
+writeLines("FOO=bar_from_renv", file.path(d, "a.renv"))
+writeLines("hi", file.path(d, "b.txt"))
+g <- Sys.glob(file.path(d, "*.txt"))
+stopifnot(length(g) == 1L, endsWith(g, "b.txt"))
+stopifnot(isTRUE(readRenviron(file.path(d, "a.renv"))),
+          identical(Sys.getenv("FOO"), "bar_from_renv"),
+          identical(readline("> "), ""),
+          identical(isatty(stdin()), FALSE))
+unlink(d, recursive = TRUE)
+
+# chooseOpsMethod, .standard_regexps, conflicts, packageNotFoundError, suspendInterrupts, La_version, R_compiled_by
+stopifnot(isFALSE(chooseOpsMethod(1, 2, "+", "+", NULL, FALSE)),
+          is.list(.standard_regexps()),
+          is.character(conflicts()),
+          inherits(packageNotFoundError("no_such_pkg", NULL), "packageNotFoundError"),
+          identical(suspendInterrupts(42L), 42L),
+          identical(allowInterrupts(42L), 42L),
+          nzchar(La_version()),
+          nzchar(R_compiled_by()),
+          inherits(tryCatch(as.qr(1), error = identity), "error"),
+          inherits(tryCatch(unix.time(1), error = identity), "defunctError"))
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+    }
 }

@@ -1304,3 +1304,38 @@ is.na.data.frame <- function (x)
     if(.row_names_info(x) > 0L) rownames(y) <- row.names(x)
     y
 }
+
+as.data.frame.logical <- as.data.frame.integer <- as.data.frame.numeric <-
+as.data.frame.complex <- as.data.frame.raw <- as.data.frame.factor <-
+as.data.frame.ordered <- as.data.frame.Date <- as.data.frame.POSIXct <-
+as.data.frame.difftime <- as.data.frame.noquote <- as.data.frame.vector
+
+as.data.frame.ts <- function(x, ...) {
+    if (is.matrix(x))
+        as.data.frame.matrix(x, ...)
+    else as.data.frame.vector(x, ...)
+}
+
+as.data.frame.data.frame <- function(x, row.names = NULL, ...) {
+    cl <- oldClass(x)
+    i <- match("data.frame", cl)
+    if (i > 1L)
+        class(x) <- cl[-(1L:(i - 1L))]
+    if (!is.null(row.names)) {
+        nr <- .row_names_info(x, 2L)
+        if (length(row.names) == nr)
+            attr(x, "row.names") <- row.names
+        else stop(sprintf(ngettext(nr,
+            "invalid 'row.names', length %d for a data frame with %d row",
+            "invalid 'row.names', length %d for a data frame with %d rows"),
+            length(row.names), nr), domain = NA)
+    }
+    x
+}
+
+as.data.frame.default <- function(x, ...) {
+    if (is.atomic(x))
+        as.data.frame.vector(x, ...)
+    else stop(gettextf("cannot coerce class %s to a data.frame",
+        sQuote(deparse(class(x))[1L])), domain = NA)
+}

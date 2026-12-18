@@ -9,6 +9,24 @@ unique.data.frame <- function(x, incomparables = FALSE, fromLast = FALSE, ...) {
     x[!duplicated(x, fromLast = fromLast, ...), , drop = FALSE]
 }
 
+unique.matrix <- unique.array <- function(x, incomparables = FALSE, MARGIN = 1, fromLast = FALSE, ...) {
+    if (!isFALSE(incomparables))
+        .NotYetUsed("incomparables != FALSE")
+    dx <- dim(x)
+    ndim <- length(dx)
+    if (length(MARGIN) != 1L || (MARGIN > ndim))
+        stop(gettextf("MARGIN = %s is invalid for dim = %s",
+            paste(MARGIN, collapse = ","), paste(dx, collapse = ",")),
+            domain = NA)
+    temp <- if ((ndim > 1L) && (prod(dx[-MARGIN]) > 1L))
+        asplit(x, MARGIN, TRUE)
+    else x
+    args <- rep(alist(a = ), ndim)
+    names(args) <- NULL
+    args[[MARGIN]] <- !duplicated.default(temp, fromLast = fromLast, ...)
+    do.call(`[`, c(list(x), args, list(drop = FALSE)))
+}
+
 # Compare typed cells directly. Formatting would merge neighboring doubles
 # and ambiguous delimiters, and can lose the offset of repeated local times.
 .dataFrameRows <- function(x) {

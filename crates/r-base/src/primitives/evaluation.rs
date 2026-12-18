@@ -2245,6 +2245,26 @@ pub(super) fn sys_stack(heap: &mut Heap, wrapper: ValueId, frames: bool) -> Valu
     stack
 }
 
+pub(super) fn sys_parents(heap: &mut Heap, wrapper: ValueId) -> ValueId {
+    let caller = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == wrapper && ctx.closure != ValueId::NIL)
+        .map_or(wrapper, |ctx| ctx.callenv);
+    let contexts = visible_contexts(heap, caller);
+    let mut parents = Vec::with_capacity(contexts.len());
+    for (idx, ctx) in contexts.iter().enumerate() {
+        let parent_pos = contexts[..idx]
+            .iter()
+            .rposition(|cand| cand.frame == ctx.callenv)
+            .map_or(0, |j| (j + 1) as i32);
+        parents.push(parent_pos);
+    }
+    heap.alloc(RObject::Integer(parents))
+}
+
 pub(super) fn sys_context_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

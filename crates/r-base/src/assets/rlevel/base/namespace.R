@@ -395,3 +395,86 @@ traceback <- function(x = NULL,
     }
     invisible(x)
 }
+
+use <- function(package, include.only, pos = 2)
+    invisible(library(package, pos = pos, lib.loc = NULL, character.only = TRUE,
+        logical.return = TRUE, include.only = include.only, attach.required = FALSE))
+
+findPackageEnv <- function(info) {
+    if (info %in% search())
+        return(as.environment(info))
+    message(gettextf("Attempting to load the environment %s", sQuote(info)), domain = NA)
+    if (require(substr(info, 9L, 1000L), character.only = TRUE, quietly = TRUE))
+        return(as.environment(info))
+    message("Specified environment not found: using '.GlobalEnv' instead")
+    .GlobalEnv
+}
+
+packageHasNamespace <- function(package, package.lib)
+    file.exists(file.path(package.lib, package, "NAMESPACE"))
+
+loadingNamespaceInfo <- function()
+    dynGet("__LoadingNamespaceInfo__", stop("not loading a namespace"))
+
+setNamespaceInfo <- function(ns, which, val) {
+    ns <- asNamespace(ns, base.OK = FALSE)
+    info <- ns[[".__NAMESPACE__."]]
+    info[[which]] <- val
+}
+
+importIntoEnv <- function(impenv, impnames, expenv, expnames) {
+    exports <- getNamespaceInfo(expenv, "exports")
+    expvals <- mget(expnames, envir = exports, inherits = FALSE, ifnotfound = list(NULL))
+    if (!all(eie <- lengths(expvals) != 0L)) {
+        miss <- expnames[!eie]
+        if (all(startsWith(miss, ".__C__"))) {
+            miss <- sub("^\\.__C__", "", miss)
+            stop(sprintf(ngettext(length(miss),
+                "class %s is not exported by 'namespace:%s'",
+                "classes %s are not exported by 'namespace:%s'"),
+                paste(paste0("\"", miss, "\""), collapse = ", "),
+                getNamespaceName(expenv)), call. = FALSE, domain = NA)
+        }
+        else {
+            stop(sprintf(ngettext(length(miss),
+                "object %s is not exported by 'namespace:%s'",
+                "objects %s are not exported by 'namespace:%s'"),
+                paste(sQuote(miss), collapse = ", "), getNamespaceName(expenv)),
+                call. = FALSE, domain = NA)
+        }
+    }
+    expnames <- unlist(expvals, recursive = FALSE)
+    if (is.null(impnames)) impnames <- character()
+    if (is.null(expnames)) expnames <- character()
+    .Internal(importIntoEnv(impenv, impnames, expenv, expnames))
+}
+
+.Autoloaded <- NULL
+
+autoload <- function(name, package, reset = FALSE, ...) {
+    if (!reset && exists(name, envir = .GlobalEnv, inherits = FALSE))
+        stop("an object with that name already exists")
+    m <- match.call()
+    m[[1L]] <- as.name("list")
+    newcall <- eval(m, parent.frame())
+    newcall <- as.call(c(as.name("autoloader"), newcall))
+    newcall$reset <- NULL
+    if (is.na(match(package, .Autoloaded)))
+        assign(".Autoloaded", c(package, .Autoloaded), envir = .AutoloadEnv)
+    do.call(delayedAssign, list(name, newcall, .GlobalEnv, .AutoloadEnv))
+    invisible()
+}
+
+autoloader <- function(name, package, ...) {
+    name <- paste0(name, "")
+    rm(list = name, envir = .AutoloadEnv, inherits = FALSE)
+    m <- match.call()
+    m$name <- NULL
+    m[[1L]] <- as.name("library")
+    eval(m, .GlobalEnv)
+    autoload(name, package, reset = TRUE, ...)
+    where <- match(paste0("package:", package), search())
+    if (exists(name, where = where, inherits = FALSE))
+        eval(as.name(name), as.environment(where))
+    else stop(gettextf("autoloader did not find '%s' in '%s'", name, package), domain = NA)
+}

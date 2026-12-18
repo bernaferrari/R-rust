@@ -28,3 +28,8 @@ solve.qr <- function(a, b, ...) {
     res[is.na(res)] <- 0
     res
 }
+
+chooseOpsMethod <- function(x, y, mx, my, cl, reverse) UseMethod("chooseOpsMethod")
+chooseOpsMethod.default <- function(x, y, mx, my, cl, reverse) FALSE
+levels.default <- function(x) attr(x, "levels")
+dim.data.frame <- function(x) c(.row_names_info(x, 2L), length(x))

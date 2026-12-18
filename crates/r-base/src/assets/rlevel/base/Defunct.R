@@ -38,3 +38,7 @@
 }
 
 is.R <- function() .Defunct()
+
+unix.time <- function(...) .Defunct("system.time")
+
+default.stringsAsFactors <- function() .Defunct("`stringsAsFactors = FALSE`")

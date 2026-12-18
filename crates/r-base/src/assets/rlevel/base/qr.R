@@ -154,3 +154,5 @@ qr.X <- function(qr, complete = FALSE,
     res
 }
 
+as.qr <- function(x) stop("you cannot be serious", domain = NA)
+

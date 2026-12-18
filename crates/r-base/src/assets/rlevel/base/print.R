@@ -109,3 +109,66 @@ print.by <- function(x, ..., vsep)
     } , x, vsep, ...)
     invisible(x)
 }
+
+print.listof <- function(x, nl = TRUE, ...) {
+    nn <- names(x)
+    ll <- length(x)
+    if (length(nn) != ll)
+        nn <- paste("Component", seq.int(ll))
+    for (i in seq_len(ll)) {
+        cat(nn[i], if (nl) ":\n" else ": ")
+        print(x[[i]], ...)
+        if (nl)
+            cat("\n")
+    }
+    invisible(x)
+}
+
+print.Dlist <- function(x, ...) {
+    if (!is.list(x) && !is.matrix(x) && is.null(names(x)))
+        return(NextMethod())
+    cat(formatDL(x, ...), sep = "\n")
+    invisible(x)
+}
+
+print.connection <- function(x, ...) {
+    usumm <- tryCatch(unlist(summary(x)), error = function(e) {})
+    if (is.null(usumm)) {
+        cl <- oldClass(x)
+        cl <- cl[cl != "connection"]
+        cat("A connection, ", if (length(cl))
+            paste0("specifically, ", paste(sQuote(cl), collapse = ", "), ", "),
+            "but invalid.\n", sep = "")
+    }
+    else {
+        cat("A connection with")
+        print(cbind(` ` = usumm), ...)
+    }
+    invisible(x)
+}
+
+format.packageInfo <- function(x, ...) {
+    if (!inherits(x, "packageInfo"))
+        stop("wrong class")
+    vignetteMsg <- gettextf(
+        "Further information is available in the following vignettes in directory %s:",
+        sQuote(file.path(x$path, "doc")))
+    headers <- sprintf("\n%s\n", c(gettext("Description:"), gettext("Index:"),
+        paste(strwrap(vignetteMsg), collapse = "\n")))
+    formatDocEntry <- function(entry) {
+        if (is.list(entry) || is.matrix(entry))
+            formatDL(entry, style = "list")
+        else entry
+    }
+    c(gettextf("\n\t\tInformation on package %s", sQuote(x$name)),
+      unlist(lapply(which(!vapply(x$info, is.null, NA)), function(i)
+          c(headers[i], formatDocEntry(x$info[[i]])))))
+}
+
+print.packageInfo <- function(x, ...) {
+    outFile <- tempfile("RpackageInfo")
+    writeLines(format(x), outFile)
+    file.show(outFile, delete.file = TRUE,
+              title = gettextf("Documentation for package %s", sQuote(x$name)))
+    invisible(x)
+}

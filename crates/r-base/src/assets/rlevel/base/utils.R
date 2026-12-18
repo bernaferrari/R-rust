@@ -39,3 +39,66 @@ R.home <- function(component = "home") {
         file.path(rh, component)
     )
 }
+
+.standard_regexps <- function() {
+    list(valid_package_name = "[[:alpha:]][[:alnum:].]*[[:alnum:]]",
+         valid_package_version = "([[:digit:]]+[.-]){1,}[[:digit:]]+",
+         valid_R_system_version = "[[:digit:]]+\\.[[:digit:]]+\\.[[:digit:]]+",
+         valid_numeric_version = "([[:digit:]]+[.-])*[[:digit:]]+")
+}
+
+conflicts <- function(where = search(), detail = FALSE) {
+    if (length(where) < 1L)
+        stop("argument 'where' of length 0")
+    z <- vector(length(where), mode = "list")
+    names(z) <- where
+    for (i in seq_along(where)) z[[i]] <- objects(pos = where[i])
+    all <- unlist(z, use.names = FALSE)
+    dups <- duplicated(all)
+    dups <- all[dups]
+    if (detail) {
+        for (i in where) z[[i]] <- z[[i]][match(dups, z[[i]], 0L)]
+        z[vapply(z, function(x) length(x) == 0L, NA)] <- NULL
+        z
+    }
+    else dups
+}
+
+licence <- license <- function() {
+    cat("\nThis software is distributed under the terms of the GNU General\n")
+    cat("Public License, either Version 2, June 1991 or Version 3, June 2007.\n")
+    cat("The terms of version 2 of the license are in a file called COPYING\nwhich you should have received with\n")
+    cat("this software and which can be displayed by RShowDoc(\"COPYING\").\n")
+    cat("Version 3 of the license can be displayed by RShowDoc(\"GPL-3\").\n\n")
+    cat("Copies of both versions 2 and 3 of the license can be found\n")
+    cat("at https://www.R-project.org/Licenses/.\n\n")
+    cat("'Share and Enjoy.'\n\n")
+}
+
+contributors <- function() {
+    cat("R is a project which is attempting to provide a modern piece of\n")
+    cat("statistical software for the GNU suite of software.\n\n")
+    cat("The current R is the result of a collaborative effort with\n")
+    cat("contributions from all over the world.\n")
+    invisible(NULL)
+}
+
+file.show <- function(..., header = rep("", nfiles), title = "R Information",
+                      delete.file = FALSE, pager = getOption("pager"), encoding = "") {
+    files <- path.expand(c(...))
+    didx <- which(file.info(files)$isdir)
+    if (length(didx)) {
+        warning("directories are ignored")
+        files <- files[-didx]
+    }
+    nfiles <- length(files)
+    if (nfiles == 0L)
+        return(invisible(NULL))
+    if (is.function(pager))
+        pager(files, header = header, title = title, delete.file = delete.file)
+    else .Internal(file.show(files, header, title, delete.file, pager))
+}
+
+R_compiled_by <- function() .Internal(compilerVersion())
+
+La_version <- function() .Internal(La_version())

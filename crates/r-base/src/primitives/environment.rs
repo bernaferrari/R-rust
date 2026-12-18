@@ -2250,3 +2250,38 @@ pub(super) fn environment_builtin(
         }
     }
 }
+
+pub(super) fn import_into_env_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ops = eval_args(heap, interner, args, caller_env, 4)?;
+    let impenv = ops[0];
+    let impnames = string_vec(heap, interner, ops[1]);
+    let expenv = ops[2];
+    let expnames = string_vec(heap, interner, ops[3]);
+    if !matches!(heap.object(impenv), Some(RObject::Environment { .. })) {
+        return Err(EvalError::Condition("bad import environment argument".to_string()).into());
+    }
+    if !matches!(heap.object(expenv), Some(RObject::Environment { .. })) {
+        return Err(EvalError::Condition("bad export environment argument".to_string()).into());
+    }
+    if impnames.len() != expnames.len() {
+        return Err(EvalError::Condition(
+            "import and export name vectors must be the same length".into(),
+        )
+        .into());
+    }
+    for (imp_name, exp_name) in impnames.iter().zip(expnames.iter()) {
+        let exp_sym = interner.intern_symbol(exp_name);
+        let imp_sym = interner.intern_symbol(imp_name);
+        if let Some((_, binding)) = r_core::env::lookup(heap, expenv, exp_sym) {
+            let val = binding.value;
+            let _ = r_core::env::define(heap, impenv, imp_sym, val);
+        }
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}

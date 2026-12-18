@@ -2074,6 +2074,57 @@ fn call_primitive_cold(
                                 Some(DirectInternal::SysFrames) => {
                                     return Ok(evaluation::sys_stack(heap, caller_env, true));
                                 }
+                                Some(DirectInternal::SysParents) => {
+                                    return Ok(evaluation::sys_parents(heap, caller_env));
+                                }
+                                Some(DirectInternal::SysSleep) => {
+                                    return system::sys_sleep_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::SysGlob) => {
+                                    return system::sys_glob_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::Readline) => {
+                                    return system::readline_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::Isatty) => {
+                                    return connections::isatty_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::IsIncomplete) => {
+                                    return connections::is_incomplete_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::Truncate) => {
+                                    return connections::truncate_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::ReadRenviron) => {
+                                    return system::read_renviron_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::ImportIntoEnv) => {
+                                    return environment::import_into_env_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::LaVersion) => {
+                                    let s = interner.intern_string("3.12.0");
+                                    return Ok(heap.alloc(RObject::String(vec![s])));
+                                }
+                                Some(DirectInternal::CompilerVersion) => {
+                                    let s = interner.intern_string("rustc (pure Rust)");
+                                    return Ok(heap.alloc(RObject::String(vec![s])));
+                                }
                                 Some(DirectInternal::Open) => {
                                     return connections::open_connection_internal(
                                         heap, interner, inner_args, caller_env,

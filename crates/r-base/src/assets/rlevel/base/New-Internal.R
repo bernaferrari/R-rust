@@ -446,3 +446,34 @@ isdebugged <- function(fun, signature = NULL) {
         methods:::.isMethodDebugged(fun, signature)
     else stop("failed to load methods package for handling signature")
 }
+
+Sys.sleep <- function(time) .Internal(Sys.sleep(time))
+
+Sys.glob <- function(paths, dirmark = FALSE) .Internal(Sys.glob(path.expand(paths), dirmark))
+
+readRenviron <- function(path) .Internal(readRenviron(path))
+
+readline <- function(prompt = "") .Internal(readline(prompt))
+
+isatty <- function(con) {
+    if (!inherits(con, "terminal"))
+        FALSE
+    else .Internal(isatty(con))
+}
+
+isIncomplete <- function(con) .Internal(isIncomplete(con))
+
+flush.connection <- function(con) .Internal(flush(con))
+
+truncate <- function(con, ...) UseMethod("truncate")
+
+truncate.connection <- function(con, ...) {
+    if (!isOpen(con))
+        stop("can only truncate an open connection")
+    .Internal(truncate(con))
+}
+
+sys.parents <- function() .Internal(sys.parents())
+
+sys.status <- function()
+    list(sys.calls = sys.calls(), sys.parents = sys.parents(), sys.frames = sys.frames())

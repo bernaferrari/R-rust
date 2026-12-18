@@ -1534,6 +1534,48 @@ pub fn flush_primitive(
     Ok(ValueId::NIL)
 }
 
+pub(super) fn isatty_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _ = eval_args(heap, interner, args, caller_env, 1)?;
+    Ok(heap.alloc(RObject::Logical(vec![0])))
+}
+
+pub(super) fn is_incomplete_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let con = eval_args(heap, interner, args, caller_env, 1)?[0];
+    if with_conn(heap, con, |_| ()).is_none() {
+        return Err(EvalError::Condition("invalid connection".to_string()).into());
+    }
+    Ok(heap.alloc(RObject::Logical(vec![0])))
+}
+
+pub(super) fn truncate_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let con = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let Some(writable) = with_conn(heap, con, |state| state.writable()) else {
+        return Err(EvalError::Condition("invalid connection".to_string()).into());
+    };
+    if !writable {
+        return Err(
+            EvalError::Condition("can only truncate a writable connection".to_string()).into(),
+        );
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
 fn check_file_target(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
