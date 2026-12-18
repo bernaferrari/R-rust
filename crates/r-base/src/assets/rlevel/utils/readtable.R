@@ -28,39 +28,55 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
     nprobe <- if (nrows < 0L) 5L else min(5L, header + nrows)
     lines <- .External(C_readtablehead, file, nprobe, comment.char,
                        blank.lines.skip, quote, sep, skipNul)
-    probe <- textConnection(lines)
-    counts <- tryCatch(count.fields(probe, sep = sep, quote = quote,
-        blank.lines.skip = FALSE, comment.char = comment.char),
-        finally = close(probe))
-    # readtablehead joins quoted continuations into one logical record.
-    # Drop count.fields' physical-line placeholders before indexing lines.
-    counts <- counts[!is.na(counts)]
-    records <- which(counts > 0L | !blank.lines.skip)
-    if (!length(records)) {
+    if (encoding %in% c("UTF-8", "latin1"))
+        Encoding(lines) <- encoding
+    nlines <- length(lines)
+    if (!nlines) {
         if (missing(col.names)) stop("no lines available in input")
         rlabp <- FALSE
         cols <- length(col.names)
     } else {
-        widths <- counts[head(records, nprobe)]
-        if (length(widths) > 1L && length(strip.white) != 1L)
+        if (nlines > 1L && length(strip.white) != 1L)
             stop("invalid 'strip.white' length")
-        col1 <- if (missing(col.names)) widths[1L] else length(col.names)
-        cols <- max(col1, widths[-1L])
-        rlabp <- (cols - col1) == 1L
-        if (rlabp && missing(header)) header <- TRUE
-        if (!header) rlabp <- FALSE
-        if (header) {
-            start <- seq_len(records[1L])
-            first <- scan(text = lines[start], what = "", sep = sep, quote = quote,
-                quiet = TRUE, strip.white = TRUE, na.strings = character(),
-                comment.char = comment.char, allowEscapes = allowEscapes)
-            lines <- lines[-start]
-            if (missing(col.names)) col.names <- first
-            else if (length(first) != length(col.names))
-                warning("header and 'col.names' are of different lengths")
-        } else if (missing(col.names)) col.names <- paste0("V", seq_len(cols))
-        if (length(col.names) + rlabp < cols) stop("more columns than column names")
-        if (cols == 0L) stop("first five rows are empty: giving up")
+        # Probe field counts with scan() just as GNU R's read.table does
+        # (PR#7789): count.fields() does not handle escaped quotes in
+        # whitespace-separated mode, whereas scan() matches the body parser.
+        counts <- integer(nlines)
+        for (i in seq_len(nlines)) {
+            counts[i] <- length(scan(text = lines[i], what = "", sep = sep,
+                quote = quote, nlines = 1L, quiet = TRUE, skip = 0L,
+                strip.white = if (i == 1L) TRUE else strip.white,
+                blank.lines.skip = FALSE,
+                na.strings = if (i == 1L) character() else na.strings,
+                comment.char = comment.char, allowEscapes = allowEscapes,
+                encoding = encoding, skipNul = skipNul))
+        }
+        records <- which(counts > 0L | !blank.lines.skip)
+        if (!length(records)) {
+            if (missing(col.names)) stop("no lines available in input")
+            rlabp <- FALSE
+            cols <- length(col.names)
+        } else {
+            widths <- counts[head(records, nprobe)]
+            col1 <- if (missing(col.names)) widths[1L] else length(col.names)
+            cols <- max(col1, widths[-1L])
+            rlabp <- (cols - col1) == 1L
+            if (rlabp && missing(header)) header <- TRUE
+            if (!header) rlabp <- FALSE
+            if (header) {
+                start <- seq_len(records[1L])
+                first <- scan(text = lines[start], what = "", sep = sep, quote = quote,
+                    quiet = TRUE, strip.white = TRUE, na.strings = character(),
+                    comment.char = comment.char, allowEscapes = allowEscapes,
+                    encoding = encoding, skipNul = skipNul)
+                lines <- lines[-start]
+                if (missing(col.names)) col.names <- first
+                else if (length(first) != length(col.names))
+                    warning("header and 'col.names' are of different lengths")
+            } else if (missing(col.names)) col.names <- paste0("V", seq_len(cols))
+            if (length(col.names) + rlabp < cols) stop("more columns than column names")
+            if (cols == 0L) stop("first five rows are empty: giving up")
+        }
     }
     if (check.names)
         col.names <- make.names(col.names, unique = TRUE)

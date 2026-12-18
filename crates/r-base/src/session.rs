@@ -603,6 +603,50 @@ impl Session {
             .is_some_and(|value| value != 0 && value != r_core::object::NA_INTEGER)
     }
 
+    /// Evaluate a configured `options("error")` handler at a non-interactive
+    /// top-level error boundary, matching GNU R's `errors.c` handler dispatch.
+    /// Returns `None` when no handler is set, `Some(Some(status))` when the
+    /// handler invoked `q()`, and `Some(None)` when the handler completed and
+    /// script execution should continue to the next top-level expression.
+    fn run_error_option_handler(
+        &mut self,
+        full: &mut FullEval,
+        pending: &[ValueId],
+    ) -> Option<Option<i32>> {
+        let handler = crate::primitives::lookup_option(&self.heap, &mut self.interner, "error")?;
+        if handler == ValueId::NIL {
+            return None;
+        }
+        let outcome = match self.heap.object(handler).cloned() {
+            Some(RObject::Closure { .. } | RObject::Primitive(_)) => {
+                let call = self.heap.alloc(RObject::Language {
+                    car: handler,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                eval(&mut self.heap, &mut self.interner, call, self.global_env)
+            }
+            Some(RObject::Expression(items)) => {
+                let mut last = Ok(ValueId::NIL);
+                for item in items {
+                    last = eval(&mut self.heap, &mut self.interner, item, self.global_env);
+                    if last.is_err() {
+                        break;
+                    }
+                }
+                last
+            }
+            _ => eval(&mut self.heap, &mut self.interner, handler, self.global_env),
+        };
+        let _ = self.boundary_maintenance(ValueId::NIL, pending);
+        append_capture_to_full(full, self.take_output_capture());
+        self.drain_finalizers_into_full(full);
+        match outcome {
+            Err(RSignal::Quit(status)) => Some(Some(status)),
+            _ => Some(None),
+        }
+    }
+
     /// The source signal belongs to this runtime until it is returned
     /// to the host. On denial drop its dynamic text before running cleanup.
     fn hold_uncaught(
@@ -1374,6 +1418,17 @@ impl Session {
                         let (signal, _source) = self.hold_uncaught(signal);
                         let composed =
                             self.report_statement_error(&mut full, &signal, &script.initial);
+                        if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
+                            && let Some(quit_status) =
+                                self.run_error_option_handler(&mut full, &script.initial)
+                        {
+                            if let Some(status) = quit_status {
+                                full.quit_status = Some(status);
+                                self.last_quit_status = Some(status);
+                                return full;
+                            }
+                            continue;
+                        }
                         if self.catch_script_errors_enabled() {
                             continue;
                         }
@@ -1422,6 +1477,17 @@ impl Session {
                 Err(signal) => {
                     let (signal, source) = self.hold_uncaught(signal);
                     self.report_statement_error(&mut full, &signal, &script.initial);
+                    if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
+                        && let Some(quit_status) =
+                            self.run_error_option_handler(&mut full, &script.initial)
+                    {
+                        if let Some(status) = quit_status {
+                            full.quit_status = Some(status);
+                            self.last_quit_status = Some(status);
+                            return full;
+                        }
+                        continue;
+                    }
                     // GNU's non-interactive REPL jumps back to top level after
                     // rendering the error. catch.script.errors=TRUE keeps the
                     // session alive for the next input instead of halting the
@@ -7021,5 +7087,67 @@ mod projected_error_tests {
         assert_eq!(session.render_parse_error(&error).text, rendered);
         assert_eq!(session.uncaught_error_text(), Some(rendered));
         assert_eq!(session.heap.payload_bytes(), base + rendered.len());
+    }
+
+    #[test]
+    fn matrix_index_subsetting_skips_zero_rows_and_rejects_negatives() {
+        Session::new()
+            .eval_script(
+                r#"
+x <- matrix(1:6, ncol = 2L)
+stopifnot(identical(x[rbind(c(1, 1), c(2, 2), c(0, 1))], c(1L, 5L)),
+          identical(x[rbind(c(1, 1), c(0, NA), c(2, NA), c(0, 99))], c(1L, NA_integer_)),
+          identical(x[rbind(c(1, 1), c(0, -4))], 1L),
+          identical(x[rbind(c(NA, 0), c(NA, -1))], c(NA_integer_, NA_integer_)))
+err_neg <- tryCatch(x[rbind(c(1, 1), c(-1, 2))], error = conditionMessage)
+stopifnot(identical(err_neg, "negative values are not allowed in a matrix subscript"))
+err_oob <- tryCatch(x[rbind(c(4, 0))], error = conditionMessage)
+stopifnot(identical(err_oob, "subscript out of bounds"))
+"#,
+            )
+            .expect("PR#7824 matrix index subsetting semantics");
+    }
+
+    #[test]
+    fn options_error_handler_continues_script_and_runs_callbacks() {
+        let mut session = Session::new();
+        let full = session.eval_full(
+            r#"
+options(error = expression(NULL))
+f <- function(x) stop("boom")
+f(1)
+cat("after_expr\n")
+options(error = function() cat("fn_handler\n"))
+f(2)
+cat("after_fn\n")
+options(error = quote(cat("call_handler\n")))
+f(3)
+cat("after_call\n")
+"#,
+        );
+        assert!(full.error.is_none(), "expected error= handler to continue");
+        assert!(full.stdout.contains("after_expr\n"));
+        assert!(full.stdout.contains("fn_handler\nafter_fn\n"));
+        assert!(full.stdout.contains("call_handler\nafter_call\n"));
+    }
+
+    #[test]
+    fn nls_plinear_selfstart_and_summary_rmat_regression() {
+        Session::new()
+            .eval_script(
+                r#"
+Lob.329 <- Loblolly[Loblolly$Seed == "329", ]
+init <- getInitial(height ~ SSasympOrig(age, Asym, lrc), data = Lob.329)
+stopifnot(identical(names(init), c("Asym", "lrc")),
+          abs(init["Asym"] - 315.045535) < 1e-3,
+          abs(init["lrc"] - (-4.813893)) < 1e-3)
+fm1 <- nls(height ~ SSasympOrig(age, Asym, lrc), data = Lob.329)
+sm <- summary(fm1)
+stopifnot(inherits(sm, "summary.nls"),
+          identical(rownames(sm$coefficients), c("Asym", "lrc")),
+          all(is.finite(sm$coefficients)))
+"#,
+            )
+            .expect("nls plinear, selfStart, and summary.nls Rmat regression");
     }
 }

@@ -224,3 +224,33 @@ fn table_header_observes_logical_records_and_incomplete_final_lines() {
         unlink(p)
     "##).expect("bounded header lookahead reports the connection name");
 }
+
+#[test]
+fn read_table_handles_escaped_and_doubled_quotes_in_probe_lines() {
+    Session::new()
+        .eval_script(
+            r##"
+        tf <- tempfile()
+        x <- c("6 'TV2  Shortland Street'",
+               "2 'I don\\\'t watch TV at 7'",
+               "1 'I\\\'m not bothered, whatever that looks good'",
+               "2 'I channel surf'")
+        writeLines(x, tf)
+        d1 <- read.table(tf)
+        stopifnot(identical(d1$V1, c(6L, 2L, 1L, 2L)),
+                  identical(d1$V2, c("TV2  Shortland Street",
+                                     "I don't watch TV at 7",
+                                     "I'm not bothered, whatever that looks good",
+                                     "I channel surf")))
+        x2 <- c("6 'TV2  Shortland Street'",
+                "2 'I don''t watch TV at 7'",
+                "1 'I''m not bothered, whatever that looks good'",
+                "2 'I channel surf'")
+        writeLines(x2, tf)
+        d2 <- read.table(tf, sep = " ")
+        stopifnot(identical(d2, d1))
+        unlink(tf)
+    "##,
+        )
+        .expect("PR#7789 read.table escaped and doubled quotes");
+}

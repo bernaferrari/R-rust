@@ -3340,6 +3340,7 @@ pub fn coordinate_positions(
     for r in 0..nrows {
         let mut linear: usize = 0;
         let mut row_na = false;
+        let mut row_skip = false;
         for k in 0..ncols {
             let cell_flat = k * nrows + r;
             if let Some((values, parts)) = labels {
@@ -3375,18 +3376,30 @@ pub fn coordinate_positions(
                         row_na = true;
                         break;
                     }
-                    Some(v) if v >= 1 => {
+                    Some(0) => {
+                        row_skip = true;
+                        break;
+                    }
+                    Some(v) if v < 0 => {
+                        return Err(EvalError::TypeError(
+                            "negative values are not allowed in a matrix subscript",
+                        )
+                        .into());
+                    }
+                    Some(v) => {
                         let coord = (v - 1) as usize;
                         if coord >= source_dims[k] {
                             return Err(EvalError::TypeError("subscript out of bounds").into());
                         }
                         linear += coord * strides[k];
                     }
-                    _ => return Err(EvalError::TypeError("subscript out of bounds").into()),
+                    None => return Err(EvalError::TypeError("subscript out of bounds").into()),
                 }
             }
         }
-        positions.push(if row_na { usize::MAX } else { linear });
+        if !row_skip {
+            positions.push(if row_na { usize::MAX } else { linear });
+        }
     }
     Ok(Some(positions))
 }
