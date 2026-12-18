@@ -98,6 +98,9 @@ fn list_matrix_string(
 /// cell becomes the compact scalar spelling when possible; non-scalar or
 /// unprintable payloads fall back to their `type,length` or `?` summary.
 fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId) -> String {
+    if item == ValueId::NIL {
+        return "NULL".to_string();
+    }
     let Some(object) = heap.object(item) else {
         return "?".to_string();
     };
@@ -118,7 +121,29 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
             }
         }
         RObject::Integer(values) => {
-            if values.len() == 1 {
+            if is_factor(heap, interner, item) {
+                if values.len() == 1 {
+                    let v = values[0];
+                    if v == NA_INTEGER || v <= 0 {
+                        "NA".to_string()
+                    } else if let Some(levels_id) =
+                        crate::attrib::get_attrib(heap, interner, item, "levels")
+                        && let Some(RObject::String(levels)) = heap.object(levels_id)
+                        && let Some(&sid) = levels.get((v - 1) as usize)
+                    {
+                        let text = interner.string_text(sid);
+                        if text == "\0NA" {
+                            "NA".to_string()
+                        } else {
+                            text.to_string()
+                        }
+                    } else {
+                        "NA".to_string()
+                    }
+                } else {
+                    format!("factor,{}", values.len())
+                }
+            } else if values.len() == 1 {
                 let v = values[0];
                 if v == NA_INTEGER {
                     "NA".to_string()
@@ -1404,8 +1429,21 @@ fn format_attribute_blocks_in_context(
             "names" | "dim" | "dimnames" | "comment" | "srcref" | "wholeSrcref" | "srcfile"
         ) || (factor && matches!(name.as_str(), "class" | "levels"));
         if !consumed && !name.is_empty() {
-            let name = deparse_name(&name);
-            let label = format!("{inherited}attr(,\"{name}\")");
+            let mut escaped = String::with_capacity(name.len());
+            for ch in name.chars() {
+                match ch {
+                    '\\' => escaped.push_str("\\\\"),
+                    '\n' => escaped.push_str("\\n"),
+                    '\r' => escaped.push_str("\\r"),
+                    '\t' => escaped.push_str("\\t"),
+                    '\x07' => escaped.push_str("\\a"),
+                    '\x08' => escaped.push_str("\\b"),
+                    '\x0c' => escaped.push_str("\\f"),
+                    '\x0b' => escaped.push_str("\\v"),
+                    _ => escaped.push(ch),
+                }
+            }
+            let label = format!("{inherited}attr(,\"{escaped}\")");
             out.push('\n');
             out.push_str(&label);
             out.push('\n');

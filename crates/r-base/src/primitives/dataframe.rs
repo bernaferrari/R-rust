@@ -2049,8 +2049,97 @@ pub fn as_data_frame_primitive(
     build_data_frame(heap, interner, Vec::new(), Vec::new())
 }
 
+fn factor_levels(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    column: ValueId,
+) -> Option<Vec<r_core::intern::InternedStr>> {
+    if !matches!(heap.object(column), Some(RObject::Integer(_))) {
+        return None;
+    }
+    let class_attr = get_attrib(heap, interner, column, "class")?;
+    let is_factor = match heap.object(class_attr) {
+        Some(RObject::String(classes)) => {
+            classes.iter().any(|&s| interner.string_text(s) == "factor")
+        }
+        _ => false,
+    };
+    if !is_factor {
+        return None;
+    }
+    let levels_attr = get_attrib(heap, interner, column, "levels")?;
+    match heap.object(levels_attr) {
+        Some(RObject::String(levels)) => Some(levels.clone()),
+        _ => None,
+    }
+}
+
+fn merge_element_as_string(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    column: ValueId,
+    row: usize,
+) -> Option<String> {
+    if let Some(levels) = factor_levels(heap, interner, column) {
+        let code = match heap.object(column) {
+            Some(RObject::Integer(values)) => values
+                .get(row)
+                .copied()
+                .unwrap_or(r_core::object::NA_INTEGER),
+            _ => r_core::object::NA_INTEGER,
+        };
+        if code == r_core::object::NA_INTEGER || code <= 0 || (code as usize) > levels.len() {
+            return None;
+        }
+        let text = interner.string_text(levels[(code - 1) as usize]);
+        return if text == "\0NA" {
+            None
+        } else {
+            Some(text.to_string())
+        };
+    }
+    match heap.object(column) {
+        Some(RObject::String(values)) => {
+            let text = interner.string_text(values[row]);
+            if text == "\0NA" {
+                None
+            } else {
+                Some(text.to_string())
+            }
+        }
+        Some(RObject::Integer(values)) => {
+            let v = values[row];
+            if v == r_core::object::NA_INTEGER {
+                None
+            } else {
+                Some(v.to_string())
+            }
+        }
+        Some(RObject::Real(values)) => {
+            let v = values[row];
+            if v.is_nan() {
+                None
+            } else {
+                Some(r_core::print::format_real(v))
+            }
+        }
+        Some(RObject::Logical(values)) => {
+            let v = values[row];
+            if v == r_core::object::NA_INTEGER {
+                None
+            } else if v != 0 {
+                Some("TRUE".to_string())
+            } else {
+                Some("FALSE".to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Encode one key element canonically: numerics compare by double
-/// value exactly as R's == (1L == 1), strings byte-exactly, NA as a
+/// value exactly as R's == (1L == 1), factors by their level labels
+/// exactly as GNU's as.character(bx), strings byte-exactly, NA as a
 /// shared sentinel so NA keys match NA keys exactly as merge's
 /// interaction machinery.
 pub fn merge_key_encode(
@@ -2059,6 +2148,21 @@ pub fn merge_key_encode(
     column: ValueId,
     row: usize,
 ) -> String {
+    if let Some(levels) = factor_levels(heap, interner, column) {
+        let code = match heap.object(column) {
+            Some(RObject::Integer(values)) => values[row],
+            _ => r_core::object::NA_INTEGER,
+        };
+        if code == r_core::object::NA_INTEGER || code <= 0 || (code as usize) > levels.len() {
+            return "N".to_string();
+        }
+        let text = interner.string_text(levels[(code - 1) as usize]);
+        return if text == "\0NA" {
+            "N".to_string()
+        } else {
+            format!("S{text}")
+        };
+    }
     match heap.object(column) {
         Some(RObject::Real(values)) => {
             let v = values[row];
@@ -2411,36 +2515,112 @@ pub fn merge_primitive(
             }
         }
     }
-    // sort=TRUE orders by key columns — numeric keys numerically,
-    // character byte-wise, NA last exactly as order().
-    if sort_flag {
-        let key_text = |pair: &(Option<usize>, Option<usize>)| -> String {
-            match pair.0 {
-                Some(xi) => x_keys[xi].clone(),
-                None => y_keys[pair.1.unwrap()].clone(),
+    // Pre-compute merged factor levels for factor join columns in GNU's
+    // rbind order (x levels first, then any unmatched y levels in order
+    // of appearance). Both outer-join sorting (do.call("order", x[, by]))
+    // and join-column assembly share this exact level table.
+    let mut merged_factor_levels: Vec<Option<Vec<String>>> = Vec::with_capacity(by_x.len());
+    for (&xi, &yi) in by_x.iter().zip(&by_y) {
+        if let Some(x_lvls) = factor_levels(heap, interner, x_columns[xi]) {
+            let mut lvls: Vec<String> = x_lvls
+                .iter()
+                .map(|&id| interner.string_text(id).to_string())
+                .collect();
+            for pair in &pairs {
+                if pair.0.is_none()
+                    && let Some(yrow) = pair.1
+                    && let Some(label) =
+                        merge_element_as_string(heap, interner, y_columns[yi], yrow)
+                    && !lvls.iter().any(|existing| existing == &label)
+                {
+                    lvls.push(label);
+                }
             }
-        };
-        pairs.sort_by(|a, b| {
-            let ka = key_text(a);
-            let kb = key_text(b);
-            // NA sorts after everything exactly as GNU's order na.last.
-            let a_na = ka.starts_with('N');
-            let b_na = kb.starts_with('N');
-            if a_na != b_na {
-                return if a_na {
-                    std::cmp::Ordering::Greater
-                } else {
-                    std::cmp::Ordering::Less
+            merged_factor_levels.push(Some(lvls));
+        } else {
+            merged_factor_levels.push(None);
+        }
+    }
+    // sort=TRUE orders by key columns — outer joins follow GNU's
+    // do.call("order", x[, seq_len(l.b)]), where factor keys order by
+    // their merged factor level code; inner joins follow sort.list(bx[m$xi]),
+    // where factor keys compare by their character labels.
+    if sort_flag && !by_x.is_empty() {
+        let use_factor_codes = all_x || all_y;
+        let pair_col_keys: Vec<Vec<String>> = pairs
+            .iter()
+            .map(|pair| {
+                by_x.iter()
+                    .zip(&by_y)
+                    .enumerate()
+                    .map(|(k, (&xi, &yi))| {
+                        if use_factor_codes && let Some(ref lvls) = merged_factor_levels[k] {
+                            let code = match pair.0 {
+                                Some(xrow) => match heap.object(x_columns[xi]) {
+                                    Some(RObject::Integer(vals)) => vals[xrow],
+                                    _ => r_core::object::NA_INTEGER,
+                                },
+                                None => {
+                                    let yrow = pair.1.unwrap();
+                                    match merge_element_as_string(
+                                        heap,
+                                        interner,
+                                        y_columns[yi],
+                                        yrow,
+                                    ) {
+                                        Some(label) => lvls
+                                            .iter()
+                                            .position(|s| s == &label)
+                                            .map(|pos| (pos + 1) as i32)
+                                            .unwrap_or(r_core::object::NA_INTEGER),
+                                        None => r_core::object::NA_INTEGER,
+                                    }
+                                }
+                            };
+                            if code == r_core::object::NA_INTEGER {
+                                "N".to_string()
+                            } else {
+                                format!("R{code}")
+                            }
+                        } else {
+                            match pair.0 {
+                                Some(xrow) => merge_key_encode(heap, interner, x_columns[xi], xrow),
+                                None => {
+                                    merge_key_encode(heap, interner, y_columns[yi], pair.1.unwrap())
+                                }
+                            }
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..pairs.len()).collect();
+        order.sort_by(|&ia, &ib| {
+            for (ka, kb) in pair_col_keys[ia].iter().zip(&pair_col_keys[ib]) {
+                let a_na = ka.starts_with('N');
+                let b_na = kb.starts_with('N');
+                if a_na != b_na {
+                    return if a_na {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        std::cmp::Ordering::Less
+                    };
+                }
+                let a_num = ka.strip_prefix('R').and_then(|s| s.parse::<f64>().ok());
+                let b_num = kb.strip_prefix('R').and_then(|s| s.parse::<f64>().ok());
+                let ord = match (a_num, b_num) {
+                    (Some(av), Some(bv)) => {
+                        av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
+                    }
+                    _ => ka.cmp(kb),
                 };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
             }
-            // Numeric keys compare numerically through their encoded value.
-            let a_num = ka.strip_prefix('R').and_then(|s| s.parse::<f64>().ok());
-            let b_num = kb.strip_prefix('R').and_then(|s| s.parse::<f64>().ok());
-            match (a_num, b_num) {
-                (Some(av), Some(bv)) => av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal),
-                _ => ka.cmp(&kb),
-            }
+            std::cmp::Ordering::Equal
         });
+        pairs = order.into_iter().map(|i| pairs[i]).collect();
     }
     // Output assembly: join columns first, then x-only, then y-only —
     // values NA-filled on outer rows exactly as GNU's rbind machinery.
@@ -2576,24 +2756,77 @@ pub fn merge_primitive(
     };
     // Join columns coalesce: x supplies matched rows, y supplies the
     // outer rows exactly as GNU's key carrying.
-    for (&xi, &yi) in by_x.iter().zip(&by_y) {
+    for (k, (&xi, &yi)) in by_x.iter().zip(&by_y).enumerate() {
         let template = x_columns[xi];
-        let mut pieces: Vec<ValueId> = Vec::new();
-        for pair in &pairs {
-            let value = match pair.0 {
-                Some(xrow) => column_value_at(heap, interner, template, Some(xrow)),
-                None => {
-                    let yrow = pair.1.unwrap_or(0);
-                    let yvalue = column_value_at(heap, interner, y_columns[yi], Some(yrow));
-                    // The y value adopts x's column type exactly as GNU's
-                    // common-type coercion — integer keys widening to
-                    // real when x's key is real.
-                    coerce_column_piece(heap, interner, template, yvalue)
-                }
-            };
-            pieces.push(value);
-        }
-        let column = concat_columns(heap, interner, template, &pieces);
+        let column = if let Some(ref lvls) = merged_factor_levels[k] {
+            let mut codes: Vec<i32> = Vec::with_capacity(pairs.len());
+            for pair in &pairs {
+                let code = match pair.0 {
+                    Some(xrow) => match heap.object(template) {
+                        Some(RObject::Integer(vals)) => vals[xrow],
+                        _ => r_core::object::NA_INTEGER,
+                    },
+                    None => {
+                        let yrow = pair.1.unwrap_or(0);
+                        match merge_element_as_string(heap, interner, y_columns[yi], yrow) {
+                            Some(label) => lvls
+                                .iter()
+                                .position(|s| s == &label)
+                                .map(|pos| (pos + 1) as i32)
+                                .unwrap_or(r_core::object::NA_INTEGER),
+                            None => r_core::object::NA_INTEGER,
+                        }
+                    }
+                };
+                codes.push(code);
+            }
+            let level_ids: Vec<r_core::intern::InternedStr> =
+                lvls.iter().map(|s| interner.intern_string(s)).collect();
+            let levels_obj = roots.protect(heap.alloc(RObject::String(level_ids)));
+            let raw = roots.protect(heap.alloc(RObject::Integer(codes)));
+            let with_levels = copy_with_attrib(heap, interner, raw, "levels", levels_obj)
+                .map_err(RSignal::from)
+                .unwrap_or(raw);
+            let with_levels = roots.protect(with_levels);
+            if let Some(class_attr) = get_attrib(heap, interner, template, "class") {
+                copy_with_attrib(heap, interner, with_levels, "class", class_attr)
+                    .map_err(RSignal::from)
+                    .unwrap_or(with_levels)
+            } else {
+                with_levels
+            }
+        } else {
+            let y_is_factor = factor_levels(heap, interner, y_columns[yi]).is_some();
+            let mut pieces: Vec<ValueId> = Vec::new();
+            for pair in &pairs {
+                let value = match pair.0 {
+                    Some(xrow) => column_value_at(heap, interner, template, Some(xrow)),
+                    None => {
+                        let yrow = pair.1.unwrap_or(0);
+                        let yvalue = if y_is_factor {
+                            let sid = match merge_element_as_string(
+                                heap,
+                                interner,
+                                y_columns[yi],
+                                yrow,
+                            ) {
+                                Some(label) => interner.intern_string(&label),
+                                None => interner_na_string(heap, interner),
+                            };
+                            heap.alloc(RObject::String(vec![sid]))
+                        } else {
+                            column_value_at(heap, interner, y_columns[yi], Some(yrow))
+                        };
+                        // The y value adopts x's column type exactly as GNU's
+                        // common-type coercion — integer keys widening to
+                        // real when x's key is real.
+                        coerce_column_piece(heap, interner, template, yvalue)
+                    }
+                };
+                pieces.push(value);
+            }
+            concat_columns(heap, interner, template, &pieces)
+        };
         out_columns.push(roots.protect(column));
         out_names.push(x_names[xi].clone());
     }

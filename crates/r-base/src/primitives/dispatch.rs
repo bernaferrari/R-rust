@@ -1338,6 +1338,72 @@ fn plot_xy_type(
     };
     Err(EvalError::Condition(message).into())
 }
+/// Drain queued warnings from `plot.window(...)` or `axis(...)` sub-calls
+/// inside `plot_primitive` with GNU's nested call attribution.
+fn flush_plot_warnings(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    site: r_graphics::PlotCallSite,
+) -> Result<(), RSignal> {
+    let drained = heap.math.warnings.drain();
+    if drained.is_empty() {
+        return Ok(());
+    }
+    let sym = |heap: &mut Heap, interner: &mut SymbolInterner, name: &str| {
+        heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol(name),
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        })
+    };
+    let call = match site {
+        r_graphics::PlotCallSite::PlotWindow => {
+            let dots = sym(heap, interner, "...");
+            let args = heap.alloc(RObject::Pairlist {
+                car: dots,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let head = sym(heap, interner, "plot.window");
+            heap.alloc(RObject::Language {
+                car: head,
+                cdr: args,
+                tag: ValueId::NIL,
+            })
+        }
+        r_graphics::PlotCallSite::Axis => {
+            let dots = sym(heap, interner, "...");
+            let mut args = heap.alloc(RObject::Pairlist {
+                car: dots,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            for name in ["labels", "at", "side"] {
+                let val = sym(heap, interner, name);
+                let tag = sym(heap, interner, name);
+                args = heap.alloc(RObject::Pairlist {
+                    car: val,
+                    cdr: args,
+                    tag,
+                });
+            }
+            let head = sym(heap, interner, "axis");
+            heap.alloc(RObject::Language {
+                car: head,
+                cdr: args,
+                tag: ValueId::NIL,
+            })
+        }
+    };
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(call);
+    for msg in drained {
+        signal_warning_with_call(heap, interner, msg.trim_end_matches('\n'), caller_env, call)?;
+    }
+    Ok(())
+}
+
 /// plot(x, ...) as GNU arranges it — a generic: classed objects route to
 /// plot.<class> through the method-lookup chain exactly as UseMethod does,
 /// and only the default fallthrough reaches the drawing primitive. The
@@ -1355,7 +1421,14 @@ pub fn plot_generic(
         args,
         caller_env,
         |heap, interner, args, caller_env| {
-            plot_primitive(heap, interner, args, caller_env, plot_xy_type)
+            plot_primitive(
+                heap,
+                interner,
+                args,
+                caller_env,
+                plot_xy_type,
+                flush_plot_warnings,
+            )
         },
     )
 }
@@ -1371,14 +1444,29 @@ pub fn lines_generic(
     graphics_generic_or_primitive(heap, interner, "lines", args, caller_env, lines_primitive)
 }
 
-/// points(x, ...) follows the same graphics generic lattice as lines.
+/// points(x, ...) follows GNU's graphics S3 generic lattice, delegating
+/// the unclassed default to graphics::points.default (plot.xy + xy.coords)
+/// when available so pch/lty/col validation and error calls match GNU.
 pub fn points_generic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    graphics_generic_or_primitive(heap, interner, "points", args, caller_env, points_primitive)
+    let (dispatched, promised_args) =
+        graphics_s3_probe(heap, interner, "points", args, caller_env)?;
+    if let Some(result) = dispatched {
+        return Ok(result);
+    }
+    let sym = interner.intern_symbol("points.default");
+    let mut method = lookup_method_function_in_chain(heap, interner, caller_env, sym)?;
+    if method.is_none() {
+        method = registered_graphics_method(heap, interner, "points", sym)?;
+    }
+    if let Some(method) = method {
+        return apply_primitive_method(heap, interner, method, promised_args, caller_env, sym);
+    }
+    points_primitive(heap, interner, promised_args, caller_env)
 }
 
 /// boxplot(x, ...) is GNU's graphics S3 generic exactly as plot arranges —

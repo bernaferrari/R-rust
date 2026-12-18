@@ -7453,4 +7453,116 @@ axis(1, at = 1, labels = quote(alpha + beta))
             full.error
         );
     }
+
+    #[test]
+    fn merge_factor_keys_and_print_attr_and_list_matrix_regression() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+authors <- data.frame(
+    surname = c("Tukey", "Venables", "Tierney", "Ripley", "McNeil"),
+    nationality = c("US", "Australia", "US", "UK", "Australia"),
+    stringsAsFactors = TRUE)
+books <- data.frame(
+    surname = c("Tukey", "Venables", "Tierney", "Ripley", "Ripley", "McNeil", "R Core"),
+    title = c("EDA", "MASS", "LISP", "Spatial", "Stochastic", "Interactive", "Intro"),
+    stringsAsFactors = TRUE)
+m_all_x <- merge(authors, books, all.x = TRUE)
+m_all_y <- merge(authors, books, all.y = TRUE)
+m_empty <- merge(authors, books[7, ])
+stopifnot(
+    is.factor(m_all_x$surname),
+    identical(as.character(m_all_x$surname),
+              c("McNeil", "Ripley", "Ripley", "Tierney", "Tukey", "Venables")),
+    identical(as.character(m_all_x$title),
+              c("Interactive", "Spatial", "Stochastic", "LISP", "EDA", "MASS")),
+    is.factor(m_all_y$surname),
+    identical(as.character(m_all_y$surname),
+              c("McNeil", "Ripley", "Ripley", "Tierney", "Tukey", "Venables", "R Core")),
+    identical(levels(m_all_y$surname),
+              c("McNeil", "Ripley", "Tierney", "Tukey", "Venables", "R Core")),
+    is.factor(m_empty$surname),
+    nrow(m_empty) == 0L
+)
+
+x <- 1
+attr(x, "scaled:center") <- 2
+print(x)
+m <- matrix(list(NULL, factor("foo"), factor(c("a", "b")), factor(NA, levels = "a")), nrow = 1)
+print(m)
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+        assert!(
+            output.stdout.contains("attr(,\"scaled:center\")"),
+            "unexpected attr print:\n{}",
+            output.stdout
+        );
+        assert!(
+            !output.stdout.contains("`scaled:center`"),
+            "attr name should not be backtick-quoted:\n{}",
+            output.stdout
+        );
+        assert!(
+            output.stdout.contains("NULL foo  factor,2 NA"),
+            "unexpected list matrix print:\n{}",
+            output.stdout
+        );
+    }
+
+    #[test]
+    fn reg_plot_graphics_warnings_and_points_validation_regression() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+options(warn = 1)
+t1 <- ts(0:100)
+plot(t1, log = "y")
+plot(cbind(t1, 10 * t1, t1 - 4), log = "y", plot.type = "single")
+stopifnot(par("usr")[4] > 3)
+err <- tryCatch(points(4, pch = c(NA, FALSE)), error = function(e) e)
+stopifnot(identical(conditionMessage(err), "only NA allowed in logical plotting symbol"),
+          grepl("^plot\\.xy\\(", deparse1(conditionCall(err))))
+dotchart(table(infert$education))
+y74 <- 2^(-1074 + 0:7)
+plot(y74, log = "y", xlab = "", ylab = "", xaxt = "n")
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+        assert!(
+            output
+                .output
+                .contains("1 y value <= 0 omitted from logarithmic plot"),
+            "missing plot.ts single warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("7 y values <= 0 omitted from logarithmic plot"),
+            "missing plot.ts multi warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("Warning in dotchart(table(infert$education)) :"),
+            "missing dotchart warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("Warning in plot.window(...) :\n  R_pretty(): very small range"),
+            "missing plot.window R_pretty warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("Warning in axis(side = side, at = at, labels = labels, ...) :\n  CreateAtVector [log-axis()]: small axp[0] = 4.94066e-324"),
+            "missing axis CreateAtVector warning:\n{}",
+            output.output
+        );
+    }
 }

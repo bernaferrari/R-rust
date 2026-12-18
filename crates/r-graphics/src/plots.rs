@@ -1554,7 +1554,50 @@ pub fn dotchart_primitive(
         caller_env,
         &["x", "labels", "groups", "gcolor", "cex", "pch", "col"],
     )?;
-    let xs = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL)).map_err(RSignal::from)?;
+    let x_val = slots[0].unwrap_or(ValueId::NIL);
+    let is_factor = get_attrib(heap, interner, x_val, "class").is_some_and(|cls| {
+        matches!(heap.object(cls), Some(RObject::String(names)) if names.iter().any(|&s| interner.string_text(s) == "factor"))
+    });
+    if is_factor
+        || !matches!(
+            heap.object(x_val),
+            Some(RObject::Real(_) | RObject::Integer(_))
+        )
+    {
+        return Err(EvalError::TypeError("'x' must be a numeric vector or matrix").into());
+    }
+    let is_matrix = get_attrib(heap, interner, x_val, "dim")
+        .is_some_and(|dim| matches!(heap.object(dim), Some(RObject::Integer(d)) if d.len() == 2));
+    if !is_matrix {
+        let mut is_vector = true;
+        let mut cursor = heap.get(x_val).map_or(ValueId::NIL, |slot| slot.attrib);
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { cdr, tag, .. }) => {
+                    let tag_name = match heap.object(*tag) {
+                        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name),
+                        _ => "",
+                    };
+                    if tag_name != "names" {
+                        is_vector = false;
+                        break;
+                    }
+                    cursor = *cdr;
+                }
+                _ => break,
+            }
+        }
+        if !is_vector {
+            crate::par_specify::warn(
+                heap,
+                "'x' is neither a vector nor a matrix: using as.numeric(x)".to_string(),
+            );
+        }
+    }
+    let xs = reals_of_value(heap, x_val).map_err(RSignal::from)?;
     let n = xs.len();
     let xmin = xs
         .iter()
@@ -2398,6 +2441,14 @@ pub fn barplot_primitive(
     Ok(result)
 }
 
+/// Sub-calls inside `plot.default` whose warnings carry GNU's nested
+/// call attribution rather than the outer `plot(...)` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlotCallSite {
+    PlotWindow,
+    Axis,
+}
+
 /// plot(x, y) — GNU's high-level numeric scatter exactly as
 /// plot.default composes: data-range limits, a fresh frame, the
 /// window, points/lines, both axes, the box, and the title layer.
@@ -2414,6 +2465,12 @@ pub fn plot_primitive(
         Option<ValueId>,
         ValueId,
     ) -> Result<String, RSignal>,
+    mut flush_warnings: impl FnMut(
+        &mut Heap,
+        &mut SymbolInterner,
+        ValueId,
+        PlotCallSite,
+    ) -> Result<(), RSignal>,
 ) -> EvalResult {
     let raw_items = raw_tagged_args(heap, interner, args);
     let (raw_x, raw_y) = raw_plot_xy_exprs(heap, &raw_items);
@@ -2624,6 +2681,7 @@ pub fn plot_primitive(
     let win_args = call_args(heap, interner, &[xlim, ylim], &window_named);
     roots.protect(win_args);
     plot_window_primitive(heap, interner, win_args, caller_env)?;
+    flush_warnings(heap, interner, caller_env, PlotCallSite::PlotWindow)?;
     // panel.first
     if let Some(expr) = panels[0] {
         let value = eval(heap, interner, expr, caller_env)?;
@@ -2656,6 +2714,7 @@ pub fn plot_primitive(
             let axis_args = call_args(heap, interner, &[], &named);
             roots.protect(axis_args);
             axis_primitive(heap, interner, axis_args, caller_env)?;
+            flush_warnings(heap, interner, caller_env, PlotCallSite::Axis)?;
         }
     }
     if frame_plot {

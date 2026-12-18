@@ -50,7 +50,12 @@ fn rexp10(x: f64) -> f64 {
 }
 
 /// GEPretty (engine.c): linear-scale tick coverage.
-pub fn ge_pretty(lo: &mut f64, up: &mut f64, ndiv: &mut i32) -> Result<(), String> {
+pub fn ge_pretty(
+    lo: &mut f64,
+    up: &mut f64,
+    ndiv: &mut i32,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     if *ndiv <= 0 {
         return Err(format!("invalid axis extents [GEPretty(.,.,n={})", *ndiv));
     }
@@ -63,6 +68,18 @@ pub fn ge_pretty(lo: &mut f64, up: &mut f64, ndiv: &mut i32) -> Result<(), Strin
         ));
     }
     let res = super::pretty::r_pretty(*lo, *up, *ndiv, 1, 0.25, 0.8, 1.7, 1.125, 2);
+    if let Some((cell, adjusted)) = res.cell_warning {
+        let (size, action) = if cell < adjusted {
+            ("small", "increased")
+        } else {
+            ("large", "decreased")
+        };
+        warnings.push(format!(
+            "R_pretty(): very {size} range 'cell'={}, {action} to {}",
+            c_format_g_wp(cell, 0, 3),
+            c_format_g(adjusted)
+        ));
+    }
     let mut ns = res.ns;
     let mut nu = res.nu;
     *ndiv = res.ndiv;
@@ -88,7 +105,12 @@ pub fn ge_pretty(lo: &mut f64, up: &mut f64, ndiv: &mut i32) -> Result<(), Strin
 }
 
 /// GLPretty (main/graphics.c): log-scale tick coverage setup.
-pub fn gl_pretty(ul: &mut f64, uh: &mut f64, n: &mut i32) -> Result<(), String> {
+pub fn gl_pretty(
+    ul: &mut f64,
+    uh: &mut f64,
+    n: &mut i32,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     const LPR_SMALL: i32 = 2;
     const LPR_MEDIUM: i32 = 3;
     let dl = *ul;
@@ -100,7 +122,7 @@ pub fn gl_pretty(ul: &mut f64, uh: &mut f64, n: &mut i32) -> Result<(), String> 
         p2 = (dh.log10() + 0.5).floor() as i32;
     }
     if p2 <= p1 {
-        ge_pretty(ul, uh, n)?;
+        ge_pretty(ul, uh, n, warnings)?;
         *n = -*n;
     } else {
         *ul = rexp10(f64::from(p1));
@@ -149,9 +171,9 @@ pub fn g_axis_pars(
         }
         *min = rexp10(*min);
         *max = rexp10(*max);
-        gl_pretty(min, max, n)?;
+        gl_pretty(min, max, n, warnings)?;
     } else {
-        ge_pretty(min, max, n)?;
+        ge_pretty(min, max, n, warnings)?;
     }
     let t = max.abs().max(min.abs());
     let mut tf = if t > 1.0 {
@@ -326,6 +348,7 @@ pub fn create_at_vector(
     usr: [f64; 2],
     nint: i32,
     logflag: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<f64>, String> {
     let mut axp = axp_in;
     const SMALL_F: f64 = 100.0;
@@ -381,6 +404,12 @@ pub fn create_at_vector(
         if dn <= 0.0 {
             return Err(format!(
                 "CreateAtVector [log-axis()]: axp[0] = {} < 0!",
+                c_format_g(dn)
+            ));
+        }
+        if dn < DBL_MIN {
+            warnings.push(format!(
+                "CreateAtVector [log-axis()]: small axp[0] = {}",
                 c_format_g(dn)
             ));
         }

@@ -571,13 +571,21 @@ pub fn axis_primitive(
     let at_value = slots[1].filter(|v| *v != ValueId::NIL);
     let create_at = at_value.is_none();
     let mut at: Vec<f64> = match at_value {
-        None => r_core::graphics::axis_scales::create_at_vector(
-            [axp[0], axp[1], axp[2]],
-            usr,
-            nint,
-            logflag,
-        )
-        .map_err(condition)?,
+        None => {
+            let mut warnings = Vec::new();
+            let ticks = r_core::graphics::axis_scales::create_at_vector(
+                [axp[0], axp[1], axp[2]],
+                usr,
+                nint,
+                logflag,
+                &mut warnings,
+            )
+            .map_err(condition)?;
+            for message in warnings {
+                warn(heap, message);
+            }
+            ticks
+        }
         Some(v) => match heap.object(v) {
             Some(RObject::String(values)) => values
                 .iter()

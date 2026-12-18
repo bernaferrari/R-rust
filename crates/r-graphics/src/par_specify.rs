@@ -779,8 +779,12 @@ pub fn specify(
                     }
                     _ => 5,
                 };
-                r_core::graphics::axis_scales::ge_pretty(&mut lo, &mut hi, &mut n)
+                let mut warnings = Vec::new();
+                r_core::graphics::axis_scales::ge_pretty(&mut lo, &mut hi, &mut n, &mut warnings)
                     .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+                for message in warnings {
+                    warn(heap, message);
+                }
                 heap.graphics.set_axp(is_x, [lo, hi, f64::from(n)]);
             }
             return Ok(());

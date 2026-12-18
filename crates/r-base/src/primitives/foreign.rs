@@ -3045,13 +3045,18 @@ pub(super) fn grdevices_create_at_vector_native_adapter(
     }
     let nint = first_real(heap, values[2])? as i32;
     let logflag = logical_scalar(heap, values[3]);
+    let mut warnings = Vec::new();
     let at = r_core::graphics::axis_scales::create_at_vector(
         [axp[0], axp[1], axp[2]],
         [usr[0], usr[1]],
         nint,
         logflag,
+        &mut warnings,
     )
     .map_err(EvalError::Condition)?;
+    for message in warnings {
+        r_math::error::warn_message_to(&message, &mut heap.math.warnings);
+    }
     Ok(heap.alloc(RObject::Real(at)))
 }
 
