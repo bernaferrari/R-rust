@@ -7391,7 +7391,7 @@ Chick.1 <- ChickWeight[ChickWeight$Chick == 1, ]
 fm_logis <- nls(weight ~ SSlogis(Time, Asym, xmid, scal), data = Chick.1)
 warned <- FALSE
 fm_warn <- withCallingHandlers(
-    update(fm_logis, control = nls.control(tol = 1e-9, warnOnly = TRUE)),
+    update(fm_logis, control = nls.control(maxiter = 1, tol = 1e-12, warnOnly = TRUE)),
     warning = function(w) { warned <<- TRUE; invokeRestart("muffleWarning") }
 )
 stopifnot(inherits(fm_warn, "nls"), warned, !fm_warn$convInfo$isConv)
@@ -7669,6 +7669,85 @@ stopifnot("xreg_vec" %in% names(coef(afit)))
                 .output
                 .contains("arguments 'col', 'xlab' are not made use of"),
             "missing plural hist warn.unused:\n{}",
+            output.output
+        );
+    }
+
+    #[test]
+    fn complex_log_base_round_missing_scipen_missing_subscript_and_s3method_regression() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+options(warn = 1)
+
+# 1. Two-argument complex log(x, base)
+z1 <- log(0+1i, 10)
+z2 <- log(10, 0+1i)
+stopifnot(is.complex(z1), abs(Re(z1)) < 1e-12, abs(Im(z1) - (pi / 2) / log(10)) < 1e-12)
+stopifnot(is.complex(z2), abs(Re(z2)) < 1e-12, abs(Im(z2) + log(10) / (pi / 2)) < 1e-12)
+
+# 2. round/signif missing x vs missing digits
+stopifnot(identical(round(, x = 1.4), 1), identical(signif(, x = 1.4), 1.4))
+stopifnot(identical((function(...) round(..., 1.6, ))(), 2))
+stopifnot(identical((function(...) signif(..., 1.6, ))(), 1.6))
+err_r <- tryCatch(round(digits = 1, x = ), error = conditionMessage)
+err_s <- tryCatch(signif(digits = 1, x = ), error = conditionMessage)
+stopifnot(identical(err_r, 'argument "x" is missing, with no default'),
+          identical(err_s, 'argument "x" is missing, with no default'))
+
+# 3. options(scipen = ...) validation & clamping
+sc0 <- getOption("scipen")
+stopifnot(identical(tryCatch(options(scipen = NULL), error = conditionMessage),
+                    "option 'scipen' cannot be deleted"))
+stopifnot(identical(tryCatch(options(scipen = 1:2), error = conditionMessage),
+                    "invalid 'scipen'"))
+stopifnot(identical(tryCatch(options(scipen = 1e99), error = conditionMessage),
+                    "setting scipen=1e+99 is out of range"))
+stopifnot(identical(getOption("scipen"), sc0))
+options(scipen = -100)
+stopifnot(identical(getOption("scipen"), -9L))
+options(scipen = 100000)
+stopifnot(identical(getOption("scipen"), 9999L))
+options(scipen = NA_real_)
+stopifnot(identical(getOption("scipen"), 0L))
+options(scipen = sc0)
+
+# 4. MissingSubscriptError for [[]], NULL[[]], and [[]] <-
+e1 <- tryCatch(c(a = 1, 2)[[]], error = identity)
+en <- tryCatch(NULL[[]], error = identity)
+xx <- c(a = 1, 2:3)
+e2 <- tryCatch(xx[[]] <- pi, error = identity)
+stopifnot(inherits(e1, "MissingSubscriptError"),
+          identical(e1$call, quote(c(a = 1, 2)[[]])),
+          identical(class(e1), class(en)),
+          identical(class(e1), class(e2)),
+          identical(conditionMessage(en), "missing subscript"),
+          identical(en[c("call", "object")], list(call = quote(NULL[[]]), object = NULL)),
+          identical(e2$object, xx))
+
+# 5. base::.S3method registration
+coef.foo <- function(object, ...) "the coef.foo() method"
+.S3method("coef", "foo", coef.foo)
+rm(coef.foo)
+stopifnot(identical(coef(structure(1, class = "foo")), "the coef.foo() method"))
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+        assert!(
+            output.output.contains("invalid 'scipen' -100, used -9"),
+            "missing scipen min clamp warning:\n{}",
+            output.output
+        );
+        assert!(
+            output.output.contains("invalid 'scipen' 100000, used 9999"),
+            "missing scipen max clamp warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("invalid 'scipen' -2147483648, used 0"),
+            "missing scipen NA warning:\n{}",
             output.output
         );
     }

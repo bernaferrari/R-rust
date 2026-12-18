@@ -120,6 +120,14 @@ function(package = NULL, quiet = FALSE)
     "names", "names<-", "rep",
     "seq.int", "xtfrm")
 
+.S3method <- function(generic, class, method) {
+    if (missing(method))
+        method <- paste(generic, class, sep = ".")
+    method <- match.fun(method)
+    registerS3method(generic, class, method, envir = parent.frame())
+    invisible(NULL)
+}
+
 registerS3method <- function(genname, class, method, envir = parent.frame()) {
     addNamespaceS3method <- function(ns, generic, class, method) {
 	regs <- rbind(.getNamespaceInfo(ns, "S3methods"),

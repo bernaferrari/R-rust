@@ -2562,7 +2562,12 @@ fn gnu_get1index(
     caller_env: ValueId,
 ) -> Result<i64, RSignal> {
     if subscript == ValueId::MISSING {
-        return Err(EvalError::Condition("missing subscript".to_string()).into());
+        return Err(super::subassign::signal_missing_subscript_error(
+            heap,
+            interner,
+            ValueId::NIL,
+            caller_env,
+        ));
     }
     let subscript_len = subscript_object_length(heap, subscript);
     let position = match recursive_position {
@@ -3026,7 +3031,12 @@ pub fn extract_primitive_with_dispatch(
     // dimensionality lattice is consulted.
     if source == ValueId::NIL || matches!(heap.object(source), Some(RObject::Nil)) {
         if prepared.subscripts.first().copied() == Some(ValueId::MISSING) {
-            return Err(EvalError::Condition("missing subscript".to_string()).into());
+            return Err(super::subassign::signal_missing_subscript_error(
+                heap,
+                interner,
+                ValueId::NIL,
+                caller_env,
+            ));
         }
         return Ok(ValueId::NIL);
     }
@@ -3114,6 +3124,12 @@ pub fn extract_primitive_with_dispatch(
             extraction_type_name(heap.object(source))
         ))
         .into());
+    }
+
+    if prepared.subscripts.contains(&ValueId::MISSING) {
+        return Err(super::subassign::signal_missing_subscript_error(
+            heap, interner, source, caller_env,
+        ));
     }
 
     let result = if nsubs == 1 {

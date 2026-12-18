@@ -6504,9 +6504,14 @@ pub(super) fn round_builtin(
     let mut supplied: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let forced = force_if_promise(heap, interner, evaluated)?;
-        supplied.push((materialize_operand(heap, forced)?, tag));
+        let val = if car == ValueId::MISSING {
+            ValueId::MISSING
+        } else {
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let forced = force_if_promise(heap, interner, evaluated)?;
+            materialize_operand(heap, forced)?
+        };
+        supplied.push((val, tag));
         if cdr == ValueId::NIL {
             break;
         }
@@ -6524,18 +6529,6 @@ pub(super) fn round_builtin(
         .collect();
     let values: Vec<ValueId> = supplied.iter().map(|(value, _)| *value).collect();
     let default_digits = if id == ROUND { 0.0 } else { 6.0 };
-    // The lattice cells the dispatch and the strict fallback share exactly
-    // as GNU's value lattice arranges — pre-seeded promises wrapping the
-    // already-forced values, so matching and method application never
-    // re-evaluate while substitute/deparse inside methods read the values
-    // exactly as GNU's promiseArgs-over-values lattice arranges.
-    let value_cell = |heap: &mut Heap, value: ValueId, env: ValueId| -> ValueId {
-        heap.alloc(RObject::Promise {
-            expr: value,
-            env,
-            value,
-        })
-    };
     let slots: Vec<Option<ValueId>> = if id == ROUND {
         // match_round_gen_args exactly: the exact-x actual leads the lattice
         // — a second exact-x actual raising the multiple-match error before
@@ -6564,7 +6557,9 @@ pub(super) fn round_builtin(
             }
             _ => (0..supplied.len()).collect(),
         };
-        if x_index.is_some() {
+        if let Some(xi) = x_index
+            && values[xi] != ValueId::MISSING
+        {
             let mut spine = ValueId::NIL;
             for &i in order.iter().rev() {
                 let tag = if Some(i) == x_index {
@@ -6600,8 +6595,8 @@ pub(super) fn round_builtin(
         // The non-dispatched fallback re-matches strictly exactly as
         // do_Math2's !dispatched branch arranges — the unused-argument gate
         // firing only now that every method had the original lattice first.
-        // The pre-seeded value cells force as cache hits, so matching
-        // evaluates nothing again exactly as the value lattice arranges.
+        // Using match_raw_args preserves ValueId::MISSING slots instead of
+        // evaluating MISSING into logical TRUE.
         let mut fallback_spine = ValueId::NIL;
         for &i in order.iter().rev() {
             let tag = if Some(i) == x_index {
@@ -6609,39 +6604,35 @@ pub(super) fn round_builtin(
             } else {
                 supplied[i].1
             };
-            let cell = value_cell(heap, values[i], caller_env);
             fallback_spine = heap.alloc(RObject::Pairlist {
-                car: cell,
+                car: values[i],
                 cdr: fallback_spine,
                 tag,
             });
         }
-        eval_matched_args(heap, interner, fallback_spine, caller_env, &["x", "digits"])?
+        r_core::prim::match_raw_args(heap, interner, fallback_spine, &["x", "digits"])?
     } else {
         // signif exactly as do_Math2's is_signif branch arranges: the strict
         // (x, digits) matching precedes dispatch, so extra actuals error
         // before the method scan exactly as the oracle arranges.
         let mut strict_spine = ValueId::NIL;
         for (value, tag) in supplied.iter().rev() {
-            let cell = value_cell(heap, *value, caller_env);
             strict_spine = heap.alloc(RObject::Pairlist {
-                car: cell,
+                car: *value,
                 cdr: strict_spine,
                 tag: *tag,
             });
         }
-        let (strict_slots, indices) =
-            eval_matched_args_indexed(heap, interner, strict_spine, caller_env, &["x", "digits"])?;
-        if let Some(x_value) = strict_slots[0] {
+        let strict_slots =
+            r_core::prim::match_raw_args(heap, interner, strict_spine, &["x", "digits"])?;
+        if let Some(x_value) = strict_slots[0].filter(|&v| v != ValueId::MISSING) {
             // The dispatch lattice arranges in formal order exactly as the
             // matchArgs arrangement answers it — x then digits, digits
             // defaulting exactly as do_Math2's SETCADR arranges, both cells
             // untagged exactly as the matched lattice arranges.
-            let digits_value = if let Some(digits_index) = indices[1] {
-                values[digits_index]
-            } else {
-                heap.alloc(RObject::Real(vec![default_digits]))
-            };
+            let digits_value = strict_slots[1]
+                .filter(|&v| v != ValueId::MISSING)
+                .unwrap_or_else(|| heap.alloc(RObject::Real(vec![default_digits])));
             let mut spine = heap.alloc(RObject::Pairlist {
                 car: digits_value,
                 cdr: ValueId::NIL,
@@ -6661,6 +6652,10 @@ pub(super) fn round_builtin(
         }
         strict_slots
     };
+    let slots: Vec<Option<ValueId>> = slots
+        .into_iter()
+        .map(|slot| slot.filter(|&v| v != ValueId::MISSING))
+        .collect();
     if slots.first().is_none_or(|slot| slot.is_none()) {
         return Err(EvalError::TypeError("argument \"x\" is missing, with no default").into());
     }
@@ -7702,6 +7697,69 @@ pub(super) fn log_builtin(
             dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
         {
             return Ok(value);
+        }
+        if matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
+            || matches!(heap.object(operands[1]), Some(RObject::Complex(_)))
+        {
+            let to_complex =
+                |heap: &Heap, val: ValueId| -> Result<Vec<r_core::object::RComplex>, EvalError> {
+                    match heap.object(val) {
+                        Some(RObject::Complex(v)) => Ok(v.clone()),
+                        Some(RObject::Real(_))
+                        | Some(RObject::Integer(_))
+                        | Some(RObject::Logical(_)) => {
+                            let reals = reals_of_value(heap, val)?;
+                            Ok(reals
+                                .into_iter()
+                                .map(|r| {
+                                    if r.is_nan() {
+                                        r_core::object::RComplex { r, i: r }
+                                    } else {
+                                        r_core::object::RComplex { r, i: 0.0 }
+                                    }
+                                })
+                                .collect())
+                        }
+                        _ => Err(EvalError::TypeError(
+                            "non-numeric argument to mathematical function",
+                        )),
+                    }
+                };
+            let xs = to_complex(heap, operands[0]).map_err(RSignal::from)?;
+            let bs = to_complex(heap, operands[1]).map_err(RSignal::from)?;
+            if xs.is_empty() || bs.is_empty() {
+                let result = heap.alloc(RObject::Complex(Vec::new()));
+                return Ok(if xs.is_empty() {
+                    shallow_duplicate_attrib(heap, result, operands[0])
+                } else {
+                    result
+                });
+            }
+            let clog = |z: r_core::object::RComplex| -> r_core::object::RComplex {
+                if z.r.is_nan() || z.i.is_nan() {
+                    let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+                    r_core::object::RComplex { r: na, i: na }
+                } else {
+                    r_core::object::RComplex {
+                        r: complex_ops::log_abs(z),
+                        i: z.i.atan2(z.r),
+                    }
+                }
+            };
+            let out_len = xs.len().max(bs.len());
+            let out: Vec<r_core::object::RComplex> = (0..out_len)
+                .map(|i| complex_ops::divide(clog(xs[i % xs.len()]), clog(bs[i % bs.len()])))
+                .collect();
+            let result = heap.alloc(RObject::Complex(out));
+            return Ok(math2_attrib(
+                heap,
+                result,
+                operands[0],
+                operands[1],
+                out_len,
+                xs.len(),
+                bs.len(),
+            ));
         }
         let xs = match reals_of_value(heap, operands[0]) {
             Ok(v) => v,

@@ -844,6 +844,42 @@ fn array_bounds_error(
     error.into()
 }
 
+pub(super) fn signal_missing_subscript_error(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    caller_env: ValueId,
+) -> RSignal {
+    const MESSAGE: &str = "missing subscript";
+    let error = EvalError::TypeError(MESSAGE);
+    if r_core::apply::has_condition_handlers(heap) {
+        let message = heap.alloc(RObject::String(vec![interner.intern_string(MESSAGE)]));
+        let call = heap.eval.primitive_call;
+        let condition = heap.alloc(RObject::List(vec![message, call, object]));
+        let names = heap.alloc(RObject::String(
+            ["message", "call", "object"]
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect(),
+        ));
+        let classes = heap.alloc(RObject::String(
+            ["MissingSubscriptError", "error", "condition"]
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect(),
+        ));
+        let result = copy_with_attrib(heap, interner, condition, "names", names)
+            .and_then(|cond| copy_with_attrib(heap, interner, cond, "class", classes))
+            .map_err(RSignal::from)
+            .and_then(|cond| r_core::apply::signal_condition(heap, interner, cond, caller_env));
+        if let Err(signal) = result {
+            return signal;
+        }
+        heap.conditions.error_signaled = true;
+    }
+    error.into()
+}
+
 fn resolve_array_margin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1173,7 +1209,11 @@ pub fn subset2_assign_primitive(
         return Ok(dispatched);
     }
     if raw.len() == 3 && raw[1] == ValueId::MISSING {
-        return Err(EvalError::TypeError("missing subscript").into());
+        let target = eval(heap, interner, raw[0], caller_env)?;
+        let object = force_if_promise(heap, interner, target)?;
+        return Err(signal_missing_subscript_error(
+            heap, interner, object, caller_env,
+        ));
     }
     let operands = eval_args_up_to(heap, interner, args, caller_env, raw.len().max(3))?;
     if operands.len() < 3 {

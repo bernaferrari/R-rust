@@ -203,6 +203,18 @@ pub fn options_primitive(
                     )?;
                 }
             }
+            if name == "scipen"
+                && *value != ValueId::NIL
+                && let Ok((_, Some(warn_msg))) = validate_scipen_option(heap, *value)
+            {
+                conditions::signal_warning_with_call(
+                    heap,
+                    interner,
+                    &warn_msg,
+                    caller_env,
+                    heap.eval.primitive_call,
+                )?;
+            }
         }
         let outcome = (|| -> Result<(), EvalError> {
             for (name, value) in supplied {
@@ -372,6 +384,10 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
             Err(EvalError::Condition(format!("invalid value for '{name}'")))
         };
     }
+    if name == "scipen" {
+        let (k, _) = validate_scipen_option(heap, value)?;
+        return Ok(heap.alloc(RObject::Integer(vec![k])));
+    }
     let integer = match name {
         "max.print" | "nwarnings" | "digits" | "width" | "warn" | "warning.length"
         | "expressions" => first_integer_like_gnu(heap, value),
@@ -394,6 +410,43 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         _ => return Ok(heap.alloc(RObject::Integer(vec![integer]))),
     };
     Err(EvalError::TypeError(error))
+}
+
+fn validate_scipen_option(heap: &Heap, value: ValueId) -> Result<(i32, Option<String>), EvalError> {
+    const MIN_SCIPEN: i32 = -9;
+    const MAX_SCIPEN: i32 = 9999;
+    let raw = match heap.object(value) {
+        Some(RObject::Integer(v)) if v.len() == 1 => v[0],
+        Some(RObject::Real(v)) if v.len() == 1 => {
+            let x = v[0];
+            if x.is_nan() {
+                r_core::object::NA_INTEGER
+            } else if x < (i32::MIN as f64 + 1.0) || x > (i32::MAX as f64) {
+                let formatted = r_core::print::format_real_scalar_d(x, 6);
+                return Err(EvalError::Condition(format!(
+                    "setting scipen={formatted} is out of range"
+                )));
+            } else {
+                x as i32
+            }
+        }
+        _ => return Err(EvalError::TypeError("invalid 'scipen'")),
+    };
+    if raw == r_core::object::NA_INTEGER {
+        Ok((0, Some(format!("invalid 'scipen' {raw}, used 0"))))
+    } else if raw < MIN_SCIPEN {
+        Ok((
+            MIN_SCIPEN,
+            Some(format!("invalid 'scipen' {raw}, used {MIN_SCIPEN}")),
+        ))
+    } else if raw > MAX_SCIPEN {
+        Ok((
+            MAX_SCIPEN,
+            Some(format!("invalid 'scipen' {raw}, used {MAX_SCIPEN}")),
+        ))
+    } else {
+        Ok((raw, None))
+    }
 }
 
 pub(super) fn memory_profile_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
