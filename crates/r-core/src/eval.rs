@@ -363,7 +363,7 @@ fn eval_deadline_exceeded(heap: &Heap) -> bool {
         .is_some_and(|deadline| web_time::Instant::now() >= deadline)
 }
 
-fn eval_entry_guard(heap: &mut Heap) -> Result<(), RSignal> {
+pub(crate) fn eval_entry_guard(heap: &mut Heap) -> Result<(), RSignal> {
     // Cooperative cancellation: the host's token polls at every recursive
     // entry — a relaxed atomic load, nanoseconds against the tree walk —
     // so SIGINT unwinds long evaluation exactly as the legacy world's
@@ -1120,7 +1120,11 @@ pub fn repeat_form(
 
 /// GNU's do_for factor coercion: `for` iterates a factor through
 /// asCharacterFactor, binding the level labels rather than the codes.
-fn factor_as_character(heap: &mut Heap, interner: &mut SymbolInterner, seq: ValueId) -> ValueId {
+pub(crate) fn factor_as_character(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    seq: ValueId,
+) -> ValueId {
     let is_factor = crate::attrib::get_attrib_public(heap, interner, seq, "class")
         .map(|class| crate::attrib::string_vec(heap, interner, class))
         .is_some_and(|classes| classes.iter().any(|c| c == "factor"));

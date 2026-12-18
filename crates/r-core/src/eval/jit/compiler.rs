@@ -24,8 +24,18 @@ enum Operand {
 #[derive(Clone, Copy)]
 enum Inline {
     Block,
+    If,
     For,
     While,
+    Repeat,
+    Break,
+    Next,
+    Return,
+    ShortAnd,
+    ShortOr,
+    Paren,
+    GuardedUnary(i32),
+    GuardedPred(i32),
     Opcode(i32),
 }
 
@@ -47,12 +57,13 @@ struct Planner<'a> {
     inlined: Vec<SymId>,
     control: bool,
     dynamic: bool,
+    loop_depth: usize,
     optimize: i32,
 }
 
 impl Planner<'_> {
     fn call(&mut self, source: ValueId, depth: usize) -> Option<Plan> {
-        if depth >= 8 {
+        if depth >= 24 {
             return None;
         }
         let &RObject::Language {
@@ -67,16 +78,24 @@ impl Planner<'_> {
             return None;
         };
         let label = self.names.symbol_name(name);
-        if matches!(label, "browser" | "..." | "break" | "next") {
+        if matches!(label, "browser" | "...") {
             return None;
         }
-        let binds = matches!(label, "<-" | "=" | "for");
-        self.control |= matches!(label, "{" | "while" | "for");
-        self.dynamic |= matches!(label, "eval" | "evalq" | "source" | "return" | "repeat");
+        if matches!(label, "break" | "next") && (self.loop_depth == 0 || self.optimize < 2) {
+            return None;
+        }
+        if label == "repeat" && self.optimize < 2 {
+            return None;
+        }
+        let binds = matches!(label, "<-" | "=" | "<<-" | "for");
+        self.control |= matches!(label, "{" | "while" | "for" | "repeat" | "if");
+        self.dynamic |= matches!(label, "eval" | "evalq" | "source");
         let closure = label == "function";
+        let is_loop = matches!(label, "for" | "while" | "repeat");
+        let max_args = if label == "{" { 32 } else { 8 };
         let mut args = Vec::new();
         while cell != ValueId::NIL {
-            if args.len() == 8 {
+            if args.len() == max_args {
                 return None;
             }
             self.remaining = self.remaining.checked_sub(1)?;
@@ -88,6 +107,15 @@ impl Planner<'_> {
             else {
                 return None;
             };
+            let entered_loop_body = (label == "for" && args.len() == 2)
+                || (label == "while" && args.len() == 1)
+                || (label == "repeat" && args.is_empty());
+            let saved_loop_depth = self.loop_depth;
+            if closure && args.len() == 1 {
+                self.loop_depth = 0;
+            } else if entered_loop_body && is_loop {
+                self.loop_depth += 1;
+            }
             let kind = if closure && args.is_empty() {
                 self.scopes.push(value);
                 if value == ValueId::NIL {
@@ -95,6 +123,7 @@ impl Planner<'_> {
                 } else if matches!(self.heap.object(value), Some(RObject::Pairlist { .. })) {
                     Operand::Leaf(16)
                 } else {
+                    self.loop_depth = saved_loop_depth;
                     return None;
                 }
             } else if value == ValueId::MISSING {
@@ -105,8 +134,13 @@ impl Planner<'_> {
             } else if let Some(op) = load_op(self.heap, self.names, value) {
                 Operand::Leaf(op)
             } else {
-                Operand::Call(Box::new(self.call(value, depth + 1)?))
+                let Some(sub) = self.call(value, depth + 1) else {
+                    self.loop_depth = saved_loop_depth;
+                    return None;
+                };
+                Operand::Call(Box::new(sub))
             };
+            self.loop_depth = saved_loop_depth;
             args.push(Argument { value, tag, kind });
             cell = cdr;
         }
@@ -125,13 +159,28 @@ impl Planner<'_> {
         let frame_only = args
             .iter()
             .any(|arg| matches!(arg.kind, Operand::Missing | Operand::Dots));
-        if frame_only && (closure || binds || matches!(label, "{" | "while")) {
+        if frame_only
+            && (closure
+                || binds
+                || matches!(
+                    label,
+                    "{" | "while" | "repeat" | "if" | "&&" | "||" | "(" | "return"
+                ))
+        {
             return None;
         }
         let op =
             if !frame_only && self.optimize > 0 && args.iter().all(|arg| arg.tag == ValueId::NIL) {
-                operator(self.heap, self.env, &self.scopes, name, args.len()).filter(|op| {
-                    !matches!(op, Inline::Opcode(22) | Inline::For)
+                operator(
+                    self.heap,
+                    self.env,
+                    &self.scopes,
+                    name,
+                    args.len(),
+                    self.optimize,
+                )
+                .filter(|op| {
+                    !matches!(op, Inline::Opcode(22 | 95) | Inline::For)
                         || matches!(args[0].kind, Operand::Leaf(20))
                 })
             } else {
@@ -164,6 +213,7 @@ fn operator(
     scopes: &[ValueId],
     head: SymId,
     arity: usize,
+    optimize: i32,
 ) -> Option<Inline> {
     for &scope in scopes {
         let mut formals = scope;
@@ -195,10 +245,31 @@ fn operator(
     };
     Some(Inline::Opcode(match (op, arity) {
         (ids::BRACE, _) => return Some(Inline::Block),
+        (ids::IF, 2 | 3) => return Some(Inline::If),
         (ids::FOR, 3) => return Some(Inline::For),
         (ids::WHILE, 2) => return Some(Inline::While),
+        (ids::REPEAT, 1) if optimize >= 2 => return Some(Inline::Repeat),
+        (ids::BREAK, 0) if optimize >= 2 => return Some(Inline::Break),
+        (ids::NEXT, 0) if optimize >= 2 => return Some(Inline::Next),
+        (ids::RETURN, 0 | 1) if optimize >= 2 => return Some(Inline::Return),
+        (ids::SHORT_AND, 2) => return Some(Inline::ShortAnd),
+        (ids::SHORT_OR, 2) => return Some(Inline::ShortOr),
+        (ids::PAREN, 1) => return Some(Inline::Paren),
+        (ids::SQRT, 1) => return Some(Inline::GuardedUnary(49)),
+        (ids::EXP, 1) => return Some(Inline::GuardedUnary(50)),
+        (ids::SEQ_ALONG, 1) => return Some(Inline::GuardedUnary(121)),
+        (ids::SEQ_LEN, 1) => return Some(Inline::GuardedUnary(122)),
+        (ids::IS_NULL, 1) => return Some(Inline::GuardedPred(75)),
+        (ids::IS_LOGICAL_FN, 1) => return Some(Inline::GuardedPred(76)),
+        (ids::IS_INTEGER_FN, 1) => return Some(Inline::GuardedPred(77)),
+        (ids::IS_DOUBLE_FN, 1) => return Some(Inline::GuardedPred(78)),
+        (ids::IS_COMPLEX, 1) => return Some(Inline::GuardedPred(79)),
+        (ids::IS_CHARACTER_FN, 1) => return Some(Inline::GuardedPred(80)),
+        (ids::IS_SYMBOL, 1) => return Some(Inline::GuardedPred(81)),
+        (ids::IS_OBJECT, 1) => return Some(Inline::GuardedPred(82)),
         (ids::COLON, 2) => 120,
         (ids::ASSIGN, 2) => 22,
+        (ids::SUPERASSIGN, 2) => 95,
         (ids::FUNCTION, 3) => 41,
         (ids::SUB, 1) => 42,
         (ids::ADD, 1) => 43,
@@ -290,12 +361,19 @@ fn fold(heap: &Heap, op: i32, args: &[Argument]) -> Option<RObject> {
     value.is_finite().then(|| RObject::Real(vec![value]))
 }
 
+struct LoopPatch {
+    next_patches: Vec<usize>,
+    break_patches: Vec<usize>,
+}
+
 struct Code {
     words: Vec<i32>,
     positions: Vec<i32>,
     constants: Vec<ValueId>,
     srcref: ValueId,
     srcrefs: Option<Vec<i32>>,
+    loops: Vec<LoopPatch>,
+    ended_with_return: bool,
 }
 
 impl Code {
@@ -306,6 +384,8 @@ impl Code {
             constants: vec![source],
             srcref,
             srcrefs: (srcref != ValueId::NIL).then(|| vec![NA_INTEGER]),
+            loops: Vec::new(),
+            ended_with_return: false,
         }
     }
     fn emit(&mut self, location: i32, words: &[i32]) {
@@ -352,6 +432,7 @@ impl Code {
         } else {
             self.emit(loc, &[op]);
         }
+        self.ended_with_return = false;
         loc
     }
 
@@ -372,7 +453,9 @@ impl Code {
             Operand::Leaf(op) => code.leaf(heap, arg.value, *op, parent),
             Operand::Call(plan) => code.expression(heap, names, plan, parent, true)?,
         };
-        code.emit(loc, &[1]);
+        if !code.ended_with_return {
+            code.emit(loc, &[1]);
+        }
         finish(
             heap,
             names,
@@ -420,8 +503,52 @@ impl Code {
                 // A nested block can have a different last expression.
                 let stmt = self.put(heap, arg.value);
                 self.emit(stmt, &[4]);
+                self.ended_with_return = false;
             }
         }
+        Ok(loc)
+    }
+
+    fn if_body(
+        &mut self,
+        heap: &mut Heap,
+        names: &mut SymbolInterner,
+        plan: &Plan,
+        tail: bool,
+    ) -> Result<i32, EvalError> {
+        self.operand(heap, names, &plan.args[0], false)?;
+        let loc = self.put(heap, plan.source);
+        self.emit(loc, &[3, loc, 0]); // BRIFNOT
+        let else_patch = self.words.len() - 1;
+        let then_loc = self.operand(heap, names, &plan.args[1], tail)?;
+        if tail {
+            if !self.ended_with_return {
+                self.emit(then_loc, &[1]); // RETURN
+            }
+            self.words[else_patch] = self.words.len() as i32;
+            self.ended_with_return = false;
+            if let Some(else_arg) = plan.args.get(2) {
+                let else_loc = self.operand(heap, names, else_arg, true)?;
+                if !self.ended_with_return {
+                    self.emit(else_loc, &[1]); // RETURN
+                }
+            } else {
+                self.emit(loc, &[17, 15, 1]); // LDNULL, INVISIBLE, RETURN
+            }
+            self.ended_with_return = true;
+            return Ok(loc);
+        }
+        self.emit(loc, &[2, 0]); // GOTO end
+        let end_patch = self.words.len() - 1;
+        self.words[else_patch] = self.words.len() as i32;
+        self.ended_with_return = false;
+        if let Some(else_arg) = plan.args.get(2) {
+            self.operand(heap, names, else_arg, false)?;
+        } else {
+            self.emit(loc, &[17]); // LDNULL
+        }
+        self.words[end_patch] = self.words.len() as i32;
+        self.ended_with_return = false;
         Ok(loc)
     }
 
@@ -432,32 +559,81 @@ impl Code {
         plan: &Plan,
         tail: bool,
     ) -> Result<i32, EvalError> {
-        let loc = if matches!(plan.op, Some(Inline::For)) {
-            self.operand(heap, names, &plan.args[1], false)?;
-            let counter = self.put(heap, plan.args[0].value);
-            let loc = self.put(heap, plan.source);
-            self.emit(loc, &[11, loc, counter, 0]); // STARTFOR jumps to STEPFOR.
-            let body = self.words.len();
-            self.operand(heap, names, &plan.args[2], false)?;
-            self.emit(loc, &[4]);
-            self.words[body - 1] = self.words.len() as i32;
-            self.emit(loc, &[12, body as i32, 13]); // STEPFOR, ENDFOR
-            loc
-        } else {
-            let test = self.words.len();
-            self.operand(heap, names, &plan.args[0], false)?;
-            let loc = self.put(heap, plan.source);
-            self.emit(loc, &[3, loc, 0]); // BRIFNOT skips the back edge.
-            let exit = self.words.len() - 1;
-            self.operand(heap, names, &plan.args[1], false)?;
-            self.emit(loc, &[4, 2, test as i32]); // POP, GOTO
-            self.words[exit] = self.words.len() as i32;
-            self.emit(loc, &[17]); // LDNULL
-            loc
+        let loc = match plan.op {
+            Some(Inline::For) => {
+                self.operand(heap, names, &plan.args[1], false)?;
+                let counter = self.put(heap, plan.args[0].value);
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[11, loc, counter, 0]); // STARTFOR jumps to STEPFOR.
+                let body = self.words.len();
+                self.loops.push(LoopPatch {
+                    next_patches: Vec::new(),
+                    break_patches: Vec::new(),
+                });
+                self.operand(heap, names, &plan.args[2], false)?;
+                let patch = self.loops.pop().unwrap();
+                self.emit(loc, &[4]);
+                let step_pc = self.words.len() as i32;
+                self.words[body - 1] = step_pc;
+                self.emit(loc, &[12, body as i32, 13]); // STEPFOR, ENDFOR
+                let endfor_pc = step_pc + 2;
+                for idx in patch.next_patches {
+                    self.words[idx] = step_pc;
+                }
+                for idx in patch.break_patches {
+                    self.words[idx] = endfor_pc;
+                }
+                loc
+            }
+            Some(Inline::While) => {
+                let test = self.words.len();
+                self.operand(heap, names, &plan.args[0], false)?;
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[3, loc, 0]); // BRIFNOT skips the back edge.
+                let exit = self.words.len() - 1;
+                self.loops.push(LoopPatch {
+                    next_patches: Vec::new(),
+                    break_patches: Vec::new(),
+                });
+                self.operand(heap, names, &plan.args[1], false)?;
+                let patch = self.loops.pop().unwrap();
+                self.emit(loc, &[4, 2, test as i32]); // POP, GOTO
+                let exit_pc = self.words.len() as i32;
+                self.words[exit] = exit_pc;
+                for idx in patch.next_patches {
+                    self.words[idx] = test as i32;
+                }
+                for idx in patch.break_patches {
+                    self.words[idx] = exit_pc;
+                }
+                self.emit(loc, &[17]); // LDNULL
+                loc
+            }
+            _ => {
+                let start = self.words.len();
+                let loc = self.put(heap, plan.source);
+                self.loops.push(LoopPatch {
+                    next_patches: Vec::new(),
+                    break_patches: Vec::new(),
+                });
+                self.operand(heap, names, &plan.args[0], false)?;
+                let patch = self.loops.pop().unwrap();
+                self.emit(loc, &[4, 2, start as i32]); // POP, GOTO start
+                let exit_pc = self.words.len() as i32;
+                for idx in patch.next_patches {
+                    self.words[idx] = start as i32;
+                }
+                for idx in patch.break_patches {
+                    self.words[idx] = exit_pc;
+                }
+                self.emit(loc, &[17]); // LDNULL
+                loc
+            }
         };
         if tail {
             self.emit(loc, &[15]);
         } // INVISIBLE
+        self.ended_with_return = false;
         Ok(loc)
     }
 
@@ -507,6 +683,7 @@ impl Code {
             if let RObject::Logical(value) = result {
                 let loc = self.put(heap, location);
                 self.emit(loc, &[if value[0] == 1 { 18 } else { 19 }]);
+                self.ended_with_return = false;
                 return Ok(loc);
             }
             let folded = heap.alloc(result);
@@ -519,7 +696,10 @@ impl Code {
             let range = heap.alloc_integer_sequence(seq)?;
             return Ok(self.leaf(heap, range, 16, location));
         }
-        let guard = if plan.optimize == 1 {
+        let needs_guard = plan.optimize == 1
+            || (plan.optimize == 2
+                && matches!(op, Inline::GuardedUnary(_) | Inline::GuardedPred(_)));
+        let guard = if needs_guard {
             let loc = self.put(heap, plan.source);
             self.emit(loc, &[123, loc, 0]); // BASEGUARD jumps past this expression.
             Some((self.words.len() - 1, loc))
@@ -529,7 +709,81 @@ impl Code {
         let tail = tail && guard.is_none();
         let loc = match op {
             Inline::Block => self.block(heap, names, plan, tail)?,
-            Inline::For | Inline::While => self.loop_body(heap, names, plan, tail)?,
+            Inline::If => self.if_body(heap, names, plan, tail)?,
+            Inline::For | Inline::While | Inline::Repeat => {
+                self.loop_body(heap, names, plan, tail)?
+            }
+            Inline::Break => {
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[2, 0]); // GOTO break
+                let patch_idx = self.words.len() - 1;
+                if let Some(current) = self.loops.last_mut() {
+                    current.break_patches.push(patch_idx);
+                }
+                self.ended_with_return = false;
+                loc
+            }
+            Inline::Next => {
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[2, 0]); // GOTO next
+                let patch_idx = self.words.len() - 1;
+                if let Some(current) = self.loops.last_mut() {
+                    current.next_patches.push(patch_idx);
+                }
+                self.ended_with_return = false;
+                loc
+            }
+            Inline::Return => {
+                if let Some(arg) = plan.args.first() {
+                    self.operand(heap, names, arg, false)?;
+                } else {
+                    let loc = self.put(heap, plan.source);
+                    self.emit(loc, &[17]); // LDNULL
+                }
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[1]); // RETURN
+                self.ended_with_return = true;
+                loc
+            }
+            Inline::ShortAnd | Inline::ShortOr => {
+                let (op1, op2) = if matches!(op, Inline::ShortAnd) {
+                    (88, 89)
+                } else {
+                    (90, 91)
+                };
+                self.operand(heap, names, &plan.args[0], false)?;
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[op1, loc, 0]); // AND1ST / OR1ST
+                let skip_patch = self.words.len() - 1;
+                self.operand(heap, names, &plan.args[1], false)?;
+                self.emit(loc, &[op2, loc]); // AND2ND / OR2ND
+                self.words[skip_patch] = self.words.len() as i32;
+                self.ended_with_return = false;
+                loc
+            }
+            Inline::Paren => {
+                self.operand(heap, names, &plan.args[0], false)?;
+                let loc = self.put(heap, plan.source);
+                if tail {
+                    self.emit(loc, &[94]); // VISIBLE
+                }
+                self.ended_with_return = false;
+                loc
+            }
+            Inline::GuardedUnary(opcode) => {
+                self.operand(heap, names, &plan.args[0], false)?;
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[opcode, loc]);
+                self.ended_with_return = false;
+                loc
+            }
+            Inline::GuardedPred(opcode) => {
+                self.operand(heap, names, &plan.args[0], false)?;
+                let loc = self.put(heap, plan.source);
+                self.emit(loc, &[opcode]);
+                self.ended_with_return = false;
+                loc
+            }
             Inline::Opcode(41) => {
                 let body = self.nested(heap, names, &plan.args[1], plan.source)?;
                 let parts = heap.alloc(RObject::List(vec![
@@ -540,10 +794,11 @@ impl Code {
                 let index = self.put(heap, parts);
                 let loc = self.put(heap, plan.source);
                 self.emit(loc, &[41, index]); // MAKECLOSURE
+                self.ended_with_return = false;
                 loc
             }
             Inline::Opcode(op) => {
-                let assign = op == 22;
+                let assign = matches!(op, 22 | 95);
                 for arg in &plan.args[usize::from(assign)..] {
                     self.operand(heap, names, arg, false)?;
                 }
@@ -553,11 +808,13 @@ impl Code {
                 if assign && tail {
                     self.emit(loc, &[15]); // INVISIBLE
                 }
+                self.ended_with_return = false;
                 loc
             }
         };
         if let Some((index, guard_loc)) = guard {
             self.words[index] = self.words.len() as i32;
+            self.ended_with_return = false;
             return Ok(guard_loc);
         }
         Ok(loc)
@@ -613,6 +870,7 @@ impl Code {
             }
         }
         self.emit(loc, &[38, loc]); // CALL
+        self.ended_with_return = false;
         Ok(loc)
     }
 }
@@ -684,18 +942,19 @@ pub fn compile_with_srcref(
             names,
             env,
             scopes: vec![formals],
-            remaining: super::MAX_BLOCK,
+            remaining: 512,
             local: Vec::new(),
             inlined: Vec::new(),
             control: false,
             dynamic: false,
+            loop_depth: 0,
             optimize,
         };
         let Some(plan) = planner.call(source, 0) else {
             return Ok(None);
         };
         // A prior assignment (or loop counter) may mask a base operator.
-        // eval/return through a loop needs a separate unwind context.
+        // eval/source through a loop needs a separate unwind context.
         if planner.control
             && (planner.dynamic
                 || planner
@@ -707,7 +966,9 @@ pub fn compile_with_srcref(
         }
         code.expression(heap, names, &plan, source, true)?
     };
-    code.emit(loc, &[1]);
+    if !code.ended_with_return {
+        code.emit(loc, &[1]);
+    }
     finish(
         heap,
         names,

@@ -74,8 +74,10 @@ fn decode(heap: &Heap, chunk: &BytecodeChunk) -> Result<Instruction, Decode> {
             return Ok(frame);
         }
     }
-    if let Some(instruction) = loops::decode(heap, chunk, words)? {
-        return Ok(instruction);
+    match loops::decode(heap, chunk, words) {
+        Ok(Some(instruction)) => return Ok(instruction),
+        Ok(None) | Err(Decode::Unsupported) => {}
+        Err(Decode::Invalid) => return Err(Decode::Invalid),
     }
     if let Some(instruction) = switch::decode(heap, chunk, words)? {
         return Ok(instruction);

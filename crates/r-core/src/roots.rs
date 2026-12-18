@@ -95,6 +95,14 @@ impl RootFrame {
         assert!(frames.len() >= self.depth, "frame guard outlives its frame");
         frames[self.depth - 1].extend_from_slice(ids);
     }
+
+    pub(crate) fn replace_all(&self, ids: &[ValueId]) {
+        let mut frames = self.stack.frames.borrow_mut();
+        assert!(frames.len() >= self.depth, "frame guard outlives its frame");
+        let frame = &mut frames[self.depth - 1];
+        frame.clear();
+        frame.extend_from_slice(ids);
+    }
 }
 
 impl Drop for RootFrame {
