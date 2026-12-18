@@ -78,6 +78,8 @@ fn class_end(source: &str, opening: usize, more: bool) -> Option<usize> {
             }
             if bytes.get(at + 1) == Some(&b'Q') {
                 at = quote_end(source, at + 2).1;
+            } else if bytes.get(at + 1) == Some(&b'c') && at + 2 < source.len() {
+                at = scalar_end(source, at + 2);
             } else {
                 at = scalar_end(source, at + 1);
             }
@@ -119,7 +121,11 @@ pub(super) fn class(
         let mut next = scalar_end(source, at);
         if source.as_bytes()[at] == b'\\' {
             if let Some(&b) = source.as_bytes().get(at + 1) {
-                next = scalar_end(source, at + 1);
+                next = if b == b'c' && at + 2 < end {
+                    scalar_end(source, at + 2)
+                } else {
+                    scalar_end(source, at + 1)
+                };
                 if b == b'Q' {
                     let (qend, after) = quote_end(source, at + 2);
                     if qend > end {

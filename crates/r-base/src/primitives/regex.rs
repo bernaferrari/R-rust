@@ -709,12 +709,23 @@ pub fn grep_primitive(
     let tre_bytes = !fixed && !perl && !wide;
     let (pattern, _pattern_charge) =
         position_text(heap, interner, pattern_id, use_bytes || tre_bytes)?;
-    if !fixed && !perl {
+    let has_refs = if !fixed && !perl {
         regex_workspace_guard(&pattern)?;
         validate_tre_pattern(heap, interner, &pattern, caller_env)?;
-    }
-    let extensions =
-        !fixed && !perl && !r_core::regex::SessionPattern::supports_captures(heap, &pattern)?;
+        matches!(
+            r_core::regex::SessionPattern::validate(heap, &pattern)?,
+            Ok(true)
+        )
+    } else {
+        false
+    };
+    let mut backrefs = has_refs
+        .then(|| r_core::regex::BackrefPattern::new(heap, &pattern, ignore_case, wide))
+        .transpose()?;
+    let extensions = !fixed
+        && !perl
+        && !has_refs
+        && !r_core::regex::SessionPattern::supports_captures(heap, &pattern)?;
     let extended = if extensions {
         let _expanded = admission::scan(heap, &pattern)?;
         Delegate::build(
@@ -727,7 +738,7 @@ pub fn grep_primitive(
     } else {
         None
     };
-    let posix = (!fixed && !perl && extended.is_none())
+    let posix = (!fixed && !perl && !has_refs && extended.is_none())
         .then(|| r_core::regex::SessionPattern::search_with_case(heap, &pattern, ignore_case))
         .transpose()?;
     let compiled = if perl && !fixed {
@@ -780,6 +791,9 @@ pub fn grep_primitive(
         } else if let Some(re) = &compiled {
             re.reported(&haystack, 0, i, heap, interner, caller_env)?
                 .is_some()
+        } else if let Some(re) = &mut backrefs {
+            let (chars, _chars) = wide_chars(heap, &haystack)?;
+            re.find(heap, &chars, 0)?.is_some()
         } else if let Some(re) = &extended {
             re.find(&haystack).ok().flatten().is_some()
         } else {

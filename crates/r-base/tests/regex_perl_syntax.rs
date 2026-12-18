@@ -108,3 +108,43 @@ fn closed_subroutines_restore_nested_captures_and_reject_zero_references() {
         stopifnot(identical(warn("\\g{-0}"),"PCRE pattern compilation error\n\t'a relative value of zero is not allowed'\n\tat '{-0}'"))
     "#).unwrap();
 }
+
+#[test]
+fn pcre_braced_octal_and_control_escapes_match_gnu_diagnostics() {
+    let mut session = Session::new();
+    session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
+    session
+        .eval_script(
+            r#"
+        stopifnot(
+            grepl("\\o{141}", "a", perl = TRUE),
+            grepl("\\o{351}", "\u00e9", perl = TRUE),
+            grepl("\\o{ 141 }", "a", perl = TRUE),
+            grepl("[\\o{141}-\\o{143}]", "b", perl = TRUE),
+            grepl("\\cA", "\x01", perl = TRUE),
+            grepl("\\ca", "\x01", perl = TRUE),
+            grepl("\\c[", "\x1b", perl = TRUE),
+            grepl("\\c?", "\x7f", perl = TRUE),
+            grepl("[\\c]]", "\x1d", perl = TRUE),
+            grepl("[\\cA-\\cC]", "\x02", perl = TRUE),
+            grepl("(?x)\\c ", "\x60", perl = TRUE),
+            grepl("(*LIMIT_MATCH=5)\\o{141}", "a", perl = TRUE)
+        )
+        warn <- function(p, useBytes = FALSE) {
+            tryCatch(grepl(p, "a", perl = TRUE, useBytes = useBytes), warning = conditionMessage)
+        }
+        stopifnot(
+            identical(warn("\\o{}"), "PCRE pattern compilation error\n\t'digits missing after \\x or in \\x{} or \\o{} or \\N{U+}'\n\tat '}'"),
+            identical(warn("\\o{"), "PCRE pattern compilation error\n\t'digits missing after \\x or in \\x{} or \\o{} or \\N{U+}'\n\tat ''"),
+            identical(warn("\\o{8}"), "PCRE pattern compilation error\n\t'non-octal character in \\o{} (closing brace missing?)'\n\tat '}'"),
+            identical(warn("\\o{77777777}"), "PCRE pattern compilation error\n\t'character code point value in \\x{} or \\o{} is too large'\n\tat '}'"),
+            identical(warn("\\o{400}", useBytes = TRUE), "PCRE pattern compilation error\n\t'character code point value in \\x{} or \\o{} is too large'\n\tat '}'"),
+            identical(warn("\\o"), "PCRE pattern compilation error\n\t'missing opening brace after \\o'\n\tat ''"),
+            identical(warn("\\o1"), "PCRE pattern compilation error\n\t'missing opening brace after \\o'\n\tat '1'"),
+            identical(warn("\\c"), "PCRE pattern compilation error\n\t'\\c at end of pattern'\n\tat ''"),
+            identical(warn("\\c\u00e9a"), "PCRE pattern compilation error\n\t'\\c must be followed by a printable ASCII character'\n\tat 'a'")
+        )
+    "#,
+        )
+        .unwrap();
+}

@@ -40,6 +40,8 @@ stopifnot(identical(check("(?i:(a))?b\\1",c("ab","Ab")),c(-1L,-1L,-1L,-1L)),
           identical(check("(a*)(b*)\\1",c("bb","abba")),c(1L,1L,0L,4L)),
           identical(check("(a*)*\\1",c("a","aa","aaa")),c(1L,1L,1L,0L,2L,3L)))
 stopifnot(identical(as.integer(regexpr("(a)?b\\1", c("ab","Ab","aAb"),ignore.case=TRUE)),c(2L,2L,3L)))
+stopifnot(identical(grepl("(a)\\1", c("aa", "aA", "AA"), ignore.case = TRUE), c(TRUE, FALSE, TRUE)))
+stopifnot(identical(grepl("(a)\\1", c("aa", "aA", "AA"), ignore.case = TRUE, perl = TRUE), c(TRUE, TRUE, TRUE)))
 "#,
         )
         .unwrap();

@@ -642,6 +642,13 @@ fn scan(
                         layout.edits.push((at, end + 1, Edit::Read));
                     }
                     at = end + 1;
+                } else if escaped == b'c' && at + 2 < source.len() {
+                    at = scalar_end(source, at + 2);
+                } else if escaped == b'o' && bytes.get(at + 2) == Some(&b'{') {
+                    at = bytes[at + 3..]
+                        .iter()
+                        .position(|&b| b == b'}')
+                        .map_or(source.len(), |n| at + 4 + n);
                 } else {
                     at = scalar_end(source, at + 1);
                 }

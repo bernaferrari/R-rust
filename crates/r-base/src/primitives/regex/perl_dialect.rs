@@ -703,7 +703,7 @@ pub(super) fn diagnose(source: &str, utf8: bool) -> Option<(String, usize)> {
                 }
                 // Consume a complete scalar before scanning quantifiers. Use
                 // the same mode, spacing rules and offsets as in classes.
-                if e == b'x' && bytes.get(i + 2) == Some(&b'{') {
+                if (e == b'x' && bytes.get(i + 2) == Some(&b'{')) || e == b'o' {
                     if let Some(error) = codepoint_error(bytes, i, utf8) {
                         return Some(error);
                     }
@@ -711,6 +711,11 @@ pub(super) fn diagnose(source: &str, utf8: bool) -> Option<(String, usize)> {
                         .iter()
                         .position(|&b| b == b'}')
                         .map_or(len, |n| i + 4 + n);
+                } else if e == b'c' {
+                    if let Some(error) = codepoint_error(bytes, i, utf8) {
+                        return Some(error);
+                    }
+                    i = (i + 3).min(len);
                 } else {
                     i += 2;
                 }
@@ -1036,6 +1041,69 @@ fn skip_hex_space(bytes: &[u8], mut at: usize) -> usize {
 /// spelling, including the closing brace.
 fn codepoint_error(bytes: &[u8], at: usize, utf8: bool) -> Option<(String, usize)> {
     let tail = &bytes[at..];
+    if tail.starts_with(br"\c") {
+        let Some(&next) = tail.get(2) else {
+            return Some((r"\c at end of pattern".into(), bytes.len()));
+        };
+        if !(0x20..=0x7E).contains(&next) {
+            let char_len = match next {
+                0..=127 => 1,
+                192..=223 => 2,
+                224..=239 => 3,
+                _ => 4,
+            };
+            return Some((
+                r"\c must be followed by a printable ASCII character".into(),
+                (at + 2 + char_len).min(bytes.len()),
+            ));
+        }
+        return None;
+    }
+    if tail.starts_with(br"\o") {
+        if tail.get(2) != Some(&b'{') {
+            return Some((r"missing opening brace after \o".into(), at + 2));
+        }
+        let digits = skip_hex_space(bytes, at + 3);
+        let mut stop = digits;
+        while bytes.get(stop).is_some_and(|b| matches!(b, b'0'..=b'7')) {
+            stop += 1;
+        }
+        let end = stop;
+        stop = skip_hex_space(bytes, stop);
+        if end == digits && stop == bytes.len() {
+            return Some((
+                r"digits missing after \x or in \x{} or \o{} or \N{U+}".into(),
+                stop,
+            ));
+        }
+        if bytes.get(stop) != Some(&b'}') {
+            return Some((
+                r"non-octal character in \o{} (closing brace missing?)".into(),
+                (stop + 1).min(bytes.len()),
+            ));
+        }
+        if end == digits {
+            return Some((
+                r"digits missing after \x or in \x{} or \o{} or \N{U+}".into(),
+                stop,
+            ));
+        }
+        let oct = std::str::from_utf8(&bytes[digits..end]).ok()?;
+        let value = u32::from_str_radix(oct, 8).unwrap_or(u32::MAX);
+        if value > if utf8 { 0x10ffff } else { 255 } {
+            return Some((
+                r"character code point value in \x{} or \o{} is too large".into(),
+                stop,
+            ));
+        }
+        if (0xd800..=0xdfff).contains(&value) {
+            return Some((
+                "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)".into(),
+                stop,
+            ));
+        }
+        return None;
+    }
     let named = tail.starts_with(br"\N{");
     if !named && !tail.starts_with(br"\x{") {
         return None;
@@ -1117,6 +1185,39 @@ fn endpoint(bytes: &[u8], start: usize) -> Option<(Endpoint, usize)> {
     let mut at = start;
     if byte == b'\\' {
         let escape = *bytes.get(start + 1)?;
+        if escape == b'o' {
+            let tail = &bytes[start + 2..];
+            if tail.first() != Some(&b'{') {
+                return None;
+            }
+            let digits = skip_hex_space(tail, 1);
+            let n = tail[digits..]
+                .iter()
+                .take_while(|c| matches!(c, b'0'..=b'7'))
+                .count();
+            if n == 0 {
+                return None;
+            }
+            let digit_end = start + 2 + digits + n;
+            let end = skip_hex_space(bytes, digit_end);
+            if bytes.get(end) != Some(&b'}') {
+                return None;
+            }
+            let value = u32::from_str_radix(
+                std::str::from_utf8(&bytes[start + 2 + digits..digit_end]).ok()?,
+                8,
+            )
+            .ok()?;
+            return Some((Endpoint::Literal(char::from_u32(value)?), end + 1));
+        }
+        if escape == b'c' {
+            let byte = *bytes.get(start + 2)?;
+            if !(0x20..=0x7E).contains(&byte) {
+                return None;
+            }
+            let control = byte.to_ascii_uppercase() ^ 0x40;
+            return Some((Endpoint::Literal(char::from(control)), start + 3));
+        }
         if matches!(escape, b'x' | b'N') {
             let tail = &bytes[start + 2..];
             let prefix = if escape == b'N' {

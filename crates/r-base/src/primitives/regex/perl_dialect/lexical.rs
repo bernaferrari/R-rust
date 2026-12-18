@@ -66,6 +66,33 @@ pub(super) fn scalar_escape(source: &str, at: usize, emit: &mut impl FnMut(&str)
         emit("}");
         return Some(at + if named { 6 } else { 4 } + n);
     }
+    if let Some(digits) = rest.strip_prefix(r"\o{") {
+        let n = digits.find('}')?;
+        let oct = digits[..n].trim_matches([' ', '\t']);
+        if oct.is_empty() || !oct.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+            return None;
+        }
+        let value = u32::from_str_radix(oct, 8).ok()?;
+        let mut buf = [0u8; 16];
+        let hex = format_hex(value, &mut buf);
+        emit(r"\x{");
+        emit(hex);
+        emit("}");
+        return Some(at + 4 + n);
+    }
+    if let Some(after) = rest.strip_prefix(r"\c") {
+        let byte = *after.as_bytes().first()?;
+        if !(0x20..=0x7E).contains(&byte) {
+            return None;
+        }
+        let control = byte.to_ascii_uppercase() ^ 0x40;
+        let mut buf = [0u8; 16];
+        let hex = format_hex(u32::from(control), &mut buf);
+        emit(r"\x{");
+        emit(hex);
+        emit("}");
+        return Some(at + 3);
+    }
     if !rest.starts_with(r"\p{") && !rest.starts_with(r"\P{") {
         return None;
     }
@@ -85,6 +112,20 @@ pub(super) fn scalar_escape(source: &str, at: usize, emit: &mut impl FnMut(&str)
     emit(name);
     emit("}");
     Some(at + n + 1)
+}
+
+fn format_hex(mut value: u32, buf: &mut [u8; 16]) -> &str {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = DIGITS[(value & 0xf) as usize];
+        value >>= 4;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("0")
 }
 
 pub(super) fn quote_end(source: &str, start: usize) -> (usize, usize) {
