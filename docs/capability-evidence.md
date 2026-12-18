@@ -10,9 +10,9 @@ or a claim that tests passed on a particular commit.
 | Curated error fixtures | 68 |
 | Total curated fixtures | 1309 |
 | Whole upstream files tracked | 70 |
-| Upstream files declared expected-pass | 41 |
+| Upstream files declared expected-pass | 45 |
 | Upstream files marked xfail | 0 |
-| Upstream files marked skip | 29 |
+| Upstream files marked skip | 25 |
 | Real packages with selected probes | 11 |
 | Package probe sets declared expected-pass | 11 |
 | Package probe sets marked partial | 0 |
