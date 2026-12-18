@@ -9,7 +9,7 @@
 Explore data, make beautiful plots, and give local AI a statistical tool—
 in a browser, a desktop application, or a mobile app.
 
-[Run the website](website/README.md) · [Embed R](crates/r-runtime) · [Compatibility](docs/conformance.md) · [Contribute](#build-something-with-us)
+[Live Playground](https://bernaferrari.github.io/R-rust/) · [Run locally](website/README.md) · [Embed R](crates/r-runtime) · [Compatibility](docs/conformance.md) · [Contribute](#build-something-with-us)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/loess-dark.png">
