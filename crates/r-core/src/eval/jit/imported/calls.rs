@@ -26,6 +26,7 @@ pub(in crate::eval::jit) struct Actual {
 #[derive(Debug)]
 enum Kind {
     Load(Argument),
+    Bytecode(ValueId),
     Logical(bool),
     Missing,
     Dots,
@@ -64,10 +65,21 @@ pub(super) fn decode(
         }
         let (kind, tail) = match rest {
             [MAKEPROM, index, tail @ ..] => {
-                let Some(RObject::Bytecode(code)) = heap.object(constant(chunk, *index)?) else {
+                let code_id = constant(chunk, *index)?;
+                let Some(RObject::Bytecode(code)) = heap.object(code_id) else {
                     return Err(Decode::Invalid);
                 };
-                (Kind::Load(load(heap, code)?), tail)
+                match load(heap, code) {
+                    Ok(arg) => (Kind::Load(arg), tail),
+                    Err(Decode::Unsupported) => {
+                        let nested_words = super::instructions(code)?;
+                        if !matches!(nested_words, [super::VERSION, _, ..]) {
+                            return Err(Decode::Invalid);
+                        }
+                        (Kind::Bytecode(code_id), tail)
+                    }
+                    Err(Decode::Invalid) => return Err(Decode::Invalid),
+                }
             }
             [PUSHCONSTARG, index, tail @ ..] => {
                 let value = constant(chunk, *index)?;
@@ -165,6 +177,7 @@ pub(in crate::eval::jit) fn arguments(
             Kind::Load(Argument::Literal { source, value }) => {
                 (source, heap.load_constant(names, value)?)
             }
+            Kind::Bytecode(code_id) => (code_id, ValueId::UNBOUND),
             Kind::Logical(flag) => {
                 let value = heap.alloc(RObject::Logical(vec![i32::from(flag)]));
                 (value, value)

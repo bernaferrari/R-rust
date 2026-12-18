@@ -1320,7 +1320,12 @@ fn deparse_sourceable_walk(
         return false;
     }
     if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
-        return deparse_sourceable_walk(ctx, heap, interner, *expr);
+        return deparse_sourceable_walk(
+            ctx,
+            heap,
+            interner,
+            crate::eval::unwrap_bytecode_expr(heap, *expr),
+        );
     }
     if !ctx.skip_s4
         && let Some(class) = s4_class_of(heap, interner, value)
@@ -2002,7 +2007,7 @@ fn deparse_base(
     // promise in the visible call, and the original symbol answers the
     // attribution rendering `print.zz(x)` exactly as the oracle deparses.
     if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
-        let expr = *expr;
+        let expr = crate::eval::unwrap_bytecode_expr(heap, *expr);
         return deparse_at_depth(ctx, heap, interner, expr, depth + 1);
     }
 

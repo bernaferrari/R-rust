@@ -69,9 +69,10 @@ fn decode(heap: &Heap, chunk: &BytecodeChunk) -> Result<Instruction, Decode> {
         return Ok(instruction);
     }
     if let [VERSION, GETFUN, .., CALL, _, RETURN] = words {
-        let (frame, width) = calls::decode(heap, chunk, &words[1..])?;
-        if width + 2 == words.len() {
-            return Ok(frame);
+        match calls::decode(heap, chunk, &words[1..]) {
+            Ok((frame, width)) if width + 2 == words.len() => return Ok(frame),
+            Ok(_) | Err(Decode::Unsupported) => {}
+            Err(Decode::Invalid) => return Err(Decode::Invalid),
         }
     }
     match loops::decode(heap, chunk, words) {

@@ -1717,7 +1717,7 @@ fn substitute_extent(
             _ => return Ok(ValueId::NIL),
         };
         while let Some(RObject::Promise { expr, .. }) = heap.object(value) {
-            value = *expr;
+            value = crate::eval::unwrap_bytecode_expr(heap, *expr);
         }
         return Ok(value);
     }
@@ -1759,7 +1759,7 @@ fn substitute_in_tree(
                     expr: promise_expr, ..
                 }) = heap.object(binding.value)
                 {
-                    return *promise_expr;
+                    return crate::eval::unwrap_bytecode_expr(heap, *promise_expr);
                 } else if binding.value != ValueId::UNBOUND {
                     // A missing formal binds R_MissingArg, which GNU's
                     // substitute returns as-is: the empty symbol.
@@ -1810,7 +1810,7 @@ fn substitute_in_tree(
                     if *promise_expr == ValueId::MISSING {
                         break;
                     }
-                    value = *promise_expr;
+                    value = crate::eval::unwrap_bytecode_expr(heap, *promise_expr);
                 }
                 expanded.push((value, dot_tag));
             }

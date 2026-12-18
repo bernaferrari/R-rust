@@ -138,7 +138,6 @@ pub(super) struct Instruction {
 #[derive(Debug)]
 enum Op {
     MakeClosure(Box<imported::closure::Closure>),
-    Switch(Box<imported::switch::Switch>),
     Block(imported::switch::Block),
     Loop(Box<imported::loops::Loop>),
     Subassign2(Box<imported::subassign2::Assignment>),
@@ -488,7 +487,6 @@ pub(super) fn execute(
 ) -> EvalResult {
     match &code.op {
         Op::MakeClosure(plan) => plan.execute(heap, names, env),
-        Op::Switch(plan) => plan.execute(heap, names, env),
         Op::Loop(plan) => plan.execute(heap, names, env),
         Op::Block(block) => block.execute(heap, names, env, 1),
         Op::Subassign2(codelet) => codelet.execute(heap, names, env, code.source),
@@ -522,7 +520,7 @@ pub(super) fn execute(
                         names,
                         env,
                         promises,
-                        primitive.is_some(),
+                        primitive.is_some_and(crate::primitive_ids::PrimitiveId::is_gnu_primitive),
                         code.source,
                     )?;
                     roots.protect(actuals);

@@ -83,7 +83,12 @@ pub(super) fn decode(
             };
             let start = pc + 4;
             let step = target(*step)?;
-            if step <= start || step >= words.len() {
+            if step == start {
+                // GNU R emits `STARTFOR ... start` followed by `STARTLOOPCNTXT`
+                // for loops containing `try(...)`; delegate to the general VM.
+                return Err(Decode::Unsupported);
+            }
+            if step < start || step >= words.len() {
                 return Err(Decode::Invalid);
             }
             let [POP, STEPFOR, back, ENDFOR, tail @ ..] = &words[step - 1..] else {

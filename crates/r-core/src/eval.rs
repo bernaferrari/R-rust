@@ -679,6 +679,13 @@ fn eval_language(
 /// heart of R's call-by-need. A promise whose value is the unbound sentinel
 /// has never been forced; one mid-forcing is detected through the
 /// reentrancy marker and reported as circular.
+pub fn unwrap_bytecode_expr(heap: &Heap, expr: ValueId) -> ValueId {
+    match heap.object(expr) {
+        Some(RObject::Bytecode(chunk)) => chunk.constants.first().copied().unwrap_or(expr),
+        _ => expr,
+    }
+}
+
 pub fn force_if_promise(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -717,7 +724,11 @@ pub fn force_if_promise(
             ValueId::NIL,
         )?;
     }
-    let result = eval(heap, interner, expr, env_id);
+    let result = if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
+        crate::eval::jit::eval_bytecode(heap, interner, expr, env_id)
+    } else {
+        eval(heap, interner, expr, env_id)
+    };
     if let Some(slot) = heap.get_mut(value)
         && let RObject::Promise {
             value: cached, env, ..
