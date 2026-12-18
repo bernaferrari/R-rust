@@ -2568,3 +2568,77 @@ pub(super) fn read_renviron_internal(
     heap.eval.visible = false;
     Ok(heap.alloc(RObject::Logical(vec![1])))
 }
+
+fn parse_nonneg_double_arg(heap: &Heap, val: ValueId) -> Option<f64> {
+    match heap.object(val) {
+        Some(RObject::Real(v)) if v.len() == 1 && !v[0].is_nan() && v[0] >= 0.0 => Some(v[0]),
+        Some(RObject::Integer(v))
+            if v.len() == 1 && v[0] != r_core::object::NA_INTEGER && v[0] >= 0 =>
+        {
+            Some(f64::from(v[0]))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn set_time_limit_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    arity: usize,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, arity)?;
+    for &arg in &operands[..2] {
+        if parse_nonneg_double_arg(heap, arg).is_none() {
+            return Err(EvalError::Condition("invalid time limit".to_string()).into());
+        }
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
+pub(super) fn mem_max_size_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    is_nsize: bool,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let Some(requested) = parse_nonneg_double_arg(heap, operands[0]) else {
+        return Err(EvalError::Condition("invalid memory limit".to_string()).into());
+    };
+    let slot = if is_nsize {
+        &mut heap.eval.mem_max_nsize
+    } else {
+        &mut heap.eval.mem_max_vsize
+    };
+    let previous = slot.unwrap_or(f64::INFINITY);
+    if requested > 0.0 {
+        *slot = if requested.is_infinite() {
+            None
+        } else {
+            Some(requested)
+        };
+    }
+    Ok(heap.alloc(RObject::Real(vec![previous])))
+}
+
+pub(super) fn debug_on_off_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let prev = !heap.eval.debugging_disabled;
+    if operands[0] != ValueId::NIL && !matches!(heap.object(operands[0]), Some(RObject::Nil)) {
+        let flag = r_core::prim::scalar_as_logical(heap, interner, operands[0]);
+        if flag == r_core::object::NA_INTEGER {
+            return Err(EvalError::Condition("invalid 'on' argument".to_string()).into());
+        }
+        heap.eval.debugging_disabled = flag == 0;
+    }
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(prev)])))
+}

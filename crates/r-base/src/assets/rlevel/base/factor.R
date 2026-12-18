@@ -272,3 +272,26 @@ c.factor <- function(..., recursive=TRUE) {
         class(y) <- c("ordered", "factor")
     y
 }
+
+Summary.ordered <- function(..., na.rm = FALSE) {
+    ok <- switch(.Generic, max = , min = , range = TRUE, FALSE)
+    if (!ok)
+        stop(gettextf("'%s' not defined for ordered factors", .Generic), domain = NA)
+    args <- list(...)
+    levl <- lapply(args, levels)
+    levset <- levl[[1L]]
+    if (!all(vapply(args, is.ordered, NA)) || !all(vapply(levl, identical, NA, levset)))
+        stop(gettextf("'%s' is only meaningful for ordered factors if all arguments have the same level sets",
+            .Generic))
+    codes <- lapply(args, as.integer)
+    ind <- do.call(.Generic, c(codes, list(na.rm = na.rm)))
+    ordered(levset[ind], levels = levset)
+}
+
+`length<-.factor` <- function(x, value) {
+    cl <- class(x)
+    levs <- levels(x)
+    y <- unclass(x)
+    length(y) <- value
+    structure(y, levels = levs, class = cl)
+}

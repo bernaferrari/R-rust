@@ -478,3 +478,520 @@ autoloader <- function(name, package, ...) {
         eval(as.name(name), as.environment(where))
     else stop(gettextf("autoloader did not find '%s' in '%s'", name, package), domain = NA)
 }
+
+.mergeExportMethods <- function(new, ns) {
+    newMethods <- new[startsWith(new, ".__M__")]
+    nsimports <- parent.env(ns)
+    for (what in newMethods) {
+        if (!is.null(m1 <- nsimports[[what]])) {
+            m2 <- get(what, envir = ns)
+            ns[[what]] <- methods::mergeMethods(m1, m2)
+        }
+    }
+}
+
+.mergeImportMethods <- function(impenv, expenv, metaname) {
+    impMethods <- impenv[[metaname]]
+    if (!is.null(impMethods))
+        impenv[[metaname]] <- methods:::.mergeMethodsTable2(
+            impMethods, newtable = expenv[[metaname]], expenv, metaname)
+    impMethods
+}
+
+namespaceExport <- function(ns, vars) {
+    if (environmentIsLocked(ns))
+        stop("cannot add to exports of a sealed namespace")
+    ns <- asNamespace(ns, base.OK = FALSE)
+    if (length(vars)) {
+        addExports <- function(ns, new) {
+            exports <- .getNamespaceInfo(ns, "exports")
+            expnames <- names(new)
+            objs <- names(exports)
+            ex <- expnames %in% objs
+            if (any(ex))
+                warning(sprintf(ngettext(sum(ex),
+                    "previous export '%s' is being replaced",
+                    "previous exports '%s' are being replaced"),
+                    paste(sQuote(expnames[ex]), collapse = ", ")),
+                    call. = FALSE, domain = NA)
+            list2env(as.list(new), exports)
+        }
+        makeImportExportNames <- function(spec) {
+            old <- as.character(spec)
+            new <- names(spec)
+            if (is.null(new)) new <- old
+            else {
+                change <- !nzchar(new)
+                new[change] <- old[change]
+            }
+            names(old) <- new
+            old
+        }
+        new <- makeImportExportNames(unique(vars))
+        undef <- new[!new %in% names(ns)]
+        undef <- undef[!vapply(undef, exists, NA, envir = ns)]
+        if (length(undef)) {
+            undef <- do.call("paste", as.list(c(undef, sep = ", ")))
+            undef <- gsub("^\\.__C__", "class ", undef)
+            stop(gettextf("undefined exports: %s", undef), domain = NA)
+        }
+        if (.isMethodsDispatchOn())
+            .mergeExportMethods(new, ns)
+        addExports(ns, new)
+    }
+}
+
+namespaceImport <- function(self, ..., from = NULL, except = character(0L))
+    for (ns in list(...))
+        namespaceImportFrom(self, asNamespace(ns), from = from, except = except)
+
+namespaceImportFrom <- function(self, ns, vars, generics, packages,
+                                from = "non-package environment",
+                                except = character(0L)) {
+    addImports <- function(ns, from, what) {
+        imp <- structure(list(what), names = getNamespaceName(from))
+        imports <- getNamespaceImports(ns)
+        setNamespaceInfo(ns, "imports", c(imports, imp))
+    }
+    makeImportExportNames <- function(spec) {
+        old <- as.character(spec)
+        new <- names(spec)
+        if (is.null(new)) new <- old
+        else {
+            change <- !nzchar(new)
+            new[change] <- old[change]
+        }
+        names(old) <- new
+        old
+    }
+    whichMethodMetaNames <- function(impvars) {
+        if (!.isMethodsDispatchOn()) return(numeric())
+        seq_along(impvars)[startsWith(impvars, ".__T__")]
+    }
+    genericPackage <- function(f) {
+        if (methods::is(f, "genericFunction")) f@package
+        else if (is.primitive(f)) "base"
+        else "<unknown>"
+    }
+    if (is.character(self)) self <- getNamespace(self)
+    ns <- asNamespace(ns)
+    nsname <- getNamespaceName(ns)
+    impvars <- if (missing(vars)) {
+        stoplist <- c(".__NAMESPACE__.", ".__S3MethodsTable__.",
+            ".packageName", ".First.lib", ".Last.lib", ".onLoad",
+            ".onAttach", ".onDetach", ".conflicts.OK", ".noGenerics")
+        vars <- getNamespaceExports(ns)
+        vars <- vars[!vars %in% stoplist]
+    } else vars
+    impvars <- impvars[!impvars %in% except]
+    impvars <- makeImportExportNames(impvars)
+    impnames <- names(impvars)
+    if (anyDuplicated(impnames)) {
+        stop(gettextf("duplicate import names %s",
+            paste(sQuote(impnames[duplicated(impnames)]), collapse = ", ")), domain = NA)
+    }
+    if (isNamespace(self)) {
+        if (isBaseNamespace(self)) {
+            impenv <- self
+            msg <- gettext("replacing local value with import %s when loading %s")
+            register <- FALSE
+        } else {
+            if (environmentIsLocked(self))
+                stop("cannot import into a sealed namespace")
+            impenv <- parent.env(self)
+            msg <- gettext("replacing previous import by %s when loading %s")
+            register <- TRUE
+        }
+    } else if (is.environment(self)) {
+        impenv <- self
+        msg <- gettext("replacing local value with import %s when loading %s")
+        register <- FALSE
+    } else stop("invalid import target")
+    which <- whichMethodMetaNames(impvars)
+    if (length(which)) {
+        delete <- integer()
+        for (i in which) {
+            methodsTable <- .mergeImportMethods(impenv, ns, impvars[[i]])
+            if (!is.null(methodsTable)) {
+                delete <- c(delete, i)
+                if (!missing(generics)) {
+                    genName <- generics[[i]]
+                    fdef <- methods::getGeneric(genName, where = impenv, package = packages[[i]])
+                    if (is.null(fdef))
+                        warning(gettextf("found methods to import for function %s but not the generic itself",
+                            sQuote(genName)), call. = FALSE, domain = NA)
+                    else methods:::.updateMethodsInTable(fdef, ns, TRUE)
+                }
+            }
+        }
+        if (length(delete)) {
+            impvars <- impvars[-delete]
+            impnames <- impnames[-delete]
+        }
+    }
+    for (n in impnames) if (!is.null(genImp <- impenv[[n]])) {
+        if (.isMethodsDispatchOn() && methods::isGeneric(n, ns)) {
+            genNs <- genericPackage(get(n, envir = ns))
+            if (identical(genNs, genericPackage(genImp))) next
+            genImpenv <- environmentName(environment(genImp))
+            if (!identical(genNs, genImpenv) || methods::isGeneric(n, impenv)) {
+            } else next
+        }
+        if (identical(genImp, get(n, ns))) next
+        if (isNamespace(self) && !isBaseNamespace(self)) {
+            current <- getNamespaceInfo(self, "imports")
+            poss <- lapply(rev(current), `[`, n)
+            poss <- poss[!vapply(poss, is.na, NA)]
+            if (length(poss) >= 1L) {
+                prev <- names(poss)[1L]
+                warning(sprintf(gettext("replacing previous import %s by %s when loading %s"),
+                    sQuote(paste(prev, n, sep = "::")),
+                    sQuote(paste(nsname, n, sep = "::")), sQuote(from)),
+                    call. = FALSE, domain = NA)
+            } else warning(sprintf(msg, sQuote(paste(nsname, n, sep = "::")), sQuote(from)),
+                call. = FALSE, domain = NA)
+        } else {
+            warning(sprintf(msg, sQuote(paste(nsname, n, sep = "::")), sQuote(from)),
+                call. = FALSE, domain = NA)
+        }
+    }
+    importIntoEnv(impenv, impnames, ns, impvars)
+    if (register)
+        addImports(self, ns, if (missing(vars)) TRUE else impvars)
+}
+
+namespaceImportClasses <- function(self, ns, vars, from = NULL) {
+    for (i in seq_along(vars))
+        vars[[i]] <- methods::classMetaName(vars[[i]])
+    namespaceImportFrom(self, asNamespace(ns), vars, from = from)
+}
+
+namespaceImportMethods <- function(self, ns, vars, from = NULL) {
+    allVars <- character()
+    generics <- character()
+    packages <- character()
+    allFuns <- methods:::.getGenerics(ns)
+    allPackages <- attr(allFuns, "package")
+    pkg <- methods::getPackageName(ns)
+    found <- vars %in% allFuns
+    if (!all(found)) {
+        message(sprintf(ngettext(sum(!found),
+            "No methods found in package %s for request: %s when loading %s",
+            "No methods found in package %s for requests: %s when loading %s"),
+            sQuote(pkg), paste(sQuote(vars[!found]), collapse = ", "),
+            sQuote(getNamespaceName(self))), domain = NA)
+        vars <- vars[found]
+    }
+    for (i in seq_along(allFuns)) {
+        g <- allFuns[[i]]
+        p <- allPackages[[i]]
+        if (exists(g, envir = self, inherits = FALSE) || g %in% vars) {
+            tbl <- methods:::.TableMetaName(g, p)
+            if (is.null(.mergeImportMethods(self, ns, tbl))) {
+                allVars <- c(allVars, tbl)
+                generics <- c(generics, g)
+                packages <- c(packages, p)
+            }
+        }
+        if (g %in% vars && !exists(g, envir = self, inherits = FALSE)) {
+            if (!is.null(f <- get0(g, envir = ns)) && methods::is(f, "genericFunction")) {
+                allVars <- c(allVars, g)
+                generics <- c(generics, g)
+                packages <- c(packages, p)
+            } else if (!g %in% c("as.vector", "is.unsorted", "unlist")) {
+                fun <- methods::getFunction(g, mustFind = FALSE, where = self)
+                if (!is.primitive(fun) && !methods::is(fun, "genericFunction"))
+                    warning(gettextf("No generic function %s found corresponding to requested imported methods from package %s when loading %s (malformed exports?)",
+                        sQuote(g), sQuote(pkg), sQuote(from)), domain = NA, call. = FALSE)
+            }
+        }
+    }
+    namespaceImportFrom(self, asNamespace(ns), allVars, generics, packages, from = from)
+}
+
+registerS3methods <- function(info, package, env) {
+    n <- NROW(info)
+    if (n == 0L) return()
+    assignWrapped <- function(x, method, home, envir) {
+        method <- method
+        home <- home
+        delayedAssign(x, get(method, envir = home), assign.env = envir)
+    }
+    overwrite <- matrix(NA_character_, 0L, 2L)
+    .registerS3method <- function(genname, class, method, nm, envir) {
+        defenv <- if (!is.na(w <- .knownS3Generics[genname]))
+            asNamespace(w)
+        else {
+            if (is.null(genfun <- get0(genname, envir = parent.env(envir))))
+                stop(gettextf("object '%s' not found whilst loading namespace '%s'",
+                    genname, package), call. = FALSE, domain = NA)
+            if (.isMethodsDispatchOn() && methods::is(genfun, "genericFunction"))
+                genfun <- genfun@default
+            if (typeof(genfun) == "closure") environment(genfun)
+            else .BaseNamespaceEnv
+        }
+        if (is.null(table <- defenv[[".__S3MethodsTable__."]])) {
+            table <- new.env(hash = TRUE, parent = baseenv())
+            defenv[[".__S3MethodsTable__."]] <- table
+        }
+        e <- tryCatch(table[[nm]], error = function(e) NULL)
+        if (!is.null(e) && !identical(e, get(method, envir = envir))) {
+            current <- environmentName(environment(e))
+            overwrite <<- rbind(overwrite, c(as.vector(nm), current))
+        }
+        assignWrapped(nm, method, home = envir, envir = table)
+    }
+    methname <- paste(info[, 1L], info[, 2L], sep = ".")
+    z <- is.na(info[, 3L])
+    info[z, 3L] <- methname[z]
+    if (ncol(info) == 3L) info <- cbind(info, NA_character_)
+    Info <- cbind(info[, 1L:3L, drop = FALSE], methname, info[, 4L])
+    loc <- names(env)
+    if (any(notex <- match(info[, 3L], loc, nomatch = 0L) == 0L)) {
+        found <- vapply(info[notex, 3L], exists, logical(1L), envir = parent.env(env))
+        notex[notex] <- !found
+        if (any(notex)) {
+            warning(sprintf(ngettext(sum(notex),
+                "S3 method %s was declared in NAMESPACE but not found",
+                "S3 methods %s were declared in NAMESPACE but not found"),
+                paste(sQuote(info[notex, 3L]), collapse = ", ")),
+                call. = FALSE, domain = NA)
+            Info <- Info[!notex, , drop = FALSE]
+        }
+    }
+    eager <- is.na(Info[, 5L])
+    delayed <- Info[!eager, , drop = FALSE]
+    Info <- Info[eager, , drop = FALSE]
+    l2 <- localGeneric <- Info[, 1L] %in% loc
+    if (.isMethodsDispatchOn())
+        for (i in which(localGeneric)) {
+            genfun <- get(Info[i, 1L], envir = env)
+            if (methods::is(genfun, "genericFunction")) {
+                localGeneric[i] <- FALSE
+                registerS3method(Info[i, 1L], Info[i, 2L], Info[i, 3L], env)
+            }
+        }
+    if (any(localGeneric)) {
+        lin <- Info[localGeneric, , drop = FALSE]
+        S3MethodsTable <- env[[".__S3MethodsTable__."]]
+        .Internal(importIntoEnv(S3MethodsTable, lin[, 4L], env, lin[, 3L]))
+    }
+    fin <- Info[!l2, , drop = FALSE]
+    for (i in seq_len(nrow(fin)))
+        .registerS3method(fin[i, 1L], fin[i, 2L], fin[i, 3L], fin[i, 4L], env)
+    register_S3_method_delayed <- function(pkg, gen, cls, fun) {
+        pkg <- pkg; gen <- gen; cls <- cls; fun <- fun
+        if (isNamespaceLoaded(pkg))
+            registerS3method(gen, cls, fun, envir = asNamespace(pkg))
+        setHook(packageEvent(pkg, "onLoad"), function(...) {
+            registerS3method(gen, cls, fun, envir = asNamespace(pkg))
+        })
+    }
+    if (nrow(delayed)) {
+        for (i in seq_len(nrow(delayed))) {
+            gen <- delayed[i, 1L]
+            cls <- delayed[i, 2L]
+            fun <- get(delayed[i, 3L], envir = env)
+            pkg <- delayed[i, 5L]
+            register_S3_method_delayed(pkg, gen, cls, fun)
+        }
+    }
+    nsI <- getNamespaceInfo(env, "S3methods")
+    if (!is.null(p1 <- ncol(nsI)) && !is.null(p2 <- ncol(info)) && p1 != p2)
+        stop(gettextf("While loading namespace \"%s\": \"%s\" differ in ncol(.), env=%d, newNS=%d.",
+            package, "S3methods", p1, p2), domain = NA)
+    setNamespaceInfo(env, "S3methods", rbind(info, nsI))
+}
+
+parseNamespaceFile <- function(package, package.lib, mustExist = TRUE) {
+    namespaceFilePath <- function(package, package.lib)
+        file.path(package.lib, package, "NAMESPACE")
+    nativeRoutineMap <- function(useRegistration, symbolNames, fixes) {
+        proto <- list(useRegistration = FALSE, symbolNames = character())
+        class(proto) <- "NativeRoutineMap"
+        mergeNativeRoutineMaps(proto, useRegistration, symbolNames, fixes)
+    }
+    mergeNativeRoutineMaps <- function(map, useRegistration, symbolNames, fixes) {
+        if (!useRegistration)
+            names(symbolNames) <- paste0(fixes[1L], names(symbolNames), fixes[2L])
+        else map$registrationFixes <- fixes
+        map$useRegistration <- map$useRegistration || useRegistration
+        map$symbolNames <- c(map$symbolNames, symbolNames)
+        map
+    }
+    nsFile <- namespaceFilePath(package, package.lib)
+    descfile <- file.path(package.lib, package, "DESCRIPTION")
+    enc <- if (file.exists(descfile)) read.dcf(file = descfile, "Encoding")[1L] else NA_character_
+    if (file.exists(nsFile))
+        directives <- if (!is.na(enc) && !Sys.getlocale("LC_CTYPE") %in% c("C", "POSIX")) {
+            lines <- readLines(nsFile, warn = FALSE)
+            tmp <- iconv(lines, from = enc, to = "")
+            bad <- which(is.na(tmp))
+            comm <- grep("^[[:space:]]*#", lines[bad], invert = TRUE, useBytes = TRUE)
+            if (length(bad[comm]))
+                stop("unable to re-encode some lines in NAMESPACE file")
+            tmp <- iconv(lines, from = enc, to = "", sub = "byte")
+            con <- textConnection(tmp)
+            on.exit(close(con))
+            parse(con, keep.source = FALSE, srcfile = NULL)
+        } else parse(nsFile, keep.source = FALSE, srcfile = NULL)
+    else if (mustExist)
+        stop(gettextf("package %s has no 'NAMESPACE' file", sQuote(package)), domain = NA)
+    else directives <- NULL
+    exports <- character()
+    exportPatterns <- character()
+    exportClasses <- character()
+    exportClassPatterns <- character()
+    exportMethods <- character()
+    imports <- list()
+    importMethods <- list()
+    importClasses <- list()
+    dynlibs <- character()
+    nS3methods <- 1000L
+    S3methods <- matrix(NA_character_, nS3methods, 4L)
+    nativeRoutines <- list()
+    nS3 <- 0L
+    parseDirective <- function(e) {
+        asChar <- function(cc) {
+            r <- if (length(cc) <= 1L) as.character(cc)
+            else vapply(cc, function(e) {
+                if (is.character(e)) e
+                else if (is.name(e)) as.character(e)
+                else deparse1(e)
+            }, "", USE.NAMES = FALSE)
+            if (any(r == ""))
+                stop(gettextf("empty name in directive '%s' in 'NAMESPACE' file",
+                    as.character(e[[1L]])), domain = NA)
+            r
+        }
+        evalToChar <- function(cc) {
+            vars <- all.vars(cc)
+            names(vars) <- vars
+            as.character(eval(eval(call("substitute", cc, as.list(vars))), .GlobalEnv))
+        }
+        switch(as.character(e[[1L]]),
+            `if` = if (eval(e[[2L]], .GlobalEnv)) parseDirective(e[[3L]])
+                   else if (length(e) == 4L) parseDirective(e[[4L]]),
+            `{` = for (ee in as.list(e[-1L])) parseDirective(ee),
+            `=` = , `<-` = {
+                parseDirective(e[[3L]])
+                if (as.character(e[[3L]][[1L]]) == "useDynLib")
+                    names(dynlibs)[length(dynlibs)] <<- asChar(e[[2L]])
+            },
+            export = {
+                exp <- e[-1L]
+                exp <- structure(asChar(exp), names = names(exp))
+                exports <<- c(exports, exp)
+            },
+            exportPattern = {
+                pat <- asChar(e[-1L])
+                exportPatterns <<- c(pat, exportPatterns)
+            },
+            exportClassPattern = {
+                pat <- asChar(e[-1L])
+                exportClassPatterns <<- c(pat, exportClassPatterns)
+            },
+            exportClass = , exportClasses = {
+                exportClasses <<- c(asChar(e[-1L]), exportClasses)
+            },
+            exportMethods = {
+                exportMethods <<- c(asChar(e[-1L]), exportMethods)
+            },
+            import = {
+                except <- e$except
+                e$except <- NULL
+                pkgs <- as.list(asChar(e[-1L]))
+                if (!is.null(except))
+                    pkgs <- lapply(pkgs, list, except = evalToChar(except))
+                imports <<- c(imports, pkgs)
+            },
+            importFrom = {
+                imp <- e[-1L]
+                ivars <- imp[-1L]
+                inames <- names(ivars)
+                imp <- list(asChar(imp[1L]), structure(asChar(ivars), names = inames))
+                imports <<- c(imports, list(imp))
+            },
+            importClassFrom = , importClassesFrom = {
+                imp <- asChar(e[-1L])
+                pkg <- imp[[1L]]
+                impClasses <- imp[-1L]
+                importClasses <<- c(importClasses, list(list(asChar(pkg), asChar(impClasses))))
+            },
+            importMethodsFrom = {
+                imp <- asChar(e[-1L])
+                pkg <- imp[[1L]]
+                impMethods <- imp[-1L]
+                importMethods <<- c(importMethods, list(list(asChar(pkg), asChar(impMethods))))
+            },
+            useDynLib = {
+                dyl <- as.character(e[2L])
+                dynlibs <<- structure(c(dynlibs, dyl),
+                    names = c(names(dynlibs),
+                        ifelse(!is.null(names(e)) && nzchar(names(e)[2L]), names(e)[2L], "")))
+                if (length(e) > 2L) {
+                    symNames <- as.character(e[-c(1L, 2L)])
+                    names(symNames) <- names(e[-c(1L, 2L)])
+                    if (length(names(symNames)) == 0L) names(symNames) <- symNames
+                    else if (any(w <- names(symNames) == "")) names(symNames)[w] <- symNames[w]
+                    dup <- duplicated(names(symNames))
+                    if (any(dup))
+                        warning(gettextf("duplicate symbol names %s in useDynLib(\"%s\")",
+                            paste(sQuote(names(symNames)[dup]), collapse = ", "), dyl),
+                            domain = NA, call. = FALSE)
+                    symNames <- symNames[!dup]
+                    fixes <- c("", "")
+                    idx <- match(".fixes", names(symNames))
+                    if (!is.na(idx)) {
+                        if (nzchar(symNames[idx])) {
+                            ee <- parse(text = symNames[idx], keep.source = FALSE, srcfile = NULL)[[1L]]
+                            val <- if (is.call(ee)) eval(ee, .GlobalEnv) else as.character(ee)
+                            if (length(val)) fixes[seq_along(val)] <- val
+                        }
+                        symNames <- symNames[-idx]
+                    }
+                    useRegistration <- FALSE
+                    idx <- match(".registration", names(symNames))
+                    if (!is.na(idx)) {
+                        useRegistration <- as.logical(symNames[idx])
+                        symNames <- symNames[-idx]
+                    }
+                    nativeRoutines[[dyl]] <<- if (dyl %in% names(nativeRoutines))
+                        mergeNativeRoutineMaps(nativeRoutines[[dyl]], useRegistration, symNames, fixes)
+                    else nativeRoutineMap(useRegistration, symNames, fixes)
+                }
+            },
+            S3method = {
+                spec <- e[-1L]
+                if (length(spec) != 2L && length(spec) != 3L)
+                    stop(gettextf("bad 'S3method' directive: %s", deparse(e)),
+                         call. = FALSE, domain = NA)
+                nS3 <<- nS3 + 1L
+                if (nS3 > nS3methods) {
+                    old <- S3methods
+                    nold <- nS3methods
+                    nS3methods <<- nS3methods * 2L
+                    new <- matrix(NA_character_, nS3methods, 4L)
+                    ind <- seq_len(nold)
+                    for (i in 1:4) new[ind, i] <- old[ind, i]
+                    S3methods <<- new
+                    rm(old, new)
+                }
+                if (is.call(gen <- spec[[1L]]) && identical(as.character(gen[[1L]]), "::")) {
+                    pkg <- as.character(gen[[2L]])[1L]
+                    gen <- as.character(gen[[3L]])[1L]
+                    S3methods[nS3, c(seq_along(spec), 4L)] <<- c(gen, asChar(spec[-1L]), pkg)
+                } else S3methods[nS3, seq_along(spec)] <<- asChar(spec)
+            },
+            stop(gettextf("unknown namespace directive: %s", deparse(e, nlines = 1L)),
+                 call. = FALSE, domain = NA))
+    }
+    for (e in directives) parseDirective(e)
+    dynlibs <- dynlibs[!duplicated(dynlibs)]
+    list(imports = imports, exports = exports, exportPatterns = unique(exportPatterns),
+         importClasses = importClasses, importMethods = importMethods,
+         exportClasses = unique(exportClasses), exportMethods = unique(exportMethods),
+         exportClassPatterns = unique(exportClassPatterns), dynlibs = dynlibs,
+         nativeRoutines = nativeRoutines,
+         S3methods = unique(S3methods[seq_len(nS3), , drop = FALSE]))
+}

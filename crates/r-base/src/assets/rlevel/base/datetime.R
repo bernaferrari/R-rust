@@ -1215,3 +1215,156 @@ Sys.timezone <- function(location = TRUE) {
     tz <- Sys.getenv("TZ")
     if (nzchar(tz)) tz else .Internal(rportTimezoneName())
 }
+
+sort.POSIXlt <- function(x, decreasing = FALSE, na.last = NA, ...)
+    x[order(as.POSIXct(x), na.last = na.last, decreasing = decreasing)]
+
+as.matrix.POSIXlt <- function(x, ...) {
+    x$zone <- NULL
+    as.matrix(as.data.frame(unclass(x)), ...)
+}
+
+c.difftime <- function(..., recursive = FALSE) {
+    coerceTimeUnit <- function(x) switch(attr(x, "units"),
+        secs = x, mins = 60 * x, hours = 60 * 60 * x,
+        days = 60 * 60 * 24 * x, weeks = 60 * 60 * 24 * 7 * x)
+    args <- list(...)
+    if (!length(args))
+        return(.difftime(double(), "secs"))
+    ind <- vapply(args, inherits, NA, "difftime")
+    pos <- which(!ind)
+    units <- sapply(args[ind], attr, "units")
+    if (all(units == (un1 <- units[[1L]]))) {
+        if (length(pos))
+            args[pos] <- lapply(args[pos], as.difftime, units = un1)
+        .difftime(unlist(args), un1)
+    } else {
+        if (length(pos))
+            args[pos] <- lapply(args[pos], as.difftime, units = "secs")
+        args[ind] <- lapply(args[ind], coerceTimeUnit)
+        .difftime(unlist(args), "secs")
+    }
+}
+
+Summary.difftime <- function(..., na.rm = FALSE, finite = FALSE) {
+    coerceTimeUnit <- function(x) as.vector(switch(attr(x, "units"),
+        secs = x, mins = 60 * x, hours = 60 * 60 * x,
+        days = 60 * 60 * 24 * x, weeks = 60 * 60 * 24 * 7 * x))
+    ok <- switch(.Generic, max = , min = , sum = , range = TRUE, FALSE)
+    if (!ok)
+        stop(gettextf("'%s' not defined for \"difftime\" objects", .Generic), domain = NA)
+    if (!...length()) {
+        .difftime(do.call(.Generic), "secs")
+    } else {
+        x <- list(...)
+        units <- sapply(x, attr, "units")
+        if (all(units == (un1 <- units[[1L]]))) {
+            uargs <- lapply(x, as.vector)
+        } else {
+            uargs <- lapply(x, coerceTimeUnit)
+            un1 <- "secs"
+        }
+        if (.Generic == "range" && isTRUE(finite)) {
+            uargs <- lapply(uargs, function(z) z[is.finite(z)])
+            na.rm <- TRUE
+        }
+        .difftime(do.call(.Generic, c(uargs, list(na.rm = na.rm))), un1)
+    }
+}
+
+`length<-.POSIXct` <- function(x, value) {
+    cl <- oldClass(x)
+    tz <- attr(x, "tzone")
+    y <- unclass(x)
+    length(y) <- value
+    .POSIXct(y, tz, cl)
+}
+
+`length<-.difftime` <- function(x, value) {
+    cl <- oldClass(x)
+    un <- attr(x, "units")
+    y <- unclass(x)
+    length(y) <- value
+    .difftime(y, un, cl)
+}
+
+range.POSIXct <- function(..., na.rm = FALSE, finite = FALSE)
+    .rangeNum(..., na.rm = na.rm, finite = finite, isNumeric = function(.) TRUE)
+
+as.POSIXct.Date <- function(x, tz = "UTC", ...)
+    .POSIXct(unclass(x) * 86400, tz = tz)
+
+as.POSIXct.POSIXlt <- function(x, tz = "", ...) {
+    tzone <- attr(x, "tzone")
+    if (missing(tz) && !is.null(tzone))
+        tz <- tzone[1L]
+    y <- .Internal(as.POSIXct(x, tz))
+    .POSIXct(y, tz)
+}
+
+as.POSIXct.default <- function(x, tz = "", ...) {
+    if (inherits(x, "POSIXct"))
+        return(if (missing(tz)) x else .POSIXct(x, tz))
+    if (is.null(x))
+        return(.POSIXct(integer(), tz))
+    if (is.character(x) || is.factor(x))
+        return(as.POSIXct(as.POSIXlt(x, tz, ...), tz, ...))
+    if (is.logical(x) && all(is.na(x)))
+        return(.POSIXct(as.numeric(x), tz))
+    stop(gettextf("do not know how to convert '%s' to class %s",
+        deparse1(substitute(x)), dQuote("POSIXct")), domain = NA)
+}
+
+as.POSIXct.numeric <- function(x, tz = "", origin, ...)
+    .POSIXct(if (missing(origin)) x else as.POSIXct(origin, tz = "GMT", ...) + x, tz)
+
+as.POSIXlt.Date <- function(x, tz = "UTC", ...)
+    as.POSIXlt(.Internal(Date2POSIXlt(x, tz)), tz = tz)
+
+as.POSIXlt.character <- function(x, tz = "", format,
+    tryFormats = c("%Y-%m-%d %H:%M:%OS", "%Y/%m/%d %H:%M:%OS",
+                   "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M",
+                   "%Y-%m-%d", "%Y/%m/%d"),
+    optional = FALSE, ...) {
+    x <- unclass(x)
+    if (!missing(format)) {
+        res <- strptime(x, format, tz = tz)
+        if (nzchar(tz)) attr(res, "tzone") <- tz
+        return(res)
+    }
+    xx <- x[!is.na(x)]
+    if (!length(xx)) {
+        res <- strptime(x, "%Y/%m/%d")
+        if (nzchar(tz)) attr(res, "tzone") <- tz
+        return(res)
+    } else for (f in tryFormats) if (all(!is.na(strptime(xx, f, tz = tz)))) {
+        res <- strptime(x, f, tz = tz)
+        if (nzchar(tz)) attr(res, "tzone") <- tz
+        return(res)
+    }
+    if (optional)
+        as.POSIXlt.character(rep.int(NA_character_, length(x)), tz = tz)
+    else stop("character string is not in a standard unambiguous format")
+}
+
+as.POSIXlt.default <- function(x, tz = "", optional = FALSE, ...) {
+    if (inherits(x, "POSIXlt"))
+        return(if (missing(tz)) x else .POSIXlt(x, tz))
+    if (is.null(x))
+        return(as.POSIXlt.character(character(), tz))
+    if (is.logical(x) && all(is.na(x)))
+        return(as.POSIXlt(as.POSIXct.default(x), tz = tz))
+    if (optional)
+        as.POSIXlt.character(rep.int(NA_character_, length(x)), tz = tz)
+    else stop(gettextf("do not know how to convert '%s' to class %s",
+        deparse1(substitute(x)), dQuote("POSIXlt")), domain = NA)
+}
+
+as.POSIXlt.factor <- function(x, ...) {
+    y <- as.POSIXlt(as.character(x), ...)
+    names(y$year) <- names(x)
+    y
+}
+
+as.POSIXlt.numeric <- function(x, tz = "", origin, ...)
+    as.POSIXlt(if (missing(origin)) .POSIXct(x, tz) else as.POSIXct(origin, tz = "UTC", ...) + x, tz)

@@ -33,3 +33,21 @@ chooseOpsMethod <- function(x, y, mx, my, cl, reverse) UseMethod("chooseOpsMetho
 chooseOpsMethod.default <- function(x, y, mx, my, cl, reverse) FALSE
 levels.default <- function(x) attr(x, "levels")
 dim.data.frame <- function(x) c(.row_names_info(x, 2L), length(x))
+
+.rangeNum <- function(..., na.rm, finite, isNumeric) {
+    x <- c(..., recursive = TRUE)
+    if (isNumeric(x)) {
+        if (finite)
+            x <- x[is.finite(x)]
+        else if (na.rm)
+            x <- x[!is.na(x)]
+        c(min(x), max(x))
+    } else {
+        if (finite)
+            na.rm <- TRUE
+        c(min(x, na.rm = na.rm), max(x, na.rm = na.rm))
+    }
+}
+
+range.default <- function(..., na.rm = FALSE, finite = FALSE)
+    .rangeNum(..., na.rm = na.rm, finite = finite, isNumeric = is.numeric)

@@ -24,6 +24,17 @@ print.noquote <- function(x, quote = FALSE, right = FALSE, ...) {
 c.noquote <- function(..., recursive = FALSE)
     structure(NextMethod("c"), class = "noquote")
 
+`[.noquote` <- function(x, ...) {
+    attr <- attributes(x)
+    r <- unclass(x)[...]
+    attributes(r) <- c(attributes(r),
+        attr[is.na(match(names(attr), c("dim", "dimnames", "names")))])
+    r
+}
+
+as.matrix.noquote <- function(x, ...)
+    noquote(NextMethod("as.matrix", x))
+
 ## formerly same as [.AsIs
 `[.listof` <- function(x, i, ...) structure(NextMethod("["), class = class(x))
 `[.Dlist` <- `[.simple.list` <- `[.listof`

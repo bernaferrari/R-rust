@@ -7935,4 +7935,82 @@ stopifnot(isFALSE(chooseOpsMethod(1, 2, "+", "+", NULL, FALSE)),
         );
         assert!(output.error.is_none(), "{}", output.output);
     }
+
+    #[test]
+    fn remaining_base_s3_methods_and_system_internals_match_gnu() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+# Date, POSIX, difftime, ordered, factor, noquote S3 methods
+d <- as.Date(c("2025-01-01", "2025-01-03", "2025-01-02"))
+stopifnot(inherits(rep(d, 2L), "Date"), length(rep(d, 2L)) == 6L)
+sp_d <- split(d, c("a", "b", "a"))
+stopifnot(identical(names(sp_d), c("a", "b")), inherits(sp_d$a, "Date"), length(sp_d$a) == 2L)
+ct <- as.POSIXct(c("2025-01-02 00:00:00", "2025-01-01 00:00:00"), tz = "UTC")
+sp_ct <- split(ct, c("x", "y"))
+stopifnot(inherits(sp_ct$x, "POSIXct"), length(sp_ct$x) == 1L)
+lt <- as.POSIXlt(ct)
+stopifnot(identical(as.POSIXct(sort(lt)), sort(ct)))
+stopifnot(is.matrix(as.matrix(lt)))
+
+dt1 <- as.difftime(2, units = "mins")
+dt2 <- as.difftime(30, units = "secs")
+dt_all <- c(dt1, dt2)
+stopifnot(inherits(dt_all, "difftime"), identical(as.numeric(dt_all), c(120, 30)),
+          identical(attr(dt_all, "units"), "secs"))
+stopifnot(identical(as.numeric(sum(dt1, dt2)), 150),
+          identical(as.numeric(min(dt1, dt2)), 30),
+          identical(as.numeric(max(dt1, dt2)), 120),
+          identical(as.numeric(range(dt1, dt2)), c(30, 120)))
+
+ord <- ordered(c("med", "low", "high"), levels = c("low", "med", "high"))
+stopifnot(identical(as.character(min(ord)), "low"),
+          identical(as.character(max(ord)), "high"),
+          identical(as.character(range(ord)), c("low", "high")))
+
+d2 <- d; length(d2) <- 5L
+stopifnot(inherits(d2, "Date"), length(d2) == 5L, is.na(d2[5L]))
+f2 <- factor(c("a", "b")); length(f2) <- 4L
+stopifnot(is.factor(f2), length(f2) == 4L, is.na(f2[4L]))
+
+nq <- noquote(c("a", "b", "c"))
+stopifnot(inherits(nq[1:2], "noquote"), identical(unclass(nq[1:2]), c("a", "b")))
+stopifnot(inherits(as.matrix(nq), "noquote"), is.matrix(as.matrix(nq)))
+
+stopifnot(identical(range.default(c(3, 1, 2)), c(1, 3)),
+          inherits(as.POSIXct.Date(d[1L]), "POSIXct"),
+          inherits(as.POSIXlt.numeric(0, tz = "UTC", origin = "1970-01-01"), "POSIXlt"))
+
+# Time/memory limits, debuggingState, ICU, browser context errors, libcurlVersion
+stopifnot(is.null(setTimeLimit()), is.null(setSessionTimeLimit()),
+          identical(mem.maxNSize(), Inf), identical(mem.maxVSize(), Inf),
+          identical(mem.maxNSize(1024), Inf), identical(mem.maxNSize(), 1024),
+          identical(mem.maxNSize(Inf), 1024), identical(mem.maxNSize(), Inf),
+          identical(debuggingState(), TRUE),
+          identical(debuggingState(FALSE), TRUE),
+          identical(debuggingState(), FALSE),
+          identical(debuggingState(TRUE), FALSE),
+          identical(icuGetCollate(), "ICU not in use"),
+          is.null(icuSetCollate()),
+          identical(libcurlVersion(), ""),
+          identical(tryCatch(browserText(), error = conditionMessage), "no browser context to query"),
+          identical(tryCatch(browserCondition(), error = conditionMessage), "no browser context to query"),
+          identical(tryCatch(browserSetDebug(), error = conditionMessage), "no browser context to query"))
+
+# parseNamespaceFile & namespaceImportFrom
+pkgdir <- tempfile("pkgtest")
+dir.create(file.path(pkgdir, "demo"), recursive = TRUE)
+writeLines(c("export(foo, bar)", "S3method(print, demo_cls)"), file.path(pkgdir, "demo", "NAMESPACE"))
+parsed <- parseNamespaceFile("demo", pkgdir)
+stopifnot(identical(parsed$exports, c("foo", "bar")),
+          identical(nrow(parsed$S3methods), 1L),
+          identical(parsed$S3methods[1L, 1L:2L], c("print", "demo_cls")))
+unlink(pkgdir, recursive = TRUE)
+e <- new.env(parent = emptyenv())
+namespaceImportFrom(e, asNamespace("stats"), "median")
+stopifnot(exists("median", envir = e, inherits = FALSE))
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+    }
 }

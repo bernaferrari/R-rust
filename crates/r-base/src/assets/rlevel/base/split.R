@@ -42,6 +42,13 @@ split.data.frame <- function(x, f, drop = FALSE, ...)
            function(ind) x[ind, , drop = FALSE])
 }
 
+split.Date <- function(x, f, drop = FALSE, ...)
+    lapply(split.default(unclass(x), f, drop = drop, ...), .Date, oldClass(x))
+
+split.POSIXct <- function(x, f, drop = FALSE, ...)
+    lapply(split.default(as.double(x), f, drop = drop, ...), .POSIXct,
+           attr(x, "tzone"), oldClass(x))
+
 `split<-` <- function(x, f, drop = FALSE, ..., value) {
     ## rport's replacement-call surface currently carries the assigned
     ## value as the final positional dots cell when formals place value

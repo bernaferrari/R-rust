@@ -102,3 +102,26 @@ file.show <- function(..., header = rep("", nfiles), title = "R Information",
 R_compiled_by <- function() .Internal(compilerVersion())
 
 La_version <- function() .Internal(La_version())
+
+.popath <- NA_character_
+
+Sys.setLanguage <- function(lang, unset = "en") {
+    stopifnot(is.character(lang), length(lang) == 1L,
+              lang == "C" || grepl("^[a-z][a-z]", lang))
+    curLang <- Sys.getenv("LANGUAGE", unset = NA)
+    if (is.na(curLang) || !nzchar(curLang))
+        curLang <- unset
+    if (!capabilities("NLS") || is.na(.popath)) {
+        warning("no natural language support or missing translations", domain = NA)
+        return(invisible(structure(curLang, ok = FALSE)))
+    }
+    if (Sys.getlocale("LC_CTYPE") %in% c("C", "POSIX") && lang != "C") {
+        warning("in a C locale: cannot set language", domain = NA)
+        return(invisible(structure(curLang, ok = FALSE)))
+    }
+    ok <- Sys.setenv(LANGUAGE = lang)
+    if (!ok)
+        warning(gettextf("Sys.setenv(LANGUAGE=\"%s\") may have failed", lang), domain = NA)
+    ok. <- isTRUE(bindtextdomain(NULL))
+    invisible(structure(curLang, ok = ok && ok.))
+}

@@ -320,6 +320,11 @@ pub struct EvalState {
     pub methods_dispatch_disabled: bool,
     /// Debug-marked closures — the .Internal debug machinery's state.
     pub debugged: std::collections::HashSet<crate::id::ValueId>,
+    /// GNU `debuggingState()` toggle (inverted so `Default` starts enabled).
+    pub debugging_disabled: bool,
+    /// Per-session `mem.maxNSize` / `mem.maxVSize` limits (`None` means `Inf`).
+    pub mem_max_nsize: Option<f64>,
+    pub mem_max_vsize: Option<f64>,
     /// Interrupt suspension flag — GNU's interruptsSuspended state.
     pub interrupts_suspended: bool,
     /// The visibility flag — GNU's R_Visible exactly. Evaluation sets it

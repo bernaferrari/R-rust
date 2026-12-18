@@ -477,3 +477,33 @@ sys.parents <- function() .Internal(sys.parents())
 
 sys.status <- function()
     list(sys.calls = sys.calls(), sys.parents = sys.parents(), sys.frames = sys.frames())
+
+setTimeLimit <- function(cpu = Inf, elapsed = Inf, transient = FALSE)
+    .Internal(setTimeLimit(cpu, elapsed, transient))
+
+setSessionTimeLimit <- function(cpu = Inf, elapsed = Inf)
+    .Internal(setSessionTimeLimit(cpu, elapsed))
+
+mem.maxNSize <- function(nsize = 0) .Internal(mem.maxNSize(nsize))
+
+mem.maxVSize <- function(vsize = 0) .Internal(mem.maxVSize(vsize))
+
+icuGetCollate <- function(type = c("actual", "valid")) {
+    type <- match.arg(type)
+    .Internal(icuGetCollate(match(type, c("actual", "valid"))))
+}
+
+icuSetCollate <- function(...) {
+    list(...)
+    .Internal(icuSetCollate())
+}
+
+browserText <- function(n = 1L) .Internal(browserText(n))
+
+browserCondition <- function(n = 1L) .Internal(browserCondition(n))
+
+browserSetDebug <- function(n = 1L) .Internal(browserSetDebug(n))
+
+debuggingState <- function(on = NULL) .Internal(debugOnOff(on))
+
+libcurlVersion <- function() .Internal(curlVersion())

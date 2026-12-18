@@ -172,3 +172,49 @@ print.packageInfo <- function(x, ...) {
               title = gettextf("Documentation for package %s", sQuote(x$name)))
     invisible(x)
 }
+
+print.DLLInfo <- function(x, ...) {
+    tmp <- as.data.frame.list(x[c("name", "path", "dynamicLookup")])
+    names(tmp) <- c("DLL name", "Filename", "Dynamic lookup")
+    write.dcf(tmp, ...)
+    invisible(x)
+}
+
+print.DLLInfoList <- function(x, ...) {
+    if (length(x)) {
+        m <- data.frame(
+            Filename = vapply(x, `[[`, "", "path"),
+            `Dynamic Lookup` = vapply(x, `[[`, NA, "dynamicLookup"))
+        print(m, ...)
+    }
+    invisible(x)
+}
+
+print.DLLRegisteredRoutines <- function(x, ...) {
+    n <- lengths(x)
+    x <- x[n > 0]
+    n <- max(n)
+    d <- list()
+    for (id in names(x)) {
+        d[[id]] <- rep.int("", n)
+        names <- vapply(x[[id]], `[[`, "", "name")
+        if (length(names))
+            d[[id]][seq_along(names)] <- names
+        d[[paste(id, "numParameters")]] <- rep.int("", n)
+        names <- vapply(x[[id]], `[[`, 0L, "numParameters")
+        if (length(names))
+            d[[paste(id, "numParameters")]][seq_along(names)] <- names
+    }
+    print(as.data.frame(d), ...)
+    invisible(x)
+}
+
+print.NativeRoutineList <- function(x, ...) {
+    if (length(x)) {
+        m <- data.frame(
+            numParameters = vapply(x, `[[`, 0L, "numParameters"),
+            row.names = vapply(x, `[[`, "", "name"))
+        print(m, ...)
+    }
+    invisible(x)
+}

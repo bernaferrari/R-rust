@@ -11,6 +11,8 @@
 row.names <- function(x) UseMethod("row.names")
 row.names.data.frame <- function(x) as.character(attr(x, "row.names"))
 row.names.default <- function(x) if(!is.null(dim(x))) rownames(x)# else NULL
+`row.names<-.data.frame` <- function(x, value) `.rowNamesDF<-`(x, value = value)
+`row.names<-.default` <- function(x, value) `rownames<-`(x, value)
 
 
 ## GNU's xpdrows.data.frame verbatim — the row-expansion lattice padding

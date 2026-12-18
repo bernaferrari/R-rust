@@ -198,3 +198,16 @@ Summary.Date <- function(..., na.rm = FALSE, finite = FALSE)
     .Date(val, oldClass(args[[1L]]))
 }
 
+rep.Date <- function(x, ...)
+    .Date(rep(unclass(x), ...), oldClass(x))
+
+`length<-.Date` <- function(x, value) {
+    cl <- oldClass(x)
+    y <- unclass(x)
+    length(y) <- value
+    .Date(y, cl)
+}
+
+range.Date <- function(..., na.rm = FALSE, finite = FALSE)
+    .rangeNum(..., na.rm = na.rm, finite = finite, isNumeric = function(.) TRUE)
+

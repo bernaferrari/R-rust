@@ -2125,6 +2125,55 @@ fn call_primitive_cold(
                                     let s = interner.intern_string("rustc (pure Rust)");
                                     return Ok(heap.alloc(RObject::String(vec![s])));
                                 }
+                                Some(DirectInternal::SetTimeLimit) => {
+                                    return system::set_time_limit_internal(
+                                        heap, interner, inner_args, caller_env, 3,
+                                    );
+                                }
+                                Some(DirectInternal::SetSessionTimeLimit) => {
+                                    return system::set_time_limit_internal(
+                                        heap, interner, inner_args, caller_env, 2,
+                                    );
+                                }
+                                Some(DirectInternal::MemMaxNSize) => {
+                                    return system::mem_max_size_internal(
+                                        heap, interner, inner_args, caller_env, true,
+                                    );
+                                }
+                                Some(DirectInternal::MemMaxVSize) => {
+                                    return system::mem_max_size_internal(
+                                        heap, interner, inner_args, caller_env, false,
+                                    );
+                                }
+                                Some(DirectInternal::IcuGetCollate) => {
+                                    let _ = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    let s = interner.intern_string("ICU not in use");
+                                    return Ok(heap.alloc(RObject::String(vec![s])));
+                                }
+                                Some(DirectInternal::IcuSetCollate) => {
+                                    heap.eval.visible = false;
+                                    return Ok(ValueId::NIL);
+                                }
+                                Some(
+                                    DirectInternal::BrowserText
+                                    | DirectInternal::BrowserCondition
+                                    | DirectInternal::BrowserSetDebug,
+                                ) => {
+                                    let _ = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    return Err(EvalError::Condition(
+                                        "no browser context to query".to_string(),
+                                    )
+                                    .into());
+                                }
+                                Some(DirectInternal::DebugOnOff) => {
+                                    return system::debug_on_off_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::CurlVersion) => {
+                                    let s = interner.intern_string("");
+                                    return Ok(heap.alloc(RObject::String(vec![s])));
+                                }
                                 Some(DirectInternal::Open) => {
                                     return connections::open_connection_internal(
                                         heap, interner, inner_args, caller_env,
