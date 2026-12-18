@@ -204,6 +204,12 @@ pub struct GridCommand {
     _charge: crate::heap::WorkspaceCharge,
 }
 
+impl GridCommand {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GridState {
     pub viewports: BTreeMap<Vec<String>, GridViewport>,
@@ -220,6 +226,10 @@ impl GridState {
     /// graphics-engine display list used for replayPlot() is inhibited.
     pub fn recorded_commands(&self) -> &[Rc<GridCommand>] {
         &self.records[self.replay_start..]
+    }
+
+    pub fn all_records(&self) -> &[Rc<GridCommand>] {
+        &self.records
     }
 
     pub fn named_grob(&self, name: &str) -> Option<Rc<GridCommand>> {

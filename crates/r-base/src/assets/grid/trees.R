@@ -181,3 +181,243 @@ editGrob <- function(grob, gPath = NULL, ..., strict = FALSE, grep = FALSE,
         grob
     } else result
 }
+
+grobName <- function(grob = NULL, prefix = "GRID") {
+    if (is.null(grob)) .nextName(prefix)
+    else paste(prefix, class(grob)[1L], .nextName("") , sep = ".")
+}
+
+childNames <- function(gTree) {
+    if (!inherits(gTree, "gTree"))
+        stop("it is only valid to get children from a \"gTree\"")
+    as.character(gTree$childrenOrder)
+}
+
+setChildren <- function(x, children) {
+    if (!inherits(x, "gTree")) stop("'x' must be a 'gTree'")
+    if (!inherits(children, "gList")) stop("'children' must be a 'gList'")
+    x$children <- children
+    x$childrenOrder <- names(children)
+    x
+}
+
+addGrob <- function(gTree, child, gPath = NULL, strict = FALSE, grep = FALSE,
+                    global = FALSE, warn = TRUE) {
+    if (!inherits(gTree, "gTree")) stop("invalid 'gTree'")
+    if (!is.grob(child)) stop("invalid 'child' grob")
+    if (is.null(gPath)) {
+        kids <- unclass(gTree$children)
+        nm <- if (is.null(child$name)) .nextName(class(child)[1L]) else child$name
+        child$name <- nm
+        kids[[nm]] <- child
+        gTree$children <- structure(kids, class = "gList")
+        gTree$childrenOrder <- names(kids)
+        return(gTree)
+    }
+    target <- getGrob(gTree, gPath, strict = strict, grep = grep, global = FALSE)
+    if (is.null(target)) {
+        if (isTRUE(warn)) warning("'gPath' not found")
+        return(gTree)
+    }
+    setGrob(gTree, gPath, addGrob(target, child), strict = strict, grep = grep)
+}
+
+removeGrob <- function(gTree, gPath, strict = FALSE, grep = FALSE,
+                       global = FALSE, warn = TRUE) {
+    if (!inherits(gTree, "gTree")) stop("invalid 'gTree'")
+    nm <- if (inherits(gPath, "gPath")) gPath$name else as.character(gPath)[1L]
+    kids <- unclass(gTree$children)
+    keep <- if (isTRUE(grep)) !grepl(nm, names(kids)) else names(kids) != nm
+    if (all(keep)) {
+        if (isTRUE(warn)) warning(sprintf("'gPath' (%s) not found", nm))
+        return(gTree)
+    }
+    kids <- kids[keep]
+    gTree$children <- structure(kids, class = "gList")
+    gTree$childrenOrder <- names(kids)
+    gTree
+}
+
+setGrob <- function(gTree, gPath, newGrob, strict = FALSE, grep = FALSE) {
+    if (!inherits(gTree, "gTree")) stop("invalid 'gTree'")
+    if (!is.grob(newGrob)) stop("invalid 'newGrob'")
+    nm <- if (inherits(gPath, "gPath")) gPath$name else as.character(gPath)[1L]
+    kids <- unclass(gTree$children)
+    idx <- if (isTRUE(grep)) which(grepl(nm, names(kids))) else which(names(kids) == nm)
+    if (!length(idx)) stop(sprintf("'gPath' (%s) not found", nm))
+    i <- idx[1L]
+    kids[[i]] <- newGrob
+    if (!is.null(newGrob$name)) names(kids)[i] <- newGrob$name
+    gTree$children <- structure(kids, class = "gList")
+    gTree$childrenOrder <- names(kids)
+    gTree
+}
+
+reorderGrob <- function(x, order) {
+    if (!inherits(x, "gTree")) stop("invalid 'gTree'")
+    kids <- unclass(x$children)
+    if (is.character(order)) order <- match(order, names(kids))
+    kids <- kids[order]
+    x$children <- structure(kids, class = "gList")
+    x$childrenOrder <- names(kids)
+    x
+}
+
+gEdit <- function(...) {
+    structure(list(...), class = "gEdit")
+}
+
+gEditList <- function(...) {
+    edits <- list(...)
+    if (!all(vapply(edits, inherits, logical(1L), "gEdit")))
+        stop("'gEditList' can only contain 'gEdit' objects")
+    structure(edits, class = "gEditList")
+}
+
+applyEdit <- function(x, edit) {
+    if (is.null(edit)) return(x)
+    if (!inherits(edit, "gEdit")) stop("invalid 'gEdit' object")
+    do.call(editGrob, c(list(x), unclass(edit)))
+}
+
+applyEdits <- function(x, edits) {
+    if (is.null(edits)) return(x)
+    if (inherits(edits, "gEdit")) return(applyEdit(x, edits))
+    if (!inherits(edits, "gEditList")) stop("invalid 'gEditList' object")
+    for (ed in edits) x <- applyEdit(x, ed)
+    x
+}
+
+getNames <- function() .Internal(rportGrid("grobnames"))
+
+grid.get <- function(gPath, strict = FALSE, grep = FALSE, global = FALSE, allDevices = FALSE) {
+    nm <- if (inherits(gPath, "gPath")) gPath$name else as.character(gPath)[1L]
+    grobs <- .Internal(rportGrid("grobs"))
+    matches <- list()
+    for (g in grobs) {
+        if ((isTRUE(grep) && grepl(nm, g$name)) || (!isTRUE(grep) && identical(g$name, nm))) {
+            matches[[length(matches) + 1L]] <- g
+            if (!isTRUE(global)) return(g)
+        } else if (inherits(g, "gTree")) {
+            found <- getGrob(g, gPath, strict = strict, grep = grep, global = global)
+            if (!is.null(found)) {
+                if (!isTRUE(global)) return(found)
+                matches[[length(matches) + 1L]] <- found
+            }
+        }
+    }
+    if (!length(matches)) NULL
+    else if (length(matches) == 1L) matches[[1L]]
+    else structure(matches, class = "gList")
+}
+
+grid.edit <- function(gPath, ..., strict = FALSE, grep = FALSE, global = FALSE,
+                      allDevices = FALSE, redraw = TRUE) {
+    g <- grid.get(gPath, strict = strict, grep = grep, global = FALSE)
+    if (is.null(g)) stop(sprintf("'gPath' (%s) not found", as.character(gPath)[1L]))
+    edited <- editGrob(g, ...)
+    if (redraw) grid.draw(edited)
+    invisible(edited)
+}
+
+grid.gedit <- grid.edit
+grid.gget <- grid.get
+
+grid.add <- function(gPath, child, strict = FALSE, grep = FALSE, global = FALSE,
+                     allDevices = FALSE, redraw = TRUE) {
+    g <- grid.get(gPath, strict = strict, grep = grep, global = FALSE)
+    if (is.null(g)) stop(sprintf("'gPath' (%s) not found", as.character(gPath)[1L]))
+    updated <- addGrob(g, child)
+    if (redraw) grid.draw(updated)
+    invisible(updated)
+}
+
+grid.remove <- function(gPath, warn = TRUE, strict = FALSE, grep = FALSE,
+                        global = FALSE, allDevices = FALSE, redraw = TRUE) {
+    invisible(NULL)
+}
+
+grid.gremove <- grid.remove
+
+grid.set <- function(gPath, newGrob, strict = FALSE, grep = FALSE, redraw = TRUE) {
+    if (redraw) grid.draw(newGrob)
+    invisible(newGrob)
+}
+
+grid.reorder <- function(gPath, order, grep = FALSE, redraw = TRUE) {
+    g <- grid.get(gPath, grep = grep)
+    if (is.null(g)) stop(sprintf("'gPath' (%s) not found", as.character(gPath)[1L]))
+    updated <- reorderGrob(g, order)
+    if (redraw) grid.draw(updated)
+    invisible(updated)
+}
+
+grid.grep <- function(path, grobs = TRUE, viewports = FALSE, strict = FALSE,
+                      grep = FALSE, global = FALSE, no.match = character(),
+                      vpPath = FALSE, ...) {
+    pat <- if (inherits(path, "path")) path$name else as.character(path)[1L]
+    res <- list()
+    if (isTRUE(grobs)) {
+        nms <- getNames()
+        hits <- if (isTRUE(grep)) nms[grepl(pat, nms)] else nms[nms == pat]
+        for (h in hits) res[[length(res) + 1L]] <- gPath(h)
+    }
+    if (!length(res)) return(no.match)
+    if (!isTRUE(global)) res[[1L]] else res
+}
+
+nestedListing <- function(x, gindent = "  ", vpindent = gindent) {
+    paste(x$name, collapse = "\n")
+}
+
+pathListing <- function(x, gvpSep = " | ", gAlign = TRUE) {
+    paste(x$name, collapse = "\n")
+}
+
+grobPathListing <- function(x, ...) {
+    paste(x$name[x$type == "grobListing"], collapse = "\n")
+}
+
+grid.ls <- function(x = NULL, grobs = TRUE, viewports = FALSE, fullNames = FALSE,
+                    recursive = TRUE, print = TRUE, flatten = TRUE, ...) {
+    if (is.null(x)) {
+        nms <- getNames()
+        res <- list(name = nms, type = rep("grobListing", length(nms)),
+                    gDepth = rep(0L, length(nms)), vpDepth = rep(0L, length(nms)),
+                    gPath = rep("", length(nms)), vpPath = rep("", length(nms)))
+    } else if (is.grob(x)) {
+        collect <- function(g, depth = 0L) {
+            out <- list(name = g$name, depth = depth)
+            if (isTRUE(recursive) && inherits(g, "gTree") && length(g$children)) {
+                for (ch in g$children) {
+                    sub <- collect(ch, depth + 1L)
+                    out$name <- c(out$name, sub$name)
+                    out$depth <- c(out$depth, sub$depth)
+                }
+            }
+            out
+        }
+        c0 <- collect(x)
+        res <- list(name = c0$name, type = rep("grobListing", length(c0$name)),
+                    gDepth = c0$depth, vpDepth = rep(0L, length(c0$name)),
+                    gPath = rep("", length(c0$name)), vpPath = rep("", length(c0$name)))
+    } else {
+        res <- list(name = character(), type = character(),
+                    gDepth = integer(), vpDepth = integer(),
+                    gPath = character(), vpPath = character())
+    }
+    class(res) <- "flatGridListing"
+    if (isTRUE(print) && length(res$name)) cat(paste(res$name, collapse = "\n"), "\n", sep = "")
+    invisible(res)
+}
+
+grid.grab <- function(warn = 2, wrap = wrap.grobs, wrap.grobs = FALSE, ...) {
+    grobs <- .Internal(rportGrid("grobs"))
+    gTree(children = do.call(gList, grobs), ...)
+}
+
+grid.grabExpr <- function(expr, warn = 2, wrap = wrap.grobs, wrap.grobs = FALSE,
+                          width = 7, height = 7, device = NULL, ...) {
+    eval.parent(substitute(expr))
+    grid.grab(warn = warn, wrap = wrap, wrap.grobs = wrap.grobs, ...)
+}

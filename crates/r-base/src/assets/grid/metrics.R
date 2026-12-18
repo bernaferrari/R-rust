@@ -13,6 +13,54 @@ stringWidth <- function(string) .metricUnit(.labels(string), 14L)
 stringHeight <- function(string) .metricUnit(.labels(string), 15L)
 grobWidth <- function(x) .metricUnit(list(.metricGrob(x)), 21L)
 grobHeight <- function(x) .metricUnit(list(.metricGrob(x)), 22L)
+stringAscent <- function(string) stringHeight(string)
+stringDescent <- function(string) unit(rep(0, length(.labels(string))), "inches")
+grobAscent <- function(x) grobHeight(x)
+grobDescent <- function(x) unit(0, "inches")
+grobX <- function(x, theta) {
+    if (!is.grob(x)) x <- .metricGrob(x)
+    xDetails(x, theta)
+}
+grobY <- function(x, theta) {
+    if (!is.grob(x)) x <- .metricGrob(x)
+    yDetails(x, theta)
+}
+calcStringMetric <- function(text) {
+    lbl <- .labels(text)
+    sz <- .fontSize(NULL)
+    w <- .measureText(lbl, sz, FALSE)
+    h <- .measureText(lbl, sz, TRUE)
+    list(ascent = h, descent = rep(0, length(lbl)), width = w)
+}
+isClosed <- function(x, ...) UseMethod("isClosed")
+isClosed.default <- function(x, ...) FALSE
+isClosed.polygon <- function(x, ...) TRUE
+isClosed.rect <- function(x, ...) TRUE
+isClosed.circle <- function(x, ...) TRUE
+arcCurvature <- function(theta) tan(theta * pi / 360)
+resolveRasterSize <- function(raster, width = NULL, height = NULL) {
+    dimr <- dim(raster)
+    aspect <- if (length(dimr) == 2L && dimr[1L] > 0) dimr[2L] / dimr[1L] else 1
+    if (is.null(width) && is.null(height)) list(width = unit(1, "npc"), height = unit(1 / aspect, "npc"))
+    else if (is.null(width)) list(width = height, height = height)
+    else if (is.null(height)) list(width = width, height = width)
+    else list(width = width, height = height)
+}
+gridCoords <- function(x, y) structure(list(x = as.numeric(x), y = as.numeric(y)), class = "GridCoords")
+emptyCoords <- structure(list(x = numeric(), y = numeric()), class = "GridCoords")
+isEmptyCoords <- function(coords) {
+    if (inherits(coords, "GridCoords")) !length(coords$x) && !length(coords$y)
+    else if (is.list(coords)) all(vapply(coords, isEmptyCoords, logical(1L)))
+    else TRUE
+}
+gridGrobCoords <- function(x, name, rule = NULL)
+    structure(x, name = name, rule = rule, class = "GridGrobCoords")
+emptyGrobCoords <- function(name) gridGrobCoords(list(), name)
+gridGTreeCoords <- function(x, name) structure(x, name = name, class = "GridGTreeCoords")
+emptyGTreeCoords <- function(name) gridGTreeCoords(list(), name)
+grobCoords <- function(x, closed, ...) UseMethod("grobCoords")
+grobCoords.grob <- function(x, closed, ...) emptyGrobCoords(x$name)
+grobPoints <- grobCoords
 .metricGrob <- function(x) {
     if (is.grob(x)) return(x)
     if (!inherits(x, "gPath")) x <- gPath(as.character(x))

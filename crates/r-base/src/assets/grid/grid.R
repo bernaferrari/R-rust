@@ -93,18 +93,59 @@ grid.draw <- function(x, recording = TRUE) {
         size <- .fontSize(gp)
         line <- size * .param(gp, "lineheight", 1.2)
         col <- .param(gp, "col", "black")
-        if (inherits(x, "circle"))
+        if (inherits(x, "null")) {
+            # nullGrob draws nothing
+        } else if (inherits(x, "circle"))
             .Internal(rportGrid("circle", .resolveUnit(x$x), .resolveUnit(x$y), .resolveUnit(x$r),
                                 .param(gp, "fill", "transparent"), col, .param(gp, "lwd", 1), line))
-        else if (inherits(x, "rect"))
+        else if (inherits(x, "rect") || inherits(x, "roundrect"))
             .Internal(rportGrid("rect", .resolveUnit(x$x), .resolveUnit(x$y),
                                 .resolveUnit(x$width), .resolveUnit(x$height), hj, vj,
                                 .param(gp, "fill", "transparent"), col,
                                 .param(gp, "lwd", 1), line))
-        else if (inherits(x, "text")) {
+        else if (inherits(x, "lines") || inherits(x, "polyline")) {
+            id <- x$id
+            if (is.null(id) && !is.null(x$id.lengths))
+                id <- rep.int(seq_along(x$id.lengths), x$id.lengths)
+            if (is.null(id)) {
+                .Internal(rportGrid("lines", .resolveUnit(x$x), .resolveUnit(x$y),
+                                    col, .param(gp, "lwd", 1), line))
+            } else {
+                for (g in unique(id)) {
+                    idx <- which(id == g)
+                    .Internal(rportGrid("lines", .resolveUnit(x$x[idx]), .resolveUnit(x$y[idx]),
+                                        col, .param(gp, "lwd", 1), line))
+                }
+            }
+        } else if (inherits(x, "segments")) {
+            .Internal(rportGrid("segments", .resolveUnit(x$x0), .resolveUnit(x$y0),
+                                .resolveUnit(x$x1), .resolveUnit(x$y1),
+                                col, .param(gp, "lwd", 1), line))
+        } else if (inherits(x, "polygon") || inherits(x, "path")) {
+            id <- x$id
+            if (is.null(id) && !is.null(x$id.lengths))
+                id <- rep.int(seq_along(x$id.lengths), x$id.lengths)
+            fill <- .param(gp, "fill", "transparent")
+            if (is.null(id)) {
+                .Internal(rportGrid("polygon", .resolveUnit(x$x), .resolveUnit(x$y),
+                                    fill, col, .param(gp, "lwd", 1), line))
+            } else {
+                for (g in unique(id)) {
+                    idx <- which(id == g)
+                    .Internal(rportGrid("polygon", .resolveUnit(x$x[idx]), .resolveUnit(x$y[idx]),
+                                        fill, col, .param(gp, "lwd", 1), line))
+                }
+            }
+        } else if (inherits(x, "points")) {
+            .Internal(rportGrid("points", .resolveUnit(x$x), .resolveUnit(x$y),
+                                .resolveUnit(x$size), col, .param(gp, "fill", "transparent"),
+                                .param(gp, "lwd", 1), line))
+        } else if (inherits(x, "text")) {
             if (isTRUE(x$check.overlap)) stop("grid text overlap checking is unsupported")
             .Internal(rportGrid("text", .resolveUnit(x$x), .resolveUnit(x$y), .labels(x$label), hj, vj,
                                 size, col, x$rot, line))
+        } else if (inherits(x, "clip") || inherits(x, "move.to") || inherits(x, "line.to")) {
+            # handled cleanly as no-op state markers
         } else stop("unsupported grid grob")
     }
     if (recording) .Internal(rportGrid("record", "draw", x, x$name))
@@ -199,6 +240,170 @@ grid.pretty <- function(range, n = 5) {
     if (!is.numeric(range)) stop("'range' must be numeric")
     ap <- grDevices:::.axisPars(range, FALSE, n)
     seq.int(ap$axp[1L], ap$axp[2L], length.out = ap$n + 1L)
+}
+
+unitType <- function(x, recurse = FALSE) {
+    if (!is.unit(x)) stop("'x' must be a unit object")
+    p <- .unitPairs(x)
+    vapply(p$codes, .unitName, "")
+}
+
+unit.length <- function(unit) {
+    if (!is.unit(unit)) stop("'unit' must be a unit object")
+    length(unit)
+}
+
+unit.c <- function(...) {
+    args <- list(...)
+    args <- args[!vapply(args, is.null, logical(1L))]
+    if (!length(args)) stop("no units supplied to 'unit.c'")
+    if (!all(vapply(args, is.unit, logical(1L))))
+        stop("all arguments to 'unit.c' must be unit objects")
+    if (length(args) == 1L) return(args[[1L]])
+    if (all(vapply(args, inherits, logical(1L), "simpleUnit"))) {
+        codes <- vapply(args, attr, 0L, "unit")
+        if (all(codes == codes[1L])) {
+            vals <- unlist(lapply(args, unclass), use.names = FALSE)
+            return(structure(vals, unit = codes[1L], class = c("simpleUnit", "unit", "unit_v2")))
+        }
+    }
+    to_items <- function(u) {
+        if (inherits(u, "simpleUnit")) {
+            code <- attr(u, "unit")
+            lapply(as.numeric(unclass(u)), function(v) list(v, NULL, code))
+        } else unclass(u)
+    }
+    structure(do.call(c, lapply(args, to_items)), class = c("unit", "unit_v2"))
+}
+
+unit.rep <- function(x, ...) {
+    if (!is.unit(x)) stop("'x' must be a unit object")
+    if (inherits(x, "simpleUnit"))
+        return(structure(rep(unclass(x), ...), unit = attr(x, "unit"),
+                         class = c("simpleUnit", "unit", "unit_v2")))
+    structure(rep(unclass(x), ...), class = c("unit", "unit_v2"))
+}
+
+`[.unit` <- function(x, index, top = TRUE, ...) {
+    if (inherits(x, "simpleUnit"))
+        return(structure(unclass(x)[index], unit = attr(x, "unit"),
+                         class = c("simpleUnit", "unit", "unit_v2")))
+    structure(unclass(x)[index], class = c("unit", "unit_v2"))
+}
+
+unit.pmin <- function(...) {
+    args <- list(...)
+    if (!length(args) || !all(vapply(args, is.unit, logical(1L))))
+        stop("all arguments to 'unit.pmin' must be unit objects")
+    vals <- lapply(args, convertUnit, unitTo = "inches", valueOnly = TRUE)
+    unit(do.call(pmin, vals), "inches")
+}
+
+unit.pmax <- function(...) {
+    args <- list(...)
+    if (!length(args) || !all(vapply(args, is.unit, logical(1L))))
+        stop("all arguments to 'unit.pmax' must be unit objects")
+    vals <- lapply(args, convertUnit, unitTo = "inches", valueOnly = TRUE)
+    unit(do.call(pmax, vals), "inches")
+}
+
+unit.psum <- function(...) {
+    args <- list(...)
+    if (!length(args) || !all(vapply(args, is.unit, logical(1L))))
+        stop("all arguments to 'unit.psum' must be unit objects")
+    vals <- lapply(args, convertUnit, unitTo = "inches", valueOnly = TRUE)
+    unit(Reduce(`+`, vals), "inches")
+}
+
+absolute.size <- function(unit) {
+    if (!is.unit(unit)) stop("'unit' must be a unit object")
+    p <- .unitPairs(unit)
+    # Relative units (npc=0, native=4, null=5, snpc=6) have 0 absolute size
+    rel <- p$codes %in% c(0L, 4L, 5L, 6L)
+    if (all(rel)) return(unit(rep(0, length(p$values)), "inches"))
+    if (!any(rel)) return(unit)
+    vals <- p$values
+    vals[rel] <- 0
+    codes <- p$codes
+    codes[rel] <- 2L
+    structure(lapply(seq_along(vals), function(i) list(vals[i], NULL, codes[i])),
+              class = c("unit", "unit_v2"))
+}
+
+convertNative <- function(unit, dimension = "x", type = "location")
+    convertUnit(unit, "native", axisFrom = dimension, typeFrom = type, valueOnly = TRUE)
+
+grid.convert <- convertUnit
+grid.convertX <- convertX
+grid.convertY <- convertY
+grid.convertWidth <- convertWidth
+grid.convertHeight <- convertHeight
+
+arrow <- function(angle = 30, length = unit(0.25, "inches"),
+                  ends = "last", type = "open") {
+    angle <- as.numeric(angle)
+    if (!is.unit(length)) stop("'length' must be a unit object")
+    ends <- match.arg(ends, c("first", "last", "both"))
+    type <- match.arg(type, c("open", "closed"))
+    structure(list(angle = angle, length = length,
+                   ends = match(ends, c("first", "last", "both")),
+                   type = match(type, c("open", "closed"))),
+              class = "arrow")
+}
+
+.gridDLState <- local({
+    enabled <- TRUE
+    function(on = NULL) {
+        old <- enabled
+        if (!is.null(on)) enabled <<- isTRUE(on)
+        invisible(old)
+    }
+})
+
+grid.display.list <- function(on = TRUE) .gridDLState(on)
+engine.display.list <- function(on = TRUE) .gridDLState(on)
+grid.DLapply <- function(FUN, ...) {
+    grobs <- .Internal(rportGrid("grobs"))
+    lapply(grobs, FUN, ...)
+}
+grid.refresh <- function() invisible(NULL)
+
+drawDetails <- function(x, recording) UseMethod("drawDetails")
+drawDetails.grob <- function(x, recording) invisible(NULL)
+draw.details <- drawDetails
+preDrawDetails <- function(x) UseMethod("preDrawDetails")
+preDrawDetails.grob <- function(x) invisible(NULL)
+postDrawDetails <- function(x) UseMethod("postDrawDetails")
+postDrawDetails.grob <- function(x) invisible(NULL)
+validDetails <- function(x) UseMethod("validDetails")
+validDetails.grob <- function(x) x
+widthDetails <- function(x) UseMethod("widthDetails")
+widthDetails.grob <- function(x) unit(0, "inches")
+heightDetails <- function(x) UseMethod("heightDetails")
+heightDetails.grob <- function(x) unit(0, "inches")
+ascentDetails <- function(x) UseMethod("ascentDetails")
+ascentDetails.grob <- function(x) heightDetails(x)
+descentDetails <- function(x) UseMethod("descentDetails")
+descentDetails.grob <- function(x) unit(0, "inches")
+xDetails <- function(x, theta) UseMethod("xDetails")
+xDetails.grob <- function(x, theta) unit(0.5, "npc")
+yDetails <- function(x, theta) UseMethod("yDetails")
+yDetails.grob <- function(x, theta) unit(0.5, "npc")
+makeContent <- function(x) UseMethod("makeContent")
+makeContent.grob <- function(x) x
+makeContext <- function(x) UseMethod("makeContext")
+makeContext.grob <- function(x) x
+forceGrob <- function(x) {
+    if (!is.grob(x)) stop("invalid grob")
+    makeContent(makeContext(x))
+}
+grid.force <- function(x = NULL, redraw = FALSE, grep = FALSE, global = FALSE, ...) {
+    if (is.grob(x)) return(forceGrob(x))
+    invisible(NULL)
+}
+grid.revert <- function(x = NULL, redraw = FALSE, grep = FALSE, global = FALSE, ...) {
+    if (is.grob(x)) return(x)
+    invisible(NULL)
 }
 
 # This embedded namespace has no package directory or dynamic library.

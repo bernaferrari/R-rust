@@ -72,6 +72,7 @@ impl UnitVector {
             11 => (1238.0 / 1157.0) * 72.0 / 72.27,
             12 => 12.0 * (1238.0 / 1157.0) * 72.0 / 72.27,
             13 => 72.0 / (65536.0 * 72.27),
+            18 => line / 1.2,
             _ => return Err(EvalError::TypeError("grid unit requires a layout or grob")),
         };
         Ok(value * scale)
@@ -632,6 +633,182 @@ pub fn grid_device(
             };
             return r_core::rbg1::decode_rds(heap, interner, &record.bytes, ValueId::NIL)
                 .ok_or_else(|| EvalError::TypeError("invalid grid recording command").into());
+        }
+        ("path", []) => {
+            let names: Vec<_> = heap
+                .graphics
+                .grid
+                .path
+                .iter()
+                .map(|s| interner.intern_string(s))
+                .collect();
+            return Ok(heap.alloc(RObject::String(names)));
+        }
+        ("grobnames", []) => {
+            let names: Vec<_> = heap
+                .graphics
+                .grid
+                .all_records()
+                .iter()
+                .filter_map(|cmd| cmd.name())
+                .map(|s| interner.intern_string(s))
+                .collect();
+            return Ok(heap.alloc(RObject::String(names)));
+        }
+        ("grobs", []) => {
+            let records: Vec<_> = heap
+                .graphics
+                .grid
+                .all_records()
+                .iter()
+                .filter(|cmd| cmd.kind == "draw")
+                .cloned()
+                .collect();
+            let mut decoded = Vec::with_capacity(records.len());
+            for rec in records {
+                let val = r_core::rbg1::decode_rds(heap, interner, &rec.bytes, ValueId::NIL)
+                    .ok_or(EvalError::TypeError("invalid grid recording command"))?;
+                roots.protect(val);
+                decoded.push(val);
+            }
+            return Ok(heap.alloc(RObject::List(decoded)));
+        }
+        ("lines", &[x, y, col, lwd, line]) => {
+            let x = UnitVector::read(heap, interner, x)?;
+            let y = UnitVector::read(heap, interner, y)?;
+            let lwd = numbers(heap, lwd)?;
+            let line = numbers(heap, line)?;
+            let count = x.0.len().max(y.0.len());
+            if count >= 2 {
+                let mut commands = Vec::with_capacity(count);
+                let mut started = false;
+                for i in 0..count {
+                    let ln = line[i % line.len()];
+                    let (px, py) =
+                        transform.scene(x.points(i, vw, snpc, ln)?, y.points(i, vh, snpc, ln)?, dh);
+                    if !px.is_finite() || !py.is_finite() {
+                        started = false;
+                        continue;
+                    }
+                    if !started {
+                        commands.push(PathCommand::MoveTo(px, py));
+                        started = true;
+                    } else {
+                        commands.push(PathCommand::LineTo(px, py));
+                    }
+                }
+                if !commands.is_empty() {
+                    let border = resolve_rcolor(heap, interner, col, 0).unwrap_or_default();
+                    let mut stroke = Stroke::new(lwd[0] as f32, border);
+                    stroke.cap = LineCap::Round;
+                    stroke.join = LineJoin::Round;
+                    stroke.miter_limit = 10.0;
+                    let path = Path {
+                        fill: Default::default(),
+                        stroke,
+                        anti_alias: true,
+                        commands,
+                    };
+                    heap.graphics.scene_mut().push(DrawOperation::Path(path));
+                }
+            }
+        }
+        ("segments", &[x0, y0, x1, y1, col, lwd, line]) => {
+            let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|id| UnitVector::read(heap, interner, id));
+            let (x0, y0, x1, y1) = (x0?, y0?, x1?, y1?);
+            let lwd = numbers(heap, lwd)?;
+            let line = numbers(heap, line)?;
+            let count = x0.0.len().max(y0.0.len()).max(x1.0.len()).max(y1.0.len());
+            for i in 0..count {
+                let ln = line[i % line.len()];
+                let (ax, ay) =
+                    transform.scene(x0.points(i, vw, snpc, ln)?, y0.points(i, vh, snpc, ln)?, dh);
+                let (bx, by) =
+                    transform.scene(x1.points(i, vw, snpc, ln)?, y1.points(i, vh, snpc, ln)?, dh);
+                if ![ax, ay, bx, by].iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let border = resolve_rcolor(heap, interner, col, i).unwrap_or_default();
+                let mut stroke = Stroke::new(lwd[i % lwd.len()] as f32, border);
+                stroke.cap = LineCap::Round;
+                stroke.join = LineJoin::Round;
+                stroke.miter_limit = 10.0;
+                let path = Path {
+                    fill: Default::default(),
+                    stroke,
+                    anti_alias: true,
+                    commands: vec![PathCommand::MoveTo(ax, ay), PathCommand::LineTo(bx, by)],
+                };
+                heap.graphics.scene_mut().push(DrawOperation::Path(path));
+            }
+        }
+        ("polygon", &[x, y, fill, col, lwd, line]) => {
+            let x = UnitVector::read(heap, interner, x)?;
+            let y = UnitVector::read(heap, interner, y)?;
+            let lwd = numbers(heap, lwd)?;
+            let line = numbers(heap, line)?;
+            let count = x.0.len().max(y.0.len());
+            if count >= 2 {
+                let mut commands = Vec::with_capacity(count + 1);
+                for i in 0..count {
+                    let ln = line[i % line.len()];
+                    let (px, py) =
+                        transform.scene(x.points(i, vw, snpc, ln)?, y.points(i, vh, snpc, ln)?, dh);
+                    if !px.is_finite() || !py.is_finite() {
+                        continue;
+                    }
+                    if commands.is_empty() {
+                        commands.push(PathCommand::MoveTo(px, py));
+                    } else {
+                        commands.push(PathCommand::LineTo(px, py));
+                    }
+                }
+                if commands.len() >= 2 {
+                    commands.push(PathCommand::Close);
+                    let fill_col = resolve_rcolor(heap, interner, fill, 0).unwrap_or_default();
+                    let border = resolve_rcolor(heap, interner, col, 0).unwrap_or_default();
+                    let mut stroke = Stroke::new(lwd[0] as f32, border);
+                    stroke.cap = LineCap::Round;
+                    stroke.join = LineJoin::Round;
+                    stroke.miter_limit = 10.0;
+                    let path = Path {
+                        fill: fill_col,
+                        stroke,
+                        anti_alias: true,
+                        commands,
+                    };
+                    heap.graphics.scene_mut().push(DrawOperation::Path(path));
+                }
+            }
+        }
+        ("points", &[x, y, size, col, fill, lwd, line]) => {
+            let x = UnitVector::read(heap, interner, x)?;
+            let y = UnitVector::read(heap, interner, y)?;
+            let size = UnitVector::read(heap, interner, size)?;
+            let lwd = numbers(heap, lwd)?;
+            let line = numbers(heap, line)?;
+            let count = x.0.len().max(y.0.len());
+            for i in 0..count {
+                let ln = line[i % line.len()];
+                let (cx, cy) =
+                    transform.scene(x.points(i, vw, snpc, ln)?, y.points(i, vh, snpc, ln)?, dh);
+                let radius = (size.points(i, vw, snpc, ln)?.abs() * 0.5) as f32;
+                if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() {
+                    continue;
+                }
+                let fill_col = resolve_rcolor(heap, interner, fill, i).unwrap_or_default();
+                let border = resolve_rcolor(heap, interner, col, i).unwrap_or_default();
+                let mut stroke = Stroke::new(lwd[i % lwd.len()] as f32, border);
+                stroke.cap = LineCap::Round;
+                stroke.join = LineJoin::Round;
+                stroke.miter_limit = 10.0;
+                let path = Path {
+                    fill: fill_col,
+                    stroke,
+                    ..Path::circle(cx, cy, radius)
+                };
+                heap.graphics.scene_mut().push(DrawOperation::Path(path));
+            }
         }
         ("circle", &[x, y, r, fill, col, lwd, line]) => {
             let x = UnitVector::read(heap, interner, x)?;

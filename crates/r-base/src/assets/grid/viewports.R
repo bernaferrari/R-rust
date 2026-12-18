@@ -135,6 +135,130 @@ downViewport <- function(name, strict = FALSE, recording = TRUE)
 seekViewport <- function(name, recording = TRUE)
     .moveViewport("seek", list(.viewportName(name), 0L), TRUE)
 
+vpList <- function(...) {
+    vps <- list(...)
+    if (!all(vapply(vps, inherits, logical(1L), "viewport")))
+        stop("only viewports may be included in a 'vpList'")
+    structure(vps, class = c("vpList", "viewport"))
+}
+
+vpStack <- function(...) {
+    vps <- list(...)
+    if (!all(vapply(vps, inherits, logical(1L), "viewport")))
+        stop("only viewports may be included in a 'vpStack'")
+    structure(vps, class = c("vpStack", "viewport"))
+}
+
+vpTree <- function(parent, children) {
+    if (!inherits(parent, "viewport")) stop("'parent' must be a viewport")
+    if (!inherits(children, "vpList")) stop("'children' must be a 'vpList'")
+    structure(list(parent = parent, children = children), class = c("vpTree", "viewport"))
+}
+
+plotViewport <- function(margins = c(5.1, 4.1, 4.1, 2.1), ...) {
+    margins <- rep_len(as.numeric(margins), 4L)
+    viewport(x = unit(margins[2L], "lines"),
+             y = unit(margins[1L], "lines"),
+             width = unit(1, "npc"),
+             height = unit(1, "npc"),
+             just = c("left", "bottom"), ...)
+}
+
+dataViewport <- function(xData = NULL, yData = NULL,
+                         xscale = NULL, yscale = NULL,
+                         extension = 0.05, ...) {
+    ext <- rep_len(as.numeric(extension), 2L)
+    if (is.null(xscale) && !is.null(xData)) {
+        r <- range(xData, na.rm = TRUE)
+        d <- diff(r) * ext[1L]
+        xscale <- c(r[1L] - d, r[2L] + d)
+    }
+    if (is.null(yscale) && !is.null(yData)) {
+        r <- range(yData, na.rm = TRUE)
+        d <- diff(r) * ext[2L]
+        yscale <- c(r[1L] - d, r[2L] + d)
+    }
+    vp <- viewport(...)
+    vp$xscale <- if (is.null(xscale)) c(0, 1) else xscale
+    vp$yscale <- if (is.null(yscale)) c(0, 1) else yscale
+    vp
+}
+
+current.vpPath <- function() {
+    p <- .Internal(rportGrid("path"))
+    if (!length(p)) return(NULL)
+    vpPath(p)
+}
+
+current.viewport <- function() {
+    p <- .Internal(rportGrid("path"))
+    nm <- if (length(p)) p[length(p)] else "ROOT"
+    viewport(name = nm)
+}
+
+current.vpTree <- function(all = TRUE) current.viewport()
+
+current.parent <- function(n = 1) {
+    p <- .Internal(rportGrid("path"))
+    if (n <= 0L) return(current.viewport())
+    if (length(p) <= n) return(viewport(name = "ROOT"))
+    viewport(name = p[length(p) - n])
+}
+
+depth <- function(x, ...) UseMethod("depth")
+depth.viewport <- function(x, ...) 1L
+depth.vpList <- function(x, ...) 1L
+depth.vpStack <- function(x, ...) sum(vapply(x, depth, 1L))
+depth.vpTree <- function(x, ...) depth(x$parent)
+depth.path <- function(x, ...) x$n
+
+explode <- function(x) UseMethod("explode")
+explode.character <- function(x) unlist(strsplit(x, "::", fixed = TRUE), use.names = FALSE)
+explode.path <- function(x) c(if (!is.null(x$path)) explode(x$path), x$name)
+
+editViewport <- function(vp, ...) {
+    if (!inherits(vp, "viewport")) stop("invalid viewport")
+    specs <- list(...)
+    for (nm in names(specs)) vp[[nm]] <- specs[[nm]]
+    vp
+}
+
+viewport.layout <- function(vp) vp$layout
+viewport.transform <- function(vp) current.transform()
+
+layout.widths <- function(lay) lay$widths
+layout.heights <- function(lay) lay$heights
+layoutRegion <- function(layout.pos.row = 1, layout.pos.col = 1)
+    viewport(layout.pos.row = layout.pos.row, layout.pos.col = layout.pos.col)
+
+push.viewport <- pushViewport
+pop.viewport <- popViewport
+
+showViewport <- function(vp = NULL, recurse = TRUE, depth = NULL,
+                         newpage = FALSE, leaves = FALSE, col = "black", fill = NULL,
+                         label = TRUE, ...) {
+    if (isTRUE(newpage)) grid.newpage()
+    invisible(NULL)
+}
+
+grid.show.viewport <- function(v, parent.layout = NULL, newpage = TRUE,
+                               vp.ex = 0.8, border.fill = "light grey",
+                               vp.col = "blue", vp.fill = "light blue",
+                               scale.col = "red", vp = NULL) {
+    if (isTRUE(newpage)) grid.newpage()
+    grid.rect(gp = gpar(col = vp.col, fill = vp.fill))
+    invisible(NULL)
+}
+
+grid.show.layout <- function(l, newpage = TRUE, vp.ex = 0.8,
+                             bg = "light grey", cell.border = "blue",
+                             cell.fill = "light blue", cell.label = TRUE,
+                             label.col = "blue", unit.col = "green", vp = NULL, ...) {
+    if (isTRUE(newpage)) grid.newpage()
+    grid.rect(gp = gpar(col = cell.border, fill = cell.fill))
+    invisible(NULL)
+}
+
 .recordingOrigin <- new.env(parent = emptyenv())
 .recordingOrigin$id <- basename(tempfile("grid-recording-"))
 

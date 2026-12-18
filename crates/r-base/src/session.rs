@@ -8013,4 +8013,69 @@ stopifnot(exists("median", envir = e, inherits = FALSE))
         );
         assert!(output.error.is_none(), "{}", output.output);
     }
+
+    #[test]
+    fn graphics_utils_100pct_and_grid_core_primitives_work_end_to_end() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+# graphics::plot and utils::osVersion
+stopifnot(is.function(graphics::plot),
+          is.character(utils::osVersion), length(utils::osVersion) == 1L, nzchar(utils::osVersion))
+
+# grid core primitives, drawing, units, viewports, and grob trees
+library(grid)
+stopifnot(identical(unitType(unit(1:2, "inches")), c("inches", "inches")),
+          identical(unit.length(unit.c(unit(1, "cm"), unit(2, "inches"))), 2L),
+          is.unit(unit.rep(unit(1, "mm"), 3L)),
+          is.unit(unit.pmin(unit(1, "inches"), unit(2, "cm"))),
+          is.unit(unit.pmax(unit(1, "inches"), unit(2, "cm"))),
+          is.unit(unit.psum(unit(1, "inches"), unit(2, "cm"))),
+          inherits(arrow(), "arrow"))
+
+tf <- tempfile(fileext = ".svg")
+svg(tf, width = 5, height = 5)
+grid.newpage()
+pushViewport(plotViewport(c(3, 3, 2, 2), name = "plot_vp"))
+stopifnot(identical(current.viewport()$name, "plot_vp"),
+          identical(explode(current.vpPath()), "plot_vp"))
+grid.rect(name = "bg", gp = gpar(col = "black", fill = "white"))
+grid.lines(x = c(0.1, 0.5, 0.9), y = c(0.2, 0.8, 0.3), name = "ln", gp = gpar(col = "blue", lwd = 2))
+grid.segments(x0 = 0.1, y0 = 0.1, x1 = 0.9, y1 = 0.9, name = "sg", gp = gpar(col = "red"))
+grid.polygon(x = c(0.2, 0.4, 0.3), y = c(0.2, 0.2, 0.5), name = "pg", gp = gpar(fill = "green", col = "black"))
+grid.points(x = unit(c(0.3, 0.7), "npc"), y = unit(c(0.4, 0.6), "npc"), name = "pt", gp = gpar(col = "purple"))
+grid.xaxis(at = c(0, 0.5, 1), name = "xa")
+grid.yaxis(at = c(0, 0.5, 1), name = "ya")
+grid.abline(intercept = 0.1, slope = 0.5, units = "npc")
+grid.grill()
+grid.null(name = "nl")
+nms <- getNames()
+stopifnot("bg" %in% nms, "ln" %in% nms, "sg" %in% nms, "pg" %in% nms, "pt" %in% nms)
+stopifnot(inherits(grid.get("ln"), "lines"))
+grabbed <- grid.grab()
+stopifnot(inherits(grabbed, "gTree"), length(childNames(grabbed)) >= 5L)
+popViewport()
+dev.off()
+svg_text <- paste(readLines(tf), collapse = "\n")
+stopifnot(nchar(svg_text) > 200L, grepl("<path", svg_text, fixed = TRUE))
+unlink(tf)
+
+# grob trees, frames, vpStack / vpList / vpTree
+gt <- gTree(name = "root")
+gt <- addGrob(gt, rectGrob(name = "r1"))
+gt <- addGrob(gt, linesGrob(name = "l1"))
+stopifnot(identical(childNames(gt), c("r1", "l1")))
+gt <- setGrob(gt, "r1", circleGrob(name = "c1"))
+stopifnot(identical(childNames(gt), c("c1", "l1")))
+gt <- removeGrob(gt, "l1")
+stopifnot(identical(childNames(gt), "c1"))
+fg <- placeGrob(frameGrob(layout = grid.layout(2, 2)), rectGrob(name = "cell"), row = 1, col = 2)
+stopifnot(inherits(fg, "frame"), "cell" %in% childNames(fg))
+stopifnot(identical(depth(vpStack(viewport(), viewport())), 2L),
+          inherits(vpList(viewport(), viewport()), "vpList"),
+          inherits(vpTree(viewport(), vpList(viewport())), "vpTree"))
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+    }
 }
