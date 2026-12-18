@@ -192,7 +192,7 @@ pub fn hist_primitive(
     // xname captures the raw expression exactly as deparse1(substitute).
     let raw = raw_tagged_args(heap, interner, args);
     let (x_expr, _) = raw_plot_xy_exprs(heap, &raw);
-    let (slots, _dots) = eval_matched_args_dots(
+    let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
@@ -218,6 +218,7 @@ pub fn hist_primitive(
             "plot",
             "labels",
             "nclass",
+            "warn.unused",
         ],
     )?;
     let xname = x_expr
@@ -554,6 +555,67 @@ pub fn hist_primitive(
             cell(xleft, ybot_cell, heap)
         };
         rect_primitive(heap, interner, rect_args, caller_env)?;
+    } else {
+        let warn_unused = slots[20]
+            .map(|v| {
+                matches!(
+                    heap.object(v),
+                    Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0
+                )
+            })
+            .unwrap_or(true);
+        if warn_unused {
+            const PLOT_ONLY: &[(usize, &str)] = &[
+                (2, "freq"),
+                (3, "probability"),
+                (7, "density"),
+                (8, "angle"),
+                (9, "col"),
+                (10, "border"),
+                (11, "main"),
+                (12, "xlim"),
+                (13, "ylim"),
+                (14, "xlab"),
+                (15, "ylab"),
+                (16, "axes"),
+                (18, "labels"),
+            ];
+            let mut unused: Vec<String> = Vec::new();
+            for &(idx, name) in PLOT_ONLY {
+                if slots[idx].is_some() {
+                    unused.push(name.to_string());
+                }
+            }
+            for (tag, _) in &dots {
+                if let Some(name) = tag {
+                    unused.push(name.clone());
+                }
+            }
+            if !unused.is_empty() {
+                let fancy = heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8
+                    && heap
+                        .eval
+                        .options
+                        .iter()
+                        .find(|(k, _)| k == "useFancyQuotes")
+                        .and_then(|(_, v)| heap.object(*v))
+                        .is_some_and(
+                            |obj| matches!(obj, RObject::Logical(vals) if vals.first() == Some(&1)),
+                        );
+                let (ql, qr) = if fancy { ("‘", "’") } else { ("'", "'") };
+                let joined = unused
+                    .iter()
+                    .map(|name| format!("{ql}{name}{qr}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let msg = if unused.len() == 1 {
+                    format!("argument {joined} is not made use of")
+                } else {
+                    format!("arguments {joined} are not made use of")
+                };
+                crate::par_specify::warn(heap, msg);
+            }
+        }
     }
     // Build the result list with names and class exactly as GNU.
     let breaks_obj = if let Some(ints) = int_breaks {
@@ -2150,7 +2212,7 @@ pub fn stem_primitive(
         lo = hi;
         hi = lo + mu;
     }
-    let pdigits = 1 - (c.log10().floor() + 0.5) as i64;
+    let pdigits = 1 - (c.log10() + 0.5).floor() as i64;
     out.push_str("  The decimal point is ");
     if pdigits == 0 {
         out.push_str("at the |\n\n");

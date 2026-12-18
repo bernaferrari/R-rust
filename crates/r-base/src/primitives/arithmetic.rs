@@ -2272,6 +2272,36 @@ pub fn logic_elementwise(
         ))
         .into());
     }
+    if let (Some(a), Some(b)) = (
+        array_dim_attribute(heap, interner, operands[0]),
+        array_dim_attribute(heap, interner, operands[1]),
+    ) && dim_values(heap, a) != dim_values(heap, b)
+    {
+        return Err(EvalError::Condition("non-conformable arrays".to_owned()).into());
+    }
+    // GNU logic.c length-mismatch warning: whenever both operands are
+    // non-empty and the longer length is not a multiple of the shorter,
+    // emit the standard recycling warning before the elementwise fold.
+    {
+        let left_len = vector_length(heap, operands[0]).unwrap_or(0);
+        let right_len = vector_length(heap, operands[1]).unwrap_or(0);
+        if left_len > 0
+            && right_len > 0
+            && if left_len > right_len {
+                !left_len.is_multiple_of(right_len)
+            } else {
+                !right_len.is_multiple_of(left_len)
+            }
+        {
+            arithmetic_warning(
+                heap,
+                interner,
+                &operands,
+                "longer object length is not a multiple of shorter object length",
+                caller_env,
+            )?;
+        }
+    }
     if matches!(heap.object(operands[0]), Some(RObject::Raw(_)))
         && matches!(heap.object(operands[1]), Some(RObject::Raw(_)))
     {

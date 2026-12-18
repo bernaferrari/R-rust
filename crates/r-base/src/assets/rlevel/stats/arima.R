@@ -114,13 +114,20 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     nd <- order[2] + seasonal$order[2]
     n.used <- sum(!is.na(x)) - length(Delta)
     if (is.null(xreg)) {
-        ncxreg <- 0
+        ncxreg <- 0L
     } else {
-        ncxreg <- ncol(xreg)
+        nmxreg <- deparse1(substitute(xreg))
+        if (NROW(xreg) != n) stop("lengths of 'x' and 'xreg' do not match")
+        ncxreg <- NCOL(xreg)
+        xreg <- as.matrix(xreg)
+        storage.mode(xreg) <- "double"
+        if (is.null(colnames(xreg))) {
+            colnames(xreg) <- if (ncxreg == 1L) nmxreg else paste0(nmxreg, seq_len(ncxreg))
+        }
     }
     if (include.mean && nd == 0) {
-        xreg <- cbind(intercept = rep(1, n), if (ncxreg > 0) xreg)
-        ncxreg <- ncxreg + 1
+        xreg <- cbind(intercept = rep(1, n), xreg)
+        ncxreg <- ncxreg + 1L
     }
     if (method == "CSS-ML") {
         anyna <- anyNA(x)

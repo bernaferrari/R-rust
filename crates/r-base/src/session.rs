@@ -2147,6 +2147,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
         let mut seeded: Vec<(String, ValueId)> = Vec::new();
         for (key, value) in [
             ("width", RObject::Real(vec![80.0])),
+            ("deparse.cutoff", RObject::Integer(vec![60])),
             ("digits", RObject::Integer(vec![7])),
             ("ts.eps", RObject::Real(vec![1e-5])),
             ("warn", RObject::Integer(vec![0])),
@@ -7562,6 +7563,112 @@ plot(y74, log = "y", xlab = "", ylab = "", xaxt = "n")
                 .output
                 .contains("Warning in axis(side = side, at = at, labels = labels, ...) :\n  CreateAtVector [log-axis()]: small axp[0] = 4.94066e-324"),
             "missing axis CreateAtVector warning:\n{}",
+            output.output
+        );
+    }
+
+    #[test]
+    fn env_profile_debug_browser_and_deparse_cutoff_regression() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+n <- 123L
+l <- setNames(vector("list", n), seq_len(n))
+ehLs <- lapply(1:6, function(sz) list2env(l, hash = TRUE, size = sz))
+stopifnot(identical(vapply(ehLs, \(.) env.profile(.)$size, 0), c(146, 146, 146, 146, 146, 143)))
+stopifnot(is.null(env.profile(new.env(hash = FALSE))))
+err_ep <- tryCatch(env.profile(1L), error = conditionMessage)
+stopifnot(identical(err_ep, "argument is not an environment"))
+
+f <- function(x) x + 1
+stopifnot(!isdebugged(f))
+vis <- withVisible(debug(f))
+stopifnot(!vis$visible, is.null(vis$value), isdebugged(f))
+undebug(f)
+stopifnot(!isdebugged(f))
+
+Sys.setenv("_R_CHECK_BROWSER_NONINTERACTIVE_" = "true")
+err_br <- tryCatch(browser(), error = conditionMessage)
+stopifnot(identical(err_br, "non-interactive browser() -- left over from debugging?"))
+stopifnot(is.null(browser(expr = FALSE)))
+Sys.unsetenv("_R_CHECK_BROWSER_NONINTERACTIVE_")
+
+op <- options(deparse.cutoff = 100L)
+stopifnot(identical(op$deparse.cutoff, 60L), identical(getOption("deparse.cutoff"), 100L))
+options(op)
+stopifnot(identical(getOption("deparse.cutoff"), 60L))
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+    }
+
+    #[test]
+    fn rank_deficient_vcov_confint_logic_warn_stem_hist_and_arima_xreg_regression() {
+        let mut session = Session::new();
+        let output = session.eval_full(
+            r#"
+options(warn = 1, useFancyQuotes = FALSE)
+# Rank-deficient lm vcov/confint
+x <- 1:6
+x2 <- 2 * x
+y <- c(1, 3, 2, 5, 4, 6)
+fit <- lm(y ~ x + x2)
+vc <- vcov(fit)
+stopifnot(identical(dim(vc), c(3L, 3L)), all(is.na(vc["x2", ])), all(is.na(vc[, "x2"])))
+ci <- confint(fit)
+stopifnot(identical(dim(ci), c(3L, 2L)), all(is.na(ci["x2", ])), all(is.finite(ci["x", ])))
+
+# Elementwise & / | recycling warning
+z1 <- c(TRUE, FALSE, TRUE)
+z2 <- c(TRUE, TRUE, FALSE, FALSE)
+invisible(z1 & z2)
+invisible(z1 | as.matrix(z2))
+
+# stem(123) decimal point and hist(plot = FALSE) unused argument warnings
+stem(123)
+invisible(hist(1:10, plot = FALSE, col = "red"))
+invisible(hist(1:10, plot = FALSE, col = "red", xlab = "x"))
+
+# arima with 1D vector xreg
+set.seed(1)
+ts_x <- ts(cumsum(rnorm(40)), frequency = 1)
+xreg_vec <- seq_len(40) / 40
+afit <- arima(ts_x, xreg = xreg_vec, order = c(1, 0, 0))
+stopifnot("xreg_vec" %in% names(coef(afit)))
+"#,
+        );
+        assert!(output.error.is_none(), "{}", output.output);
+        assert!(
+            output
+                .output
+                .contains("Warning in z1 & z2 :\n  longer object length is not a multiple of shorter object length"),
+            "missing & recycling warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("Warning in z1 | as.matrix(z2) :\n  longer object length is not a multiple of shorter object length"),
+            "missing | matrix recycling warning:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("The decimal point is 2 digit(s) to the right of the |"),
+            "wrong stem(123) decimal point:\n{}",
+            output.output
+        );
+        assert!(
+            output.output.contains("argument 'col' is not made use of"),
+            "missing singular hist warn.unused:\n{}",
+            output.output
+        );
+        assert!(
+            output
+                .output
+                .contains("arguments 'col', 'xlab' are not made use of"),
+            "missing plural hist warn.unused:\n{}",
             output.output
         );
     }

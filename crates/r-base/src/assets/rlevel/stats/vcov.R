@@ -9,12 +9,14 @@
     out
 }
 
-# GNU's vcov exactly — the scaled crossproduct inverse exactly as the
-# arrangement arranges.
+# GNU's vcov exactly — delegating vcov.lm to summary.lm so rank-deficient
+# (aliased) and weighted fits use QR's cov.unscaled and .vcov.aliased.
 vcov <- function(object, ...) UseMethod("vcov")
-vcov.lm <- function(object, ...) {
-    mm <- model.matrix(object)
-    sig2 <- sigma(object)^2
-    solve(t(mm) %*% mm) * sig2
+vcov.lm <- function(object, complete = TRUE, ...) {
+    vcov.summary.lm(summary.lm(object, ...), complete = complete)
+}
+vcov.summary.lm <- function(object, complete = TRUE, ...) {
+    .vcov.aliased(object$aliased, object$sigma^2 * object$cov.unscaled,
+                  complete = complete)
 }
 

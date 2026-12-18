@@ -2367,6 +2367,42 @@ fn call_primitive_cold(
                                     let marked = heap.eval.debugged.contains(&ops[0]);
                                     return Ok(heap.alloc(RObject::Logical(vec![marked as i32])));
                                 }
+                                Some(DirectInternal::EnvProfile) => {
+                                    let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    let target = ops.first().copied().unwrap_or(ValueId::NIL);
+                                    let profile = match heap.object(target) {
+                                        Some(RObject::Environment {
+                                            frame: r_core::object::EnvFrame::Hash(hash),
+                                            ..
+                                        }) => Some(hash.gnu_profile(interner)),
+                                        Some(RObject::Environment { .. }) => None,
+                                        _ => {
+                                            return Err(EvalError::TypeError(
+                                                "argument is not an environment",
+                                            )
+                                            .into());
+                                        }
+                                    };
+                                    let Some((size, nchains, counts)) = profile else {
+                                        return Ok(ValueId::NIL);
+                                    };
+                                    let roots = heap.eval.eval_roots.frame();
+                                    let size_val =
+                                        roots.protect(heap.alloc(RObject::Integer(vec![size])));
+                                    let nchains_val =
+                                        roots.protect(heap.alloc(RObject::Integer(vec![nchains])));
+                                    let counts_val =
+                                        roots.protect(heap.alloc(RObject::Integer(counts)));
+                                    return named_list(
+                                        heap,
+                                        interner,
+                                        vec![
+                                            ("size", size_val),
+                                            ("nchains", nchains_val),
+                                            ("counts", counts_val),
+                                        ],
+                                    );
+                                }
                                 Some(DirectInternal::IsPrimitive) => {
                                     return call_primitive(
                                         heap,
@@ -2402,6 +2438,7 @@ fn call_primitive_cold(
                                     } else {
                                         heap.eval.debugged.insert(ops[0]);
                                     }
+                                    heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
                                 }
                                 Some(DirectInternal::SerializeInfoFromConn) => {
@@ -3161,14 +3198,40 @@ fn call_primitive_cold(
         CAPABILITIES => system::capabilities_builtin(heap, interner, args, caller_env),
         BROWSER_FN => {
             // Headless browser(): validate formal argument names like GNU's
-            // do_browser matchArgs, then act as a no-op without a tty.
-            let _ = r_core::prim::match_raw_args(
+            // do_browser matchArgs, honor `expr = FALSE`, and enforce
+            // `_R_CHECK_BROWSER_NONINTERACTIVE_` in non-interactive sessions.
+            let matched = r_core::prim::match_raw_args(
                 heap,
                 interner,
                 args,
                 &["text", "condition", "expr", "skipCalls"],
             )?;
-            Ok(heap.alloc(RObject::Nil))
+            let should_browse = if let Some(expr_arg) = matched[2] {
+                let expr_val = eval(heap, interner, expr_arg, caller_env)?;
+                let bools = arithmetic::logicals_of_value(heap, expr_val).map_err(RSignal::from)?;
+                bools.first().copied() != Some(0)
+            } else {
+                true
+            };
+            if should_browse && !heap.io.interactive {
+                let trap = heap
+                    .io
+                    .environment_value("_R_CHECK_BROWSER_NONINTERACTIVE_")
+                    .is_some_and(|val| {
+                        matches!(
+                            val.as_str(),
+                            "T" | "True" | "TRUE" | "true" | "1" | "yes" | "YES" | "Yes"
+                        )
+                    });
+                if trap {
+                    return Err(EvalError::Condition(
+                        "non-interactive browser() -- left over from debugging?".to_owned(),
+                    )
+                    .into());
+                }
+            }
+            heap.eval.visible = false;
+            Ok(ValueId::NIL)
         }
         SUMMARY_FN => summary_primitive(heap, interner, args, caller_env),
         MATRIX_MULT | CROSSPROD | TCROSSPROD | MAXCOL => {

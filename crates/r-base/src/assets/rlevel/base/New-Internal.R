@@ -412,3 +412,37 @@ deparse1 <- function(expr, collapse = " ", width.cutoff = 500L, ...)
 
 ## GNU verbatim from src/library/base/R/New-Internal.R.
 args <- function(name) .Internal(args(name))
+
+env.profile <- function(env) .Internal(env.profile(env))
+
+debug <- function(fun, text = "", condition = NULL, signature = NULL) {
+    if (is.null(signature))
+        .Internal(debug(fun, text, condition))
+    else if (requireNamespace("methods"))
+        methods:::.debugMethod(fun, text, condition, signature, once = FALSE)
+    else stop("failed to load the methods package for debugging by signature")
+}
+
+debugonce <- function(fun, text = "", condition = NULL, signature = NULL) {
+    if (is.null(signature))
+        .Internal(debugonce(fun, text, condition))
+    else if (requireNamespace("methods"))
+        methods:::.debugMethod(fun, text, condition, signature, once = TRUE)
+    else stop("failed to load the methods package for debugging by signature")
+}
+
+undebug <- function(fun, signature = NULL) {
+    if (is.null(signature))
+        .Internal(undebug(fun))
+    else if (requireNamespace("methods"))
+        methods:::.undebugMethod(fun, signature = signature)
+    else stop("failed to load methods package for undebugging by signature")
+}
+
+isdebugged <- function(fun, signature = NULL) {
+    if (is.null(signature))
+        .Internal(isdebugged(fun))
+    else if (requireNamespace("methods"))
+        methods:::.isMethodDebugged(fun, signature)
+    else stop("failed to load methods package for handling signature")
+}

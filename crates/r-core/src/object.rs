@@ -333,7 +333,11 @@ impl GnuHashFrame {
     pub fn new(size: usize) -> Self {
         Self {
             map: HashMap::new(),
-            initial_size: if size == 0 { Self::MIN_SIZE } else { size },
+            initial_size: if size == 0 {
+                Self::MIN_SIZE
+            } else {
+                size.max(5)
+            },
             history: Vec::new(),
         }
     }
@@ -385,9 +389,7 @@ impl GnuHashFrame {
         }
     }
 
-    /// Replay GNU's hash-table mutation lattice and enumerate the surviving
-    /// bindings in bucket order exactly as HashTableNames/Values arranges.
-    pub fn gnu_entries(&self, interner: &crate::intern::SymbolInterner) -> Vec<(SymId, Binding)> {
+    fn gnu_buckets(&self, interner: &crate::intern::SymbolInterner) -> Vec<Vec<SymId>> {
         let mut buckets = vec![Vec::new(); self.initial_size];
         let mut primary = 0usize;
         for event in &self.history {
@@ -422,6 +424,30 @@ impl GnuHashFrame {
                 }
             }
         }
+        buckets
+    }
+
+    /// Replay GNU's hash-table mutation lattice and return `(size, nchains, counts)`
+    /// exactly as `base::env.profile()` (`do_envprofile` in `envir.c`).
+    pub fn gnu_profile(&self, interner: &crate::intern::SymbolInterner) -> (i32, i32, Vec<i32>) {
+        let buckets = self.gnu_buckets(interner);
+        let size = buckets.len() as i32;
+        let mut nchains = 0i32;
+        let mut counts = Vec::with_capacity(buckets.len());
+        for chain in &buckets {
+            let len = chain.len() as i32;
+            if len > 0 {
+                nchains += 1;
+            }
+            counts.push(len);
+        }
+        (size, nchains, counts)
+    }
+
+    /// Replay GNU's hash-table mutation lattice and enumerate the surviving
+    /// bindings in bucket order exactly as HashTableNames/Values arranges.
+    pub fn gnu_entries(&self, interner: &crate::intern::SymbolInterner) -> Vec<(SymId, Binding)> {
+        let buckets = self.gnu_buckets(interner);
         buckets
             .iter()
             .flat_map(|chain| chain.iter().copied())
