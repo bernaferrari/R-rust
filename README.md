@@ -59,6 +59,12 @@ The website has **18 editable examples**: statistics, simulations, correlation m
 
 The local AI page connects to Ollama on your computer. Review the generated R code before opening it in the playground; the model runs separately from the R runtime.
 
+## How is this different from webR?
+
+**[webR](https://docs.r-wasm.org/webr/latest/)** cross-compiles upstream GNU R (C and Fortran) to WebAssembly via Emscripten and Flang, giving you full GNU R semantics and compiled CRAN packages in the browser today.
+
+**Rove (R-rust)** is a ground-up pure-Rust reimplementation of the R interpreter, generational heap/GC, parser, numerical routines, and graphics stack (using **faer** for linear algebra and **Vello** for rendering). There is no C or Fortran runtime to wrap: it embeds directly as a Rust crate (`r-runtime`) across WebAssembly, desktop, and mobile (Swift/Kotlin via UniFFI) with explicit arena, node, result-export, and timeout budgets. Use **webR** when you need full GNU R and compiled CRAN packages today; explore **Rove** when you want a Rust-native, embeddable R runtime without a C/Fortran toolchain.
+
 ## Try it locally
 
 For the website, install the prerequisites listed in the [setup guide](website/README.md), then:
@@ -87,10 +93,10 @@ The implemented surface includes the parser and evaluator, functions and dispatc
 
 The important limits are concrete:
 
-- **Packages:** arbitrary CRAN packages, native extensions and serialized package data are not generally supported in the browser.
+- **Packages:** bundled base/stats/graphics/datasets libraries, pure-R source packages, and installed GNU lazy-load (`.rdx`/`.rdb`) databases work through the virtual filesystem, while arbitrary native C/Fortran CRAN binaries remain unsupported in the browser.
 - **Language fidelity:** compiler/bytecode behavior, namespaces, locales and parts of the GNU R API remain incomplete.
 - **Graphics:** advanced grid semantics and exact GNU R font typography still need work. The website uses Vello CPU; GPU presentation is a separate integration surface.
-- **Safety:** the computational crates carry `#![forbid(unsafe_code)]` and owned host APIs keep interpreter objects behind session-scoped handles. The runtime is experimental and is not a security boundary for untrusted programs.
+- **Safety:** the interpreter, heap/GC, parser, statistics, graphics, runtime, and Wasm crates (`r-core`, `r-base`, `r-stats`, `r-graphics`, `r-graphics-engine`, `r-runtime`, `r-wasm`, `r-uniffi`) contain zero `unsafe` code (`#![forbid(unsafe_code)]` across core subsystems); the only `unsafe` blocks in the workspace are thin native `libm`/`libc::getrusage` FFI wrappers unused on WebAssembly. The runtime is experimental and is not a security boundary for untrusted programs.
 - **Resource limits:** the browser has a worker timeout and a combined 1 MiB console capture limit. The browser also enforces a 64 MiB R arena budget, bounded result export, and a 256 MiB Wasm linear-memory ceiling. Browser overhead and AI model weights are separate; native hosts must configure their own limits.
 
 See the [compatibility evidence](docs/conformance.md) and [graphics contracts](docs/loess-and-portable-graphics.md) for the exact scope. Android, browser and desktop support each have different host constraints; bindings alone do not establish a finished mobile integration.

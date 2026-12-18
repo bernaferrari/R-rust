@@ -20,8 +20,8 @@ const contracts = [
   ],
   [
     "Packages",
-    "The runtime's implemented library surface and supported R source packages.",
-    "Arbitrary CRAN packages, native extensions and serialized package data are not generally supported in the browser.",
+    "Bundled base, stats, graphics, and datasets libraries, plus pure-R source packages and installed GNU lazy-load (.rdx/.rdb) databases through the virtual filesystem.",
+    "Arbitrary native C/Fortran CRAN binaries and dynamic shared libraries are not supported in the browser.",
   ],
   [
     "Embedding",
@@ -54,11 +54,38 @@ export function CompatibilityPage() {
         ))}
       </div>
       <section className="compatibility-summary">
+        <h2>How Rove compares to webR</h2>
+        <p>
+          <strong>webR</strong> cross-compiles upstream GNU R (C and Fortran) to
+          WebAssembly via Emscripten and Flang, giving you full GNU R semantics
+          and compiled CRAN packages in the browser today.
+        </p>
+        <p>
+          <strong>Rove (R-rust)</strong> is a ground-up pure-Rust
+          reimplementation of the interpreter, generational heap/GC, parser,
+          statistics, and graphics engine (with <code>faer</code> linear algebra
+          and <code>Vello</code> rendering). It compiles directly as a Rust
+          crate for WebAssembly, desktop, and mobile (Swift/Kotlin via UniFFI)
+          with zero C/Fortran toolchain and explicit memory, node, export, and
+          timeout budgets—trading full CRAN parity today for embeddability and
+          Rust-native portability.
+        </p>
+      </section>
+      <section className="compatibility-summary">
         <h2>Runtime limits and test evidence</h2>
         <p>
-          The embedding API keeps raw interpreter objects out of host code.
-          Internal unsafe code still needs wider auditing; bounded Miri and GC
-          stress tests do not prove the entire interpreter sound.
+          The interpreter, heap/GC, parser, statistics, graphics, host runtime,
+          and Wasm boundary crates (<code>r-core</code>, <code>r-base</code>,{" "}
+          <code>r-stats</code>, <code>r-graphics</code>,{" "}
+          <code>r-graphics-engine</code>, <code>r-runtime</code>,{" "}
+          <code>r-wasm</code>, <code>r-uniffi</code>) contain zero{" "}
+          <code>unsafe</code> code, with <code>#![forbid(unsafe_code)]</code>{" "}
+          enforced across core subsystems. The only <code>unsafe</code> blocks
+          in the workspace are thin native <code>libm</code> and{" "}
+          <code>libc::getrusage</code> FFI wrappers in <code>r-math</code> and{" "}
+          <code>r-system-math</code>, which are not used on WebAssembly. The
+          runtime is still experimental and should not be treated as a security
+          sandbox for untrusted programs.
         </p>
         <p>
           The browser runs R in a worker with a 15-second console timeout (20

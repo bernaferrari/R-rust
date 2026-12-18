@@ -37,6 +37,7 @@ import {
 import { toggleTheme, useDarkTheme } from "@/theme"
 import { pages, pageHref, type Page } from "@/pages"
 import { CompatibilityPage } from "@/components/CompatibilityPage"
+import { decodeSharedCode } from "@/lib/share"
 
 function ThemeToggle() {
   const dark = useDarkTheme()
@@ -294,18 +295,34 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
     () => new URLSearchParams(window.location.search).get("example"),
     () => null
   )
+  const sharedCode = useSyncExternalStore(
+    subscribeLocation,
+    () => decodeSharedCode(window.location.hash),
+    () => null
+  )
   const selected =
     page === "editor" && input.key === 0
       ? examples.find((item) => item.id === exampleId)
       : undefined
-  const editorInput = selected
-    ? {
-        code: getExampleCode(selected, dark),
-        mode: selected.mode,
-        exampleId: selected.id,
-        key: selected.id,
-      }
-    : input
+  const editorInput: PlaygroundInput =
+    input.key === 0 && sharedCode && (page === "editor" || page === "home")
+      ? {
+          code: sharedCode,
+          mode: /\b(plot|hist|barplot|boxplot|grid\.|text\(|lines\()/.test(
+            sharedCode
+          )
+            ? "plot"
+            : "console",
+          key: `shared:${sharedCode.length}`,
+        }
+      : selected
+        ? {
+            code: getExampleCode(selected, dark),
+            mode: selected.mode,
+            exampleId: selected.id,
+            key: selected.id,
+          }
+        : input
   function selectExample(example: Example) {
     if (page === "examples") {
       window.location.href = `${pageHref("editor")}?example=${encodeURIComponent(example.id)}`
@@ -524,7 +541,6 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
         )}
         {(home || page === "editor") && (
           <Playground
-            key={editorInput.key}
             input={editorInput}
             onSelect={selectExample}
             automatic={automatic}
@@ -571,7 +587,6 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
         )}
         {page === "ai" && (
           <Playground
-            key={editorInput.key}
             input={editorInput}
             onSelect={selectExample}
             automatic={automatic}

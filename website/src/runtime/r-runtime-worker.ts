@@ -6,14 +6,28 @@ const WIDTH = 800
 const HEIGHT = 600
 
 let session: WasmRSession | undefined
-let initPromise: Promise<WasmRSession> | undefined
+let wasmInitPromise: Promise<void> | undefined
 let queue = Promise.resolve()
 
-async function getSession(): Promise<WasmRSession> {
-  if (!initPromise) {
-    initPromise = init().then(() => new WasmRSession())
+async function ensureWasm(): Promise<void> {
+  if (!wasmInitPromise) {
+    wasmInitPromise = init()
+      .then(() => {
+        post({ type: "wasm-ready" })
+      })
+      .catch((error) => {
+        wasmInitPromise = undefined
+        throw error
+      })
   }
-  session = await initPromise
+  await wasmInitPromise
+}
+
+async function getSession(): Promise<WasmRSession> {
+  await ensureWasm()
+  if (!session) {
+    session = new WasmRSession()
+  }
   return session
 }
 
@@ -27,6 +41,31 @@ self.onmessage = ({ data }: MessageEvent<RuntimeRequest>) => {
     const started = performance.now()
     try {
       if (!request) throw new Error("Missing runtime request")
+      if (request.action === "warmup") {
+        await getSession()
+        post({
+          id: request.id,
+          ok: true,
+          output: "",
+          durationMs: performance.now() - started,
+        })
+        return
+      }
+      if (request.action === "reset-session") {
+        await ensureWasm()
+        if (session) {
+          session.free()
+          session = undefined
+        }
+        session = new WasmRSession()
+        post({
+          id: request.id,
+          ok: true,
+          output: "",
+          durationMs: performance.now() - started,
+        })
+        return
+      }
       if (request.action && request.action !== "run") {
         if ("path" in request && typeof request.path !== "string")
           throw new Error("File path must be a string")

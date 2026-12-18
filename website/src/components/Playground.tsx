@@ -15,6 +15,7 @@ import {
   Download,
   Copy,
   Check,
+  Link2,
   Terminal,
   ChartNoAxesCombined,
 } from "lucide-react"
@@ -26,8 +27,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { Button } from "@/components/ui/button"
-import { RRuntime, type RuntimeMode } from "@/runtime"
+import { RRuntime, type RuntimeMode, type RuntimeStatus } from "@/runtime"
 import { examples, type Example } from "@/data/examples"
+import { pageHref } from "@/pages"
+import { buildShareUrl, MAX_SHARE_CODE_LENGTH } from "@/lib/share"
 const CodeEditor = lazy(() => import("./CodeEditor"))
 export type PlaygroundInput = {
   code: string
@@ -74,6 +77,9 @@ export function Playground({
   )
   const [busy, setBusy] = useState(false)
   const [slowRun, setSlowRun] = useState(false)
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus>("idle")
+  const runtimeStatusRef = useRef<RuntimeStatus>("idle")
+  const busyRunIdRef = useRef<number | null>(null)
   const stopTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [error, setError] = useState("")
   const [output, setOutput] = useState("")
@@ -81,11 +87,16 @@ export function Playground({
   const [duration, setDuration] = useState<number>()
   const [feedback, setFeedback] = useState("")
   const [copied, setCopied] = useState(false)
+  const [shared, setShared] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
   const downloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined
   )
+  const shareTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined
+  )
   useEffect(() => () => clearTimeout(downloadTimer.current), [])
+  useEffect(() => () => clearTimeout(shareTimer.current), [])
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const editorReady = useSyncExternalStore(
     subscribeClient,
@@ -95,31 +106,75 @@ export function Playground({
   const runtime = useRef<RRuntime | null>(null)
   const imageUrl = useRef("")
   const runId = useRef(0)
+  const lastInputKey = useRef(input.key)
   const autoTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => {
     const generation = runId
-    runtime.current = new RRuntime({ timeoutMs: 20_000 })
+    const instance = new RRuntime({
+      timeoutMs: 20_000,
+      onStatus: (status) => {
+        runtimeStatusRef.current = status
+        setRuntimeStatus(status)
+        if (status === "running" && busyRunIdRef.current !== null) {
+          const activeId = busyRunIdRef.current
+          clearTimeout(stopTimer.current)
+          stopTimer.current = setTimeout(() => {
+            if (activeId === runId.current) setSlowRun(true)
+          }, 800)
+        }
+      },
+    })
+    runtime.current = instance
+    void instance.warmup().catch(() => {})
     return () => {
       ++generation.current
+      busyRunIdRef.current = null
       clearTimeout(autoTimer.current)
       clearTimeout(stopTimer.current)
       clearTimeout(copyTimer.current)
-      runtime.current?.dispose()
+      clearTimeout(shareTimer.current)
+      instance.dispose()
+      runtime.current = null
       URL.revokeObjectURL(imageUrl.current)
     }
   }, [])
+
+  useEffect(() => {
+    if (input.key === lastInputKey.current) return
+    const sameInitialSnippet = lastInputKey.current === 0 && input.code === code
+    lastInputKey.current = input.key
+    if (sameInitialSnippet) return
+    clearTimeout(autoTimer.current)
+    clearTimeout(stopTimer.current)
+    ++runId.current
+    busyRunIdRef.current = null
+    void runtime.current?.resetSession().catch(() => {})
+    setBusy(false)
+    setSlowRun(false)
+    setCode(input.code)
+    setMode(input.mode === "console" ? "console" : "plot")
+    setOutput("")
+    setError("")
+    setDuration(undefined)
+    URL.revokeObjectURL(imageUrl.current)
+    imageUrl.current = ""
+    setPng("")
+  }, [input.key, input.code, input.mode])
 
   async function run() {
     if (!runtime.current || !code.trim()) return
     clearTimeout(autoTimer.current)
     if (busy) runtime.current.reset()
     const id = ++runId.current
+    busyRunIdRef.current = id
     setBusy(true)
     setSlowRun(false)
     clearTimeout(stopTimer.current)
-    stopTimer.current = setTimeout(() => {
-      if (id === runId.current) setSlowRun(true)
-    }, 800)
+    if (runtimeStatusRef.current !== "loading") {
+      stopTimer.current = setTimeout(() => {
+        if (id === runId.current) setSlowRun(true)
+      }, 800)
+    }
     setError("")
     setFeedback("")
     try {
@@ -149,6 +204,7 @@ export function Playground({
       }
     } finally {
       if (id === runId.current) {
+        busyRunIdRef.current = null
         clearTimeout(stopTimer.current)
         setBusy(false)
       }
@@ -161,10 +217,11 @@ export function Playground({
     if (!automatic || !code.trim()) return
     autoTimer.current = setTimeout(() => autoRun(), 650)
     return () => clearTimeout(autoTimer.current)
-  }, [code, automatic])
+  }, [code, automatic, input.key])
 
   function changeCode(next: string) {
     ++runId.current
+    busyRunIdRef.current = null
     if (busy) runtime.current?.reset()
     setBusy(false)
     setCode(next)
@@ -182,8 +239,14 @@ export function Playground({
     clearTimeout(stopTimer.current)
     clearTimeout(autoTimer.current)
     ++runId.current
-    runtime.current?.reset()
+    busyRunIdRef.current = null
+    if (busy) {
+      runtime.current?.reset()
+    } else {
+      void runtime.current?.resetSession().catch(() => {})
+    }
     setBusy(false)
+    setSlowRun(false)
     setOutput("")
     setPng("")
     setError("")
@@ -191,6 +254,29 @@ export function Playground({
     setFeedback("Session cleared")
     URL.revokeObjectURL(imageUrl.current)
     imageUrl.current = ""
+  }
+  async function share() {
+    const url = buildShareUrl(code, window.location.origin, pageHref("editor"))
+    if (!url) {
+      setFeedback("Snippet is empty or too long to encode in a share link.")
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(url)
+      setFeedback("Share link copied")
+      setShared(true)
+      toast.success("Share link copied")
+      clearTimeout(shareTimer.current)
+      shareTimer.current = setTimeout(() => {
+        setShared(false)
+        setFeedback((current) =>
+          current === "Share link copied" ? "" : current
+        )
+      }, 1000)
+    } catch {
+      window.location.hash = new URL(url).hash
+      setFeedback("Share link placed in the address bar.")
+    }
   }
   async function copy() {
     try {
@@ -276,6 +362,33 @@ export function Playground({
               ))}
             </SelectContent>
           </Select>
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    className="icon-control"
+                    aria-label="Copy share link"
+                    disabled={
+                      !code.trim() || code.length > MAX_SHARE_CODE_LENGTH
+                    }
+                    onClick={share}
+                  >
+                    <span
+                      className="copy-icon-swap"
+                      data-copied={shared}
+                      aria-hidden="true"
+                    >
+                      <Check className="copy-check" />
+                      <Link2 className="copy-original" />
+                    </span>
+                  </Button>
+                }
+              />
+              <TooltipContent>Share link</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
           <Button
             variant="ghost"
             className="icon-control"
@@ -479,7 +592,9 @@ export function Playground({
               {busy ? (
                 <div className="working-note">
                   <span className="loading-dot" />
-                  Running R on your device…
+                  {runtimeStatus === "loading"
+                    ? "Loading R WebAssembly runtime…"
+                    : "Running R on your device…"}
                 </div>
               ) : null}
             </div>
