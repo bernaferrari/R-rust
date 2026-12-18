@@ -200,20 +200,29 @@ impl<'a> Script<'a> {
         parser.parse_top_level_expressions()
     }
 
-    fn new(session: &mut Session, source: &'a str) -> Result<Self, ParseError> {
-        let with_source = Self::keep_source(session);
-        let initial = Self::parse(session, source, with_source)?;
+    fn from_parsed(
+        session: &mut Session,
+        source: &'a str,
+        initial: Vec<ValueId>,
+        with_source: bool,
+    ) -> Self {
         let roots = session.heap.eval.eval_roots.frame();
         for &expr in &initial {
             roots.protect(expr);
         }
-        Ok(Self {
+        Self {
             source,
             initial,
             with_source,
             alternate: None,
             roots,
-        })
+        }
+    }
+
+    fn new(session: &mut Session, source: &'a str) -> Result<Self, ParseError> {
+        let with_source = Self::keep_source(session);
+        let initial = Self::parse(session, source, with_source)?;
+        Ok(Self::from_parsed(session, source, initial, with_source))
     }
 
     // The evaluator has returned. The result, saved closures and pending
@@ -1567,7 +1576,7 @@ impl Session {
                 break;
             }
             let mut end = start;
-            let parsed_exprs = loop {
+            let (chunk_text, parsed_exprs, with_source) = loop {
                 end = match self
                     .heap
                     .io
@@ -1602,9 +1611,17 @@ impl Session {
                         }
                     }
                 };
-                match parse_native_expressions(&chunk_text, &mut self.heap, &mut self.interner) {
-                    Ok(exprs) => break exprs,
-                    Err(error) if error.is_incomplete() && end < total_len => continue,
+                let with_source = Script::keep_source(self);
+                let saved_warnings = self.heap.conditions.parse_warning_schedule.len();
+                match Script::parse(self, &chunk_text, with_source) {
+                    Ok(exprs) => break (chunk_text, exprs, with_source),
+                    Err(error) if error.is_incomplete() && end < total_len => {
+                        self.heap
+                            .conditions
+                            .parse_warning_schedule
+                            .truncate(saved_warnings);
+                        continue;
+                    }
                     Err(error) => {
                         full.append_diagnostic(
                             &self.render_parse_error(&error).text,
@@ -1623,13 +1640,21 @@ impl Session {
             if parsed_exprs.is_empty() {
                 continue;
             }
-            let mut pending = parsed_exprs;
-            let roots = self.heap.eval.eval_roots.frame();
-            for &expr in &pending {
-                roots.protect(expr);
-            }
-            for expr_index in 0..pending.len() {
-                let expr = pending[expr_index];
+            let mut script = Script::from_parsed(self, &chunk_text, parsed_exprs, with_source);
+            for expr_index in 0..script.initial.len() {
+                let expr = match script.expression(self, expr_index) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        full.append_diagnostic(
+                            &self.render_parse_error(&error).text,
+                            &mut self.heap.io,
+                        );
+                        self.heap.limits.memory_cap_tripped = false;
+                        self.heap.limits.node_cap_tripped = false;
+                        full.error = Some(error.0);
+                        return full;
+                    }
+                };
                 if !self.heap.conditions.parse_warning_schedule.is_empty() {
                     let mut remaining = Vec::new();
                     for (idx, message) in
@@ -1646,9 +1671,8 @@ impl Session {
                 match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
                     Ok(value) => {
                         let visible = self.heap.eval.visible;
-                        let retired = std::mem::replace(&mut pending[expr_index], ValueId::NIL);
-                        roots.retire(expr_index, retired);
-                        if let Err(text) = self.boundary_maintenance(value, &pending) {
+                        script.finish_expression(expr_index);
+                        if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                             append_capture_to_full(&mut full, self.take_output_capture());
                             self.drain_finalizers_into_full(&mut full);
                             self.heap.limits.memory_cap_tripped = false;
@@ -1667,10 +1691,10 @@ impl Session {
                         if let Some(signal) = print_signal {
                             let (signal, _source) = self.hold_uncaught(signal);
                             let composed =
-                                self.report_statement_error(&mut full, &signal, &pending);
+                                self.report_statement_error(&mut full, &signal, &script.initial);
                             if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
                                 && let Some(quit_status) =
-                                    self.run_error_option_handler(&mut full, &pending)
+                                    self.run_error_option_handler(&mut full, &script.initial)
                             {
                                 if let Some(status) = quit_status {
                                     full.quit_status = Some(status);
@@ -1703,7 +1727,7 @@ impl Session {
                         full.visible = visible;
                     }
                     Err(RSignal::Quit(status)) => {
-                        let _ = self.boundary_maintenance(ValueId::NIL, &pending);
+                        let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
                         append_capture_to_full(&mut full, self.take_output_capture());
                         if !self.heap.conditions.pending_warnings.is_empty() {
                             let pending_warn =
@@ -1724,10 +1748,10 @@ impl Session {
                     }
                     Err(signal) => {
                         let (signal, source) = self.hold_uncaught(signal);
-                        self.report_statement_error(&mut full, &signal, &pending);
+                        self.report_statement_error(&mut full, &signal, &script.initial);
                         if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
                             && let Some(quit_status) =
-                                self.run_error_option_handler(&mut full, &pending)
+                                self.run_error_option_handler(&mut full, &script.initial)
                         {
                             if let Some(status) = quit_status {
                                 full.quit_status = Some(status);
@@ -7815,5 +7839,29 @@ invisible(predict(fit, newdata = data.frame(z = 1:2)))
             "missing predict.lm newdata warning:\n{}",
             output.output
         );
+    }
+
+    #[test]
+    fn eval_full_bytes_streaming_preserves_keep_source_srcref() {
+        let mut session = Session::new();
+        let script = br#"
+line <- readLines(n = 1)
+hello-inline
+stopifnot(identical(line, "hello-inline"))
+op <- options(keep.source = TRUE)
+f <- function(x=1) { # 'x' not really needed
+    x+x + 2*x+1 # (note spaces)
+}
+stopifnot(exprs = {
+    identical(capture.output(f) -> fsrc, capture.output(print(f)))
+    length(fsrc) == 3
+    grepl("(x=1)", fsrc[1], fixed = TRUE)
+    grepl("really needed", fsrc[1], fixed = TRUE)
+    grepl("x + 2*x+1 # (note", fsrc[2], fixed = TRUE)
+})
+options(op)
+"#;
+        let output = session.eval_full_bytes(script);
+        assert!(output.error.is_none(), "{}", output.output);
     }
 }
