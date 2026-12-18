@@ -1,22 +1,34 @@
-//! Bounded backtracking for PCRE controls that cannot be expressed as a
-//! source rewrite. Only the compiler walks the AST recursively. At run time
-//! choices, assertions, cuts and marks share a single explicit stack. Thus a
-//! mark disappears precisely when backtracking or an atomic exit crosses it.
+//! Bounded backtracking for PCRE controls, variable-length script runs,
+//! restricted caseless backreferences, and recursive subroutines that cannot
+//! be expressed as a flat backend rewrite. Only the compiler walks the AST
+//! recursively. At run time choices, assertions, cuts, marks and subroutine
+//! call frames share an explicit heap-budgeted stack.
 use super::super::admission::{self, BuildError, Delegate};
-use super::{ControlVerb as Verb, parse_limit, scan_controls, startup_settings};
+use super::{
+    ControlVerb as Verb,
+    flags::{Flags, parse_flags},
+    layout,
+    lexical::{quote_end, scalar_end},
+    parse_limit, restricted, scan_class, script_run, script_run_opener, startup_settings,
+};
 use fancy_regex::{Assertion, Expr, LookAround, RegexInput};
 use r_core::{
     eval::EvalError,
     heap::{Heap, WorkspaceCharge},
 };
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 const WORKSPACE: usize = 4 * 1024 * 1024;
 const MAX_STEPS: usize = 1_000_000;
+const MAX_CALL_DEPTH: usize = 512;
 const MATCH: &str = "match limit exceeded";
 const DEPTH: &str = "matching depth limit exceeded";
 const HEAP: &str = "heap limit exceeded";
+const RECURSE_LOOP: &str = "nested recursion at the same subject position";
 type Span = (usize, usize);
 type Result<T> = std::result::Result<T, &'static str>;
+
 // PCRE match limits are warnings. A host memory or cancellation failure
 // must instead stop the operation, even under suppressWarnings().
 pub(in super::super) enum RunError {
@@ -50,11 +62,18 @@ impl std::ops::Deref for Captures {
 
 const UNSET: usize = usize::MAX;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Region {
     Atomic,
     Positive,
     Negative,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackrefMode {
+    Exact,
+    Caseless,
+    Restricted,
 }
 
 /// On a continuation byte, an any-character opcode advances to the next
@@ -85,6 +104,7 @@ impl Interior {
         }
     }
 }
+
 enum Op {
     Literal(String),
     Atom(Box<Delegate>, Interior),
@@ -94,7 +114,10 @@ enum Op {
     Split(usize, usize),
     IfMissing(usize, usize),
     Seal,
-    Backref(usize),
+    Backref(usize, BackrefMode),
+    Call(usize),
+    ScriptMark(usize),
+    ScriptCheck(usize),
     Reset(usize),
     Loop {
         slot: usize,
@@ -113,31 +136,476 @@ enum Op {
     FinalEnd,
 }
 
+enum PendingTarget {
+    Number(usize),
+    Name(String),
+}
+
+enum RawToken {
+    Verb(Verb, Option<String>),
+    Call(PendingTarget),
+    Backref(PendingTarget, BackrefMode),
+    ScriptMark(usize),
+    ScriptCheck(usize),
+    DefineOpen,
+    DefineClose,
+}
+
+enum Token {
+    Verb(Verb, Option<String>),
+    Call(usize),
+    Backref(usize, BackrefMode),
+    ScriptMark(usize),
+    ScriptCheck(usize),
+    DefineOpen,
+    DefineClose,
+}
+
+#[derive(Clone, Copy)]
+enum ScopeKind {
+    Normal,
+    ScriptRun { slot: usize },
+    Define,
+}
+
+#[derive(Clone, Copy)]
+struct LowerScope {
+    flags: Flags,
+    kind: ScopeKind,
+}
+
+fn parse_name(source: &str, start: usize, close: u8) -> Option<usize> {
+    let mut end = start;
+    for ch in source[start..].chars() {
+        if ch != '_' && !ch.is_alphanumeric() {
+            break;
+        }
+        if end == start && ch.is_ascii_digit() {
+            return None;
+        }
+        end += ch.len_utf8();
+    }
+    (end > start && source.as_bytes().get(end) == Some(&close)).then_some(end)
+}
+
+fn resolve_target(
+    target: PendingTarget,
+    group_count: usize,
+    names: &BTreeMap<String, usize>,
+    allow_zero: bool,
+) -> std::result::Result<usize, BuildError> {
+    match target {
+        PendingTarget::Number(n) => {
+            if (n == 0 && !allow_zero) || n > group_count {
+                return Err(BuildError::Syntax);
+            }
+            Ok(n)
+        }
+        PendingTarget::Name(name) => names.get(&name).copied().ok_or(BuildError::Syntax),
+    }
+}
+
+/// Lower control verbs, variable-length script runs, `(?(DEFINE)...)`,
+/// subroutine calls, and backreferences into `(*FAIL)` placeholders plus
+/// a lexical token stream before dialect preparation and AST parsing.
+fn lower_for_vm(
+    pattern: &str,
+    caseless: bool,
+    mode: super::Mode,
+) -> std::result::Result<(String, Vec<Token>, usize, bool), BuildError> {
+    let startup = startup_settings(pattern);
+    let bytes = pattern.as_bytes();
+    let mut out = String::with_capacity(pattern.len() + 32);
+    out.push_str(&pattern[..startup.end]);
+    let mut raw_tokens = Vec::new();
+    let mut names = BTreeMap::new();
+    let mut scopes: Vec<LowerScope> = Vec::new();
+    let mut flags = Flags::new(caseless);
+    let mut group_count = 0usize;
+    let mut script_slots = 0usize;
+    let mut has_code_units = false;
+    let mut i = startup.end;
+
+    while i < bytes.len() {
+        let rest = &pattern[i..];
+        if flags.extended() && bytes[i] == b'#' {
+            let end = rest.find('\n').map_or(pattern.len(), |n| i + n);
+            out.push_str(&pattern[i..end]);
+            i = end;
+            continue;
+        }
+        match bytes[i] {
+            b'[' => {
+                let end = scan_class(bytes, i).map_err(|_| BuildError::Syntax)?;
+                out.push_str(&pattern[i..end]);
+                i = end;
+            }
+            b'\\' => {
+                if rest.starts_with(r"\Q") {
+                    let (_, next) = quote_end(pattern, i + 2);
+                    out.push_str(&pattern[i..next]);
+                    i = next;
+                    continue;
+                }
+                if bytes.get(i + 1) == Some(&b'C') {
+                    if mode != super::Mode::Unicode {
+                        out.push_str("(?s:.)");
+                    } else {
+                        has_code_units = true;
+                        out.push_str("(?:(?=)(*FAIL))");
+                        raw_tokens.push(RawToken::Verb(Verb::CodeUnit, None));
+                    }
+                    i += 2;
+                    continue;
+                }
+                if let Some((len, target, call)) = layout::reference(rest) {
+                    let resolved = if let Some(rel) = target.strip_prefix('-') {
+                        let n = rel.parse::<usize>().map_err(|_| BuildError::Syntax)?;
+                        let id = (group_count + 1)
+                            .checked_sub(n)
+                            .filter(|&id| id > 0)
+                            .ok_or(BuildError::Syntax)?;
+                        PendingTarget::Number(id)
+                    } else if let Some(rel) = target.strip_prefix('+') {
+                        let n = rel.parse::<usize>().map_err(|_| BuildError::Syntax)?;
+                        if n == 0 {
+                            return Err(BuildError::Syntax);
+                        }
+                        let id = group_count.checked_add(n).ok_or(BuildError::Syntax)?;
+                        PendingTarget::Number(id)
+                    } else if let Ok(n) = target.parse::<usize>() {
+                        PendingTarget::Number(n)
+                    } else {
+                        PendingTarget::Name(target.to_owned())
+                    };
+                    out.push_str("(?:(?=)(*FAIL))");
+                    if call {
+                        raw_tokens.push(RawToken::Call(resolved));
+                    } else {
+                        let bmode = if flags.restricted() {
+                            BackrefMode::Restricted
+                        } else if flags.caseless() {
+                            BackrefMode::Caseless
+                        } else {
+                            BackrefMode::Exact
+                        };
+                        raw_tokens.push(RawToken::Backref(resolved, bmode));
+                    }
+                    i += len;
+                    continue;
+                }
+                let Some(&escaped) = bytes.get(i + 1) else {
+                    return Err(BuildError::Syntax);
+                };
+                if escaped.is_ascii_digit() {
+                    let n = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
+                    let id = rest[1..1 + n].parse::<usize>().unwrap_or(usize::MAX);
+                    if escaped == b'0' || (n >= 2 && id > group_count && escaped <= b'7') {
+                        let digits = rest[1..]
+                            .bytes()
+                            .take(3)
+                            .take_while(|b| *b <= b'7' && b.is_ascii_digit())
+                            .count();
+                        let end = i + 1 + digits;
+                        let value = u32::from_str_radix(&pattern[i + 1..end], 8)
+                            .map_err(|_| BuildError::Syntax)?;
+                        out.push_str(&format!(r"\x{{{value:x}}}"));
+                        i = end;
+                    } else {
+                        let bmode = if flags.restricted() {
+                            BackrefMode::Restricted
+                        } else if flags.caseless() {
+                            BackrefMode::Caseless
+                        } else {
+                            BackrefMode::Exact
+                        };
+                        out.push_str("(?:(?=)(*FAIL))");
+                        raw_tokens.push(RawToken::Backref(PendingTarget::Number(id), bmode));
+                        i += 1 + n;
+                    }
+                    continue;
+                }
+                if escaped == b'k'
+                    && let Some(close) = match bytes.get(i + 2) {
+                        Some(b'<') => Some(b'>'),
+                        Some(b'{') => Some(b'}'),
+                        Some(b'\'') => Some(b'\''),
+                        _ => None,
+                    }
+                {
+                    let end = parse_name(pattern, i + 3, close).ok_or(BuildError::Syntax)?;
+                    let name = pattern[i + 3..end].to_owned();
+                    let bmode = if flags.restricted() {
+                        BackrefMode::Restricted
+                    } else if flags.caseless() {
+                        BackrefMode::Caseless
+                    } else {
+                        BackrefMode::Exact
+                    };
+                    out.push_str("(?:(?=)(*FAIL))");
+                    raw_tokens.push(RawToken::Backref(PendingTarget::Name(name), bmode));
+                    i = end + 1;
+                    continue;
+                }
+                let next = scalar_end(pattern, i + 1);
+                out.push_str(&pattern[i..next]);
+                i = next;
+            }
+            b'(' => {
+                if rest.starts_with("(?#") {
+                    let end = rest
+                        .find(')')
+                        .map(|n| i + n + 1)
+                        .ok_or(BuildError::Syntax)?;
+                    out.push_str(&pattern[i..end]);
+                    i = end;
+                    continue;
+                }
+                if let Some((len, kind, name)) = super::control_verb_parts(rest) {
+                    if kind == Verb::Accept {
+                        out.push_str("(?:(?=)(*FAIL))");
+                    } else {
+                        out.push_str("(*FAIL)");
+                    }
+                    raw_tokens.push(RawToken::Verb(kind, name.map(str::to_owned)));
+                    i += len;
+                    continue;
+                }
+                if let Some((prefix_len, atomic)) = script_run_opener(rest) {
+                    let slot = script_slots;
+                    script_slots += 1;
+                    scopes.push(LowerScope {
+                        flags,
+                        kind: ScopeKind::ScriptRun { slot },
+                    });
+                    if atomic {
+                        out.push_str("(?:(*FAIL)(?>");
+                    } else {
+                        out.push_str("(?:(*FAIL)(?:");
+                    }
+                    raw_tokens.push(RawToken::ScriptMark(slot));
+                    i += prefix_len;
+                    continue;
+                }
+                if rest.starts_with("(?(DEFINE)") {
+                    scopes.push(LowerScope {
+                        flags,
+                        kind: ScopeKind::Define,
+                    });
+                    out.push_str("(?:(*FAIL)(?:");
+                    raw_tokens.push(RawToken::DefineOpen);
+                    i += "(?(DEFINE)".len();
+                    continue;
+                }
+                if rest.starts_with("(?R)") {
+                    out.push_str("(?:(?=)(*FAIL))");
+                    raw_tokens.push(RawToken::Call(PendingTarget::Number(0)));
+                    i += 4;
+                    continue;
+                }
+                if rest.starts_with("(?P=") {
+                    let end = parse_name(pattern, i + 4, b')').ok_or(BuildError::Syntax)?;
+                    let name = pattern[i + 4..end].to_owned();
+                    let bmode = if flags.restricted() {
+                        BackrefMode::Restricted
+                    } else if flags.caseless() {
+                        BackrefMode::Caseless
+                    } else {
+                        BackrefMode::Exact
+                    };
+                    out.push_str("(?:(?=)(*FAIL))");
+                    raw_tokens.push(RawToken::Backref(PendingTarget::Name(name), bmode));
+                    i = end + 1;
+                    continue;
+                }
+                if let Some((len, target, true)) = layout::reference(rest) {
+                    let resolved = if let Some(rel) = target.strip_prefix('-') {
+                        let n = rel.parse::<usize>().map_err(|_| BuildError::Syntax)?;
+                        let id = (group_count + 1)
+                            .checked_sub(n)
+                            .filter(|&id| id > 0)
+                            .ok_or(BuildError::Syntax)?;
+                        PendingTarget::Number(id)
+                    } else if let Some(rel) = target.strip_prefix('+') {
+                        let n = rel.parse::<usize>().map_err(|_| BuildError::Syntax)?;
+                        if n == 0 {
+                            return Err(BuildError::Syntax);
+                        }
+                        let id = group_count.checked_add(n).ok_or(BuildError::Syntax)?;
+                        PendingTarget::Number(id)
+                    } else if let Ok(n) = target.parse::<usize>() {
+                        PendingTarget::Number(n)
+                    } else {
+                        PendingTarget::Name(target.to_owned())
+                    };
+                    out.push_str("(?:(?=)(*FAIL))");
+                    raw_tokens.push(RawToken::Call(resolved));
+                    i += len;
+                    continue;
+                }
+                if let Some((next, scoped, updated)) = parse_flags(pattern, i, flags) {
+                    if scoped {
+                        scopes.push(LowerScope {
+                            flags,
+                            kind: ScopeKind::Normal,
+                        });
+                    }
+                    flags = updated;
+                    out.push_str(&pattern[i..next]);
+                    i = next;
+                    continue;
+                }
+                scopes.push(LowerScope {
+                    flags,
+                    kind: ScopeKind::Normal,
+                });
+                if rest.starts_with("(?<=")
+                    || rest.starts_with("(?<!")
+                    || rest.starts_with("(?=")
+                    || rest.starts_with("(?!")
+                    || rest.starts_with("(?>")
+                    || rest.starts_with("(?:")
+                    || rest.starts_with("(?(")
+                    || rest.starts_with("(*")
+                {
+                    out.push('(');
+                    i += 1;
+                } else if rest.starts_with("(?<")
+                    || rest.starts_with("(?P<")
+                    || rest.starts_with("(?'")
+                {
+                    let start = i + if rest.starts_with("(?P<") { 4 } else { 3 };
+                    let close = if rest.starts_with("(?'") { b'\'' } else { b'>' };
+                    let end = parse_name(pattern, start, close).ok_or(BuildError::Syntax)?;
+                    let name = &pattern[start..end];
+                    group_count += 1;
+                    names.entry(name.to_owned()).or_insert(group_count);
+                    // Normalize (?'name'...) to (?<name>...) for the parser.
+                    out.push_str("(?<");
+                    out.push_str(name);
+                    out.push('>');
+                    i = end + 1;
+                } else if rest.starts_with("(?") {
+                    out.push('(');
+                    i += 1;
+                } else {
+                    group_count += 1;
+                    out.push('(');
+                    i += 1;
+                }
+            }
+            b')' => {
+                if let Some(scope) = scopes.pop() {
+                    flags = scope.flags;
+                    match scope.kind {
+                        ScopeKind::Normal => out.push(')'),
+                        ScopeKind::ScriptRun { slot, .. } => {
+                            out.push_str(")(*FAIL))");
+                            raw_tokens.push(RawToken::ScriptCheck(slot));
+                        }
+                        ScopeKind::Define => {
+                            out.push_str(")(*FAIL))");
+                            raw_tokens.push(RawToken::DefineClose);
+                        }
+                    }
+                } else {
+                    out.push(')');
+                }
+                i += 1;
+            }
+            _ => {
+                let next = scalar_end(pattern, i);
+                out.push_str(&pattern[i..next]);
+                i = next;
+            }
+        }
+    }
+
+    let mut tokens = Vec::with_capacity(raw_tokens.len());
+    for raw in raw_tokens {
+        tokens.push(match raw {
+            RawToken::Verb(kind, name) => Token::Verb(kind, name),
+            RawToken::Call(target) => {
+                Token::Call(resolve_target(target, group_count, &names, true)?)
+            }
+            RawToken::Backref(target, mode) => {
+                Token::Backref(resolve_target(target, group_count, &names, false)?, mode)
+            }
+            RawToken::ScriptMark(slot) => Token::ScriptMark(slot),
+            RawToken::ScriptCheck(slot) => Token::ScriptCheck(slot),
+            RawToken::DefineOpen => Token::DefineOpen,
+            RawToken::DefineClose => Token::DefineClose,
+        });
+    }
+    Ok((out, tokens, script_slots, has_code_units))
+}
+
 #[derive(Default)]
 pub(crate) struct Program {
     pub(in super::super) code_units: bool,
     code: Vec<Op>,
     _code_charge: Option<WorkspaceCharge>,
     pub(crate) names: Vec<Option<String>>,
+    group_starts: Vec<usize>,
     repeats: usize,
+    script_runs: usize,
     repeat_depth: usize,
     limits: [Option<u32>; 3],
     first: Option<usize>,
     last: Option<char>,
     minimum: usize,
     atoms: usize,
+    has_calls_or_define: bool,
     not_empty: bool,
     not_empty_atstart: bool,
+}
+
+struct CallNode {
+    group: usize,
+    start_pos: usize,
+    return_pc: usize,
+    saved_captures: Vec<Span>,
+    saved_counters: Vec<Span>,
+    saved_scripts: Vec<usize>,
+    saved_region: Option<usize>,
+    parent: Option<Rc<CallNode>>,
 }
 
 #[derive(Clone)]
 struct State {
     pc: usize,
     pos: usize,
+    top_start: usize,
     captures: Vec<Span>,
     counters: Vec<Span>,
+    scripts: Vec<usize>,
     depth: usize,
+    call_depth: usize,
     region: Option<usize>,
+    calls: Option<Rc<CallNode>>,
+}
+
+impl State {
+    fn has_active_call(&self, group: usize, pos: usize) -> bool {
+        let mut cursor = self.calls.as_deref();
+        while let Some(node) = cursor {
+            if node.group == group && node.start_pos == pos {
+                return true;
+            }
+            cursor = node.parent.as_deref();
+        }
+        false
+    }
+
+    fn return_from_call(&mut self, node: Rc<CallNode>) {
+        self.captures = node.saved_captures.clone();
+        self.counters = node.saved_counters.clone();
+        self.scripts = node.saved_scripts.clone();
+        self.region = node.saved_region;
+        self.pc = node.return_pc;
+        self.call_depth -= 1;
+        self.calls = node.parent.clone();
+    }
 }
 
 enum Frame {
@@ -171,26 +639,9 @@ impl Program {
                 .ok_or(BuildError::Syntax)?
                 .0;
         }
-        let (mut tokens, _, _) = scan_controls(pattern);
-        let mut source = String::new();
-        let mut from = 0;
-        for t in &tokens {
-            source.push_str(&pattern[from..t.start]);
-            // The parser rejects quantified verbs. A zero-width assertion
-            // keeps ACCEPT inside a repeatable concat without a capture.
-            source.push_str(
-                if t.kind == Verb::CodeUnit && mode != super::Mode::Unicode {
-                    "(?s:.)"
-                } else if matches!(t.kind, Verb::Accept | Verb::CodeUnit) {
-                    "(?:(?=)(*FAIL))"
-                } else {
-                    "(*FAIL)"
-                },
-            );
-            from = t.end;
-        }
-        source.push_str(&pattern[from..]);
-        let (mut source, _source_charge) = super::prepare(heap, &source, caseless, mode)?;
+        let (lowered, tokens, script_slots, has_code_units) =
+            lower_for_vm(pattern, caseless, mode)?;
+        let (mut source, _source_charge) = super::prepare(heap, &lowered, caseless, mode)?;
         if caseless {
             source.insert_str(0, "(?i)");
         }
@@ -209,20 +660,20 @@ impl Program {
         if tree.contains_subroutines {
             return Err(BuildError::Syntax);
         }
-        if mode != super::Mode::Unicode {
-            tokens.retain(|t| t.kind != Verb::CodeUnit);
-        }
-        program.code_units = tokens.iter().any(|t| t.kind == Verb::CodeUnit);
+        program.code_units = has_code_units;
+        program.script_runs = script_slots;
         let mut verbs = tokens.into_iter();
+        let mut define_stack = Vec::new();
         program.names.push(None);
-        program.emit(heap, &tree.expr, &mut verbs, 0, 0)?;
-        if verbs.next().is_some() || program.code.len() > 8192 {
+        program.group_starts.push(0);
+        program.emit(heap, &tree.expr, &mut verbs, &mut define_stack, 0, 0)?;
+        if verbs.next().is_some() || !define_stack.is_empty() || program.code.len() > 8192 {
             return Err(BuildError::Syntax);
         }
         for (name, group) in tree.named_groups {
             *program.names.get_mut(group).ok_or(BuildError::Syntax)? = Some(name);
         }
-        if !startup.no_start_opt {
+        if !startup.no_start_opt && !program.has_calls_or_define {
             program.first = program.first_atom();
             // Skip optional bodies and zero-width assertions when finding a
             // required literal. An ACCEPT can bypass the ordinary suffix.
@@ -234,7 +685,7 @@ impl Program {
                 let mut pc = 0;
                 while let Some(op) = program.code.get(pc) {
                     match op {
-                        Op::Split(..) | Op::IfMissing(..) => break,
+                        Op::Split(..) | Op::IfMissing(..) | Op::Call(_) | Op::Jump(_) => break,
                         Op::Enter(_, after, _)
                         | Op::Loop {
                             lo: 0, exit: after, ..
@@ -261,6 +712,7 @@ impl Program {
             match op {
                 Op::Open(_)
                 | Op::Reset(_)
+                | Op::ScriptMark(_)
                 | Op::Loop { lo: 1.., .. }
                 | Op::Verb(
                     Verb::Mark | Verb::Commit | Verb::Prune | Verb::Skip | Verb::Then,
@@ -289,7 +741,8 @@ impl Program {
         &mut self,
         heap: &mut Heap,
         expr: &Expr,
-        verbs: &mut std::vec::IntoIter<super::ScannedControl>,
+        verbs: &mut std::vec::IntoIter<Token>,
+        define_stack: &mut Vec<usize>,
         depth: usize,
         scope: usize,
     ) -> std::result::Result<(), BuildError> {
@@ -301,7 +754,7 @@ impl Program {
             Expr::Empty => {}
             Expr::Concat(parts) => {
                 for e in parts {
-                    self.emit(heap, e, verbs, next, scope)?
+                    self.emit(heap, e, verbs, define_stack, next, scope)?
                 }
             }
             Expr::Alt(parts) => {
@@ -315,7 +768,7 @@ impl Program {
                         // skipping repeat exits and already completed inner groups.
                         self.code.push(Op::Split(0, id));
                     }
-                    self.emit(heap, e, verbs, next, id)?;
+                    self.emit(heap, e, verbs, define_stack, next, id)?;
                     if i + 1 < parts.len() {
                         jumps.push(self.code.len());
                         self.code.push(Op::Jump(0));
@@ -329,8 +782,10 @@ impl Program {
             Expr::Group(e) => {
                 let n = self.names.len();
                 self.names.push(None);
+                let start_pc = self.code.len();
+                self.group_starts.push(start_pc);
                 self.code.push(Op::Open(n));
-                self.emit(heap, e, verbs, next, scope)?;
+                self.emit(heap, e, verbs, define_stack, next, scope)?;
                 self.code.push(Op::Close(n));
             }
             Expr::Repeat {
@@ -345,7 +800,7 @@ impl Program {
                 let pc = self.code.len();
                 self.code.push(Op::Jump(0));
                 self.repeat_depth += 1;
-                self.emit(heap, child, verbs, next, scope)?;
+                self.emit(heap, child, verbs, define_stack, next, scope)?;
                 self.repeat_depth -= 1;
                 self.code.push(Op::Jump(pc));
                 self.code[pc] = Op::Loop {
@@ -382,7 +837,7 @@ impl Program {
                 };
                 let pc = self.code.len();
                 self.code.push(Op::Jump(0));
-                self.emit(heap, e, verbs, next, scope)?;
+                self.emit(heap, e, verbs, define_stack, next, scope)?;
                 self.code.push(Op::Leave);
                 self.code[pc] = Op::Enter(region, self.code.len(), behind);
             }
@@ -396,32 +851,54 @@ impl Program {
                 let group = match **condition {
                     Expr::BackrefExistsCondition { group, .. } => Some(group),
                     Expr::LookAround(..) => {
-                        self.emit(heap, condition, verbs, next, 0)?;
+                        self.emit(heap, condition, verbs, define_stack, next, 0)?;
                         self.code.push(Op::Seal);
                         None
                     }
                     _ => return Err(BuildError::Syntax),
                 };
-                self.emit(heap, true_branch, verbs, next, scope)?;
+                self.emit(heap, true_branch, verbs, define_stack, next, scope)?;
                 let jump = self.code.len();
                 self.code.push(Op::Jump(0));
                 self.code[test] = match group {
                     Some(group) => Op::IfMissing(group, self.code.len()),
                     None => Op::Split(self.code.len(), 0),
                 };
-                self.emit(heap, false_branch, verbs, next, scope)?;
+                self.emit(heap, false_branch, verbs, define_stack, next, scope)?;
                 self.code[jump] = Op::Jump(self.code.len());
             }
             Expr::BacktrackingControlVerb(_) => {
-                let t = verbs.next().ok_or(BuildError::Syntax)?;
-                self.code.push(Op::Verb(t.kind, t.name, scope));
+                let token = verbs.next().ok_or(BuildError::Syntax)?;
+                match token {
+                    Token::Verb(kind, name) => self.code.push(Op::Verb(kind, name, scope)),
+                    Token::Call(group) => {
+                        self.has_calls_or_define = true;
+                        self.code.push(Op::Call(group));
+                    }
+                    Token::Backref(group, mode) => self.code.push(Op::Backref(group, mode)),
+                    Token::ScriptMark(slot) => self.code.push(Op::ScriptMark(slot)),
+                    Token::ScriptCheck(slot) => self.code.push(Op::ScriptCheck(slot)),
+                    Token::DefineOpen => {
+                        self.has_calls_or_define = true;
+                        define_stack.push(self.code.len());
+                        self.code.push(Op::Jump(0));
+                    }
+                    Token::DefineClose => {
+                        let open = define_stack.pop().ok_or(BuildError::Syntax)?;
+                        self.code[open] = Op::Jump(self.code.len());
+                    }
+                }
             }
             Expr::KeepOut => self.code.push(Op::Keep),
             Expr::ContinueFromPreviousMatchEnd => self.code.push(Op::Anchor),
-            Expr::Backref {
-                group,
-                casei: false,
-            } => self.code.push(Op::Backref(*group)),
+            Expr::Backref { group, casei } => {
+                let mode = if *casei {
+                    BackrefMode::Caseless
+                } else {
+                    BackrefMode::Exact
+                };
+                self.code.push(Op::Backref(*group, mode));
+            }
             Expr::Literal { val, casei: false } => self.code.push(Op::Literal(val.clone())),
             Expr::Any { .. }
             | Expr::Literal { .. }
@@ -435,7 +912,7 @@ impl Program {
                 let mut source = String::new();
                 expr.to_str(&mut source, 0);
                 self.atoms += 1;
-                if self.atoms > 32 {
+                if self.atoms > 128 {
                     return Err(BuildError::Syntax);
                 }
                 let regex = Delegate::atom(heap, &source)?.map_err(|_| BuildError::Syntax)?;
@@ -446,6 +923,7 @@ impl Program {
         }
         Ok(())
     }
+
     fn atom(op: &Op, text: &str, pos: usize, origin: usize) -> Result<Option<usize>> {
         match op {
             Op::Literal(s) => Ok(text.as_bytes()[pos..]
@@ -528,13 +1006,18 @@ impl Program {
         heap.check_numerical_limits()?;
         let mut steps = MAX_STEPS;
         let mut _frame_charge = None;
+        let mut _call_charge = None;
+        let mut call_capacity = 0usize;
         let mut stack = Vec::new();
-        let state_bytes = (self.names.len() + self.repeats) * size_of::<Span>();
+        let state_bytes = (self.names.len() + self.repeats) * size_of::<Span>()
+            + self.script_runs * size_of::<usize>();
         let state_charge = heap.reserve_workspace(state_bytes)?;
         let frame_bytes = size_of::<Frame>() + state_bytes;
+        let call_node_bytes = size_of::<CallNode>() + state_bytes + 2 * size_of::<usize>();
         // Bound both peak space (including Vec growth) and cumulative work
         // for copies of large states, independent of the requested limits.
-        let max_frames = WORKSPACE / 2 / frame_bytes;
+        let max_frames = (WORKSPACE / 2 / frame_bytes).max(1);
+        let max_call_nodes = (WORKSPACE / 4 / call_node_bytes).max(1);
         let copy_cost = frame_bytes / 128;
         let last = if let Some(c) = self.last {
             let boundary = text.ceil_char_boundary(start);
@@ -563,13 +1046,18 @@ impl Program {
             let mut s = State {
                 pc: 0,
                 pos: at,
+                top_start: at,
                 captures: vec![(UNSET, UNSET); self.names.len()],
                 counters: vec![(0, UNSET); self.repeats],
+                scripts: vec![UNSET; self.script_runs],
                 depth: 0,
+                call_depth: 0,
                 region: None,
+                calls: None,
             };
             s.captures[0].0 = at;
             let mut calls = 0;
+            let mut call_nodes = 0usize;
             self.charge(&mut s, &mut calls)?;
             self.charge(&mut s, &mut calls)?;
             stack.clear();
@@ -597,7 +1085,16 @@ impl Program {
                 let mut fail = false;
                 let mut accept = false;
                 match self.code.get(pc) {
-                    None => accept = true,
+                    None => {
+                        if let Some(node) = s.calls.as_ref()
+                            && node.group == 0
+                        {
+                            let node = s.calls.take().unwrap();
+                            s.return_from_call(node);
+                        } else {
+                            accept = true;
+                        }
+                    }
                     Some(op) => match op {
                         Op::Literal(_) | Op::Atom(..) => {
                             if let Some(end) = Self::atom(op, text, s.pos, origin)? {
@@ -613,7 +1110,15 @@ impl Program {
                             self.charge(&mut s, &mut calls)?;
                             s.captures[*g] = (s.pos, UNSET);
                         }
-                        Op::Close(g) => s.captures[*g].1 = s.pos,
+                        Op::Close(g) => {
+                            s.captures[*g].1 = s.pos;
+                            if let Some(node) = s.calls.as_ref()
+                                && node.group == *g
+                            {
+                                let node = s.calls.take().unwrap();
+                                s.return_from_call(node);
+                            }
+                        }
                         Op::Jump(target) => s.pc = *target,
                         Op::Split(target, id) => {
                             steps = steps.checked_sub(copy_cost).ok_or(MATCH)?;
@@ -629,15 +1134,112 @@ impl Program {
                                 s.pc = *target;
                             }
                         }
-                        Op::Backref(g) => {
+                        Op::Backref(g, mode) => {
                             if let Some(&(a, b)) = s.captures.get(*g)
                                 && b != UNSET
                                 && a <= b
                             {
                                 steps = steps.checked_sub((b - a) / 64).ok_or(MATCH)?;
-                                if text.as_bytes()[s.pos..].starts_with(&text.as_bytes()[a..b]) {
-                                    s.pos += b - a;
-                                } else {
+                                match mode {
+                                    BackrefMode::Exact => {
+                                        if text.as_bytes()[s.pos..]
+                                            .starts_with(&text.as_bytes()[a..b])
+                                        {
+                                            s.pos += b - a;
+                                        } else {
+                                            fail = true;
+                                        }
+                                    }
+                                    BackrefMode::Caseless | BackrefMode::Restricted => {
+                                        let is_restricted = *mode == BackrefMode::Restricted;
+                                        if let (Some(needle), Some(hay)) =
+                                            (text.get(a..b), text.get(s.pos..))
+                                        {
+                                            let mut hay_chars = hay.chars();
+                                            let mut matched = true;
+                                            let mut consumed = 0usize;
+                                            for nc in needle.chars() {
+                                                match hay_chars.next() {
+                                                    Some(hc)
+                                                        if restricted::caseless_eq(
+                                                            nc,
+                                                            hc,
+                                                            is_restricted,
+                                                        ) =>
+                                                    {
+                                                        consumed += hc.len_utf8();
+                                                    }
+                                                    _ => {
+                                                        matched = false;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if matched {
+                                                s.pos += consumed;
+                                            } else {
+                                                fail = true;
+                                            }
+                                        } else {
+                                            fail = true;
+                                        }
+                                    }
+                                }
+                            } else {
+                                fail = true;
+                            }
+                        }
+                        Op::Call(g) => {
+                            let group = *g;
+                            let already_active_here = if group == 0 {
+                                s.top_start == s.pos || s.has_active_call(0, s.pos)
+                            } else {
+                                (s.captures[group].0 == s.pos && s.captures[group].1 == UNSET)
+                                    || s.has_active_call(group, s.pos)
+                            };
+                            if already_active_here {
+                                return Err(RECURSE_LOOP.into());
+                            }
+                            self.charge(&mut s, &mut calls)?;
+                            if s.call_depth >= MAX_CALL_DEPTH {
+                                return Err(DEPTH.into());
+                            }
+                            call_nodes += 1;
+                            if call_nodes > max_call_nodes {
+                                return Err(HEAP.into());
+                            }
+                            if call_nodes > call_capacity {
+                                let next_cap = (call_capacity * 2).max(4).min(max_call_nodes);
+                                let charge = heap.reserve_workspace(next_cap * call_node_bytes)?;
+                                _call_charge = Some(charge);
+                                call_capacity = next_cap;
+                            }
+                            steps = steps.checked_sub(copy_cost).ok_or(MATCH)?;
+                            let node = Rc::new(CallNode {
+                                group,
+                                start_pos: s.pos,
+                                return_pc: s.pc,
+                                saved_captures: s.captures.clone(),
+                                saved_counters: s.counters.clone(),
+                                saved_scripts: s.scripts.clone(),
+                                saved_region: s.region,
+                                parent: s.calls.take(),
+                            });
+                            s.calls = Some(node);
+                            s.call_depth += 1;
+                            s.region = None;
+                            s.pc = self.group_starts[group];
+                        }
+                        Op::ScriptMark(slot) => {
+                            s.scripts[*slot] = s.pos;
+                        }
+                        Op::ScriptCheck(slot) => {
+                            let begin = s.scripts[*slot];
+                            if begin == UNSET || begin > s.pos {
+                                fail = true;
+                            } else if let Some(span) = text.get(begin..s.pos) {
+                                steps = steps.checked_sub(span.len() / 64).ok_or(MATCH)?;
+                                if !script_run::is_valid_script_run(span) {
                                     fail = true;
                                 }
                             } else {
@@ -710,8 +1312,8 @@ impl Program {
                             }
                             Verb::Fail => fail = true,
                             Verb::Accept => {
-                                // ACCEPT commits the innermost assertion, or
-                                // the whole match when outside any assertion.
+                                // ACCEPT commits the innermost assertion, the
+                                // active subroutine, or the whole match.
                                 while let Some(index) = s.region {
                                     if !matches!(stack[index], Frame::Region(_, Region::Atomic)) {
                                         break;
@@ -729,6 +1331,8 @@ impl Program {
                                         }
                                     }
                                     fail = !leave(&mut s, &mut stack);
+                                } else if let Some(node) = s.calls.take() {
+                                    s.return_from_call(node);
                                 } else {
                                     accept = true;
                                 }
@@ -737,9 +1341,16 @@ impl Program {
                             Verb::Skip => {
                                 let target = if name.is_some() {
                                     steps = steps.checked_sub(stack.len()).ok_or(MATCH)?;
-                                    stack.iter().rev().find_map(|f|match f {
-                                        Frame::Mark(i,pos) if matches!(&self.code[*i],Op::Verb(_,label,_) if label==name)=>Some(*pos),
-                                        _=>None,
+                                    stack.iter().rev().find_map(|f| match f {
+                                        Frame::Mark(i, pos)
+                                            if matches!(
+                                                &self.code[*i],
+                                                Op::Verb(_, label, _) if label == name
+                                            ) =>
+                                        {
+                                            Some(*pos)
+                                        }
+                                        _ => None,
                                     })
                                 } else {
                                     Some(s.pos)
@@ -832,8 +1443,18 @@ fn leave(s: &mut State, stack: &mut Vec<Frame>) -> bool {
 
 fn is_final_end(e: &Expr) -> bool {
     let Expr::Concat(parts) = e else { return false };
-    matches!(parts.as_slice(), [Expr::Repeat{child,lo:0,hi:1,..},Expr::Assertion(Assertion::EndText)]
-        if matches!(child.as_ref(),Expr::Literal{val,..} if val=="\n"))
+    matches!(
+        parts.as_slice(),
+        [
+            Expr::Repeat {
+                child,
+                lo: 0,
+                hi: 1,
+                ..
+            },
+            Expr::Assertion(Assertion::EndText)
+        ] if matches!(child.as_ref(), Expr::Literal { val, .. } if val == "\n")
+    )
 }
 
 fn width(e: &Expr, depth: usize) -> Option<usize> {
@@ -953,6 +1574,43 @@ mod tests {
         let deep = format!("{}a(*ACCEPT){}", "(".repeat(128), ")".repeat(128));
         assert!(
             Program::compile(&mut Heap::new(), &deep, false, super::super::Mode::Unicode).is_err()
+        );
+    }
+
+    #[test]
+    fn recursive_subroutines_backtrack_restore_captures_and_detect_left_recursion() {
+        assert_eq!(
+            run(r"\((?:[^()]|(?R))*\)", "x((a)(b(c)))y"),
+            Ok(Some(vec![(1, 12)]))
+        );
+        assert_eq!(
+            run(r"^(a(?1)?b)$", "aaabbb"),
+            Ok(Some(vec![(0, 6), (0, 6)]))
+        );
+        assert_eq!(run(r"^(a(?1)?b)$", "aab"), Ok(None));
+        assert_eq!(
+            run(r"^(?(DEFINE)(?<A>aa|a))(?&A)a$", "aa"),
+            Ok(Some(vec![(0, 2), (UNSET, UNSET)]))
+        );
+        assert_eq!(run(r"(?R)", "a"), Err(RECURSE_LOOP));
+        assert_eq!(run(r"(?<A>(?&A)a)", "a"), Err(RECURSE_LOOP));
+        assert_eq!(run(r"(?<A>(?&B))(?<B>(?&A))", "a"), Err(RECURSE_LOOP));
+    }
+
+    #[test]
+    fn variable_length_script_runs_and_restricted_backrefs_match_pcre2() {
+        assert_eq!(
+            run(r"^(*sr:.*)(.*)$", "ab\u{0430}"),
+            Ok(Some(vec![(0, 4), (2, 4)]))
+        );
+        assert_eq!(run(r"^(*asr:.*)(.*)$", "ab\u{0430}"), Ok(None));
+        assert_eq!(run(r"^(*sr:a+)a$", "aa"), Ok(Some(vec![(0, 2)])));
+        assert_eq!(run(r"^(*asr:a+)a$", "aa"), Ok(None));
+        assert_eq!(run(r"(?ir)(.)\1", "kK"), Ok(Some(vec![(0, 2), (0, 1)])));
+        assert_eq!(run(r"(?ir)(.)\1", "k\u{212a}"), Ok(None));
+        assert_eq!(
+            run(r"(?ir)(.)\1", "\u{00e9}\u{00c9}"),
+            Ok(Some(vec![(0, 4), (0, 2)]))
         );
     }
 }

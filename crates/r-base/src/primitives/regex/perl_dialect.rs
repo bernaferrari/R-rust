@@ -8,6 +8,7 @@ mod flags;
 pub(super) mod layout;
 mod lexical;
 mod restricted;
+mod script_run;
 mod tables;
 use super::admission::BuildError;
 use charset::{Kind, boundary, set};
@@ -50,22 +51,34 @@ enum AlphaGroup {
     NegativeLookbehind,
 }
 
+pub(super) fn script_run_opener(rest: &str) -> Option<(usize, bool)> {
+    for (prefix, atomic) in [
+        ("(*script_run:", false),
+        ("(*sr:", false),
+        ("(*atomic_script_run:", true),
+        ("(*asr:", true),
+    ] {
+        if rest.starts_with(prefix) {
+            return Some((prefix.len(), atomic));
+        }
+    }
+    None
+}
+
 fn alpha_group_verb(rest: &str) -> Option<(usize, AlphaGroup)> {
     // A single scalar is always a valid script run, including unassigned
-    // and private-use characters. Only lower a single deterministic atom:
-    // the closing parenthesis must immediately follow it. Multiple atoms,
-    // quantified bodies and alternatives need run-wide script validation.
-    for prefix in ["(*script_run:", "(*sr:", "(*atomic_script_run:", "(*asr:"] {
-        if let Some(body) = rest.strip_prefix(prefix) {
-            let (atom, end) = endpoint(body.as_bytes(), 0)?;
-            if matches!(atom, Endpoint::CharacterType)
-                || matches!(atom, Endpoint::Literal(c) if c.is_alphanumeric() || c=='.')
-            {
-                return (body.as_bytes().get(end) == Some(&b')'))
-                    .then_some((prefix.len(), AlphaGroup::SingleScriptAtom));
-            }
-            return None;
+    // and private-use characters. Fast-path a single deterministic atom
+    // directly in the backend; variable-length bodies route to the VM.
+    if let Some((prefix_len, _)) = script_run_opener(rest) {
+        let body = &rest[prefix_len..];
+        let (atom, end) = endpoint(body.as_bytes(), 0)?;
+        if matches!(atom, Endpoint::CharacterType)
+            || matches!(atom, Endpoint::Literal(c) if c.is_alphanumeric() || c == '.')
+        {
+            return (body.as_bytes().get(end) == Some(&b')'))
+                .then_some((prefix_len, AlphaGroup::SingleScriptAtom));
         }
+        return None;
     }
     let fixed = [
         ("(*positive_lookahead:", AlphaGroup::PositiveLookahead),
@@ -229,9 +242,110 @@ fn control_verb(rest: &str) -> Option<(usize, ControlVerb)> {
     control_verb_parts(rest).map(|(len, kind, _)| (len, kind))
 }
 
-pub(super) fn needs_program(pattern: &str) -> bool {
+pub(super) fn needs_vm_features(pattern: &str, caseless: bool) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut i = startup_settings(pattern).end;
+    let mut flags = Flags::new(caseless);
+    let mut scopes = Vec::new();
+    let has_branch_reset = pattern.contains("(?|");
+    while i < bytes.len() {
+        let rest = &pattern[i..];
+        if flags.extended() && bytes[i] == b'#' {
+            i += rest.find('\n').unwrap_or(rest.len());
+            continue;
+        }
+        match bytes[i] {
+            b'[' => i = scan_class(bytes, i).unwrap_or(bytes.len()),
+            b'\\' => {
+                if rest.starts_with(r"\Q") {
+                    i = quote_end(pattern, i + 2).1;
+                    continue;
+                }
+                if let Some((len, target, call)) = layout::reference(rest) {
+                    if call {
+                        if target == "0" || target.starts_with('+') {
+                            return true;
+                        }
+                    } else if flags.restricted() || (flags.caseless() && !has_branch_reset) {
+                        return true;
+                    }
+                    i += len;
+                    continue;
+                }
+                if (flags.restricted() || (flags.caseless() && !has_branch_reset))
+                    && bytes
+                        .get(i + 1)
+                        .is_some_and(|&e| matches!(e, b'1'..=b'9' | b'k' | b'g'))
+                {
+                    return true;
+                }
+                i = scalar_end(pattern, (i + 1).min(pattern.len().saturating_sub(1)));
+            }
+            b'(' => {
+                if rest.starts_with("(?#") {
+                    i = rest.find(')').map_or(pattern.len(), |n| i + n + 1);
+                    continue;
+                }
+                if let Some((prefix_len, _)) = script_run_opener(rest) {
+                    if alpha_group_verb(rest).is_none() {
+                        return true;
+                    }
+                    scopes.push(flags);
+                    i += prefix_len;
+                    continue;
+                }
+                if rest.starts_with("(*") {
+                    if let Some((verb_len, _)) = alpha_group_verb(rest) {
+                        scopes.push(flags);
+                        i += verb_len;
+                    } else {
+                        i = rest.find(')').map_or(pattern.len(), |n| i + n + 1);
+                    }
+                    continue;
+                }
+                if rest.starts_with("(?R)") || rest.starts_with("(?(DEFINE)") {
+                    return true;
+                }
+                if (flags.restricted() || (flags.caseless() && !has_branch_reset))
+                    && rest.starts_with("(?P=")
+                {
+                    return true;
+                }
+                if let Some((len, target, call)) = layout::reference(rest) {
+                    if call && (target == "0" || target.starts_with('+')) {
+                        return true;
+                    }
+                    i += len;
+                    continue;
+                }
+                if let Some((next, scoped, updated)) = parse_flags(pattern, i, flags) {
+                    if scoped {
+                        scopes.push(flags);
+                    }
+                    flags = updated;
+                    i = next;
+                    continue;
+                }
+                scopes.push(flags);
+                i += 1;
+            }
+            b')' => {
+                if let Some(prev) = scopes.pop() {
+                    flags = prev;
+                }
+                i += 1;
+            }
+            _ => i = scalar_end(pattern, i),
+        }
+    }
+    false
+}
+
+pub(super) fn needs_program(pattern: &str, caseless: bool) -> bool {
     let startup = startup_settings(pattern);
-    pattern[..startup.end].contains("(*LIMIT_") || !scan_controls(pattern).0.is_empty()
+    pattern[..startup.end].contains("(*LIMIT_")
+        || !scan_controls(pattern).0.is_empty()
+        || needs_vm_features(pattern, caseless)
 }
 
 fn startup_settings(source: &str) -> Startup {
@@ -613,6 +727,13 @@ pub(super) fn diagnose(source: &str, utf8: bool) -> Option<(String, usize)> {
             },
             b'(' => {
                 if bytes[i..].starts_with(b"(*") {
+                    if let Some((verb_len, _)) = script_run_opener(&source[i..]) {
+                        depth += 1;
+                        i += verb_len;
+                        repeatable = false;
+                        just_quantified = false;
+                        continue;
+                    }
                     if let Some((verb_len, _group)) = alpha_group_verb(&source[i..]) {
                         // Scan the group contents after the alphabetic opener.
                         depth += 1;
@@ -717,6 +838,18 @@ pub(super) fn diagnose(source: &str, utf8: bool) -> Option<(String, usize)> {
                     continue;
                 }
                 if bytes.get(i + 1) == Some(&b'?') {
+                    if let Some((ref_len, _, true)) = layout::reference(&source[i..]) {
+                        i += ref_len;
+                        repeatable = true;
+                        just_quantified = false;
+                        continue;
+                    }
+                    if bytes[i..].starts_with(b"(?R)") {
+                        i += 4;
+                        repeatable = true;
+                        just_quantified = false;
+                        continue;
+                    }
                     // The question mark is part of the group opener in PCRE,
                     // never a repetition operator. Consume the standard flag,
                     // lookaround, named-group, and noncapturing prefixes; keep

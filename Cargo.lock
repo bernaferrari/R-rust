@@ -1644,6 +1644,7 @@ dependencies = [
  "r-math",
  "r-stats",
  "r-system-math",
+ "regex-syntax",
  "rustix",
  "sha2",
  "stacker",

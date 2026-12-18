@@ -424,7 +424,7 @@ fn emit(layout: &Layout, source: &str, mut write: impl FnMut(&str)) -> Result<()
 /// Return the end of a PCRE numeric or named reference and its target.
 /// Braced g references match captured text. Angle or quote delimiters
 /// call the named/numbered subpattern instead.
-fn reference(rest: &str) -> Option<(usize, &str, bool)> {
+pub(super) fn reference(rest: &str) -> Option<(usize, &str, bool)> {
     let (offset, close, call) = if rest.starts_with(r"\g{") {
         (3, '}', false)
     } else if rest.starts_with(r"\g<") {
@@ -439,7 +439,7 @@ fn reference(rest: &str) -> Option<(usize, &str, bool)> {
         && rest
             .as_bytes()
             .get(2)
-            .is_some_and(|b| b.is_ascii_digit() || *b == b'-')
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'-' || *b == b'+')
     {
         (2, ')', true)
     } else {
@@ -503,6 +503,20 @@ fn scan(
                     .ok()
                     .and_then(|n| (count + 1).checked_sub(n))
                     .filter(|&n| n > 0)
+                    .ok_or_else(|| (MISSING.into(), at + 2))?
+            } else if let Some(relative) = target.strip_prefix('+') {
+                if !relative.is_empty() && relative.bytes().all(|b| b == b'0') {
+                    let offset = if rest.starts_with("(?") {
+                        end - 1
+                    } else {
+                        at + 2
+                    };
+                    return Err(("a relative value of zero is not allowed".into(), offset));
+                }
+                relative
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| count.checked_add(n))
                     .ok_or_else(|| (MISSING.into(), at + 2))?
             } else if let Ok(n) = target.parse::<usize>() {
                 if n == 0 {
@@ -632,8 +646,22 @@ fn scan(
                     at = scalar_end(source, at + 1);
                 }
             }
-            b'(' if rest.starts_with("(?#") || rest.starts_with("(*") => {
-                at += rest.find(')').map_or(rest.len(), |i| i + 1)
+            b'(' if rest.starts_with("(?#") => at += rest.find(')').map_or(rest.len(), |i| i + 1),
+            b'(' if rest.starts_with("(*") => {
+                if let Some((prefix_len, _)) = super::script_run_opener(rest) {
+                    stack.push(scope);
+                    scope.reset = None;
+                    scope.body = None;
+                    at += prefix_len;
+                } else if let Some((prefix_len, _)) = super::alpha_group_verb(rest) {
+                    stack.push(scope);
+                    scope.reset = None;
+                    scope.body = None;
+                    scope.assertion = true;
+                    at += prefix_len;
+                } else {
+                    at += rest.find(')').map_or(rest.len(), |i| i + 1);
+                }
             }
             b'(' => {
                 if let Some((next, scoped, flags)) = parse_flags(source, at, scope.flags) {

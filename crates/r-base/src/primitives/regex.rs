@@ -474,7 +474,9 @@ pub(super) fn compile_perl(
     let invalid = || EvalError::Condition(format!("invalid regular expression '{pattern}'"));
     let _scan = admission::scan(heap, pattern)?;
     let rewritten = perl_dialect::rewrite_controls(pattern);
-    if (rewritten.is_none() || pattern.contains("(*LIMIT_")) && perl_dialect::needs_program(pattern)
+    if perl_dialect::needs_vm_features(pattern, ignore_case)
+        || ((rewritten.is_none() || pattern.contains("(*LIMIT_"))
+            && perl_dialect::needs_program(pattern, ignore_case))
     {
         let program = perl_dialect::control::Program::compile(heap, pattern, ignore_case, mode)
             .map_err(|e| e.diagnostic(invalid))?;
@@ -486,7 +488,17 @@ pub(super) fn compile_perl(
     let prepare_source = |heap: &mut Heap, source: &str| {
         perl_dialect::prepare(heap, source, ignore_case, mode).map_err(|e| e.diagnostic(invalid))
     };
-    let grouped = perl_dialect::layout::groups(heap, rewritten_source, ignore_case, invalid)?;
+    let grouped = match perl_dialect::layout::groups(heap, rewritten_source, ignore_case, invalid) {
+        Ok(grouped) => grouped,
+        Err(EvalError::Condition(_)) => {
+            // Recursive subroutines or subroutines with internal capture reads
+            // cannot be statically inlined; fall back to the iterative VM.
+            let program = perl_dialect::control::Program::compile(heap, pattern, ignore_case, mode)
+                .map_err(|e| e.diagnostic(invalid))?;
+            return Ok(PerlRegex(Engine::Control(Box::new(program))));
+        }
+        Err(other) => return Err(other.into()),
+    };
     let (source, _source_charge) = prepare_source(
         heap,
         grouped

@@ -13,6 +13,35 @@ pub(super) fn literal(c: char) -> Option<&'static str> {
     }
 }
 
+/// PCRE2 simple case-folding comparison for backreferences. Under
+/// `PCRE2_CASELESS_RESTRICT` (`restricted = true`), ASCII and non-ASCII
+/// scalars never fold together; otherwise Unicode 17.0 simple folds apply.
+pub(super) fn caseless_eq(a: char, b: char, restricted: bool) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(&b);
+    }
+    if restricted && (a.is_ascii() || b.is_ascii()) {
+        return false;
+    }
+    // Unicode 17.0 simple case-fold pairs added beyond regex-syntax 0.8.11 (Unicode 16.0).
+    let (x, y) = (a as u32, b as u32);
+    if matches!((x, y), (0xA7CE, 0xA7CF) | (0xA7CF, 0xA7CE))
+        || ((0x16EA0..=0x16EB8).contains(&x) && y == x + 0x1B)
+        || ((0x16EA0..=0x16EB8).contains(&y) && x == y + 0x1B)
+    {
+        return true;
+    }
+    let mut class =
+        regex_syntax::hir::ClassUnicode::new([regex_syntax::hir::ClassUnicodeRange::new(a, a)]);
+    class.case_fold_simple();
+    class
+        .iter()
+        .any(|range| range.start() <= b && b <= range.end())
+}
+
 fn item(text: &str, at: usize, quoted: bool) -> Result<(char, usize), &'static str> {
     if quoted || matches!(text.as_bytes()[at], b'[' | b']') {
         let c = text[at..].chars().next().ok_or("missing character")?;
@@ -157,12 +186,16 @@ mod tests {
                 .collect();
             assert_eq!(actual, expected, "{pattern}");
         }
-        // A backreference needs run-time comparison of the captured text.
-        assert!(compile_perl(&mut heap, r"(?ir)(.)\1", false, false).is_err());
+        // Restricted caseless backreference compares captured scalars via PCRE2 rules.
+        let backref = compile_perl(&mut heap, r"(?ir)(.)\1", false, false).unwrap();
+        assert!(backref.is_match(&mut heap, "kK").unwrap());
+        assert!(!backref.is_match(&mut heap, "kK").unwrap());
+        assert!(backref.is_match(&mut heap, "KK").unwrap());
+        assert!(backref.is_match(&mut heap, "éÉ").unwrap());
     }
 
     #[test]
-    fn single_scalar_script_groups_share_dot_rules_but_never_discard_run_constraints() {
+    fn single_scalar_script_groups_share_dot_rules_and_variable_length_runs_validate_scripts() {
         let mut heap = Heap::new();
         for group in ["script_run", "sr", "atomic_script_run", "asr"] {
             let pattern = format!("(*{group}:.)");
@@ -172,11 +205,9 @@ mod tests {
                 assert!(re.is_match(&mut heap, c).unwrap());
             }
             assert!(!re.is_match(&mut heap, "\n").unwrap());
-            for body in [".+", "..", "a|b", r"\X"] {
-                assert!(
-                    compile_perl(&mut heap, &format!("(*{group}:{body})"), false, false).is_err()
-                );
-            }
+            let multi = compile_perl(&mut heap, &format!("^(*{group}:.+)$"), false, false).unwrap();
+            assert!(multi.is_match(&mut heap, "abc").unwrap());
+            assert!(!multi.is_match(&mut heap, "a\u{0430}").unwrap());
         }
     }
 }
