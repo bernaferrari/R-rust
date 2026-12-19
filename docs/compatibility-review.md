@@ -5,22 +5,23 @@ Fortran runtime. Keep the release label experimental: strong conformance on the
 standard library and language core does not imply compatibility with arbitrary
 compiled CRAN packages, native host sockets, or untrusted code.
 
-## Current measured scope (`0103df404`, 2026-12-18)
+## Current measured scope (`9fcb6b6c6`, 2026-12-18)
 
 Measured on x86_64 Linux against the pinned GNU R 4.7.0 r90451 oracle
-(`bac583951b728e97b9786804d3b4081f0fe18df5`, `RPORT_REQUIRE_PINNED_ORACLE=1`):
+(`bac583951b728e97b9786804d3b4081f0fe18df5`, `RPORT_REQUIRE_PINNED_ORACLE=1`),
+with release WebAssembly (`wasm32-unknown-unknown`) verified for `r-wasm`:
 
 | Verification suite | Result | Notes |
 | --- | --- | --- |
-| Exact-oracle conformance (`scripts/conformance_parity.sh --strict`) | **1,309 / 1,309 (100%)** | `0` failed, `0` xfail, `0` skipped across 8 release shards |
+| Exact-oracle conformance (`scripts/conformance_parity.sh --strict`) | **1,309 / 1,309 (100%)** | `0` failed, `0` xfail, `0` skipped |
 | Curated upstream slices (`--suite curated --strict`) | **15 / 15 (100%)** | All 15 byte-exact against pinned GNU R |
 | Whole-script diff parity (`scripts/script_diff_parity.sh --check`) | **10 / 10 (100%)** | Byte-exact |
 | Whole upstream GNU R `tests/*.R` (`70` tracked drivers) | **47 runnable, 23 skipped** | **43** byte-exact under `--strict` (incl. `utf8-regex.R`, `reg-plot.R`, `reg-IO.R`, `reg-IO2.R`, `reg-S4.R`, `reg-encodings.R`, `d-p-q-r-tests.R`, `lm-tests.R`, `arith.R`, `complex.R`, `conditions.R`, `eval-etc.R`, `print-tests.R`, `r-strict-tst.R`); **4** (`reg-tests-1a.R`..`1d.R`) exit `0` with only clock/pointer/`.libPaths`/SVD-sign diffs |
-| Additional skipped upstream drivers exiting `0` | **4 / 23** (`51 / 70` total exit `0`) | `reg-tests-2.R` (3,437 lines), `lapack.R`, `PCRE.R`, `reg-S4-examples.R` all run to completion with exit `0` |
-| Out-of-scope host/Windows/network/CRAN skips | **11 / 23** | `reg-win.R`, `internet.R`, `internet2.R`, `download.file.R`, `libcurl.R`, `sockets.R`, `test-system.R`, `CRANtools.R`, `reg-packages.R`, `isas-tests.Rin`, `no-segfault.Rin` (`51 / 59 = 86.4%` of in-scope upstream drivers execute cleanly to exit `0`) |
+| Additional skipped upstream drivers exiting `0` | **5 / 23** (`52 / 70` total exit `0`) | `reg-tests-2.R` (3,437 lines), `lapack.R`, `PCRE.R`, `reg-S4-examples.R`, and `reg-translation.R` all run to completion with exit `0` |
+| Out-of-scope host/Windows/network/CRAN skips | **11 / 23** | `reg-win.R`, `internet.R`, `internet2.R`, `download.file.R`, `libcurl.R`, `sockets.R`, `test-system.R`, `CRANtools.R`, `reg-packages.R`, `isas-tests.Rin`, `no-segfault.Rin` (`52 / 59 = 88.1%` of in-scope upstream drivers execute cleanly to exit `0`) |
 | GNU R v12 bytecode VM (`compiler` + `bcEval`) | **129 / 129 opcodes (100%)** | Full lowering and bytecode execution in pure Rust |
 
-### Standard R package exported-symbol census (`0103df404`)
+### Standard R package exported-symbol census (`9fcb6b6c6`)
 
 Measured directly via `ls("package:<pkg>", all.names = TRUE)` comparing
 `target/release/r-host-cli` against pinned GNU R 4.7.0 `Rscript --vanilla`:
@@ -29,19 +30,19 @@ Measured directly via `ls("package:<pkg>", all.names = TRUE)` comparing
 | --- | ---: | ---: | ---: | --- |
 | `stats` | 465 | 465 | **100.0%** | Complete export surface |
 | `methods` | 365 | 365 | **100.0%** | Complete export surface |
+| `grid` | 249 | 249 | **100.0%** | Complete export surface (viewports, layouts, units + `Ops.unit`, vector drawing, compositing groups/masks/gradients/patterns/paths/glyphs, xspline/bezier, transforms, grob trees) |
 | `utils` | 238 | 238 | **100.0%** | Complete export surface |
 | `tools` | 142 | 142 | **100.0%** | Complete export surface |
 | `grDevices` | 137 | 137 | **100.0%** | Complete export surface |
 | `datasets` | 108 | 108 | **100.0%** | Complete dataset surface |
 | `graphics` | 88 | 88 | **100.0%** | Complete export surface |
+| `parallel` | 38 | 38 | **100.0%** | Complete Wasm-portable export surface (sequential single-worker execution + L'Ecuyer-CMRG streams) |
 | `stats4` | 28 | 28 | **100.0%** | Complete export surface |
 | `splines` | 13 | 13 | **100.0%** | Complete export surface |
 | `compiler` | 9 | 9 | **100.0%** | Complete export surface |
-| `base` | 1,415 | 1,368 | **96.7%** | Remaining gaps are host-only C-DLL/socket/archive bindings (`dyn.load`, `socketConnection`, `fifo`, `curlGetHeaders`, `unz`, `zstdfile`), internal dot-helpers, and a handful of hot-path Rust-dispatched S3 methods |
-| `grid` | 249 | 205 | **82.3%** | Core viewports, layouts, units, vector drawing (`rect`/`circle`/`text`/`lines`/`segments`/`polygon`/`points`), axes, frames, and grob trees work; advanced compositing groups/patterns/glyphs remain unimplemented |
-| `parallel` | 38 | 0 | **0.0%** | OS fork/socket multiprocessing not yet implemented |
-| **Default 7 packages** (`base`..`methods`) | **2,816** | **2,769** | **98.3%** | |
-| **All 13 standard packages** | **3,295** | **3,166** | **96.1%** | **10 / 13 packages at 100%** |
+| `base` | 1,415 | 1,401 | **99.0%** | Only 14 host-only C-DLL/socket/FIFO/curl/zstd bindings omitted (`dyn.load`, `dyn.unload`, `library.dynam`, `library.dynam.unload`, `getCallingDLL`, `getCallingDLLe`, `socketConnection`, `serverSocket`, `socketAccept`, `socketSelect`, `socketTimeout`, `fifo`, `curlGetHeaders`, `zstdfile`) |
+| **Default 7 packages** (`base`..`methods`) | **2,816** | **2,802** | **99.5%** | |
+| **All 13 standard packages** | **3,295** | **3,281** | **99.6%** | **12 / 13 packages at 100%** |
 
 Presence of an export does not by itself prove identical behavior on every
 edge case; behavioral parity is established by the conformance and upstream

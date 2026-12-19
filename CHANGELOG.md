@@ -5,6 +5,51 @@
 This is an experimental, embeddable Rust R runtime. Entries are curated;
 compatibility claims are defined by the maintained docs and executable checks.
 
+### Complete standard-package surface (12/13 at 100%, 99.6% overall) & R 4.6/4.7 parity (2026-12-18)
+
+- **Wasm-portable `parallel` package (38/38 = 100%) and remaining `base` S3/zip/archive helpers:**
+  added the full 38-export `parallel` package (`mclapply`, `parLapply`,
+  `parSapply`, `parApply`, `clusterApply`, `makeCluster`, `stopCluster`,
+  `detectCores`, `nextRNGStream`, `nextRNGSubStream`, `clusterSetRNGStream`,
+  `mcparallel`/`mccollect`, etc.) with deterministic single-worker execution and
+  L'Ecuyer-CMRG streams, plus `unz()`, `base::.S3_methods_table`, and all 20
+  remaining portable `base` helpers (`..getNamespace`, `.First.sys`,
+  `.LC.categories`, `.OptRequireMethods`, `.Script`, `.TAOCP1997init` delayed
+  binding, `.__H__.cbind`/`rbind`, `.detach`, `.dynLibs`,
+  `.expand_R_libs_env_var`, `.getRequiredPackages`/`2`, `.makeMessage`,
+  `.maskedMsg`, `.noGenerics`, `.signalSimpleWarning`, `.sys.timezone`,
+  `.tryResumeInterrupt`), lifting `base` to **1,401/1,415 (99.0%)** — leaving
+  only 14 host-only C-DLL/socket/FIFO/curl/zstd bindings.
+- **Complete `grid` package (249/249 = 100%, `c5b2caeae`):** added all 44
+  remaining `grid` exports and `Ops.unit` (`as.mask`, `as.path`,
+  `linearGradient`, `radialGradient`, `pattern`, `strokeGrob`/`grid.stroke`,
+  `fillGrob`/`grid.fill`, `fillStrokeGrob`/`grid.fillStroke`, `groupGrob`,
+  `defineGrob`, `useGrob`, all 15 3×3 affine transform helpers, `glyphGrob`,
+  Blanc & Schlick `xsplinePoints`, cubic `bezierPoints`, `grid.cap`,
+  `grid.locator`, `showGrob`, `grid.strip`/`panel`/`multipanel`/`plot.and.legend`,
+  `layout.torture`, full `viewport()` formals and `gpar` parameter validation).
+- **R 4.6/4.7 language & regression-suite parity (`6571c5fdc`, `9fcb6b6c6`):**
+  - Added binding & dot introspection `.Internal`s (`getBindingType`,
+    `delayedBindingExpression`, `delayedBindingEnvironment`,
+    `forcedBindingExpression`, `getDotType`, `dotDelayedExpression`,
+    `dotDelayedEnvironment`, `dotForcedExpression`, `dotsExist`, `dotsLength`,
+    `dotsNames`, `dotsElt`), `Tailcall` frame jumps and promise forwarding,
+    `.OBJSXP()` + `structure(.OBJSXP(), ...)` deparse round-trip
+    (RConsortium/S7#524), and `.enc2utf8_sub()`.
+  - Fixed 17-digit call equality (`DIGITS17`, PR#18676), zero-extent huge
+    `array()` dimensions on both 64-bit and 32-bit Wasm (PR#19109), matrix
+    `[[<-` with negative scalar subscripts (PR#19116), `expression[[<-`
+    type-check before mutation, `summary` as a standard S3 generic (PR#18143),
+    1D array character subassignment, `cbind`/`rbind` `deparse.level` type
+    preservation, `subscriptOutOfBoundsError$subscript`, and `sin()` arity
+    errors.
+- **Verification checkpoint (`9fcb6b6c6` against pinned GNU R 4.7.0 r90451):**
+  **1,309 / 1,309 (100%)** strict exact-oracle conformance cases pass,
+  **15 / 15** curated upstream slices pass, **10 / 10** whole-script diff
+  checks pass, **12 / 13** standard R packages reach **100%** exported-symbol
+  coverage (**99.5%** across default 7; **99.6%** across all 13), and
+  `r-wasm` builds cleanly in `--release` mode for `wasm32-unknown-unknown`.
+
 ### Bytecode VM, full regex parity, upstream driver promotions, and 1,309/1,309 conformance (2026-12-18)
 
 - **GNU R v12 bytecode compiler and `bcEval` VM (`7f4e8ae9c`):** implemented full
