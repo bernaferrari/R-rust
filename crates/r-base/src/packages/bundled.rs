@@ -340,6 +340,14 @@ pub(crate) fn load_grid_namespace(heap: &mut Heap, interner: &mut SymbolInterner
     }
     let s3_sym = interner.intern_symbol(".__S3MethodsTable__.");
     let _ = env::define(heap, ns, s3_sym, s3_table);
+    // Register grid's S3 method for utils::str on "arrow" objects (PR#19001).
+    let str_arrow_sym = interner.intern_symbol("str.arrow");
+    if let Some(binding) = env::lookup_in_frame(heap, ns, str_arrow_sym)
+        && let Some(&utils_ns) = heap.packages.package_registry.get("utils")
+        && let Some(tbl_binding) = env::lookup_in_frame(heap, utils_ns, s3_sym)
+    {
+        let _ = env::define(heap, tbl_binding.value, str_arrow_sym, binding.value);
+    }
     for frame in [exports, ns] {
         env::lock_all_bindings(heap, frame)
             .map_err(|err| EvalError::Condition(format!("loading grid namespace: {err:?}")))?;

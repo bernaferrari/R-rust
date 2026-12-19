@@ -472,6 +472,11 @@ arrow <- function(angle = 30, length = unit(0.25, "inches"),
               class = "arrow")
 }
 
+str.arrow <- function(object, ...) {
+    cat("\"arrow\" (pkg {grid}) object:\n")
+    NextMethod()
+}
+
 .gridDLState <- local({
     enabled <- TRUE
     function(on = NULL) {

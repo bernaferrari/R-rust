@@ -524,6 +524,11 @@ od_w2 <- tryCatch(print(pi), warning = conditionMessage)
 options(od_old)
 stopifnot(grepl("more than one character wide", od_w1, fixed = TRUE))
 stopifnot(grepl("less than one character wide", od_w2, fixed = TRUE))
+## PR#19001: grid:::str.arrow avoids printing "hidden list of 4".
+aa_out <- capture.output(str(grid::arrow(type = "closed"), give.attr = FALSE))
+stopifnot(!any(grepl("list of ", aa_out, ignore.case = TRUE)))
+stopifnot(identical(length(aa_out), 5L))
+stopifnot(identical(aa_out[1L], "\"arrow\" (pkg {grid}) object:"))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2
