@@ -12,11 +12,18 @@ grid.layout <- function(nrow = 1, ncol = 1,
 }
 
 viewport <- function(x = .5, y = .5, width = 1, height = 1, default.units = "npc",
-                     just = "centre", gp = gpar(), clip = "inherit", angle = 0,
+                     just = "centre", gp = gpar(), clip = "inherit",
+                     xscale = c(0, 1), yscale = c(0, 1), angle = 0,
                      layout = NULL, layout.pos.row = NULL,
-                     layout.pos.col = NULL, name = NULL) {
+                     layout.pos.col = NULL, name = NULL,
+                     hjust = NULL, vjust = NULL, mask = "inherit") {
     if (!is.gpar(gp)) stop("invalid viewport 'gp' value")
-    if (length(setdiff(names(gp), c("fontsize", "cex"))))
+    valid_gp <- c(
+        "col", "fill", "alpha", "lty", "lwd", "lex",
+        "lineend", "linejoin", "linemitre",
+        "fontsize", "cex", "fontfamily", "fontface", "lineheight", "font"
+    )
+    if (length(setdiff(names(gp), valid_gp)))
         stop("unsupported viewport graphical parameter")
     if (!is.logical(clip))
         clip <- switch(as.character(clip), on = TRUE, off = NA, inherit = FALSE,
@@ -27,9 +34,12 @@ viewport <- function(x = .5, y = .5, width = 1, height = 1, default.units = "npc
     if (!is.null(layout) && !inherits(layout, "layout")) stop("invalid grid layout")
     structure(list(x = unit(x, default.units), y = unit(y, default.units),
                    width = unit(width, default.units), height = unit(height, default.units),
-                   hjust = resolveHJust(just, NULL), vjust = resolveVJust(just, NULL),
-                   gp = gp, clip = clip, angle = angle, layout = layout,
-                   row = layout.pos.row, col = layout.pos.col, name = name),
+                   justification = just,
+                   hjust = resolveHJust(just, hjust), vjust = resolveVJust(just, vjust),
+                   gp = gp, clip = clip, xscale = xscale, yscale = yscale,
+                   angle = angle, layout = layout,
+                   row = layout.pos.row, col = layout.pos.col,
+                   name = name, mask = mask),
               class = "viewport")
 }
 

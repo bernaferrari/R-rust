@@ -522,3 +522,260 @@ browserSetDebug <- function(n = 1L) .Internal(browserSetDebug(n))
 debuggingState <- function(on = NULL) .Internal(debugOnOff(on))
 
 libcurlVersion <- function() .Internal(curlVersion())
+
+..getNamespace <- function(name, where) {
+    .Internal(getRegisteredNamespace(name)) %||% tryCatch(
+        loadNamespace(name),
+        error = function(e) {
+            tr <- Sys.getenv("_R_NO_REPORT_MISSING_NAMESPACES_")
+            if (tr == "false" || (where != "<unknown>" && !nzchar(tr))) {
+                warning(
+                    gettextf(
+                        "namespace %s is not available and has been replaced\nby .GlobalEnv when processing object %s",
+                        sQuote(name)[1L],
+                        sQuote(where)
+                    ),
+                    domain = NA,
+                    call. = FALSE,
+                    immediate. = TRUE
+                )
+                if (nzchar(Sys.getenv("_R_CALLS_MISSING_NAMESPACES_")))
+                    print(sys.calls())
+            }
+            .GlobalEnv
+        }
+    )
+}
+
+.First.sys <- function() {
+    verbose <- getOption("verbose", FALSE)
+    for (pkg in getOption("defaultPackages")) {
+        res <- require(pkg, quietly = !verbose, warn.conflicts = FALSE, character.only = TRUE)
+        if (!res)
+            warning(
+                gettextf("package %s in options(\"defaultPackages\") was not found", sQuote(pkg)),
+                call. = FALSE,
+                domain = NA
+            )
+    }
+}
+
+.LC.categories <- c(
+    "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY",
+    "LC_NUMERIC", "LC_TIME", "LC_MESSAGES", "LC_PAPER", "LC_MEASUREMENT"
+)
+
+.OptRequireMethods <- function() {
+    pkg <- "methods"
+    if (pkg %in% getOption("defaultPackages"))
+        if (!require(pkg, quietly = !getOption("verbose", FALSE),
+                     warn.conflicts = FALSE, character.only = TRUE))
+            warning("package \"methods\" in options(\"defaultPackages\") was not found",
+                    call. = FALSE)
+}
+
+.Script <- function(interpreter, script, args, ...) {
+    if (.Platform$OS.type == "windows") {
+        cmd <- paste(
+            shQuote(file.path(R.home("bin"), "Rcmd")),
+            file.path("..", "share", interpreter, script),
+            args
+        )
+        system(cmd, invisible = TRUE)
+    } else {
+        system(
+            paste(
+                shQuote(file.path(R.home("bin"), "Rcmd")),
+                interpreter,
+                shQuote(file.path(R.home("share"), interpreter, script)),
+                args
+            ),
+            ...
+        )
+    }
+}
+
+.TAOCP1997init <- function(seed) {
+    KK <- 100L
+    LL <- 37L
+    MM <- as.integer(2^30)
+    KKK <- KK + KK - 1L
+    KKL <- KK - LL
+    ss <- seed - (seed %% 2L) + 2L
+    X <- integer(KKK)
+    for (j in 1L:KK) {
+        X[j] <- ss
+        ss <- ss + ss
+        if (ss >= MM) ss <- ss - MM + 2L
+    }
+    X[2L] <- X[2L] + 1L
+    ss <- seed
+    T <- 69L
+    while (T > 0) {
+        for (j in KK:2L) X[j + j - 1L] <- X[j]
+        for (j in seq(KKK, KKL + 1L, -2L)) X[KKK - j + 2L] <- X[j] - (X[j] %% 2L)
+        for (j in KKK:(KK + 1L)) if (X[j] %% 2L == 1L) {
+            X[j - KKL] <- (X[j - KKL] - X[j]) %% MM
+            X[j - KK] <- (X[j - KK] - X[j]) %% MM
+        }
+        if (ss %% 2L == 1L) {
+            for (j in KK:1L) X[j + 1L] <- X[j]
+            X[1L] <- X[KK + 1L]
+            if (X[KK + 1L] %% 2L == 1L)
+                X[LL + 1L] <- (X[LL + 1L] - X[KK + 1L]) %% MM
+        }
+        if (ss) ss <- ss %/% 2L else T <- T - 1L
+    }
+    rs <- c(X[(LL + 1L):KK], X[1L:LL])
+    invisible(rs)
+}
+
+.__H__.cbind <- function(..., deparse.level = 1) .Defunct("base::cbind")
+.__H__.rbind <- function(..., deparse.level = 1) .Defunct("base::rbind")
+
+.detach <- function(pos) .Internal(detach(pos))
+
+.expand_R_libs_env_var <- function(x) {
+    v <- paste(R.version[c("major", "minor")], collapse = ".")
+    s <- Sys.info()
+    R_LIBS_USER_default <- function() {
+        home <- normalizePath("~", mustWork = FALSE)
+        x.y <- paste(
+            R.version$major,
+            sep = ".",
+            strsplit(R.version$minor, ".", fixed = TRUE)[[1L]][1L]
+        )
+        if (.Platform$OS.type == "windows" && s["machine"] == "x86-64")
+            file.path(Sys.getenv("LOCALAPPDATA"), "R", "win-library", x.y)
+        else if (.Platform$OS.type == "windows")
+            file.path(Sys.getenv("LOCALAPPDATA"), "R", paste0(s["machine"], "-library"), x.y)
+        else if (s["sysname"] == "Darwin")
+            file.path(home, "Library", "R", s["machine"], x.y, "library")
+        else file.path(home, "R", paste0(R.version$platform, "-library"), x.y)
+    }
+    R_LIBS_SITE_default <- file.path(R.home(), "site-library")
+    expand <- function(x, spec, expansion) {
+        replace <- sprintf("\\1\\2%s", gsub("([\\])", "\\\\\\1", expansion))
+        gsub(paste0("(^|[^%])(%%)*%", spec), replace, x)
+    }
+    x <- expand(x, "V", v)
+    x <- expand(x, "v", sub("\\.[^.]*$", "", v))
+    x <- expand(x, "p", R.version$platform)
+    x <- expand(x, "a", R.version$arch)
+    x <- expand(x, "o", R.version$os)
+    x <- expand(x, "U", R_LIBS_USER_default())
+    x <- expand(x, "S", R_LIBS_SITE_default)
+    gsub("%%", "%", x, fixed = TRUE)
+}
+
+.getRequiredPackages <- function(file = "DESCRIPTION", lib.loc = NULL,
+                                 quietly = FALSE, useImports = FALSE) {
+    pkgInfo <- tools:::.split_description(tools:::.read_description(file))
+    .getRequiredPackages2(pkgInfo, quietly, lib.loc, useImports)
+    invisible()
+}
+
+.getRequiredPackages2 <- function(pkgInfo, quietly = FALSE, lib.loc = NULL,
+                                  useImports = FALSE) {
+    .findVersion <- function(pkg, lib.loc) {
+        pfile <- system.file("Meta", "package.rds", package = pkg, lib.loc = lib.loc)
+        if (nzchar(pfile))
+            as.numeric_version(readRDS(pfile)$DESCRIPTION["Version"])
+    }
+    pkgs <- unique(names(pkgInfo$Depends))
+    pkgname <- pkgInfo$DESCRIPTION["Package"]
+    for (pkg in setdiff(pkgs, "base")) {
+        depends <- pkgInfo$Depends[names(pkgInfo$Depends) == pkg]
+        attached <- paste0("package:", pkg) %in% search()
+        current <- .findVersion(pkg, lib.loc)
+        if (is.null(current))
+            stop(
+                gettextf("package %s required by %s could not be found",
+                         sQuote(pkg), sQuote(pkgname)),
+                call. = FALSE, domain = NA
+            )
+        have_vers <- lengths(depends) > 1L
+        for (dep in depends[have_vers]) {
+            target <- as.numeric_version(dep$version)
+            sufficient <- do.call(dep$op, list(current, target))
+            if (!sufficient) {
+                if (is.null(lib.loc)) lib.loc <- .libPaths()
+                allV <- lapply(lib.loc, .findVersion, pkg = pkg)
+                versions <- do.call(c, allV[iV <- which(!vapply(allV, is.null, NA))])
+                sufficient <- vapply(versions, dep$op, logical(1L), target)
+                if (any(sufficient)) {
+                    warning(
+                        gettextf("version %s of %s masked by %s in %s",
+                                 versions[which(sufficient)[1L]], sQuote(pkg),
+                                 current, lib.loc[iV[!sufficient][1L]]),
+                        call. = FALSE, domain = NA
+                    )
+                }
+                msg <- if (attached)
+                    "package %s %s is loaded, but %s %s is required by %s"
+                else
+                    "package %s %s was found, but %s %s is required by %s"
+                stop(
+                    gettextf(msg, sQuote(pkg), current, dep$op, target, sQuote(pkgname)),
+                    call. = FALSE, domain = NA
+                )
+            }
+        }
+        if (!attached) {
+            if (!quietly)
+                packageStartupMessage(gettextf("Loading required package: %s", pkg), domain = NA)
+            library(pkg, character.only = TRUE, logical.return = TRUE,
+                    lib.loc = lib.loc, quietly = quietly) ||
+                stop(gettextf("package %s could not be loaded", sQuote(pkg)),
+                     call. = FALSE, domain = NA)
+        }
+    }
+    if (useImports) {
+        nss <- names(pkgInfo$Imports)
+        for (ns in nss) loadNamespace(ns, lib.loc)
+    }
+}
+
+.makeMessage <- function(..., domain = NULL, appendLF = FALSE) {
+    msg <- if (...length()) {
+        args <- lapply(list(...), as.character)
+        if (is.null(domain) || !is.na(domain))
+            args <- .Internal(gettext(domain, unlist(args), TRUE))
+        paste(args, collapse = "")
+    } else ""
+    if (appendLF) paste0(msg, "\n") else msg
+}
+
+.maskedMsg <- function(same, pkg, by) {
+    objs <- strwrap(paste(same, collapse = ", "), indent = 4L, exdent = 4L)
+    txt <- if (by) {
+        ngettext(
+            length(same),
+            "The following object is masked _by_ %s:",
+            "The following objects are masked _by_ %s:"
+        )
+    } else {
+        ngettext(
+            length(same),
+            "The following object is masked from %s:",
+            "The following objects are masked from %s:"
+        )
+    }
+    sprintf(paste0(txt, "\n\n%s\n"), pkg, paste(objs, collapse = "\n"))
+}
+
+.noGenerics <- TRUE
+
+.signalSimpleWarning <- function(msg, call) {
+    withRestarts({
+        .Internal(.signalCondition(simpleWarning(msg, call), msg, call))
+        .Internal(.dfltWarn(msg, call))
+    }, muffleWarning = function() NULL)
+}
+
+.sys.timezone <- NA_character_
+
+.tryResumeInterrupt <- function() {
+    r <- findRestart("resume")
+    if (!is.null(r)) invokeRestart(r)
+}

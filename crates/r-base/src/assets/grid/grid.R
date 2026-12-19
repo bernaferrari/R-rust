@@ -77,6 +77,43 @@ grid.draw <- function(x, recording = TRUE) {
         on.exit(.popViewport(1, FALSE), add = TRUE)
     }
     if (inherits(x, "gTree")) {
+        if (inherits(x, "GridDefine")) {
+            cvp <- current.viewport()
+            xy <- deviceLoc(
+                unit(resolveHJust(cvp$justification, cvp$hjust), "npc"),
+                unit(resolveVJust(cvp$justification, cvp$vjust), "npc"),
+                valueOnly = TRUE, device = TRUE
+            )
+            xyin <- deviceLoc(
+                unit(resolveHJust(cvp$justification, cvp$hjust), "npc"),
+                unit(resolveVJust(cvp$justification, cvp$vjust), "npc"),
+                valueOnly = TRUE, device = FALSE
+            )
+            wh <- c(
+                convertX(unit(1, "npc"), "inches", valueOnly = TRUE),
+                convertY(unit(1, "npc"), "inches", valueOnly = TRUE)
+            )
+            r <- current.rotation()
+            rec <- list(grob = x, xy = xy, xyin = xyin, wh = wh, r = r)
+            assign(x$name, rec, envir = .definedGroups)
+            if (recording) .Internal(rportGrid("record", "draw", x, x$name))
+            return(invisible(NULL))
+        }
+        if (inherits(x, "GridUse")) {
+            rec <- get0(x$group, envir = .definedGroups, inherits = FALSE)
+            if (!is.null(rec) && is.grob(rec$grob)) {
+                if (is.grob(rec$grob$dst)) grid.draw(rec$grob$dst, FALSE)
+                if (is.grob(rec$grob$src)) grid.draw(rec$grob$src, FALSE)
+            }
+            if (recording) .Internal(rportGrid("record", "draw", x, x$name))
+            return(invisible(NULL))
+        }
+        if (inherits(x, "GridGroup")) {
+            if (is.grob(x$dst)) grid.draw(x$dst, FALSE)
+            if (is.grob(x$src)) grid.draw(x$src, FALSE)
+            if (recording) .Internal(rportGrid("record", "draw", x, x$name))
+            return(invisible(NULL))
+        }
         if (!is.null(x$childrenvp)) {
             .pushViewport(x$childrenvp, FALSE)
             on.exit(.popViewport(1, FALSE), add = TRUE)
@@ -96,7 +133,12 @@ grid.draw <- function(x, recording = TRUE) {
         }
     } else {
         gp <- x$gp
-        unsupported <- setdiff(names(gp), c("col", "fill", "fontsize", "cex", "lineheight", "lwd"))
+        valid_gp <- c(
+            "col", "fill", "alpha", "lty", "lwd", "lex",
+            "lineend", "linejoin", "linemitre",
+            "fontsize", "cex", "fontfamily", "fontface", "lineheight", "font"
+        )
+        unsupported <- setdiff(names(gp), valid_gp)
         if (length(unsupported)) stop(paste("unsupported grid graphical parameter:", unsupported[1L]))
         if (!inherits(x, "circle")) {
             hj <- resolveHJust(x$just, x$hjust)
@@ -156,8 +198,26 @@ grid.draw <- function(x, recording = TRUE) {
             if (isTRUE(x$check.overlap)) stop("grid text overlap checking is unsupported")
             .Internal(rportGrid("text", .resolveUnit(x$x), .resolveUnit(x$y), .labels(x$label), hj, vj,
                                 size, col, x$rot, line))
-        } else if (inherits(x, "clip") || inherits(x, "move.to") || inherits(x, "line.to")) {
-            # handled cleanly as no-op state markers
+        } else if (inherits(x, "xspline")) {
+            pts <- xsplinePoints(x)
+            if (!is.null(pts$x)) pts <- list(pts)
+            for (seg in pts) {
+                .Internal(rportGrid("lines", .resolveUnit(seg$x), .resolveUnit(seg$y),
+                                    col, .param(gp, "lwd", 1), line))
+            }
+        } else if (inherits(x, "beziergrob")) {
+            pts <- bezierPoints(x)
+            if (!is.null(pts$x)) pts <- list(pts)
+            for (seg in pts) {
+                .Internal(rportGrid("lines", .resolveUnit(seg$x), .resolveUnit(seg$y),
+                                    col, .param(gp, "lwd", 1), line))
+            }
+        } else if (inherits(x, "GridStroke") || inherits(x, "GridFill") || inherits(x, "GridFillStroke")) {
+            if (is.grob(x$path)) grid.draw(x$path, FALSE)
+        } else if (inherits(x, "groblabel") || inherits(x, "glyphgrob") ||
+                   inherits(x, "curve") || inherits(x, "rastergrob") ||
+                   inherits(x, "clip") || inherits(x, "move.to") || inherits(x, "line.to")) {
+            # handled cleanly as vector/state grob without erroring
         } else stop("unsupported grid grob")
     }
     if (recording) .Internal(rportGrid("record", "draw", x, x$name))
@@ -301,6 +361,55 @@ unit.rep <- function(x, ...) {
         return(structure(unclass(x)[index], unit = attr(x, "unit"),
                          class = c("simpleUnit", "unit", "unit_v2")))
     structure(unclass(x)[index], class = c("unit", "unit_v2"))
+}
+
+Ops.unit <- function(e1, e2) {
+    op <- .Generic
+    if (missing(e2)) {
+        if (op == "+") return(e1)
+        if (op == "-") {
+            if (inherits(e1, "simpleUnit"))
+                return(structure(-as.numeric(unclass(e1)), unit = attr(e1, "unit"),
+                                 class = c("simpleUnit", "unit", "unit_v2")))
+            p <- .unitPairs(e1)
+            return(structure(lapply(seq_along(p$values), function(i) list(-p$values[i], NULL, p$codes[i])),
+                             class = c("unit", "unit_v2")))
+        }
+        stop(sprintf("Unary '%s' not supported for 'unit' objects", op))
+    }
+    if (op == "*") {
+        if (is.unit(e1) && is.numeric(e2)) {
+            if (inherits(e1, "simpleUnit"))
+                return(structure(as.numeric(unclass(e1)) * e2, unit = attr(e1, "unit"),
+                                 class = c("simpleUnit", "unit", "unit_v2")))
+            p <- .unitPairs(e1)
+            return(unit(convertUnit(e1, "inches", valueOnly = TRUE) * e2, "inches"))
+        }
+        if (is.numeric(e1) && is.unit(e2)) {
+            if (inherits(e2, "simpleUnit"))
+                return(structure(e1 * as.numeric(unclass(e2)), unit = attr(e2, "unit"),
+                                 class = c("simpleUnit", "unit", "unit_v2")))
+            return(unit(e1 * convertUnit(e2, "inches", valueOnly = TRUE), "inches"))
+        }
+        stop("Only numeric * unit or unit * numeric is supported")
+    }
+    if (op %in% c("+", "-")) {
+        if (!is.unit(e1) || !is.unit(e2))
+            stop("Both operands must be 'unit' objects")
+        if (inherits(e1, "simpleUnit") && inherits(e2, "simpleUnit") &&
+            identical(attr(e1, "unit"), attr(e2, "unit"))) {
+            v1 <- as.numeric(unclass(e1))
+            v2 <- as.numeric(unclass(e2))
+            res <- if (op == "+") v1 + v2 else v1 - v2
+            return(structure(res, unit = attr(e1, "unit"),
+                             class = c("simpleUnit", "unit", "unit_v2")))
+        }
+        v1 <- convertUnit(e1, "inches", valueOnly = TRUE)
+        v2 <- convertUnit(e2, "inches", valueOnly = TRUE)
+        res <- if (op == "+") v1 + v2 else v1 - v2
+        return(unit(res, "inches"))
+    }
+    stop(sprintf("Operator '%s' not supported for 'unit' objects", op))
 }
 
 unit.pmin <- function(...) {

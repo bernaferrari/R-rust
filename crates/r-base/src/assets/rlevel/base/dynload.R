@@ -112,3 +112,15 @@ getDLLRegisteredRoutines.DLLInfo <- function(dll, addNames = TRUE)
 
 `$.DLLInfo` <- function(x, name)
     getNativeSymbolInfo(as.character(name), PACKAGE = x)
+
+.dynLibs <- local({
+    .Dyn.libs <- structure(list(), class = "DLLInfoList")
+    function(new) {
+        if (!missing(new)) {
+            class(new) <- "DLLInfoList"
+            .Dyn.libs <<- new
+        } else {
+            .Dyn.libs
+        }
+    }
+})

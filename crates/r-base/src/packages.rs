@@ -1429,6 +1429,127 @@ fn populate_base_rlevel_s3_methods(heap: &mut Heap, interner: &mut SymbolInterne
             let _ = env::define(heap, table, sym, binding.value);
         }
     }
+    populate_base_s3_methods_matrix(heap, interner, base, home, table);
+}
+
+fn split_s3_method_name(name: &str) -> Option<(&str, &str)> {
+    const MULTI_DOT_GENERICS: &[&str] = &[
+        "all.equal",
+        "as.Date",
+        "as.POSIXct",
+        "as.POSIXlt",
+        "as.character",
+        "as.complex",
+        "as.data.frame",
+        "as.difftime",
+        "as.double",
+        "as.environment",
+        "as.expression",
+        "as.factor",
+        "as.function",
+        "as.integer",
+        "as.list",
+        "as.logical",
+        "as.matrix",
+        "as.numeric",
+        "as.ordered",
+        "as.qr",
+        "as.raw",
+        "as.single",
+        "as.table",
+        "as.vector",
+        "format.info",
+        "is.finite",
+        "is.infinite",
+        "is.na",
+        "is.na<-",
+        "is.nan",
+        "is.numeric",
+        "row.names",
+        "row.names<-",
+        "seq.int",
+        "sys.status",
+    ];
+    for generic in MULTI_DOT_GENERICS {
+        if let Some(rest) = name.strip_prefix(generic)
+            && let Some(cls) = rest.strip_prefix('.')
+            && !cls.is_empty()
+        {
+            return Some((generic, cls));
+        }
+    }
+    let idx = name.find('.')?;
+    let (generic, rest) = name.split_at(idx);
+    let cls = &rest[1..];
+    if generic.is_empty() || cls.is_empty() {
+        return None;
+    }
+    Some((generic, cls))
+}
+
+fn populate_base_s3_methods_matrix(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+    home: ValueId,
+    table: ValueId,
+) {
+    let mut rows: Vec<(String, String)> = env::frame_symbols(heap, table)
+        .into_iter()
+        .filter_map(|sym| {
+            let name = interner.symbol_name(sym);
+            let (g, c) = split_s3_method_name(name)?;
+            Some((g.to_owned(), c.to_owned()))
+        })
+        .collect();
+    rows.sort();
+    rows.dedup();
+    let nrows = rows.len();
+    let mut cells = Vec::with_capacity(nrows * 2);
+    for (g, _) in &rows {
+        cells.push(interner.intern_string(g));
+    }
+    for (_, c) in &rows {
+        cells.push(interner.intern_string(c));
+    }
+    let roots = heap.eval.eval_roots.frame();
+    let mat = roots.protect(heap.alloc(RObject::String(cells)));
+    let dim_val = roots.protect(heap.alloc(RObject::Integer(vec![nrows as i32, 2])));
+    let col_names = roots.protect(heap.alloc(RObject::String(vec![
+        interner.intern_string("generic"),
+        interner.intern_string("class"),
+    ])));
+    let dimnames_val = roots.protect(heap.alloc(RObject::List(vec![ValueId::NIL, col_names])));
+    let dimnames_sym = interner.intern_symbol("dimnames");
+    let dimnames_tag = roots.protect(heap.alloc(RObject::Symbol {
+        name: dimnames_sym,
+        value: ValueId::UNBOUND,
+        internal: ValueId::NIL,
+    }));
+    let tail = roots.protect(heap.alloc(RObject::Pairlist {
+        car: dimnames_val,
+        cdr: ValueId::NIL,
+        tag: dimnames_tag,
+    }));
+    let dim_sym = interner.intern_symbol("dim");
+    let dim_tag = roots.protect(heap.alloc(RObject::Symbol {
+        name: dim_sym,
+        value: ValueId::UNBOUND,
+        internal: ValueId::NIL,
+    }));
+    let chain = heap.alloc(RObject::Pairlist {
+        car: dim_val,
+        cdr: tail,
+        tag: dim_tag,
+    });
+    if let Some(slot) = heap.get_mut(mat) {
+        slot.attrib = chain;
+    }
+    let table_sym = interner.intern_symbol(".S3_methods_table");
+    let _ = env::define(heap, base, table_sym, mat);
+    if home != base {
+        let _ = env::define(heap, home, table_sym, mat);
+    }
 }
 
 /// Re-apply baked S3 registration after bootstrap's compatibility fragments
@@ -1635,6 +1756,7 @@ pub(crate) fn load_grid_namespace(
         include_str!("assets/grid/shapes.R"),
         include_str!("assets/grid/trees.R"),
         include_str!("assets/grid/viewports.R"),
+        include_str!("assets/grid/compositing.R"),
     ] {
         let expressions = r_core::parser::parse_native_expressions(source, heap, interner)
             .map_err(|err| EvalError::Condition(format!("parsing grid: {err}")))?;
@@ -1690,7 +1812,6 @@ pub(crate) fn load_grid_namespace(
         "gList",
         "gTree",
         "grobTree",
-        "gTree",
         "gPath",
         "getGrob",
         "editGrob",
@@ -1861,6 +1982,51 @@ pub(crate) fn load_grid_namespace(
         "valid.just",
         "resolveHJust",
         "resolveVJust",
+        // Compositing, gradients, patterns, masks, paths, transforms, glyphs, curves, and demos
+        "as.mask",
+        "as.path",
+        "linearGradient",
+        "radialGradient",
+        "pattern",
+        "strokeGrob",
+        "grid.stroke",
+        "fillGrob",
+        "grid.fill",
+        "fillStrokeGrob",
+        "grid.fillStroke",
+        "groupGrob",
+        "grid.group",
+        "defineGrob",
+        "grid.define",
+        "useGrob",
+        "grid.use",
+        "groupTranslate",
+        "groupScale",
+        "groupRotate",
+        "groupShear",
+        "groupFlip",
+        "defnTranslate",
+        "defnScale",
+        "defnRotate",
+        "useTranslate",
+        "useScale",
+        "useRotate",
+        "viewportTranslate",
+        "viewportScale",
+        "viewportRotate",
+        "viewportTransform",
+        "glyphGrob",
+        "grid.glyph",
+        "bezierPoints",
+        "xsplinePoints",
+        "grid.cap",
+        "grid.locator",
+        "showGrob",
+        "grid.strip",
+        "grid.panel",
+        "grid.multipanel",
+        "grid.plot.and.legend",
+        "layout.torture",
     ] {
         let sym = interner.intern_symbol(name);
         if env::lookup_in_frame(heap, ns, sym).is_none() {
@@ -1870,6 +2036,48 @@ pub(crate) fn load_grid_namespace(
         env::define(heap, exports, sym, target)
             .map_err(|err| EvalError::Condition(format!("loading grid namespace: {err:?}")))?;
     }
+    let s3_table = roots.protect(env::new_environment(heap, ValueId::EMPTY_ENV));
+    for method in [
+        "Ops.unit",
+        "[.unit",
+        "as.character.unit",
+        "print.unit",
+        "print.gpar",
+        "fillGrob.grob",
+        "fillGrob.GridPath",
+        "strokeGrob.grob",
+        "strokeGrob.GridPath",
+        "fillStrokeGrob.grob",
+        "fillStrokeGrob.GridPath",
+        "labelGrob.grob",
+        "labelGrob.gTree",
+        "drawDetails.grob",
+        "preDrawDetails.grob",
+        "postDrawDetails.grob",
+        "validDetails.grob",
+        "widthDetails.grob",
+        "heightDetails.grob",
+        "ascentDetails.grob",
+        "descentDetails.grob",
+        "xDetails.grob",
+        "yDetails.grob",
+        "makeContent.grob",
+        "makeContext.grob",
+        "depth.viewport",
+        "depth.vpPath",
+        "depth.vpList",
+        "depth.vpStack",
+        "depth.vpTree",
+        "explode.character",
+        "explode.path",
+    ] {
+        let sym = interner.intern_symbol(method);
+        if let Some(binding) = env::lookup_in_frame(heap, ns, sym) {
+            let _ = env::define(heap, s3_table, sym, binding.value);
+        }
+    }
+    let s3_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let _ = env::define(heap, ns, s3_sym, s3_table);
     for frame in [exports, ns] {
         env::lock_all_bindings(heap, frame)
             .map_err(|err| EvalError::Condition(format!("loading grid namespace: {err:?}")))?;
