@@ -30,7 +30,10 @@ test("focused editor runs R and gallery opens its chosen recipe", async ({
   await page.goto("/examples/")
   await expect(page.locator(".example-card")).toHaveCount(18)
   await page
-    .getByRole("button", { name: "Try Let R do the algebra", exact: true })
+    .getByRole("button", {
+      name: "Try this example: Let R do the algebra",
+      exact: true,
+    })
     .click()
   await expect(page).toHaveURL(/\/editor\/\?example=matrix/)
   await expect(page.locator(".console-output")).toContainText("Solution:", {

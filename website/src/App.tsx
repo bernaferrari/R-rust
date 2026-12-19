@@ -171,8 +171,11 @@ function Gallery({
               <span className="example-category">{e.category}</span>
               <CardHeading>{e.title}</CardHeading>
               <p>{e.description}</p>
-              <button onClick={() => onSelect(e)} aria-label={`Try ${e.title}`}>
-                Try this example <ArrowUpRight size={17} />
+              <button
+                onClick={() => onSelect(e)}
+                aria-label={`Try this example: ${e.title}`}
+              >
+                Try this example <ArrowUpRight size={17} aria-hidden="true" />
               </button>
             </div>
           </article>
@@ -344,13 +347,14 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
         Skip to content
       </a>
       <header className="site-header">
-        <a href={pageHref("home")} className="wordmark" aria-label="Rove home">
-          <span className="brand-mark">
+        <a href={pageHref("home")} className="wordmark">
+          <span className="brand-mark" aria-hidden="true">
             R<span>↗</span>
           </span>
           <span>
             rove<span className="wordmark-dot">.</span>
           </span>
+          <span className="sr-only"> home</span>
         </a>
         <NavigationMenu
           aria-label="Main navigation"

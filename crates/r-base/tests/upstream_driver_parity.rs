@@ -68,9 +68,13 @@ stopifnot(
 
 #[test]
 fn cbind_dataframe_recall_xtabs_citation_and_deparse_rd() {
-    Session::new()
-        .eval_script(
-            r#"
+    // Nested tools::parse_Rd(\Sexpr{...}) reaches ~1.8 MiB before the debug
+    // evaluator's unwind reserve on a 2 MiB default worker thread. Give this
+    // fixture the configured debug stack without changing any eval limits.
+    let run = || {
+        Session::new()
+            .eval_script(
+                r#"
 # 1. cbind(data.frame, matrix) delegates to base::cbind.data.frame
 df <- data.frame(a = 1:3)
 m <- matrix(11:16, 3, 2, dimnames = list(NULL, c("x", "y")))
@@ -108,8 +112,19 @@ stopifnot(identical(attr(sexpr, "dynamicFlag"), 10L))
 dep <- paste(as.character(rd), collapse = "")
 stopifnot(is.character(dep), grepl("\\\\Sexpr\\{1\\+1\\}", dep))
 "#,
-        )
-        .unwrap();
+            )
+            .unwrap();
+    };
+    if cfg!(debug_assertions) {
+        std::thread::Builder::new()
+            .stack_size(r_core::eval::DEFAULT_EVAL_STACK_BUDGET)
+            .spawn(run)
+            .unwrap()
+            .join()
+            .unwrap();
+    } else {
+        run();
+    }
 }
 
 #[test]

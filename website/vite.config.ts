@@ -13,5 +13,6 @@ export default defineConfig({
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
     },
+    dedupe: ["@codemirror/state", "@codemirror/view", "@codemirror/language"],
   },
 })
