@@ -131,7 +131,9 @@ function(file, fields = NULL, all = FALSE, keep.white = NULL)
     vals <- mapply(function(from, to) paste(lines[from:to],
                                             collapse = "\n"),
                    c(1L, pos[-length(pos)] + 1L), pos)
+    Encoding(vals) <- "UTF-8"
     vals <- .enc2utf8_sub(vals)
+    Encoding(tags) <- "UTF-8"
     tags <- .enc2utf8_sub(tags)
     vals[fold] <- trimws(vals[fold])
 

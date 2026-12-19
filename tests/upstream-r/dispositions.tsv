@@ -68,8 +68,8 @@ reg-tests-1a.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on host .li
 reg-tests-1b.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on host wall-clock timestamp, <pointer: 0x...>, and gc() cell counts
 reg-tests-1c.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on random tempfile() path and duplicate parse warning output
 reg-tests-1d.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on .Internal(inspect) format, <environment: 0x...>, and builtin-library path
-reg-tests-1e.R	skip	rport-2gpp.5	requires broad parser, evaluator, ALTREP, and long-vector regression parity
-reg-tests-2.R	skip	rport-2gpp.5	requires broad long-tail base runtime regression parity
+reg-tests-1e.R	skip	rport-2gpp.5	passes remaining checks except fisher.test INT_MAX hash overflow, in-place address(x) reuse, and tools:::checkAPI() URL fetch
+reg-tests-2.R	xfail	rport-2gpp.5	exits 0; differs only on R-devel BTPE, predecoded stats4 onLoad, non-interactive browser/debug, bytecode/env pointers, and elapsed time
 reg-tests-3.R	pass	-	-
 reg-translation.R	skip	rport-2gpp.4	requires gettext catalogs and deterministic locale translation behavior
 reg-win.R	skip	rport-2gpp.4	requires a Windows execution matrix and Windows host interfaces
