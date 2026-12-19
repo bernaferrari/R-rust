@@ -1,4 +1,4 @@
-"""Exercise release verification without a Rust or Android build."""
+"""Exercise release verification without a Rust build."""
 
 import os
 from pathlib import Path
@@ -27,18 +27,13 @@ class ReleaseBundleTests(unittest.TestCase):
         for filename in (
             "README.md", "CHANGELOG.md", "NOTICE.md", "LICENSE", "COPYING",
             "oracle/r-oracle.json", "crates/r-graphics-engine/assets/DejaVu-LICENSE.txt",
-            "docs/android-embedding-api.md", "docs/license-provenance.md",
+            "docs/license-provenance.md",
             "docs/loess-and-portable-graphics.md", "docs/conformance.md",
             "docs/performance.md", "docs/release-gate.md", "docs/release-packaging.md",
             "docs/safe-api-audit.md", "docs/upstream-port-map.md", "docs/upstream-port-map.tsv",
-            "target/aarch64-linux-android/release/libr_uniffi.so",
         ):
             self.write(filename, "fixture\n")
 
-        self.stub("android_artifact_size.sh", """
-            echo '{}' > "$2/android-artifact-size.json"
-            echo 'Android size report' > "$2/android-artifact-size.md"
-        """)
         self.stub("generate_uniffi_bindings.sh", """
             mkdir -p "$2/kotlin/com/rport/uniffi"
             case "$BINDINGS" in
@@ -62,7 +57,7 @@ class ReleaseBundleTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", self.script, *args],
             cwd=self.root,
-            env=dict(os.environ, BINDINGS=bindings, ANDROID_TARGET="aarch64-linux-android"),
+            env=dict(os.environ, BINDINGS=bindings),
             capture_output=True,
             text=True,
             timeout=20,

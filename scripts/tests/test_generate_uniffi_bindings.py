@@ -26,9 +26,6 @@ class BindingOutputTests(unittest.TestCase):
         self.output.mkdir()
         self.sentinel = self.output / "caller data"
         self.sentinel.write_bytes(b"keep me\n")
-        self.checked = self.root / "apps/workbench/app/generated/kotlin/example.kt"
-        self.checked.parent.mkdir(parents=True)
-        self.checked.write_text("package example\n")
         (self.root / "Cargo.lock").write_text('name = "uniffi"\nversion = "1.2.3"\n')
         (scripts / "conformance_cargo_artifact.py").write_text('print("fixture.so")\n')
         cargo = scripts / "cargo_dev.sh"
@@ -40,16 +37,23 @@ set -eu
 if [ "$1" = --version ]; then echo 'uniffi-bindgen 1.2.3'; exit 0; fi
 while [ "$1" != --out-dir ]; do shift; done
 mkdir -p "$2"
-echo 'package example' > "$2/example.kt"
+if [ "${EMPTY_BINDING:-0}" = "1" ]; then
+    : > "$2/example.kt"
+else
+    echo 'package example' > "$2/example.kt"
+fi
 """)
         bindgen.chmod(0o755)
 
-    def invoke(self, *args):
+    def invoke(self, *args, extra_env=None):
+        env = dict(os.environ, TMPDIR=str(self.temp),
+                   PATH=str(self.script.parent) + os.pathsep + os.environ["PATH"])
+        if extra_env:
+            env.update(extra_env)
         result = subprocess.run(
             ["bash", self.script, *args],
             cwd=self.root,
-            env=dict(os.environ, TMPDIR=str(self.temp),
-                     PATH=str(self.script.parent) + os.pathsep + os.environ["PATH"]),
+            env=env,
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(self.sentinel.read_bytes(), b"keep me\n")
@@ -76,13 +80,11 @@ echo 'package example' > "$2/example.kt"
     def test_explicit_generation_preserves_output(self):
         result = self.invoke("--out-dir", self.output)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.output / "kotlin/example.kt").read_bytes(), self.checked.read_bytes())
+        self.assertEqual((self.output / "kotlin/example.kt").read_text(), "package example\n")
 
-    def test_check_cleans_up_on_match_and_mismatch_without_rewriting_source(self):
+    def test_check_cleans_up_on_valid_and_empty_output(self):
         result = self.invoke("--check")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.checked.write_text("stale\n")
-        result = self.invoke("--check")
+        result = self.invoke("--check", extra_env={"EMPTY_BINDING": "1"})
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("bindings are stale", result.stderr)
-        self.assertEqual(self.checked.read_text(), "stale\n")
+        self.assertIn("missing or empty", result.stderr)

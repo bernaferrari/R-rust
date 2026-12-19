@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Authenticate packaged upstream R inputs and licenses
         run: python3 scripts/validate_embedded_r_sources.py
       - name: Check missing, changed and unreferenced input rejection
@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -45,7 +45,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Verify piped input, output, and error recovery
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -76,19 +76,13 @@ jobs:
       - name: Check app-facing safe API policy
         run: bash scripts/audit_safe_api.sh
 
-      - name: Check Android mutable-global declarations
-        run: bash scripts/check_android_globals.sh
-
-      - name: Test mutable-global scanner behavior
-        run: bash scripts/test_android_global_scanner.sh
-
       - name: Reject empty bindings and inconsistent release manifests
         run: python3 -m unittest scripts.tests.test_package_release_artifacts scripts.tests.test_generate_uniffi_bindings
 
       - name: Read pinned GNU source revision
         id: upstream
         run: echo "commit=$(jq -er .source.commit oracle/r-oracle.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: wch/r-source
           ref: ${{ steps.upstream.outputs.commit }}
@@ -97,36 +91,12 @@ jobs:
       - name: Validate Rust port map against the pinned source
         run: scripts/check_upstream_port_map.sh
 
-  android-package:
-    name: Android ARM64 workbench APK
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      NDK_VERSION: "29.0.14206865"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Android build dependencies
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;$NDK_VERSION"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          scripts/cargo_dev.sh install cargo-ndk --version 4.1.2 --locked
-      - name: Verify the APK includes the Rust runtime
-        run: bash scripts/android_package_smoke.sh --check
-
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -154,7 +124,7 @@ jobs:
       # Keep source locations without duplicating full debug info in each binary.
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -176,7 +146,7 @@ jobs:
 
       - name: Upload workspace process evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: workspace-debug-${{ matrix.shard }}
           path: ${{ runner.temp }}/workspace-debug-${{ matrix.shard }}
@@ -191,10 +161,10 @@ jobs:
     env:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Download every workspace producer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: workspace-debug-*
           path: target/workspace-debug-union
@@ -207,7 +177,7 @@ jobs:
           --directory target/workspace-debug-union
       - name: Upload complete workspace result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: workspace-debug-union
           path: target/workspace-debug-union/summary.json
@@ -218,7 +188,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -260,7 +230,7 @@ jobs:
 
       - name: Upload durable public package evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: public-package-checkpoint
           path: ${{ runner.temp }}/public-package-checkpoint
@@ -278,7 +248,7 @@ jobs:
     env:
       RPORT_CONFORMANCE_PROFILE: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -290,7 +260,7 @@ jobs:
           python3 -m unittest scripts/tests/test_validate_upstream_r_tests.py
 
       - name: Cache exact R oracle build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ steps.oracle.outputs.cache_dir }}
           key: ${{ runner.os }}-r-oracle-${{ steps.oracle.outputs.manifest_sha256 }}
@@ -321,7 +291,7 @@ jobs:
 
       - name: Upload exact-oracle conformance report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: exact-oracle-conformance-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/conformance-report
@@ -335,9 +305,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Download every shard report
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: exact-oracle-conformance-shard-*
           path: target/conformance-shards
@@ -351,7 +321,7 @@ jobs:
           --markdown target/conformance-union/summary.md
       - name: Upload full coverage result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: exact-oracle-conformance-union
           path: target/conformance-union
@@ -364,7 +334,7 @@ jobs:
     env:
       RPORT_CONFORMANCE_PROFILE: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -376,7 +346,7 @@ jobs:
           python3 -m unittest scripts/tests/test_validate_upstream_r_tests.py
 
       - name: Cache exact R oracle build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ steps.oracle.outputs.cache_dir }}
           key: ${{ runner.os }}-r-oracle-${{ steps.oracle.outputs.manifest_sha256 }}
@@ -412,7 +382,7 @@ jobs:
     env:
       RPORT_CONFORMANCE_PROFILE: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -424,7 +394,7 @@ jobs:
           python3 -m unittest scripts/tests/test_validate_upstream_r_tests.py
 
       - name: Cache exact R oracle build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ steps.oracle.outputs.cache_dir }}
           key: ${{ runner.os }}-r-oracle-${{ steps.oracle.outputs.manifest_sha256 }}
@@ -463,7 +433,7 @@ jobs:
           --shard-count "${{ matrix.count }}" --report "${{ runner.temp }}/upstream-r"
       - name: Upload durable upstream execution and engine evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: upstream-r-shard-${{ matrix.suite }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/upstream-r
@@ -476,9 +446,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Download every completed or partial upstream report
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: upstream-r-shard-*
           path: target/upstream-shards
@@ -492,7 +462,7 @@ jobs:
           --runtime-profile graphics --package-policy native
       - name: Upload complete or incomplete union result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: upstream-r-exact-union
           path: target/upstream-union
@@ -503,7 +473,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -512,13 +482,13 @@ jobs:
       - name: WASM toolchain check
         run: bash scripts/wasm_toolchain_check.sh
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
       - name: Install pinned Wasm unwind toolchain
         run: rustup toolchain install nightly-2026-08-25 --profile minimal --component rust-src --target wasm32-unknown-unknown
       - name: Install pinned wasm-pack
-        run: cargo install wasm-pack --version 0.15.0 --locked
+        run: cargo install wasm-pack --version 0.15.2 --locked
       - name: Execute Rust interpreter in Node
         run: bash scripts/wasm_m3_smoke.sh
       - name: Build optional WebGPU API with R unwind support
@@ -533,15 +503,15 @@ jobs:
     env:
       RPORT_WASM_PKG: ${{ github.workspace }}/apps/workbench/webApp/build/generated/rustRuntimeResources/rust-runtime
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -550,7 +520,7 @@ jobs:
       - name: Install pinned Wasm unwind toolchain
         run: rustup toolchain install nightly-2026-08-25 --profile minimal --component rust-src --target wasm32-unknown-unknown
       - name: Install pinned wasm-pack
-        run: cargo install wasm-pack --version 0.15.0 --locked
+        run: cargo install wasm-pack --version 0.15.2 --locked
 
       - name: Install pinned Yarn classic
         run: npm install --global yarn@1.22.22
@@ -568,7 +538,7 @@ jobs:
           npm ci --prefix tests/browser
           npm exec --prefix tests/browser -- playwright install --with-deps chromium
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 11.25.0
       - name: Install showcase dependencies
@@ -644,7 +614,7 @@ jobs:
           fi
       - name: Preserve showcase command and browser evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: showcase-validation
           path: |
@@ -652,7 +622,7 @@ jobs:
             website/test-results
           if-no-files-found: warn
       - name: Upload static showcase
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rove-website
           path: website/dist

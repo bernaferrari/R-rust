@@ -5,15 +5,14 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT_DIR="$ROOT_DIR/target/performance"
 ITERATIONS=100
 CHECK=0
-RUN_ANDROID_SIZE=1
 RUN_STOCK_R=1
 
 usage() {
     cat <<'USAGE'
 Usage: scripts/performance_report.sh [OPTIONS]
 
-Runs runtime performance measurements (stock GNU R comparison, Android
-artifact size) and writes Markdown/JSON artifacts under target/performance.
+Runs runtime performance measurements (stock GNU R comparison) and writes
+Markdown/JSON artifacts under target/performance.
 
 Options:
   --iterations N        Iterations per runtime and case in the stock GNU R
@@ -21,7 +20,6 @@ Options:
   --quick               Use 10 iterations for a fast local regression check.
   --output-dir DIR      Write report artifacts to DIR.
   --check               Enforce loose thresholds for obvious regressions.
-  --skip-android-size   Skip Android release shared-library size measurement.
   --skip-stock-r        Skip stock GNU R versus Rust comparison.
   -h, --help            Show this help.
 USAGE
@@ -43,10 +41,6 @@ while (($# > 0)); do
             ;;
         --check)
             CHECK=1
-            shift
-            ;;
-        --skip-android-size)
-            RUN_ANDROID_SIZE=0
             shift
             ;;
         --skip-stock-r)
@@ -81,20 +75,8 @@ if [[ "$RUN_STOCK_R" -eq 1 ]]; then
     scripts/compare_stock_r_performance.sh "${stock_args[@]}"
 fi
 
-if [[ "$RUN_ANDROID_SIZE" -eq 1 ]]; then
-    size_args=(--output-dir "$OUTPUT_DIR")
-    if [[ "$CHECK" -eq 1 ]]; then
-        size_args+=(--check)
-    fi
-    scripts/android_artifact_size.sh "${size_args[@]}"
-fi
-
 echo
 echo "Performance report artifacts:"
-if [[ "$RUN_ANDROID_SIZE" -eq 1 ]]; then
-    echo "  $OUTPUT_DIR/android-artifact-size.md"
-    echo "  $OUTPUT_DIR/android-artifact-size.json"
-fi
 if [[ "$RUN_STOCK_R" -eq 1 ]]; then
     echo "  $OUTPUT_DIR/stock-r/stock-r-performance-summary.md"
     echo "  $OUTPUT_DIR/stock-r/stock-r-performance-summary.json"

@@ -7,7 +7,6 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 OUT_DIR="$TARGET_DIR/bindings"
 CHECK_ONLY=0
 LANGUAGE="kotlin"
-CHECKED_IN_DIR="$ROOT_DIR/apps/workbench/app/generated"
 EXPLICIT_OUTPUT=0
 
 while [[ $# -gt 0 ]]; do
@@ -109,12 +108,11 @@ while IFS= read -r -d '' generated_file; do
 done < <(find "$OUT_DIR/$LANGUAGE" -type f -print0)
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-    if ! diff -ru "$CHECKED_IN_DIR/$LANGUAGE" "$OUT_DIR/$LANGUAGE"; then
-        echo "Error: checked-in $LANGUAGE UniFFI bindings are stale" >&2
-        echo "Run scripts/generate_uniffi_bindings.sh --out-dir $CHECKED_IN_DIR" >&2
+    if ! find "$OUT_DIR/$LANGUAGE" -type f -size +0c | grep -q .; then
+        echo "Error: generated $LANGUAGE UniFFI bindings are missing or empty" >&2
         exit 1
     fi
-    echo "Checked-in $LANGUAGE bindings are current."
+    echo "Generated $LANGUAGE UniFFI bindings verified."
 fi
 
 echo "Done."

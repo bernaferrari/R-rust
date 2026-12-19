@@ -11,7 +11,7 @@ Usage: scripts/package_release_artifacts.sh [OPTIONS]
        scripts/package_release_artifacts.sh --verify BUNDLE_DIR
 
 Builds a local release artifact bundle with docs, Kotlin UniFFI bindings,
-Android shared library, size reports, and checksums.
+and checksums.
 
 Options:
   --output-dir DIR  Write release bundles under DIR.
@@ -39,18 +39,16 @@ verify_bundle() (
         echo "Unexpected release artifact type: $unusual" >&2
         exit 1
     fi
-    # Require the binding consumed by the Android app. An empty directory,
+    # Require the generated UniFFI binding. An empty directory,
     # an unrelated Kotlin source, or an empty generated file must all fail.
     local required=(
         README.md CHANGELOG.md NOTICE.md LICENSE COPYING
-        docs/android-embedding-api.md docs/license-provenance.md
+        docs/license-provenance.md
         docs/loess-and-portable-graphics.md docs/conformance.md
         docs/performance.md docs/release-gate.md docs/release-packaging.md
         docs/safe-api-audit.md docs/upstream-port-map.md docs/upstream-port-map.tsv
         docs/licenses/DejaVu-LICENSE.txt oracle/r-oracle.json
         bindings/kotlin/com/rport/uniffi/rport.kt
-        android/jniLibs/arm64-v8a/libr_uniffi.so
-        reports/android-artifact-size.json reports/android-artifact-size.md
         manifest.txt manifest.sha256
     )
     for path in "${required[@]}"; do
@@ -125,25 +123,14 @@ rm -rf "$HOST_TARGET_DIR"
 mkdir -p \
     "$BUNDLE_DIR/docs/licenses" \
     "$BUNDLE_DIR/oracle" \
-    "$BUNDLE_DIR/bindings" \
-    "$BUNDLE_DIR/android/jniLibs/arm64-v8a" \
-    "$BUNDLE_DIR/reports"
+    "$BUNDLE_DIR/bindings"
 
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" scripts/generate_uniffi_bindings.sh --out-dir "$BUNDLE_DIR/bindings"
 rm -rf "$HOST_TARGET_DIR"
-scripts/android_artifact_size.sh --output-dir "$BUNDLE_DIR/reports" --check
-
-android_so="$ROOT_DIR/target/${ANDROID_TARGET:-aarch64-linux-android}/release/libr_uniffi.so"
-if [[ ! -f "$android_so" ]]; then
-    echo "Missing Android shared library after build: $android_so" >&2
-    exit 1
-fi
-cp -f "$android_so" "$BUNDLE_DIR/android/jniLibs/arm64-v8a/libr_uniffi.so"
 
 cp -f README.md CHANGELOG.md NOTICE.md LICENSE COPYING "$BUNDLE_DIR/"
 cp -f oracle/r-oracle.json "$BUNDLE_DIR/oracle/"
 cp -f \
-    docs/android-embedding-api.md \
     docs/license-provenance.md \
     docs/loess-and-portable-graphics.md \
     docs/conformance.md \
@@ -162,7 +149,6 @@ cp -f \
     echo "rport $version"
     echo
     echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "Android target: ${ANDROID_TARGET:-aarch64-linux-android}"
     echo
     (cd -- "$BUNDLE_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
 } > "$BUNDLE_DIR/manifest.txt"

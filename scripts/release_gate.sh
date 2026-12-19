@@ -6,11 +6,8 @@ REPORT_DIR="$ROOT_DIR/target/release-gate/conformance"
 UPSTREAM_REPORT_DIR="$ROOT_DIR/target/release-gate/upstream-core-slices"
 PERFORMANCE_REPORT_DIR="$ROOT_DIR/target/release-gate/performance"
 PACKAGE_CORPUS_REPORT_DIR="$ROOT_DIR/target/release-gate/pure-r-package-corpus"
-ANDROID_ARTIFACT_REPORT_DIR="$ROOT_DIR/target/release-gate/android-artifacts"
 FULL=0
-RUN_ANDROID=1
 RUN_WASM=1
-RUN_ANDROID_PACKAGE=0
 RUN_UNIFFI_BINDINGS=0
 RUN_DESKTOP_SMOKE=0
 RUN_STRICT_CLIPPY=1
@@ -22,9 +19,7 @@ Usage: scripts/release_gate.sh [OPTIONS]
 Runs the local release-candidate gate:
   - rustfmt check
   - targeted Rust tests for r-runtime and r-uniffi
-  - Android mutable-global scan and aarch64 cargo check
   - wasm32-unknown-unknown cargo check for supported pure Rust crates
-  - Android artifact size checks
   - C R vs Rust conformance report
   - curated upstream GNU R evaluator/arithmetic slices
   - generated artifact sanity checks
@@ -32,13 +27,9 @@ Runs the local release-candidate gate:
   - git whitespace check
 
 Options:
-  --full              Also run desktop host smoke, UniFFI binding generation,
-                      and Android Gradle packaging smoke.
-  --no-android        Skip Android SDK/NDK checks. This is for host-only
-                      development and is not a release gate.
+  --full              Also run desktop host smoke and UniFFI binding generation.
   --no-wasm           Skip wasm32-unknown-unknown checks. This is for focused
                       local debugging and is not a release gate.
-  --android-package   Run scripts/android_package_smoke.sh --check.
   --uniffi-bindings   Run scripts/generate_uniffi_bindings.sh --check.
   --desktop-smoke     Run scripts/desktop_host_smoke.sh.
   --strict-clippy     Run strict clippy. This is the default.
@@ -51,21 +42,12 @@ while (($# > 0)); do
     case "$1" in
         --full)
             FULL=1
-            RUN_ANDROID_PACKAGE=1
             RUN_UNIFFI_BINDINGS=1
             RUN_DESKTOP_SMOKE=1
             shift
             ;;
-        --no-android)
-            RUN_ANDROID=0
-            shift
-            ;;
         --no-wasm)
             RUN_WASM=0
-            shift
-            ;;
-        --android-package)
-            RUN_ANDROID_PACKAGE=1
             shift
             ;;
         --uniffi-bindings)
@@ -182,20 +164,6 @@ section "Rust tests"
 run_cargo test -p r-runtime -- --test-threads=1
 run_cargo test -p r-uniffi -- --test-threads=1
 
-if [[ "$RUN_ANDROID" -eq 1 ]]; then
-    section "Android toolchain and mutable globals"
-    run scripts/android_toolchain_check.sh
-
-    section "Android artifact size"
-    run scripts/android_artifact_size.sh --check --output-dir "$ANDROID_ARTIFACT_REPORT_DIR"
-else
-    section "Android toolchain and mutable globals"
-    echo "Skipped by --no-android. Do not use this mode for release signoff."
-
-    section "Android artifact size"
-    echo "Skipped by --no-android. Do not use this mode for release signoff."
-fi
-
 if [[ "$RUN_WASM" -eq 1 ]]; then
     section "WASM toolchain"
     run scripts/wasm_toolchain_check.sh
@@ -225,9 +193,6 @@ run scripts/compare_stock_r_performance.sh --quick --check --strict --output-dir
 section "Pure-R package corpus"
 run scripts/pure_r_package_corpus.sh --check --report "$PACKAGE_CORPUS_REPORT_DIR"
 
-section "Android host showcase through UniFFI"
-run scripts/android_showcase_artifacts.sh --check
-
 section "Public safe API audit"
 run scripts/audit_safe_api.sh
 
@@ -244,15 +209,9 @@ if [[ "$RUN_UNIFFI_BINDINGS" -eq 1 ]]; then
     run scripts/generate_uniffi_bindings.sh --check
 fi
 
-if [[ "$RUN_ANDROID_PACKAGE" -eq 1 ]]; then
-    section "Android package smoke"
-    run scripts/android_package_smoke.sh --check
-fi
-
 section "Git whitespace"
 run git diff --check
 
 echo
 echo "Release gate passed. Conformance report: $REPORT_DIR/summary.md"
 echo "Upstream slice report: $UPSTREAM_REPORT_DIR/summary.md"
-echo "Android artifact report: $ANDROID_ARTIFACT_REPORT_DIR/android-artifact-size.md"
