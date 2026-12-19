@@ -264,7 +264,7 @@ library <- function(package, help, pos = 2, lib.loc = NULL, character.only = FAL
     }
     if (isNamespaceLoaded("methods") && pkg != "methods" && attached %in% search()) {
         env <- as.environment(attached)
-        tryCatch(methods::cacheMetaData(env, TRUE, searchWhere = env), error = function(e) NULL)
+        tryCatch(methods::cacheMetaData(asNamespace(pkg), TRUE, searchWhere = env), error = function(e) NULL)
     }
     if (logical.return) TRUE else invisible(res)
 }

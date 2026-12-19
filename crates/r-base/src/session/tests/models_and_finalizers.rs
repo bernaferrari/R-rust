@@ -480,6 +480,12 @@ for (id in c("A", "B")) {
 }
 loadNamespace("stats4")
 library("stats4")
+## library()/attachNamespace() cache S4 metadata from the package namespace so
+## stats4 show/summary methods dispatch automatically.
+mle_fit <- stats4::mle(function(mu = 0) -sum(dnorm(1:5, mu, log = TRUE)))
+mle_out <- capture.output(print(summary(mle_fit)))
+stopifnot(any(grepl("^Maximum likelihood estimation", mle_out)))
+stopifnot(any(grepl("^-2 log L:", mle_out)))
 detach("package:stats4")
 stopifnot(identical(hk_log, c(
     "onLoad stats4 A", "onLoad stats4 B",
@@ -498,6 +504,11 @@ stopifnot(identical(
     attr(terms(~x + f(FALSE) + f(0L) + f(0) + g(NA) + g(NA_integer_) + g(NA_real_)), "variables"),
     quote(list(x, f(FALSE), g(NA)))
 ))
+## as.data.frame() dispatches 1D and 3D+ arrays to as.data.frame.array.
+y3_arr <- array(1:40, dim = c(10, 2, 2), dimnames = list(NULL, letters[1:2], NULL))
+stopifnot(identical(names(as.data.frame(y3_arr)), c("a.1", "b.1", "a.2", "b.2")))
+y1_arr <- array(1:10, dim = 10)
+stopifnot(identical(names(as.data.frame(y1_arr)), "y1_arr"))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

@@ -345,7 +345,7 @@ attachNamespace <- function(ns, pos = 2L, ...) {
     pkg <- if (is.character(ns)) ns[1L] else environmentName(ns)
     if (isNamespaceLoaded(\"methods\") && !identical(pkg, \"methods\") && paste0(\"package:\", pkg) %in% search()) {
         env <- as.environment(paste0(\"package:\", pkg))
-        tryCatch(methods::cacheMetaData(env, TRUE, searchWhere = env), error = function(e) NULL)
+        tryCatch(methods::cacheMetaData(asNamespace(pkg), TRUE, searchWhere = env), error = function(e) NULL)
     }
     invisible(res)
 }

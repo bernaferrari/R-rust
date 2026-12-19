@@ -223,6 +223,21 @@ pub fn as_data_frame_primitive(
             }
         }
     }
+    // 1D and 3D+ array paths: dispatch to base::as.data.frame.array so
+    // interaction dimnames and 1D column naming match GNU exactly.
+    if let Some(dim) = get_attrib(heap, interner, x, "dim")
+        && let Some(RObject::Integer(dims)) = heap.object(dim).cloned()
+        && (dims.len() == 1 || dims.len() >= 3)
+    {
+        let method_sym = interner.intern_symbol("as.data.frame.array");
+        if let Some((method, _)) =
+            dispatch::resolve_s3_method(heap, interner, caller_env, method_sym)?
+        {
+            return dispatch::apply_primitive_method(
+                heap, interner, method, args, caller_env, method_sym,
+            );
+        }
+    }
     // Matrix path: columns spread exactly as GNU's matrix coercion.
     if let Some(dim) = get_attrib(heap, interner, x, "dim")
         && let Some(RObject::Integer(dims)) = heap.object(dim).cloned()
