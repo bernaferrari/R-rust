@@ -98,7 +98,11 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     method <- match.arg(method, c("CSS-ML", "ML", "CSS"))
     SSinit <- match.arg(SSinit)
     SS.G <- SSinit == "Gardner1980"
-    if (!is.list(seasonal)) seasonal <- list(order = seasonal)
+    if (!is.list(seasonal)) {
+        if (!is.numeric(seasonal) || length(seasonal) != 3L || any(seasonal < 0))
+            stop("if not a list, 'seasonal' must be a non-negative numeric vector of length 3")
+        seasonal <- list(order = seasonal)
+    }
     if (is.null(seasonal$period) || is.na(seasonal$period) || seasonal$period == 0)
         seasonal$period <- frequency(x)
     arma <- as.integer(c(order[-2], seasonal$order[-2], seasonal$period, order[2], seasonal$order[2]))

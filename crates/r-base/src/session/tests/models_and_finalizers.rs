@@ -486,6 +486,13 @@ stopifnot(identical(hk_log, c(
     "attach stats4 A", "attach stats4 B",
     "detach stats4 B", "detach stats4 A"
 )))
+## PR#18627: standalone package functions like stats::t.test are never S3 methods.
+stopifnot(identical(dim(t(structure(matrix(, 3, 2), class = "test"))), 2:3))
+## arima() rejects invalid non-list seasonal vectors with the GNU message.
+ar_err <- tryCatch(arima(presidents, order = c(2, 0, 1), seasonal = c(1, 0)),
+                   error = conditionMessage)
+stopifnot(grepl("'seasonal'", ar_err, fixed = TRUE))
+stopifnot(grepl("must be a non-negative numeric vector", ar_err, fixed = TRUE))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

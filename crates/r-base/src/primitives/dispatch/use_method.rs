@@ -6,6 +6,100 @@ use super::s3_lookup::{
     s3_apply_args_named,
 };
 
+fn is_package_non_s3_method(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    method_name: &str,
+) -> bool {
+    let Some(RObject::Closure { env, .. }) = heap.object(method) else {
+        return false;
+    };
+    let env = *env;
+    if Some(env) == heap.packages.base_namespace_id || Some(env) == heap.packages.base_env_id {
+        return matches_non_s3_table("base", method_name);
+    }
+    if let Some(pkg) = heap
+        .packages
+        .package_registry
+        .iter()
+        .find_map(|(k, &v)| (v == env).then_some(k.as_str()))
+    {
+        return matches_non_s3_table(pkg, method_name);
+    }
+    let info_sym = interner.intern_symbol(".__NAMESPACE__.");
+    let Some(info) = r_core::env::lookup_in_frame(heap, env, info_sym) else {
+        return false;
+    };
+    let spec_sym = interner.intern_symbol("spec");
+    let Some(spec) = r_core::env::lookup_in_frame(heap, info.value, spec_sym) else {
+        return false;
+    };
+    let Some(RObject::String(vals)) = heap.object(spec.value) else {
+        return false;
+    };
+    let Some(&name_id) = vals.first() else {
+        return false;
+    };
+    let pkg = interner.string_text(name_id).to_owned();
+    matches_non_s3_table(&pkg, method_name)
+}
+
+fn matches_non_s3_table(pkg: &str, method_name: &str) -> bool {
+    match pkg {
+        "base" => matches!(
+            method_name,
+            "all.equal"
+                | "all.names"
+                | "all.vars"
+                | "as.data.frame.vector"
+                | "format.info"
+                | "format.pval"
+                | "max.col"
+                | "qr.Q"
+                | "qr.R"
+                | "qr.X"
+                | "qr.coef"
+                | "qr.fitted"
+                | "qr.qty"
+                | "qr.qy"
+                | "qr.resid"
+                | "qr.solve"
+                | "rep.int"
+                | "seq.int"
+                | "sort.int"
+                | "sort.list"
+        ),
+        "stats" => matches!(
+            method_name,
+            "anova.lmlist"
+                | "expand.model.frame"
+                | "fitted.values"
+                | "influence.measures"
+                | "lag.plot"
+                | "qr.influence"
+                | "t.test"
+                | "plot.spec.phase"
+                | "plot.spec.coherency"
+        ),
+        "utils" => matches!(
+            method_name,
+            "close.socket" | "flush.console" | "update.packages"
+        ),
+        "graphics" => matches!(
+            method_name,
+            "close.screen"
+                | "plot.design"
+                | "plot.new"
+                | "plot.window"
+                | "plot.xy"
+                | "split.screen"
+        ),
+        "grDevices" => method_name == "boxplot.stats",
+        _ => false,
+    }
+}
+
 /// GNU objects.c's GetObject exactly: the dispatch object comes from the
 /// generic activation's original `promargs`, never from the generic frame's
 /// current bindings. The first formal is exact-matched, then partial-matched,
@@ -242,17 +336,11 @@ pub fn usemethod_primitive(
         }
         if let Some(method) = found {
             let method = force_if_promise(heap, interner, method)?;
-            // GNU objects.c: base::sort.list is a standalone utility, never
-            // an S3 method for sort() on list subclasses.
-            if generic == "sort"
-                && class == "list"
-                && matches!(
-                    heap.object(method),
-                    Some(RObject::Closure { env, .. })
-                        if Some(*env) == heap.packages.base_namespace_id
-                            || Some(*env) == heap.packages.base_env_id
-                )
-            {
+            // GNU objects.c / tools::nonS3methods(): standalone package
+            // functions whose names happen to contain a dot (e.g.
+            // base::sort.list, stats::t.test) are never S3 methods (PR#18627).
+            let method_name = format!("{generic}.{class}");
+            if is_package_non_s3_method(heap, interner, method, &method_name) {
                 continue;
             }
             let remaining: Vec<String> = if index < classes.len() {
