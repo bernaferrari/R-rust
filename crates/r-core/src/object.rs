@@ -15,7 +15,7 @@ pub const NA_INTEGER: i32 = i32::MIN;
 /// The real NA bit pattern, matching GNU's `NA_real` exactly. NA is a
 /// NaN carrying payload 1954 in its low word, distinct from both NaN and
 /// Inf. Arithmetic quiets the high NaN bits while preserving that payload,
-/// exactly as GNU's FFT and arithmetic lattices observe.
+/// exactly as GNU's FFT and arithmetic routines observe.
 pub const NA_REAL_BITS: u64 = 0x7FF00000000007A2;
 
 /// GNU's `R_IsNA` exactly: every NaN whose low payload word is 1954 is R's
@@ -344,7 +344,7 @@ impl GnuHashFrame {
 
     /// The Dragon-Book PJW string hash used by GNU's R_Newhashpjw. The
     /// high nibble is always cleared by the xor fold, so the signed C int
-    /// lattice and this u32 lattice agree on the positive residues.
+    /// implementation and this u32 implementation agree on the positive residues.
     fn hash_name(name: &str) -> u32 {
         let mut h = 0u32;
         for byte in name.as_bytes() {
@@ -404,7 +404,7 @@ impl GnuHashFrame {
                         // unsuccessful search, so the intended "primary slot"
                         // test fires for collisions too. Resize rehashing uses
                         // the corrected empty-bucket test. This asymmetry is
-                        // observable and therefore part of the oracle lattice.
+                        // observable and therefore part of the oracle behavior.
                         primary += 1;
                         buckets[index].insert(0, sym);
                     }
@@ -427,7 +427,7 @@ impl GnuHashFrame {
         buckets
     }
 
-    /// Replay GNU's hash-table mutation lattice and return `(size, nchains, counts)`
+    /// Replay GNU's hash-table mutation history and return `(size, nchains, counts)`
     /// exactly as `base::env.profile()` (`do_envprofile` in `envir.c`).
     pub fn gnu_profile(&self, interner: &crate::intern::SymbolInterner) -> (i32, i32, Vec<i32>) {
         let buckets = self.gnu_buckets(interner);
@@ -444,7 +444,7 @@ impl GnuHashFrame {
         (size, nchains, counts)
     }
 
-    /// Replay GNU's hash-table mutation lattice and enumerate the surviving
+    /// Replay GNU's hash-table mutation history and enumerate the surviving
     /// bindings in bucket order exactly as HashTableNames/Values arranges.
     pub fn gnu_entries(&self, interner: &crate::intern::SymbolInterner) -> Vec<(SymId, Binding)> {
         let buckets = self.gnu_buckets(interner);

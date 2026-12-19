@@ -179,7 +179,7 @@ pub fn seq_int_primitive(
 ) -> EvalResult {
     // GNU's seq.int is internally generic on methods for "seq" (not
     // "seq.int"): the first supplied argument probes seq.<class> before
-    // the primitive sequence lattice binds the same promise cells.
+    // the primitive sequence path binds the same promise cells.
     let probe = dispatch_or_eval_probe(heap, interner, "seq", args, caller_env)?;
     if let Some(dispatched) = probe.dispatched {
         return Ok(dispatched);
@@ -485,7 +485,7 @@ pub(in crate::primitives) fn cumsum_builtin(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     // GNU's cumulative forms are Math-group internal generics exactly as
-    // the elementary unary lattice: classed inputs dispatch before the
+    // the elementary unary functions: classed inputs dispatch before the
     // numeric cumulative fallback consumes them.
     if let Some(value) =
         dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
@@ -538,7 +538,7 @@ pub(in crate::primitives) fn cumsum_builtin(
         }
         let out = cumulative_complex(vals, id == CUMPROD);
         let result = heap.alloc(RObject::Complex(out));
-        // GNU's cumulative attribute lattice exactly as do_cum arranges:
+        // GNU's cumulative attribute rules exactly as do_cum arranges:
         // names ride the accumulated vector while dimensions, class, and
         // every other attribute drop.
         return if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
@@ -575,7 +575,7 @@ pub(in crate::primitives) fn cumsum_builtin(
         _ => return Err(EvalError::TypeError("cumulative requires numeric").into()),
     };
     // GNU's integer accumulation exactly — cumsum accumulates in the
-    // integer lattice with the checked arithmetic yielding NA on
+    // integer domain with the checked arithmetic yielding NA on
     // overflow exactly as the integer arithmetic arrangement, the
     // missing values poisoning forward.
     if int_input && id == CUMSUM {
@@ -715,8 +715,8 @@ pub(in crate::primitives) fn diff_builtin(
             .or_else(|| positional.get(position).copied())
     };
     let x_value = arg_of("x", 0).ok_or(EvalError::TypeError("diff requires an input vector"))?;
-    // GNU's integer lattice exactly — integer and logical inputs
-    // difference in the integer lattice, logicals coercing through
+    // GNU's integer path exactly — integer and logical inputs
+    // difference as integers, logicals coercing through
     // their integer coding exactly as the arithmetic arrangement.
     let integer_input: Option<Vec<i32>> = match heap.object(x_value) {
         Some(RObject::Integer(vals)) => Some(vals.clone()),
@@ -742,7 +742,7 @@ pub(in crate::primitives) fn diff_builtin(
                 .iter()
                 .zip(xs_int[..xs_int.len() - lag].iter())
                 .map(|(a, b)| {
-                    // GNU's overflow lattice exactly — the checked
+                    // GNU's overflow rule exactly — the checked
                     // subtraction yielding NA exactly as the integer
                     // arithmetic overflow arrangement.
                     if *a == r_core::object::NA_INTEGER || *b == r_core::object::NA_INTEGER {

@@ -61,7 +61,7 @@ pub(super) fn deparse_wrap_cutoff(
         4 * level.min(4) + 2 * level.saturating_sub(4)
     }
     let mut indent_level = 0usize;
-    // GNU's frame lattice exactly: vec2buff/args2buff increment the
+    // GNU's frame rules exactly: vec2buff/args2buff increment the
     // indent once per frame on the first width break — the increment
     // sticking until the frame closes — while vector2buff's c()
     // construction breaks at the current indent without incrementing

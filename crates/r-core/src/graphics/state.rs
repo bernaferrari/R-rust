@@ -820,7 +820,7 @@ impl GraphicsParState {
     }
 
     /// The open file-device numbers in ascending slot order — GNU's
-    /// dev.list() lattice without the null device.
+    /// dev.list() output without the null device.
     pub fn open_file_device_numbers(&self) -> Vec<usize> {
         self.device_slots
             .iter()

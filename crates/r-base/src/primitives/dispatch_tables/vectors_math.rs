@@ -316,7 +316,7 @@ fn dispatch_impl(
         SIGN => sign_primitive(heap, interner, args, caller_env),
         SEQ_ALONG => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            // GNU's do_seq_along DispatchOrEval lattice exactly: a classed
+            // GNU's do_seq_along DispatchOrEval rule exactly: a classed
             // along.with argument first offers itself to length.<class> and
             // length.default; only the methodless fallthrough measures the
             // underlying object directly.

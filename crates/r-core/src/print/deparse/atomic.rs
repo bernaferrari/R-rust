@@ -136,10 +136,10 @@ fn real_is_na(v: f64) -> bool {
     crate::object::is_na_real(v)
 }
 
-/// GNU's integer-element lattice exactly as vector2buff arranges: the
+/// GNU's integer-element formatting exactly as vector2buff arranges: the
 /// typed NA constant prints only when every element is missing, the L
 /// suffix rides keepInteger unless S_compatible strips it, and the
-/// S_compatible lattice wraps the construction in as.integer(). The
+/// S_compatible mode wraps the construction in as.integer(). The
 /// boolean answers whether the surround applies.
 pub(super) fn deparse_int_elements(vals: &[i32], opts: u32) -> (bool, Vec<String>) {
     let add_l = opts & KEEPINTEGER != 0 && opts & S_COMPAT == 0;
@@ -171,9 +171,9 @@ pub(super) fn deparse_int_elements(vals: &[i32], opts: u32) -> (bool, Vec<String
     (surround, elements)
 }
 
-/// GNU's real-element lattice exactly as vector2buff arranges — the
+/// GNU's real-element formatting exactly as vector2buff arranges — the
 /// typed NA_real_ prints only when every element is missing (NaN never
-/// counting as missing), the S_compatible lattice wrapping in as.double.
+/// counting as missing), the S_compatible mode wrapping in as.double.
 pub(super) fn deparse_real_elements(vals: &[f64], opts: u32, scipen: i32) -> (bool, Vec<String>) {
     let mut all_na = opts & KEEPNA != 0;
     if opts & KEEPNA != 0 {
@@ -205,9 +205,9 @@ pub(super) fn deparse_real_elements(vals: &[f64], opts: u32, scipen: i32) -> (bo
     (surround, elements)
 }
 
-/// GNU's string-element lattice exactly as vector2buff arranges — the
+/// GNU's string-element formatting exactly as vector2buff arranges — the
 /// typed NA_character_ prints only when every element is missing, the
-/// S_compatible lattice wrapping in as.character. The interned missing
+/// S_compatible mode wrapping in as.character. The interned missing
 /// sentinel carries NUL-prefixed bytes exactly as the string literal
 /// helper reads them.
 pub(super) fn deparse_string_elements(
@@ -236,7 +236,7 @@ pub(super) fn deparse_string_elements(
     (surround, elements)
 }
 
-/// GNU's complex-element lattice exactly as vector2buff arranges — the
+/// GNU's complex-element formatting exactly as vector2buff arranges — the
 /// typed NA_complex_ prints only when every element is fully missing,
 /// partially-missing and non-finite elements render through the
 /// complex(real=, imaginary=) constructor, finite elements carrying

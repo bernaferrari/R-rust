@@ -3,7 +3,7 @@
 //!
 //! GNU R initializes its C locale from the process environment at session
 //! startup. The pure runtime needs the same answer in data rather than a
-//! hard-coded platform assumption: the character-translation lattice cares
+//! hard-coded platform assumption: the character-translation layer cares
 //! about LC_CTYPE's codeset, while the reporting primitives expose the
 //! locale categories separately.
 
@@ -117,7 +117,7 @@ fn push_utf8_scalar(scalar: u32, out: &mut Vec<u8>) {
 
 /// Strict UTF-8 decode of one scalar: overlongs, surrogates, out-of-range
 /// values and truncated sequences are all invalid, matching the conversion
-/// lattice rather than Rust's lossy decoder.
+/// routine rather than Rust's lossy decoder.
 pub fn decode_utf8_unit_strict(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
     let b0 = *bytes.get(pos)?;
     if b0 < 0x80 {
@@ -312,7 +312,7 @@ fn collate_locale_is_c(locale: &str) -> bool {
 /// This is the observable en_US.UTF-8 ordering that places a string "NA"
 /// after lowercase letters even though ASCII byte order would place it
 /// first. Full UCA weighting (punctuation before digits, for instance) is
-/// outside the portable lattice; the pinned corpus exercises ASCII letters.
+/// outside the portable runtime; the pinned corpus exercises ASCII letters.
 fn locale_aware_cmp_bytes(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
     // Primary level first, over the whole string: case-folded bytes compare
     // lexicographically, a shorter prefix winning exactly as strcoll's
@@ -339,7 +339,7 @@ fn locale_aware_cmp_bytes(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-/// GNU's Scollate lattice for one collate locale: the C/POSIX locale
+/// GNU's Scollate ordering for one collate locale: the C/POSIX locale
 /// compares unsigned bytes exactly (strcoll degenerates to strcmp there),
 /// while UTF-8 locale families follow the alphabetic approximation above.
 /// sort(), order(), factor()'s level derivation and the character

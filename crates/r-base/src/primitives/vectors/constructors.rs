@@ -272,7 +272,7 @@ pub(in crate::primitives) fn gl_builtin(
         }
         cursor = next;
     }
-    // GNU's argument matching exactly as the closure lattice arranges:
+    // GNU's argument matching exactly as the closure rules arrange:
     // exact tags win first, then a tag that prefixes exactly one formal
     // matches partially — seq(-pi, pi, len = 8) reaches length.out
     // exactly as GNU — while ambiguous prefixes match nothing.

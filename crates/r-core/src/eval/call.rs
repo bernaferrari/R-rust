@@ -167,7 +167,7 @@ pub(crate) fn call(
                 // the handler/restart registrations already live in the
                 // heap's intrinsic root tables. Interception removes only
                 // the opaque activation around that body evaluation; the
-                // ports preserve the registry lattice byte-for-byte.
+                // ports preserve the registry state byte-for-byte.
                 crate::primitive_ids::TRYCATCH => {
                     crate::apply::trycatch_form(heap, interner, args, caller_env, call_expr)
                 }

@@ -190,7 +190,7 @@ pub(super) fn eval_symbol(
             // `..N` reads the Nth dots element directly — GNU's
             // positional dots access resolved at lookup time.
             if let Some(index) = parse_dotdot_index(label) {
-                // GNU's ddfindInFrame lattice exactly — a non-positive
+                // GNU's ddfindInFrame behavior exactly — a non-positive
                 // index, an absent dots context, and a short dots list
                 // each carry their own diagnostic exactly as envir.c
                 // arranges.

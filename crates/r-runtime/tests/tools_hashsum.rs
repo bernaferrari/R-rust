@@ -1,7 +1,7 @@
 use r_runtime::embed::PureSession;
 
 /// tools' registered hash routines exactly as GNU — the raw-buffer branch
-/// hashing in memory, the file lattice answering NA for unreadable paths,
+/// hashing in memory, the file path answering NA for unreadable paths,
 /// hex lowercase exactly as the C streams arrange.
 #[test]
 fn md5sum_sha256sum_match_gnu_exactly() {

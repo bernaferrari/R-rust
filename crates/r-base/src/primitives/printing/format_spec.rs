@@ -19,7 +19,7 @@ pub struct ConvSpec {
 }
 
 /// Parse one sprintf format string into interleaved literals and
-/// conversion specs. The grammar is GNU's printf lattice: optional
+/// conversion specs. The grammar is GNU's printf syntax: optional
 /// positional argument, flags, width or one star, precision or one star,
 /// and the conversion letter. Invalid and truncated specifications remain
 /// as specs carrying their raw text so the evaluation pass can report
@@ -416,7 +416,7 @@ pub fn format_spec(
                     (raw_exp - 1023, (1u64 << 52) | fraction)
                 };
                 // Normalize subnormals into the same 1.xxx * 2^exponent
-                // lattice exactly as the binary significand arranges.
+                // form exactly as the binary significand arranges.
                 while significand != 0 && (significand & (1u64 << 52)) == 0 {
                     significand <<= 1;
                     exponent -= 1;
@@ -482,7 +482,7 @@ pub fn format_spec(
         }
         _ => {
             // %s — string coercion of the element, width-justified without
-            // sign discipline. GNU's list lattice exactly — elements
+            // sign discipline. GNU's list handling exactly — elements
             // coercing through their own type exactly as the arrangement
             // arranges, language objects deparsing exactly as print.c.
             let element_text = |heap: &Heap, interner: &SymbolInterner, elem: ValueId| -> String {

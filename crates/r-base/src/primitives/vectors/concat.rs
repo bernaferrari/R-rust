@@ -181,7 +181,7 @@ pub fn concat_primitive_inner(
         // GNU's getAttrib(x, R_NamesSymbol) fallthrough exactly — a
         // one-dimensional array with no literal names attribute reads its
         // first dimnames entry as the names vector, so c() concatenating
-        // a tapply lattice still carries the level names.
+        // a tapply result still carries the level names.
         let one_dimensional = matches!(
             get_attrib(heap, interner, *operand, "dim"),
             Some(dim) if matches!(
@@ -261,7 +261,7 @@ pub fn concat_primitive_inner(
                 Flat::String(values.clone())
             }
             // A list operand caps the hierarchy exactly as GNU's type
-            // lattice arranges — everything concatenates as list elements
+            // rules arrange — everything concatenates as list elements
             // once any operand is recursive.
             Some(RObject::List(items) | RObject::Expression(items)) => {
                 rank = rank.max(6);

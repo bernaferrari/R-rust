@@ -20,7 +20,7 @@ fn gnu_scientific_d(x: f64, digits: i32) -> (bool, i32, i32, bool) {
     ];
     if DIGITS >= 16 {
         // GNU's format_via_sprintf exactly as format.c: beyond DBL_DIG the
-        // integer alpha lattice exceeds the 53-bit mantissa, so kpower and
+        // integer alpha scaling exceeds the 53-bit mantissa, so kpower and
         // nsig read off the correctly-rounded %#.*e rendering instead —
         // the significant count scanning the last nonzero decimal digit,
         // the exponent carrying the rounding exactly as printf arranges.
@@ -261,12 +261,12 @@ pub fn format_real_scalar_with_scipen(v: f64, digits: i32, scipen: i32) -> Strin
 }
 
 /// GNU's per-element scalar rendering exactly as EncodeElement0: the
-/// element formats through the formatReal width lattice at digits=7 —
+/// element formats through the formatReal width calculation at digits=7 —
 /// the single shared machinery carrying GNU's denormal-aware exponent
 /// analysis and the correctly-rounded digit generation. A dedicated
 /// manual-scaling implementation once lived here; its mantissa division
 /// by 10^kpower underflowed in subnormal territory, rendering the
-/// "infe-311" corruption — the shared lattice is the fix exactly as
+/// "infe-311" corruption — the shared path is the fix exactly as
 /// printutils.c's printf-driven arrangement arranges.
 pub fn format_real(v: f64) -> String {
     format_real_scalar_d(v, 7)
@@ -363,7 +363,7 @@ mod tests {
 
     /// GNU R's actual bit patterns for subnormal literals — R's own
     /// Rstrtod misrounds a few subnormals by one or two ulp and rport's
-    /// parser replicates the lattice bug-for-bug, so the doubles reaching
+    /// parser replicates the rounding bug-for-bug, so the doubles reaching
     /// the formatting machinery carry these exact bits. Expected strings
     /// are byte-copied from Rscript 4.6.2 output.
     const SUBNORMAL_CASES: &[(u64, &str, &str, &str)] = &[
@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn subnormal_wide_digits_match_gnu() {
-        // GNU's format_via_sprintf lattice at digits >= 16 — correctly-
+        // GNU's format_via_sprintf path at digits >= 16 — correctly-
         // rounded significant counts byte-compared against Rscript print.
         let v = f64::from_bits(0x00000075d04938f4u64); // 2.5e-312
         assert_eq!(format_real_scalar_d(v, 17), "2.4999999999986337e-312");

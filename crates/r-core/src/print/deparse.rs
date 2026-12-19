@@ -1,5 +1,5 @@
 //! Source reconstruction for language objects and attributed values — GNU's
-//! deparse lattice.
+//! deparse logic.
 
 mod atomic;
 mod base;
@@ -19,7 +19,7 @@ pub use core::{
 pub use names::deparse_name;
 pub use sourceable::deparse_is_sourceable;
 
-/// GNU's deparse control bit lattice exactly as Defn.h arranges — the
+/// GNU's deparse control bit flags exactly as Defn.h arranges — the
 /// integer .deparseOpts(control) computes, each bit governing one
 /// rendering decision inside vector2buff/attr1.
 pub const KEEPINTEGER: u32 = 1;

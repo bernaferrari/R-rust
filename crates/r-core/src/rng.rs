@@ -443,7 +443,7 @@ pub fn seed_binding(
     Some((global, sym))
 }
 
-/// GNU's PutRNGstate exactly — the state lattice exporting into the
+/// GNU's PutRNGstate exactly — the state vector exporting into the
 /// global frame after every consumption batch, layout per kind. A
 /// session without a global environment exports nothing.
 pub fn sync_random_seed(heap: &mut Heap, interner: &mut SymbolInterner) {

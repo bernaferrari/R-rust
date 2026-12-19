@@ -24,7 +24,7 @@ pub fn unlist_internal_primitive(
 /// GNU's do_islistfactor exactly — islistfactor(x, recursive) positional,
 /// internal-only. recursive=FALSE demands every top-level element be a
 /// factor; recursive=TRUE walks list and expression trees, treating empty
-/// branches as neutral exactly as apply.c's NA lattice arranges, so a tree
+/// branches as neutral exactly as apply.c's NA rules arrange, so a tree
 /// answers true only when every leaf is a factor and at least one factor
 /// leaf exists.
 pub fn islistfactor_primitive(
@@ -84,7 +84,7 @@ pub fn unlist_primitive(
     use_names: bool,
 ) -> EvalResult {
     // GNU unlist: recursive=TRUE flattens nested lists fully and atomizes
-    // to the highest type in the lattice; recursive=FALSE descends exactly
+    // to the highest type in the hierarchy; recursive=FALSE descends exactly
     // one list level and yields a list whose nested lists stay intact.
     // Names concatenate outer.inner with dots, positional indices gluing
     // bare exactly as GNU's name construction.
@@ -94,7 +94,7 @@ pub fn unlist_primitive(
     if !matches!(list.body, RObject::List(_) | RObject::Pairlist { .. }) {
         return Ok(value);
     }
-    // Flat homogeneous scalar lists need neither the coercion lattice nor
+    // Flat homogeneous scalar lists need neither the coercion rules nor
     // the name walk. Preserve NA/NaN payloads by copying the stored scalars.
     if let RObject::List(items) = &list.body
         && (!use_names || list.attrib == ValueId::NIL)
@@ -276,10 +276,10 @@ pub fn unlist_primitive(
                 let operand = read_operand(heap, *item)?;
                 let len = vector_length(heap, *item).unwrap_or(0);
                 if len == 0 {
-                    // GNU's coercion lattice reads zero-length atomic leaves
+                    // GNU's coercion rules read zero-length atomic leaves
                     // for the answer type even though they contribute no
                     // values — NULL alone stays neutral exactly as the
-                    // empty-answer lattice arranges.
+                    // empty-answer rules arrange.
                     if !matches!(operand.as_deref(), Some(RObject::Nil) | None)
                         && *item != ValueId::NIL
                         && matches!(
@@ -444,7 +444,7 @@ pub fn unlist_primitive(
     let leaf_top = scalars.clone().map(|scalar| scalar.rank).max();
     // GNU's answer type reads every leaf including zero-length atomics;
     // only their values drop out. A walk finding neither values nor typed
-    // empty leaves answers NULL exactly as the empty lattice arranges.
+    // empty leaves answers NULL exactly as the empty-input rule arranges.
     if leaf_top.is_none() && empty_lattice.is_none() {
         return Ok(ValueId::NIL);
     }
@@ -494,7 +494,7 @@ pub fn unlist_primitive(
         3 => heap.alloc(RObject::Real(
             scalars.clone().map(|scalar| scalar.real).collect(),
         )),
-        // GNU's lattice exactly — raw leaves answering raw only when no
+        // GNU's rule exactly — raw leaves answering raw only when no
         // higher leaf participates, pure-logical unlists staying logical
         // exactly as the coercion hierarchy arranges.
         0 => heap.alloc(RObject::Raw(

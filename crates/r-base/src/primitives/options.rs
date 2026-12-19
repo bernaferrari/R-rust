@@ -156,7 +156,7 @@ pub fn options_primitive(
         // GNU validates max.print through asInteger()'s range-checked
         // coercion: non-finite and out-of-range doubles warn before the
         // resulting NA is rejected as an invalid option value. The warning
-        // must pass through the calling-handler lattice because
+        // must pass through the calling-handler mechanism because
         // tools::assertCondition observes and muffles it before collecting
         // the following error.
         for (name, value) in &supplied {
@@ -356,7 +356,7 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
             "invalid value for 'warning.expression'",
         ));
     }
-    // GNU options.c's check_TRUE_FALSE lattice: these flags admit exactly
+    // GNU options.c's check_TRUE_FALSE rule: these flags admit exactly
     // one non-NA logical element, with no numeric or length-one coercion.
     const TRUE_FALSE: &[&str] = &[
         "show.error.messages",

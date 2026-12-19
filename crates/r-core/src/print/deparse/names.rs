@@ -37,7 +37,7 @@ pub(super) fn is_syntactic_name(text: &str) -> bool {
     }
     let mut chars = text.chars();
     let first = chars.next().unwrap();
-    // GNU's iswalpha first-character lattice exactly as gram.y's isValidName
+    // GNU's iswalpha first-character rule exactly as gram.y's isValidName
     // in a multibyte locale: alphabetic covers every Unicode letter, never
     // merely the ASCII ones.
     if !(first.is_alphabetic() || first == '.') {
@@ -64,7 +64,7 @@ pub(super) fn percent_infix(op: &str, named: bool) -> bool {
 
 pub(super) fn infix_precedence(op: &str) -> u8 {
     // GNU's gram.y ordering exactly — higher binds tighter: assignments
-    // lowest, then the formula operator, the logical lattice, comparisons,
+    // lowest, then the formula operator, the logical operators, comparisons,
     // additive, multiplicative, the %x% specials, the colon, the unary
     // level, and the power operator highest.
     match op {
@@ -84,7 +84,7 @@ pub(super) fn infix_precedence(op: &str) -> u8 {
 
 /// Whether the operator is one of deparse.c's spaced PP_BINARY forms —
 /// the only forms whose trailing operator space performs a width check.
-/// Assignment operators share some of the same spelling lattice but are
+/// Assignment operators share some of the same spelling characters but are
 /// PP_ASSIGN and never break; `%%`/`%/%` are PP_BINARY2 and carry no
 /// surrounding spaces at all. User-style percent operators are PP_BINARY
 /// unless they name those two compact primitives.

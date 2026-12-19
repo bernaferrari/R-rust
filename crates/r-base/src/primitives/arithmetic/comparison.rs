@@ -37,7 +37,7 @@ pub fn comparison(
     let left = operands[0];
     let right = operands[1];
     let result = comparison_inner(heap, interner, op, args, caller_env, operands)?;
-    // GNU's attribute lattice exactly — comparisons carry the matrix
+    // GNU's attribute rules exactly — comparisons carry the matrix
     // dimensions, dimnames and element names of the longer operand,
     // class never propagating through the logical result.
     let mut out = result;
@@ -374,7 +374,7 @@ fn compare_strings(
     operands: &[ValueId],
     original: [ValueId; 2],
 ) -> EvalResult {
-    // GNU's coercion lattice exactly — logical, integer and real
+    // GNU's coercion rules exactly — logical, integer and real
     // operands coercing to character exactly as the type arrangement
     // arranges, NA propagating as NA exactly as coerce.c arranges.
     let coerce_strings = |heap: &Heap, interner: &mut SymbolInterner, v: ValueId| -> Vec<String> {
@@ -457,7 +457,7 @@ fn compare_strings(
         return finalize_array_binary_result(heap, interner, original[0], original[1], result);
     }
     let mut out: Vec<i32> = Vec::with_capacity(len);
-    // GNU's relop.c lattice exactly: equality is byte-exact while the
+    // GNU's relop.c rules exactly: equality is byte-exact while the
     // ordering operators resolve through the session's Scollate —
     // unsigned byte order in the C/POSIX locale, the alphabetic
     // collation in UTF-8 locale families.
@@ -563,7 +563,7 @@ fn comparison_inner(
     }
 
     // GNU's Ops.factor routing exactly — comparisons on a factor dispatch
-    // to the group method exactly as the class lattice arranges.
+    // to the group method exactly as the class rules arrange.
     {
         let left_factor = is_factor(heap, interner, operands[0])
             || is_ordered_classed(heap, interner, operands[0]);
@@ -820,7 +820,7 @@ fn comparison_inner(
         }
     }
     // Classed comparison matrix — datetime and ordered-factor operands
-    // intercept before the plain character lattice exactly as GNU's
+    // intercept before the plain character path exactly as GNU's
     // Ops.Date/Ops.POSIXct/Ops.factor methods.
     let left_ordered = is_ordered_classed(heap, interner, operands[0]);
     let right_ordered = is_ordered_classed(heap, interner, operands[1]);
@@ -829,7 +829,7 @@ fn comparison_inner(
     if left_factor || right_factor {
         return compare_factors(heap, interner, op, &operands, left_factor, right_factor);
     }
-    // Date/POSIXct vs character — strings parse into the temporal lattice
+    // Date/POSIXct vs character — strings parse into the temporal domain
     // exactly as GNU's coercion; failures raise the unambiguous-format
     // error, NA_character_ poisons to NA.
     let left_temporal = is_date_classed(heap, interner, operands[0])

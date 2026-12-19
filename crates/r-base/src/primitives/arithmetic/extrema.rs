@@ -278,7 +278,7 @@ pub fn pminmax_primitive(
         }
     }
     let want_min = op == PMIN;
-    // GNU's character lattice exactly: any character input lifts every
+    // GNU's character coercion rules exactly: any character input lifts every
     // operand to character — numbers rendering through as.character —
     // and the extrema compare lexicographically byte-wise.
     let any_character = inputs
@@ -374,7 +374,7 @@ pub fn pminmax_primitive(
     } else {
         Vec::new()
     };
-    // GNU's empty-input lattice exactly — any zero-length column yields the
+    // GNU's empty-input rule exactly — any zero-length column yields the
     // empty result rather than recycling the others.
     let len = columns.iter().map(|c| c.len()).max().unwrap_or(0);
     if len == 0 || columns.iter().any(|c| c.is_empty()) {
@@ -440,7 +440,7 @@ pub fn summary_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // promiseArgs before dispatch exactly as GNU's UseMethod lattice: the
+    // promiseArgs before dispatch exactly as GNU's UseMethod rules: the
     // selected method re-matches every supplied argument, dots included,
     // rather than receiving only the already-forced object.
     let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
@@ -529,7 +529,7 @@ pub fn summary_primitive(
     }
 
     // GNU's summary is UseMethod("summary"): with no class method the
-    // R-level summary.default answers, so its quantile/mean lattice (Inf
+    // R-level summary.default answers, so its quantile/mean logic (Inf
     // handling, digits, logical/character/matrix forwarding) is the one
     // GNU ships rather than a parallel native computation.
     let default_sym = interner.intern_symbol("summary.default");
@@ -549,7 +549,7 @@ pub fn summary_primitive(
 
     // GNU's summary.default forwarding exactly — a matrix reaching the
     // default computation hands off to summary.matrix through the
-    // closure exactly as the base lattice arranges, the AsIs wrapper
+    // closure exactly as base R arranges, the AsIs wrapper
     // riding along precisely because no summary.AsIs exists.
     let is_matrix = get_attrib(heap, interner, value, "dim").is_some_and(
         |dim_id| matches!(heap.object(dim_id), Some(RObject::Integer(dims)) if dims.len() == 2),
@@ -704,7 +704,7 @@ pub fn summary_primitive(
             // counts, NAs column only when missing values exist.
             let mut cells = vec!["logical".to_string()];
             let mut names = vec!["Mode".to_string()];
-            // GNU table(object, exclude = NULL) lattice exactly: a count
+            // GNU table(object, exclude = NULL) behavior exactly: a count
             // column appears only for values actually present in the
             // input — table never reports the zero-count unused level of
             // a logical vector.

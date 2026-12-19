@@ -55,7 +55,7 @@ fn default_byte_diagnostic_rows_match_oracle() {
             fields[0],
         );
         // The composed errbuf exactly — call attribution, LONGWARN wrap
-        // discipline, truncation lattice, and traceback included.
+        // discipline, truncation behavior, and traceback included.
         let probe = session.eval("paste(as.character(charToRaw(geterrmessage())),collapse=\"\")");
         let want = format!("[1] \"{}\"\n", fields[3]);
         assert_eq!(

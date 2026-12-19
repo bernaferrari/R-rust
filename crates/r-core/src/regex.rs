@@ -362,7 +362,7 @@ fn parse_atom(chars: &[char], pos: &mut usize, state: &mut ParseState, depth: i3
                 let c = chars[*pos];
                 *pos += 1;
                 // TRE's class escapes exactly as GNU compiles them — the
-                // whitespace, digit and word lattices R's patterns read.
+                // whitespace, digit and word classes R's patterns read.
                 match c {
                     '1'..='9' if state.backrefs => Node::Backref(c as usize - '1' as usize),
                     '<' => Node::Anchor(Anchor::WordStart),
@@ -802,7 +802,7 @@ pub fn capture_engine_supports(pattern: &str) -> bool {
     true
 }
 
-/// TRE's POSIX compile-time diagnostic lattice. The discriminants mirror
+/// TRE's POSIX compile-time diagnostic codes. The discriminants mirror
 /// `tre.h`; `reason` is the exact `tre_regerror` text R exposes through
 /// `reg_report`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -842,7 +842,7 @@ impl PosixRegexError {
 
 /// Validate the syntax of a POSIX ERE exactly as R's bundled TRE parser
 /// does. This is a diagnostic parser only: it follows tre-parse.c's
-/// acceptance lattice (including its empty-atom treatment of leading
+/// acceptance rules (including its empty-atom treatment of leading
 /// repetition operators, TRE's `(?...)` extensions, and its approximate-
 /// repetition grammar) without building the matching automaton.
 pub fn validate_posix_ere(pattern: &str) -> Result<(), PosixRegexError> {
@@ -988,7 +988,7 @@ impl TreSyntaxParser<'_> {
             return self.parse_re();
         }
 
-        // TRE's Perl-like `(?...)` extension lattice: only i/n/r/U flags,
+        // TRE's Perl-like `(?...)` extension syntax: only i/n/r/U flags,
         // `-`, a scoped `:` group, comments, and immediate `)` are accepted.
         self.pos += 2;
         loop {

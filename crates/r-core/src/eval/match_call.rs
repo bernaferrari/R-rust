@@ -111,7 +111,7 @@ pub(super) fn match_arguments(
         }
     }
 
-    // GNU's unused-argument lattice exactly as match.c — with no dots
+    // GNU's unused-argument check exactly as match.c — with no dots
     // formal consuming leftovers, every unconsumed argument errors at
     // match time before the body runs: singular with one, plural with
     // several, named entries rendering tag = deparsed-expression exactly

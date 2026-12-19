@@ -148,7 +148,7 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
 
 /// GNU PrintGenericVector's special array-like-list surface: the list is
 /// first converted cell-wise to a character matrix, then laid out through
-/// printStringMatrix's quote-free left-adjusted lattice.
+/// printStringMatrix's quote-free left-adjusted layout.
 pub(super) fn format_list_matrix(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -237,7 +237,7 @@ pub(super) fn format_list_matrix(
     Some(out)
 }
 
-/// GNU's recursive list-print lattice exactly — nested list elements
+/// GNU's recursive list-print behavior exactly — nested list elements
 /// print their components under the combined header path, `$name` for
 /// named entries and `[[i]]` for positional ones exactly as
 /// print.default arranges.
@@ -250,7 +250,7 @@ pub(super) fn format_list_items(
     out: &mut String,
 ) {
     for (i, item) in items.iter().enumerate() {
-        // GNU's print.c VECSXP lattice exactly: an empty or absent name
+        // GNU's print.c VECSXP format exactly: an empty or absent name
         // falls back to the positional [[i]] header; a missing-string name
         // prints $<NA> distinguishing character NA from the "NA" string;
         // every other name quotes through the syntactic-name rule — bare
@@ -293,7 +293,7 @@ pub(super) fn format_list_items(
         };
         out.push_str(&header);
         out.push('\n');
-        // Nested plain lists recurse into the combined-header lattice
+        // Nested plain lists recurse into the combined-header path
         // exactly as GNU; classed lists print through their own surface.
         let nested_plain = match heap.object(*item) {
             Some(RObject::List(inner))

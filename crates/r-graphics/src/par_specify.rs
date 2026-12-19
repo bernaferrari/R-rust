@@ -1,4 +1,4 @@
-//! GNU par.c's `Specify` (via par-common.c) and `Query` value lattice:
+//! GNU par.c's `Specify` (via par-common.c) and `Query` value handling:
 //! every settable parameter is validated and normalized exactly as the C
 //! code coerces it, so later queries return GNU's typed renderings
 //! (colour names, line-type names, integer fonts, ...).

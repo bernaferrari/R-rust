@@ -214,7 +214,7 @@ pub fn hist_primitive(
     let n = xs.len();
     // GNU's length check exactly: empty input is only invalid when the
     // breakpoints themselves derive from the data — explicit breaks of
-    // any form carry the zero-count lattice with NaN densities.
+    // any form carry the zero-count bins with NaN densities.
     let explicit_breaks = slots[1].is_some();
     if n == 0 && !explicit_breaks {
         return Err(EvalError::TypeError("invalid length(x)").into());

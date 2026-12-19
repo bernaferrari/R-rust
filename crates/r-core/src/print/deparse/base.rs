@@ -24,7 +24,7 @@ pub(super) fn deparse_base(
     depth: u32,
 ) -> String {
     // Promises deparse as their source expression exactly as GNU's call
-    // lattice arranges — method dispatch forwarding carries the forced
+    // deparsing arranges — method dispatch forwarding carries the forced
     // promise in the visible call, and the original symbol answers the
     // attribution rendering `print.zz(x)` exactly as the oracle deparses.
     if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
@@ -215,7 +215,7 @@ pub(super) fn deparse_base(
             let (surround, parts) = deparse_complex_elements(vals, opts, deparse_scipen(heap));
             assemble_atomic(&parts, surround.then_some("as.complex"), false)
         }
-        // GNU's raw lattice round-trips through as.raw(0xhh) exactly as
+        // GNU's raw representation round-trips through as.raw(0xhh) exactly as
         // deparse.c arranges, including the c() payload for vectors.
         Some(RObject::Raw(vals)) if vals.len() == 1 => {
             format!("as.raw(0x{:02x})", vals[0])
@@ -392,11 +392,11 @@ pub(super) fn deparse_base(
                 None => "?".to_string(),
             }
         }
-        // GNU's CLOSXP lattice exactly as deparse.c arranges: `function (`
+        // GNU's CLOSXP format exactly as deparse.c arranges: `function (`
         // then the formals with their defaults, the closing `) ` carrying
         // its trailing space, a line break, then the body — brace bodies
         // expanding one statement per indented line. The environment
-        // never surfaces exactly as the deparse lattice arranges; only
+        // never surfaces exactly as the deparse output arranges; only
         // print.c's PrintClosure appends it.
         Some(RObject::Closure { formals, body, .. }) => {
             let mut clos_ctx = ctx;

@@ -143,11 +143,11 @@ pub(in crate::primitives) fn prepare_df_column(
         result = roots.protect(column);
     } else if n < nr {
         // GNU's divisor recycling exactly — the positions cycling modulo
-        // the replacement length through the shared extraction lattice.
+        // the replacement length through the shared extraction path.
         let positions: Vec<f64> = (0..nr).map(|i| (i % n + 1) as f64).collect();
         let index = heap.alloc(RObject::Real(positions));
         result = subset_impl(heap, interner, value, index)?;
-        // Classed payloads keep their class lattice exactly as the public
+        // Classed payloads keep their class metadata exactly as the public
         // extraction arranges — factor levels and class surviving recycling.
         if get_attrib(heap, interner, value, "class").is_some() {
             for key in ["levels", "class"] {

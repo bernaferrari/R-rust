@@ -101,7 +101,7 @@ pub fn subset_primitive(
     }
 
     // Zero or one subscript is GNU's vector path. A missing subscript
-    // duplicates the object; otherwise the linear extraction lattice
+    // duplicates the object; otherwise the linear extraction path
     // handles positional, negative, logical, character and matrix-index
     // forms exactly as VectorSubset arranges.
     let mut result = match prepared.subscripts.first().copied() {
@@ -230,7 +230,7 @@ pub fn subset_impl(
     // GNU's `[.data.frame` matrix escape exactly — a matrix single index
     // never selects columns but coerces the frame through as.matrix and
     // indexes the result ("desperate measures"). The logical full-size
-    // lattice arranges positions column-major with NA reading NA exactly
+    // mask arranges positions column-major with NA reading NA exactly
     // as matrix logical extraction, the flattened payload folding to the
     // frame's common type exactly as as.matrix.data.frame arranges.
     if let Some((df_nrow, df_ncol)) = data_frame_shape(heap, interner, source)
@@ -242,7 +242,7 @@ pub fn subset_impl(
             Some(RObject::List(items)) => items.clone(),
             _ => Vec::new(),
         };
-        // GNU's as.matrix type lattice exactly — any character or factor
+        // GNU's as.matrix type rules exactly — any character or factor
         // column lifts the frame to character; otherwise numeric columns
         // fold to real whenever any is real.
         let any_character = frame_list.iter().any(|col| {
@@ -397,7 +397,7 @@ pub fn subset_impl(
         return language_from_subset_list(heap, interner, selected).map_err(RSignal::from);
     }
     // Pairlists subset as generic vectors exactly as GNU: `[` answers a
-    // list of the selected cars, the node tags becoming the names lattice.
+    // list of the selected cars, the node tags becoming the names vector.
     // (`[[` has the separate pairlist extraction path below.)
     if matches!(heap.object(source), Some(RObject::Pairlist { .. })) {
         let mut elements = Vec::new();

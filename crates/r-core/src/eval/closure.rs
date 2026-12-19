@@ -342,12 +342,12 @@ pub fn finish_closure_activation(
     }
 }
 
-/// GNU match.c's argument matching and binding lattice — the fat,
+/// GNU match.c's argument matching and binding logic — the fat,
 /// non-recursive half of closure application. Exact tags first across
 /// every non-dots formal, partial prefix matching over unmatched pre-dots
 /// formals only, positional filling last; supplied arguments become
 /// promises in the caller's environment, defaults promises in the
-/// application frame. Returns the supplied lattice and argument count the
+/// application frame. Returns the supplied pairlist and argument count the
 /// context entry records.
 #[inline(never)]
 fn bind_closure_arguments(
@@ -403,7 +403,7 @@ fn bind_closure_arguments(
     // The invocation's promises exactly once per supplied argument —
     // already-promised cells ride through untouched so forwarding chains
     // never re-evaluate, the same promise serving the binding, the dots
-    // capture and the S3 supplied lattice exactly as GNU's single
+    // capture and the S3 supplied pairlist exactly as GNU's single
     // evaluation discipline arranges.
     let promises: Vec<ValueId> = arg_list
         .iter()
@@ -467,7 +467,7 @@ fn bind_closure_arguments(
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("dots define")))?;
     }
 
-    // The supplied lattice exactly as GNU's rematching arrangement —
+    // The supplied pairlist exactly as GNU's rematching arrangement —
     // original tags and caller order over the invocation's own promises,
     // UseMethod forwarding these rather than the generic's frame.
     let mut supplied = ValueId::NIL;

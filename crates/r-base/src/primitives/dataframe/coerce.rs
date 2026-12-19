@@ -1,7 +1,7 @@
 use super::construct::frame_coercion_classes;
 use super::*;
 
-/// as.data.frame.table's GNU lattice: expand the table dimnames in margin
+/// as.data.frame.table's GNU behavior: expand the table dimnames in margin
 /// order (the first margin fastest), append the column-major frequencies
 /// under responseName, and let character margins factor exactly as
 /// expand.grid's stringsAsFactors control arranges.
@@ -59,7 +59,7 @@ fn as_data_frame_table_value(
             continue;
         }
         let len = dims[margin];
-        // GNU's provideDimnames + dimnames<- lattice exactly: the empty
+        // GNU's provideDimnames + dimnames<- behavior exactly: the empty
         // synthesis would land as character(0), which the dimnames
         // assignment normalizes straight back to NULL — the zero-extent
         // margin therefore carries no labels at all.

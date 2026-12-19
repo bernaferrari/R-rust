@@ -280,7 +280,7 @@ fn subset_replace_core(
     }
     // Resolve positions exactly as subsetting does, but out-of-range
     // positive indices extend rather than pad-NA-read.
-    // GNU's NULL lattice exactly — assignment into NULL creating a fresh
+    // GNU's NULL rule exactly — assignment into NULL creating a fresh
     // vector of the replacement's type exactly as subscript.c arranges.
     let object =
         if matches!(heap.object(object), Some(RObject::Nil) | None) || object == ValueId::NIL {

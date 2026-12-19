@@ -521,9 +521,9 @@ fn format_complex(
     format_preserve_geometry(heap, interner, source, formatted)
 }
 
-/// GNU's character lattice exactly as format.c — string
+/// GNU's character formatting exactly as format.c — string
 /// input padding through the justify arrangement exactly as
-/// the width lattice arranges.
+/// the width calculation arranges.
 fn format_string(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -637,7 +637,7 @@ fn format_string(
     format_preserve_geometry(heap, interner, source, formatted)
 }
 
-/// GNU's logical lattice exactly as format.c — elements
+/// GNU's logical formatting exactly as format.c — elements
 /// rendering TRUE, FALSE and NA exactly as the string
 /// arrangement arranges, right-justifying to the vector's
 /// maximum width exactly as the numeric family arranges.

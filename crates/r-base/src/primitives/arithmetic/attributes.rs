@@ -45,7 +45,7 @@ impl PairlistVisited {
 
 /// Read one object's attribute chain in chain order as `(name, value)`
 /// entries. GNU's attribute store is a tagged pairlist; order is observable
-/// through `attributes()` and through copyMostAttrib's replacement lattice.
+/// through `attributes()` and through copyMostAttrib's replacement rules.
 fn attribute_entries(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -199,7 +199,7 @@ pub(in crate::primitives) fn copy_most_attribs(
 }
 
 /// Whether GNU's `isArray` sees this operand: a nonempty integer dim
-/// attribute on a vector. Arithmetic operands reaching this lattice are
+/// attribute on a vector. Arithmetic operands reaching this helper are
 /// already numeric vectors or NULL.
 pub(super) fn array_dim_attribute(
     heap: &Heap,
@@ -304,7 +304,7 @@ pub(super) fn prepare_binary_operands(
     }
     // Time-series operands carry tsp independently of class. The ts side
     // must be at least as long as the vector side exactly as GNU's
-    // ERROR_TSVEC_MISMATCH lattice arranges.
+    // ERROR_TSVEC_MISMATCH rule arranges.
     let left_ts = get_attrib(heap, interner, left, "tsp").is_some();
     let right_ts = get_attrib(heap, interner, right, "tsp").is_some();
     if left_ts && !right_ts && left_len < right_len || right_ts && !left_ts && right_len < left_len
@@ -334,7 +334,7 @@ pub(super) fn prepare_binary_operands(
 /// copies class and user attributes from every operand whose length is the
 /// result length (right first, left overwriting conflicts), while names,
 /// dim and dimnames are excluded there and rebuilt by R_binary's shape
-/// lattice. Names tie in the left operand's favor only when their length
+/// rules. Names tie in the left operand's favor only when their length
 /// spans the result; array dimnames prefer the left non-NULL margin.
 pub fn propagate_arithmetic_attributes(
     heap: &mut Heap,

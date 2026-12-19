@@ -1,14 +1,14 @@
 use super::*;
 
-/// GNU's formatReal scientific-determination lattice exactly as format.c —
+/// GNU's formatReal scientific-determination logic exactly as format.c —
 /// per element computing the decimal exponent and significant-digit count
 /// under the print-digits cap exactly as the alpha arrangement arranges.
 /// Returns (negative, kpower, nsig, roundingwidens).
 fn format_scientific_params(x: f64, digits: usize) -> (bool, i32, usize, bool) {
     // GNU format.c's scientific() exactly on the double-precision aarch64
-    // lattice: exact power-table scaling where possible, the denormal-safe
+    // path: exact power-table scaling where possible, the denormal-safe
     // (r * 1e303) / 10^(kp+303) rearrangement below the normal range,
-    // nearbyint's ties-to-even alpha rounding, and the sprintf lattice once
+    // nearbyint's ties-to-even alpha rounding, and the sprintf fallback once
     // the requested precision exceeds the double mantissa. The earlier
     // naive r/10^kp division underflowed for subnormals and produced the
     // "infe-311" mantissa corruption.
@@ -82,7 +82,7 @@ fn format_scientific_params(x: f64, digits: usize) -> (bool, i32, usize, bool) {
 }
 
 /// GNU's formatReal vector arrangement exactly as format.c — deciding the
-/// fixed-versus-scientific lattice by width comparison, fixed winning ties
+/// fixed-versus-scientific choice by width comparison, fixed winning ties
 /// exactly as the scipen arrangement arranges. Returns (width, decimals,
 /// scientific_exp_digits) with scientific_exp_digits zero for fixed.
 /// Return arrangement: (width, decimals, exp_digits, fixed_width,
@@ -147,7 +147,7 @@ pub(in crate::primitives) fn format_real_vector_params(
     let mut d = mxns - 1;
     let neg_i = neg as i32;
     let w_e = neg_i + if d > 0 { 1 } else { 0 } + d + 4 + e;
-    // Both arrangements answering exactly as the format.c lattice — the
+    // Both arrangements answering exactly as the format.c logic — the
     // fixed pair riding the nsmall adjustment exactly as GNU arranges.
     let mut fixed_rgt = rgt;
     let mut fixed_wf = w_f;

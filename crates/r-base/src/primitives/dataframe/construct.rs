@@ -65,7 +65,7 @@ fn data_frame_control_flag(heap: &Heap, value: ValueId, default: bool) -> bool {
 }
 
 /// Automatic compact row names are negative in GNU's `.row_names_info`
-/// lattice and never participate in data.frame's row-name inheritance.
+/// representation and never participate in data.frame's row-name inheritance.
 fn automatic_compact_row_names(heap: &Heap, row_names: ValueId) -> bool {
     matches!(
         heap.object(row_names),
@@ -403,7 +403,7 @@ pub fn data_frame_primitive(
                             .unwrap_or_default();
                         for (sub_pos, &sub_col) in sub_cols.iter().enumerate() {
                             if sub_col == ValueId::NIL {
-                                // GNU's list-expansion lattice exactly —
+                                // GNU's list-expansion rule exactly —
                                 // NULL elements contribute no column but
                                 // their zero-row extent still participates
                                 // in the consistency enumeration.
@@ -591,7 +591,7 @@ pub fn data_frame_primitive(
                 }
             }
         } else if value == ValueId::NIL {
-            // GNU's NULL-column lattice exactly: NULL coerces through
+            // GNU's NULL-column rule exactly: NULL coerces through
             // as.data.frame into a zero-column frame — no output column,
             // but its zero-row extent still participates in the row
             // consistency check exactly as data.frame(a=NULL, b=1:3)
@@ -634,7 +634,7 @@ pub fn data_frame_primitive(
         return copy_with_attrib(heap, interner, with_rows, "class", class_obj)
             .map_err(RSignal::from);
     }
-    // GNU's fix.empty.names/check.names lattice exactly: empty flattened
+    // GNU's fix.empty.names/check.names logic exactly: empty flattened
     // labels first gain Var.<position>; check.names then applies make.names
     // with uniqueness either to every label or, when empty labels are
     // preserved, just to the non-empty subset.
@@ -673,7 +673,7 @@ pub fn data_frame_primitive(
         .map(|&column| data_frame_column_rows(heap, interner, column))
         .collect();
     // NULL arguments splice their zero-row entries back at their argument
-    // positions so both the consistency lattice and the error text
+    // positions so both the consistency check and the error text
     // enumerate lengths exactly as GNU's argument order arranges.
     for &position in null_positions.iter().rev() {
         rows.insert(position.min(rows.len()), 0);

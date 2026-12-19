@@ -1,6 +1,6 @@
 use r_runtime::embed::PureSession;
 
-/// GNU's IRLS lattice exactly — the binomial fit converging through the
+/// GNU's IRLS loop exactly — the binomial fit converging through the
 /// registered Cdqrls solver with deviance values matching the oracle
 /// bit-for-bit, the two-column response arrangement counting successes
 /// and failures exactly as the initialize expression arranges.

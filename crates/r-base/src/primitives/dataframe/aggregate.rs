@@ -92,7 +92,7 @@ pub fn aggregate_primitive(
                 let _ = lhs_positions;
                 let filtered_lhs = extract_positions(heap, interner, lhs_col, &keep)?;
                 let filtered_rhs = extract_positions(heap, interner, rhs_col, &keep)?;
-                // The factor lattice rides the filtered grouper
+                // The factor metadata rides the filtered grouper
                 // exactly as the column extraction arranges.
                 let mut filtered_rhs = filtered_rhs;
                 for aname in ["levels", "class"] {
@@ -266,7 +266,7 @@ pub fn aggregate_primitive(
     let mut aggregated_columns: Vec<(String, Vec<f64>, bool)> = Vec::new();
     for (col_name, x_col) in &x_columns {
         let mut result_values: Vec<f64> = Vec::new();
-        // GNU's type lattice exactly — integer-valued results keeping the
+        // GNU's type rule exactly — integer-valued results keeping the
         // integer type exactly as the column arrangement preserves it.
         let mut column_is_int = true;
         for positions in &positions_by_key {
@@ -331,7 +331,7 @@ pub fn aggregate_primitive(
                 parts.iter().map(|s| interner.intern_string(s)).collect();
             columns.push(heap.alloc(RObject::String(interned)));
         } else {
-            // GNU's typed lattice exactly — numeric and classed groupers
+            // GNU's typed handling exactly — numeric and classed groupers
             // carry their original values into the group frame exactly
             // as aggregate's data frame method arranges, the first row
             // of each group supplying the representative exactly as the

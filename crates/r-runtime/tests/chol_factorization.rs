@@ -1,7 +1,7 @@
 use r_runtime::embed::PureSession;
 
 /// GNU's chol arrangement exactly — the non-pivot path erroring at the
-/// exact failing minor, the pivoted dpstrf lattice answering pivot and
+/// exact failing minor, the pivoted dpstrf path answering pivot and
 /// rank attributes, the rank-deficiency warning, and complete-pivoting
 /// reordering all byte-identical to the oracle.
 #[test]

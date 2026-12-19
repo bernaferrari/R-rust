@@ -423,7 +423,7 @@ rr <- qr.R(qrx)
     );
     assert!(sub_tri <= 1e-14, "R not upper triangular: {sub_tri}");
     // Q %*% R reproduces the input columns in pivot order — the
-    // decomposition contract the reflector lattice exists to satisfy.
+    // decomposition contract the reflector arithmetic exists to satisfy.
     let recon_err = scalar(&mut session, "max(abs(qq %*% rr - x[, qrx$pivot]))");
     assert!(recon_err <= 1e-12, "QR reconstruction error: {recon_err}");
 }

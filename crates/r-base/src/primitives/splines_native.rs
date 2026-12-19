@@ -224,7 +224,7 @@ pub(super) fn spline_basis_native_adapter(
     let ord = order_argument(heap, values[1]);
     let x = real_vector_argument(heap, interner, values[2])?;
     // .Call adapters evaluate outside a walking R frame — the warning
-    // lattice attributes to the global context exactly as GNU's native
+    // call attributes to the global context exactly as GNU's native
     // coercion arranges.
     let caller_env = heap.packages.global_env_id.unwrap_or(ValueId::EMPTY_ENV);
     let derivs = integer_vector_argument(heap, interner, values[3], caller_env)?;

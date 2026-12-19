@@ -64,7 +64,7 @@ fn method(
     value: ValueId,
     env: ValueId,
 ) -> Option<ValueId> {
-    // S4 detection mirrors isS4's lattice exactly: the object bit, the
+    // S4 detection mirrors isS4's logic exactly: the object bit, the
     // bare S4 object shape, or a class registered in the session's S4
     // class table — an instance whose bit was lost through a copy still
     // answers as S4.
@@ -190,7 +190,7 @@ pub(super) fn render(
     settings: &PrintSettings,
 ) -> Result<(), RSignal> {
     // The scalar formatter prints attributes for vector-like objects, but
-    // closures return before the attribute lattice. Walk those closures here
+    // closures return before the attribute path. Walk those closures here
     // so GNU's printAttributes surface still appears after PrintClosure.
     let closure_attributes = matches!(heap.object(value), Some(RObject::Closure { .. }))
         && !attributes(heap, names, value).is_empty();

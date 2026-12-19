@@ -165,10 +165,10 @@ pub(super) fn apply_replacement(
         minimum_length,
     } = target;
     // VectorAssign coerces a non-vector replacement through as.vector()
-    // before the type lattice. This is observable for S4 objects with an
+    // before the type rules. This is observable for S4 objects with an
     // as.vector.<class> method: the method's data vector supplies the
     // replacement cells rather than the opaque object host. The primitive
-    // lattice is entered with a pre-forced promise exactly as as.vector's
+    // path is entered with a pre-forced promise exactly as as.vector's
     // internal generic expects; method lookup starts at the global frame
     // for the user-visible implicit-method arrangement.
     let mut value = value;
@@ -471,7 +471,7 @@ pub(super) fn apply_replacement(
         // attribute. Expose those tags to the list replacement machinery so
         // character indexing both finds existing entries and records newly
         // appended argument names; then translate the resulting names back
-        // into LANGSXP node tags exactly as GNU's call lattice arranges.
+        // into LANGSXP node tags exactly as GNU's call rules arrange.
         let mut tag_texts: Vec<String> = Vec::with_capacity(elements.len());
         if let Some(RObject::Language { cdr, tag, .. }) = heap.object(object).cloned() {
             tag_texts.push(match heap.object(tag) {
@@ -517,7 +517,7 @@ pub(super) fn apply_replacement(
     // as.list semantics — atomic vectors distributing their elements,
     // length-one values recycling across the positions.
     if let Some(RObject::List(target)) = heap.object(object).cloned() {
-        // GNU's deletion lattice exactly — a NULL replacement removes the
+        // GNU's deletion rule exactly — a NULL replacement removes the
         // positions outright, the names vector shrinking alongside.
         if value == ValueId::NIL {
             let mut out: Vec<ValueId> = Vec::new();

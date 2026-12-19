@@ -61,7 +61,7 @@ pub fn boxplot_primitive(
     let input = positional.first().copied().unwrap_or(ValueId::NIL);
     let coef = tagged_real(&tagged, "range").unwrap_or(1.5);
     // Groups: a list spreads each element; bare vectors are individual
-    // groups exactly as the ... lattice arranges. NA drops while the
+    // groups exactly as the ... arguments arrange. NA drops while the
     // infinities ride exactly as boxplot.stats' !is.na filter arranges.
     let finite_na = |heap: &Heap, v: ValueId| -> Result<Vec<f64>, RSignal> {
         Ok(reals_of_value(heap, v)
@@ -105,7 +105,7 @@ pub fn boxplot_primitive(
         let mut stats = fivenum_values(g);
         let iqr = stats[3] - stats[1];
         let mut out: Vec<f64> = Vec::new();
-        // GNU's fence lattice exactly — range zero leaves every point
+        // GNU's fence rule exactly — range zero leaves every point
         // inside; otherwise whiskers extend to the most extreme in-fence
         // values whenever any point survives the fence.
         {
@@ -356,7 +356,7 @@ pub fn stripchart_primitive(
         cell(xlim_obj, second, heap)
     };
     plot_window_primitive(heap, interner, win_args, caller_env)?;
-    // The noise batch brackets exactly as GNU's runif lattice — import
+    // The noise batch brackets exactly as GNU's runif behavior — import
     // once after the arguments force, export once after every group
     // consumes its stream so continuation never rewinds.
     r_core::rng::import_random_seed(heap, interner)?;

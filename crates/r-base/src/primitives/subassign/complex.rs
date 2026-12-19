@@ -132,7 +132,7 @@ fn replacement_call(
         tag: value_tag,
     });
     // `$<-` and `@<-` are literal-designator primitives in the evaluator's
-    // call lattice, so the designator rides unchanged here exactly as GNU's
+    // call handling, so the designator rides unchanged here exactly as GNU's
     // replaceCall arranges — including the non-syntactic `...` field name.
     for (expr, tag) in pairlist_cells(heap, frame.rest).into_iter().rev() {
         chain = heap.alloc(RObject::Pairlist {
@@ -424,7 +424,7 @@ fn complex_assignment_define(
     Ok(rhs_value)
 }
 
-/// GNU applydefine's complex-lvalue lattice. The right-hand side evaluates
+/// GNU applydefine's complex-lvalue rules. The right-hand side evaluates
 /// once before any part of the left-hand chain; a `*tmp*` binding threads
 /// object snapshots through getter and setter calls; and the recursive
 /// decomposition bottoms out at the terminal symbol, so arbitrary depth and

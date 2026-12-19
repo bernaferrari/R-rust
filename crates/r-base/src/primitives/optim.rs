@@ -266,7 +266,7 @@ pub(super) fn optim_bfgs_native_adapter(
 }
 
 /// GNU's registered C_optimhess exactly — central differences of the
-/// scaled gradient lattice, fnscale/parscale unscaling, and final symmetry.
+/// scaled gradient vector, fnscale/parscale unscaling, and final symmetry.
 pub(super) fn optimhess_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -750,7 +750,7 @@ type NlmCacheEntry = (Vec<f64>, f64, Vec<f64>, Vec<f64>);
 
 /// GNU's nlm optimizer bridge exactly as optimize.c arranges — the
 /// closure invoked through a synthetic call, the last five evaluations
-/// cached, derivative attributes arming the analytic lattice.
+/// cached, derivative attributes arming the analytic path.
 struct NlmObjective<'x> {
     heap: &'x mut Heap,
     interner: &'x mut SymbolInterner,
@@ -835,7 +835,7 @@ impl<'x> NlmObjective<'x> {
         let mut grad = Vec::new();
         let mut hess = Vec::new();
         if self.have_gradient {
-            // the analytic contract exactly as optimize.c's lattice arranges —
+            // the analytic contract exactly as optimize.c's logic arranges —
             // once the first evaluation arms the gradient every evaluation
             // must supply it at shape, anything less is a coding error
             let n = x.len();
@@ -1042,8 +1042,8 @@ pub(super) fn nlm_fit_primitive(
     let iterlim = scalar_int(heap, operands[10])?;
 
     // the scratch admission exactly as the uncmin workspace arranges —
-    // the driver lattice rides a, udiag, g, p, xpls, fpls plus the
-    // fdhess lattice and the five-slot derivative cache, every byte
+    // the driver workspace rides a, udiag, g, p, xpls, fpls plus the
+    // fdhess buffer and the five-slot derivative cache, every byte
     // accounted before the objective evaluates once
     {
         let nn = n.checked_mul(n).ok_or_else(|| {
@@ -1080,7 +1080,7 @@ pub(super) fn nlm_fit_primitive(
     }
 
     // the first evaluation probing derivative attributes exactly as
-    // optimize.c arranges — analytic lattices arming on length and mode.
+    // optimize.c arranges — analytic paths arming on length and mode.
     let mut have_gradient = false;
     let mut have_hessian = false;
     let mut iagflg = 0;
@@ -1265,7 +1265,7 @@ pub(super) fn nlm_fit_primitive(
 
     let list = heap.alloc(RObject::List(values));
     let names_id = heap.alloc(RObject::List(names));
-    // the names lattice rides as a character vector exactly as the
+    // the names attribute rides as a character vector exactly as the
     // attribute arrangement arranges
     let name_strings: Vec<_> = ["minimum", "estimate", "gradient"]
         .iter()

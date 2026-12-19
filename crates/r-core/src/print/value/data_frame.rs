@@ -28,7 +28,7 @@ fn format_cell(heap: &Heap, interner: &SymbolInterner, column: &RObject, index: 
 /// One data.frame column's printable cells. Factor codes render through
 /// their labels, and real columns share the vector-wide formatReal triple
 /// exactly as print.data.frame's format() pass — the common trailing-zero
-/// lattice is what makes c(0.5, 0.25) render 0.50/0.25.
+/// formatting is what makes c(0.5, 0.25) render 0.50/0.25.
 fn format_column_cells(
     heap: &Heap,
     interner: &SymbolInterner,

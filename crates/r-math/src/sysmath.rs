@@ -126,7 +126,7 @@ pub fn fmax(x: f64, y: f64) -> f64 {
     x.max(y)
 }
 /// Mantissa-exponent decomposition exactly as the system frexp arranges —
-/// the bit lattice extracting the normal-range exponent directly.
+/// the bit manipulation extracting the normal-range exponent directly.
 #[inline]
 pub fn frexp(x: f64) -> (f64, i32) {
     if x == 0.0 || !x.is_finite() {

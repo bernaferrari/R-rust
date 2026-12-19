@@ -66,7 +66,7 @@ pub(crate) fn with_stderr_warnings<T>(f: impl FnOnce(&mut WarningSink) -> T) -> 
 // there is deliberately no ambient queue behind these entry points.
 
 /// A plain runtime warning riding the same deferred channel exactly as
-/// the mathlib lattice — primitive-level warnings (RNG kind notices and
+/// the mathlib path — primitive-level warnings (RNG kind notices and
 /// friends) collect here so the drain re-signals them through R's
 /// condition machinery with the primitive call attribution.
 ///

@@ -19,7 +19,7 @@ pub(super) fn string_is_na(text: &str) -> bool {
 
 /// One string option's first element — the temporary print controls share
 /// the session option store exactly as GNU's R_PrintData initialization
-/// and print.default override lattice arrange.
+/// and print.default override rules arrange.
 pub(super) fn string_option(heap: &Heap, interner: &SymbolInterner, name: &str) -> Option<String> {
     heap.eval
         .options

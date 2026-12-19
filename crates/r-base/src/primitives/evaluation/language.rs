@@ -198,7 +198,7 @@ pub fn substitute_in_tree(
         // pairlist exactly as GNU's dots capture arranges. Promise cells
         // contribute their unevaluated expressions — this is what makes
         // substitute(list(...)) inside a variadic closure reconstruct the
-        // actual call lattice rather than the literal symbol "...". The
+        // actual call form rather than the literal symbol "...". The
         // table() generic's list.names depends on that exact shape.
         let is_dots = matches!(heap.object(car), Some(RObject::Symbol { name, .. })
             if interner.symbol_name(*name) == "...");
@@ -408,7 +408,7 @@ pub(in crate::primitives) fn call_builtin(
         value: ValueId::NIL,
         internal: ValueId::NIL,
     });
-    // GNU's evaluation lattice exactly — every trailing argument
+    // GNU's evaluation order exactly — every trailing argument
     // evaluating before insertion, the constructed call carrying
     // the values exactly as call() arranges.
     let mut chain = ValueId::NIL;
@@ -450,7 +450,7 @@ pub(in crate::primitives) fn forceandcall_builtin(
 ) -> EvalResult {
     // GNU's do_forceAndCall: the call `FUN(...)` evaluates exactly as an
     // ordinary call in the caller frame — the trailing arguments keep
-    // their tags, `...` expands through the standard matching lattice,
+    // their tags, `...` expands through the standard matching rules,
     // and the callee receives promises (strict forcing of the first `n`
     // follows from the callee's own evaluation).
     let raw = raw_args(heap, args);
@@ -655,7 +655,7 @@ pub(in crate::primitives) fn tilde_builtin(
     // already an object.  Terms objects are formula-shaped calls carrying
     // class, predvars, and dataClasses attributes; re-evaluating one while
     // model.frame.lm reconstructs a call must duplicate that object as-is,
-    // not manufacture a fresh bare formula and drop the prediction lattice.
+    // not manufacture a fresh bare formula and drop the prediction attributes.
     let primitive_call = heap.eval.primitive_call;
     let is_tilde_call = match heap.object(primitive_call) {
         Some(RObject::Language { car, .. }) => match heap.object(*car) {

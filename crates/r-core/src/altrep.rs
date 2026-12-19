@@ -11,7 +11,7 @@ use crate::object::{AltrepLogicalType, AltrepProvider, NA_INTEGER, RObject};
 /// GNU's compact integer sequence representation: `first, first + increment,
 /// ...` for `len` elements with increment exactly `1` or `-1`.
 ///
-/// The endpoint lattice mirrors GNU's `R_compact_intrange`: `NA_INTEGER` is
+/// The endpoint check mirrors GNU's `R_compact_intrange`: `NA_INTEGER` is
 /// not a valid sequence element and the final endpoint must remain inside the
 /// ordinary integer range. Validating that invariant at construction means
 /// element access can never overflow or silently manufacture NA sentinels.
@@ -230,7 +230,7 @@ pub fn vector_len(object: &RObject) -> Option<usize> {
 
 /// Read one integer/logical element through the uniform dense-or-provider
 /// surface. No coercion is performed here; real vectors intentionally answer
-/// `None` so callers choose their coercion lattice explicitly.
+/// `None` so callers choose their coercion strategy explicitly.
 pub fn int_elt(object: &RObject, index: usize) -> Option<i32> {
     match object {
         RObject::Logical(values) | RObject::Integer(values) => values.get(index).copied(),
@@ -284,7 +284,7 @@ pub fn real_elements(object: &RObject) -> Option<Vec<f64>> {
 }
 
 /// Copy logical/integer/real numeric input as reals with GNU's integer-NA to
-/// real-NA bit-pattern widening exactly as the dense coercion lattice does.
+/// real-NA bit-pattern widening exactly as the dense coercion path does.
 pub fn numeric_elements_as_real(object: &RObject) -> Option<Vec<f64>> {
     match object {
         RObject::Real(values) => Some(values.clone()),

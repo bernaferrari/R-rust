@@ -1,6 +1,6 @@
 use r_runtime::embed::PureSession;
 
-/// The registered dpq lattice exactly as GNU's generated math wrappers:
+/// The registered dpq routines exactly as GNU's generated math wrappers:
 /// vectorized over the first argument's length, silent mod recycling,
 /// scalar tail/log flags, noncentrality variants riding the same path.
 #[test]

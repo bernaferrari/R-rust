@@ -5,7 +5,7 @@ use super::call::{index_source, is_missing_arg, prepare_first_operand};
 /// GNU `[[` control-argument preparation: the first tagged `exact` and
 /// `drop` arguments leave the subscript chain exactly as ExtractExactArg
 /// and ExtractDropArg arrange. Every remaining argument is evaluated in
-/// call order, with missing actuals preserved so the index lattice can
+/// call order, with missing actuals preserved so the index path can
 /// raise GNU's missing-subscript error rather than the generic empty-
 /// argument diagnostic.
 struct PreparedExtractCall {
@@ -61,7 +61,7 @@ fn prepare_extract_call(
                 } else {
                     let value = eval_extract_operand(heap, interner, car, caller_env)?;
                     // A literal NULL exact control is the absent control in
-                    // GNU's ExtractExactArg lattice, restoring the default.
+                    // GNU's ExtractExactArg rule, restoring the default.
                     exact = if value == ValueId::NIL
                         || matches!(heap.object(value), Some(RObject::Nil))
                     {
@@ -75,7 +75,7 @@ fn prepare_extract_call(
                 if !is_missing_arg(heap, interner, car) {
                     // `[[` accepts and evaluates drop, although extraction of
                     // exactly one element never uses the flag. Evaluation is
-                    // still observable, so keep it in the argument lattice.
+                    // still observable, so keep it in the argument list.
                     let _ = eval_extract_operand(heap, interner, car, caller_env)?;
                 }
             } else if is_missing_arg(heap, interner, car) {
@@ -241,7 +241,7 @@ struct OneIndexTarget<'a> {
     recursive_position: Option<usize>,
 }
 
-/// GNU get1index for the `[[` lattice. The return is zero-based; negative
+/// GNU get1index for the `[[` operator. The return is zero-based; negative
 /// values are the no-match/ambiguous-match sentinels the caller interprets
 /// according to the extracted object's type.
 fn gnu_get1index(
@@ -569,7 +569,7 @@ pub(in crate::primitives) fn recursive_index_step(
 
 /// GNU's vectorIndex recursion: for a multi-element subscript, all but the
 /// final element descend through recursive containers; only the final
-/// position enjoys the ordinary atomic/list no-match lattice.
+/// position enjoys the ordinary atomic/list no-match rules.
 fn extract_vector_indexed(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -737,7 +737,7 @@ pub fn extract_primitive_with_dispatch(
 
     // GNU's NULL leniency exactly — except for a genuinely missing first
     // subscript, every subscript shape of NULL answers NULL before the
-    // dimensionality lattice is consulted.
+    // dimensionality check is consulted.
     if source == ValueId::NIL || matches!(heap.object(source), Some(RObject::Nil)) {
         if prepared.subscripts.first().copied() == Some(ValueId::MISSING) {
             return Err(super::super::subassign::signal_missing_subscript_error(

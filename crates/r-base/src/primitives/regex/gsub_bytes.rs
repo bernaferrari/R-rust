@@ -186,7 +186,7 @@ pub(super) struct ByteReplacement {
 /// Byte-oriented POSIX substitution. Mapping every native byte to the
 /// same-numbered scalar makes the pure-Rust POSIX engine's character
 /// positions coincide exactly with byte positions, so invalid native bytes
-/// never pass through UTF-8 lossy decoding. This is GNU's useBytes lattice
+/// never pass through UTF-8 lossy decoding. This is GNU's useBytes behavior
 /// for the ERE subset the tagged-NFA capture engine implements.
 pub(super) fn posix_bytes_substitute(
     heap: &mut Heap,
@@ -416,7 +416,7 @@ pub(super) fn regex_bytes_substitute(
                         // GNU's byte-oriented ERE adjuster expands only
                         // numeric backreferences; every other escaped byte is
                         // copied verbatim and never enters PCRE's \U/\L case
-                        // lattice. Translate the fancy engine's UTF-8 byte
+                        // handling. Translate the fancy engine's UTF-8 byte
                         // offsets in the one-char-per-input-byte mapping back
                         // to subject byte positions.
                         // Only numeric references from 1 to 9 are accepted.

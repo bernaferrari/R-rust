@@ -58,7 +58,7 @@ pub fn grep_primitive(
     let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
     let (subjects, _subject_charge) = subject_snapshot(heap, x_arg)?;
 
-    // GNU's NA-pattern lattice: grep/grepl answer one missing value per
+    // GNU's NA-pattern rule: grep/grepl answer one missing value per
     // input element regardless of mode; value=TRUE is a character missing
     // vector rather than a selection.
     if interner.string_bytes(pattern_id) == b"\0NA" {

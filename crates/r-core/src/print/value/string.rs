@@ -46,7 +46,7 @@ fn push_escaped_character(body: &mut impl std::fmt::Write, ch: char, quote: Opti
     }
 }
 
-/// Strict UTF-8 unit decode for the byte-wise print lattice — the same
+/// Strict UTF-8 unit decode for the byte-wise print path — the same
 /// validation the converter arranges, rejecting overlongs, surrogates,
 /// out-of-range values, and truncation.
 fn decode_utf8_unit_print(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
@@ -70,9 +70,9 @@ pub(super) fn bytes_print_projection(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// The printable half of GNU's internal wide-character classification for
-/// the scalars the print lattice can encounter. The complete table is large;
+/// the scalars the print path can encounter. The complete table is large;
 /// the decisive nonprintable surface outside the Unicode-character database
-/// ranges is the control and separator lattice: C0/C1 controls, line and
+/// ranges is the control and separator characters: C0/C1 controls, line and
 /// paragraph separators, and the noncharacter terminal scalars. Format
 /// characters such as U+200B and private-use scalars print literally in
 /// GNU's table, so they remain printable here.
@@ -232,7 +232,7 @@ pub fn encode_character_field(
     let width = if mark == EncMark::Utf8 && native == NativeEncoding::Utf8 {
         // In a UTF-8 locale no translation occurs for UTF-8-marked input,
         // and GNU measures the original bytes with its historical UTF-8
-        // decoder rather than the strict renderer's byte-wise lattice.
+        // decoder rather than the strict renderer's byte-wise path.
         marked_utf8_width(original, quote, native, false)
     } else {
         display_width(&body)

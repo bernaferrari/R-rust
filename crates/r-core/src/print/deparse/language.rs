@@ -276,7 +276,7 @@ pub(super) fn deparse_language(
             _ => break,
         }
     }
-    // GNU's inlist lattice exactly as deparse.c arranges: only PP_FUNCALL
+    // GNU's inlist rule exactly as deparse.c arranges: only PP_FUNCALL
     // and PP_FOREIGN frames — builtin/special-headed calls — increment
     // inlist; user closure calls leave it clear, so a nested `if` inside a
     // closure call's arguments still takes the structural curly line
@@ -612,7 +612,7 @@ pub(super) fn deparse_language(
     format!("{}({})", deparse_name(&op_text), rendered.join(", "))
 }
 
-/// The closure-body rendering exactly as deparse.c's writeline lattice
+/// The closure-body rendering exactly as deparse.c's writeline layout
 /// arranges — the general control-form layout carries brace blocks one
 /// statement per indented line, the signature's line break already
 /// emitted exactly as the CLOSXP case arranges.

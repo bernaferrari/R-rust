@@ -435,11 +435,11 @@ fn deparse_inner(
         }
         attr("names")
     };
-    // GNU's STR_names lattice exactly as vector2buff arranges: integer
+    // GNU's STR_names rule exactly as vector2buff arranges: integer
     // sequences and empty vectors can never carry names inside their
     // construction, so the names print through structure() even when
     // niceNames is on. The sequence compaction exactly mirrors
-    // deparse_base's colon lattice.
+    // deparse_base's colon shorthand.
     let forced_structure_names = match heap.object(value) {
         Some(RObject::Integer(vals)) if vals.len() >= 2 => is_integer_sequence(vals),
         Some(RObject::Real(vals)) if vals.is_empty() => true,
@@ -482,7 +482,7 @@ fn deparse_inner(
     };
     // Names-only chains inline into their c()/list() construction exactly
     // as GNU when every name is representable there. A missing name cannot
-    // label an element, so that lattice falls through to structure() with
+    // label an element, so that case falls through to structure() with
     // the names attribute deparsed as data rather than inventing a NUL-
     // byte backtick label.
     let only_names = entries.iter().all(|(n, _)| n == "names");
@@ -494,7 +494,7 @@ fn deparse_inner(
             return inline;
         }
     }
-    // GNU's absorption lattice exactly — representable names never print
+    // GNU's absorption rule exactly — representable names never print
     // among the trailing structure arguments, the base rendering carrying
     // them inline exactly as c()/list() arrange. Unrepresentable (missing)
     // names stay a trailing attribute instead. niceNames off never
@@ -515,7 +515,7 @@ fn deparse_inner(
         }
     } else {
         // The names never print twice — the structure() arguments carry
-        // them as data exactly as GNU's trailing attribute lattice
+        // them as data exactly as GNU's trailing attribute output
         // arranges, so the base construction itself ignores them.
         deparse_base_ignoring_names(ctx, heap, interner, value, depth)
     };

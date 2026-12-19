@@ -153,7 +153,7 @@ pub(super) fn format_gnu_matrix(
 
 /// printMatrix with caller-controlled truncation. `forced` carries
 /// printArray's per-slice (rows, columns) budget exactly as the use_nr /
-/// use_nc lattice arranges — the matrix-level max.print walk and the
+/// use_nc logic arranges — the matrix-level max.print walk and the
 /// omission message both belong to the calling slice loop then, never to
 /// the individual matrix.
 #[allow(clippy::too_many_arguments)]

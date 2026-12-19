@@ -1,6 +1,6 @@
 use super::super::*;
 
-/// GNU's integer array-margin subscript lattice: zeroes drop, all-negative
+/// GNU's integer array-margin subscript rules: zeroes drop, all-negative
 /// selections complement, positive out-of-range is an error (unlike the
 /// stretching one-dimensional vector path), and NA may never mix with
 /// negatives.
@@ -90,7 +90,7 @@ struct ArrayMarginContext<'a> {
 
 /// Evaluate one array-margin subscript into zero-based positions, with
 /// `usize::MAX` carrying the NA-element sentinel exactly as the vector
-/// extraction lattice already arranges.
+/// extraction code already arranges.
 fn array_margin_positions(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -151,7 +151,7 @@ fn array_margin_positions(
                 ));
             }
             // GNU coerces the real margin to integer before the integer
-            // lattice — truncation toward zero, non-finite values NA.
+            // path — truncation toward zero, non-finite values NA.
             let ints: Vec<i32> = values
                 .iter()
                 .map(|value| {
@@ -243,7 +243,7 @@ fn strings_of_part(heap: &Heap, interner: &SymbolInterner, part: ValueId) -> Opt
 }
 
 /// Carry the names attribute of a dim vector across reconstruction. The
-/// retained lattice indexes original margin positions; `None` means the
+/// retained index maps original margin positions; `None` means the
 /// undropped vector copies the attribute object unchanged.
 pub(super) fn copy_dim_vector_names(
     heap: &mut Heap,
@@ -312,7 +312,7 @@ fn dimnames_part(heap: &Heap, dimnames: ValueId, margin: usize) -> ValueId {
         .unwrap_or(ValueId::NIL)
 }
 
-/// GNU's DropDims lattice over the freshly constructed array subset. The
+/// GNU's DropDims rules over the freshly constructed array subset. The
 /// `dimnames` argument is the already-subsetted dimnames list; retained
 /// lower-dimensional arrays keep only non-unit margins, while vector
 /// results receive the unambiguous retained margin names as `names`.
@@ -409,7 +409,7 @@ fn drop_array_dims(
 
 /// N-dimensional array subsetting exactly as GNU's ArraySubset shape:
 /// per-margin integer/logical/character subscripts resolve independently,
-/// extraction walks column-major, the full selected dim lattice is built
+/// extraction walks column-major, the full selected dim array is built
 /// first, and DropDims runs only afterwards when `drop` is true.
 fn array_subset_nd(
     heap: &mut Heap,
@@ -500,7 +500,7 @@ fn array_subset_nd(
     Ok(result)
 }
 
-/// Multi-subscript entry lattice: data.frames retain their column-list
+/// Multi-subscript entry point: data.frames retain their column-list
 /// extraction semantics while true arrays route through GNU's dimensional
 /// machinery. Dimensionless objects reject exactly as GNU's default path.
 pub(super) fn multi_subscript_subset(

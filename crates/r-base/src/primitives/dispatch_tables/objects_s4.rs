@@ -72,7 +72,7 @@ fn dispatch_impl(
         NAMES => names_primitive(heap, interner, args, caller_env),
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         IS_NA => {
-            // GNU's DispatchOrEval internal-generic lattice exactly —
+            // GNU's DispatchOrEval internal-generic path exactly —
             // the class probe shares one promise cache with the primitive
             // fallback, so a side-effecting argument evaluates exactly once.
             let probe = dispatch_or_eval_probe(heap, interner, "is.na", args, caller_env)?;
@@ -178,7 +178,7 @@ fn dispatch_impl(
             coerce_integer(heap, interner, operands[0], caller_env)
         }
         AS_NUMERIC => {
-            // GNU's internal generic forwards the complete call lattice —
+            // GNU's internal generic forwards the complete call arguments —
             // as.double.difftime's units argument is semantic, not a
             // coercion-primitive extra to discard. DispatchOrEval shares
             // the first forcing between the class probe and the primitive

@@ -1,7 +1,7 @@
 //! GNU translateChar/mkChar semantics for the runtime's native locale.
 //!
 //! The foreign-function interface passes character data through the native
-//! encoding. The byte-oriented conversion lattice lives in r-core so the
+//! encoding. The byte-oriented conversion logic lives in r-core so the
 //! print renderer and the FFI share exactly one implementation: unmarked
 //! native strings pass through verbatim, latin1 input uses GNU libiconv's
 //! CP1252 supplement, UTF-8 input substitutes per character when the native
@@ -13,7 +13,7 @@ use r_core::intern::{EncMark, InternedStr, SymbolInterner};
 use r_core::locale::{NativeEncoding, visit_native_bytes};
 
 /// GNU `translateChar` for one CHARSXP payload, shared with the print
-/// lattice exactly as the single conversion arrangement arranges.
+/// path exactly as the single conversion arrangement arranges.
 pub(crate) fn translate_char_to_native(
     bytes: &[u8],
     mark: EncMark,

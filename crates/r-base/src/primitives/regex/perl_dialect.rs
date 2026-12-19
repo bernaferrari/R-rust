@@ -652,7 +652,7 @@ fn walk(
     Ok(())
 }
 
-/// PCRE2's compile diagnostic for the malformed-construction lattice R
+/// PCRE2's compile diagnostic for the malformed-construction cases R
 /// exposes. The matcher itself remains the pure-Rust dialect below; this
 /// scanner exists because GNU's public contract includes the exact PCRE2
 /// reason text and the error-offset suffix in its compilation warning.
@@ -1605,7 +1605,7 @@ pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
         return None;
     }
     // A named SKIP with no MARK of the same name is ignored by PCRE. Removing
-    // it is exact. A matching MARK needs the backtracking-path name lattice,
+    // it is exact. A matching MARK needs the backtracking-path name tracking,
     // which is outside the compositional subset.
     let mark_names: Vec<String> = tokens
         .iter()
@@ -1648,7 +1648,7 @@ pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
     // PCRE's start-of-match optimization can skip a leading COMMIT entirely at
     // positions where the first consuming atom cannot start. Emulating that
     // optimizer would require reproducing PCRE's first-byte analysis, so the
-    // compositional implementation supports the explicit NO_START_OPT lattice
+    // compositional implementation supports the explicit NO_START_OPT flag
     // and leaves the optimized leading-COMMIT spelling unsupported.
     let startup = startup_settings(source);
     if !startup.no_start_opt

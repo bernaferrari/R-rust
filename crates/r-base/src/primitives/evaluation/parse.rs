@@ -471,7 +471,7 @@ pub(crate) fn make_srcfilecopy(
 }
 
 /// GNU's brace-block deparsing exactly — nested braces and if/else
-/// lattices rendering across lines with four-space indentation, the
+/// blocks rendering across lines with four-space indentation, the
 /// keyword prefixes riding the emission exactly as deparse.c arranges.
 pub(in crate::primitives) fn format_block_stmt(
     heap: &mut Heap,

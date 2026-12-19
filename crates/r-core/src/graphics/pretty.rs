@@ -24,7 +24,7 @@ pub struct PrettyResult {
     /// Axis layout also uses this computation, without an R condition context.
     pub cell_warning: Option<(f64, f64)>,
     /// GNU's internal multipliers exactly as pretty.c's ns/nu — the
-    /// bounds=FALSE lattice reads the unbounded endpoints from these.
+    /// bounds=FALSE path reads the unbounded endpoints from these.
     pub ns: f64,
     pub nu: f64,
 }

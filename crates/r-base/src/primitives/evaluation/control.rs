@@ -26,7 +26,7 @@ pub(in crate::primitives) fn withvisible_builtin(
     copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
 }
 
-/// GNU's .Internal(Recall(...)) lattice. The public Recall closure's own
+/// GNU's .Internal(Recall(...)) behavior. The public Recall closure's own
 /// activation supplies the replacement argument promises; the closure
 /// activation immediately beneath it is the recursive target.
 pub(in crate::primitives) fn recall_builtin(

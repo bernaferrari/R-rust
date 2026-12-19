@@ -582,7 +582,7 @@ pub fn subset2_assign_primitive(
         }
     }
 
-    // GNU's language lattice exactly — calls decomposing into head and
+    // GNU's language rules exactly — calls decomposing into head and
     // argument elements exactly as the pairlist arrangement arranges, NULL
     // deletion rebuilding the call without the element exactly as the
     // list arrangement arranges, the object's attributes carrying across.
@@ -674,7 +674,7 @@ pub fn subset2_assign_primitive(
             tag: ValueId::NIL,
         });
         // The attribute chain copies across exactly as GNU's
-        // replacement arranges — the terms lattice riding it.
+        // replacement arranges — the terms attribute riding it.
         let original_chain = heap.get(object).map(|s| s.attrib).unwrap_or(ValueId::NIL);
         if let Some(slot_ref) = heap.get_mut(result) {
             slot_ref.attrib = original_chain;

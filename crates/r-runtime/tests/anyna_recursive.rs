@@ -1,6 +1,6 @@
 use r_runtime::embed::PureSession;
 
-/// GNU's anyNA lattice exactly — non-recursive scans counting only
+/// GNU's anyNA behavior exactly — non-recursive scans counting only
 /// scalar-missing elements, recursion descending through nested lists
 /// and pairlists, classed elements dispatching their anyNA method at
 /// every depth with TRUE affirming and NA itself reading as missing

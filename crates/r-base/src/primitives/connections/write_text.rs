@@ -17,7 +17,7 @@ fn cat_object_type_name(object: Option<&RObject>) -> &'static str {
 }
 
 /// GNU do_cat exactly: `.Internal(cat(list(...), file, sep, fill, labels,
-/// append))`. The separator lattice, object separators for zero-length
+/// append))`. The separator rules, object separators for zero-length
 /// non-NULL objects, fill wrapping, labels, and the terminal newline all
 /// follow builtin.c's width/ntot bookkeeping rather than a joined-string
 /// approximation.

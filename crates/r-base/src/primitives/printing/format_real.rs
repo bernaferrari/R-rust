@@ -1,10 +1,10 @@
 use super::format::{FormatControlMatcher, format_digits, format_preserve_geometry};
 use super::*;
 
-/// GNU's formatReal lattice exactly as format.c — the
+/// GNU's formatReal logic exactly as format.c — the
 /// vector deciding fixed versus scientific by width
 /// comparison exactly as the arrangement arranges, the
-/// decimal lattice unifying across the vector exactly as
+/// decimal count unifying across the vector exactly as
 /// the shared-width rendering arranges.
 pub(super) fn format_numeric(
     heap: &mut Heap,
@@ -38,7 +38,7 @@ pub(super) fn format_numeric(
             .collect(),
         _ => Vec::new(),
     };
-    // The argument lattice reading scientific, digits and
+    // The argument handling reading scientific, digits and
     // nsmall exactly as format.default arranges. GNU's digits
     // formal is NULL and resolves through getOption("digits") at
     // call time; only an explicitly supplied digits argument below
@@ -278,7 +278,7 @@ pub(super) fn format_numeric(
             format!("{}{}", " ".repeat(pad), t)
         })
         .collect();
-    // GNU's prettyNum lattice exactly — the mark arrangements
+    // GNU's prettyNum formatting exactly — the mark arrangements
     // post-processing the padded rendering exactly as
     // prettyNum arranges, preserve.width common re-padding
     // only when marking lengthened the strings exactly as

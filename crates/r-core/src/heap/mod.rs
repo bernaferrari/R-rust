@@ -94,7 +94,7 @@ pub struct CallingHandlerEntry {
 /// One key in a GNU lazy-load database's persistent-reference inventory.
 /// Most environments serialize as one eager five-field record. Source-file
 /// environments can split large text fields into independently lazy records
-/// exactly as tools:::makeLazyLoad's eagerKey/lazyKeys lattice arranges.
+/// exactly as tools:::makeLazyLoad's eagerKey/lazyKeys layout arranges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LazyReferenceKey {
     Eager(u32, u32),
@@ -105,7 +105,7 @@ pub enum LazyReferenceKey {
 }
 
 /// Where one GNU lazy-load database's record bytes live. All reads go
-/// through the session vfile lattice; no database object owns host file
+/// through the session vfile layer; no database object owns host file
 /// descriptors, so browser sessions use exactly the same representation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LazyDatabaseBacking {

@@ -2,7 +2,7 @@ use super::print_default::printer_integer;
 use super::*;
 
 /// GNU's internal S3 genericity exactly — classed objects offer their
-/// coercion to the method lattice before the primitive arrangement
+/// coercion to the method dispatch before the primitive arrangement
 /// applies, the class vector walking in order with the default method
 /// closing exactly as UseMethod arranges.
 pub fn coerce_s3_method(
@@ -239,7 +239,7 @@ pub(crate) fn print_builtin(
             // namespace. Until that closure migrates, the classed
             // fallthrough must not accidentally select print.table:
             // summaryDefault merely carries table as a secondary
-            // class for layout heritage, and the default lattice
+            // class for layout heritage, and the default path
             // below implements the specialist's exact two-row shape.
             if cls == "table"
                 && classes[..class_index]

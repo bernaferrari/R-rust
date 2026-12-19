@@ -75,7 +75,7 @@ pub(super) fn dimnames_full(
     (labels, dnn)
 }
 
-/// GNU's printNamedVector lattice for one-dimensional arrays: names and
+/// GNU's printNamedVector layout for one-dimensional arrays: names and
 /// values share one uniform cell width, each cell followed by print.gap.
 /// The title is names(dimnames(x))[1] exactly as printarray.c arranges.
 fn format_named_vector_gnu(
@@ -246,7 +246,7 @@ fn format_named_vector_gnu(
     out
 }
 
-/// Format a dim-bearing atomic object through GNU's printarray.c lattice.
+/// Format a dim-bearing atomic object through GNU's printarray.c layout.
 /// The returned text follows the format_value convention: matrices carry
 /// no final newline, while multi-slice arrays carry exactly one trailing
 /// newline so the caller's final newline reproduces GNU's blank line after

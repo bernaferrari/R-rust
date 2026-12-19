@@ -63,7 +63,7 @@ pub fn matrix_subset(
         None => return Err(EvalError::TypeError("matrix subscript requires dim").into()),
     };
     let (nrow, ncol) = dims;
-    // GNU's exclusion lattice exactly: negative subscripts select the
+    // GNU's exclusion rule exactly: negative subscripts select the
     // complement — every position except the absolute values exactly as
     // the vector arrangement arranges.
     let resolve_signed = |values: Vec<i64>, extent: usize| -> Vec<usize> {
@@ -219,7 +219,7 @@ pub fn matrix_subset(
         let dims_vec = heap.alloc(RObject::Integer(vec![rows.len() as i32, cols.len() as i32]));
         let shaped =
             copy_with_attrib(heap, interner, extracted, "dim", dims_vec).map_err(RSignal::from)?;
-        // dimnames follow the retained shape exactly as GNU's margin lattice
+        // dimnames follow the retained shape exactly as GNU's margin rules
         // — the selected positions indexing the margin names exactly as
         // the extraction arranges, out-of-range positions answering NA.
         if !margin_names.iter().all(|m| m.is_empty()) {

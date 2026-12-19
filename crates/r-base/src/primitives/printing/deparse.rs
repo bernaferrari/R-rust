@@ -1,6 +1,6 @@
 use super::*;
 
-/// GNU's .deparseOpts lattice exactly as New-Internal.R arranges — the
+/// GNU's .deparseOpts logic exactly as New-Internal.R arranges — the
 /// control strings pmatch against the thirteen names in order, "all" and
 /// "exact" expanding to their bit families with the mutual-exclusion
 /// errors preserved, the final bitmap summing 2^(position - 2). The
@@ -129,7 +129,7 @@ pub(in crate::primitives) fn deparse1_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's error lattice exactly — argument evaluation errors
+    // GNU's error handling exactly — argument evaluation errors
     // propagating unchanged exactly as the primitive arrangement
     // arranges, never swallowed into the arity cascade. The public
     // signature is (expr, width.cutoff, backtick, control); tags are
@@ -196,9 +196,9 @@ pub(in crate::primitives) fn deparse1_builtin(
             }
         },
     };
-    // GNU's control lattice exactly as .deparseOpts arranges — the
+    // GNU's control handling exactly as .deparseOpts arranges — the
     // .Internal form carries the integer bitmap directly, the public
-    // string form translating through the same lattice here so direct
+    // string form translating through the same logic here so direct
     // primitive calls keep their behavior. Missing control answers the
     // public default; explicit NULL or character(0) answers zero bits.
     let opts = match control_value {
@@ -216,7 +216,7 @@ pub(in crate::primitives) fn deparse1_builtin(
         cutoff,
         opts,
     )?;
-    // GNU's control lattice exactly — the quoteExpressions bit wraps
+    // GNU's control handling exactly — the quoteExpressions bit wraps
     // non-atomic language objects in quote() exactly as deparse.c's
     // control arrangement arranges; "all" carries every bit.
     let quote_expressions = opts & r_core::print::QUOTEEXPRESSIONS != 0;
@@ -227,7 +227,7 @@ pub(in crate::primitives) fn deparse1_builtin(
                 | Some(RObject::Pairlist { .. })
                 | Some(RObject::Symbol { .. })
         );
-    // GNU's brace lattice exactly — braced blocks deparse across
+    // GNU's brace formatting exactly — braced blocks deparse across
     // lines: the opening brace alone, each statement indented four
     // spaces, the closing brace alone; quoteExpressions wraps the
     // first and last lines exactly as deparse.c arranges.

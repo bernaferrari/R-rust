@@ -168,7 +168,7 @@ pub fn math2_primitive(
     }
     let xs = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let ys = reals_of_value(heap, operands[1]).map_err(RSignal::from)?;
-    // GNU's SETUP_Math2 empty lattice exactly — either operand empty
+    // GNU's SETUP_Math2 empty-input rules exactly — either operand empty
     // answering the empty real vector, the first operand's attribute
     // chain riding only when the first operand itself is empty.
     if xs.is_empty() || ys.is_empty() {

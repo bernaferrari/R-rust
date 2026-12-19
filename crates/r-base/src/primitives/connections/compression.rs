@@ -355,7 +355,7 @@ pub fn gzcon_primitive(
         if !state.open {
             return Err(EvalError::Condition("connection is not open".to_owned()));
         }
-        // GNU's PR#14237 lattice exactly — a writable text connection
+        // GNU's PR#14237 check exactly — a writable text connection
         // fails with its specific guidance ahead of the generic binary
         // mode check exactly as do_gzcon arranges.
         if state.kind == ConnKind::Text && state.mode.starts_with('w') {

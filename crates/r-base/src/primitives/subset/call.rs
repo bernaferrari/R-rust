@@ -32,7 +32,7 @@ pub(in crate::primitives) fn prepare_first_operand(
     Ok((source, args))
 }
 
-/// The `[` argument lattice after GNU's control-argument extraction:
+/// The `[` argument tuple after GNU's control-argument extraction:
 /// the object cell, the dimensional subscripts with the first tagged
 /// `drop` argument removed, and the drop flag NA-ing back to TRUE exactly
 /// as ExtractDropArg arranges.

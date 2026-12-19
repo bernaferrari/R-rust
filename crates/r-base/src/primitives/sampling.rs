@@ -65,7 +65,7 @@ fn invalid_seed_warning(heap: &Heap, interner: &mut SymbolInterner) -> Option<St
 /// GetRNGstate's position inside GNU do_sample: scalar size/replace shape
 /// validates first, then the workspace seed imports before population, size,
 /// probability, or draw validation. Corrupt seed headers consequently repair
-/// and write a valid lattice even when the sample call subsequently errors.
+/// and write a valid state even when the sample call subsequently errors.
 pub(super) fn import_sample_rng_state(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -77,7 +77,7 @@ pub(super) fn import_sample_rng_state(
         // or deferred warning still reaches Randomize/PutRNGstate below.
         signal_warning(heap, interner, &message, env)?;
         // Randomize is clock-dependent in GNU. The portable runtime uses its
-        // deterministic uninitialized Mersenne lattice instead; structurally
+        // deterministic uninitialized Mersenne state instead; structurally
         // the same full-length valid .Random.seed is written before sampling
         // validation continues.
         heap.rng = r_core::rng::PureRng::default();

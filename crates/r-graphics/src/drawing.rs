@@ -557,7 +557,7 @@ pub fn rect_primitive(
     use r_graphics_engine::{Color, DrawOperation, Path};
     // Positional order covers GNU's first four exactly; col/border are
     // effectively always named in practice — the density/angle/lty
-    // slots of GNU's full signature remain unwired. GNU's lazy lattice
+    // slots of GNU's full signature remain unwired. GNU's lazy evaluation
     // never forces density/angle outside the shading branch — legend's
     // rect2 forwards a missing angle through exactly this path — so
     // they drop out of the argument list unevaluated rather than
@@ -821,7 +821,7 @@ impl Labels {
     }
 }
 
-/// text(x, y, labels) — GNU's C_text adjustment lattice: continuous
+/// text(x, y, labels) — GNU's C_text adjustment rules: continuous
 /// two-dimensional adj, pos/offset placement, multi-line leading, cex/font
 /// recycling, and rotated exact-centering corrections.  Horizontal
 /// adjustment remains backend-side through PostScript's `t` operator

@@ -197,8 +197,8 @@ impl Heap {
 
     /// Record the imported compiled closure's bytecode object exactly as
     /// GNU's body slot arranges — deserialization shadows the executable
-    /// source expression into the closure body while the original opcode
-    /// lattice stays reachable through this association.
+    /// source expression into the closure body while the original bytecode
+    /// object stays reachable through this association.
     pub fn register_compiled_body(&mut self, closure: ValueId, bytecode: ValueId) {
         if self.arena.compiled_bodies.insert(closure, bytecode) != Some(bytecode) {
             self.invalidate_package_edges(closure);

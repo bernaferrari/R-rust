@@ -91,7 +91,7 @@ const EXTENDED_UTF32: bool = cfg!(any(target_os = "macos", target_arch = "wasm32
 
 /// Decode one input unit at `pos`, answering the scalar value and the
 /// byte count consumed. Invalid or incomplete sequences answer None —
-/// the caller's substitution lattice decides how many bytes to skip.
+/// the caller's substitution mode decides how many bytes to skip.
 fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
     match codec {
         Codec::Utf8 => decode_utf8_unit(bytes, pos),
@@ -181,7 +181,7 @@ fn c_locale_translit(scalar: u32) -> &'static str {
 
 /// GNU libiconv's latin1-supplement transliteration exactly as the
 /// oracle renders it — accent prefixes and all, unmapped scalars
-/// failing exactly as the untransliterable lattice arranges.
+/// failing exactly as the untransliterable rule arranges.
 fn translit_latin1(scalar: u32) -> Option<&'static str> {
     Some(match scalar {
         0xA0 => " ",
@@ -400,7 +400,7 @@ fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
 }
 
 /// Mechanical UTF-8 encoding — covering the extended range GNU's
-/// conversion lattice accepts for UTF-32 input past the Unicode ceiling.
+/// conversion routine accepts for UTF-32 input past the Unicode ceiling.
 fn encode_utf8_wire(scalar: u32, out: &mut Vec<u8>) {
     if scalar < 0x80 {
         out.push(scalar as u8);
@@ -509,7 +509,7 @@ impl Conversion<'_> {
                 pos += width;
                 continue;
             }
-            // Conversion failure — GNU's substitution lattice exactly.
+            // Conversion failure — GNU's substitution mode exactly.
             match sub {
                 SubMode::None => return false,
                 SubMode::Unicode | SubMode::C99 if from_is_utf8 => {
@@ -568,7 +568,7 @@ impl Conversion<'_> {
 /// GNU's EncodeString escaping exactly as the embedded-NUL diagnostic
 /// renders it — latin1-marked content translating to UTF-8 with the
 /// C-string truncation at the first NUL, other content scanning bytes
-/// with valid UTF-8 sequences passing literally and the escape lattice
+/// with valid UTF-8 sequences passing literally and the escape format
 /// covering the rest.
 pub(crate) fn encode_string_for_nul_diagnostic(bytes: &[u8], latin1_marked: bool) -> String {
     let owned;

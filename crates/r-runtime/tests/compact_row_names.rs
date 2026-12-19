@@ -1,7 +1,7 @@
 use r_runtime::embed::PureSession;
 
 /// Baked datasets carry GNU's compact row.names two-element form — the
-/// frame shape lattice decoding the count from the pair's absolute
+/// frame shape logic decoding the count from the pair's absolute
 /// value exactly as the oracle arranges, nrow/ncol/dim/subsetting all
 /// answering the full row count rather than the pair length.
 #[test]

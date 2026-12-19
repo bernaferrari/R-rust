@@ -196,7 +196,7 @@ pub fn subset_positions(
     } else {
         out
     };
-    // GNU's class lattice exactly — split groups riding the class and
+    // GNU's class rules exactly — split groups riding the class and
     // levels of the source exactly as the subsetting arrangement arranges.
     let attrib = heap.get(x).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
     let mut acursor = attrib;

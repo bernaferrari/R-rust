@@ -35,7 +35,7 @@ pub fn length_primitive(
     let operands = [roots.protect(types::metadata_operand(heap, interner, args, caller_env)?)];
     // GNU's internal genericity exactly as do_length arranges: a classed
     // object dispatches `length.<class>` when the method resolves — the
-    // POSIXlt lattice reading its time-point count through the method
+    // POSIXlt method reading its time-point count through the method
     // rather than the underlying component list — unclassed objects and
     // methodless classes falling through to the primitive measurement.
     // The strict argument evaluates once before the probe exactly as GNU's

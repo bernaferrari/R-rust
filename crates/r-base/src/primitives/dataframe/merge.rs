@@ -837,7 +837,7 @@ pub fn merge_primitive(
     } else {
         ValueId::NIL
     };
-    // GNU merge.R's ngettext lattice exactly — several duplicated
+    // GNU merge.R's ngettext wording exactly — several duplicated
     // names joining into one plural warning, the single case keeping
     // the singular form.
     if !duplicated.is_empty() {

@@ -393,7 +393,7 @@ pub fn data_frame_matrix_subset(
             // GNU's automatic integer row names subset as integer labels:
             // selecting rows 1 and 3 carries row.names 1 and 3 forward
             // rather than renumbering the extraction 1 and 2. A missing
-            // row forces the character lattice with the literal label
+            // row forces the character type with the literal label
             // "NA" exactly as GNU's row-name materialization arranges.
             Some(RObject::Integer(entries)) if !entries.is_empty() => {
                 let compact = is_compact_row_names(entries);

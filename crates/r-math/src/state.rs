@@ -27,7 +27,7 @@ pub struct MathState {
     /// Beta sampler cache.
     pub beta_state: crate::dist::beta::BetaState,
     /// GNU's binom.kind session state — false is the corrected BTPE
-    /// (the default since R 4.6), true PR#19049's pre-fix lattice kept
+    /// (the default since R 4.6), true PR#19049's pre-fix behavior kept
     /// so old streams replay exactly.
     pub btpe_buggy: bool,
     /// Deferred mathlib warnings collected during this session's numerical

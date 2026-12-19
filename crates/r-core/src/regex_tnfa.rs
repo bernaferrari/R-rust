@@ -981,7 +981,7 @@ fn copy_ast(
 // saved position shift is restored when the loop closes. The growth is still
 // accumulated globally and applies after the outermost iteration. This can
 // intentionally make positions overlap inside nested repetitions; those
-// overlaps are part of TRE's observable capture lattice.
+// overlaps are part of TRE's observable capture behavior.
 struct ExpandContext {
     pos_add: isize,
     pos_add_total: isize,

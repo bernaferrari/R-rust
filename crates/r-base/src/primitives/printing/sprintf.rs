@@ -14,7 +14,7 @@ pub fn sprintf_primitive(
         let v = eval(heap, interner, *expr, caller_env)?;
         let forced = force_if_promise(heap, interner, v)?;
         let forced = materialize_operand(heap, forced)?;
-        // GNU's pairlist lattice exactly — elements unchaining to the
+        // GNU's pairlist handling exactly — elements unchaining to the
         // list arrangement exactly as the coercion arranges.
         let converted = if matches!(heap.object(forced), Some(RObject::Pairlist { .. })) {
             let mut items: Vec<ValueId> = Vec::new();
@@ -86,7 +86,7 @@ pub fn sprintf_primitive(
     if fmts.is_empty() || (!inputs.is_empty() && any_zero_input) {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
-    // GNU's coercion lattice exactly — classed inputs convert through
+    // GNU's coercion rules exactly — classed inputs convert through
     // their S3 methods before anything measures lengths, the conversion
     // spec at the input's cyclic position deciding character against
     // double exactly as sprintf.c arranges. Recycling then measures the
@@ -135,7 +135,7 @@ pub fn sprintf_primitive(
             }
         }
     }
-    // GNU's numeric conversion lattice exactly — list and expression
+    // GNU's numeric conversion rules exactly — list and expression
     // inputs unsupported exactly as the arrangement arranges, the measure
     // reading the converted shape exactly as sprintf.c arranges.
     if !first_specs.is_empty() {
@@ -154,7 +154,7 @@ pub fn sprintf_primitive(
                 return Err(EvalError::TypeError("unsupported type").into());
             }
             // Complex values participate in the floating conversions through
-            // their real parts exactly as GNU's coercion lattice; any nonzero
+            // their real parts exactly as GNU's coercion rules; any nonzero
             // imaginary component raises the discard warning once. Integer
             // conversions remain the unsupported-type error.
             if matches!(conversion, 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A')
@@ -184,7 +184,7 @@ pub fn sprintf_primitive(
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
     // GNU's recycling discipline exactly — every input width divides the
-    // output width or the whole errors exactly as the vector lattice
+    // output width or the whole errors exactly as the vector rules
     // arranges.
     let input_width = inputs
         .iter()
@@ -215,7 +215,7 @@ pub fn sprintf_primitive(
         let pieces = parse_format_pieces(element_fmt);
         let mut text = Vec::new();
         // Sequential conversion arguments advance independently of explicit
-        // positional references exactly as GNU's sprintf lattice arranges:
+        // positional references exactly as GNU's sprintf rules arrange:
         // `%1$s %s` therefore reads the first argument twice.
         let mut input_index = 0usize;
         for piece in &pieces {
@@ -337,7 +337,7 @@ pub fn sprintf_primitive(
                     if integer_conversion && let Some(RObject::Real(vals)) = heap.object(input) {
                         // Integral doubles participate in integer conversions
                         // exactly as GNU: finite, precisely integral, and inside
-                        // the 32-bit integer lattice. NA_real_ renders NA;
+                        // the 32-bit integer range. NA_real_ renders NA;
                         // fractional, infinite, NaN, and out-of-range values
                         // reject the conversion rather than truncating.
                         let invalid = vals.iter().any(|v| {

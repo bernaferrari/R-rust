@@ -84,7 +84,7 @@ pub fn is_na_primitive(
         }
         _ => vec![0],
     };
-    // GNU's attribute lattice exactly — names, dim and dimnames riding
+    // GNU's attribute rules exactly — names, dim and dimnames riding
     // the logical result on atomic input, unrelated attributes never
     // copying.
     let mut result = heap.alloc(RObject::Logical(out));
@@ -197,10 +197,10 @@ pub(in crate::primitives) fn anyna_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's exact argument lattice — count validation before
+    // GNU's exact argument rules — count validation before
     // matching, exact-then-partial-then-positional arrangement,
     // internal-generic dispatch for classed input, and the
-    // elementwise scan exactly as the missing lattice arranges.
+    // elementwise scan exactly as the missingness rules arrange.
     let mut count = 0usize;
     let mut scan = args;
     while let Some(RObject::Pairlist { cdr, .. }) = heap.object(scan) {
@@ -279,7 +279,7 @@ pub(in crate::primitives) fn anyna_builtin(
         ))
         .into());
     }
-    // GNU forces both formals through the validation lattice —
+    // GNU forces both formals through the validation rules —
     // an empty matched argument reports its 1-based call position
     // exactly as the forcing order arranges.
     for (fi, slot) in slots.iter().enumerate() {
@@ -351,7 +351,7 @@ pub(in crate::primitives) fn anyna_builtin(
             }
         }
     }
-    // unused named arguments error with their deparsed lattice
+    // unused named arguments error with their deparsed text
     for (i, (tag, expr)) in parts.iter().enumerate() {
         if !used[i]
             && let Some(name) = tag
@@ -488,7 +488,7 @@ pub(in crate::primitives) fn is_finite_builtin(
             .into());
         }
     };
-    // GNU's copyDimAndNames lattice exactly as the unary is.* predicates
+    // GNU's copyDimAndNames rule exactly as the unary is.* predicates
     // arrange: dimensions, dimnames, and names ride the logical result.
     let mut result = heap.alloc(RObject::Logical(out));
     for attr_name in ["dim", "dimnames", "names"] {

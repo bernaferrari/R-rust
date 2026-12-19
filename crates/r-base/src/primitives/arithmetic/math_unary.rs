@@ -17,7 +17,7 @@ pub fn math_unary(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's Math-group attribute lattice exactly — the input's whole
+    // GNU's Math-group attribute rules exactly — the input's whole
     // attribute chain rides the result untouched exactly as math1's
     // SHALLOW_DUPLICATE_ATTRIB epilogue arranges.
     let input = eval_args(heap, interner, args, caller_env, 1)?[0];
@@ -203,7 +203,7 @@ fn math_unary_inner(
             .collect();
         return Ok(heap.alloc(RObject::Complex(out)));
     }
-    // GNU's math validation lattice exactly — non-numeric operands raise
+    // GNU's math validation rules exactly — non-numeric operands raise
     // the mathematical-function message exactly as the math dispatch
     // arranges.
     let math_valid = matches!(
@@ -668,7 +668,7 @@ pub(in crate::primitives) fn log_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's log lattice exactly — match formal names (x, base) like
+    // GNU's log rules exactly — match formal names (x, base) like
     // do_log's matchArgs before deciding between unary natural log and
     // two-argument base-log division.
     let raw_matched = r_core::prim::match_raw_args(heap, interner, args, &["x", "base"])?;
@@ -771,7 +771,7 @@ pub(in crate::primitives) fn log_builtin(
                 )));
             }
         };
-        // GNU's SETUP_Math2 empty lattice exactly — either operand empty
+        // GNU's SETUP_Math2 empty-input rules exactly — either operand empty
         // answering the empty real vector, the first operand's attribute
         // chain riding only when the first operand itself is empty.
         if xs.is_empty() || bs.is_empty() {

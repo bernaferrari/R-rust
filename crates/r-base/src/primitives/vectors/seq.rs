@@ -195,7 +195,7 @@ fn posixlt_as_posixct_for_seq(
 /// as missing when seqDtime itself was called without `end`; forcing-chain
 /// inspection recognizes exactly that shape without evaluating anything.
 /// Symbols protected by a default promise answer false — the default is a
-/// real value exactly as GNU's missingness lattice arranges.
+/// real value exactly as GNU's missingness rules arrange.
 fn bare_actual_forwards_missing(
     heap: &Heap,
     _interner: &SymbolInterner,
@@ -271,7 +271,7 @@ pub fn seq_primitive(
         // GNU's seq is a closure generic, so a missing formal forwarded
         // into it remains a missing actual rather than forcing an error.
         // seqDtime relies on exactly that hole: its length-only extension
-        // calls seq(beg, end, ...) with end absent. The primitive lattice
+        // calls seq(beg, end, ...) with end absent. The primitive path
         // evaluates arguments eagerly, so translate that missing-formal
         // failure back into the absent actual it represents.
         if bare_actual_forwards_missing(heap, interner, car, caller_env) {
@@ -324,7 +324,7 @@ pub fn seq_primitive(
         }
         cursor = cdr;
     }
-    // GNU's argument matching exactly as the closure lattice arranges:
+    // GNU's argument matching exactly as the closure rules arrange:
     // exact tags win first, then a tag that prefixes exactly one formal
     // matches partially — seq(-pi, pi, len = 8) reaches length.out
     // exactly as GNU — while ambiguous prefixes match nothing.
@@ -343,7 +343,7 @@ pub fn seq_primitive(
         positional.get(position).copied()
     };
     // Explicit NULL length.out is still a supplied argument in GNU's
-    // closure lattice, but the sequence methods test is.null(length.out)
+    // closure model, but the sequence methods test is.null(length.out)
     // and therefore take the endpoint-stepping branch exactly as if no
     // count constrained the sequence. prettyDate relies on that shape:
     // seqDtime always passes length.out = NULL positionally when the end
@@ -432,7 +432,7 @@ pub fn seq_primitive(
         // GNU's seq.Date dispatch for numeric steps exactly as seq.Date
         // arranges: epoch days step directly, length.out supplies the count
         // when `to` is absent, and the result reclasses to Date without ever
-        // passing through the one-argument seq.default along lattice.
+        // passing through the one-argument seq.default path.
         if is_date_classed(heap, interner, from) {
             let by_numeric = match lookup("by", 2) {
                 Some(by) if !matches!(heap.object(by), Some(RObject::String(_))) => {
@@ -490,7 +490,7 @@ pub fn seq_primitive(
                 // seq.POSIXt begins with as.POSIXct on both endpoints. The
                 // classed-list POSIXlt shape cannot participate in numeric
                 // stepping directly, so convert it before entering the shared
-                // fixed/civil calendar lattice.
+                // fixed/civil calendar rules.
                 let seq_from = if is_posixlt_classed(heap, interner, from) {
                     posixlt_as_posixct_for_seq(heap, interner, from)?.unwrap_or(from)
                 } else {
@@ -597,7 +597,7 @@ pub fn seq_primitive(
     {
         let len = value_len(heap, from);
         if by_opt.is_none() && length_out.is_none() {
-            // GNU's seq.default single-argument lattice: a numeric scalar
+            // GNU's seq.default single-argument rule: a numeric scalar
             // must be finite and answers 1L:from (so seq(0) is c(1L, 0L)
             // and seq(-2) counts down); anything else answers seq_len of
             // its length.

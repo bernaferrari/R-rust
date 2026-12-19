@@ -8,7 +8,7 @@ use r_runtime::embed::PureSession;
 /// transformed AirPassengers/UKgas variants, and the conformance BSM series.
 ///
 /// The exact string intentionally uses four significant coefficient digits,
-/// hundredths in the variance-normalized lattice, and six fractional loglik
+/// hundredths in the variance-normalized scale, and six fractional loglik
 /// digits: the remaining L-BFGS-B compiler-contraction frontier can move
 /// terminal bits, while this precision is still far tighter than the
 /// historical basin separation.

@@ -1,6 +1,6 @@
 use r_runtime::embed::PureSession;
 
-/// GNU's auto-print lattice exactly — visible classed results dispatch
+/// GNU's auto-print behavior exactly — visible classed results dispatch
 /// through the print generic with user methods running once and their
 /// output bytes preserved, invisible/loop/assignment results never
 /// printing, unclassed values printing structurally, and no-method

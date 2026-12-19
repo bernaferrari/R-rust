@@ -2,7 +2,7 @@ use super::*;
 
 /// GNU format(x) for the numeric vectors expand.grid pastes into
 /// out.attrs dimnames — one vector-wide fixed/scientific decision and one
-/// left-padded width exactly as format.default's trim=FALSE lattice.
+/// left-padded width exactly as format.default's trim=FALSE path.
 fn expand_grid_numeric_texts(reals: &[f64]) -> Vec<String> {
     if reals.is_empty() {
         return Vec::new();
@@ -265,7 +265,7 @@ pub fn expand_grid_primitive(
             }
         })
         .collect();
-    // GNU's NULL-variate lattice exactly: NULL[FALSE] is NULL and the
+    // GNU's NULL-variate rule exactly: NULL[FALSE] is NULL and the
     // data.frame assembly drops it — zero rows still govern the product
     // through the length computation above, but no column survives.
     let keep: Vec<usize> = inputs

@@ -389,10 +389,10 @@ impl MatchRows {
     }
 }
 
-/// grepRaw(pattern, x) — GNU's byte-oriented matching lattice exactly as
+/// grepRaw(pattern, x) — GNU's byte-oriented matching logic exactly as
 /// grep.c's do_grepraw arranges: the R-level wrapper's character coercion
 /// (charToRaw through as.character) lands here directly, positions are
-/// 1-based byte offsets, and the fixed lattice searches by hand exactly as
+/// 1-based byte offsets, and the fixed path searches by hand exactly as
 /// fgrepraw1 arranges since TRE's REG_LITERAL mishandles embedded NULs.
 pub fn grep_raw_primitive(
     heap: &mut Heap,

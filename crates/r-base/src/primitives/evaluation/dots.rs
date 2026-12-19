@@ -75,7 +75,7 @@ pub(in crate::primitives) fn missing_builtin(
         } else {
             break;
         };
-        // GNU's R_MissingArg lattice exactly — the empty-name
+        // GNU's R_MissingArg rule exactly — the empty-name
         // symbol itself counting as missing wherever it lands,
         // directly or inside an already-forced promise, exactly
         // as methods::elNamed surfacing formals without defaults.
@@ -111,7 +111,7 @@ pub(in crate::primitives) fn missing_builtin(
         frame = *env;
         name = *next;
     }
-    // GNU's missing(...) lattice exactly — TRUE exactly when
+    // GNU's missing(...) rule exactly — TRUE exactly when
     // the frame's dots pairlist carries no arguments.
     if sym == dots {
         // GNU's missing(...) exactly — the dots cells empty

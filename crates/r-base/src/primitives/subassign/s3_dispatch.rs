@@ -4,7 +4,7 @@ use super::helpers::{pairlist_cells, symbol_object};
 
 /// `[<-` as a primitive: positional arguments object, index, value.
 /// GNU's replacement-time internal genericity exactly — a classed object
-/// whose `[<-.class`/`[[<-.class` method resolves through the caller lattice
+/// whose `[<-.class`/`[[<-.class` method resolves through the caller scope
 /// answers the method's arrangement, the default replacement applying only
 /// while no method resolves exactly as do_subassign's dispatch arranges.
 pub fn replace_s3_dispatch(
@@ -32,7 +32,7 @@ pub fn replace_s3_dispatch(
                 // GNU's replacement-time internal genericity exactly — the
                 // method runs with the same dispatch state UseMethod would
                 // have pushed, NextMethod walking the remaining class
-                // suffixes exactly as the subset lattice arranges.
+                // suffixes exactly as the subset path arranges.
                 let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
                 let remaining = classes[index + 1..].to_vec();
                 roots.protect(method);

@@ -392,7 +392,7 @@ use primitive_ids::{
 /// Expand a bare `...` cell in an internal argument pairlist exactly as
 /// GNU's dots forwarding arranges. The visible dots cells copy through with
 /// their promise payloads and tags intact; an empty dots pairlist drops the
-/// forwarding cell. This is the same lattice the evaluator applies on the
+/// forwarding cell. This is the same rule the evaluator applies on the
 /// normal call path, factored here because .Internal deliberately bypasses
 /// ordinary call evaluation before dispatching the inner primitive.
 fn splice_internal_dots(

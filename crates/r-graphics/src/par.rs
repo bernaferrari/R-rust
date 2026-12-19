@@ -131,7 +131,7 @@ pub(crate) fn raw_tagged_args(
 /// common exact/positional shapes. x and y are one-letter formals, so
 /// partial matching contributes nothing beyond the exact tags. Promised
 /// cells unwrap to their underlying syntax exactly as GNU's deparse of
-/// the forwarded promise lattice arranges — the generic's single-
+/// the forwarded promise chain arranges — the generic's single-
 /// evaluation discipline wraps every argument, and the label reads the
 /// original expression rather than the wrapper.
 pub(crate) fn raw_plot_xy_exprs(

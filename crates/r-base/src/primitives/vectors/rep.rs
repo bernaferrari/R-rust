@@ -713,7 +713,7 @@ pub fn rep_len_primitive(
         }
         Some(RObject::Expression(vals)) => {
             // Expressions pad with NULL and recycle exactly as lists do —
-            // GNU's expression vector shares the replication lattice.
+            // GNU's expression vector shares the replication rules.
             if vals.is_empty() {
                 return Ok(heap.alloc(RObject::Expression(vec![ValueId::NIL; target])));
             }

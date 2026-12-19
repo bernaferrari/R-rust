@@ -16,16 +16,16 @@ cat(all.equal(round(d=2, x=pi), 3.14), '\n')
     assert_eq!(output, "3.14 3.14 3.14 3.14 \n123.5 123.5 \nTRUE \n");
 }
 
-/// GNU's do_Math2 lattice, byte-verified against the oracle: round first
+/// GNU's do_Math2 behavior, byte-verified against the oracle: round first
 /// matches the lenient (x, ...) formals and dispatches group methods BEFORE
-/// strict (x, digits) matching, so extra arguments reach the method lattice
+/// strict (x, digits) matching, so extra arguments reach the method dispatch
 /// without erroring; only the non-dispatched fallback — or the round.default
 /// reached through NextMethod — re-matches strictly and reports the unused
 /// argument with the VALUE deparsed. signif strict-matches first, so its
 /// unused arguments error before any dispatch. Arguments evaluate exactly
 /// once up front (evalListKeepMissing), substitute inside methods reads the
 /// evaluated values, and multiple exact-x matches error before dispatch.
-/// This is the lattice pretty.Date depends on: round(at, units = "days")
+/// This is the behavior pretty.Date depends on: round(at, units = "days")
 /// must reach round.Date instead of erroring in the primitive.
 #[test]
 fn round_dispatches_group_methods_before_strict_formal_matching() {

@@ -249,7 +249,7 @@ pub struct Arena {
     /// collector keeps the bytecode alive while its closure is reachable and
     /// drops the entry when the closure dies, reproducing the reachability
     /// GNU's body edge arranges. `compiler::disassemble` reads the original
-    /// opcode and constant lattice back through this table.
+    /// opcode and constant tables back through this table.
     pub(crate) compiled_bodies: std::collections::HashMap<ValueId, ValueId>,
     /// Registration order for live weak references, newest-first ordering
     /// reproducing GNU's head-inserted weakref chain when several keys die
@@ -524,7 +524,7 @@ pub struct IoState {
     /// The LC_CTYPE locale selected when the session was initialized.
     pub locale_ctype: String,
     /// The LC_COLLATE locale selected when the session was initialized —
-    /// GNU's Scollate lattice (sort/order/factor levels/character
+    /// GNU's Scollate ordering (sort/order/factor levels/character
     /// relational operators) resolves through it.
     pub locale_collate: String,
     /// LC_NUMERIC starts at C independently of the process environment.

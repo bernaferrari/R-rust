@@ -93,15 +93,15 @@ pub fn gsub_primitive(
     }
     // GNU validates an empty fixed pattern before allocating the answer,
     // so even character(0) input and an NA replacement raise the same
-    // zero-length error rather than propagating their usual lattice.
+    // zero-length error rather than propagating their usual result.
     if fixed && pattern_raw.is_empty() {
         return Err(EvalError::Condition("zero-length pattern".to_string()).into());
     }
-    // GNU's useBytes lattice scans native bytes rather than translating
+    // GNU's useBytes path scans native bytes rather than translating
     // the subject through UTF-8. Literal fixed patterns — and regexes with
     // no ERE metacharacters, whose meaning is exactly the same literal —
     // can use the byte-mapped regex backend without changing the match
-    // lattice. Invalid native bytes therefore survive substitution
+    // semantics. Invalid native bytes therefore survive substitution
     // byte-for-byte instead of becoming U+FFFD.
     if use_bytes && !perl {
         let pattern_bytes = interner.string_bytes(pattern_id);
@@ -137,7 +137,7 @@ pub fn gsub_primitive(
         }
         // Anchored/repeated EREs such as summary.data.frame's `^ +` are
         // not literals, yet GNU still scans them byte-wise under useBytes.
-        // The tagged-NFA POSIX engine covers that lattice directly in the
+        // The tagged-NFA POSIX engine covers that subset directly in the
         // byte-mapped coordinate system, including case variants.
         if !fixed {
             validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;

@@ -6,7 +6,7 @@
 //! are not valid UTF-8 (the offending input of a conversion diagnostic
 //! rides it verbatim). Rust strings crossing the host boundary cannot hold
 //! those bytes, so the host projection escapes every invalid byte as a
-//! literal `\xNN` sequence exactly as the printing lattice arranges for
+//! literal `\xNN` sequence exactly as the printing code arranges for
 //! invalid string fields, while valid UTF-8 spans pass through as text.
 
 use std::fmt::Write;
@@ -69,7 +69,7 @@ pub fn checked_message(
     Ok(text)
 }
 
-/// Strict UTF-8 unit decode — the same validation the printing lattice's
+/// Strict UTF-8 unit decode — the same validation the printing code's
 /// converter arranges, rejecting overlongs, surrogates, and truncation.
 /// Answers the scalar and its byte length, or None when the sequence at
 /// `pos` is not one valid unit.
@@ -104,7 +104,7 @@ pub fn decode_utf8_unit_strict(bytes: &[u8], pos: usize) -> Option<(u32, usize)>
 /// UTF-8 units pass through verbatim — newlines and other controls
 /// included, since the transport is text rather than a printed string
 /// literal — and every byte that does not form a valid unit escapes as a
-/// literal `\xNN` lowercase-hex sequence exactly as the printing lattice
+/// literal `\xNN` lowercase-hex sequence exactly as the printing code
 /// renders invalid string fields.
 pub fn escape_diagnostic_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());

@@ -255,7 +255,7 @@ pub fn barplot_primitive(
     } else {
         (0..ncol).map(|i| raw_width[i % raw_width.len()]).collect()
     };
-    // GNU's offset exactly — recycled against the width lattice, applied
+    // GNU's offset exactly — recycled against the width vector, applied
     // to the rendered baseline without touching the midpoint answer.
     let offset: Vec<f64> = {
         let spec = slots[13]

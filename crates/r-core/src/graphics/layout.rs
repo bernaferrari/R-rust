@@ -510,7 +510,7 @@ impl LayoutState {
 
     /// Install GNU device-coordinate origin offsets in points.  The virtual
     /// plotting surface still starts at zero; exported regions shift right by
-    /// xoff and upward in y-up space (negative in the portable y-down lattice)
+    /// xoff and upward in y-up space (negative in the portable y-down coordinates)
     /// by yoff.
     pub fn set_device_origin(&mut self, x_origin: f64, y_origin: f64) {
         self.x_origin = x_origin;

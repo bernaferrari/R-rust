@@ -802,7 +802,7 @@ pub enum PrimitiveId {
     RADIXSORT = 769,
     WRAP_META = 770,
     /// Pure-runtime namespace loader/attachment internals. They are reached
-    /// through base closures and .Internal exactly as GNU's namespace lattice
+    /// through base closures and .Internal exactly as GNU's namespace mechanism
     /// arranges; none is a user-materializable primitive.
     RPORT_LOADNAMESPACE = 771,
     RPORT_ATTACHNAMESPACE = 772,
@@ -853,8 +853,8 @@ pub enum PrimitiveId {
     POSTSCRIPT_FN = 9021,
     /// GNU's internal-only gzcon connection wrapper.
     GZCON = 9022,
-    /// GNU's unCfillPOSIXlt primitive — the POSIXlt component-fill lattice
-    /// recycling every component to the lattice length and answering the
+    /// GNU's unCfillPOSIXlt primitive — the POSIXlt component-fill helper
+    /// recycling every component to the common length and answering the
     /// unclassed list exactly as datetime.c's balancePOSIXlt fill arranges.
     UNCFILL_POSIXLT = 9023,
     /// GNU's internal-only env2list entry — environment materialization

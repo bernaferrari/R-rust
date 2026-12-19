@@ -223,7 +223,7 @@ pub(in crate::primitives) fn eval_internal_args(
 }
 
 /// Pairlist cells in order exactly as the chain arranges — (car, tag,
-/// keep) triples, the keep flag letting the language replacement lattice
+/// keep) triples, the keep flag letting the language replacement path
 /// mark removals without index surgery.
 pub(in crate::primitives) fn collect_pairlist_cells(
     heap: &Heap,
@@ -369,7 +369,7 @@ pub fn switch_primitive(
     }
     let alternatives = &entries[1..];
     if alternatives.is_empty() {
-        // GNU's warningcall lattice exactly — the bare-selector switch
+        // GNU's warningcall behavior exactly — the bare-selector switch
         // warns with the primitive's own attribution exactly as do_switch
         // arranges, answering NULL invisibly.
         super::super::conditions::signal_warning_with_call(
@@ -481,7 +481,7 @@ pub(super) fn pairlist_tag_symbol(
 }
 
 /// Build an evaluated-argument pairlist, preserving empty argument names
-/// as NIL tags exactly as a do.call-constructed argument lattice does.
+/// as NIL tags exactly as a do.call-constructed argument list does.
 pub(in crate::primitives) fn evaluated_pairlist(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

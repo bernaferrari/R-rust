@@ -263,7 +263,7 @@ pub fn eval_args(
 /// but evaluator-transparent forms collect mid-extent — while the second
 /// argument's expression evaluates, the first operand would otherwise sit
 /// in the Rust vector alone, uninspectable to the tracer exactly as the
-/// veto documentation warns. The evaluation lattice itself is identical,
+/// veto documentation warns. The evaluation semantics themselves are identical,
 /// frame protection aside.
 pub fn eval_args_rooted(
     heap: &mut Heap,
@@ -397,7 +397,7 @@ pub fn copy_with_attrib(
     attr_name: &str,
     attr_value: ValueId,
 ) -> Result<ValueId, EvalError> {
-    // GNU's NULL attribute lattice exactly — clearing an attribute on
+    // GNU's NULL attribute behavior exactly — clearing an attribute on
     // NULL is a no-op while setting one refuses, no chain ever existing
     // for the null object itself.
     if obj == ValueId::NIL {
@@ -597,17 +597,17 @@ pub fn eval_matched_args(
         .map(|(slots, _indices)| slots)
 }
 
-/// The matched-formals lattice [`eval_matched_args_indexed`] returns:
+/// The matched-formals pair [`eval_matched_args_indexed`] returns:
 /// each formal slot's value alongside the index of the supplied argument
 /// cell that filled it, in original call order.
 pub type MatchedArgsIndexed = (Vec<Option<ValueId>>, Vec<Option<usize>>);
 
-/// [`eval_matched_args`] plus the provenance lattice GNU's matchArgs
+/// [`eval_matched_args`] plus the provenance metadata GNU's matchArgs
 /// implies: alongside each formal slot value, the index of the supplied
 /// argument cell that filled it (in original call order). Primitives
-/// whose GNU reference re-arranges the matched lattice for group dispatch
+/// whose GNU reference re-arranges the matched slots for group dispatch
 /// — round/signif in do_Math2 — need the cell provenance to rebuild the
-/// lattice in formal order without re-evaluating anything.
+/// arguments in formal order without re-evaluating anything.
 pub fn eval_matched_args_indexed(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

@@ -309,7 +309,7 @@ pub(in crate::primitives) fn complex_ctor(
                     } else {
                         match parse_gnu_double(text) {
                             Some(parsed) => parsed,
-                            // GNU's coercion lattice exactly — unparseable
+                            // GNU's coercion rules exactly — unparseable
                             // text missing exactly as the arrangement, the
                             // warning firing once per call downstream.
                             None => {
@@ -345,7 +345,7 @@ pub(in crate::primitives) fn complex_ctor(
         collected.push((tag_name.clone(), reals));
         cursor = next;
     }
-    // GNU's coercion warning lattice exactly — the warning firing during
+    // GNU's coercion warning rules exactly — the warning firing during
     // coercion exactly as the arrangement arranges, surviving downstream
     // error returns through the deferred buffer exactly as GNU arranges.
     if coercion_failure {

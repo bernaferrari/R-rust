@@ -91,7 +91,7 @@ fn restore_print_option(heap: &mut Heap, name: &str, old: Option<(usize, ValueId
 /// The print default-path renderer shared by the user-facing print
 /// primitive and the print.default internal exactly as GNU's single
 /// PrintValueRec arrangement: explicit digits/gap/quote thread through the
-/// option store because the shared vector lattice reads it, installed only
+/// option store because the shared vector formatter reads it, installed only
 /// for this one formatting call and restored exactly after.
 #[allow(clippy::too_many_arguments)]
 pub fn print_default_render(
@@ -164,7 +164,7 @@ pub fn print_default_render(
 }
 
 /// Whether a print-control pairlist entry carries a real value exactly as
-/// do_printdefault's isNull lattice arranges: absent, NULL, and the missing
+/// do_printdefault's isNull check arranges: absent, NULL, and the missing
 /// sentinel all count as no-entry, everything else validates.
 fn print_entry_present(heap: &Heap, value: ValueId) -> bool {
     value != ValueId::NIL
@@ -173,7 +173,7 @@ fn print_entry_present(heap: &Heap, value: ValueId) -> bool {
 }
 
 /// Logical coercion of a print-control operand exactly as do_printdefault's
-/// asLogical lattice: NULL, an empty vector, NA, or a non-coercible value
+/// asLogical path: NULL, an empty vector, NA, or a non-coercible value
 /// answers the invalid-argument error naming the control. Only a genuinely
 /// absent internal entry falls back to the documented default.
 fn print_control_logical(
@@ -227,7 +227,7 @@ fn print_control_logical(
 }
 
 /// Rechain print.default's control pairlist exactly as do_printdefault's
-/// advancePrintArgs lattice: the eight formal controls are forwarded only
+/// advancePrintArgs logic: the eight formal controls are forwarded only
 /// when explicitly supplied, while every trailing dots entry is always a
 /// user-supplied argument. Entries are copied into fresh cells so recursive
 /// dispatch can share the lazy values without mutating the original chain.
@@ -268,7 +268,7 @@ fn filtered_print_forward_args(
 /// .Internal(print.default(x, args, missings)) — args the pairlist the
 /// closure built in order (digits, quote, na.print, print.gap, right, max,
 /// width, useSource, then any dots extras), missings the logical
-/// missingness vector. The validation lattice is exact; formatting shares
+/// missingness vector. The validation logic is exact; formatting shares
 /// the print primitive's default-path renderer. na.print substitution,
 /// max truncation, and width line-breaking are validated exactly but remain
 /// inert in the renderer pending the foreign r-core engine surface — the

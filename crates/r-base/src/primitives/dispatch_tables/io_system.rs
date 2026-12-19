@@ -103,7 +103,7 @@ fn dispatch_impl(
             for name in names {
                 heap.io.env_vars.insert(name, None);
             }
-            // GNU's vector lattice exactly — one result per variable
+            // GNU's vector result exactly — one result per variable
             // exactly as the arrangement arranges.
             Ok(heap.alloc(RObject::Logical(vec![1; count.max(1)])))
         }
@@ -205,7 +205,7 @@ fn dispatch_impl(
         }
         SYS_DATE => {
             // Current civil date as epoch days classed Date exactly as GNU
-            // — the local zone reading exactly as the TZ lattice arranges.
+            // — the local zone reading exactly as the TZ rule arranges.
             let secs = web_time::SystemTime::now()
                 .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as f64)

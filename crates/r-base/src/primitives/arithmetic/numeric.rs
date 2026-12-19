@@ -72,7 +72,7 @@ pub fn fold_numeric<T: Copy>(
     Ok(fold_recycled(&a, &b, f))
 }
 
-/// GNU arithmetic.c's R_pow lattice exactly: the finite host pow path is
+/// GNU arithmetic.c's R_pow rules exactly: the finite host pow path is
 /// used only after zero/unit and small integer special cases, while all
 /// infinite base/exponent combinations resolve through R's explicit IEEE
 /// table rather than the host libm's negative-infinity shortcuts.
@@ -355,7 +355,7 @@ pub fn sign_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     // GNU's do_math1 case 4 exactly — sign is a member of the Math group
-    // lattice: the group method dispatches first, the input's entire
+    // generic: the group method dispatches first, the input's entire
     // attribute chain riding the result exactly as math1's
     // SHALLOW_DUPLICATE_ATTRIB epilogue arranges.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -364,7 +364,7 @@ pub fn sign_primitive(
     {
         return Ok(value);
     }
-    // GNU's validation lattice exactly as do_math1 arranges — complex
+    // GNU's validation rules exactly as do_math1 arranges — complex
     // operands refuse through the cmathfuns gate, non-numeric operands
     // raising the mathematical-function message verbatim.
     if matches!(heap.object(operands[0]), Some(RObject::Complex(_))) {

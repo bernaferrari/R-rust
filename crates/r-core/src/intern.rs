@@ -15,7 +15,7 @@ pub struct SymId(pub u32);
 /// The interner owns one copy of each distinct string. Symbol and string
 /// namespaces are separate because symbols compare by identity semantics
 /// while character vectors carry encoding baggage in the full migration.
-/// GNU's encoding marks exactly as the CHARSXP lattice carries them —
+/// GNU's encoding marks exactly as the CHARSXP representation carries them —
 /// the native/unknown default, UTF-8 and latin1 source marks, and the
 /// bytes mark byte-oriented extraction arranges.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -214,7 +214,7 @@ impl SymbolInterner {
         id
     }
 
-    /// The byte-exact entry exactly as rawToChar's lattice arranges:
+    /// The byte-exact entry exactly as rawToChar's behavior arranges:
     /// valid UTF-8 dedups through the text index; invalid sequences
     /// dedup by raw content in the byte index, retaining a distinct
     /// identity even when the lossy display equals another string's.
@@ -312,7 +312,7 @@ impl SymbolInterner {
     }
 
     /// Whether the string round-trips as valid UTF-8 exactly — the
-    /// validUTF8 lattice's per-element answer.
+    /// validUTF8 predicate's per-element answer.
     pub fn string_is_valid_utf8(&self, id: InternedStr) -> bool {
         matches!(self.strings[id.0 as usize], StoredStr::Valid(_))
     }

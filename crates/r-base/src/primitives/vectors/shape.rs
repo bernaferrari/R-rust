@@ -178,7 +178,7 @@ pub fn iteration_names(heap: &Heap, interner: &SymbolInterner, x: ValueId) -> Ve
     iteration_names_impl(heap, interner, x, true)
 }
 
-/// GNU's exact lattice: lapply never names by character values — the
+/// GNU's exact rule: lapply never names by character values — the
 /// USE.NAMES character arrangement belongs to sapply alone.
 pub fn iteration_names_impl(
     heap: &Heap,
@@ -207,7 +207,7 @@ pub fn iteration_names_impl(
     match get_attrib(heap, interner, x, "names") {
         Some(n) => string_vec(heap, interner, n),
         // GNU's USE.NAMES arrangement exactly — character inputs without
-        // names contribute their own values as the iteration lattice.
+        // names contribute their own values as the iteration names.
         None => match heap.object(x) {
             Some(RObject::String(vals)) if use_char_values => vals
                 .iter()
@@ -512,7 +512,7 @@ fn drop_dimnames_parts(heap: &Heap, dimnames: ValueId) -> Vec<ValueId> {
     }
 }
 
-/// GNU's dimnames lattice is canonical before DropDims runs: zero-length
+/// GNU's dimnames format is canonical before DropDims runs: zero-length
 /// margin-name vectors are represented as NULL rather than as empty character
 /// vectors. Treat both forms as absent here as well so malformed intermediate
 /// objects cannot leak a zero-length names attribute that GNU never exposes.

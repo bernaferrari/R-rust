@@ -85,7 +85,7 @@ pub(super) fn format_atomic_vector(
             _ => None,
         })
         .unwrap_or(true);
-    // GNU's max.print lattice exactly: vectors print at most max entries,
+    // GNU's max.print rule exactly: vectors print at most max entries,
     // except that length max+1 still prints in full — the omission message
     // exists only when at least two entries would disappear.
     let max_print = numeric_option(heap, "max.print")
@@ -296,7 +296,7 @@ pub(super) fn format_atomic_vector(
         }
         None => {
             let is_string = matches!(object, RObject::String(_));
-            // GNU's printvector width lattice exactly: line width is
+            // GNU's printvector width calculation exactly: line width is
             // measured as printing proceeds rather than pre-divided, the
             // line-start label occupying IndexWidth(n)+2 columns.
             let labwidth = if n_print == 0 {

@@ -79,7 +79,7 @@ fn unary_arithmetic(
         return Ok(value);
     }
     // GNU's unary Ops.factor routing exactly — the single-operand
-    // lattice dispatching exactly as the binary arrangement arranges.
+    // path dispatching exactly as the binary arrangement arranges.
     if is_factor(heap, interner, unary[0]) || is_ordered_classed(heap, interner, unary[0]) {
         let ordered_involved = is_ordered_classed(heap, interner, unary[0]);
         let method = if ordered_involved {
@@ -106,7 +106,7 @@ fn unary_arithmetic(
             .collect();
         return Ok(heap.alloc(RObject::Complex(folded)));
     }
-    // GNU's unary error lattice exactly — non-numeric operands
+    // GNU's unary error rules exactly — non-numeric operands
     // raise the unary message exactly as the unary arrangement
     // arranges, NULL included.
     let unary_valid = matches!(
@@ -172,7 +172,7 @@ fn convert_posixlt_operand(
     epochs: Vec<f64>,
 ) -> Result<ValueId, RSignal> {
     // Names ride the conversion exactly as the attribute
-    // lattice arranges — the year component's names carrying
+    // rules arrange — the year component's names carrying
     // onto the instant vector.
     let mut ct = heap.alloc(RObject::Real(epochs));
     let class = heap.alloc(RObject::String(vec![
@@ -350,7 +350,7 @@ fn finish_datetime_real_result(
         // The difference is in seconds — GNU auto-selects the
         // unit tier off the smallest absolute finite difference
         // exactly as the difftime method arranges. Names ride
-        // the stamped result exactly as the attribute lattice.
+        // the stamped result exactly as the attribute rules.
         let secs = numeric_vector(heap, result);
         let (unit_name, divisor) = auto_difftime_units(&secs);
         let scaled: Vec<f64> = secs
@@ -468,7 +468,7 @@ pub fn arithmetic(
         }
     }
     // GNU's Ops.factor routing exactly — arithmetic on a factor dispatches
-    // to the group method exactly as the class lattice arranges, the call
+    // to the group method exactly as the class rules arrange, the call
     // carrying the raw expressions exactly as the attribution arranges.
     {
         let left_factor = left_classed
@@ -572,7 +572,7 @@ pub fn arithmetic(
     // arithmetic types, length-one arrays shed their dimension against a
     // vector operand, conformability and time-series lengths are checked,
     // and the recycling warning fires before the fold. The shape metadata
-    // the attribute lattice reads below is the adjusted operand pair.
+    // the attribute rules read below is the adjusted operand pair.
     let arithmetic_types_valid = operands.iter().all(|operand| {
         matches!(
             heap.object(*operand),
@@ -589,7 +589,7 @@ pub fn arithmetic(
         operands
     };
     // Complex arithmetic: either operand complex promotes both exactly as
-    // GNU's type lattice, complex being the highest arithmetic type.
+    // GNU's type hierarchy, complex being the highest arithmetic type.
     let complex_involved = matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
         || matches!(heap.object(operands[1]), Some(RObject::Complex(_)));
     if complex_involved {

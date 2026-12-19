@@ -59,7 +59,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// as GNU's arrangement: a raw argument hashes the buffer itself into a
 /// single hex string; a character argument hashes each file's bytes,
 /// unreadable or missing paths answering NA exactly as the fopen failure
-/// lattice arranges.
+/// path arranges.
 /// tools' nonASCII registration exactly as text.c arranges — a logical
 /// vector marking the elements carrying any byte past the ASCII range,
 /// NA answering FALSE.
@@ -348,7 +348,7 @@ pub(super) fn call(
                 // GNU accepts a named list, pairlist, or frame and
                 // substitutes symbols directly against it. The tree
                 // walker already implements the named-list/frame
-                // lattice used by substituteDirect; other inputs are
+                // handling used by substituteDirect; other inputs are
                 // the native routine's invalid-list error.
                 if matches!(
                     heap.object(values[1]),
