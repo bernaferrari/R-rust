@@ -575,8 +575,11 @@ pub(in crate::primitives) fn do_call_builtin(
     let mut arg_node = ValueId::NIL;
     for (i, item) in items.iter().enumerate().rev() {
         let tag = match tags.get(i) {
-            Some(s) if !s.is_empty() && s != "\0NA" => {
-                let sym = interner.intern_symbol(s);
+            Some(s) if !s.is_empty() => {
+                // GNU do_docall calls install(CHAR(STRING_ELT(names, i))),
+                // turning NA_STRING into the symbol `NA`.
+                let sym_name = if s == "\0NA" { "NA" } else { s.as_str() };
+                let sym = interner.intern_symbol(sym_name);
                 heap.alloc(RObject::Symbol {
                     name: sym,
                     value: ValueId::NIL,

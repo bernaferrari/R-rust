@@ -462,6 +462,13 @@ stopifnot(identical(dim(as.POSIXct(matrix(0L, 2L, 3L))), c(2L, 3L)))
 dm_date <- .Date(dm_src)
 dm_d0 <- dm_date[0L, , drop = FALSE]
 stopifnot(identical(dm_d0 - dm_d0, diff(dm_date, lag = 2L, differences = 5L)))
+## do.call() turns NA_character_ list names into symbol `NA`, matching GNU
+## do_docall so as.data.frame.list() yields "NA." (reg-tests-1e.R).
+na_list <- setNames(list(1), NA_character_)
+stopifnot(identical(names(do.call(list, na_list)), "NA"))
+stopifnot(identical(names(as.data.frame(na_list)), "NA."))
+stopifnot(identical(names(as.data.frame.list(c(na_list, list(row.names = 2)))),
+                    c("NA.", "row.names")))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2
