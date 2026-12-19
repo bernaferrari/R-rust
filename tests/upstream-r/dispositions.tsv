@@ -1,6 +1,6 @@
 # path	disposition	owner bead	reason
 CRANtools.R	skip	rport-2gpp.2	requires installed package metadata and CRAN repository tooling
-PCRE.R	skip	rport-2gpp.1	requires the complete upstream PCRE and base-regex surface
+PCRE.R	xfail	rport-2gpp.1	exits 0; differs only in empty pcre_config() version string and elapsed timings
 any-all.R	pass	-	-
 arith-true.R	pass	-	-
 arith.R	pass	-	-
@@ -36,7 +36,7 @@ iec60559.R	pass	-	-
 internet.R	skip	rport-2gpp.4	requires hermetic internet capability and proxy behavior
 internet2.R	skip	rport-2gpp.4	requires hermetic HTTP server and URL-connection behavior
 isas-tests.Rin	skip	rport-2gpp.5	requires configure-time substitution and the complete internal type-predicate suite
-lapack.R	skip	rport-2gpp.2	requires complete LAPACK routines and exact numerical contracts
+lapack.R	xfail	rport-2gpp.2	exits 0; differs only in complex eigenvector phase/sign (~1e-17 imaginary residual)
 libcurl.R	skip	rport-2gpp.4	requires hermetic libcurl multi-download and network behavior
 lm-tests.R	pass	-	-
 method-dispatch.R	pass	-	-
@@ -54,7 +54,7 @@ r-strict-tst.R	pass	-	-
 reg-BLAS.R	xfail	rport-2gpp.5	exits 0; strict raw output differs only on OpenMP SIMD unsupported warning for options(matprod = 'default.simd')
 reg-IO.R	pass	-	-
 reg-IO2.R	pass	-	-
-reg-S4-examples.R	skip	rport-2gpp.2	requires installed methods examples and complete S4 dispatch
+reg-S4-examples.R	xfail	rport-2gpp.2	exits 0; differs only in unseeded rnorm(20) draws and bytecode pointer tags
 reg-S4.R	pass	-	-
 reg-encodings.R	pass	-	-
 reg-examples1.R	skip	rport-2gpp.2	requires installed base package examples and datasets
