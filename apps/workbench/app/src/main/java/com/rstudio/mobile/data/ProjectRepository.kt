@@ -7,16 +7,6 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.security.MessageDigest
 
-data class ProjectFile(
-    val uri: String,
-    val name: String,
-    val relativePath: String,
-    val localPath: String,
-    val mimeType: String?,
-    val isDirectory: Boolean,
-    val size: Long,
-)
-
 data class WorkspaceProject(
     val name: String,
     val treeUri: String,

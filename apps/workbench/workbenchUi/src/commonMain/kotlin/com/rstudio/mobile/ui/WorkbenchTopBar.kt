@@ -12,15 +12,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 
 @Composable
-internal fun WorkbenchTopBar(
+fun WorkbenchTopBar(
     projectName: String?,
     fileName: String,
     isDirty: Boolean,
@@ -32,8 +32,8 @@ internal fun WorkbenchTopBar(
     showFile: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    val saveState = stringResource(if (isDirty) R.string.document_unsaved_changes else R.string.document_saved)
-    val action = stringResource(if (isRunning) R.string.workbench_stop_execution else R.string.workbench_run_script)
+    val saveState = stringResource(if (isDirty) Res.string.document_unsaved_changes else Res.string.document_saved)
+    val action = stringResource(if (isRunning) Res.string.workbench_stop_execution else Res.string.workbench_run_script)
     Row(
         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             .heightIn(min = 60.dp).padding(horizontal = 12.dp),
@@ -47,7 +47,7 @@ internal fun WorkbenchTopBar(
         }
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(
-                projectName ?: stringResource(R.string.workbench_title),
+                projectName ?: stringResource(Res.string.workbench_title),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -60,10 +60,10 @@ internal fun WorkbenchTopBar(
             }
         }
         IconButton(onClick = onOpenProject, enabled = !isRunning, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Outlined.FolderOpen, contentDescription = stringResource(R.string.files_open_project_description))
+            Icon(Icons.Outlined.FolderOpen, contentDescription = stringResource(Res.string.files_open_project_description))
         }
         IconButton(onClick = onRuntimeInfo, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Outlined.Info, contentDescription = stringResource(R.string.workbench_runtime_information))
+            Icon(Icons.Outlined.Info, contentDescription = stringResource(Res.string.workbench_runtime_information))
         }
         Button(
             onClick = if (isRunning) onStop else onRun,
@@ -75,7 +75,7 @@ internal fun WorkbenchTopBar(
         ) {
             Icon(if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow, null, Modifier.size(20.dp))
             Spacer(Modifier.width(4.dp))
-            Text(stringResource(if (isRunning) R.string.console_stop else R.string.run_all), maxLines = 1)
+            Text(stringResource(if (isRunning) Res.string.console_stop else Res.string.run_all), maxLines = 1)
         }
     }
 }

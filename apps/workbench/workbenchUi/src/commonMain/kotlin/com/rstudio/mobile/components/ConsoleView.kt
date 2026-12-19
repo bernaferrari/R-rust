@@ -47,7 +47,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -57,7 +57,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.util.AnsiParser
 import com.rstudio.mobile.util.AnsiPalette
 
@@ -82,11 +82,11 @@ fun ConsoleView(
     var historyIndex by rememberSaveable(history) { mutableIntStateOf(history.size) }
     var draft by rememberSaveable { mutableStateOf("") }
     val actionModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-    val outputLabel = stringResource(R.string.console_output)
+    val outputLabel = stringResource(Res.string.console_output)
     val historyPosition = if (historyIndex == history.size) {
-        stringResource(R.string.console_history_draft)
+        stringResource(Res.string.console_history_draft)
     } else {
-        stringResource(R.string.console_history_position, historyIndex + 1, history.size)
+        stringResource(Res.string.console_history_position, historyIndex + 1, history.size)
     }
 
     fun previousCommand() {
@@ -133,8 +133,8 @@ fun ConsoleView(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (isRunning) Button(onClick = onCancel, modifier = actionModifier) { Text(stringResource(R.string.console_stop)) }
-                TextButton(onClick = onClear, modifier = actionModifier) { Text(stringResource(R.string.console_clear)) }
+                if (isRunning) Button(onClick = onCancel, modifier = actionModifier) { Text(stringResource(Res.string.console_stop)) }
+                TextButton(onClick = onClear, modifier = actionModifier) { Text(stringResource(Res.string.console_clear)) }
             }
         }
         if (errorMessage != null || lastValueSummary != "No result yet") {
@@ -182,7 +182,7 @@ fun ConsoleView(
                     modifier = actionModifier.semantics { stateDescription = historyPosition },
                 ) {
                     Icon(Icons.Default.KeyboardArrowUp, contentDescription = null)
-                    Text(stringResource(R.string.console_previous_command))
+                    Text(stringResource(Res.string.console_previous_command))
                 }
                 TextButton(
                     onClick = ::nextCommand,
@@ -190,7 +190,7 @@ fun ConsoleView(
                     modifier = actionModifier.semantics { stateDescription = historyPosition },
                 ) {
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
-                    Text(stringResource(R.string.console_next_command))
+                    Text(stringResource(Res.string.console_next_command))
                 }
             }
         }
@@ -216,15 +216,15 @@ fun ConsoleView(
                     }
                 },
             enabled = !isRunning,
-            label = { Text(stringResource(R.string.console_input_label)) },
-            placeholder = { Text(stringResource(R.string.console_input_hint)) },
+            label = { Text(stringResource(Res.string.console_input_label)) },
+            placeholder = { Text(stringResource(Res.string.console_input_hint)) },
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 16.sp),
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onSend = { submit() }),
             trailingIcon = {
                 IconButton(onClick = ::submit, enabled = input.isNotBlank() && !isRunning, modifier = actionModifier) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.console_run_command))
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(Res.string.console_run_command))
                 }
             },
         )

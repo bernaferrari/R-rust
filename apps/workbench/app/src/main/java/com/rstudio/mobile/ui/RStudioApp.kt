@@ -192,7 +192,7 @@ fun RStudioApp(runtime: RStudioRuntime) {
                         Destination.Editor -> Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f)) { EditorPane(state, runtime, actions) }
                             EditorOutput(
-                                state, Modifier.fillMaxWidth().weight(0.56f), visible = showOutput,
+                                state.console, state.lastPlot, state.isRunning, Modifier.fillMaxWidth().weight(0.56f), visible = showOutput,
                                 onConsole = { destination = Destination.Console },
                                 onPrompt = { focusPrompt = true; destination = Destination.Console },
                                 onPlot = { inspect(InspectTab.Plots) },

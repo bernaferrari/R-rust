@@ -34,3 +34,4 @@ rootProject.name = "r-workbench"
 include(":app")
 include(":shared")
 include(":webApp")
+include(":workbenchUi")

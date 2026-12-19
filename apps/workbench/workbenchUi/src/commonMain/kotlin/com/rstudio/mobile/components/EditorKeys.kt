@@ -9,12 +9,12 @@ import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 
 internal fun TextFieldValue.insertRKey(key: String): TextFieldValue {
     val start = selection.min
@@ -44,7 +44,7 @@ internal fun EditorKeys(onInsert: (String) -> Unit, onHide: () -> Unit) {
             }
         }
         IconButton(onClick = onHide) {
-            Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard))
+            Icon(Icons.Outlined.KeyboardHide, stringResource(Res.string.hide_keyboard))
         }
     }
 }

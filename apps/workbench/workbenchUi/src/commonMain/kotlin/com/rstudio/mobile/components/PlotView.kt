@@ -1,6 +1,6 @@
 package com.rstudio.mobile.components
 
-import android.graphics.BitmapFactory
+import org.jetbrains.compose.resources.decodeToImageBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -35,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -45,8 +44,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -56,7 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.PlotImage
 import kotlin.math.roundToInt
 
@@ -72,13 +71,13 @@ fun PlotView(
     onExport: () -> Unit,
     onShare: () -> Unit,
 ) {
-    val bitmap = remember(plot?.id) { plot?.pngBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+    val bitmap = remember(plot?.id) { plot?.pngBytes?.let { it.decodeToImageBitmap() } }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var view by remember(plot?.id, size) {
         mutableStateOf(PlotViewport(size.width, size.height, bitmap?.width ?: 1, bitmap?.height ?: 1))
     }
     val scale = view.scale
-    val zoomDescription = stringResource(R.string.plot_zoom_percent, (scale * 100).roundToInt())
+    val zoomDescription = stringResource(Res.string.plot_zoom_percent, (scale * 100).roundToInt())
     val actionModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
     Column(Modifier.fillMaxSize()) {
@@ -88,14 +87,14 @@ fun PlotView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(stringResource(R.string.plots_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(Res.string.plots_title), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    pluralStringResource(R.plurals.plot_session_count, plots.size, plots.size),
+                    pluralStringResource(Res.plurals.plot_session_count, plots.size, plots.size),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
             FilledTonalButton(onClick = onRender, enabled = !isRunning) {
-                Text(stringResource(R.string.plot_render))
+                Text(stringResource(Res.string.plot_render))
             }
         }
         Row(
@@ -108,7 +107,7 @@ fun PlotView(
                 enabled = plot != null && scale > MIN_PLOT_SCALE,
                 modifier = actionModifier.semantics { stateDescription = zoomDescription },
             ) {
-                Icon(Icons.Default.ZoomOut, contentDescription = stringResource(R.string.plot_zoom_out))
+                Icon(Icons.Default.ZoomOut, contentDescription = stringResource(Res.string.plot_zoom_out))
             }
             Text(zoomDescription, style = MaterialTheme.typography.labelMedium)
             IconButton(
@@ -116,16 +115,16 @@ fun PlotView(
                 enabled = plot != null && scale < MAX_PLOT_SCALE,
                 modifier = actionModifier.semantics { stateDescription = zoomDescription },
             ) {
-                Icon(Icons.Default.ZoomIn, contentDescription = stringResource(R.string.plot_zoom_in))
+                Icon(Icons.Default.ZoomIn, contentDescription = stringResource(Res.string.plot_zoom_in))
             }
             IconButton(onClick = { view = view.reset() }, enabled = plot != null, modifier = actionModifier) {
-                Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.plot_reset_zoom))
+                Icon(Icons.Default.Refresh, contentDescription = stringResource(Res.string.plot_reset_zoom))
             }
             IconButton(onClick = onExport, enabled = plot != null, modifier = actionModifier) {
-                Icon(Icons.Default.FileDownload, contentDescription = stringResource(R.string.plot_export_png))
+                Icon(Icons.Default.FileDownload, contentDescription = stringResource(Res.string.plot_export_png))
             }
             IconButton(onClick = onShare, enabled = plot != null, modifier = actionModifier) {
-                Icon(Icons.Default.Share, contentDescription = stringResource(R.string.plot_share))
+                Icon(Icons.Default.Share, contentDescription = stringResource(Res.string.plot_share))
             }
         }
         if (plots.size > 1) {
@@ -137,27 +136,27 @@ fun PlotView(
                     androidx.compose.material3.FilterChip(
                         selected = item.id == plot?.id,
                         onClick = { onSelect(item.id) },
-                        label = { Text(stringResource(R.string.plot_history_item, index + 1)) },
+                        label = { Text(stringResource(Res.string.plot_history_item, index + 1)) },
                     )
                 }
             }
         }
         if (bitmap == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.plot_empty_state), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(Res.string.plot_empty_state), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             val description = stringResource(
-                R.string.plot_image_description,
+                Res.string.plot_image_description,
                 plot?.width ?: bitmap.width,
                 plot?.height ?: bitmap.height,
             )
             val viewportDescription = plotPositionDescription(view, zoomDescription)
             val directions = listOf(
-                PlotDirection.Left to stringResource(R.string.plot_pan_left),
-                PlotDirection.Right to stringResource(R.string.plot_pan_right),
-                PlotDirection.Up to stringResource(R.string.plot_pan_up),
-                PlotDirection.Down to stringResource(R.string.plot_pan_down),
+                PlotDirection.Left to stringResource(Res.string.plot_pan_left),
+                PlotDirection.Right to stringResource(Res.string.plot_pan_right),
+                PlotDirection.Up to stringResource(Res.string.plot_pan_up),
+                PlotDirection.Down to stringResource(Res.string.plot_pan_down),
             )
             fun move(direction: PlotDirection): Boolean {
                 val next = view.pan(direction)
@@ -202,7 +201,7 @@ fun PlotView(
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    bitmap = bitmap.asImageBitmap(),
+                    bitmap = bitmap,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(PLOT_FRACTION).graphicsLayer(
                         scaleX = scale,
@@ -222,9 +221,9 @@ private fun plotPositionDescription(view: PlotViewport, zoom: String): String {
     val x = view.horizontalPercent
     val y = view.verticalPercent
     return when {
-        x != null && y != null -> stringResource(R.string.plot_position_both, zoom, x, y)
-        x != null -> stringResource(R.string.plot_position_horizontal, zoom, x)
-        y != null -> stringResource(R.string.plot_position_vertical, zoom, y)
+        x != null && y != null -> stringResource(Res.string.plot_position_both, zoom, x, y)
+        x != null -> stringResource(Res.string.plot_position_horizontal, zoom, x)
+        y != null -> stringResource(Res.string.plot_position_vertical, zoom, y)
         else -> zoom
     }
 }

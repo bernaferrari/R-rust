@@ -14,12 +14,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.EditorDocument
 
 @Composable
@@ -38,7 +38,7 @@ fun DocumentTabs(
         ScrollableTabRow(selectedTabIndex = selected, edgePadding = 4.dp) {
             documents.forEach { document ->
                 val saveState = stringResource(
-                    if (document.isDirty) R.string.document_unsaved_changes else R.string.document_saved
+                    if (document.isDirty) Res.string.document_unsaved_changes else Res.string.document_saved
                 )
                 Tab(
                     selected = document.id == activeId,
@@ -56,7 +56,7 @@ fun DocumentTabs(
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
-                                        contentDescription = stringResource(R.string.document_close, document.name),
+                                        contentDescription = stringResource(Res.string.document_close, document.name),
                                     )
                                 }
                             }

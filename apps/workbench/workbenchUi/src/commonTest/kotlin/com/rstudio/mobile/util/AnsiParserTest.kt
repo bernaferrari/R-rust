@@ -3,9 +3,9 @@ package com.rstudio.mobile.util
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.Test
 
 class AnsiParserTest {
     @Test
@@ -60,7 +60,7 @@ class AnsiParserTest {
             val lighter = maxOf(foreground.luminance(), background.luminance())
             val darker = minOf(foreground.luminance(), background.luminance())
             val ratio = (lighter + 0.05f) / (darker + 0.05f)
-            assertTrue("$foreground only has $ratio contrast", ratio >= 4.5f)
+            assertTrue(ratio >= 4.5f, "$foreground only has $ratio contrast")
         }
     }
 }

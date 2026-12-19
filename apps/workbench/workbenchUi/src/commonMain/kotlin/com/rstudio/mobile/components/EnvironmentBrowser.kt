@@ -22,13 +22,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.EnvEntry
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -46,32 +46,32 @@ fun EnvironmentBrowser(
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Column {
-                Text(stringResource(R.string.environment_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(Res.string.environment_title), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    pluralStringResource(R.plurals.environment_object_count, entries.size, entries.size),
+                    pluralStringResource(Res.plurals.environment_object_count, entries.size, entries.size),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            FilledTonalButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.environment_refresh)) }
+            FilledTonalButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(Res.string.environment_refresh)) }
         }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text(stringResource(R.string.environment_search_label)) },
+            label = { Text(stringResource(Res.string.environment_search_label)) },
             singleLine = true,
         )
         if (filtered.isEmpty()) {
             Text(
-                stringResource(if (entries.isEmpty()) R.string.environment_empty else R.string.environment_no_matches),
+                stringResource(if (entries.isEmpty()) Res.string.environment_empty else Res.string.environment_no_matches),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(filtered, key = { it.name }) { entry ->
-                    val openLabel = stringResource(R.string.environment_open_object, entry.name)
-                    val removeLabel = stringResource(R.string.environment_remove_object, entry.name)
+                    val openLabel = stringResource(Res.string.environment_open_object, entry.name)
+                    val removeLabel = stringResource(Res.string.environment_remove_object, entry.name)
                     ElevatedCard(
                         modifier = Modifier.fillMaxWidth().clickable(
                             onClickLabel = openLabel,
@@ -87,13 +87,13 @@ fun EnvironmentBrowser(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 androidx.compose.material3.TextButton(onClick = { onOpen(entry.name) }, modifier = Modifier.heightIn(min = 48.dp)) {
                                     Text(
-                                        stringResource(R.string.environment_open),
+                                        stringResource(Res.string.environment_open),
                                         modifier = Modifier.semantics { contentDescription = openLabel },
                                     )
                                 }
                                 androidx.compose.material3.TextButton(onClick = { onRemove(entry.name) }, modifier = Modifier.heightIn(min = 48.dp)) {
                                     Text(
-                                        stringResource(R.string.environment_remove),
+                                        stringResource(Res.string.environment_remove),
                                         modifier = Modifier.semantics { contentDescription = removeLabel },
                                     )
                                 }

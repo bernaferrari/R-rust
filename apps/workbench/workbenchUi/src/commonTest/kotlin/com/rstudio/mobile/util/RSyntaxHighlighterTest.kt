@@ -1,9 +1,9 @@
 package com.rstudio.mobile.util
 
 import androidx.compose.ui.text.AnnotatedString
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.Test
 
 class RSyntaxHighlighterTest {
     @Test

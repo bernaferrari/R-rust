@@ -66,7 +66,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -80,7 +80,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.util.RSyntaxHighlighter
 import com.rstudio.mobile.util.executionTarget
 import com.rstudio.mobile.util.nextCodeLine
@@ -130,8 +130,8 @@ fun ScriptEditor(
     val lineColor = MaterialTheme.colorScheme.primary.copy(alpha = if (dark) 0.11f else 0.055f)
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
-    val editorLabel = stringResource(R.string.editor_code_label)
-    val documentState = stringResource(if (isDirty) R.string.editor_unsaved_changes else R.string.editor_saved)
+    val editorLabel = stringResource(Res.string.editor_code_label)
+    val documentState = stringResource(if (isDirty) Res.string.editor_unsaved_changes else Res.string.editor_saved)
     val actionModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
     val target = remember(editor.text, editor.selection) {
@@ -161,7 +161,7 @@ fun ScriptEditor(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (isDirty) stringResource(R.string.editor_dirty_file_name, fileName) else fileName,
+                    text = if (isDirty) stringResource(Res.string.editor_dirty_file_name, fileName) else fileName,
                     modifier = Modifier.semantics { stateDescription = documentState },
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -170,60 +170,60 @@ fun ScriptEditor(
             }
             if (onNew != null) {
                 IconButton(onClick = onNew, enabled = !isRunning, modifier = actionModifier) {
-                    Icon(Icons.Default.Add, stringResource(R.string.files_new_script_description))
+                    Icon(Icons.Default.Add, stringResource(Res.string.files_new_script_description))
                 }
             }
             IconButton(onClick = onSaveScript, enabled = !isRunning, modifier = actionModifier) {
-                Icon(Icons.Default.Save, contentDescription = stringResource(R.string.editor_save))
+                Icon(Icons.Default.Save, contentDescription = stringResource(Res.string.editor_save))
             }
             FilledTonalButton(onClick = ::runTarget, enabled = !isRunning && target.isNotBlank(),
                 contentPadding = PaddingValues(horizontal = 10.dp), modifier = actionModifier) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Text(stringResource(when {
-                    !editor.selection.collapsed -> R.string.run_selection
-                    !editor.text.contains('\n') -> R.string.editor_run
-                    else -> R.string.run_line
+                    !editor.selection.collapsed -> Res.string.run_selection
+                    !editor.text.contains('\n') -> Res.string.editor_run
+                    else -> Res.string.run_line
                 }))
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }, modifier = actionModifier) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.editor_more_actions))
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(Res.string.editor_more_actions))
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_run_file)) },
+                        text = { Text(stringResource(Res.string.editor_run_file)) },
                         leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
                         enabled = !isRunning,
                         onClick = { menuExpanded = false; onRunFile() },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_open)) },
+                        text = { Text(stringResource(Res.string.editor_open)) },
                         leadingIcon = { Icon(Icons.Default.UploadFile, contentDescription = null) },
                         onClick = { menuExpanded = false; onOpenScript() },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_import_data)) },
+                        text = { Text(stringResource(Res.string.editor_import_data)) },
                         leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null) },
                         onClick = { menuExpanded = false; onImportCsv() },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_export)) },
+                        text = { Text(stringResource(Res.string.editor_export)) },
                         leadingIcon = { Icon(Icons.Default.Save, contentDescription = null) },
                         onClick = { menuExpanded = false; onExportScript() },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_render_plot)) },
+                        text = { Text(stringResource(Res.string.editor_render_plot)) },
                         leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
                         enabled = !isRunning,
                         onClick = { menuExpanded = false; onRenderPlot() },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_find_replace)) },
+                        text = { Text(stringResource(Res.string.editor_find_replace)) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         onClick = { menuExpanded = false; searchVisible = true },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_export_report)) },
+                        text = { Text(stringResource(Res.string.editor_export_report)) },
                         leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null) },
                         onClick = { menuExpanded = false; onExportReport() },
                     )
@@ -240,14 +240,14 @@ fun ScriptEditor(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         modifier = Modifier.weight(1f),
-                        label = { Text(stringResource(R.string.editor_find)) },
+                        label = { Text(stringResource(Res.string.editor_find)) },
                         singleLine = true,
                     )
                     OutlinedTextField(
                         value = replacement,
                         onValueChange = { replacement = it },
                         modifier = Modifier.weight(1f),
-                        label = { Text(stringResource(R.string.editor_replace_with)) },
+                        label = { Text(stringResource(Res.string.editor_replace_with)) },
                         singleLine = true,
                     )
                 }
@@ -255,15 +255,15 @@ fun ScriptEditor(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    TextButton(onClick = ::findNext, modifier = actionModifier) { Text(stringResource(R.string.editor_find_next)) }
+                    TextButton(onClick = ::findNext, modifier = actionModifier) { Text(stringResource(Res.string.editor_find_next)) }
                     TextButton(onClick = {
                         if (searchQuery.isNotEmpty()) {
                             val replaced = editor.text.replace(searchQuery, replacement, ignoreCase = false)
                             editor = TextFieldValue(replaced, TextRange(replaced.length))
                             onCodeChange(replaced)
                         }
-                    }, modifier = actionModifier) { Text(stringResource(R.string.editor_replace_all)) }
-                    TextButton(onClick = { searchVisible = false }, modifier = actionModifier) { Text(stringResource(R.string.editor_close_search)) }
+                    }, modifier = actionModifier) { Text(stringResource(Res.string.editor_replace_all)) }
+                    TextButton(onClick = { searchVisible = false }, modifier = actionModifier) { Text(stringResource(Res.string.editor_close_search)) }
                 }
             }
         }
@@ -273,7 +273,7 @@ fun ScriptEditor(
                 diagnostics.forEach { diagnostic ->
                     Text(
                         text = diagnostic.line?.let { line ->
-                            stringResource(R.string.editor_diagnostic_line, line, diagnostic.message)
+                            stringResource(Res.string.editor_diagnostic_line, line, diagnostic.message)
                         } ?: diagnostic.message,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         color = MaterialTheme.colorScheme.error,

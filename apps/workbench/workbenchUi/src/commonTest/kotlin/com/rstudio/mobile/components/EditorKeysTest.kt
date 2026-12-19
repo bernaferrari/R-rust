@@ -2,8 +2,8 @@ package com.rstudio.mobile.components
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.Test
 
 class EditorKeysTest {
     @Test fun delimitersWrapReversedSelectionAndKeepCaretInside() {

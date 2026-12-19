@@ -46,47 +46,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class PlotImage(
-    val id: Long = System.nanoTime(),
-    val width: Int,
-    val height: Int,
-    val pngBytes: ByteArray,
-)
-
-data class EnvEntry(
-    val name: String,
-    val kind: String,
-    val summary: String,
-)
-
-data class DataTable(
-    val title: String,
-    val columns: List<String>,
-    val rows: List<List<String>>,
-    val totalRows: Int,
-    val rowOffset: Int = 0,
-)
-
-data class ScriptFile(
-    val name: String,
-    val path: String,
-)
-
-data class EditorDocument(
-    val id: String,
-    val name: String,
-    val code: String,
-    val sourceUri: String? = null,
-    val localPath: String? = null,
-    val isDirty: Boolean = false,
-)
-
-data class Diagnostic(
-    val message: String,
-    val line: Int? = null,
-    val severity: String = "error",
-)
-
 data class RStudioUiState(
     val code: String = DEFAULT_CODE,
     val console: String = R_BANNER,
@@ -1225,7 +1184,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     private fun setPlot(plot: PlotResult) {
-        val image = PlotImage(width = plot.width.toInt(), height = plot.height.toInt(), pngBytes = plot.pngBytes)
+        val image = PlotImage(id = System.nanoTime(), width = plot.width.toInt(), height = plot.height.toInt(), pngBytes = plot.pngBytes)
         _state.update {
             it.copy(
                 lastPlot = image,

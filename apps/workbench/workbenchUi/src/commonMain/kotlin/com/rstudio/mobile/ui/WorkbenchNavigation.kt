@@ -1,6 +1,6 @@
 package com.rstudio.mobile.ui
 
-import androidx.annotation.StringRes
+import org.jetbrains.compose.resources.StringResource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
@@ -25,27 +25,27 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.unit.dp
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 
-internal enum class Destination(@StringRes val labelRes: Int, val icon: ImageVector) {
-    Editor(R.string.navigation_editor, Icons.Default.Code),
-    Console(R.string.navigation_console, Icons.Default.Terminal),
-    Inspect(R.string.navigation_inspect, Icons.Default.Widgets),
-    Files(R.string.navigation_files, Icons.Default.Folder),
+enum class Destination(val labelRes: StringResource, val icon: ImageVector) {
+    Editor(Res.string.navigation_editor, Icons.Default.Code),
+    Console(Res.string.navigation_console, Icons.Default.Terminal),
+    Inspect(Res.string.navigation_inspect, Icons.Default.Widgets),
+    Files(Res.string.navigation_files, Icons.Default.Folder),
 }
 
-internal enum class InspectTab(@StringRes val labelRes: Int, val icon: ImageVector) {
-    Data(R.string.navigation_data, Icons.Default.TableRows),
-    Plots(R.string.navigation_plots, Icons.Default.InsertChart),
-    Environment(R.string.navigation_environment, Icons.AutoMirrored.Filled.ListAlt),
-    Packages(R.string.navigation_packages, Icons.Default.Widgets),
-    Help(R.string.navigation_help, Icons.AutoMirrored.Filled.Help),
+enum class InspectTab(val labelRes: StringResource, val icon: ImageVector) {
+    Data(Res.string.navigation_data, Icons.Default.TableRows),
+    Plots(Res.string.navigation_plots, Icons.Default.InsertChart),
+    Environment(Res.string.navigation_environment, Icons.AutoMirrored.Filled.ListAlt),
+    Packages(Res.string.navigation_packages, Icons.Default.Widgets),
+    Help(Res.string.navigation_help, Icons.AutoMirrored.Filled.Help),
 }
 
 @Composable
-internal fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destination) -> Unit) {
+fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destination) -> Unit) {
     NavigationBar {
         Destination.entries.forEach { item ->
             NavigationBarItem(
@@ -59,7 +59,7 @@ internal fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destinatio
 }
 
 @Composable
-internal fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
+fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Reserve more room for Environment and Packages. At large font
@@ -108,9 +108,9 @@ internal fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-internal fun WorkspaceModeTabs(filesSelected: Boolean, onSelectFiles: (Boolean) -> Unit) {
+fun WorkspaceModeTabs(filesSelected: Boolean, onSelectFiles: (Boolean) -> Unit) {
     ScrollableTabRow(selectedTabIndex = if (filesSelected) 1 else 0, edgePadding = 8.dp) {
-        Tab(selected = !filesSelected, onClick = { onSelectFiles(false) }, text = { Text(stringResource(R.string.navigation_inspect)) })
-        Tab(selected = filesSelected, onClick = { onSelectFiles(true) }, text = { Text(stringResource(R.string.navigation_files)) })
+        Tab(selected = !filesSelected, onClick = { onSelectFiles(false) }, text = { Text(stringResource(Res.string.navigation_inspect)) })
+        Tab(selected = filesSelected, onClick = { onSelectFiles(true) }, text = { Text(stringResource(Res.string.navigation_files)) })
     }
 }

@@ -32,13 +32,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
+import org.jetbrains.compose.resources.pluralStringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import com.rstudio.mobile.R
+import com.rstudio.workbench.resources.*
 
 private data class HelpTopic(
     val name: String,
@@ -262,7 +262,7 @@ fun HelpViewer(
                     selectedTopic = null
                     onClearHelp()
                 }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.help_back_to_topics))
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(Res.string.help_back_to_topics))
                 }
                 Column(Modifier.padding(start = 4.dp)) {
                     Text(
@@ -285,10 +285,10 @@ fun HelpViewer(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        val loadingDescription = stringResource(R.string.help_loading_topic, selectedTopic!!.name)
+                        val loadingDescription = stringResource(Res.string.help_loading_topic, selectedTopic!!.name)
                         CircularProgressIndicator(Modifier.semantics { contentDescription = loadingDescription })
                         Text(
-                            stringResource(R.string.help_loading),
+                            stringResource(Res.string.help_loading),
                             modifier = Modifier.padding(top = 8.dp),
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -306,7 +306,7 @@ fun HelpViewer(
                 }
                 else -> {
                     Text(
-                        stringResource(R.string.help_documentation_hint),
+                        stringResource(Res.string.help_documentation_hint),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -331,7 +331,7 @@ fun HelpViewer(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            stringResource(R.string.help_title),
+            stringResource(Res.string.help_title),
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.semantics { heading() },
         )
@@ -340,7 +340,7 @@ fun HelpViewer(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text(stringResource(R.string.help_search)) },
+            label = { Text(stringResource(Res.string.help_search)) },
             singleLine = true,
         )
 
@@ -354,13 +354,13 @@ fun HelpViewer(
                 FilterChip(
                     selected = selectedCategory == category,
                     onClick = { selectedCategory = category },
-                    label = { Text(if (category == ALL_CATEGORY) stringResource(R.string.help_all_categories) else category) },
+                    label = { Text(if (category == ALL_CATEGORY) stringResource(Res.string.help_all_categories) else category) },
                 )
             }
         }
 
         Text(
-            pluralStringResource(R.plurals.help_topic_count, filtered.size, filtered.size),
+            pluralStringResource(Res.plurals.help_topic_count, filtered.size, filtered.size),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -370,7 +370,7 @@ fun HelpViewer(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(filtered, key = { it.name }) { topic ->
-                val openAction = stringResource(R.string.help_view_topic, topic.name)
+                val openAction = stringResource(Res.string.help_view_topic, topic.name)
                 ElevatedCard(
                     modifier = Modifier
                         .fillMaxWidth()
