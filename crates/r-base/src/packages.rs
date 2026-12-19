@@ -1690,6 +1690,7 @@ pub(crate) fn load_grid_namespace(
         "gList",
         "gTree",
         "grobTree",
+        "gTree",
         "gPath",
         "getGrob",
         "editGrob",
@@ -1884,6 +1885,100 @@ pub(crate) fn load_grid_namespace(
     runtime.namespace_env = Some(ns);
     runtime.exports_env = Some(exports);
     heap.register_loaded_namespace("grid", ns);
+    Ok(ns)
+}
+
+/// Load the bundled sequential `parallel` namespace on first use.
+pub(crate) fn load_parallel_namespace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> r_core::eval::EvalResult {
+    use r_core::eval::{EvalError, eval};
+    if let Some(ns) = heap
+        .packages
+        .namespace_runtime
+        .get("parallel")
+        .and_then(|runtime| runtime.namespace_env)
+    {
+        heap.register_loaded_namespace("parallel", ns);
+        return Ok(ns);
+    }
+    let base = heap.packages.base_namespace_id.unwrap_or(ValueId::BASE_ENV);
+    let roots = heap.eval.eval_roots.frame();
+    let ns = roots.protect(env::new_environment(heap, base));
+    let source = include_str!("assets/parallel/parallel.R");
+    let expressions = r_core::parser::parse_native_expressions(source, heap, interner)
+        .map_err(|err| EvalError::Condition(format!("parsing parallel: {err}")))?;
+    for &expr in &expressions {
+        roots.protect(expr);
+    }
+    for expr in expressions {
+        eval(heap, interner, expr, ns)?;
+    }
+    let exports = roots.protect(env::new_environment(heap, ValueId::EMPTY_ENV));
+    for name in [
+        "closeNode",
+        "clusterApply",
+        "clusterApplyLB",
+        "clusterCall",
+        "clusterEvalQ",
+        "clusterExport",
+        "clusterMap",
+        "clusterSetRNGStream",
+        "clusterSplit",
+        "detectCores",
+        "getDefaultCluster",
+        "makeCluster",
+        "makeForkCluster",
+        "makePSOCKcluster",
+        "mc.reset.stream",
+        "mcMap",
+        "mcaffinity",
+        "mccollect",
+        "mclapply",
+        "mcmapply",
+        "mcparallel",
+        "nextRNGStream",
+        "nextRNGSubStream",
+        "parApply",
+        "parCapply",
+        "parLapply",
+        "parLapplyLB",
+        "parRapply",
+        "parSapply",
+        "parSapplyLB",
+        "pvec",
+        "recvData",
+        "recvOneData",
+        "registerClusterType",
+        "sendData",
+        "setDefaultCluster",
+        "splitIndices",
+        "stopCluster",
+    ] {
+        let sym = interner.intern_symbol(name);
+        if env::lookup_in_frame(heap, ns, sym).is_none() {
+            return Err(EvalError::Condition(format!("missing parallel export '{name}'")).into());
+        }
+        let target = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
+        env::define(heap, exports, sym, target)
+            .map_err(|err| EvalError::Condition(format!("loading parallel namespace: {err:?}")))?;
+    }
+    for frame in [exports, ns] {
+        env::lock_all_bindings(heap, frame)
+            .map_err(|err| EvalError::Condition(format!("loading parallel namespace: {err:?}")))?;
+        env::lock_environment(heap, frame)
+            .map_err(|err| EvalError::Condition(format!("loading parallel namespace: {err:?}")))?;
+    }
+    let runtime = heap
+        .packages
+        .namespace_runtime
+        .entry("parallel".to_owned())
+        .or_default();
+    runtime.rebuild_on_unload = true;
+    runtime.namespace_env = Some(ns);
+    runtime.exports_env = Some(exports);
+    heap.register_loaded_namespace("parallel", ns);
     Ok(ns)
 }
 

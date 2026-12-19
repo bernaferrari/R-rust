@@ -2642,3 +2642,100 @@ pub(super) fn debug_on_off_internal(
     }
     Ok(heap.alloc(RObject::Logical(vec![i32::from(prev)])))
 }
+
+pub(super) fn detect_cores_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _ = eval_args_up_to(heap, interner, args, caller_env, 2)?;
+    #[cfg(target_arch = "wasm32")]
+    let cores = 1i32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get().min(i32::MAX as usize) as i32)
+        .unwrap_or(1);
+    Ok(heap.alloc(RObject::Integer(vec![cores])))
+}
+
+/// Exact L'Ecuyer (2002) MRG32k3a stream/substream jump in `u128` modular
+/// arithmetic, matching GNU R `parallel::nextRNGStream` (`2^127` steps) and
+/// `parallel::nextRNGSubStream` (`2^76` steps) bit-for-bit.
+fn lecuyer_mat_mul(a: [[u128; 3]; 3], b: [[u128; 3]; 3], m: u128) -> [[u128; 3]; 3] {
+    let mut out = [[0u128; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            let mut sum = 0u128;
+            for k in 0..3 {
+                sum = (sum + (a[i][k] * b[k][j]) % m) % m;
+            }
+            out[i][j] = sum;
+        }
+    }
+    out
+}
+
+fn lecuyer_mat_pow2(mut base: [[u128; 3]; 3], log2_exp: u32, m: u128) -> [[u128; 3]; 3] {
+    for _ in 0..log2_exp {
+        base = lecuyer_mat_mul(base, base, m);
+    }
+    base
+}
+
+fn lecuyer_mat_vec(a: [[u128; 3]; 3], v: [u128; 3], m: u128) -> [u128; 3] {
+    let mut out = [0u128; 3];
+    for i in 0..3 {
+        out[i] = ((a[i][0] * v[0]) % m + (a[i][1] * v[1]) % m + (a[i][2] * v[2]) % m) % m;
+    }
+    out
+}
+
+pub(super) fn next_rng_stream_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    const M1: u128 = 4_294_967_087;
+    const M2: u128 = 4_294_944_443;
+    const A1: [[u128; 3]; 3] = [[0, 1, 0], [0, 0, 1], [M1 - 810_728, 1_403_580, 0]];
+    const A2: [[u128; 3]; 3] = [[0, 1, 0], [0, 0, 1], [M2 - 1_370_589, 0, 527_612]];
+
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let seed = match heap.object(operands[0]) {
+        Some(RObject::Integer(vals)) => vals.clone(),
+        Some(RObject::Real(vals)) => vals.iter().map(|&x| x as i32).collect(),
+        _ => return Err(EvalError::Condition("invalid value of 'seed'".to_string()).into()),
+    };
+    if seed.len() != 7 || seed[0].rem_euclid(100) != 7 {
+        return Err(EvalError::Condition("invalid value of 'seed'".to_string()).into());
+    }
+    let substream = r_core::prim::scalar_as_logical(heap, interner, operands[1]) > 0;
+    let log2_steps = if substream { 76 } else { 127 };
+
+    let m1 = lecuyer_mat_pow2(A1, log2_steps, M1);
+    let m2 = lecuyer_mat_pow2(A2, log2_steps, M2);
+    let s1 = [
+        seed[1] as u32 as u128,
+        seed[2] as u32 as u128,
+        seed[3] as u32 as u128,
+    ];
+    let s2 = [
+        seed[4] as u32 as u128,
+        seed[5] as u32 as u128,
+        seed[6] as u32 as u128,
+    ];
+    let n1 = lecuyer_mat_vec(m1, s1, M1);
+    let n2 = lecuyer_mat_vec(m2, s2, M2);
+    let out = vec![
+        seed[0],
+        n1[0] as u32 as i32,
+        n1[1] as u32 as i32,
+        n1[2] as u32 as i32,
+        n2[0] as u32 as i32,
+        n2[1] as u32 as i32,
+        n2[2] as u32 as i32,
+    ];
+    Ok(heap.alloc(RObject::Integer(out)))
+}

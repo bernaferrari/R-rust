@@ -2169,6 +2169,9 @@ pub(super) enum DirectInternal {
     BrowserSetDebug,
     DebugOnOff,
     CurlVersion,
+    Unz,
+    RportDetectCores,
+    RportNextRngStream,
     Quit,
 }
 
@@ -2269,6 +2272,9 @@ pub(super) fn direct_internal(name: &str) -> Option<DirectInternal> {
         "browserSetDebug" => Some(DirectInternal::BrowserSetDebug),
         "debugOnOff" => Some(DirectInternal::DebugOnOff),
         "curlVersion" => Some(DirectInternal::CurlVersion),
+        "unz" => Some(DirectInternal::Unz),
+        "rportDetectCores" => Some(DirectInternal::RportDetectCores),
+        "rportNextRngStream" => Some(DirectInternal::RportNextRngStream),
         _ => None,
     }
 }

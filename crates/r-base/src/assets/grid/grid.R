@@ -77,11 +77,23 @@ grid.draw <- function(x, recording = TRUE) {
         on.exit(.popViewport(1, FALSE), add = TRUE)
     }
     if (inherits(x, "gTree")) {
-        if (!is.null(x$gp)) stop("inherited gTree parameters are unsupported")
+        if (!is.null(x$childrenvp)) {
+            .pushViewport(x$childrenvp, FALSE)
+            on.exit(.popViewport(1, FALSE), add = TRUE)
+        }
         previous <- .metricContext$parent
         assign("parent", x, envir = .metricContext)
         on.exit(assign("parent", previous, envir = .metricContext), add = TRUE)
-        for (child in x$children) grid.draw(child, FALSE)
+        for (child in x$children) {
+            if (!is.null(x$gp)) {
+                merged <- unclass(x$gp)
+                if (!is.null(child$gp)) {
+                    for (nm in names(child$gp)) merged[[nm]] <- child$gp[[nm]]
+                }
+                child$gp <- structure(merged, class = "gpar")
+            }
+            grid.draw(child, FALSE)
+        }
     } else {
         gp <- x$gp
         unsupported <- setdiff(names(gp), c("col", "fill", "fontsize", "cex", "lineheight", "lwd"))

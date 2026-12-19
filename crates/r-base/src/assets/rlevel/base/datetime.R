@@ -1368,3 +1368,63 @@ as.POSIXlt.factor <- function(x, ...) {
 
 as.POSIXlt.numeric <- function(x, tz = "", origin, ...)
     as.POSIXlt(if (missing(origin)) .POSIXct(x, tz) else as.POSIXct(origin, tz = "UTC", ...) + x, tz)
+
+Ops.difftime <- function(e1, e2) {
+    coerceTimeUnit <- function(x) {
+        u <- attr(x, "units")
+        x <- unclass(x)
+        attr(x, "units") <- NULL
+        switch(u, secs = x, mins = 60 * x, hours = 60 * 60 * x,
+            days = 60 * 60 * 24 * x, weeks = 60 * 60 * 24 * 7 * x)
+    }
+    if (nargs() == 1L) {
+        switch(.Generic, `+` = {
+        }, `-` = {
+            e1[] <- -unclass(e1)
+        }, stop(gettextf("unary '%s' not defined for \"difftime\" objects",
+            .Generic), domain = NA, call. = FALSE))
+        return(e1)
+    }
+    boolean <- switch(.Generic, `<` = , `>` = , `==` = , `!=` = ,
+        `<=` = , `>=` = TRUE, FALSE)
+    if (boolean) {
+        if (inherits(e1, "difftime") && inherits(e2, "difftime")) {
+            e1 <- coerceTimeUnit(e1)
+            e2 <- coerceTimeUnit(e2)
+        }
+        NextMethod(.Generic)
+    } else if (.Generic == "+" || .Generic == "-") {
+        if (inherits(e1, "difftime") && !inherits(e2, "difftime"))
+            return(.difftime(NextMethod(.Generic), units = attr(e1, "units")))
+        if (!inherits(e1, "difftime") && inherits(e2, "difftime"))
+            return(.difftime(NextMethod(.Generic), units = attr(e2, "units")))
+        u1 <- attr(e1, "units")
+        if (attr(e2, "units") == u1) {
+            .difftime(NextMethod(.Generic), units = u1)
+        } else {
+            e1 <- coerceTimeUnit(e1)
+            e2 <- coerceTimeUnit(e2)
+            .difftime(NextMethod(.Generic), units = "secs")
+        }
+    } else {
+        stop(gettextf("'%s' not defined for \"difftime\" objects",
+            .Generic), domain = NA)
+    }
+}
+
+`*.difftime` <- function(e1, e2) {
+    if (inherits(e1, "difftime") && inherits(e2, "difftime"))
+        stop("both arguments of * cannot be \"difftime\" objects")
+    if (inherits(e2, "difftime")) {
+        tmp <- e1
+        e1 <- e2
+        e2 <- tmp
+    }
+    .difftime(e2 * unclass(e1), attr(e1, "units"))
+}
+
+`/.difftime` <- function(e1, e2) {
+    if (inherits(e2, "difftime"))
+        stop("second argument of / cannot be a \"difftime\" object")
+    .difftime(unclass(e1) / e2, attr(e1, "units"))
+}

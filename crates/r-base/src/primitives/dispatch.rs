@@ -2174,8 +2174,12 @@ pub(super) fn group_method_keyed(
                     || crate::primitives::types::default_identical(
                         heap, interner, l.method, r.method,
                     );
-                if identical_methods {
+                let date_or_posix =
+                    |name: &str| matches!(name, "+.POSIXt" | "-.POSIXt" | "+.Date" | "-.Date");
+                if identical_methods || (date_or_posix(&l.name) && r.name == "Ops.difftime") {
                     Some(l)
+                } else if l.name == "Ops.difftime" && date_or_posix(&r.name) {
+                    Some(r)
                 } else {
                     let call = heap.eval.primitive_call;
                     if choose_ops_method(

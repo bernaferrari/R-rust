@@ -791,7 +791,10 @@ pub fn readlines_primitive(
             Vec::new()
         }
     } else if is_connection(heap, con_arg) {
-        if with_conn(heap, con_arg, |s| !s.open && s.kind == ConnKind::File) == Some(true) {
+        if with_conn(heap, con_arg, |s| {
+            !s.open && matches!(s.kind, ConnKind::File | ConnKind::Unz)
+        }) == Some(true)
+        {
             open_connection(heap, interner, con_arg, "r".to_string(), caller_env)?;
             heap.eval.visible = true;
         }
@@ -1265,6 +1268,7 @@ pub enum ConnKind {
     File,
     Raw,
     Pipe,
+    Unz,
 }
 
 /// The compression codec a gzfile/bzfile/xzfile connection applies to
@@ -2472,9 +2476,110 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
     }
 }
 
+fn split_unz_description<'a>(heap: &Heap, desc: &'a str) -> Option<(&'a str, &'a str)> {
+    // GNU R formats `unz` descriptions as `paste(zipfile, member, sep = ":")`.
+    // Prefer a split whose left-hand side exists as a file (handles Windows
+    // drive colons like `C:/a.zip:b.txt`), falling back to the last colon.
+    for (idx, _) in desc.rmatch_indices(':') {
+        let (left, right) = (&desc[..idx], &desc[idx + 1..]);
+        if !left.is_empty() && !right.is_empty() && r_core::vfile::file_exists(heap, left) {
+            return Some((left, right));
+        }
+    }
+    desc.rsplit_once(':')
+        .filter(|(l, r)| !l.is_empty() && !r.is_empty())
+}
+
+pub(super) fn unz_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
+    let desc = string_operand(heap, interner, operands[0]).ok_or(EvalError::TypeError(
+        "'description' must be a character string",
+    ))?;
+    let mode = operands
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_default();
+    let encoding = operands
+        .get(2)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_default();
+    let text_encoding = TextEncoding::parse(&encoding).unwrap_or_default();
+    let state = ConnState {
+        description: desc,
+        path: None,
+        open: false,
+        readable: false,
+        read_buf: Vec::new(),
+        input: FileInput::default(),
+        cursor: 0,
+        positions: FilePositions::default(),
+        device: None,
+        kind: ConnKind::Unz,
+        mode: mode.clone(),
+        pipe_buf: Vec::new(),
+        pipe_status: None,
+        compression: None,
+        compression_buf: Vec::new(),
+        pushback: Vec::new(),
+        text_encoding,
+    };
+    let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
+    let con = make_connection_object(heap, interner, cell, "unz")?;
+    if !mode.is_empty() {
+        open_connection(heap, interner, con, mode, caller_env)?;
+    }
+    heap.eval.visible = true;
+    Ok(con)
+}
+
 /// Materialize a closed lazy file connection for reading exactly as the
 /// first scan use arranges. The logical read cursor starts at zero.
 pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
+    let unz_desc = with_conn(heap, con, |state| {
+        if state.kind == ConnKind::Unz && !state.open {
+            Some((
+                state.description.clone(),
+                state.mode.clone(),
+                state.text_encoding,
+            ))
+        } else {
+            None
+        }
+    })
+    .flatten();
+    if let Some((desc, mode, text_encoding)) = unz_desc {
+        let Some((zipfile, member)) = split_unz_description(heap, &desc) else {
+            return Err(EvalError::Condition(
+                "cannot open the connection".to_string(),
+            ));
+        };
+        let raw = super::foreign::read_zip_member(heap, zipfile, member)
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+        let plain = if text_encoding.is_utf16() && !mode.contains('b') {
+            text_encoding.decode_utf16(&raw)
+        } else {
+            raw
+        };
+        let opened = with_conn(heap, con, |state| {
+            state.open = true;
+            state.readable = true;
+            if state.mode.is_empty() {
+                state.mode = "r".to_string();
+            }
+            state.read_buf = plain;
+            state.cursor = 0;
+        });
+        return if opened.is_some() {
+            Ok(())
+        } else {
+            Err(EvalError::TypeError("invalid connection"))
+        };
+    }
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
             state.path.clone().map(|path| {
@@ -2576,6 +2681,33 @@ fn open_connection(
     } else {
         mode.starts_with('r') || mode.contains('+')
     };
+    if kind == ConnKind::Unz {
+        if !matches!(mode.as_str(), "r" | "rt" | "rb") {
+            return Err(EvalError::Condition(
+                "unz connections can only be opened for reading".to_string(),
+            )
+            .into());
+        }
+        let Some((zipfile, member)) = split_unz_description(heap, &description) else {
+            return Err(EvalError::Condition("cannot open the connection".to_string()).into());
+        };
+        let raw = super::foreign::read_zip_member(heap, zipfile, member)?;
+        let text_encoding = with_conn(heap, con, |state| state.text_encoding).unwrap_or_default();
+        let plain = if text_encoding.is_utf16() && !mode.contains('b') {
+            text_encoding.decode_utf16(&raw)
+        } else {
+            raw
+        };
+        let _ = with_conn(heap, con, |state| {
+            state.open = true;
+            state.readable = true;
+            state.mode = mode;
+            state.read_buf = plain;
+            state.cursor = 0;
+        });
+        heap.eval.visible = false;
+        return Ok(ValueId::NIL);
+    }
     if kind == ConnKind::File {
         let Some(path) = path else {
             return Err(EvalError::Condition("cannot open the connection".to_string()).into());

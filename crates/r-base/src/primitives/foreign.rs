@@ -2035,6 +2035,71 @@ fn zip_central_directory(bytes: &[u8]) -> Result<Vec<ZipEntry>, ()> {
     Ok(entries)
 }
 
+/// Read a single stored or deflate member from a zip archive for `unz()`.
+pub(crate) fn read_zip_member(
+    heap: &Heap,
+    zipfile: &str,
+    member: &str,
+) -> Result<Vec<u8>, RSignal> {
+    let bytes = r_core::vfile::read_file(heap, zipfile).map_err(|_| {
+        RSignal::Error(EvalError::Condition(format!(
+            "cannot open zip file '{zipfile}'"
+        )))
+    })?;
+    let entries = zip_central_directory(&bytes).map_err(|_| {
+        RSignal::Error(EvalError::Condition(format!(
+            "cannot open zip file '{zipfile}'"
+        )))
+    })?;
+    let Some(entry) = entries.iter().find(|e| e.name == member) else {
+        return Err(EvalError::Condition(format!(
+            "cannot open the connection: '{member}' not found in '{zipfile}'"
+        ))
+        .into());
+    };
+    let local = entry.local_offset as usize;
+    if local.saturating_add(30) > bytes.len() {
+        return Err(EvalError::Condition("corrupt zip entry".to_string()).into());
+    }
+    let le16 = |at: usize| -> u16 { u16::from_le_bytes([bytes[at], bytes[at + 1]]) };
+    let le32 = |at: usize| -> u32 {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    };
+    if le32(local) != 0x0403_4b50 {
+        return Err(EvalError::Condition("corrupt zip entry".to_string()).into());
+    }
+    let name_len = le16(local + 26) as usize;
+    let extra_len = le16(local + 28) as usize;
+    let data_start = local.saturating_add(30 + name_len + extra_len);
+    let data_end = data_start.saturating_add(entry.compressed_size as usize);
+    if data_end > bytes.len() {
+        return Err(EvalError::Condition("corrupt zip entry".to_string()).into());
+    }
+    heap.check_allocation(entry.uncompressed_size as usize, 1)?;
+    match entry.method {
+        0 if entry.compressed_size == entry.uncompressed_size => {
+            Ok(bytes[data_start..data_end].to_vec())
+        }
+        8 => {
+            use flate2::read::DeflateDecoder;
+            use std::io::Read;
+            let mut decoder =
+                DeflateDecoder::new(&bytes[data_start..data_end]).take(entry.uncompressed_size + 1);
+            let mut out = Vec::new();
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|_| EvalError::Condition("corrupt deflate stream in zip".to_string()))?;
+            if out.len() as u64 != entry.uncompressed_size {
+                return Err(
+                    EvalError::Condition("corrupt deflate stream in zip".to_string()).into(),
+                );
+            }
+            Ok(out)
+        }
+        _ => Err(EvalError::Condition("unsupported zip compression method".to_string()).into()),
+    }
+}
+
 /// GNU dounzip.c's Runzip exactly — the internal unzip adapter validating
 /// its arguments in GNU's order, listing the archive exactly as ziplist
 /// arranges, and extracting stored/deflate members exactly as zipunzip

@@ -6,11 +6,11 @@ gList <- function(...) {
 }
 
 gTree <- function(...,name=NULL,gp=NULL,vp=NULL,children=NULL,childrenvp=NULL,cl=NULL) {
-    if (!is.null(childrenvp)) stop("gTree childrenvp is not supported")
     if (is.null(children)) children <- gList()
     if (!inherits(children, "gList")) stop("'children' must be a 'gList'")
     grob(..., name = name, gp = gp, vp = vp, children = children,
-         childrenOrder = names(children), cl = c(cl, "gTree"))
+         childrenvp = childrenvp, childrenOrder = names(children),
+         cl = c(cl, "gTree"))
 }
 
 grobTree <- function(...,name=NULL,gp=NULL,vp=NULL,childrenvp=NULL,cl=NULL) gTree(name=name,gp=gp,vp=vp,children=gList(...),childrenvp=childrenvp,cl=cl)

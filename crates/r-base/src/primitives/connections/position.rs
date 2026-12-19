@@ -161,6 +161,7 @@ pub(in crate::primitives) fn get_connection(
             ConnKind::Text => "textConnection",
             ConnKind::Raw => "rawConnection",
             ConnKind::Pipe => "pipe",
+            ConnKind::Unz => "unz",
             ConnKind::File => match state.compression.map(|(codec, _)| codec) {
                 Some(CompressionCodec::Gzip) => "gzfile",
                 Some(CompressionCodec::Bzip2) => "bzfile",

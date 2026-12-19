@@ -380,15 +380,26 @@ pub fn factor_primitive(
             // character labels from `texts`.
             let mut ls: Vec<String> = if is_factor(heap, interner, operands[0])
                 && let Some(levels) = get_attrib(heap, interner, operands[0], "levels")
+                && let Some(RObject::Integer(codes)) = heap.object(operands[0])
             {
-                // GNU orders a factor by its codes before converting to
-                // labels. Refactoring can drop unused levels without
-                // reordering the ones still present.
-                let present: std::collections::HashSet<&str> =
-                    texts.iter().map(String::as_str).collect();
+                // GNU orders a factor by its integer codes (`order(unique(x))`)
+                // before converting to labels. An explicit NA level with an
+                // integer code keeps its code position, while genuinely missing
+                // `NA_integer_` codes sort last and are appended below if
+                // `na_included`.
+                let present_codes: std::collections::HashSet<i32> = codes
+                    .iter()
+                    .copied()
+                    .filter(|&c| c != r_core::object::NA_INTEGER)
+                    .collect();
                 string_vec(heap, interner, levels)
                     .into_iter()
-                    .filter(|level| level != "\0NA" && present.contains(level.as_str()))
+                    .enumerate()
+                    .filter(|(idx, level)| {
+                        (na_included || level != "\0NA")
+                            && present_codes.contains(&(*idx as i32 + 1))
+                    })
+                    .map(|(_, level)| level)
                     .collect()
             } else {
                 match heap.object(operands[0]) {
@@ -535,11 +546,8 @@ pub fn factor_primitive(
             .map(|label| interner.intern_string(label))
             .collect()
     };
-    let factor = finish_factor(heap, interner, codes, labels, ordered)?;
-    if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
-        return Ok(copy_with_attrib(heap, interner, factor, "names", names)?);
-    }
-    Ok(factor)
+    let names = get_attrib(heap, interner, operands[0], "names");
+    finish_factor_with_names(heap, interner, codes, labels, ordered, names)
 }
 
 fn finish_factor(
@@ -548,6 +556,17 @@ fn finish_factor(
     codes: Vec<i32>,
     interned: Vec<r_core::intern::InternedStr>,
     ordered: bool,
+) -> EvalResult {
+    finish_factor_with_names(heap, interner, codes, interned, ordered, None)
+}
+
+fn finish_factor_with_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    codes: Vec<i32>,
+    interned: Vec<r_core::intern::InternedStr>,
+    ordered: bool,
+    names: Option<ValueId>,
 ) -> EvalResult {
     // GNU's levels validation exactly: factor objects can never carry a
     // duplicated label, the first repeated position naming the error.
@@ -558,7 +577,10 @@ fn finish_factor(
             );
         }
     }
-    let obj = heap.alloc(RObject::Integer(codes));
+    let mut obj = heap.alloc(RObject::Integer(codes));
+    if let Some(names) = names {
+        obj = copy_with_attrib(heap, interner, obj, "names", names).map_err(RSignal::from)?;
+    }
     let levels_obj = heap.alloc(RObject::String(interned));
     let obj = copy_with_attrib(heap, interner, obj, "levels", levels_obj).map_err(RSignal::from)?;
     let class_names: Vec<r_core::intern::InternedStr> = if ordered {

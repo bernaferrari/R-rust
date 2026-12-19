@@ -2174,6 +2174,21 @@ fn call_primitive_cold(
                                     let s = interner.intern_string("");
                                     return Ok(heap.alloc(RObject::String(vec![s])));
                                 }
+                                Some(DirectInternal::Unz) => {
+                                    return connections::unz_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::RportDetectCores) => {
+                                    return system::detect_cores_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::RportNextRngStream) => {
+                                    return system::next_rng_stream_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 Some(DirectInternal::Open) => {
                                     return connections::open_connection_internal(
                                         heap, interner, inner_args, caller_env,
@@ -4754,6 +4769,11 @@ pub fn load_namespace_impl(
     }
     if pkg_name == "grid" {
         let namespace = crate::packages::load_grid_namespace(heap, interner)?;
+        packages::register_deferred_methods(heap, interner, pkg_name)?;
+        return Ok(namespace);
+    }
+    if pkg_name == "parallel" {
+        let namespace = crate::packages::load_parallel_namespace(heap, interner)?;
         packages::register_deferred_methods(heap, interner, pkg_name)?;
         return Ok(namespace);
     }

@@ -295,3 +295,21 @@ Summary.ordered <- function(..., na.rm = FALSE) {
     length(y) <- value
     structure(y, levels = levs, class = cl)
 }
+
+`[.factor` <- function(x, ..., drop = FALSE) {
+    y <- NextMethod("[")
+    attr(y, "contrasts") <- attr(x, "contrasts")
+    attr(y, "levels") <- attr(x, "levels")
+    class(y) <- oldClass(x)
+    if (drop)
+        factor(y, exclude = if (anyNA(levels(x))) NULL else NA)
+    else y
+}
+
+`[[.factor` <- function(x, ...) {
+    y <- NextMethod("[[")
+    attr(y, "contrasts") <- attr(x, "contrasts")
+    attr(y, "levels") <- attr(x, "levels")
+    class(y) <- oldClass(x)
+    y
+}

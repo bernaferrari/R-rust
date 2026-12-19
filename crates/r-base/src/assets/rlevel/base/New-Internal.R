@@ -210,6 +210,9 @@ bzfile <- function(description, open = "", encoding = getOption("encoding"),
 xzfile <- function(description, open = "", encoding = getOption("encoding"),
                    compression = 6)
     .Internal(xzfile(description, open, encoding, compression))
+unz <- function(description, filename, open = "",
+                encoding = getOption("encoding"))
+    .Internal(unz(paste(description, filename, sep = ":"), open, encoding))
 
 ## GNU verbatim from src/library/base/R/connections.R — character input is
 ## collapsed with newlines before compression; the internal entries receive

@@ -857,7 +857,9 @@ pub(super) fn load_checked(
         }
         return Ok(namespace);
     }
-    if heap.packages.namespace_runtime.contains_key(package) || package == "grid" {
+    if heap.packages.namespace_runtime.contains_key(package)
+        || matches!(package, "grid" | "parallel")
+    {
         let namespace = load_namespace_impl(heap, interner, package)?;
         if let Some(version) = namespace_version(heap, interner, namespace) {
             check_version(package, &version, requirement, false)?;
