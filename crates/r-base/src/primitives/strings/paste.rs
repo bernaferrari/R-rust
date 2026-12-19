@@ -135,6 +135,7 @@ pub fn paste_primitive(
                 text.clone()
             }
             Some(RObject::Symbol { name, .. }) => vec![interner.symbol_print_name(*name)],
+            None if item == ValueId::MISSING => vec![interner.intern_string("")],
             // Preserve one label per top-level element. In particular,
             // expressions are data, and a nested vector is not flattened.
             Some(
