@@ -34,6 +34,7 @@ class WorkbenchRecoveryTest {
             val result = model.await { !it.isRunning && (it.errorMessage != null || it.environment.any { entry -> entry.name == "weather" }) }
             assertNull(result.errorMessage)
             assertEquals(1, result.plots.size)
+            assertTrue(result.showPlotOutput)
             assertEquals(1, result.console.lines().count { it.startsWith("[1] 22.42857") })
             scenario.onActivity { model.inspectEnvironment("weather") }
             val inspected = model.await { !it.isRunning }
@@ -41,6 +42,15 @@ class WorkbenchRecoveryTest {
             assertEquals(7, inspected.dataTable?.totalRows)
             assertEquals(listOf("day", "temp"), inspected.dataTable?.columns)
             assertEquals(1, inspected.plots.size)
+            scenario.onActivity { model.runCode("mean(temp)") }
+            val textResult = model.await { state ->
+                !state.isRunning && (state.errorMessage != null ||
+                    state.console.lines().count { it.startsWith("[1] 22.42857") } == 2)
+            }
+            assertTrue(!textResult.showPlotOutput)
+            assertNull(textResult.errorMessage)
+            assertEquals(1, textResult.plots.size)
+            assertEquals(2, textResult.console.lines().count { it.startsWith("[1] 22.42857") })
         }
     }
 

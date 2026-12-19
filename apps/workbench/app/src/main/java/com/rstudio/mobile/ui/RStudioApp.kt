@@ -198,6 +198,7 @@ fun RStudioApp(runtime: RStudioRuntime) {
                         Destination.Editor -> EditorWorkspace(keyboardOpen = keyboardOpen, compact = true, source = source) { header, collapsed, toggle ->
                             EditorOutput(
                                 state.console, state.lastPlot, state.isRunning, header, collapsed, toggle,
+                                showPlot = state.showPlotOutput, onSelectOutput = runtime::selectOutput,
                                 onConsole = { destination = Destination.Console },
                                 onPrompt = { focusPrompt = true; destination = Destination.Console },
                                 onPlot = { inspect(InspectTab.Plots) },

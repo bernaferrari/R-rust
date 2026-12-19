@@ -61,6 +61,7 @@ data class RStudioUiState(
     val dataTable: DataTable? = null,
     val environment: List<EnvEntry> = emptyList(),
     val lastPlot: PlotImage? = null,
+    val showPlotOutput: Boolean = false,
     val plots: List<PlotImage> = emptyList(),
     val packages: List<PackageInfo> = emptyList(),
     val loadedPackages: Set<String> = emptySet(),
@@ -253,6 +254,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isRunning = true,
                 operationPhase = OperationPhase.RUNNING,
+                showPlotOutput = false,
                 progress = 0.0,
                 status = "Running…",
                 errorMessage = null,
@@ -716,8 +718,14 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // The output pane can be absent while the keyboard is up. Keep the choice
+    // with the session so a quick text result cannot reopen the previous plot.
+    fun selectOutput(plot: Boolean) {
+        _state.update { it.copy(showPlotOutput = plot && it.lastPlot != null) }
+    }
+
     fun selectPlot(id: Long) {
-        _state.update { state -> state.copy(lastPlot = state.plots.firstOrNull { it.id == id } ?: state.lastPlot) }
+        _state.update { state -> state.plots.firstOrNull { it.id == id }?.let { state.copy(lastPlot = it, showPlotOutput = true) } ?: state }
     }
 
     fun importCsv(uri: Uri) {
@@ -1008,6 +1016,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 lastValueSummary = "No result yet",
                 loadedPackages = emptySet(),
                 lastPlot = null,
+                showPlotOutput = false,
                 plots = emptyList(),
                 diagnostics = emptyList(),
                 errorMessage = null,
@@ -1188,6 +1197,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 lastPlot = image,
+                showPlotOutput = true,
                 plots = (it.plots + image).takeLast(MAX_PLOT_HISTORY),
                 status = "Ready",
             )

@@ -176,7 +176,6 @@ fun ScriptEditor(
         if (editor.selection.collapsed) {
             change(editor.copy(selection = TextRange(nextCodeLine(editor.text, editor.selection.start, target))))
         }
-        if (showKeys) focus.clearFocus()
     }
 
     fun findNext() {
@@ -189,6 +188,7 @@ fun ScriptEditor(
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val narrow = maxWidth < 360.dp * LocalDensity.current.fontScale
+            val roomForRedo = maxWidth >= 390.dp * LocalDensity.current.fontScale && editor.selection.collapsed
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp, top = 6.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -224,20 +224,25 @@ fun ScriptEditor(
                     IconButton(onClick = { restore(false) }, enabled = history.canUndo, modifier = actionModifier) {
                         Icon(Icons.AutoMirrored.Rounded.Undo, stringResource(Res.string.undo_edit))
                     }
-                    IconButton(onClick = { restore(true) }, enabled = history.canRedo, modifier = actionModifier) {
-                        Icon(Icons.AutoMirrored.Rounded.Redo, stringResource(Res.string.redo_edit))
-                    }
-                } else {
-                    if (onNew != null && !narrow) {
-                        IconButton(onClick = onNew, enabled = !isRunning, modifier = actionModifier) {
-                            Icon(Icons.Default.Add, stringResource(Res.string.files_new_script_description))
+                    if (roomForRedo) {
+                        IconButton(onClick = { restore(true) }, enabled = history.canRedo, modifier = actionModifier) {
+                            Icon(Icons.AutoMirrored.Rounded.Redo, stringResource(Res.string.redo_edit))
                         }
                     }
-                    IconButton(onClick = onSaveScript, enabled = !isRunning, modifier = actionModifier) {
-                        Icon(Icons.Outlined.Save, contentDescription = stringResource(Res.string.editor_save))
+                } else if (onNew != null && !narrow) {
+                    IconButton(onClick = onNew, enabled = !isRunning, modifier = actionModifier) {
+                        Icon(Icons.Default.Add, stringResource(Res.string.files_new_script_description))
                     }
                 }
-                FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = ::runTarget, enabled = !isRunning && target.isNotBlank(),
+                IconButton(onClick = onSaveScript, enabled = !isRunning, modifier = actionModifier) {
+                    Icon(Icons.Outlined.Save, contentDescription = stringResource(Res.string.editor_save))
+                }
+                FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = {
+                    runTarget()
+                    // A tap makes room for output. Ctrl+Enter keeps the editor focused
+                    // for the next hardware command, even when an IME is visible.
+                    if (showKeys) focus.clearFocus()
+                }, enabled = !isRunning && target.isNotBlank(),
                     contentPadding = PaddingValues(horizontal = 10.dp), modifier = actionModifier) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                     Text(stringResource(when {
@@ -260,12 +265,18 @@ fun ScriptEditor(
                                 onClick = { menuExpanded = false; onNew() },
                             )
                         }
-                        if (showKeys) {
+                        if (!showKeys && history.canUndo) {
                             DropdownMenuItem(
-                                text = { Text(stringResource(Res.string.editor_save)) },
-                                leadingIcon = { Icon(Icons.Outlined.Save, null) },
-                                enabled = !isRunning,
-                                onClick = { menuExpanded = false; onSaveScript() },
+                                text = { Text(stringResource(Res.string.undo_edit)) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Undo, null) },
+                                onClick = { menuExpanded = false; restore(false) },
+                            )
+                        }
+                        if ((!showKeys || !roomForRedo) && history.canRedo) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(Res.string.redo_edit)) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Redo, null) },
+                                onClick = { menuExpanded = false; restore(true) },
                             )
                         }
                         DropdownMenuItem(

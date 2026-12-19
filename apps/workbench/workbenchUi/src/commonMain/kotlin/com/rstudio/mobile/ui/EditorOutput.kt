@@ -15,7 +15,6 @@ import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,20 +37,13 @@ fun EditorOutput(
     header: Modifier,
     collapsed: Boolean,
     toggle: () -> Unit,
+    showPlot: Boolean,
+    onSelectOutput: (Boolean) -> Unit,
     onConsole: () -> Unit,
     onPrompt: () -> Unit,
     onPlot: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    var showPlot by rememberSaveable { mutableStateOf(plot != null) }
-    var seenPlot by rememberSaveable { mutableStateOf(plot?.id) }
-    LaunchedEffect(plot?.id, isRunning) {
-        if (isRunning) showPlot = false
-        if (plot?.id != seenPlot) {
-            showPlot = plot != null
-            seenPlot = plot?.id
-        }
-    }
     val displayingPlot = showPlot && plot != null
     Column {
         Row(
@@ -71,11 +63,11 @@ fun EditorOutput(
                 Row(Modifier.weight(1f).selectableGroup().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     PaneTab(consoleLabel, false, !displayingPlot, icon = Icons.Rounded.Terminal) {
-                        showPlot = false
+                        onSelectOutput(false)
                         if (collapsed) toggle()
                     }
                     PaneTab(stringResource(Res.string.navigation_plots), true, displayingPlot, icon = Icons.AutoMirrored.Rounded.ShowChart) {
-                        showPlot = true
+                        onSelectOutput(true)
                         if (collapsed) toggle()
                     }
                 }
