@@ -134,11 +134,11 @@ installs them.
 
 ## Validation gates
 
-- **Strict conformance & upstream parity** (2026-12-18 checkpoint at
-  `9fcb6b6c6` against pinned GNU R 4.7.0 r90451): 1,309/1,309 curated
-  conformance cases, 15/15 curated upstream slices, 10/10 whole-script diff
-  checks, and 47/70 enabled whole upstream drivers (43 byte-exact under
-  `--strict`). See [conformance.md](conformance.md) and
+- **Strict conformance & upstream parity** (`1,309/1,309` curated
+  conformance cases, `15/15` curated upstream slices, `10/10` whole-script diff
+  checks, and `51/70` enabled whole upstream drivers — `35 pass` byte-exact,
+  `16 xfail` exiting `0`, `19 skip` per `tests/upstream-r/dispositions.tsv`
+  against pinned GNU R 4.7.0 r90451). See [conformance.md](conformance.md) and
   [compatibility-review.md](compatibility-review.md) for details.
 - **`rmath-test`**: standalone math/RNG golden tests including bit-exact
   golden RNG streams for both walker sampling algorithms.
