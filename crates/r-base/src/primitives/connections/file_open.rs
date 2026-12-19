@@ -282,6 +282,7 @@ pub fn open_file_connection(
         return Err(EvalError::Condition("invalid 'description' argument".to_string()).into());
     }
     let anonymous = flavor == "file" && path.is_empty();
+    let is_stdin = flavor == "file" && path == "stdin";
     let mode = if flavor == "url" && mode.is_empty() {
         "r".to_string()
     } else if anonymous && mode != "w+b" {
@@ -290,7 +291,7 @@ pub fn open_file_connection(
         mode
     };
     let description = path.clone();
-    let path = if !anonymous && heap.io.browser_files_enabled {
+    let path = if !anonymous && !is_stdin && heap.io.browser_files_enabled {
         r_core::vfile::browser_absolute(heap, &path)
             .map_err(|_| EvalError::Condition("cannot open the connection".into()))?
     } else {
@@ -299,6 +300,18 @@ pub fn open_file_connection(
     let lazy = matches!(flavor, "file" | "gzfile" | "bzfile" | "xzfile") && mode.is_empty();
     let readable = if lazy {
         false
+    } else if is_stdin {
+        if !matches!(mode.as_str(), "r" | "rt" | "rb") {
+            return Err(open_error(
+                heap,
+                interner,
+                caller_env,
+                &description,
+                flavor,
+                std::io::ErrorKind::InvalidInput.into(),
+            ));
+        }
+        true
     } else {
         file_readable(&mode, flavor).ok_or_else(|| {
             open_error(
@@ -313,7 +326,9 @@ pub fn open_file_connection(
     };
     let mut input = FileInput::default();
     let mut read_buf = Vec::new();
-    if !anonymous && !lazy {
+    if is_stdin && readable {
+        read_buf = read_stdin_bytes(heap);
+    } else if !anonymous && !lazy {
         check_file_target(
             heap,
             interner,
@@ -380,4 +395,20 @@ pub fn open_file_connection(
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
+}
+
+pub(super) fn read_stdin_bytes(heap: &mut Heap) -> Vec<u8> {
+    if let Some(stdin) = heap.io.script_stdin.as_mut() {
+        let rest = stdin.bytes[stdin.cursor.min(stdin.bytes.len())..].to_vec();
+        stdin.cursor = stdin.bytes.len();
+        return rest;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if !heap.io.browser_files_enabled {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = std::io::stdin().lock().read_to_end(&mut buf);
+        return buf;
+    }
+    Vec::new()
 }

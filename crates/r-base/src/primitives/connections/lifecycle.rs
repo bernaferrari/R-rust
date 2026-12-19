@@ -537,6 +537,28 @@ pub(super) fn open_connection(
         let Some(path) = path else {
             return Err(EvalError::Condition("cannot open the connection".to_string()).into());
         };
+        if flavor == "file" && path == "stdin" {
+            if !matches!(mode.as_str(), "r" | "rt" | "rb") {
+                return Err(open_error(
+                    heap,
+                    interner,
+                    caller_env,
+                    &description,
+                    flavor,
+                    std::io::ErrorKind::InvalidInput.into(),
+                ));
+            }
+            let buf = super::file_open::read_stdin_bytes(heap);
+            let _ = with_conn(heap, con, |state| {
+                state.open = true;
+                state.readable = true;
+                state.mode = mode;
+                state.read_buf = buf;
+                state.cursor = 0;
+            });
+            heap.eval.visible = false;
+            return Ok(ValueId::NIL);
+        }
         check_file_target(
             heap,
             interner,

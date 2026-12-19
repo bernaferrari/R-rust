@@ -600,9 +600,11 @@ fn run_commands(
     // Backing store for `history()`: the Rust-side list is authoritative and
     // mirrored into the session after every executed command.
     let mut history: Vec<String> = Vec::new();
-    session
-        .eval(".rport.history <- character(0)\nhistory <- function() .rport.history")
-        .map_err(|e| anyhow::anyhow!(e))?;
+    if interactive {
+        session
+            .eval(".rport.history <- character(0)\nhistory <- function() .rport.history")
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
 
     let mut line_num = 1;
     let mut pending = String::new();
@@ -702,7 +704,7 @@ fn run_commands(
         }
 
         // Batch scripts do not need an ever-growing R copy of their source.
-        if !interactive && input.is_some() {
+        if !interactive {
             continue;
         }
         history.push(command);

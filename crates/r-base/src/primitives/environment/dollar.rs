@@ -128,13 +128,8 @@ pub fn dollar_primitive(
                     heap.eval
                         .s3_dispatch
                         .push(("$".to_string(), object, remaining));
-                    let res = dispatch::s3_apply_args_named(
-                        heap,
-                        interner,
-                        method,
-                        call_args,
-                        caller_env,
-                        Some(sym),
+                    let res = dispatch::apply_primitive_method(
+                        heap, interner, method, call_args, caller_env, sym,
                     );
                     heap.eval.s3_dispatch.pop();
                     return res;
@@ -364,13 +359,8 @@ pub fn dollar_assign_primitive(
                     heap.eval
                         .s3_dispatch
                         .push(("$<-".to_string(), object, remaining));
-                    let res = dispatch::s3_apply_args_named(
-                        heap,
-                        interner,
-                        method,
-                        call_args,
-                        caller_env,
-                        Some(sym),
+                    let res = dispatch::apply_primitive_method(
+                        heap, interner, method, call_args, caller_env, sym,
                     );
                     heap.eval.s3_dispatch.pop();
                     return res;

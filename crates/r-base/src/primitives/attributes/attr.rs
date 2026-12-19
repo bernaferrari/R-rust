@@ -336,12 +336,20 @@ pub fn attr_assign_primitive(
     // name fails as install("") does.
     let name = match heap.object(which) {
         Some(RObject::String(v)) if v.len() == 1 => interner.string_text(v[0]).to_string(),
-        _ => {
+        Some(RObject::String(_)) => {
             return Err(EvalError::Condition("'name' must be a scalar string".to_string()).into());
+        }
+        _ => {
+            return Err(EvalError::Condition(
+                "'name' must be non-null character string".to_string(),
+            )
+            .into());
         }
     };
     if name == "\0NA" {
-        return Err(EvalError::Condition("'name' must be a scalar string".to_string()).into());
+        return Err(
+            EvalError::Condition("'name' must be non-null character string".to_string()).into(),
+        );
     }
     if name.is_empty() {
         return Err(
