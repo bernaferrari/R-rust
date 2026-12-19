@@ -153,6 +153,7 @@ impl GpuRenderer {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
                 compatible_surface,
+                ..Default::default()
             })
             .await
             .map_err(|e| GpuError::Initialization(e.to_string()))?;
@@ -243,6 +244,7 @@ impl GpuRenderer {
                 .copied()
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Srgb,
         };
         surface.configure(&self.device, &config);
         let (target, target_view) = create_canvas_target(&self.device, width, height);
@@ -315,7 +317,7 @@ impl GpuRenderer {
             &frame.texture.create_view(&Default::default()),
         );
         self.queue.submit([encoder.finish()]);
-        frame.present();
+        self.queue.present(frame);
         Ok(())
     }
 
@@ -371,6 +373,7 @@ impl GpuRenderer {
                 .copied()
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Srgb,
         };
         surface.configure(&self.device, &config);
         let (target, target_view) = create_canvas_target(&self.device, width, height);
@@ -473,7 +476,7 @@ impl GpuRenderer {
                 "canvas presentation validation failed: {error}"
             )));
         }
-        frame.present();
+        self.queue.present(frame);
         Ok(())
     }
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
@@ -601,7 +604,10 @@ impl GpuRenderer {
             .map_err(|e| GpuError::Readback(e.to_string()))?;
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         {
-            let mapped = buffer.slice(..).get_mapped_range();
+            let mapped = buffer
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| GpuError::Readback(e.to_string()))?;
             for row in mapped.chunks_exact(stride as usize) {
                 rgba.extend_from_slice(&row[..width as usize * 4]);
             }

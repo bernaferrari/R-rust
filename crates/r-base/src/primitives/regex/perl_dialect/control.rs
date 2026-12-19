@@ -670,8 +670,10 @@ impl Program {
         if verbs.next().is_some() || !define_stack.is_empty() || program.code.len() > 8192 {
             return Err(BuildError::Syntax);
         }
-        for (name, group) in tree.named_groups {
-            *program.names.get_mut(group).ok_or(BuildError::Syntax)? = Some(name);
+        for (name, groups) in tree.named_groups {
+            for group in groups {
+                *program.names.get_mut(group).ok_or(BuildError::Syntax)? = Some(name.clone());
+            }
         }
         if !startup.no_start_opt && !program.has_calls_or_define {
             program.first = program.first_atom();

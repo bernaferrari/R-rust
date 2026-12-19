@@ -10,6 +10,6 @@ repository.workspace = true
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-uniffi = { version = "0.32.0" }
+uniffi = { version = "0.33.0" }
 r-runtime = { path = "../r-runtime", features = ["renderplot-device"] }
 thiserror = { workspace = true }

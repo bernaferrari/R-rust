@@ -16,7 +16,7 @@ if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
 else
     export CARGO_TARGET_DIR="$ROOT_DIR/target/wasm-unwind"
 fi
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Clink-arg=--max-memory=268435456"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:+$CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS }-Clink-arg=--max-memory=268435456"
 # Wasm C objects need an LLVM archiver. Apple's BSD ar omits their symbol index.
 if [[ "$(uname -s)" == Darwin && -z "${AR_wasm32_unknown_unknown:-}" ]]; then
     if command -v llvm-ar >/dev/null 2>&1; then
