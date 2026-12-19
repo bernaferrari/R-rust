@@ -410,6 +410,7 @@ pub fn seq_primitive(
         }
         match heap.object(id) {
             Some(RObject::Nil) => 0,
+            Some(RObject::Altrep(provider)) => provider.len(),
             Some(RObject::Logical(v)) | Some(RObject::Integer(v)) => v.len(),
             Some(RObject::Real(v)) => v.len(),
             Some(RObject::Complex(v)) => v.len(),
