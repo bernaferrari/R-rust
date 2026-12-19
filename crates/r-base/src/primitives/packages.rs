@@ -1273,6 +1273,7 @@ pub fn source_primitive(
     let mut prompt_echo_arg: Option<String> = None;
     let mut continue_echo_arg: Option<String> = None;
     let mut skip_echo: usize = 0;
+    let mut toplevel_env_arg: Option<ValueId> = None;
     {
         let mut cursor = args;
         let mut pos_idx = 0usize;
@@ -1340,6 +1341,10 @@ pub fn source_primitive(
                             if let Some(s) = string_operand(heap, interner, v) {
                                 continue_echo_arg = Some(s);
                             }
+                        }
+                        Some("toplevel.env") if sys_form => {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            toplevel_env_arg = Some(force_if_promise(heap, interner, v)?);
                         }
                         Some("skip.echo") => {
                             let v = eval(heap, interner, car, caller_env)?;
@@ -1489,8 +1494,29 @@ pub fn source_primitive(
     let prompt = prompt_echo_arg.unwrap_or_else(|| option_text(heap, interner, "prompt", "> "));
     let continue_prompt =
         continue_echo_arg.unwrap_or_else(|| option_text(heap, interner, "continue", "+ "));
+    // GNU's sys.source sets options(topLevelEnvironment = toplevel.env) so
+    // methods:::.requirePackage resolves package metadata in the target env
+    // (package.skeleton, reg-packages.R:47).
+    let previous_toplevel_env = if sys_form {
+        let toplevel = toplevel_env_arg.unwrap_or(target_env);
+        roots.protect(toplevel);
+        let prev = heap
+            .eval
+            .options
+            .iter()
+            .position(|(name, _)| name == "topLevelEnvironment")
+            .map(|idx| std::mem::replace(&mut heap.eval.options[idx].1, toplevel));
+        if prev.is_none() {
+            heap.eval
+                .options
+                .push(("topLevelEnvironment".to_string(), toplevel));
+        }
+        Some(prev)
+    } else {
+        None
+    };
     // Keep every fallible step inside the scope so failures in echo,
-    // forcing or printing also restore the caller's directory.
+    // forcing or printing also restore the caller's directory and options.
     let result = (|| -> Result<_, RSignal> {
         let mut last_result = None;
         let mut lastshown = skip_echo;
@@ -1567,6 +1593,25 @@ pub fn source_primitive(
     if let Some(prior) = browser_wd {
         r_core::vfile::browser_setwd(heap, &prior)
             .map_err(|_| EvalError::TypeError("cannot restore working directory"))?;
+    }
+    if let Some(previous) = previous_toplevel_env {
+        match previous {
+            Some(old_val) => {
+                if let Some(entry) = heap
+                    .eval
+                    .options
+                    .iter_mut()
+                    .find(|(name, _)| name == "topLevelEnvironment")
+                {
+                    entry.1 = old_val;
+                }
+            }
+            None => {
+                heap.eval
+                    .options
+                    .retain(|(name, _)| name != "topLevelEnvironment");
+            }
+        }
     }
     if let Some(prior) = previous_policy_wd
         && let Some(policy) = &mut heap.io.path_policy

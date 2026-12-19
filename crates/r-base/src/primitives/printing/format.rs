@@ -584,52 +584,77 @@ fn format_string(
         }
         cursor = cdr;
     }
-    let texts: Vec<String> = vals
+    let native = heap.io.native_encoding;
+    let items: Vec<(Vec<u8>, r_core::intern::EncMark)> = vals
         .iter()
         .map(|v| {
-            let t = interner.string_text(*v).to_string();
-            if t.starts_with('\0') {
-                "NA".to_string()
+            let bytes = interner.string_bytes(*v);
+            let mark = interner.enc_mark(*v);
+            if bytes.starts_with(b"\0") {
+                (b"NA".to_vec(), r_core::intern::EncMark::Unknown)
             } else {
-                t
+                (bytes.to_vec(), mark)
             }
         })
         .collect();
+    let byte_width = |bytes: &[u8], mark: r_core::intern::EncMark| -> usize {
+        if mark == r_core::intern::EncMark::Utf8 || native == r_core::locale::NativeEncoding::Utf8 {
+            std::str::from_utf8(bytes).map_or_else(
+                |_| String::from_utf8_lossy(bytes).chars().count(),
+                |s| s.chars().count(),
+            )
+        } else {
+            bytes.iter().map(|&b| if b < 0x80 { 1 } else { 4 }).sum()
+        }
+    };
     if justify != "none" {
-        let natural = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+        let natural = items
+            .iter()
+            .map(|(b, m)| byte_width(b, *m))
+            .max()
+            .unwrap_or(0);
         let width = width_arg.unwrap_or(0).max(natural);
-        let out: Vec<r_core::intern::InternedStr> = texts
+        let out: Vec<r_core::intern::InternedStr> = items
             .iter()
             .zip(&vals)
-            .map(|(t, id)| {
-                if !na_encode && interner.string_text(*id) == "\0NA" {
+            .map(|((b, m), id)| {
+                if !na_encode && interner.string_bytes(*id) == b"\0NA" {
                     return *id;
                 }
-                let len = t.chars().count();
+                let len = byte_width(b, *m);
                 let pad = width.saturating_sub(len);
-                let rendered = match justify.as_str() {
-                    "right" => format!("{}{}", " ".repeat(pad), t),
+                let mut rendered = Vec::with_capacity(b.len() + pad);
+                match justify.as_str() {
+                    "right" => {
+                        rendered.resize(pad, b' ');
+                        rendered.extend_from_slice(b);
+                    }
                     "centre" => {
                         let left_pad = pad / 2;
                         let right_pad = pad - left_pad;
-                        format!("{}{}{}", " ".repeat(left_pad), t, " ".repeat(right_pad))
+                        rendered.resize(left_pad, b' ');
+                        rendered.extend_from_slice(b);
+                        rendered.resize(left_pad + b.len() + right_pad, b' ');
                     }
-                    _ => format!("{}{}", t, " ".repeat(pad)),
-                };
-                interner.intern_string(&rendered)
+                    _ => {
+                        rendered.extend_from_slice(b);
+                        rendered.resize(b.len() + pad, b' ');
+                    }
+                }
+                interner.intern_bytes_marked(&rendered, *m)
             })
             .collect();
         let formatted = heap.alloc(RObject::String(out));
         return format_preserve_geometry(heap, interner, source, formatted);
     }
-    let out: Vec<r_core::intern::InternedStr> = texts
+    let out: Vec<r_core::intern::InternedStr> = items
         .iter()
         .zip(&vals)
-        .map(|(t, id)| {
-            if !na_encode && interner.string_text(*id) == "\0NA" {
+        .map(|((b, m), id)| {
+            if !na_encode && interner.string_bytes(*id) == b"\0NA" {
                 *id
             } else {
-                interner.intern_string(t)
+                interner.intern_bytes_marked(b, *m)
             }
         })
         .collect();
