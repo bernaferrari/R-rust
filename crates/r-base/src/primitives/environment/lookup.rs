@@ -118,14 +118,26 @@ pub(in crate::primitives) fn lookup_variable(
                 return Ok(heap.alloc(RObject::Logical(vec![1])));
             }
             // GNU's get implementation detects the missing-argument sentinel
-            // before mode filtering or promise forcing and raises the
-            // classed getMissingError introspection depends on; exists()
-            // still treats the binding as present.
-            if binding.value == ValueId::MISSING && operation != Lookup::Exists {
+            // (ValueId::MISSING or empty symbol from alist(.=)$.) before mode
+            // filtering or promise forcing and raises the classed
+            // getMissingError introspection depends on; exists() still treats
+            // the binding as present.
+            let is_missing_arg = |heap: &Heap, interner: &SymbolInterner, v: ValueId| {
+                v == ValueId::MISSING
+                    || matches!(
+                        heap.object(v),
+                        Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty()
+                    )
+            };
+            if is_missing_arg(heap, interner, binding.value) && operation != Lookup::Exists {
                 let name = interner.symbol_name(sym).to_owned();
                 return Err(EvalError::GetMissingArgument(name).into());
             }
             let value = read_binding(heap, interner, binding, frame)?;
+            if is_missing_arg(heap, interner, value) && operation != Lookup::Exists {
+                let name = interner.symbol_name(sym).to_owned();
+                return Err(EvalError::GetMissingArgument(name).into());
+            }
             if required == "any" || lookup_mode(heap, value) == required {
                 return Ok(if operation == Lookup::Exists {
                     heap.alloc(RObject::Logical(vec![1]))

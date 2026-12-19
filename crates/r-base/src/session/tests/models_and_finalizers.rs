@@ -988,3 +988,19 @@ stopifnot(
         .eval_script(script)
         .expect("reg-tests-2 list matrix na.print parity");
 }
+
+#[test]
+fn reg_tests_1e_ls_str_missing_arg_parity() {
+    let mut session = Session::new();
+    let script = r#"
+M <- alist(.=)$.
+stopifnot(missing(M))
+e <- tryCatch(get("M", envir = environment()), error = identity)
+stopifnot(inherits(e, "getMissingError"), inherits(e, "missingArgError"), inherits(e, "error"))
+out <- capture.output(ls.str(envir = environment(), pattern = "^M$"))
+stopifnot(identical(out, "M : <missing>"))
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-1e ls.str missing argument parity");
+}
