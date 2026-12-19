@@ -107,6 +107,12 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// same way. Parses inside evaluation measure against the evaluation
     /// baseline so the total consumption is what the budget bounds.
     pub(crate) fn parse_stack_guard(&mut self) -> Result<(), ParseError> {
+        if cfg!(miri) {
+            if crate::eval::EVAL_STACK_RESERVE > crate::eval::effective_stack_budget(self.heap) {
+                return Err(ParseError::plain("node stack overflow".to_string()));
+            }
+            return Ok(());
+        }
         let watermark = crate::eval::stack_watermark();
         let base = if self.heap.limits.eval_depth > 0 {
             self.heap.limits.eval_stack_base

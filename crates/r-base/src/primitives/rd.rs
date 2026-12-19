@@ -292,7 +292,7 @@ impl RdParser {
                     Some(ch) if ch.is_ascii_alphabetic() => {
                         self.pos += 1; // consume '\'
                         let macro_name = self.read_macro_name();
-                        if mode == ParseMode::Verb && !self.macros.contains_key(&macro_name) {
+                        if mode == ParseMode::Verb {
                             text_buf.push_str(&macro_name);
                             continue;
                         }

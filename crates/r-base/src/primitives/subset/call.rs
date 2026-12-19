@@ -78,6 +78,54 @@ pub(in crate::primitives) fn is_missing_arg(
         )
 }
 
+/// Mirror GNU `evalListKeepMissing` / `R_isMissing`: a subscript expression
+/// is missing if it is `R_MissingArg` syntactically or if it is a symbol
+/// resolving (directly or through unforced promises) to a non-active binding
+/// whose value is `R_MissingArg`.
+pub(super) fn is_missing_arg_in_env(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    id: ValueId,
+    caller_env: ValueId,
+) -> bool {
+    let mut expr = id;
+    let mut env_id = caller_env;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        if is_missing_arg(heap, interner, expr) {
+            return true;
+        }
+        let Some(RObject::Symbol { name, .. }) = heap.object(expr) else {
+            return false;
+        };
+        let sym = *name;
+        if !seen.insert((env_id, sym)) {
+            return false;
+        }
+        let Some((_, binding)) = r_core::env::lookup(heap, env_id, sym) else {
+            return false;
+        };
+        if binding.active {
+            return false;
+        }
+        let val = binding.value;
+        if is_missing_arg(heap, interner, val) {
+            return true;
+        }
+        if let Some(RObject::Promise {
+            expr: pexpr,
+            env: penv,
+            value: ValueId::UNBOUND,
+        }) = heap.object(val)
+        {
+            expr = *pexpr;
+            env_id = *penv;
+            continue;
+        }
+        return false;
+    }
+}
+
 pub(super) fn prepare_subset_call(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -107,7 +155,7 @@ pub(super) fn prepare_subset_call(
                 drop = subset_drop_truth(heap, interner, value);
             }
         } else {
-            subscripts.push(if is_missing_arg(heap, interner, car) {
+            subscripts.push(if is_missing_arg_in_env(heap, interner, car, caller_env) {
                 ValueId::MISSING
             } else {
                 car

@@ -145,9 +145,17 @@ impl<'a> DeparseCtx<'a> {
                     .unwrap_or(crate::eval::DEFAULT_EVAL_STACK_BUDGET),
             )
         };
-        let here = crate::eval::stack_watermark();
+        let here = if cfg!(miri) {
+            base
+        } else {
+            crate::eval::stack_watermark()
+        };
         let needed = base.abs_diff(here).saturating_add(DEPARSE_STACK_RESERVE);
-        let remaining = stacker::remaining_stack();
+        let remaining = if cfg!(miri) {
+            None
+        } else {
+            stacker::remaining_stack()
+        };
         // stacker 0.1.25 has no bounds on Android or wasm32. Keep its
         // unmeasured default within the portable release budget even with
         // larger debug frames. Android embedders can supply a known budget.

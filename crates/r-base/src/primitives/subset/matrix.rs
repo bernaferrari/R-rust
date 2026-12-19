@@ -1,5 +1,5 @@
 use super::super::*;
-use super::call::is_missing_arg;
+use super::call::is_missing_arg_in_env;
 use super::extract::finish_factor_extraction;
 
 pub fn matrix_subset(
@@ -36,7 +36,7 @@ pub fn matrix_subset(
             }
         }
         let first = raw.get(1).copied().unwrap_or(ValueId::MISSING);
-        if is_missing_arg(heap, interner, first) {
+        if is_missing_arg_in_env(heap, interner, first, caller_env) {
             if drop_levels {
                 return droplevels_impl(heap, interner, object);
             }
@@ -167,7 +167,7 @@ pub fn matrix_subset(
                       interner: &mut SymbolInterner,
                       raw_index: ValueId|
      -> Result<Option<ValueId>, RSignal> {
-        if is_missing_arg(heap, interner, raw_index) {
+        if is_missing_arg_in_env(heap, interner, raw_index, caller_env) {
             return Ok(None);
         }
         let evaluated = eval(heap, interner, raw_index, caller_env)?;

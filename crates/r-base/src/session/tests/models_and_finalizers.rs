@@ -390,6 +390,44 @@ fb <- factanal(x, factors = 1, scores = "Bartlett")
 stopifnot(is.matrix(fs$scores), is.matrix(fb$scores))
 stopifnot(nrow(fs$scores) == 4, nrow(fb$scores) == 4)
 stopifnot(max(abs(fs$scores - fb$scores)) > 1e-3)
+## cov.wt preserves weights, cor, center, method, and dimnames; factanal inherits them.
+cw <- cov.wt(mtcars[, 1:4], wt = seq_len(nrow(mtcars)), cor = TRUE, method = "ML")
+stopifnot(identical(colnames(cw$cov), c("mpg", "cyl", "disp", "hp")))
+stopifnot(identical(colnames(cw$cor), c("mpg", "cyl", "disp", "hp")))
+stopifnot(identical(names(cw$center), c("mpg", "cyl", "disp", "hp")))
+stopifnot(!is.null(cw$wt), abs(sum(cw$wt) - 1) < 1e-12)
+fd <- factanal(mtcars[, 1:4], factors = 1)
+stopifnot(identical(rownames(fd$loadings), c("mpg", "cyl", "disp", "hp")))
+stopifnot(identical(names(fd$uniquenesses), c("mpg", "cyl", "disp", "hp")))
+## tools::parse_Rd keeps verbatim blocks unexpanded (no \LaTeX recursion).
+rd <- tools::parse_Rd(textConnection(r"(
+\newcommand{\foo}{bar}
+\out{\foo}
+\verb{\foo}
+\preformatted{\foo}
+\newcommand{\mylongmacro}{
+  \LaTeX
+}
+\mylongmacro
+)"), fragment = TRUE)
+tools::Rd2txt(rd, out <- textConnection(NULL, "w"), fragment = TRUE)
+stopifnot(identical(textConnectionValue(out), c("", "\\foo \\foo", "", "\\foo", "", "LaTeX")))
+close(out)
+## Missing-formal forwarding into `[` matches GNU evalListKeepMissing.
+mf1 <- function(x, i) x[i]
+mf2 <- function(x, i) { g <- function(j) x[j]; g(i) }
+mfm <- function(x, i, j) x[i, j]
+stopifnot(identical(mf1(1:3, ), 1:3))
+stopifnot(identical(mf2(1:3, ), 1:3))
+mm <- matrix(1:4, 2)
+stopifnot(identical(mfm(mm, , 2), c(3L, 4L)))
+stopifnot(identical(mfm(mm, 1, ), c(1L, 3L)))
+stopifnot(identical(mfm(mm, , ), mm))
+dfm <- data.frame(a = 1:2, b = 3:4)
+stopifnot(identical(mfm(dfm, , 2), c(3L, 4L)))
+stopifnot(identical(mfm(dfm, 1, ), dfm[1, ]))
+nv <- numeric_version(c("1.2", "3.4"))
+stopifnot(identical(format(nv[, 2]), c("2", "4")))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

@@ -1,24 +1,39 @@
-# GNU's cov.wt exactly — the weighted covariance arrangement exactly as
-# the unbiased lattice arranges.
-cov.wt <- function(x, wt = rep(1, nrow(x)), ...) {
+# Weighted covariance/correlation matrix estimator matching GNU stats::cov.wt.
+cov.wt <- function(x, wt = rep(1/nrow(x), nrow(x)), cor = FALSE, center = TRUE,
+                   method = c("unbiased", "ML")) {
+    if (is.data.frame(x))
+        x <- as.matrix(x)
+    else if (!is.matrix(x))
+        stop("'x' must be a matrix or a data frame")
+    if (!all(is.finite(x)))
+        stop("'x' must contain finite values only")
     n <- nrow(x)
-    nc <- ncol(x)
-    wt <- rep(1, n)
-    wsum <- sum(wt)
-    ctr <- numeric(nc)
-    for (j in 1:nc) {
-        acc <- 0
-        for (i in 1:n) acc <- acc + wt[i] * x[i, j]
-        ctr[j] <- acc / wsum
+    if (with.wt <- !missing(wt)) {
+        if (length(wt) != n)
+            stop("length of 'wt' must equal the number of rows in 'x'")
+        if (any(wt < 0) || (s <- sum(wt)) == 0)
+            stop("weights must be non-negative and not all zero")
+        wt <- wt / s
     }
-    cv <- matrix(0, nc, nc)
-    for (a in 1:nc) {
-        for (b in 1:nc) {
-            acc <- 0
-            for (i in 1:n) acc <- acc + wt[i] * (x[i, a] - ctr[a]) * (x[i, b] - ctr[b])
-            cv[a, b] <- acc / (wsum - 1)
-        }
+    if (is.logical(center)) {
+        center <- if (center) colSums(wt * x) else 0
+    } else {
+        if (length(center) != ncol(x))
+            stop("length of 'center' must equal the number of columns in 'x'")
     }
-    list(cov = cv, center = ctr, n.obs = n)
+    x <- sqrt(wt) * sweep(x, 2, center, check.margin = FALSE)
+    cov <- switch(match.arg(method),
+                  unbiased = crossprod(x) / (1 - sum(wt^2)),
+                  ML = crossprod(x))
+    y <- list(cov = cov, center = center, n.obs = n)
+    if (with.wt)
+        y$wt <- wt
+    if (cor) {
+        Is <- 1 / sqrt(diag(cov))
+        R <- cov
+        R[] <- Is * cov * rep(Is, each = nrow(cov))
+        y$cor <- R
+    }
+    y
 }
 

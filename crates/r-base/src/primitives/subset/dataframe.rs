@@ -1,6 +1,6 @@
 use super::super::*;
 use super::array::array_integer_positions;
-use super::call::is_missing_arg;
+use super::call::{is_missing_arg, is_missing_arg_in_env};
 
 // A missing row produces NA values. An undefined column instead rejects
 // the entire selection, for both x[j] and x[i, j].
@@ -101,7 +101,7 @@ pub fn data_frame_matrix_subset(
                    extent: usize,
                    names: &[String]|
      -> Result<(Vec<usize>, bool), RSignal> {
-        if is_missing_arg(heap, interner, raw_index) {
+        if is_missing_arg_in_env(heap, interner, raw_index, caller_env) {
             return Ok(((0..extent).collect(), false));
         }
         let evaluated = eval(heap, interner, raw_index, caller_env)?;
@@ -202,10 +202,10 @@ pub fn data_frame_matrix_subset(
         },
         None => Vec::new(),
     };
-    let row_subscript_missing = is_missing_arg(heap, interner, raw[1]);
+    let row_subscript_missing = is_missing_arg_in_env(heap, interner, raw[1], caller_env);
     let (rows_raw, _) = resolve(heap, interner, raw[1], nrow, &row_name_texts)?;
     let rows = complement(rows_raw, nrow);
-    let cols = if is_missing_arg(heap, interner, raw[2]) {
+    let cols = if is_missing_arg_in_env(heap, interner, raw[2], caller_env) {
         (0..ncol).collect()
     } else {
         let index = eval(heap, interner, raw[2], caller_env)?;
@@ -377,7 +377,7 @@ pub fn data_frame_matrix_subset(
         if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
             let name = interner.symbol_name(*name).to_owned();
             if name == "class"
-                || (is_missing_arg(heap, interner, raw[2])
+                || (is_missing_arg_in_env(heap, interner, raw[2], caller_env)
                     && !matches!(name.as_str(), "names" | "row.names"))
             {
                 frame = copy_with_attrib(heap, interner, frame, &name, value)?;

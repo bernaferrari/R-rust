@@ -75,7 +75,11 @@ pub(crate) fn stack_watermark() -> usize {
 /// GNU's own R_CStackLimit documentation arranges for the platforms
 /// its measurement cannot read.
 fn thread_stack_remaining(_probe: usize) -> Option<usize> {
-    stacker::remaining_stack()
+    if cfg!(miri) {
+        None
+    } else {
+        stacker::remaining_stack()
+    }
 }
 
 /// Alignment and measurement slack subtracted from the measured thread
@@ -110,7 +114,12 @@ pub(crate) fn effective_stack_budget(heap: &Heap) -> usize {
 /// Outside evaluation a previous statement's watermark and thread bounds
 /// are stale. Miri interprets frames and has no native stack to probe.
 pub fn traversal_stack_remaining(heap: &Heap) -> usize {
-    let budget = if heap.limits.eval_depth > 0 && heap.limits.eval_stack_base != 0 {
+    let budget = if cfg!(miri) {
+        heap.limits
+            .eval_stack_budget
+            .unwrap_or(DEFAULT_EVAL_STACK_BUDGET)
+            .min(DEFAULT_EVAL_STACK_BUDGET)
+    } else if heap.limits.eval_depth > 0 && heap.limits.eval_stack_base != 0 {
         effective_stack_budget(heap)
             .saturating_sub(heap.limits.eval_stack_base.abs_diff(stack_watermark()))
     } else {
@@ -118,12 +127,7 @@ pub fn traversal_stack_remaining(heap: &Heap) -> usize {
             .limits
             .eval_stack_budget
             .unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
-        let available = if cfg!(miri) {
-            None
-        } else {
-            stacker::remaining_stack()
-        };
-        match available {
+        match stacker::remaining_stack() {
             Some(bytes) => configured.min(bytes.saturating_sub(EVAL_STACK_THREAD_MARGIN)),
             None => configured.min(DEFAULT_EVAL_STACK_BUDGET),
         }
@@ -147,6 +151,15 @@ pub(crate) fn measure_thread_stack_into(heap: &mut Heap) {
 /// deep recursion on a small thread errors here ahead of the expressions
 /// ceiling precisely as GNU's own smaller-ulimit runs do.
 pub(super) fn eval_stack_guard(heap: &mut Heap) -> Result<(), RSignal> {
+    if cfg!(miri) {
+        // Miri interprets frames without a contiguous native stack, so address
+        // deltas between locals are meaningless; keep explicit budget checks
+        // and let `eval_depth_ceiling` enforce recursion depth.
+        if EVAL_STACK_RESERVE > effective_stack_budget(heap) {
+            return Err(EvalError::NodeStackOverflow.into());
+        }
+        return Ok(());
+    }
     let watermark = stack_watermark();
     if heap.limits.eval_depth == 0 {
         heap.limits.eval_stack_base = watermark;
