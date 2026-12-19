@@ -25,7 +25,9 @@ class WorkspaceDividerTest {
                 EditorWorkspace(keyboardOpen = false, compact = true, source = {
                     Box(Modifier.fillMaxSize().testTag("source"))
                 }) { collapsed, toggle ->
-                    TextButton(onClick = toggle) { Text(if (collapsed) "Restore" else "Collapse") }
+                    Box(Modifier.testTag("output")) {
+                        TextButton(onClick = toggle) { Text(if (collapsed) "Restore" else "Collapse") }
+                    }
                 }
             }
         }
@@ -33,8 +35,10 @@ class WorkspaceDividerTest {
         val source = compose.onNodeWithTag("source")
         val collapse = compose.onNodeWithText("Collapse")
         val initial = handle.assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-        assertTrue(initial.top >= source.getUnclippedBoundsInRoot().bottom)
-        assertTrue(initial.bottom <= collapse.getUnclippedBoundsInRoot().top)
+        val upperEdge = source.getUnclippedBoundsInRoot().bottom
+        val lowerEdge = compose.onNodeWithTag("output").getUnclippedBoundsInRoot().top
+        org.junit.Assert.assertEquals(32f, (lowerEdge - upperEdge).value, 1f)
+        org.junit.Assert.assertEquals((upperEdge + lowerEdge).value, (initial.top + initial.bottom).value, 1f)
         handle.performTouchInput { swipe(center, center - Offset(0f, height.toFloat())) }
         assertTrue(handle.getUnclippedBoundsInRoot().top < initial.top)
         handle.performSemanticsAction(SemanticsActions.SetProgress) { it(.24f) }
@@ -62,6 +66,7 @@ class WorkspaceDividerTest {
         grip.performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
         val left = editor.getUnclippedBoundsInRoot()
         val right = tools.getUnclippedBoundsInRoot()
+        org.junit.Assert.assertEquals(32f, (right.left - left.right).value, 1f)
         org.junit.Assert.assertEquals((left.right - left.left).value, (right.right - right.left).value, 1f)
         if (right.right >= 840.dp) {
             assertTrue(left.right < original.left)

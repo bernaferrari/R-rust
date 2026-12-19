@@ -84,7 +84,7 @@ class PackageBrowserAccessibilityTest {
             PackageBrowser(listOf(alpha, pkg("stock", "Bundled tools", false)), emptySet(), { refreshes++ }, {}, { installs++ })
         } }
         compose.onNodeWithText("Install ZIP").performClick()
-        compose.onNodeWithText("Refresh").performClick()
+        compose.onNodeWithContentDescription("Refresh").performClick()
         compose.onNodeWithContentDescription("Actions for stock").assertDoesNotExist()
         compose.onNodeWithContentDescription("Remove stock").assertDoesNotExist()
         compose.onNodeWithText("Find a package").performClick().performTextInput("BUNDLED")

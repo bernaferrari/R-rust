@@ -24,6 +24,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -142,7 +143,7 @@ fun ConsoleView(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isRunning && !embedded) Button(onClick = onCancel, modifier = actionModifier) { Text(stringResource(Res.string.console_stop)) }
-                TextButton(onClick = onClear, modifier = actionModifier) { Text(stringResource(Res.string.console_clear)) }
+                PaneAction(stringResource(Res.string.console_clear), Icons.Rounded.CleaningServices, onClick = onClear)
             }
         }
         if (errorMessage != null || lastValueSummary != "No result yet") {

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.filled.TableRows
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -92,7 +93,7 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                androidx.compose.material3.TextButton(onClick = onExport) { Text(stringResource(Res.string.table_export_csv)) }
+                PaneAction(stringResource(Res.string.table_export_csv), Icons.Rounded.FileDownload, onClick = onExport)
             }
             PaneSearch(query, stringResource(Res.string.table_filter_label), Modifier.fillMaxWidth().padding(top = 8.dp)) { query = it }
         }

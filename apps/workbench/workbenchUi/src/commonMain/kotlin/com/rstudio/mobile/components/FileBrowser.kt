@@ -85,7 +85,10 @@ fun FileBrowser(
                 )
             }
             if (projectName == null) {
-                TextButton(onClick = onOpenProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openProjectDescription }) { Text(stringResource(Res.string.files_open_folder)) }
+                TextButton(onClick = onOpenProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openProjectDescription }) {
+                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(18.dp))
+                    Text(stringResource(Res.string.files_open_folder), Modifier.padding(start = 6.dp))
+                }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = onExportProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = exportDescription }) { Text(stringResource(Res.string.files_export)) }

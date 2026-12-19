@@ -53,7 +53,7 @@ class PackageBrowserFontAccessibilityTest {
             }
         }
         val install = compose.onNodeWithText("Install ZIP")
-        val refresh = compose.onNodeWithText("Refresh")
+        val refresh = compose.onNodeWithContentDescription("Refresh")
         assertInsideViewport(install); assertInsideViewport(refresh)
         install.performTouchInput { click() }
         refresh.performTouchInput { click() }

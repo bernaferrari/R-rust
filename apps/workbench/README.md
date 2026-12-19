@@ -30,7 +30,8 @@ The last eight open tabs keep bounded edit histories in memory. Draft recovery
 restores the script text after the app closes.
 
 On phones, open **Inspect → Objects** to browse the environment. On tablets,
-**Objects** and **Files** share one row with the other tools beside the editor.
+the toolbar beside the editor switches between Data, Plots, Objects,
+Packages, Help and Files. Long-press an icon to see its name.
 Tap an object to inspect it. A data frame opens as a table. To remove an
 object or a user-installed package, open its three-dot menu and choose
 **Remove**. Use **Files** to open a folder, import a table or return to a

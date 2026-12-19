@@ -89,3 +89,19 @@ fun RowActions(
         }
     }
 }
+
+@Composable
+fun RefreshPaneButton(label: String, onRefresh: () -> Unit) {
+    IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
+        Icon(Icons.Rounded.Refresh, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun PaneAction(label: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) {
+        Icon(icon, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label)
+    }
+}

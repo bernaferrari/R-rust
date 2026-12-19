@@ -173,7 +173,7 @@ fun RStudioApp(runtime: RStudioRuntime) {
             }) {
                 Column(Modifier.fillMaxSize()) {
                     val active = if (destination == Destination.Files) InspectTab.Files else tab
-                    InspectorTabs(active, includeFiles = true, onSelect = ::inspect)
+                    ToolWindowBar(active, onSelect = ::inspect)
                     WorkspacePane(Modifier.fillMaxSize()) {
                         InspectPane(state, runtime, actions, active)
                     }

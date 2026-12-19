@@ -51,7 +51,7 @@ class EnvironmentBrowserFontAccessibilityTest {
         }
         assertInsideViewport(compose.onNodeWithText("data.frame", useUnmergedTree = true))
         assertInsideViewport(compose.onNodeWithText(name, useUnmergedTree = true))
-        val refresh = compose.onNodeWithText("Refresh")
+        val refresh = compose.onNodeWithContentDescription("Refresh")
         assertInsideViewport(refresh)
         refresh.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performTouchInput { click() }
         val open = compose.onNodeWithContentDescription("Open $name")

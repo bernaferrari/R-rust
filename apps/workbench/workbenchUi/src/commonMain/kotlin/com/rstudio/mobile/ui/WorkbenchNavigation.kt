@@ -13,6 +13,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.*
@@ -30,7 +31,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.rstudio.workbench.resources.*
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -69,18 +69,63 @@ fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destination) -> Uni
     }
 }
 
+private val InspectTab.outline: ImageVector
+    get() = when (this) {
+        InspectTab.Data -> Icons.Outlined.TableChart
+        InspectTab.Plots -> icon
+        InspectTab.Environment -> Icons.Outlined.Layers
+        InspectTab.Packages -> Icons.Outlined.Inventory2
+        InspectTab.Help -> icon
+        InspectTab.Files -> Icons.Outlined.Folder
+    }
+
+/** The companion pane already names its contents, so keep the tablet toolbar compact. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InspectorTabs(active: InspectTab, includeFiles: Boolean = false, onSelect: (InspectTab) -> Unit) {
-    val tabs = if (includeFiles) InspectTab.entries else InspectTab.entries - InspectTab.Files
+fun ToolWindowBar(active: InspectTab, onSelect: (InspectTab) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth().height(64.dp).padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.widthIn(max = 356.dp).fillMaxWidth().clip(CircleShape)
+                .background(colors.surfaceContainerLowest).padding(horizontal = 4.dp, vertical = 2.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            InspectTab.entries.forEach { item ->
+                val selected = item == active
+                val label = stringResource(item.labelRes)
+                val fill by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent)
+                val tint by animateColorAsState(if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(),
+                    tooltip = { PlainTooltip { Text(label) } },
+                    state = rememberTooltipState(),
+                ) {
+                    Box(
+                        Modifier.size(48.dp).clip(CircleShape)
+                            .selectable(selected, role = Role.Tab) { onSelect(item) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(42.dp).background(fill, CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(if (selected) item.icon else item.outline, label, Modifier.size(23.dp), tint)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun InspectorTabs(active: InspectTab, onSelect: (InspectTab) -> Unit) {
+    val tabs = InspectTab.entries - InspectTab.Files
     BoxWithConstraints(
         Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val labelStyle = when {
-            maxWidth / tabs.size < 64.dp -> MaterialTheme.typography.labelSmall
-            includeFiles && maxWidth / tabs.size >= 70.dp -> MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
-            else -> MaterialTheme.typography.labelMedium
-        }
+        val labelStyle = if (maxWidth / tabs.size < 64.dp) MaterialTheme.typography.labelSmall
+            else MaterialTheme.typography.labelMedium
         // Size every tab to the widest label when large text requires scrolling.
         val scroll = rememberScrollState()
         val activeTab = remember { BringIntoViewRequester() }
@@ -107,20 +152,13 @@ fun InspectorTabs(active: InspectTab, includeFiles: Boolean = false, onSelect: (
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     val indicator by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent)
-                    if (!includeFiles) {
-                        Box(Modifier.size(48.dp, 30.dp).background(indicator, CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(item.icon, null, tint = tint, modifier = Modifier.size(20.dp))
-                        }
+                    Box(Modifier.size(48.dp, 30.dp).background(indicator, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(if (selected) item.icon else item.outline, null, tint = tint, modifier = Modifier.size(20.dp))
                     }
-                    val background = if (includeFiles) Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                        .background(indicator, CircleShape) else Modifier
-                    Box(background, contentAlignment = Alignment.Center) {
-                        Text(
-                            label, style = labelStyle, maxLines = 1,
-                            color = if (selected && includeFiles) colors.onPrimaryContainer else tint,
-                            modifier = if (spokenLabel == null) Modifier else Modifier.semantics { contentDescription = spokenLabel },
-                        )
-                    }
+                    Text(
+                        label, style = labelStyle, color = tint, maxLines = 1,
+                        modifier = if (spokenLabel == null) Modifier else Modifier.semantics { contentDescription = spokenLabel },
+                    )
                 }
             }
         }

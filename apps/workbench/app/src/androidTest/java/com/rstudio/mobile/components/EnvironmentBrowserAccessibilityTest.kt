@@ -149,7 +149,7 @@ class EnvironmentBrowserAccessibilityTest {
         search.performTextReplacement("missing")
         compose.onNodeWithText("No objects match your search.").assertExists()
         compose.onNodeWithContentDescription("Open beta").assertDoesNotExist()
-        compose.onNodeWithText("Refresh").performClick()
+        compose.onNodeWithContentDescription("Refresh").performClick()
         compose.runOnIdle { assertEquals(1, refreshes) }
     }
 

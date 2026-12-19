@@ -41,7 +41,7 @@ class WorkbenchNavigationAccessibilityTest {
     private fun nativeTab(label: String): AccessibilityNodeInfo? {
         fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
             if (node == null) return null
-            if (node.text?.toString() == label) return node
+            if (node.text?.toString() == label || node.contentDescription?.toString() == label) return node
             for (i in 0 until node.childCount) {
                 val found = find(node.getChild(i))
                 if (found != null) { node.recycle(); return found }
@@ -134,24 +134,27 @@ class WorkbenchNavigationAccessibilityTest {
         compose.runOnIdle { assertEquals(listOf(InspectTab.Help, InspectTab.Packages), calls) }
     }
 
-    @Test fun expandedInspectorOpensFilesAndReturnsDirectlyToPlots() {
+    @Test fun tabletToolbarKeepsEvenIconSpacingAndNamesEveryTool() {
         val active = mutableStateOf(InspectTab.Plots)
         val calls = mutableListOf<InspectTab>()
         compose.setContent { MaterialTheme {
-            InspectorTabs(active.value, includeFiles = true) { calls += it; active.value = it }
+            ToolWindowBar(active.value) { calls += it; active.value = it }
         } }
         compose.onNodeWithText("Inspect").assertDoesNotExist()
-        val plots = compose.onNodeWithText("Plots").assertIsSelected()
-        val files = compose.onNodeWithText("Files").assertHeightIsAtLeast(48.dp)
-        val first = plots.getUnclippedBoundsInRoot()
-        val last = files.getUnclippedBoundsInRoot()
-        assertEquals((first.right - first.left).value, (last.right - last.left).value, 1f)
-        files.performScrollTo()
+        val labels = listOf("Data", "Plots", "Objects", "Packages", "Help", "Files")
+        val positions = labels.map { label ->
+            compose.onNodeWithText(label).assertDoesNotExist()
+            compose.onNodeWithContentDescription(label).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+                .getUnclippedBoundsInRoot().left.value
+        }
+        val step = positions[1] - positions[0]
+        positions.zipWithNext().forEach { (a, b) -> assertEquals(step, b - a, 1f) }
+        compose.onNodeWithContentDescription("Plots").assertIsSelected()
         activate("Files")
-        files.assertIsSelected()
-        plots.performScrollTo()
+        compose.onNodeWithContentDescription("Files").assertIsSelected()
         activate("Plots")
-        plots.assertIsSelected()
+        compose.onNodeWithContentDescription("Plots").assertIsSelected()
         compose.runOnIdle { assertEquals(listOf(InspectTab.Files, InspectTab.Plots), calls) }
     }
 }

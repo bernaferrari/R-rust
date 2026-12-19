@@ -13,7 +13,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
@@ -55,7 +61,7 @@ fun EnvironmentBrowser(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(Res.string.environment_refresh)) }
+            RefreshPaneButton(stringResource(Res.string.environment_refresh), onRefresh)
         }
         PaneSearch(query, stringResource(Res.string.environment_search_label), Modifier.fillMaxWidth()) { query = it }
         if (filtered.isEmpty()) {
@@ -76,7 +82,8 @@ fun EnvironmentBrowser(
                             .padding(start = 4.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        ObjectTypeIcon(entry.kind)
+                        Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(entry.name, modifier = Modifier.alignByBaseline(), style = MaterialTheme.typography.titleSmall,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -98,5 +105,30 @@ fun EnvironmentBrowser(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ObjectTypeIcon(kind: String) {
+    val colors = MaterialTheme.colorScheme
+    val icon = when (kind.substringBefore(' ')) {
+        "data.frame", "matrix" -> Icons.Rounded.TableChart
+        "integer", "real", "numeric", "double" -> Icons.Rounded.Numbers
+        "string", "character" -> Icons.Rounded.Abc
+        "logical" -> Icons.Rounded.ToggleOn
+        "function", "closure" -> Icons.Rounded.Functions
+        "list" -> Icons.Rounded.DataObject
+        else -> Icons.Rounded.DataArray
+    }
+    val tint = when (icon) {
+        Icons.Rounded.TableChart -> colors.tertiary
+        Icons.Rounded.Abc -> colors.secondary
+        else -> colors.primary
+    }
+    Box(
+        Modifier.size(36.dp).background(tint.copy(alpha = .1f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
     }
 }

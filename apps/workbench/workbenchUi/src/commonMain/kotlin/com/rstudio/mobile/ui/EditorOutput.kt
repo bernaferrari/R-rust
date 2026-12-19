@@ -44,7 +44,7 @@ fun EditorOutput(
     val displayingPlot = showPlot && plot != null
     Column {
         Row(
-            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = if (collapsed) 2.dp else 8.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val consoleLabel = stringResource(Res.string.navigation_console)
