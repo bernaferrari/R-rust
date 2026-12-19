@@ -5,18 +5,18 @@ any-all.R	pass	-	-
 arith-true.R	pass	-	-
 arith.R	pass	-	-
 array-subset.R	pass	-	-
-classes-methods.R	pass	-	-
+classes-methods.R	xfail	rport-2gpp.5	exits 0; strict raw output differs only on nondeterministic <environment: 0x...> pointer addresses
 complex.R	pass	-	-
 conditions.R	pass	-	-
-d-p-q-r-tests.R	pass	-	-
+d-p-q-r-tests.R	xfail	rport-2gpp.5	exits 0; strict raw output differs only on showSys.time() Time user/system/elapsed lines
 d-p-q-r-tst-2.R	pass	-	-
 datasets.R	pass	-	-
 datetime.R	pass	-	-
-datetime2.R	pass	-	-
-datetime3.R	pass	-	-
-datetime4.R	pass	-	-
+datetime2.R	xfail	rport-2gpp.4	exits 0; strict raw output differs on internal vs glibc timezone backend string and tzname formatting
+datetime3.R	xfail	rport-2gpp.4	exits 0; strict raw output differs on internal vs glibc timezone backend string and Sys.setlocale warnings
+datetime4.R	xfail	rport-2gpp.4	exits 0; strict raw output differs on internal vs glibc timezone backend string and tzname formatting
 datetime5.R	pass	-	-
-demos.R	pass	-	-
+demos.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on <environment: 0x...> pointer addresses and base namespace object count
 demos2.R	pass	-	-
 download.file.R	skip	rport-2gpp.4	requires hermetic network and download-method adapters
 eval-etc-2.R	skip	rport-2gpp.1	requires complete evaluator introspection and call-context behavior
@@ -31,7 +31,7 @@ eval-etc.R	pass	-	-
 
 eval-fns.R	pass	-	-
 gct-foot.R	skip	rport-2gpp.5	requires the upstream GC-torture prelude and timing normalization
-iconv.R	pass	-	-
+iconv.R	xfail	rport-2gpp.4	exits 0; strict raw output differs on glibc iconvVersion, Sys.getlocale formatting, and //TRANSLIT ASCII output
 iec60559.R	pass	-	-
 internet.R	skip	rport-2gpp.4	requires hermetic internet capability and proxy behavior
 internet2.R	skip	rport-2gpp.4	requires hermetic HTTP server and URL-connection behavior
@@ -51,7 +51,7 @@ primitives.R	pass	-	-
 
 print-tests.R	pass	-	-
 r-strict-tst.R	pass	-	-
-reg-BLAS.R	pass	-	-
+reg-BLAS.R	xfail	rport-2gpp.5	exits 0; strict raw output differs only on OpenMP SIMD unsupported warning for options(matprod = 'default.simd')
 reg-IO.R	pass	-	-
 reg-IO2.R	pass	-	-
 reg-S4-examples.R	skip	rport-2gpp.2	requires installed methods examples and complete S4 dispatch
@@ -64,10 +64,10 @@ reg-large.R	skip	rport-2gpp.5	requires memory-intensive long-vector and allocati
 reg-packages.R	skip	rport-2gpp.2	requires source and binary package installation and loading
 reg-plot-latin1.R	pass	-	-
 reg-plot.R	pass	-	-
-reg-tests-1a.R	pass	-	-
-reg-tests-1b.R	pass	-	-
-reg-tests-1c.R	pass	-	-
-reg-tests-1d.R	pass	-	-
+reg-tests-1a.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on host .libPaths(), SVD sign convention, and wall-clock date()
+reg-tests-1b.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on host wall-clock timestamp, <pointer: 0x...>, and gc() cell counts
+reg-tests-1c.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on random tempfile() path and duplicate parse warning output
+reg-tests-1d.R	xfail	rport-2gpp.5	exits 0; strict raw output differs on .Internal(inspect) format, <environment: 0x...>, and builtin-library path
 reg-tests-1e.R	skip	rport-2gpp.5	requires broad parser, evaluator, ALTREP, and long-vector regression parity
 reg-tests-2.R	skip	rport-2gpp.5	requires broad long-tail base runtime regression parity
 reg-tests-3.R	pass	-	-

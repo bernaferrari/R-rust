@@ -27,11 +27,15 @@ pub mod value {
         pub struct Full {
             pub error: Option<()>,
             pub output_bytes: Vec<u8>,
+            pub quit_status: Option<i32>,
         }
         pub struct Session { trusted: bool, shutdown: Vec<u8> }
         impl Session {
             pub fn new() -> Self { Self { trusted: false, shutdown: vec![] } }
             pub fn enable_host_process_capabilities(&mut self) { self.trusted = true; }
+            pub fn eval_full_bytes(&mut self, code: &[u8]) -> Full {
+                self.eval_full(&String::from_utf8_lossy(code))
+            }
             pub fn eval_full(&mut self, code: &str) -> Full {
                 assert!(self.trusted, "conformance scripts need explicit host opt-in");
                 let (error, transcript) = match code.strip_prefix("ERROR:") {
@@ -48,10 +52,10 @@ pub mod value {
                 };
                 let mut output_bytes = transcript.as_bytes().to_vec();
                 if error.is_some() { output_bytes.insert(0, 255); }
-                Full { error, output_bytes }
+                Full { error, output_bytes, quit_status: None }
             }
             pub fn run_exit_finalizers_full(&mut self) -> Full {
-                Full { error: None, output_bytes: std::mem::take(&mut self.shutdown) }
+                Full { error: None, output_bytes: std::mem::take(&mut self.shutdown), quit_status: None }
             }
         }
     }

@@ -2550,6 +2550,20 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
         let Some(namespace) = target else {
             continue;
         };
+        if package == "stats" {
+            let roots = heap.eval.eval_roots.frame();
+            let loader = roots
+                .protect(heap.alloc(RObject::Primitive(crate::primitives::LAZY_PACKAGE_VARIABLE)));
+            let pkg_str =
+                roots.protect(heap.alloc(RObject::String(vec![interner.intern_string("stats")])));
+            for &(name, _, _) in crate::assets::STATS_LAZY_BINDINGS {
+                let sym = interner.intern_symbol(name);
+                let promise = crate::packages::make_lazy_variable_promise_shared(
+                    heap, interner, loader, pkg_str, name, namespace,
+                );
+                let _ = env::define(heap, namespace, sym, promise);
+            }
+        }
         let Ok(expressions) = parse_native_expressions(source.as_ref(), heap, interner) else {
             continue;
         };
@@ -2843,6 +2857,41 @@ mod tests {
         }
         assert!(checked > 0, "no base assignments found");
         assert!(missing.is_empty(), "unbound base definitions: {missing:?}");
+    }
+
+    #[test]
+    fn lazy_stats_overlays_stay_light_and_force_cleanly() {
+        use r_core::{env, object::RObject};
+
+        let mut session = Session::new();
+        assert!(
+            crate::assets::STATS_LAZY_BINDINGS.len() >= 400,
+            "expected >=400 lazy stats overlays, got {}",
+            crate::assets::STATS_LAZY_BINDINGS.len()
+        );
+        // Keeping stats overlays lazy saves >100k startup Ncells so heavy S4
+        // browser sessions fit comfortably within the 500,000-node budget.
+        let startup_live = session.heap.live_count();
+        assert!(
+            startup_live < 200_000,
+            "startup live Ncells unexpectedly high: {startup_live}"
+        );
+        let stats_ns = session.heap.packages.package_registry["stats"];
+        for &(name, _, _) in crate::assets::STATS_LAZY_BINDINGS {
+            let sym = session.interner.intern_symbol(name);
+            let binding = env::lookup_in_frame(&session.heap, stats_ns, sym)
+                .unwrap_or_else(|| panic!("missing lazy stats binding '{name}'"));
+            let forced = r_core::eval::force_if_promise(
+                &mut session.heap,
+                &mut session.interner,
+                binding.value,
+            )
+            .unwrap_or_else(|err| panic!("failed forcing lazy stats binding '{name}': {err:?}"));
+            assert!(
+                matches!(session.heap.object(forced), Some(RObject::Closure { .. })),
+                "expected closure for lazy stats binding '{name}'"
+            );
+        }
     }
 
     #[test]

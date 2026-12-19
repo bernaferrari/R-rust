@@ -31,14 +31,64 @@ namespace_sources! {
     ("tools", "tools.R"),
 }
 
+include!(concat!(env!("OUT_DIR"), "/stats_lazy_index.rs"));
+
+#[cfg(target_arch = "wasm32")]
+const STATS_EAGER_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stats-eager.R.z"));
+
+#[cfg(not(target_arch = "wasm32"))]
+const STATS_EAGER_SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/stats-eager.R"));
+
+fn stats_full_source() -> &'static str {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use std::io::Read;
+        use std::sync::OnceLock;
+        static SOURCE: OnceLock<String> = OnceLock::new();
+        SOURCE
+            .get_or_init(|| {
+                let bytes = PACKED_SOURCES
+                    .iter()
+                    .find_map(|&(pkg, data)| (pkg == "stats").then_some(data))
+                    .expect("packed stats.R source");
+                let mut source = String::new();
+                flate2::read::ZlibDecoder::new(bytes)
+                    .read_to_string(&mut source)
+                    .expect("built-in stats R source");
+                source
+            })
+            .as_str()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        RLEVEL_SOURCES
+            .iter()
+            .find_map(|&(pkg, src)| (pkg == "stats").then_some(src))
+            .expect("embedded stats.R source")
+    }
+}
+
+pub(crate) fn stats_lazy_overlay(name: &str) -> Option<&'static str> {
+    let idx = STATS_LAZY_BINDINGS
+        .binary_search_by_key(&name, |&(sym, _, _)| sym)
+        .ok()?;
+    let &(_, start, end) = &STATS_LAZY_BINDINGS[idx];
+    Some(&stats_full_source()[start..end])
+}
+
 pub(crate) fn namespace_sources()
 -> impl Iterator<Item = (&'static str, std::borrow::Cow<'static, str>)> {
     #[cfg(target_arch = "wasm32")]
     {
         use std::io::Read;
         PACKED_SOURCES.iter().map(|&(package, bytes)| {
+            let compressed = if package == "stats" {
+                STATS_EAGER_PACKED
+            } else {
+                bytes
+            };
             let mut source = String::new();
-            flate2::read::ZlibDecoder::new(bytes)
+            flate2::read::ZlibDecoder::new(compressed)
                 .read_to_string(&mut source)
                 .expect("built-in R source");
             #[cfg(not(feature = "browser-analysis-tools"))]
@@ -52,7 +102,14 @@ pub(crate) fn namespace_sources()
     #[cfg(not(target_arch = "wasm32"))]
     RLEVEL_SOURCES
         .iter()
-        .map(|&(package, source)| (package, source.into()))
+        .map(|&(package, source)| {
+            let text = if package == "stats" {
+                STATS_EAGER_SOURCE
+            } else {
+                source
+            };
+            (package, text.into())
+        })
         .chain(r_core::support::extended::USE_EXTENDED.then_some((
             "base",
             std::borrow::Cow::Borrowed(include_str!("assets/machine_x87.R")),

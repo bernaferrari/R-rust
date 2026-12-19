@@ -755,6 +755,27 @@ pub fn load_package_variable(
         let namespace = heap.packages.package_registry.get(package).copied()?;
         return crate::datasets::load_dataset(heap, interner, name, namespace);
     }
+    if package == "stats"
+        && let Some(rhs_source) = crate::assets::stats_lazy_overlay(name)
+    {
+        let namespace = heap
+            .packages
+            .package_registry
+            .get(package)
+            .copied()
+            .or_else(|| {
+                heap.packages
+                    .namespace_runtime
+                    .get(package)
+                    .and_then(|runtime| runtime.namespace_env)
+            })?;
+        let expressions =
+            r_core::parser::parse_native_expressions(rhs_source, heap, interner).ok()?;
+        let &expr = expressions.first()?;
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(expr);
+        return r_core::eval::eval(heap, interner, expr, namespace).ok();
+    }
     if let Some(value) = crate::lazyload::load_database_variable(heap, interner, package, name) {
         return Some(value);
     }
@@ -793,6 +814,17 @@ pub fn make_lazy_variable_promise(
 ) -> ValueId {
     let primitive = heap.alloc(RObject::Primitive(crate::primitives::LAZY_PACKAGE_VARIABLE));
     let package_value = heap.alloc(RObject::String(vec![interner.intern_string(package)]));
+    lazy_variable_promise(heap, interner, primitive, package_value, name, namespace)
+}
+
+pub(crate) fn make_lazy_variable_promise_shared(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    primitive: ValueId,
+    package_value: ValueId,
+    name: &str,
+    namespace: ValueId,
+) -> ValueId {
     lazy_variable_promise(heap, interner, primitive, package_value, name, namespace)
 }
 
