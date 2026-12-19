@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
-//! The primitive registry: base, stats, and graphics builtins over the
-//! r-core substrate. Staging crate of the rmath monolith split
-//! (rport-c2v5f.15) — the domain separation into r-stats/r-graphics
-//! follows as the next internal wave.
+//! The primitive registry: base dispatch over the `r-core` substrate,
+//! delegating statistics and graphics kernels to the separate `r-stats`
+//! and `r-graphics` crates.
 
 pub mod assets;
 pub mod datasets;

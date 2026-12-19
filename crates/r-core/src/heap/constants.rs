@@ -16,11 +16,13 @@ pub(super) struct Registry {
     index: Option<WorkspaceCharge>,
 }
 
-impl Default for Registry {
-    fn default() -> Self {
+impl Registry {
+    /// Construct constant-check settings using a caller-supplied environment
+    /// lookup (for example a session's `IoState::environment_value` overlay)
+    /// instead of reading the host process environment directly.
+    pub(super) fn from_env_lookup(lookup: impl FnOnce(&str) -> Option<String>) -> Self {
         Self {
-            level: std::env::var("R_CHECK_CONSTANTS")
-                .ok()
+            level: lookup("R_CHECK_CONSTANTS")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
             modified: false,
@@ -28,6 +30,15 @@ impl Default for Registry {
             records: Vec::new(),
             index: None,
         }
+    }
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        // Host-process startup default fallback matching docs/runtime-hardening.md
+        // ("Set R_CHECK_CONSTANTS before creating a native session"). Callers
+        // with a session env overlay can use `Registry::from_env_lookup`.
+        Self::from_env_lookup(|name| std::env::var(name).ok())
     }
 }
 
@@ -320,6 +331,17 @@ mod tests {
             code: vec![],
             constants: vec![item, item],
         })))
+    }
+
+    #[test]
+    fn env_lookup_controls_check_level() {
+        assert_eq!(Registry::from_env_lookup(|_| None).level, 0);
+        let level_four = |name: &str| (name == "R_CHECK_CONSTANTS").then(|| "4".to_owned());
+        assert_eq!(Registry::from_env_lookup(level_four).level, 4);
+        assert_eq!(
+            Registry::from_env_lookup(|_| Some("not-a-number".to_owned())).level,
+            0
+        );
     }
 
     #[test]

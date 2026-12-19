@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#![allow(clippy::needless_range_loop)]
-//! GNU stats' cubic spline coefficient and evaluation lattice.
+#![allow(clippy::needless_range_loop)] // 1-based indexing mirrors GNU stats/src/splines.c
+//! GNU stats' cubic spline coefficient and evaluation routines.
 //!
 //! This is a transliteration of `src/library/stats/src/splines.c`: natural,
 //! periodic and Forsythe-Malcolm-Moler coefficient construction, plus the
 //! registered evaluator. Indexing inside the coefficient builders is kept
-//! one-based exactly as the C lattice arranges after its pointer adjustment.
+//! one-based matching the C layout after its pointer adjustment.
 //! Explicit `mul_add` calls mirror Apple clang's AArch64 floating-point
 //! contraction; this is part of the numerical contract, not an optimization.
 
@@ -63,7 +63,7 @@ fn natural_spline(n: usize, x: &[f64], y: &[f64], b: &mut [f64], c: &mut [f64], 
     c[n] = 0.0;
 
     // The C loop index is one at this point; this is why the first interval
-    // coefficient reads d[1], a subtle but load-bearing part of GNU's lattice.
+    // coefficient reads d[1], a subtle but load-bearing part of GNU's code.
     b[1] = fmsub(d[1], c[2], (y[2] - y[1]) / d[1]);
     c[1] = 0.0;
     d[1] = c[2] / d[1];
@@ -126,7 +126,7 @@ fn fmm_spline(n: usize, x: &[f64], y: &[f64], b: &mut [f64], c: &mut [f64], d: &
         c[i] = fmsub(d[i], c[i + 1], c[i]) / b[i];
     }
 
-    // clang contracts both the inner `c[n-1] + 2*c[n]` lattice and the
+    // clang contracts both the inner `c[n-1] + 2*c[n]` term and the
     // outer product-plus-slope in this endpoint coefficient.
     b[n] = d[n - 1].mul_add(2.0f64.mul_add(c[n], c[n - 1]), (y[n] - y[n - 1]) / d[n - 1]);
     for i in 1..=nm1 {
@@ -251,8 +251,7 @@ pub fn spline_coef(method: i32, x_in: &[f64], y_in: &[f64]) -> (Vec<f64>, Vec<f6
     (b[1..=n].to_vec(), c[1..=n].to_vec(), d[1..=n].to_vec())
 }
 
-/// Evaluate the registered spline object lattice exactly as `SplineEval`.
-#[allow(clippy::too_many_arguments)]
+/// Evaluate the registered spline object exactly as `SplineEval`.
 pub fn spline_eval(
     method: i32,
     u: &[f64],
@@ -307,7 +306,7 @@ pub fn spline_eval(
 
 /// Fritsch-Carlson monotone-slope adjustment behind `monoFC_m`.
 /// Input is copied by the caller exactly as the registered adapter arranges;
-/// this lattice mutates the copy in place.
+/// this function mutates the copy in place.
 pub fn mono_fc_mod(m: &mut [f64], slopes: &[f64]) {
     let n = m.len();
     for k in 0..n.saturating_sub(1) {

@@ -1,0 +1,591 @@
+//! Matrix algebra primitives (`%*%`, `crossprod`, `tcrossprod`, `max.col`).
+
+use super::super::*;
+use super::shape::matrix_shape;
+
+/// Evaluate every supplied matrix operand once before the matrixOps
+/// dispatch/fallback split. GNU's primitive entry receives an evaluated
+/// argument spine; group dispatch then wraps those very values in promises
+/// so a side-effecting operand evaluates exactly once either way.
+fn eval_matrix_operands(
+    roots: &r_core::roots::RootFrame,
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<Vec<ValueId>, RSignal> {
+    let mut operands = Vec::new();
+    let mut cursor = args;
+    let mut seen = std::collections::HashSet::new();
+    while cursor != ValueId::NIL && seen.insert(cursor) {
+        let Some((car, cdr, _)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        if car == ValueId::MISSING {
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
+            );
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        operands.push(roots.protect(materialize_operand(heap, forced)?));
+        cursor = cdr;
+    }
+    Ok(operands)
+}
+
+/// Matrix algebra over dim-attributed vectors exactly as GNU: `%*%` is
+/// the inner product with column-major layout, crossprod and tcrossprod
+/// the transpose products.
+/// GNU's crossprod/tcrossprod dimnames exactly: the result margins read
+/// the source column names for crossprod and row names for tcrossprod,
+/// one-argument forms mirroring the same margin twice. Nothing attaches
+/// while neither margin carries names.
+pub fn crossprod_dimnames(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    result: ValueId,
+    x: ValueId,
+    y: Option<ValueId>,
+    op: PrimitiveId,
+) -> Result<ValueId, RSignal> {
+    let margin = if op == CROSSPROD { 1usize } else { 0usize };
+    let extract =
+        |heap: &Heap, interner: &SymbolInterner, v: ValueId| -> (Option<ValueId>, Option<String>) {
+            let Some(dn) = get_attrib(heap, interner, v, "dimnames") else {
+                return (None, None);
+            };
+            let parts_len = match heap.object(dn) {
+                Some(RObject::List(parts)) => parts.len(),
+                _ => return (None, None),
+            };
+            // Only 2-D matrices contribute their column/row dimnames; a 1-D array
+            // in crossprod(a) becomes (n x 1) whose column margin (1) is absent,
+            // while in tcrossprod(a) margin 0 is its sole dimension.
+            if margin >= parts_len {
+                return (None, None);
+            }
+            let el = match heap.object(dn) {
+                Some(RObject::List(parts)) => {
+                    let c = parts[margin];
+                    if c != ValueId::NIL && !matches!(heap.object(c), Some(RObject::Nil)) {
+                        Some(c)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let nm = get_attrib(heap, interner, dn, "names").and_then(|ns| match heap.object(ns) {
+                Some(RObject::String(vals)) => vals
+                    .get(margin)
+                    .map(|s| interner.string_text(*s).to_string())
+                    .filter(|s| !s.is_empty()),
+                _ => None,
+            });
+            (el, nm)
+        };
+    let (m1, n1) = extract(heap, interner, x);
+    let (m2, n2) = extract(heap, interner, y.unwrap_or(x));
+    if m1.is_none() && m2.is_none() && n1.is_none() && n2.is_none() {
+        return Ok(result);
+    }
+    let e1 = m1.unwrap_or(ValueId::NIL);
+    let e2 = m2.unwrap_or(ValueId::NIL);
+    let mut dn = heap.alloc(RObject::List(vec![e1, e2]));
+    if n1.is_some() || n2.is_some() {
+        let dn_names = heap.alloc(RObject::String(vec![
+            interner.intern_string(n1.as_deref().unwrap_or("")),
+            interner.intern_string(n2.as_deref().unwrap_or("")),
+        ]));
+        dn = copy_with_attrib(heap, interner, dn, "names", dn_names).map_err(RSignal::from)?;
+    }
+    copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from)
+}
+
+/// GNU R_max_col checks an entire row before drawing, including entries
+/// after the apparent winner. Only random ties use the relative tolerance.
+fn max_col(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let method = first_as_integer(heap, operands[1]);
+    let matrix = operands[0];
+    let (len, nr, nc) = matrix_shape(heap, interner, matrix);
+    if nr.checked_mul(nc) != Some(len) {
+        return Err(EvalError::TypeError("invalid matrix dimensions").into());
+    }
+    let matrix = if matches!(heap.object(matrix), Some(RObject::Real(_))) {
+        matrix
+    } else {
+        heap.check_allocation(len, size_of::<f64>())?;
+        coercion::coerce_double(heap, interner, matrix, Some(caller_env))?
+    };
+    let at = |heap: &Heap, index: usize| {
+        match heap.object(matrix) {
+            Some(RObject::Real(values)) => values.get(index).copied(),
+            _ => None,
+        }
+        .ok_or(EvalError::TypeError("invalid matrix dimensions"))
+    };
+    heap.check_allocation(nr, size_of::<i32>())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(nr)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    let mut used_rng = false;
+    'rows: for row in 0..nr {
+        if nc == 0 {
+            out.push(r_core::object::NA_INTEGER);
+            continue;
+        }
+        let mut scale = 0.0_f64;
+        for col in 0..nc {
+            let x = at(heap, col * nr + row)?;
+            if x.is_nan() {
+                out.push(r_core::object::NA_INTEGER);
+                continue 'rows;
+            }
+            if method == 1 && x.is_finite() {
+                scale = scale.max(x.abs());
+            }
+        }
+        if !(1..=3).contains(&method) {
+            return Err(EvalError::TypeError("invalid 'ties_meth' {should not happen}").into());
+        }
+        let tolerance = 1e-5 * scale;
+        let mut best = at(heap, row)?;
+        let mut winner = 1;
+        let mut ties = 1;
+        for col in 1..nc {
+            let x = at(heap, col * nr + row)?;
+            if x > best + tolerance || (method == 3 && x == best) {
+                best = x;
+                winner = (col + 1) as i32;
+                ties = 1;
+            } else if method == 1 && x >= best - tolerance {
+                // Reservoir sampling changes the selected index, not the
+                // reference value used to compare subsequent candidates.
+                ties += 1;
+                if !used_rng {
+                    sampling::import_sample_rng_state(heap, interner, caller_env)?;
+                    used_rng = true;
+                }
+                if f64::from(ties) * heap.rng.unif() < 1.0 {
+                    winner = (col + 1) as i32;
+                }
+            }
+        }
+        out.push(winner);
+    }
+    if used_rng {
+        r_core::rng::sync_random_seed(heap, interner);
+    }
+    Ok(heap.alloc(RObject::Integer(out)))
+}
+
+// Matrix shape promotion is handled by the caller. Keep both inputs
+// borrowed so a transpose, integer widening or a real/complex product
+// never requires another full matrix on the Wasm heap.
+fn matrix_product(
+    heap: &Heap,
+    op: PrimitiveId,
+    pair: [ValueId; 2],
+    (rows, inner, columns): (usize, usize, usize),
+) -> Result<RObject, EvalError> {
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+    let entries = |id| {
+        heap.object(id)
+            .ok_or(EvalError::TypeError("invalid matrix operand"))
+    };
+    let a = entries(pair[0])?;
+    let b = entries(pair[1])?;
+    let real = |obj: &RObject, i| match obj {
+        RObject::Real(v) => v[i],
+        RObject::Logical(v) | RObject::Integer(v) => {
+            if v[i] == NA_INTEGER {
+                f64::from_bits(NA_REAL_BITS)
+            } else {
+                v[i] as f64
+            }
+        }
+        _ => unreachable!("validated real matrix operand"),
+    };
+    let complex = |obj: &RObject, i| match obj {
+        RObject::Complex(v) => v[i],
+        _ => RComplex {
+            r: real(obj, i),
+            i: 0.0,
+        },
+    };
+    let count = rows
+        .checked_mul(columns)
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    fn allocate<T>(heap: &Heap, count: usize) -> Result<Vec<T>, EvalError> {
+        heap.check_numerical_limits()?;
+        heap.check_allocation(count, size_of::<T>())?;
+        if count > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<T>() {
+            return Err(EvalError::TypeError("allocation is too large"));
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(count)
+            .map_err(|_| EvalError::TypeError("memory limit exceeded"))?;
+        Ok(values)
+    }
+    // These are strides in the original column-major storage. The
+    // transpose in crossprod and tcrossprod does not conjugate.
+    let (ai, ak) = if op == CROSSPROD {
+        (inner, 1)
+    } else {
+        (1, rows)
+    };
+    let (bj, bk) = if op == TCROSSPROD {
+        (1, columns)
+    } else {
+        (inner, 1)
+    };
+    let mut budget = 0u16;
+    let mut step = || {
+        budget = budget.wrapping_add(1);
+        if budget == 0 {
+            heap.check_numerical_limits()?;
+        }
+        Ok::<(), EvalError>(())
+    };
+    if matches!(a, RObject::Complex(_)) || matches!(b, RObject::Complex(_)) {
+        let mut out = allocate(heap, count)?;
+        for cell in 0..count {
+            step()?;
+            let left = (cell % rows) * ai;
+            let right = (cell / rows) * bj;
+            let mut sum = RComplex { r: 0., i: 0. };
+            for k in 0..inner {
+                step()?;
+                let product = arithmetic::complex_ops::multiply(
+                    complex(a, left + k * ak),
+                    complex(b, right + k * bk),
+                );
+                sum.r += product.r;
+                sum.i += product.i;
+            }
+            out.push(sum);
+        }
+        Ok(RObject::Complex(out))
+    } else {
+        let mut out = allocate(heap, count)?;
+        for cell in 0..count {
+            step()?;
+            let left = (cell % rows) * ai;
+            let right = (cell / rows) * bj;
+            let mut sum = 0.;
+            for k in 0..inner {
+                step()?;
+                sum = r_stats::blas_madd(real(a, left + k * ak), real(b, right + k * bk), sum);
+            }
+            out.push(sum);
+        }
+        Ok(RObject::Real(out))
+    }
+}
+
+pub fn matrix_ops_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let dims_of = |heap: &Heap, interner: &SymbolInterner, v: ValueId| -> Option<(usize, usize)> {
+        get_attrib(heap, interner, v, "dim").and_then(|id| match heap.object(id) {
+            Some(RObject::Integer(d)) if d.len() == 2 => Some((d[0] as usize, d[1] as usize)),
+            Some(RObject::Real(d)) if d.len() == 2 => Some((d[0] as usize, d[1] as usize)),
+            _ => None,
+        })
+    };
+    if op == MAXCOL {
+        return max_col(heap, interner, args, caller_env);
+    }
+
+    let roots = heap.eval.eval_roots.frame();
+    let operands = eval_matrix_operands(&roots, heap, interner, args, caller_env)?;
+    let min_nargs = if op == MATRIX_MULT { 2 } else { 1 };
+    if operands.len() < min_nargs {
+        let generic = match op {
+            MATRIX_MULT => "%*%",
+            CROSSPROD => "crossprod",
+            TCROSSPROD => "tcrossprod",
+            _ => "matrixOps",
+        };
+        let count = operands.len();
+        return Err(EvalError::Condition(format!(
+            "{} argument{} passed to '{}' which requires at least {}",
+            count,
+            if count == 1 { "" } else { "s" },
+            generic,
+            min_nargs
+        ))
+        .into());
+    }
+
+    // GNU do_matprod is a member of the matrixOps group: with a classed
+    // operand it dispatches `%*%.class`/`matrixOps.class` before the numeric
+    // fallback, and crossprod/tcrossprod share the same dispatch path. The
+    // already-evaluated operands are wrapped in pre-forced promises, matching
+    // DispatchGroup's PRVALUE reuse.
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "matrixOps", op, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
+    if operands.len() > 2 {
+        let generic = match op {
+            MATRIX_MULT => "%*%",
+            CROSSPROD => "crossprod",
+            TCROSSPROD => "tcrossprod",
+            _ => "matrixOps",
+        };
+        signal_warning(
+            heap,
+            interner,
+            &format!("more than 2 arguments passed to default method of '{generic}'"),
+            caller_env,
+        )?;
+    }
+
+    // do_matprod validates both inputs after matrixOps dispatch. Only the
+    // optional second cross-product operand can default to the first.
+    for (i, &operand) in operands.iter().take(2).enumerate() {
+        if i == 1 && op != MATRIX_MULT && operand == ValueId::NIL {
+            continue;
+        }
+        if !matches!(
+            heap.object(operand),
+            Some(
+                RObject::Real(_) | RObject::Integer(_) | RObject::Logical(_) | RObject::Complex(_)
+            )
+        ) || is_factor(heap, interner, operand)
+        {
+            return Err(
+                EvalError::TypeError("requires numeric/complex matrix/vector arguments").into(),
+            );
+        }
+        if let Some((rows, cols)) = dims_of(heap, interner, operand)
+            && rows.checked_mul(cols) != vector_length(heap, operand)
+        {
+            return Err(EvalError::TypeError("non-conformable arguments").into());
+        }
+    }
+    if op == MATRIX_MULT {
+        // GNU's vector promotion exactly: two dimensionless operands are
+        // row-by-column and must have the same length. Against a matrix a
+        // dimensionless operand takes whichever orientation is conformable,
+        // trying the ordinary row/column reading before the transposed one.
+        let d1 = dims_of(heap, interner, operands[0]);
+        let d2 = dims_of(heap, interner, operands[1]);
+        let n1 = vector_length(heap, operands[0]).ok_or(EvalError::TypeError(
+            "matrix multiplication requires matrices",
+        ))?;
+        let n2 = vector_length(heap, operands[1]).ok_or(EvalError::TypeError(
+            "matrix multiplication requires matrices",
+        ))?;
+        let ((ar, ac), (br, bc)) = match (d1, d2) {
+            (Some(a), Some(b)) => (a, b),
+            (None, None) => {
+                if n1 == 1 && n2 != 1 {
+                    ((1, 1), (1, n2))
+                } else {
+                    ((1, n1), (n2, 1))
+                }
+            }
+            (None, Some((braw, bcaw))) => {
+                if n1 == braw {
+                    ((1, n1), (braw, bcaw))
+                } else if braw == 1 {
+                    ((n1, 1), (braw, bcaw))
+                } else {
+                    ((1, n1), (braw, bcaw))
+                }
+            }
+            (Some((araw, acaw)), None) => {
+                if n2 == acaw {
+                    ((araw, acaw), (n2, 1))
+                } else if acaw == 1 {
+                    ((araw, acaw), (1, n2))
+                } else {
+                    ((araw, acaw), (n2, 1))
+                }
+            }
+        };
+        if ac != br {
+            return Err(EvalError::TypeError("non-conformable arguments").into());
+        }
+        let attach_matmul_dimnames = |heap: &mut Heap,
+                                      interner: &mut SymbolInterner,
+                                      shaped: ValueId,
+                                      lhs: ValueId,
+                                      rhs: ValueId,
+                                      d1_some: bool,
+                                      d2_some: bool|
+         -> EvalResult {
+            let extract_margin = |heap: &Heap,
+                                  interner: &SymbolInterner,
+                                  v: ValueId,
+                                  margin: usize|
+             -> (Option<ValueId>, Option<String>) {
+                let Some(dn) = get_attrib(heap, interner, v, "dimnames") else {
+                    return (None, None);
+                };
+                let el = match heap.object(dn) {
+                    Some(RObject::List(parts)) => {
+                        let c = parts.get(margin).copied().unwrap_or(ValueId::NIL);
+                        if c != ValueId::NIL && !matches!(heap.object(c), Some(RObject::Nil)) {
+                            Some(c)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let nm =
+                    get_attrib(heap, interner, dn, "names").and_then(|ns| match heap.object(ns) {
+                        Some(RObject::String(vals)) => vals
+                            .get(margin)
+                            .map(|s| interner.string_text(*s).to_string())
+                            .filter(|s| !s.is_empty()),
+                        _ => None,
+                    });
+                (el, nm)
+            };
+            let (rn, r_dn_name) = if d1_some {
+                extract_margin(heap, interner, lhs, 0)
+            } else if ar == n1 && ac == 1 {
+                // 1-D array promoted to column vector contributes its dimname to rows.
+                extract_margin(heap, interner, lhs, 0)
+            } else {
+                (None, None)
+            };
+            let (cn, c_dn_name) = if d2_some {
+                extract_margin(heap, interner, rhs, 1)
+            } else if br == 1 && bc == n2 {
+                // 1-D array promoted to row vector contributes its dimname to cols.
+                extract_margin(heap, interner, rhs, 0)
+            } else {
+                (None, None)
+            };
+            if rn.is_none() && cn.is_none() && r_dn_name.is_none() && c_dn_name.is_none() {
+                return Ok(shaped);
+            }
+            let mut dn = heap.alloc(RObject::List(vec![
+                rn.unwrap_or(ValueId::NIL),
+                cn.unwrap_or(ValueId::NIL),
+            ]));
+            if r_dn_name.is_some() || c_dn_name.is_some() {
+                let dn_names = heap.alloc(RObject::String(vec![
+                    interner.intern_string(r_dn_name.as_deref().unwrap_or("")),
+                    interner.intern_string(c_dn_name.as_deref().unwrap_or("")),
+                ]));
+                dn = copy_with_attrib(heap, interner, dn, "names", dn_names)
+                    .map_err(RSignal::from)?;
+            }
+            copy_with_attrib(heap, interner, shaped, "dimnames", dn).map_err(RSignal::from)
+        };
+        let product = matrix_product(heap, op, [operands[0], operands[1]], (ar, ac, bc))?;
+        let result = heap.alloc(product);
+        let dim_vec = heap.alloc(RObject::Integer(vec![ar as i32, bc as i32]));
+        let shaped =
+            copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
+        return attach_matmul_dimnames(
+            heap,
+            interner,
+            shaped,
+            operands[0],
+            operands[1],
+            d1.is_some(),
+            d2.is_some(),
+        );
+    }
+
+    // crossprod(x) = t(x) %*% x ; tcrossprod(x) = x %*% t(x)
+    // GNU's two-argument forms exactly: crossprod(x, y) is t(x) %*% y and
+    // tcrossprod(x, y) is x %*% t(y) — the transpose folding into the
+    // indexing rather than materializing.
+    if operands.len() >= 2 {
+        let pair = [operands[0], operands[1]];
+        if pair[1] != ValueId::NIL {
+            // GNU's coherence-driven promotion exactly: dimensionless
+            // operands coerce to the orientation answering a conformable
+            // product — the column vector first, the row vector when the
+            // column reading cannot multiply.
+            let len_of = |heap: &Heap, v: ValueId| vector_length(heap, v).unwrap_or(0);
+            let raw_dims = |heap: &Heap,
+                            interner: &SymbolInterner,
+                            v: ValueId|
+             -> Option<(usize, usize)> { dims_of(heap, interner, v) };
+            let n1 = len_of(heap, pair[0]);
+            let n2 = len_of(heap, pair[1]);
+            let mut da = raw_dims(heap, interner, pair[0]).unwrap_or((n1, 1));
+            let mut db = raw_dims(heap, interner, pair[1]).unwrap_or((n2, 1));
+            let conform = |da: (usize, usize), db: (usize, usize)| {
+                if op == CROSSPROD {
+                    da.0 == db.0
+                } else {
+                    da.1 == db.1
+                }
+            };
+            if !conform(da, db) && raw_dims(heap, interner, pair[0]).is_none() {
+                let alt = (1, n1);
+                if conform(alt, db) {
+                    da = alt;
+                }
+            }
+            if !conform(da, db) && raw_dims(heap, interner, pair[1]).is_none() {
+                let alt = (1, n2);
+                if conform(da, alt) {
+                    db = alt;
+                }
+            }
+            let (ar, ac) = da;
+            let (br, bc) = db;
+            // crossprod: inner index rows of x vs rows of y — ar == br.
+            // tcrossprod: inner index cols of x vs cols of y — ac == bc.
+            let (inner, out_r, out_c) = if op == CROSSPROD {
+                if ar != br {
+                    return Err(EvalError::TypeError("non-conformable arguments").into());
+                }
+                (ar, ac, bc)
+            } else {
+                if ac != bc {
+                    return Err(EvalError::TypeError("non-conformable arguments").into());
+                }
+                (ac, ar, br)
+            };
+            let product = matrix_product(heap, op, pair, (out_r, inner, out_c))?;
+            let result = heap.alloc(product);
+            let dim_vec = heap.alloc(RObject::Integer(vec![out_r as i32, out_c as i32]));
+            let shaped =
+                copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
+            return crossprod_dimnames(heap, interner, shaped, pair[0], Some(pair[1]), op);
+        }
+    }
+    let operands = [operands[0]];
+    // GNU's vector promotion exactly: dimensionless input reads as the
+    // n×1 column vector — crossprod answering the 1×1 sum of squares,
+    // tcrossprod the n×n outer product.
+    let (nr, nc) = match dims_of(heap, interner, operands[0]) {
+        Some(d) => d,
+        None => {
+            let n = vector_length(heap, operands[0])
+                .ok_or(EvalError::TypeError("crossprod requires a matrix"))?;
+            (n, 1)
+        }
+    };
+    let (out_dim, inner) = if op == CROSSPROD { (nc, nr) } else { (nr, nc) };
+    let product = matrix_product(heap, op, [operands[0]; 2], (out_dim, inner, out_dim))?;
+    let result = heap.alloc(product);
+    let dim_vec = heap.alloc(RObject::Integer(vec![out_dim as i32, out_dim as i32]));
+    let shaped = copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from)?;
+    crossprod_dimnames(heap, interner, shaped, operands[0], None, op)
+}

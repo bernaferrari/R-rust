@@ -23,9 +23,9 @@ impl<E: std::fmt::Debug + Display> Error for SannError<E> {}
 
 pub trait SannCallback {
     type Error;
-    /// Objective in GNU's scaled internal lattice, already divided by fnscale.
+    /// Objective in GNU's scaled internal coordinates, already divided by fnscale.
     fn fn_value(&mut self, p: &[f64]) -> Result<f64, Self::Error>;
-    /// Candidate generation in GNU's scaled lattice. The adapter supplies
+    /// Candidate generation in GNU's scaled coordinates. The adapter supplies
     /// either the user generator or the default Gaussian Markov kernel.
     fn candidate(&mut self, p: &[f64], scale: f64, out: &mut [f64]) -> Result<(), Self::Error>;
     /// The session's uniform stream exactly as unif_rand supplies it.
@@ -40,7 +40,7 @@ pub struct SannOutcome {
 }
 
 /// GNU samin exactly. The caller performs GetRNGstate/PutRNGstate around
-/// this lattice exactly as the reference external arranges.
+/// this function matching the reference external.
 pub fn samin<C: SannCallback>(
     n: usize,
     pb: &mut [f64],

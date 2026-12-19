@@ -1,3 +1,22 @@
+> **Current-tree note:** This file preserves a historical milestone execution
+> report. Several entries marked below as partial, legacy, or explicit errors
+> have since been wired in the current tree: `C_filledcontour`
+> (`crates/r-base/src/primitives/surface.rs`), `C_persp`
+> (`crates/r-base/src/primitives/surface/perspective.rs`), `C_convertX` /
+> `C_convertY` (`r_graphics::grconvert_external` via
+> `crates/r-base/src/primitives/dispatch_tables/external_graphics.rs` and
+> `crates/r-base/src/primitives/foreign/dispatch.rs`), `C_clip`, `C_erase`,
+> `C_path`, `C_symbols`, `C_xspline`, `C_dend`, and `C_dendwindow`
+> (`crates/r-base/src/primitives/layers.rs`), and `C_locator` / `C_identify`
+> (`crates/r-base/src/primitives/foreign/input.rs`, returning empty/no-event
+> native pairlists on devices without a locator callback after argument and
+> `plot.new` validation). The `library/graphics/*.rs` paths no longer exist in
+> this workspace. Likewise, the `r-runtime` embedding API is now
+> `r_runtime::embed::PureSession` (UniFFI's mobile wrapper in `r-uniffi` exports
+> `RSession`), and `r-runtime` has no `rust-backend` feature (`default`,
+> `browser-analysis-tools`, and `renderplot-device` only). The milestone counts
+> and receipts below describe the historical snapshot only.
+
 # Native graphics bridge execution evidence
 
 The graphics registry retains typed `.Call`, `.External`, and `.External2`

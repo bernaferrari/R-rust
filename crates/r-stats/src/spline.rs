@@ -2,6 +2,7 @@
 //! stxwx with the B-spline recurrences and banded Cholesky exactly as the
 //! Fortran originals arrange.
 
+// Fortran port keeps 1-based DO-loop shapes, reference signatures, and helper bindings verbatim.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments, dead_code)]
 // The banded-matrix index arithmetic keeps row zero written explicitly
 // exactly as the Fortran arranges it — `abd[0 + (j + 3) * ld4]` documents
@@ -820,7 +821,6 @@ const c_Gold: f64 = 0.381966011250105151795413165634;
 // Computes lspar from spar (or uses spar directly if spar_is_lambda),
 // then calls sslvrg to evaluate the spline criterion.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn SSPLINE_COMP(
     spar: f64,
     spar_is_lambda: bool,
@@ -1066,7 +1066,6 @@ fn sgram(
 ///
 /// Ported from R's Fortran stxwx.f.
 /// All arrays use 1-based Fortran indexing internally.
-#[allow(clippy::too_many_arguments)]
 fn stxwx(
     xs: &[f64],
     ys: &[f64],
@@ -1165,7 +1164,6 @@ fn stxwx(
 ///
 /// Ported from R's Fortran sslvrg.f.
 /// All arrays use 1-based Fortran indexing internally.
-#[allow(clippy::too_many_arguments)]
 fn sslvrg(
     penalt: &f64,
     dofoff: &f64,
@@ -1366,7 +1364,6 @@ fn sslvrg(
 ///
 /// # Safety
 /// All pointer arguments must be valid and point to appropriately sized arrays.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn sbart_(
     penalt: &f64,
     dofoff: &f64,
@@ -1585,7 +1582,7 @@ pub(crate) fn sbart_(
             if tracing {
                 if *iter == 1 {
                     // Write header — the name only rides the compiled-out
-                    // trace exactly as the dead tracing lattice arranges.
+                    // trace exactly as the dead tracing branch arranges.
                     let _crit_name = if *icrit == 1 {
                         "GCV"
                     } else if *icrit == 2 {
@@ -1830,7 +1827,6 @@ pub struct SplineFitResult {
 /// The rbart arrangement exactly as qsbart.f lays it out — scratch
 /// regions riding one flat vector in the original's offsets, isetup 2
 /// when spar is lambda.
-#[allow(clippy::too_many_arguments)]
 pub fn rbart_fit(
     penalt: f64,
     dofoff: f64,
@@ -1867,7 +1863,7 @@ pub fn rbart_fit(
     let mut isetup: i32 = if spar_is_lambda { 2 } else { 0 };
     let mut ier: i32 = 0;
 
-    // the scratch lattice exactly as qsbart.f's offsets arrange —
+    // the scratch layout exactly as qsbart.f's offsets arrange —
     // xwy, hs0..3, sg0..3, abd[ld4 x nk], p1ip[ld4 x nk], p2ip[ldnk x nk]
     let mut xwy = vec![0.0_f64; nku];
     let mut hs0 = vec![0.0_f64; nku];
@@ -1962,7 +1958,7 @@ pub fn bvalus(knot: &[f64], coef: &[f64], x: &[f64], order: i32) -> Vec<f64> {
 mod tests {
     use super::*;
 
-    // The weighted duplicated-x lattice exactly as the GNU differential
+    // The weighted duplicated-x fixture matching the GNU differential
     // probe arranges — coefficients/leverage byte-compared against the
     // oracle's rbart at fixed spar.
     fn weighted_probe() -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
@@ -1974,7 +1970,7 @@ mod tests {
         let ux = [0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0];
         let xrange = 10.0;
         let xbar: Vec<f64> = ux.iter().map(|v| v / xrange).collect();
-        // wbar/ybar/yssw exactly as the tapply1 lattice arranges
+        // wbar/ybar/yssw matching GNU's tapply1 grouping
         let wn: Vec<f64> = w.iter().map(|v| v * 8.0 / 13.0).collect();
         let mut wbar = Vec::new();
         let mut sy = Vec::new();
@@ -1996,7 +1992,7 @@ mod tests {
             syy.push(ysq);
         }
         let ybar: Vec<f64> = sy.iter().zip(wbar.iter()).map(|(s, w)| s / w).collect();
-        // yssw documents the tapply1 lattice exactly as the probe arranges —
+        // yssw documents the tapply1 formula used by the probe —
         // the callers read the value through probe_yssw instead.
         let _yssw: f64 = syy
             .iter()
@@ -2104,12 +2100,12 @@ mod tests {
             1,
         );
         assert_eq!(res.ier, 0);
-        // the oracle's GCV-selected spar for the weighted lattice
+        // the oracle's GCV-selected spar for the weighted fixture
         assert!((res.spar - 0.56729296).abs() < 1e-6, "spar {}", res.spar);
         assert!(res.iter > 0 && res.iter < 500);
     }
 
-    // The unweighted duplicated-x lattice exactly as GNU's smooth.spline
+    // The unweighted duplicated-x fixture matching GNU's smooth.spline
     // groups it — xs scaled to [0,1], ys the weight-merged means at the
     // duplicated abscissa, ws the merged weights. Oracle values verified
     // bit-for-bit against GNU R 4.6.2's rbart on AArch64 (the fused
@@ -2363,7 +2359,7 @@ mod tests {
     #[test]
     fn bvalus_matches_oracle_prediction() {
         // interior evaluation and derivative exactly as the GNU probe's
-        // predict lattice arranges — scaled abcissae riding the fitted coef
+        // predict path arranges — scaled abscissae riding the fitted coef
         let (xbar, ybar, wbar, knot) = weighted_probe();
         let yssw = probe_yssw();
         let res = rbart_fit(

@@ -828,7 +828,7 @@ fn form_len_is(
 /// GNU's structural equality for derivative subexpressions. Atomic leaves
 /// compare their first element exactly as deriv.c's equal() does; language
 /// and pairlist spines compare recursively while argument tags stay outside
-/// the lattice. Symbols compare by interned name because rport allocates
+/// the comparison. Symbols compare by interned name because rport allocates
 /// per-node symbol objects rather than GNU's singletons.
 fn equal_expr(heap: &Heap, a: ValueId, b: ValueId) -> bool {
     // Do not short-circuit identity: even a shared leaf containing
@@ -933,7 +933,7 @@ impl Workspace<ValueId> {
 
 /// FindSubexprs transformed into a pure rebuilding walk. GNU mutates a
 /// duplicate in place; because rport's differentiation never mutates its input,
-/// rebuilding the disposable tree carries the same lattice without the C
+/// rebuilding the disposable tree produces the same result without the C
 /// implementation's copy/restore dance. The returned index is the root's
 /// one-based accumulator position, zero for atoms exactly as GNU.
 fn find_subexprs(
@@ -1339,7 +1339,7 @@ fn condition(text: &str) -> EvalError {
 
 /// GNU deriv.c's derivative constructor: common-subexpression accumulation,
 /// use-count pruning, gradient/hessian assembly, and the expression/closure
-/// result lattice. This is the native core behind both deriv() and deriv3();
+/// result shape. This is the native core behind both deriv() and deriv3();
 /// the only public-method residue in the adapter is formula unwrapping and
 /// their different hessian defaults.
 pub fn deriv_primitive(
@@ -1427,7 +1427,7 @@ pub fn deriv_primitive(
     // The appended expression positions mirror the nil placeholders GNU
     // appends before overwriting them with assignments. Keeping the positions
     // fixed during pruning is what lets CountOccurrences/Replace see exactly
-    // the same downstream lattice as the pairlist implementation.
+    // the same downstream structure as the pairlist implementation.
     if f_index != 0 {
         let v = make_variable(heap, interner, f_index, &tag);
         slots.push(v);
@@ -1582,7 +1582,7 @@ pub fn deriv_primitive(
         tag: ValueId::NIL,
     });
 
-    // function.arg lattice exactly as C_deriv: logical TRUE substitutes the
+    // function.arg rules matching C_deriv: logical TRUE substitutes the
     // name vector, a closure donates formals and environment, a character
     // vector manufactures missing formals in R_GlobalEnv, and every other
     // shape returns the one-element expression vector.

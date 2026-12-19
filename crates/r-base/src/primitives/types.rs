@@ -185,7 +185,7 @@ pub fn tracemem_primitive(
 /// GNU's identical() — deep structural equality: same type, same values
 /// bitwise (NaN payloads distinguish NA from NaN), same attributes in the
 /// same order. Environments compare by identity exactly as GNU.
-/// GNU's CHARSXP identity exactly as the UTF-8-native translation lattice
+/// GNU's CHARSXP identity exactly as the UTF-8-native translation rules
 /// arranges: byte-for-byte identical content with compatible marks reads
 /// equal, but the comparison is over the TRANSLATED text — latin1 marks
 /// decode each byte as its Unicode scalar, native/UTF-8 marks parse as
@@ -214,7 +214,7 @@ pub fn charsxp_identical(
     let ascii_x = bx.iter().all(|b| *b < 0x80);
     let ascii_y = by.iter().all(|b| *b < 0x80);
     // Bytes marks over non-ASCII content compare exact mark and bytes
-    // only — translation never applies to the bytes lattice.
+    // only — translation never applies to the bytes encoding.
     let nonascii_bytes = |m: EncMark, ascii: bool| m == EncMark::Bytes && !ascii;
     if nonascii_bytes(mx, ascii_x) || nonascii_bytes(my, ascii_y) {
         return mx == my && bx == by;
@@ -235,7 +235,7 @@ pub fn charsxp_identical(
     match (translated(bx, mx), translated(by, my)) {
         (Some(tx), Some(ty)) => tx == ty,
         // An invalid native sequence never translates — exact bytes are
-        // the whole comparison, no lossy U+FFFD lattice.
+        // the whole comparison, no lossy U+FFFD fallback.
         _ => bx == by && mx == my,
     }
 }
@@ -587,7 +587,7 @@ fn row_names_equivalent(
     sequence_len(a).is_some_and(|len| sequence_len(b) == Some(len))
 }
 
-/// Class-membership probe for the is.numeric lattice — true when the
+/// Class-membership probe for the is.numeric check — true when the
 /// object's class chain carries any of the given classes exactly as
 /// inherits arranges.
 pub fn inherits_any_class(
@@ -625,7 +625,7 @@ pub fn any_na_in_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -
     any_na_scan(heap, interner, value, true)
 }
 
-/// GNU's anyNA scanning lattice exactly: atomic vectors scan
+/// GNU's anyNA scanning rules exactly: atomic vectors scan
 /// elementwise regardless of recursion; list and pairlist elements
 /// count non-recursively only when the element is itself a scalar
 /// missing value, recursive descent scanning them fully exactly as
@@ -651,7 +651,7 @@ pub fn any_na_scan(
         }),
         Some(RObject::Pairlist { .. }) => {
             // pairlists walk their car chain exactly as GNU's list
-            // lattice arranges — scalar missing elements counting
+            // path arranges — scalar missing elements counting
             // directly, recursion descending into vector elements.
             let mut cursor = value;
             let mut found = false;
@@ -692,7 +692,7 @@ fn scalar_element_na(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     }
 }
 
-/// Element missingness at one position across the atomic lattice — the
+/// Element missingness at one position across the atomic types — the
 /// complete.cases row predicate.
 #[allow(clippy::too_many_arguments)] // algorithm-shaped signature exactly as the GNU/Fortran port arranges
 pub fn element_is_na(heap: &Heap, interner: &SymbolInterner, value: ValueId, index: usize) -> bool {

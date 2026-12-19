@@ -21,18 +21,19 @@ r-math  <  r-core  <  r-stats  ┐
 | `r-core` | The object model and machine: `ValueId`, `Heap`, `RObject`, interner, GC/roots, parser, evaluator, environments, the primitive-authoring API (`prim`), the primitive-id vocabulary, attribute machinery, print/regex/civil/rbg1 support. |
 | `r-stats` | Statistical builtins: dpq surface, samplers, sampling algorithms, summaries, RNGkind/set.seed, loess/predict, ARIMA, FFT, spline and smoothing kernels. |
 | `r-graphics` | Graphics builtins: plots, axes, colors, devices, the `par()` surface. |
-| `r-base` | The primitive registry (central dispatch), datasets and baked assets, session bootstrap, R-level namespace population (`base.R`, `utils.R`). |
-| `r-runtime` | Host integration: session facade, owned-value snapshots, the `embed` boundary module adapters consume. |
+| `r-base` | The primitive registry (central dispatch), datasets and baked assets, session bootstrap, R-level namespace population (`assets/rlevel/` package manifests and R sources). |
+| `r-runtime` | Host integration: session facade (`PureSession`), owned-value snapshots, and the `embed` boundary module adapters consume. |
 | adapters | `r-host-cli`, `r-wasm`, `r-uniffi` — thin platform shells over `r-runtime::embed`. |
 
 Supporting infrastructure: `r-graphics-engine` (low-level scene/render
 types), `r-device-android-headless`, `r-device-vello-gpu` (device backends).
 
-The interpreter crates forbid unsafe code. For numerical parity and Unix
-process-resource accounting, `r-base` and `r-stats` use the isolated
-`r-system-math` adapter for host libm's `log`, `exp`, `tanh`, and `atanh`
-plus `getrusage`-backed CPU time. On Wasm and Windows the numerical entry
-points use Rust's floating-point methods and process CPU time is reported
+The interpreter crates (`r-core`, `r-base`, `r-stats`, `r-graphics`, `r-runtime`)
+forbid unsafe code (`r-math` denies it except in `src/sysmath.rs`). For numerical
+parity and Unix process-resource accounting, `r-base` and `r-stats` use the
+isolated `r-system-math` adapter for host libm's `log`, `exp`, `tanh`, and
+`atanh` plus `getrusage`-backed CPU time. On Wasm and Windows the numerical
+entry points use Rust's floating-point methods and process CPU time is reported
 as unavailable.
 
 ## Serialization
@@ -40,8 +41,12 @@ as unavailable.
 Public R serialization uses `r_core::gnuser`. It reads and writes GNU
 version 2 and 3 streams for supported values, including ASCII, XDR and
 native binary. The default for `serialize(x, NULL)` is version 3 XDR.
-The internal RBG1 graph codec serves bundled runtime assets. Reference
-hooks are unsupported.
+The internal RBG1 graph codec serves bundled runtime assets. Persistent
+reference hooks (`PERSISTSXP`) are supported through `PersistentNamer`,
+`PersistentRestore` (`Lookup`, `Package`, `Hook`, `LazyFetch`), and
+`call_reference_hook`, wired into `serialize`, `unserialize`, `saveRDS`,
+`readRDS` (`r_base::primitives::serialization`), and lazy-load database
+restoration (`r_base::lazyload`).
 
 ## Object model
 
@@ -69,7 +74,8 @@ hooks are unsupported.
 ## Closure and loop compilation
 
 The native and Wasm evaluators share a portable instruction set in
-`r-core/src/eval/jit.rs`. New sessions default to JIT level 3.
+`r-core/src/eval/jit.rs` (with submodules under `r-core/src/eval/jit/`).
+New sessions default to JIT level 3 (overridable via `R_ENABLE_JIT`).
 `compiler::enableJIT()` takes a level and returns the previous setting.
 
 | Level | When new code compiles |
@@ -84,8 +90,11 @@ compiler specializes finite scalar double arithmetic and predecodes blocks.
 It checks the operator binding at execution time and uses ordinary R dispatch
 for masked operators, classed values and vectors. Other calls keep their
 original argument expressions for promise forcing and method dispatch.
-Each session owns its instruction cache. Executing serialized GNU bytecode
-is a separate compatibility milestone tracked in `rport-wszw`.
+Each session owns its instruction cache. Imported GNU bytecode v12 is lowered
+through `r-core/src/eval/jit/imported/` and dispatched via `eval_bytecode`,
+with the original `BCODESXP` retained for `bodyCode()`, disassembly, and
+serialization. See [compatibility-review.md](compatibility-review.md) for
+current bytecode coverage.
 
 ### Ownership during integer replacement loops
 
@@ -117,22 +126,29 @@ domain under `primitives/`. Statistical and graphics kernels live in
 
 Much of GNU's base/utils/stats surface is R-level code, not C builtins:
 the bootstrap evaluates pinned per-package R sources
-(`assets/rlevel/base.R`, `utils.R`) into their namespace environments,
-so closures capture the namespace exactly as GNU's lazy-load installs
-them.
+(`assets/rlevel/` manifests such as `base/manifest.txt`, `utils/manifest.txt`,
+`stats/manifest.txt`, `methods/manifest.txt`, and `grDevices/manifest.txt`,
+alongside `compiler.R`, `tools.R`, and `utils.R`) into their namespace
+environments, so closures capture the namespace exactly as GNU's lazy-load
+installs them.
 
 ## Validation gates
 
-- **Conformance sweep**: the post-split core sweep passed 497/497 cases;
-  the full behavior corpus passed 1,209 comparisons, excluding six wire-format cases at that checkpoint.
-- **`rmath-test`**: 18/18 including bit-exact golden RNG streams for
-  both walker sampling algorithms.
-- **`r-math`**: 103/103 distribution and special-function oracles.
-- **uniffi** 33/33, **wasm smoke**: owned values, errors, numeric
-  contracts, graphics, and session isolation under `panic = "abort"`.
-- Test accounting across the split is maintained by the workspace harness;
-  use the generated reports rather than hard-coded per-crate totals as tests
-  continue to move.
+- **Strict conformance & upstream parity** (2026-12-18 checkpoint at
+  `9fcb6b6c6` against pinned GNU R 4.7.0 r90451): 1,309/1,309 curated
+  conformance cases, 15/15 curated upstream slices, 10/10 whole-script diff
+  checks, and 47/70 enabled whole upstream drivers (43 byte-exact under
+  `--strict`). See [conformance.md](conformance.md) and
+  [compatibility-review.md](compatibility-review.md) for details.
+- **`rmath-test`**: standalone math/RNG golden tests including bit-exact
+  golden RNG streams for both walker sampling algorithms.
+- **`r-math`**: distribution and special-function oracle suite.
+- **Adapters (`r-uniffi`, `r-wasm`)**: smoke/contract suites verifying owned
+  values, errors, numeric contracts, graphics, and session isolation under
+  `panic = "abort"`.
+- Fixture and test accounting is maintained by the workspace harness and
+  [`capability-evidence.md`](capability-evidence.md); use the generated
+  reports rather than hard-coded per-crate totals.
 
 ## Lint policy
 

@@ -543,6 +543,8 @@ fn open_pdf_file(heap: &mut Heap, template: String) -> Result<String, RSignal> {
             .is_ok_and(|p| p == path)
             .then(|| policy.working_directory().to_owned())
     } else {
+        // Unconfined native session fallback (matches GETWD when neither
+        // `browser_files_enabled` nor `path_policy` is configured).
         Some(
             std::env::current_dir()
                 .map_err(|_| fail())?

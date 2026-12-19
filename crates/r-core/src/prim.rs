@@ -50,20 +50,98 @@ pub fn type_name(heap: &Heap, value: ValueId) -> &'static str {
     }
 }
 
+/// Brent's cycle detector for singly-linked heap chains (pairlists,
+/// language cdr spines, attribute chains, environment enclosures).
+#[derive(Clone, Copy)]
+pub(crate) struct CycleGuard {
+    start: ValueId,
+    tortoise: ValueId,
+    power: usize,
+    steps: usize,
+}
+
+impl CycleGuard {
+    pub(crate) fn new(start: ValueId) -> Self {
+        Self {
+            start,
+            tortoise: start,
+            power: 1,
+            steps: 0,
+        }
+    }
+
+    /// Record advancing from the current node to `next`. Returns `true`
+    /// once `next` closes a cycle onto the tortoise.
+    pub(crate) fn step_is_cycle(&mut self, next: ValueId) -> bool {
+        if next == self.tortoise {
+            return true;
+        }
+        self.steps += 1;
+        if self.steps == self.power {
+            self.tortoise = next;
+            self.power = self.power.saturating_mul(2);
+            self.steps = 0;
+        }
+        false
+    }
+
+    /// Record advancing from the current node to `next`. Returns
+    /// `Some(unique_len)` once a cycle closes onto the tortoise, where
+    /// `unique_len` is the exact count of distinct nodes reachable from
+    /// `start` along `step_fn`.
+    pub(crate) fn advance(
+        &mut self,
+        next: ValueId,
+        step_fn: impl Fn(ValueId) -> Option<ValueId>,
+    ) -> Option<usize> {
+        if next == self.tortoise {
+            let cycle_len = self.steps + 1;
+            let mut p1 = self.start;
+            let mut p2 = self.start;
+            for _ in 0..cycle_len {
+                match step_fn(p2) {
+                    Some(n) => p2 = n,
+                    None => return Some(cycle_len),
+                }
+            }
+            let mut prefix_len = 0usize;
+            while p1 != p2 {
+                let (Some(n1), Some(n2)) = (step_fn(p1), step_fn(p2)) else {
+                    break;
+                };
+                p1 = n1;
+                p2 = n2;
+                prefix_len += 1;
+            }
+            return Some(prefix_len + cycle_len);
+        }
+        self.steps += 1;
+        if self.steps == self.power {
+            self.tortoise = next;
+            self.power = self.power.saturating_mul(2);
+            self.steps = 0;
+        }
+        None
+    }
+}
+
 /// Collect the raw argument expressions of a call without evaluating them —
 /// what special forms operate on.
 pub fn raw_args(heap: &Heap, mut args: ValueId) -> Vec<ValueId> {
     let mut out = Vec::new();
-    for _ in 0..100_000 {
-        match heap.object(args) {
-            Some(RObject::Pairlist { car, cdr, .. }) => {
-                out.push(*car);
-                if *cdr == ValueId::NIL {
-                    break;
-                }
-                args = *cdr;
-            }
-            _ => break,
+    let mut cycle = CycleGuard::new(args);
+    while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(args) {
+        out.push(*car);
+        if *cdr == ValueId::NIL {
+            break;
+        }
+        args = *cdr;
+        if let Some(unique_len) = cycle.advance(args, |id| match heap.object(id) {
+            Some(RObject::Pairlist { cdr, .. }) => Some(*cdr),
+            _ => None,
+        }) {
+            out.truncate(unique_len);
+            break;
         }
     }
     out
@@ -270,14 +348,24 @@ pub fn vector_length(heap: &Heap, value: ValueId) -> Option<usize> {
         RObject::Language { cdr, .. } => {
             let mut count = 1usize;
             let mut cursor = *cdr;
-            for _ in 0..100_000 {
-                if cursor == ValueId::NIL {
-                    break;
-                }
+            let mut cycle = CycleGuard::new(cursor);
+            while cursor != ValueId::NIL {
                 match heap.object(cursor) {
                     Some(RObject::Pairlist { cdr, .. }) => {
                         count += 1;
                         cursor = *cdr;
+                        if cursor == ValueId::NIL {
+                            break;
+                        }
+                        if let Some(unique_len) =
+                            cycle.advance(cursor, |id| match heap.object(id) {
+                                Some(RObject::Pairlist { cdr, .. }) => Some(*cdr),
+                                _ => None,
+                            })
+                        {
+                            count = 1 + unique_len;
+                            break;
+                        }
                     }
                     _ => break,
                 }

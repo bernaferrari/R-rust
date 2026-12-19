@@ -20,7 +20,9 @@ Before merging any branch or worktree state to `main`, ALL of these must pass
 on the exact tree being merged — not on a parent or a neighbor:
 
 1. `scripts/cargo_dev.sh clippy --workspace --all-targets` — zero warnings
-   (never add `#[allow]` suppressions; fix the lint properly)
+   (never add `#[allow]` suppressions; fix the lint properly, except minimal
+   documented carve-outs for bit-exact Fortran/C numerical ports, FFI/exported
+   signatures, or provenance-preserving ported names)
 2. `cargo fmt --all --check` — clean
 3. `scripts/cargo_dev.sh test -p r-core -p r-base` — green
 4. For behavior-touching changes: the relevant conformance cases or

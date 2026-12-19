@@ -52,7 +52,7 @@ impl PostScriptColorModel {
 }
 
 /// Paper sizes admitted by GNU's PostScript device.  `default` resolves to
-/// A4 in the portable runtime because the option-backed papersize lattice is
+/// A4 in the portable runtime because option-backed papersize lookup is
 /// outside the device constructor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostScriptPaper {
@@ -116,7 +116,7 @@ pub struct PostScriptOptions {
     pub paper_width: f32,
     pub paper_height: f32,
     /// Device bounding box in PostScript coordinates.  `None` means the full
-    /// recorded page, the common `paper="special"` arrangement.
+    /// recorded page, matching `paper="special"`.
     pub bounding_box: Option<[f32; 4]>,
     /// GNU clamps device fonts to the paper's larger dimension.  Zero uses
     /// the portable serializer's effectively unbounded default.
@@ -542,7 +542,7 @@ fn write_font_state(
 
 // Rmath's fround(x, 2) uses decimal round-to-even after scaling.  The inputs
 // here are ordinary page coordinates, well below the no-rounding magnitude
-// cutoff, so the central branch of nmath/fround.c is the complete lattice.
+// cutoff, so the central branch of nmath/fround.c covers all cases here.
 fn fround2(value: f64) -> f64 {
     if !value.is_finite() || value == 0.0 {
         return value;

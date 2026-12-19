@@ -1,11 +1,3 @@
-#![allow(
-    clippy::self_assignment,
-    clippy::never_loop,
-    clippy::redundant_closure_call,
-    clippy::needless_late_init
-)]
-#![allow(clippy::comparison_chain)]
-#![allow(clippy::manual_memcpy, clippy::comparison_to_empty)]
 // Fortran subroutine signatures are kept exactly as the reference port
 // arranges them — restructuring parameter lists would obscure the
 // translation.
@@ -40,9 +32,7 @@ pub(crate) fn dcopy(n: i32, dx: &[f64], incx: i32, dy: &mut [f64], incy: i32) {
             return;
         }
         if incx == 1 && incy == 1 {
-            for i in 0..n as usize {
-                dy[i] = dx[i];
-            }
+            dy[..n as usize].copy_from_slice(&dx[..n as usize]);
         } else {
             let (mut ix, mut iy) = (0usize, 0usize);
             for _ in 0..n {
@@ -244,12 +234,10 @@ pub(crate) fn cstrncmp(s: &[c_char], prefix: &[u8], n: usize) -> bool {
 
 #[inline(always)]
 pub(crate) fn cstrcpy(dst: &mut [c_char], src: &[u8]) {
-    {
-        for i in 0..src.len() {
-            dst[i] = src[i] as c_char;
-        }
-        dst[src.len()] = 0;
+    for (d, &s) in dst[..src.len()].iter_mut().zip(src) {
+        *d = s as c_char;
     }
+    dst[src.len()] = 0;
 }
 
 // =====================================================================

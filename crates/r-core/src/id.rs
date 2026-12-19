@@ -85,6 +85,8 @@ impl std::fmt::Debug for ValueId {
                 ValueId::EMPTY_ENV => "EMPTY_ENV",
                 ValueId::BASE_ENV => "BASE_ENV",
                 ValueId::GLOBAL_ENV => "GLOBAL_ENV",
+                ValueId::NO_CALL => "NO_CALL",
+                ValueId::FORCING => "FORCING",
                 _ => "SENTINEL?",
             };
             write!(f, "ValueId::{name}")
@@ -101,17 +103,20 @@ mod tests {
     #[test]
     fn sentinels_are_distinct_and_not_heap_addresses() {
         let all = [
-            ValueId::NIL,
-            ValueId::MISSING,
-            ValueId::UNBOUND,
-            ValueId::EMPTY_ENV,
-            ValueId::BASE_ENV,
-            ValueId::GLOBAL_ENV,
+            (ValueId::NIL, "ValueId::NIL"),
+            (ValueId::MISSING, "ValueId::MISSING"),
+            (ValueId::UNBOUND, "ValueId::UNBOUND"),
+            (ValueId::EMPTY_ENV, "ValueId::EMPTY_ENV"),
+            (ValueId::BASE_ENV, "ValueId::BASE_ENV"),
+            (ValueId::GLOBAL_ENV, "ValueId::GLOBAL_ENV"),
+            (ValueId::NO_CALL, "ValueId::NO_CALL"),
+            (ValueId::FORCING, "ValueId::FORCING"),
         ];
-        for (i, a) in all.iter().enumerate() {
+        for (i, &(a, expected_debug)) in all.iter().enumerate() {
             assert!(a.is_sentinel());
             assert_eq!(a.slot_index(), None);
-            for b in all.iter().skip(i + 1) {
+            assert_eq!(format!("{a:?}"), expected_debug);
+            for &(b, _) in all.iter().skip(i + 1) {
                 assert_ne!(a, b);
             }
         }

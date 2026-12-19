@@ -96,29 +96,39 @@ impl Jit {
     }
 }
 
-impl Default for Jit {
-    fn default() -> Self {
-        let level = std::env::var("R_ENABLE_JIT")
-            .ok()
+impl Jit {
+    /// Construct JIT settings using a caller-supplied environment lookup
+    /// (for example a session's `IoState::environment_value` overlay) instead
+    /// of reading the host process environment directly.
+    pub fn from_env_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Self {
+        let level = lookup("R_ENABLE_JIT")
             .and_then(|value| value.parse::<i32>().ok())
             .filter(|n| (0..=3).contains(n))
             .unwrap_or(3);
+        let compile_packages = i32::from(
+            lookup("_R_COMPILE_PKGS_")
+                .and_then(|value| value.parse::<i32>().ok())
+                .is_some_and(|v| v > 0),
+        );
+        let disable_bytecode = lookup("R_DISABLE_BYTECODE")
+            .and_then(|v| v.parse::<i32>().ok())
+            .is_some_and(|v| v > 0);
         Self {
             level,
-            compile_packages: i32::from(
-                std::env::var("_R_COMPILE_PKGS_")
-                    .ok()
-                    .and_then(|value| value.parse::<i32>().ok())
-                    .is_some_and(|v| v > 0),
-            ),
+            compile_packages,
             base_dispatch: None,
             cache: Vec::new(),
             explicit: HashMap::new(),
-            disable_bytecode: std::env::var("R_DISABLE_BYTECODE")
-                .ok()
-                .and_then(|v| v.parse::<i32>().ok())
-                .is_some_and(|v| v > 0),
+            disable_bytecode,
         }
+    }
+}
+
+impl Default for Jit {
+    fn default() -> Self {
+        // Host-process startup default fallback when no session env overlay is
+        // supplied. Callers with an `IoState` can use `Jit::from_env_lookup`.
+        Self::from_env_lookup(|name| std::env::var(name).ok())
     }
 }
 
@@ -639,6 +649,27 @@ pub(crate) fn after_sweep(heap: &mut Heap) {
 mod tests {
     use super::*;
     use crate::{env, parser::parse_native_expressions};
+
+    #[test]
+    fn env_lookup_controls_jit_settings() {
+        let defaults = Jit::from_env_lookup(|_| None);
+        assert_eq!(defaults.level, 3);
+        assert_eq!(defaults.compile_packages, 0);
+        assert!(!defaults.disable_bytecode);
+
+        let configured = Jit::from_env_lookup(|name| match name {
+            "R_ENABLE_JIT" => Some("1".to_owned()),
+            "_R_COMPILE_PKGS_" => Some("2".to_owned()),
+            "R_DISABLE_BYTECODE" => Some("1".to_owned()),
+            _ => None,
+        });
+        assert_eq!(configured.level, 1);
+        assert_eq!(configured.compile_packages, 1);
+        assert!(configured.disable_bytecode);
+
+        let out_of_range = |name: &str| (name == "R_ENABLE_JIT").then(|| "9".to_owned());
+        assert_eq!(Jit::from_env_lookup(out_of_range).level, 3);
+    }
 
     #[test]
     fn automatic_compilation_respects_each_level() {

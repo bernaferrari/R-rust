@@ -47,7 +47,7 @@ impl PureSession {
         paths
     }
 
-    /// Remove a browser file, answering whether it existed.
+    /// Remove a browser file, returning whether it existed.
     pub fn remove_file(&mut self, path: &str) -> bool {
         let heap = &mut self.session.heap;
         if heap.io.browser_files_enabled {

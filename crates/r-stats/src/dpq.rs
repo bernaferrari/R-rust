@@ -1,5 +1,5 @@
 //! Density, distribution, quantile, and selected special-function wrappers —
-//! GNU's DPQ argument-resolution lattice over the pure-Rust nmath cores.
+//! GNU's DPQ argument-resolution rules over the pure-Rust nmath cores.
 
 use r_core::attrib::get_attrib;
 use r_core::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
@@ -35,14 +35,14 @@ fn is_density_name(which: r_core::primitive_ids::PrimitiveId) -> bool {
 /// GNU's wrapper-arithmetic operand classification exactly as the exp and
 /// gamma wrapper closures arrange: their `1/rate` reciprocal evaluates at
 /// R level before the `.Call` validation, so the operand's type
-/// discriminates through the arithmetic lattice rather than the density
+/// discriminates through the arithmetic path rather than the density
 /// validation.
 enum WrapperOperand {
     /// Logical/integer/real payload — the arithmetic succeeds and the
-    /// validation accepts, exactly as the numeric lattice arranges.
+    /// validation accepts, exactly as the numeric path arranges.
     Numeric(Vec<f64>),
     /// NULL — `1/NULL` is the length-zero numeric exactly as the empty
-    /// arithmetic arranges; the density lattice recycles to length zero.
+    /// arithmetic arranges; the density wrapper recycles to length zero.
     EmptyNumeric,
     /// Complex — the reciprocal arithmetic succeeds but the validation
     /// rejects the complex payload exactly as the mathematical-function
@@ -91,7 +91,7 @@ fn classify_wrapper_operand(heap: &Heap, interner: &SymbolInterner, v: ValueId) 
     }
 }
 
-/// The binary-operator error exactly as GNU's arithmetic lattice raises
+/// The binary-operator error exactly as GNU's arithmetic path raises
 /// it for non-numeric operands.
 fn binary_operator_err() -> RSignal {
     EvalError::TypeError("non-numeric argument to binary operator").into()
@@ -139,8 +139,8 @@ pub fn dpq_primitive(
     }
     // GNU's argument matching exactly as matchArgs arranges — positional
     // arguments fill the formals in order, skipping every position a
-    // named argument already claimed. The family formal lattice arranges
-    // the positions exactly as the lookup lattice below consumes them.
+    // named argument already claimed. The family formal table defines
+    // the positions consumed by the lookup logic below.
     let (fp1, fp2, fncp): (&str, &str, Option<usize>) = match which {
         DNORM | PNORM | QNORM => ("mean", "sd", None),
         DPOIS | PPOIS | QPOIS => ("lambda", "", None),
@@ -253,7 +253,7 @@ pub fn dpq_primitive(
             .or_else(|| positional_map.get(&position).copied())
     };
     // GNU's elementwise recycling exactly — vector parameters iterate in
-    // parallel with the quantile lattice exactly as the dpq families
+    // parallel with the quantile vector exactly as the dpq families
     // arrange.
     let real_vec = |name: &str, position: usize, default: f64| -> Result<Vec<f64>, RSignal> {
         match lookup(name, position) {
@@ -380,7 +380,7 @@ pub fn dpq_primitive(
         DUNIF | PUNIF | QUNIF => ("min", 0.0, "max", 1.0),
         _ => unreachable!(),
     };
-    // GNU's required-argument lattice exactly — parameters without
+    // GNU's required-argument rules — parameters without
     // defaults raise the missing message naming the parameter exactly as
     // the wrapper's positional forcing arranges, ahead of the wrapper
     // arithmetic and the density validation. The NaN defaults in the
@@ -401,9 +401,9 @@ pub fn dpq_primitive(
     // Wrapper warnings queue exactly as the deferred-warning discipline
     // arranges — the conflict-consistency and factor reciprocal warnings
     // flush once extraction completes because the validation closures
-    // hold the heap across the extraction lattice.
+    // hold the heap across argument extraction.
     let mut queued_warnings: Vec<(String, Option<String>)> = Vec::new();
-    // GNU's validation lattice over a parameter value exactly — the
+    // GNU's validation rules for a parameter value — the
     // direct density validation accepts logical, integer, and real
     // payloads exactly as isNumeric arranges, rejecting everything else
     // with the mathematical-function message.
@@ -426,7 +426,7 @@ pub fn dpq_primitive(
     // GNU's wrapper arithmetic exactly — the exponential and gamma
     // closures evaluate `1/rate` at R level ahead of the .Call validation,
     // so the exponential family's rate discriminates through the
-    // arithmetic lattice rather than the validation: character and list
+    // arithmetic path rather than the validation: character and list
     // operands fail the arithmetic itself exactly as the binary-operator
     // message arranges, NULL produces the length-zero numeric exactly as
     // 1/NULL arranges, and complex passes the arithmetic only to fail the
@@ -454,10 +454,10 @@ pub fn dpq_primitive(
     let mut param2s: Vec<f64> = if matches!(which, DGAMMA | PGAMMA | QGAMMA) {
         // GNU's gamma wrapper exactly — scale defaults to the rate's
         // reciprocal evaluated at R level, so a missing scale puts the
-        // rate through the arithmetic lattice exactly as the exponential
+        // rate through the arithmetic path exactly as the exponential
         // wrapper arranges. An explicit scale validates directly instead,
         // and rate and scale together multiply inside the consistency
-        // test exactly as the specification lattice arranges. The
+        // test exactly as the specification rules require. The
         // reciprocal arranges the scale values the kernels consume
         // directly — no second inversion.
         let scale_exact = named.iter().find(|(n, _)| n == "scale").map(|(_, v)| *v);
@@ -481,7 +481,7 @@ pub fn dpq_primitive(
                     // discriminates them — non-numeric operands fail the
                     // multiplication itself, NULL empties the comparison,
                     // and an indeterminate product reads as the missing
-                    // TRUE/FALSE exactly as the if lattice arranges.
+                    // TRUE/FALSE exactly as R's `if` rules require.
                     match (
                         classify_wrapper_operand(heap, interner, rv),
                         classify_wrapper_operand(heap, interner, sv),
@@ -521,7 +521,7 @@ pub fn dpq_primitive(
                             if deviation < 1e-15 {
                                 // Consistent — the wrapper warns and
                                 // proceeds with scale exactly as the
-                                // specification lattice arranges, the
+                                // specification rules require, the
                                 // warning attributing the original call.
                                 let fname = match which {
                                     DGAMMA => "dgamma",
@@ -582,7 +582,7 @@ pub fn dpq_primitive(
     } else {
         real_vec(p2n, 2, p2d)?
     };
-    // GNU's nbinom mu lattice exactly — when `mu` is supplied, route to
+    // GNU's nbinom mu path — when `mu` is supplied, route to
     // the native `*_mu` nmath kernels (preserving tail precision and
     // size = Inf -> Poisson limits without converting via size/(size+mu)).
     let mut nbinom_use_mu = false;
@@ -596,7 +596,7 @@ pub fn dpq_primitive(
             nbinom_use_mu = true;
         }
     }
-    // GNU's validation lattice exactly — non-numeric first arguments
+    // GNU's validation rules — non-numeric first arguments
     // raise the mathematical-function message exactly as the density
     // validation arranges.
     let xs: Vec<f64> = match heap.object(x_value) {
@@ -627,7 +627,7 @@ pub fn dpq_primitive(
             );
         }
     };
-    // GNU's ncp lattice exactly: beta carries it after both shapes, t
+    // GNU's ncp parameter positions: beta carries it after both shapes, t
     // after df, F after both degrees of freedom, and chi-squared after
     // df — zero selects the central kernels exactly as the noncentral
     // entries arrange.
@@ -685,7 +685,7 @@ pub fn dpq_primitive(
         heap.defer_warning(warning);
     }
     // GNU's zero-length arrangement exactly — any empty input recycles
-    // the lattice to length zero rather than answering scalar values.
+    // the result to length zero rather than answering scalar values.
     if xs.is_empty() || param1s.is_empty() || param2s.is_empty() || ncps.is_empty() {
         let empty = heap.alloc(RObject::Real(Vec::new()));
         return Ok(empty);
@@ -704,7 +704,7 @@ pub fn dpq_primitive(
             let param2 = param2s[i % param2s.len()];
             let ncp = ncps[i % ncps.len()];
             let x = x0;
-            // GNU's SETUP_Math lattice exactly: any NA input answers the
+            // GNU's SETUP_Math behavior: any NA input answers the
             // canonical NA without entering the kernel; otherwise any NaN
             // input answers NaN the same way. Missing inputs therefore
             // never raise the wrapper's produced-NaN aggregate.
@@ -974,7 +974,7 @@ enum BesselKind {
     Y,
 }
 
-/// Shared GNU math2b/math3 vector lattice for the four Bessel primitives.
+/// Shared GNU math2b/math3 vector helper for the four Bessel primitives.
 /// x and nu recycle pairwise, incoming NA/NaN propagates silently, and a
 /// domain-produced NaN queues GNU's one aggregate warning after the scalar
 /// mathlib warnings exactly as bessel_j_primitive arranges.

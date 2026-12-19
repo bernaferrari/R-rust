@@ -3,7 +3,7 @@
 //! ordering are preserved; mutable COMMON controls arrive as one immutable
 //! session-owned snapshot per invocation.
 
-#![allow(clippy::needless_range_loop)]
+#![allow(clippy::needless_range_loop)] // Fortran ppr.f port preserves column-major indexed DO loops
 
 use crate::supsmu::{TraceEvent, supsmu_ppr as supsmu_ppr_kernel};
 use r_core::heap::StatsFortranCommon as Common;
@@ -30,7 +30,7 @@ fn rchkusr() {
 // ---------------------------------------------------------------------------
 
 /// `subroutine smart` — pack the model header and dispatch to `smart1`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f smart signature
 pub fn smart(
     mut par: Common,
     m: usize,
@@ -93,7 +93,7 @@ pub fn smart(
 
 /// `subroutine smart1` — standardize responses, fit and backfit terms.
 /// Returns `lm`, the number of fitted terms (written to `smod(5)` by smart).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f smart1 signature
 fn smart1(
     par: &mut Common,
     m: usize,
@@ -233,7 +233,7 @@ fn smart1(
 // ---------------------------------------------------------------------------
 
 /// `subroutine subfit` — forward stepwise addition of terms.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f subfit signature
 fn subfit(
     par: &mut Common,
     m: usize,
@@ -308,7 +308,7 @@ fn subfit(
 }
 
 /// `subroutine fulfit` — alternating backfitting over all lm terms.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f fulfit signature
 fn fulfit(
     par: &mut Common,
     lm: usize,
@@ -428,7 +428,7 @@ fn fulfit(
 // ---------------------------------------------------------------------------
 
 /// `subroutine onetrm` — fit one (projection, ridge) term to residuals `y`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f onetrm signature
 fn onetrm(
     par: &mut Common,
     jfl: i32,
@@ -485,7 +485,7 @@ fn onetrm(
                 //   fmul  e2, e, e
                 //   fmadd s, w, e2, s
                 // Keep those three roundings explicit; otherwise the final
-                // asr/gof lattice drifts by one ulp even when b and f agree.
+                // asr/gof result drifts by one ulp even when b and f agree.
                 let e = (-b[i]).mul_add(f[j], y[j * q + i]);
                 let square = e * e;
                 s = w[j].mul_add(square, s);
@@ -500,7 +500,7 @@ fn onetrm(
 
 /// `subroutine oneone` — alternate direction search and smoothing for one term.
 /// The projection response `y(n)` aliases `sc(1,13)` exactly as in GNU.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f oneone signature
 fn oneone(
     par: &mut Common,
     ist: i32,
@@ -724,7 +724,7 @@ fn oneone(
 // ---------------------------------------------------------------------------
 
 /// Immutable vector operands of GNU's `pprdir` subroutine. The field names
-/// retain the Fortran letters because the indexing lattice below is audited
+/// retain the Fortran letters because the indexing layout below is audited
 /// statement-by-statement against ppr.f.
 struct PprdirInput<'a> {
     w: &'a [f64],
@@ -864,7 +864,6 @@ fn ppconj(p: usize, g: &mut [f64], eps: f64, maxit: i32) {
 
 /// `subroutine pprder` — derivatives of the smoothed curve via pooled points.
 /// All indices below are 1-based in the local variables, matching ppr.f.
-#[allow(clippy::too_many_arguments)]
 fn pprder(
     n: usize,
     x: &[f64],

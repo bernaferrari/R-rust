@@ -3,7 +3,7 @@ name = "r-wasm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "wasm-bindgen session boundary over r_runtime::embed::RSession for browser and Node hosts"
+description = "wasm-bindgen session boundary over r_runtime::embed::PureSession for browser and Node hosts"
 
 [lib]
 # cdylib for wasm-pack; rlib so `cargo check -p r-wasm` also works natively.

@@ -93,11 +93,10 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// per-node symbol objects rather than singletons.
     pub fn expr_contains_pipebind(&self, expr: ValueId) -> bool {
         let mut stack = vec![expr];
-        let mut steps = 0usize;
+        let mut visited = std::collections::HashSet::new();
         while let Some(node) = stack.pop() {
-            steps += 1;
-            if steps > 1_000_000 {
-                break;
+            if !visited.insert(node) {
+                continue;
             }
             let (car, cdr) = match self.heap.object(node) {
                 Some(RObject::Language { car, cdr, .. }) => (*car, *cdr),
@@ -111,10 +110,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             stack.push(car);
             // Walk the argument chain: each Pairlist cell's car recurses.
             let mut cur = cdr;
-            for _ in 0..100_000 {
-                if cur == ValueId::NIL {
-                    break;
-                }
+            while cur != ValueId::NIL && visited.insert(cur) {
                 match self.heap.object(cur) {
                     Some(RObject::Pairlist { car, cdr: next, .. }) => {
                         stack.push(*car);

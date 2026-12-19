@@ -258,18 +258,19 @@ pub fn visit_native_bytes(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+fn resolve_locale(category: &str, mut lookup: impl FnMut(&str) -> Option<String>) -> String {
+    ["LC_ALL", category, "LANG"]
+        .into_iter()
+        .find_map(|name| lookup(name).filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "C".to_owned())
 }
 
 /// The LC_CTYPE locale selected at process startup, following POSIX
 /// precedence exactly: nonempty LC_ALL, then LC_CTYPE, then LANG, then C.
+/// Reads `std::env::var` as the native host-process startup default fallback.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn initial_ctype_locale() -> String {
-    non_empty_env("LC_ALL")
-        .or_else(|| non_empty_env("LC_CTYPE"))
-        .or_else(|| non_empty_env("LANG"))
-        .unwrap_or_else(|| "C".to_owned())
+    resolve_locale("LC_CTYPE", |name| std::env::var(name).ok())
 }
 
 /// Browser and Android sessions use the portable runtime's native
@@ -281,12 +282,10 @@ pub fn initial_ctype_locale() -> String {
 
 /// The LC_COLLATE locale selected at process startup, following POSIX
 /// precedence exactly: nonempty LC_ALL, then LC_COLLATE, then LANG, then C.
+/// Reads `std::env::var` as the native host-process startup default fallback.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn initial_collate_locale() -> String {
-    non_empty_env("LC_ALL")
-        .or_else(|| non_empty_env("LC_COLLATE"))
-        .or_else(|| non_empty_env("LANG"))
-        .unwrap_or_else(|| "C".to_owned())
+    resolve_locale("LC_COLLATE", |name| std::env::var(name).ok())
 }
 
 /// Browser sessions have no host locale; mirroring the ctype contract, the
@@ -386,5 +385,19 @@ mod tests {
         assert_eq!(scollate_cmp_text("C", "A", "a"), Ordering::Less);
         assert_eq!(scollate_cmp_text("C", "NA", "NaN"), Ordering::Less);
         assert_eq!(scollate_cmp_text("POSIX", "a", "A"), Ordering::Greater);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn resolve_locale_obeys_posix_precedence() {
+        let lookup = |name: &str| match name {
+            "LC_ALL" => Some(String::new()),
+            "LC_CTYPE" => Some("en_US.UTF-8".to_owned()),
+            "LANG" => Some("C".to_owned()),
+            _ => None,
+        };
+        assert_eq!(super::resolve_locale("LC_CTYPE", lookup), "en_US.UTF-8");
+        assert_eq!(super::resolve_locale("LC_COLLATE", lookup), "C");
+        assert_eq!(super::resolve_locale("LC_CTYPE", |_| None), "C");
     }
 }

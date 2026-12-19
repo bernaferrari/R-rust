@@ -849,7 +849,7 @@ impl WorkerHandle {
     }
     /// Enqueue without ever blocking; a full queue surfaces as
     /// [`RError::QueueFull`] at the caller.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err)] // returns std::sync::mpsc::TrySendError directly to preserve the failed command
     pub(crate) fn try_send(
         &self,
         command: SessionCommand,

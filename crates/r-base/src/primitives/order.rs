@@ -167,7 +167,7 @@ fn atomic_compare_elements(
         Some(RObject::String(vals)) => {
             let x = interner.string_text(*vals.get(a)?);
             let y = interner.string_text(*vals.get(b)?);
-            // GNU's ordering lattice resolves strings through Scollate —
+            // GNU's ordering rules resolve strings through Scollate —
             // unsigned byte order in the C/POSIX locale, the alphabetic
             // collation in UTF-8 locale families.
             Some(r_core::locale::scollate_cmp_bytes(
@@ -705,7 +705,7 @@ fn psort_indices(collate: &str, values: &mut [SortScalar], lo: isize, hi: isize,
     psort_indices(collate, values, z + 1, hi, &ind[this + 1..]);
 }
 
-/// GNU's psort(x, partial) internal entry — the quickselect lattice whose
+/// GNU's psort(x, partial) internal entry — the quickselect path whose
 /// requested one-based positions carry their final order statistic.
 pub fn psort_internal_primitive(
     heap: &mut Heap,
@@ -1122,7 +1122,7 @@ pub fn ordering_primitive(
     // into the ordering machinery below.
     if op == REV {
         let reversed = reverse_value(heap, interner, value)?;
-        // GNU's attribute lattice exactly — class and levels riding the
+        // GNU's attribute rules exactly — class and levels riding the
         // reversed output exactly as rev arranges, names and dimensional
         // attributes never copying.
         let mut result = reversed;
@@ -1131,10 +1131,8 @@ pub fn ordering_primitive(
             .map(|slot| slot.attrib)
             .unwrap_or(ValueId::NIL);
         let mut acursor = attrib;
-        for _ in 0..10_000 {
-            if acursor == ValueId::NIL {
-                break;
-            }
+        let mut aseen = std::collections::HashSet::new();
+        while acursor != ValueId::NIL && aseen.insert(acursor) {
             // Extract before mutation — the attrib walk borrows
             // immutably while copy_with_attrib mutates.
             let parts = match heap.object(acursor) {
@@ -1269,7 +1267,7 @@ pub fn ordering_primitive(
                             });
                         }
                     }
-                    // GNU's attribute lattice exactly — class and levels
+                    // GNU's attribute rules exactly — class and levels
                     // riding the ordered output exactly as sort and rev
                     // arrange, names and dimensional attributes never copying.
                     let result = heap.alloc(RObject::$variant(out));
@@ -1279,10 +1277,8 @@ pub fn ordering_primitive(
                         .map(|slot| slot.attrib)
                         .unwrap_or(ValueId::NIL);
                     let mut acursor = attrib;
-                    for _ in 0..10_000 {
-                        if acursor == ValueId::NIL {
-                            break;
-                        }
+                    let mut aseen = std::collections::HashSet::new();
+                    while acursor != ValueId::NIL && aseen.insert(acursor) {
                         // Extract before mutation — the attrib walk borrows
                         // immutably while copy_with_attrib mutates.
                         let parts = match heap.object(acursor) {
@@ -1487,7 +1483,7 @@ pub fn ifelse_primitive(
         }
         return Ok(heap.alloc(RObject::String(out)));
     }
-    // GNU's type lattice: the result takes the common type of the branches
+    // GNU's type hierarchy: the result takes the common type of the branches
     // — logical+logical stays logical, integer mixtures stay integer, any
     // real input widens to double exactly as the coercion hierarchy.
     let rank = |v: ValueId| -> u32 {
@@ -1500,7 +1496,7 @@ pub fn ifelse_primitive(
     };
     let result_rank = rank(operands[1]).max(rank(operands[2]));
     // Complex branches select elementwise exactly as the numeric path —
-    // the lattice's summit the coercion arranges.
+    // the highest rank in the coercion hierarchy.
     if result_rank == 3 {
         let as_complex = |heap: &Heap, v: ValueId| -> Vec<r_core::object::RComplex> {
             match heap.object(v) {
@@ -1837,7 +1833,7 @@ pub fn compare_keys(collate: &str, a: &OrderKey, b: &OrderKey) -> std::cmp::Orde
     use std::cmp::Ordering;
     match (a, b) {
         (OrderKey::Real(x), OrderKey::Real(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
-        // GNU's ordering lattice resolves strings through Scollate.
+        // GNU's ordering rules resolve strings through Scollate.
         (OrderKey::Text(x), OrderKey::Text(y)) => r_core::locale::scollate_cmp_text(collate, x, y),
         _ => Ordering::Equal,
     }
@@ -1966,7 +1962,7 @@ pub fn rank_primitive(
         .copied()
         .ok_or(EvalError::TypeError("rank requires an argument"))?;
     let keys = order_keys(heap, interner, x);
-    // GNU's na.last lattice exactly: the string "keep" alone keeps
+    // GNU's na.last rules exactly: the string "keep" alone keeps
     // missing entries as NA in place; logical NA removes them outright;
     // TRUE sorts them last and FALSE first.
     #[derive(PartialEq)]
@@ -2046,7 +2042,7 @@ pub fn rank_primitive(
 
     // Missing entries: sequential positions at the edge they sort toward,
     // in original order exactly as GNU — never tie-averaged — while the
-    // keep lattice leaves them missing in place.
+    // "keep" option leaves them missing in place.
     if na_last == NaLast::First || na_last == NaLast::Last {
         let mut next = if na_last == NaLast::First {
             1.0
@@ -2306,7 +2302,7 @@ pub(super) fn is_unsorted_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU sortedness across the atomic lattice: numeric, character,
+    // GNU sortedness across the atomic types: numeric, character,
     // complex (real then imaginary), and raw each order by their
     // own keys; NA participation makes the result NA unless na.rm
     // drops it; strictly counts equality as unsorted.
@@ -2314,10 +2310,8 @@ pub(super) fn is_unsorted_builtin(
     let mut na_rm = false;
     let mut strictly = false;
     let mut cursor = args;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    let mut seen = std::collections::HashSet::new();
+    while cursor != ValueId::NIL && seen.insert(cursor) {
         let (car, tag, next) = match heap.object(cursor) {
             Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
             _ => break,

@@ -467,7 +467,7 @@ pub fn data_primitive(
     let mut loaded: Vec<r_core::intern::InternedStr> = Vec::new();
     for name in &names {
         // Installed packages expose lazydata through the namespace metadata
-        // environment exactly as attachNamespace's dimpenv lattice arranges.
+        // environment exactly as attachNamespace's dimpenv mechanism arranges.
         // Promise bindings force through the same hidden database fetch used
         // by ordinary package objects; the baked datasets catalog remains the
         // fallback for the base distribution's converted assets.
@@ -733,7 +733,7 @@ pub fn sniff_decompress(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// GNU's transparent compression arrangement exactly — content opening
 /// with a recognized compression magic decompresses through the text
-/// lattice regardless of whether the connection flavor requested it,
+/// path regardless of whether the connection flavor requested it,
 /// plain bytes passing through untouched exactly as the connection layer
 /// arranges.
 pub fn decompress_transparent(bytes: Vec<u8>) -> Vec<u8> {
@@ -994,7 +994,7 @@ pub fn save_rds_primitive(
         &gnu_prim_name,
         hook,
     )?;
-    // GNU's connection lattice exactly — a connection target writes the
+    // GNU's connection path exactly — a connection target writes the
     // raw frame, compression already arranged (or not) by the connection
     // itself, so the compress argument never applies.
     let Some(path) = path else {
@@ -1349,7 +1349,7 @@ fn gnu_prim_lookup(name: &str) -> Option<PrimitiveId> {
     primitive_id_for_name(name)
 }
 
-/// Map serialize's ascii/xdr lattice to the wire format exactly as
+/// Map serialize's ascii/xdr flags to the wire format exactly as
 /// GNU's type dispatch arranges: ascii TRUE decimal, NA hexadecimal,
 /// FALSE selecting xdr or native binary by the xdr flag.
 fn gnu_wire_format(ascii: Option<bool>, xdr: bool) -> WireFormatChoice {
@@ -1410,7 +1410,7 @@ pub fn serialize_primitive(
         }
     }
     // ascii — FALSE the binary default, TRUE the decimal ASCII stream,
-    // NA the hexadecimal ASCII stream exactly as GNU's lattice arranges.
+    // NA the hexadecimal ASCII stream exactly as GNU's format arranges.
     let ascii = force_arg(heap, interner, ascii_expr, caller_env)?;
     let ascii = coerce_logical_scalar(heap, ascii)?;
     // xdr — the binary encoding selector exactly as GNU arranges:
@@ -1467,7 +1467,7 @@ pub fn serialize_primitive(
     }
     connection_write(heap, interner, connection, &bytes).map_err(RSignal::from)?;
     // GNU returns R_NilValue through the ordinary internal-primitive
-    // visibility lattice — serialize(x, connection) auto-prints NULL.
+    // visibility rules — serialize(x, connection) auto-prints NULL.
     heap.eval.visible = true;
     Ok(ValueId::NIL)
 }
@@ -1596,7 +1596,7 @@ pub(super) fn dput_builtin(
         // every terminal write arranges.
         heap.emit(&payload);
     } else {
-        // GNU's wasopen lattice exactly as do_dput arranges: a closed
+        // GNU's wasopen logic exactly as do_dput arranges: a closed
         // connection opens in write mode for the write and closes again
         // afterward, while an already-open connection keeps its state.
         let was_open = crate::primitives::connections::with_conn(heap, file, |state| state.open)

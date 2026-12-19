@@ -1,5 +1,5 @@
 //! QR decomposition and SVD kernels exactly as GNU's LINPACK dqrdc2 and
-//! LAPACK GEQP3 arrange them — the packed reflector lattice, column
+//! LAPACK GEQP3 arrange them — the packed reflector layout, column
 //! pivoting, reflector application and triangular coefficient solve, plus
 //! the faer-backed singular value decomposition.
 
@@ -102,7 +102,7 @@ pub(crate) fn dnrm2(x: &[f64]) -> f64 {
 
 // --- dqrdc2: LINPACK QR with limited column pivoting ---
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // parameter list mirrors LINPACK dqrdc2 signature
 pub(crate) fn dqrdc2_impl(
     x: &mut [f64],
     ldx: usize,
@@ -302,7 +302,7 @@ fn znrm2(x: &[c64]) -> f64 {
 
 /// Column-pivoted Householder QR exactly as LAPACK's unblocked GEQP3
 /// arranges: earliest-largest tail-norm pivoting, reflectors packed below
-/// the diagonal with the tau lattice riding qraux.
+/// the diagonal with the tau values stored in qraux.
 fn geqp3(a: &mut [c64], m: usize, p: usize) -> (Vec<c64>, Vec<i32>) {
     let rank = m.min(p);
     let mut pivot: Vec<i32> = (1..=p as i32).collect();
@@ -643,7 +643,7 @@ fn lapack_apply(packed: &[c64], m: usize, aux: &[c64], b: &mut [c64], trans: boo
 }
 
 /// Upper-triangular backsolve over the packed R exactly as dqrcf's solve
-/// arranges — real LINPACK lattice, b holding qty on entry.
+/// arranges — real LINPACK path, b holding qty on entry.
 pub(crate) fn linpack_backsolve(
     packed: &[f64],
     n: usize,
@@ -806,7 +806,7 @@ impl LinpackQr<'_> {
 }
 
 /// Vector-valued result of GNU's registered `Cdqrls` routine. Layouts are
-/// column-major exactly as the Fortran dqrls lattice arranges; coefficients
+/// column-major exactly as Fortran dqrls arranges; coefficients
 /// remain in pivoted order here because lm.fit performs the user-facing
 /// inverse permutation at R level.
 #[derive(Debug, Clone)]
@@ -1021,7 +1021,7 @@ pub fn qr_apply_primitive(
     };
 
     if !lapack && !packed_complex {
-        // LINPACK real lattice.
+        // LINPACK real path.
         let packed: Vec<f64> = match heap.object(packed_v) {
             Some(RObject::Real(v)) => v.clone(),
             _ => return Err(matrix_arg_err()),
@@ -1062,7 +1062,7 @@ pub fn qr_apply_primitive(
         return finish_qr_rhs(heap, interner, out_id, y, &mode, out_cols, ny, m);
     }
 
-    // LAPACK / complex lattice over c64.
+    // LAPACK / complex path over c64.
     let packed: Vec<c64> = match heap.object(packed_v) {
         Some(RObject::Complex(v)) => v.iter().map(|z| c(*z)).collect(),
         Some(RObject::Real(v)) => v.iter().map(|e| c64::new(*e, 0.0)).collect(),
@@ -1115,9 +1115,9 @@ pub fn qr_apply_primitive(
     finish_qr_rhs(heap, interner, out_id, y, &mode, out_cols, ny, m)
 }
 
-/// RHS shape restoration exactly as GNU's qy lattice arranges — matrix
+/// RHS shape restoration matching GNU's qy behavior — matrix
 /// inputs keep dims and dimnames, vectors keep names.
-#[allow(clippy::too_many_arguments)] // the qy lattice restoration context exactly as GNU passes it
+#[allow(clippy::too_many_arguments)] // the qy restoration context exactly as GNU passes it
 fn finish_qr_rhs(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1364,7 +1364,7 @@ mod tests {
     use super::*;
 
     /// dqrdc2 rank detection exactly as LINPACK arranges — rank-deficient
-    /// columns pivot right and Q'x triangularizes, the LAPACK lattice
+    /// columns pivot right and Q'x triangularizes, the LAPACK path
     /// reconstructing X through pivot inversion.
     #[test]
     fn qr_kernels_reconstruct_and_rank() {
@@ -1385,7 +1385,7 @@ mod tests {
         );
         assert_eq!(rank, 2);
         // Reconstruct: Q*R approximates X[, pivot] through the reflector
-        // application lattice.
+        // application helper.
         let mut e = vec![0.0; n];
         for col in 0..2 {
             // R column

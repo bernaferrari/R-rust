@@ -16,7 +16,7 @@ use r_core::prim::{copy_with_attrib, eval_args, logical_or_na, named_list, vecto
 
 use crate::qr::{admit_alloc, dims_of, dqrdc2_impl, linpack_apply, linpack_backsolve, stamp_dim};
 
-/// Error admissions for the raw dqrls lattice.
+/// Error admissions for the raw dqrls routine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DqrlsError {
     /// The extents do not agree with the column-major input lengths.
@@ -137,7 +137,7 @@ pub fn dqrls(
     })
 }
 
-/// Error admissions for GNU `lm.fit` assembly over the dqrls lattice.
+/// Error admissions for GNU `lm.fit` assembly over dqrls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LmFitError {
     InvalidDimensions,
@@ -165,7 +165,7 @@ pub struct LmFitCore {
 
 /// Assemble GNU `lm.fit(x, y, tol=tol, singular.ok=...)`'s numerical outputs
 /// over column-major inputs. Names, dimnames, offsets, `assign`, weights, and
-/// object attributes belong to the R-level wrapper lattice; this function is
+/// object attributes belong to the R-level wrapper layer; this function is
 /// deliberately the exact numerical core those wrappers can wire to.
 pub fn lm_fit_core(
     x: &[f64],
@@ -212,7 +212,7 @@ pub fn lm_fit_core(
 
     // GNU computes fitted.values as y - residuals after dqrls. This is not
     // bitwise interchangeable with forming xb independently, so keep the
-    // subtraction lattice exactly.
+    // subtraction order exactly.
     let mut fitted_values = vec![0.0f64; n * ny];
     for i in 0..n * ny {
         fitted_values[i] = y[i] - z.residuals[i];

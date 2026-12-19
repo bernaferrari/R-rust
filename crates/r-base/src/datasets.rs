@@ -18,8 +18,8 @@ fn dataset_frame(index: usize) -> Option<Vec<u8>> {
 }
 
 /// Load one dataset by name from its packed record. Absent names
-/// and corrupt records both answer None; the caller distinguishes with
-/// the inventory exactly as GNU's lazyLoad error discipline does.
+/// and corrupt records both return None; the caller distinguishes with
+/// the inventory, matching GNU's lazyLoad error handling.
 pub fn load_dataset(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -92,10 +92,9 @@ mod tests {
     /// T_CHAR meta bits now decode as encoding marks, so no legacy asset
     /// may carry them set. Legacy assets uniformly carry 0x40 (the
     /// canonical writer's presentation bit, unrelated to encoding), whose
-    /// low bits are clear — the mark decode arranges the legacy zero
-    /// exactly as the unmarked assumption reads. A violation here means
-    /// the legacy writer used the low bits and the decode arrangement
-    /// must distinguish rather than reinterpret.
+    /// low bits are clear — decoding treats the legacy zero as unmarked.
+    /// A violation here means the legacy writer used the low bits and
+    /// decoding must distinguish them rather than reinterpret them.
     #[test]
     fn legacy_assets_keep_mark_bits_clear() {
         let mut violations = Vec::new();
@@ -109,8 +108,8 @@ mod tests {
                     // The migration's exact invariant — low-bit metadata
                     // on non-ASCII content would reinterpret as encoding
                     // marks; legacy noise on pure-ASCII content normalizes
-                    // away inside the interner exactly as the encoding-
-                    // neutral arrangement reads, so it never collides.
+                    // away inside the interner as encoding-neutral text,
+                    // so it never collides.
                     let bad: Vec<(u32, u32)> = hits
                         .iter()
                         .filter(|(_, _, data)| data.iter().any(|b| *b >= 0x80))

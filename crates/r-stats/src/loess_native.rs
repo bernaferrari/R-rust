@@ -132,7 +132,7 @@ pub struct RawOutput {
     pub delta2: Option<f64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors GNU loessc.c raw entrypoint signature
 pub fn raw(
     y: &[f64],
     x: &[f64],
@@ -272,7 +272,7 @@ fn queries_from_column_major(xeval: &[f64], m: usize, d: usize) -> Vec<Vec<f64>>
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors GNU loessc.c dfit entrypoint signature
 pub fn dfit(
     y: &[f64],
     x: &[f64],
@@ -289,7 +289,7 @@ pub fn dfit(
     loessf::direct_fit_rows_multi(x, n, d, y, &weights, span, degree, &queries).0
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors GNU loessc.c dfitse entrypoint signature
 pub fn dfitse(
     y: &[f64],
     x: &[f64],
@@ -316,7 +316,6 @@ pub fn dfitse(
     (fit, flatten_rows(&rows, n))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn ifit(
     parameter: &[i32],
     a: &[i32],
@@ -348,7 +347,7 @@ pub fn ifit(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors GNU loessc.c ise entrypoint signature
 pub fn ise(
     y: &[f64],
     x: &[f64],

@@ -32,10 +32,9 @@ type c_int = i32;
 fn ISNAN(x: f64) -> bool {
     x.is_nan()
 }
-#[allow(dead_code)]
 const NA_REAL: f64 = f64::NAN;
 
-/// The checked dimension lattice exactly as starma.c's packed indexing
+/// The checked dimension layout matching starma.c's packed indexing
 /// arranges — every derived size computed in i64 with an i32 bound per
 /// the Fortran indexing, plus the combined byte count of every model
 /// buffer for the session memory budget. One authoritative computation
@@ -77,7 +76,7 @@ pub fn compute_dims(
         size(i64::from(mp) + i64::from(mq) + i64::from(msp) + i64::from(msq) + i64::from(m))?;
     let reg_len = size(i64::from(n) * i64::from(m) + 1)?;
     // The combined allocation exactly as the model arranges — three r
-    // buffers, five np, one nrbar, three n, the regression lattice and
+    // buffers, five np, one nrbar, three n, the regression matrix and
     // the parameter vector, each .max(1) as the allocation arranges.
     let words = (3 * r as i64)
         + (5 * np as i64)

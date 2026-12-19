@@ -2,6 +2,7 @@
 //! optimize.c drives it — method 1 line search, secant or analytic
 //! Hessian, finite differences mirroring the original arithmetic.
 
+// Dennis-Schnabel uncmin port preserves reference signatures and indexed loops verbatim.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use r_core::eval::RSignal;
@@ -1032,7 +1033,7 @@ pub fn nlm_fit<O: Objective>(
         let mut step_iretcd;
         loop {
             itncnt += 1;
-            // the secant lattice maintains the Cholesky factor directly —
+            // the secant branch maintains the Cholesky factor directly —
             // chlhsn re-factoring only the analytic-Hessian arrangement.
             let mut do_chlhsn = iexp == 0;
             loop {

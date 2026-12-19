@@ -1,11 +1,3 @@
-#![allow(
-    clippy::self_assignment,
-    clippy::never_loop,
-    clippy::redundant_closure_call,
-    clippy::needless_late_init
-)]
-#![allow(clippy::comparison_chain)]
-#![allow(clippy::manual_memcpy, clippy::comparison_to_empty)]
 // Fortran subroutine signatures and strided index arithmetic are kept
 // exactly as the reference port arranges them — iterator rewrites would
 // obscure the translation and risk altering empty-range and bounds

@@ -127,7 +127,7 @@ pub fn native(
             }
         }
 
-        // tmp = Z %*% scale through the optimized faer BLAS lattice.
+        // tmp = Z %*% scale through the optimized faer BLAS routine.
         let z_ref = MatRef::from_column_major_slice(&z, p, p);
         let mut a = vec![0.0; psqr];
         {

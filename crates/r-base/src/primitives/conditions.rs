@@ -265,7 +265,7 @@ pub fn signal_warning_with_call(
     )
 }
 
-/// The newline-flagged variant exactly as GNU's two-level lattice arranges —
+/// The newline-flagged variant exactly as GNU's two-level scheme arranges —
 /// mathlib warnings carry the trailing newline inside the condition while
 /// R-level warning() messages never do.
 pub fn signal_warning_conditional_newline(
@@ -318,7 +318,7 @@ enum WarningCall {
 }
 
 /// warning()'s complete default-action controls exactly as GNU's
-/// call./immediate./noBreaks. lattice arranges. Internally generated
+/// call./immediate./noBreaks. controls arrange. Internally generated
 /// warnings use immediate.=FALSE and call.=TRUE; the R-level primitive
 /// passes the user's flags through this one default-action funnel.
 #[derive(Clone, Copy)]
@@ -690,7 +690,7 @@ pub fn fire_calling_handlers(
     fire_calling_handlers_nl(heap, interner, class, text, caller_env, false)
 }
 
-/// The newline-flagged variant exactly as the two-level lattice arranges.
+/// The newline-flagged variant exactly as the two-level scheme arranges.
 pub fn fire_calling_handlers_nl(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -733,7 +733,7 @@ pub fn fire_calling_handlers_classes(
     fire_calling_handlers_classes_nl(heap, interner, classes, text, caller_env, false)
 }
 
-/// The newline-flagged classes arrangement exactly as the two-level lattice.
+/// The newline-flagged classes arrangement exactly as the two-level scheme.
 pub fn fire_calling_handlers_classes_nl(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -791,14 +791,12 @@ fn unpack_brace_or_expr(
         Some(RObject::Language { car, cdr, .. }) if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "{") =>
         {
             let mut cursor = *cdr;
-            for _ in 0..100_000 {
+            let mut seen = std::collections::HashSet::new();
+            while cursor != ValueId::NIL && seen.insert(cursor) {
                 let Some((car, next, _)) = pairlist_parts(heap, cursor) else {
                     break;
                 };
                 out.push((None, car));
-                if next == ValueId::NIL {
-                    break;
-                }
                 cursor = next;
             }
         }
@@ -923,7 +921,7 @@ pub fn stopifnot_primitive(
     // own frame, so a warning raised mid-item attributes `In stopifnot(...)`
     // exactly as the oracle arranges. The native fast path synthesizes that
     // frame for the item evaluation extent — deeper closures still answer
-    // first through the reverse context scan, matching GNU's lattice where
+    // first through the reverse context scan, matching GNU's behavior where
     // stopifnot is only the innermost *enclosing* frame.
     let call = heap.eval.primitive_call;
     let item_count = items.len();
@@ -996,7 +994,7 @@ pub fn stopifnot_primitive(
         } else {
             // GNU's all.equal arrangement exactly — a failing all.equal*
             // call with two positional arguments answers the structured
-            // breakdown exactly as the R lattice's sprintf arranges: the
+            // breakdown exactly as the R code's sprintf arranges: the
             // deparsed operands around the abbreviated difference report,
             // three components and the truncation marker exactly as
             // abbrev arranges.
@@ -1015,12 +1013,13 @@ pub fn stopifnot_primitive(
                     return None;
                 }
                 // Positional arrangement exactly — named entries drop
-                // before the length test exactly as the R lattice's
+                // before the length test exactly as the R code's
                 // nzchar filtering arranges.
                 let mut positional: Vec<ValueId> = Vec::new();
                 let mut cursor = *cdr;
                 let mut had_names = false;
-                for _ in 0..100_000 {
+                let mut seen = std::collections::HashSet::new();
+                while cursor != ValueId::NIL && seen.insert(cursor) {
                     let Some((car, next, tag)) = pairlist_parts(heap, cursor) else {
                         break;
                     };
@@ -1029,9 +1028,6 @@ pub fn stopifnot_primitive(
                         positional.push(car);
                     } else {
                         had_names = true;
-                    }
-                    if next == ValueId::NIL {
-                        break;
                     }
                     cursor = next;
                 }
@@ -1043,7 +1039,7 @@ pub fn stopifnot_primitive(
                     return None;
                 }
                 // The difference report abbreviates through head-three
-                // exactly as the R lattice arranges.
+                // exactly as the R code arranges.
                 let diffs: Vec<String> = match heap.object(v) {
                     Some(RObject::String(entries)) => entries
                         .iter()

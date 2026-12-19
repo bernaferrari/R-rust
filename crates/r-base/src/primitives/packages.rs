@@ -285,7 +285,7 @@ pub(super) fn package_not_found_condition(
 }
 
 /// Copy the exported namespace bindings into one fresh attachment
-/// environment. Synthetic filesystem packages have no NAMESPACE lattice yet;
+/// environment. Synthetic filesystem packages have no NAMESPACE file yet;
 /// their documented transitional export surface remains every namespace
 /// binding. Baked packages use only the exports indirection, resolving values
 /// through the provider namespace chain so re-exports preserve GNU identity.
@@ -531,7 +531,7 @@ fn attached_package_names(
 
 /// .Internal(rportLoadNamespace(package)) — load without attaching. The
 /// base closure surrounding this internal supplies GNU's user-visible
-/// function shape while this operation supplies the identity/caching lattice.
+/// function shape while this operation supplies the identity/caching logic.
 pub fn rport_loadnamespace_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -617,7 +617,7 @@ pub fn rport_loadednamespaces_primitive(
         }
     }
     // GNU's registry enumeration is deterministic rather than insertion
-    // ordered. Preserve the observed base-package lattice exactly, with
+    // ordered. Preserve the observed base-package order exactly, with
     // foreign dynamically loaded packages ahead of base in registration
     // order.
     fn registry_rank(name: &str) -> usize {
@@ -837,7 +837,7 @@ fn srcref_line_span(heap: &Heap, srcref: ValueId) -> Option<(usize, usize)> {
     }
 }
 
-/// GNU's source() deparse-echo lattice exactly — the expression deparsed
+/// GNU's source() deparse-echo behavior exactly — the expression deparsed
 /// as a length-one expression vector so the outer expression() frame
 /// shapes the width-break indentation, the frame itself stripped by
 /// character position exactly as substr(dep, 12L, 1e6L) arranges, the
@@ -888,7 +888,7 @@ fn emit_echo_text(heap: &mut Heap, config: &EchoConfig<'_>, prefixed: &str, nd: 
     }
     heap.emit(&shown);
     if do_trunc {
-        // GNU's oddsd lattice exactly — an odd delimiter count inside the
+        // GNU's oddsd rule exactly — an odd delimiter count inside the
         // truncated text closes the open string before the truncation
         // marker exactly as base::source arranges.
         let quotes = shown.chars().filter(|c| *c == '"').count();
@@ -999,10 +999,8 @@ fn echo_control_args(
     let mut control: u32 = r_core::print::SHOWATTRIBUTES;
     let mut max_deparse_length = 150usize;
     let mut cursor = args;
-    for _ in 0..10_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    let mut seen = std::collections::HashSet::new();
+    while cursor != ValueId::NIL && seen.insert(cursor) {
         let parts = match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
             _ => None,
@@ -1073,10 +1071,8 @@ pub fn source_primitive(
     let mut exprs_local: Option<ValueId> = None;
     {
         let mut cursor = args;
-        for _ in 0..10_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
+        let mut seen = std::collections::HashSet::new();
+        while cursor != ValueId::NIL && seen.insert(cursor) {
             let parts = match heap.object(cursor) {
                 Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
                 _ => None,
@@ -1164,7 +1160,7 @@ pub fn source_primitive(
         }
         let (width_cutoff, deparse_control, max_deparse_length) =
             echo_control_args(heap, interner, args, caller_env)?;
-        // GNU's envir lattice exactly — isTRUE(local) evaluating in the
+        // GNU's envir rule exactly — isTRUE(local) evaluating in the
         // caller, an environment in place, and every other shape in the
         // global environment exactly as base::source arranges.
         let target_env = match exprs_local {
@@ -1252,7 +1248,7 @@ pub fn source_primitive(
         .map_err(RSignal::from)?;
     let path = string_operand(heap, interner, file_val).unwrap_or_default();
     // GNU's local, chdir, prompt.echo, continue.echo, skip.echo, and
-    // keep.source lattice exactly as base::source arranges.
+    // keep.source options exactly as base::source arranges.
     let mut local_env: Option<ValueId> = None;
     let mut local_is_true = false;
     let mut local_is_false = false;
@@ -1264,10 +1260,8 @@ pub fn source_primitive(
     {
         let mut cursor = args;
         let mut pos_idx = 0usize;
-        for _ in 0..10_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
+        let mut seen = std::collections::HashSet::new();
+        while cursor != ValueId::NIL && seen.insert(cursor) {
             let parts = match heap.object(cursor) {
                 Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
                 _ => None,
@@ -1349,7 +1343,7 @@ pub fn source_primitive(
             }
         }
     }
-    if chdir && !heap.io.browser_files_enabled {
+    if chdir && !heap.io.browser_files_enabled && heap.io.path_policy.is_none() {
         system::require_host_process(heap)?;
     }
     let content = r_core::vfile::read_to_string(heap, &path)
@@ -1371,7 +1365,7 @@ pub fn source_primitive(
     // GNU reads file input as text lines: CR, LF and CRLF all terminate
     // source lines, and source(echo=TRUE) echoes those original lines when
     // keep.source retained them. Normalize the parser input to the same
-    // logical newline lattice before position collection.
+    // logical newline convention before position collection.
     let content = normalize_source_newlines(&content);
     let source_lines = source_line_vector(&content);
     roots.protect(target_env);
@@ -1435,18 +1429,36 @@ pub fn source_primitive(
     } else {
         None
     };
-    let previous_wd = if chdir && !heap.io.browser_files_enabled {
-        let prior = std::env::current_dir()
-            .map_err(|_| EvalError::TypeError("cannot determine working directory"))?;
-        if let Some(parent) = std::path::Path::new(&path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::env::set_current_dir(parent)
-                .map_err(|_| EvalError::TypeError("cannot change working directory"))?;
+    let (previous_policy_wd, previous_wd) = if chdir && !heap.io.browser_files_enabled {
+        if let Some(policy) = &mut heap.io.path_policy {
+            let previous = match std::path::Path::new(&path).parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => {
+                    let parent = parent
+                        .to_str()
+                        .ok_or(EvalError::TypeError("cannot change working directory"))?;
+                    Some(
+                        policy
+                            .set_working_directory(parent)
+                            .map_err(|_| EvalError::TypeError("cannot change working directory"))?,
+                    )
+                }
+                _ => None,
+            };
+            (previous, None)
+        } else {
+            system::require_host_process(heap)?;
+            let prior = std::env::current_dir()
+                .map_err(|_| EvalError::TypeError("cannot determine working directory"))?;
+            if let Some(parent) = std::path::Path::new(&path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::env::set_current_dir(parent)
+                    .map_err(|_| EvalError::TypeError("cannot change working directory"))?;
+            }
+            (None, Some(prior))
         }
-        Some(prior)
     } else {
-        None
+        (None, None)
     };
     let option_text = |heap: &Heap, interner: &mut SymbolInterner, name: &str, default: &str| {
         lookup_option(heap, interner, name)
@@ -1538,6 +1550,13 @@ pub fn source_primitive(
     })();
     if let Some(prior) = browser_wd {
         r_core::vfile::browser_setwd(heap, &prior)
+            .map_err(|_| EvalError::TypeError("cannot restore working directory"))?;
+    }
+    if let Some(prior) = previous_policy_wd
+        && let Some(policy) = &mut heap.io.path_policy
+    {
+        policy
+            .set_working_directory(&prior)
             .map_err(|_| EvalError::TypeError("cannot restore working directory"))?;
     }
     if let Some(prior) = previous_wd {

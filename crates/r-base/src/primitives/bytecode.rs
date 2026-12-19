@@ -8,8 +8,8 @@ use r_core::heap::disassemble_bytecode;
 /// `.Internal(bodyCode(x))` — GNU builtin.c do_bodyCode: the raw body slot
 /// of a closure. A compiled closure's body slot holds the BCODESXP object,
 /// which the pure world mirrors through the imported compiled-body
-/// association; every other closure answers the source body it executes.
-/// Non-closures answer NULL exactly as GNU's fallthrough arranges.
+/// association; every other closure returns the source body it executes.
+/// Non-closures return NULL, matching GNU's fallthrough.
 pub(super) fn body_code_internal(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -35,8 +35,8 @@ pub(super) fn body_code_internal(
 /// `.Internal(disassemble(code))` — GNU eval.c do_disassemble: the bytecode
 /// object decomposes into a three-element list — the `.Code` symbol, the
 /// integer opcode vector, and the constant list. Nested byte-code constants
-/// disassemble recursively; every other constant is deep-duplicated exactly
-/// as GNU's duplicate() arranges, so editing the disassembly can never
+/// disassemble recursively; every other constant is deep-duplicated as in
+/// GNU's duplicate(), so editing the disassembly can never
 /// reach the closure's own constants.
 pub(super) fn disassemble_internal(
     heap: &mut Heap,

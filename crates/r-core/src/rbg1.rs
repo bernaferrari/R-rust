@@ -339,27 +339,27 @@ impl FrameHeader {
 }
 
 /// The length of the first whole frame at the head of `bytes` — header and
-/// stored payload together — answering None when the bytes are truncated,
+/// stored payload together — returning None when the bytes are truncated,
 /// malformed or carry foreign magic. Trailing bytes past the first frame
-/// are not an error: streams concatenate frames exactly as GNU's
-/// serialization stream arranges.
+/// are not an error: streams concatenate frames as GNU's serialization
+/// stream does.
 pub fn frame_len(bytes: &[u8]) -> Option<usize> {
     FrameHeader::parse(bytes).map(|h| h.end)
 }
 
-/// Decode the framing header, answering the inflated payload. Compression
-/// is the container layer's job exactly as the canonical format arranges;
+/// Decode the framing header, returning the inflated payload. Compression
+/// is the container layer's job per the canonical format;
 /// gzip frames inflate here since baked containers store frames whole.
 /// Inflation streams through a hard cap one past the declared plain length
 /// — the declared length sizes nothing by itself, the exact-length check
 /// validates the content, and reading the stream to its end validates the
-/// gzip CRC exactly as flate2 arranges.
+/// gzip CRC via flate2.
 fn decode_frame_payload(bytes: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
     let header = FrameHeader::parse(bytes)?;
     let stored = &bytes[HEADER_LEN..header.end];
     match header.method {
-        // Uncompressed payloads borrow straight from the frame — no copy
-        // for the common case exactly as the zero-copy reader arranges.
+        // Uncompressed payloads borrow straight from the frame — zero-copy
+        // for the common case.
         COMPRESS_NONE => Some(std::borrow::Cow::Borrowed(stored)),
         COMPRESS_GZIP => {
             use std::io::Read;
@@ -390,8 +390,8 @@ pub fn decode_rds(
 }
 
 /// Materialize one framed object graph with lazy-database persistent
-/// references resolved by the caller. The resolver is read-only exactly as
-/// the payload form arranges: callers preallocate environment placeholders
+/// references resolved by the caller. The resolver is read-only as required
+/// by the payload format: callers preallocate environment placeholders
 /// before decoding so reference resolution never reenters the heap.
 pub fn decode_rds_with_persistent_resolver(
     heap: &mut Heap,
@@ -659,8 +659,8 @@ fn decode_graph(
     }
 
     // Pass 2b: link references and fill vector element slots. Attributes
-    // attach to the slot edge exactly as the object model arranges — the
-    // wire's attrib reference is the head of the attribute pairlist chain.
+    // attach to the slot edge per the object model — the wire's attrib
+    // reference is the head of the attribute pairlist chain.
     for (idx, node) in nodes.iter().enumerate().skip(1) {
         let id = ids[idx];
         if node.meta & (1 << 4) != 0
@@ -803,9 +803,8 @@ fn decode_graph(
             }
             T_ENV => {
                 // The enclosure links now; the frame reconstructs in pass 2c
-                // once every pairlist cell is fully linked, exactly as the
-                // canonical reader arranges. The wire order is enclos,
-                // frame, attrib.
+                // once every pairlist cell is fully linked, matching the
+                // canonical reader. The wire order is enclos, frame, attrib.
                 let enclos = ids
                     .get(node.refs[0] as usize)
                     .copied()
@@ -907,7 +906,7 @@ fn decode_graph(
 }
 
 /// Decode the save-frame shape — bindings written as a tagged pairlist
-/// chain exactly as the writer frames them — answering name+object pairs
+/// chain as framed by the writer — returning name+object pairs
 /// in frame order.
 pub fn decode_save(
     heap: &mut Heap,
@@ -938,8 +937,8 @@ pub fn decode_save(
 // Encode
 // ---------------------------------------------------------------------------
 
-/// Writer index keys — objects, character content, and sentinels share the
-/// one index space exactly as the wire arranges. Character nodes key by
+/// Writer index keys — objects, character content, and sentinels share
+/// one index space on the wire. Character nodes key by
 /// their interned identity so shared strings dedupe exactly as the
 /// canonical format's CHAR sharing does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1117,9 +1116,9 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
             }
             Key::Char(text) => {
                 out.push(T_CHAR);
-                // GNU's gp encoding bits exactly — the CHARSXP mark rides
-                // the low two meta bits, unknown and NA content writing
-                // zero exactly as the legacy arrangement. ASCII content
+                // GNU's gp encoding bits — the CHARSXP mark rides
+                // the low two meta bits, with unknown and NA content writing
+                // zero for legacy compatibility. ASCII content
                 // never carries marks — the interner already normalized.
                 let bits = if self.interner.string_bytes(text) == b"\0NA" {
                     0u32
@@ -1313,8 +1312,8 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                             .find_map(|(name, env)| (*env == value).then(|| name.clone()))
                         {
                             // Package namespaces are session identities.
-                            // They cross the document by name exactly as
-                            // GNU's namespace-reference mechanism arranges,
+                            // They cross the document by name using GNU's
+                            // namespace-reference mechanism,
                             // so a decoded closure lands in the very same
                             // namespace environment rather than a hollow copy.
                             out.push(T_NAMESPACE);
@@ -1403,10 +1402,10 @@ pub fn encode_save(
     encode_rds(heap, interner, chain)
 }
 
-/// Legacy-asset metadata audit exactly as the format migration requires —
-/// walks the node records reporting every nonzero T_CHAR meta field, so
-/// the encoding-bit arrangement verifies no legacy writer used the low
-/// bits for obj/gp flags before they were assigned to encoding marks.
+/// Legacy-asset metadata audit required by the format migration —
+/// walks the node records reporting every nonzero T_CHAR meta field, to
+/// verify no legacy writer used the low bits for obj/gp flags before they
+/// were assigned to encoding marks.
 pub fn scan_nonzero_char_meta(bytes: &[u8]) -> Option<Vec<(u32, u32)>> {
     let payload = decode_frame_payload(bytes)?;
     if payload.len() < 4 {

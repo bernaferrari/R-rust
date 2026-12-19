@@ -150,7 +150,7 @@ impl PureSession {
     }
 
     /// The facade's EvalOutput shape — output transcript plus the typed
-    /// final value exactly as `eval_result_cancellable` answers it. The
+    /// final value, matching `eval_result_cancellable`. The
     /// pure world has no cancellation machinery yet; Ctrl-C during
     /// evaluation is the documented follow-up slice.
     pub fn eval_result(
@@ -257,10 +257,10 @@ impl PureSession {
     }
 
     /// The user-visible binding names of the global environment — the
-    /// completion pool exactly as the facade's enumeration answers it.
+    /// completion pool, matching the facade's enumeration.
     pub fn global_binding_names(&self) -> Vec<String> {
-        // Sorted exactly as the facade contract pins and GNU's ls()
-        // answers — frame order is insertion order, meaningless to
+        // Sorted as required by the facade contract and GNU's ls() —
+        // frame order is insertion order, meaningless to
         // the embedder snapshotting its workspace.
         let mut names: Vec<String> =
             crate::value::env::frame_symbols(&self.session.heap, self.session.global_env)
@@ -317,7 +317,7 @@ impl PureSession {
     }
 
     /// The result export budget — the typed snapshot's measured cost must
-    /// fit, else the evaluation answers an error exactly as the facade's
+    /// fit, else evaluation returns an error per the facade's
     /// admission check.
     pub fn set_result_limit(&mut self, max_bytes: Option<usize>) {
         self.result_limit = max_bytes;

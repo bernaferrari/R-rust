@@ -182,7 +182,7 @@ fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64, warnings: &mut Warning
 
 /// pnbeta2: pnbeta with o_x parameter (1 - x, for accuracy)
 /// Ported from pnbeta.c -- pnbeta2
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // parameter list mirrors R's nmath pnbeta2 signature
 pub(crate) fn pnbeta2_with_warnings(
     x: f64,
     o_x: f64,

@@ -26,9 +26,9 @@ pub fn apply_family(
     r_core::apply::lapply_form(heap, interner, args, caller_env, call)
 }
 
-/// GNU's factor-decode lattice exactly — factor-classed results simplify
-/// through their character labels exactly as unlist+as.vector arranges,
-/// the matrix assembly riding the decoded character vector rather than
+/// Matches GNU's factor decoding: factor-classed results simplify
+/// through their character labels as in unlist + as.vector,
+/// so matrix assembly uses the decoded character vector rather than
 /// the integer codes.
 fn factor_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     get_attrib(heap, interner, value, "class")
@@ -78,9 +78,9 @@ pub fn simplify_sapply(
     if results.is_empty() {
         return Ok(heap.alloc(RObject::List(results)));
     }
-    // Factor-classed results decode to their character labels before the
-    // homogeneous assembly exactly as GNU's unlist/as.vector lattice
-    // arranges — a factor never reaches the matrix as integer codes.
+    // Factor-classed results decode to their character labels before
+    // homogeneous assembly, matching GNU's unlist/as.vector behavior
+    // — a factor never reaches the matrix as integer codes.
     let all_factors = results.iter().all(|r| factor_classed(heap, interner, *r));
     let results = if all_factors {
         results
@@ -93,9 +93,9 @@ pub fn simplify_sapply(
     if results.is_empty() {
         return Ok(heap.alloc(RObject::List(results)));
     }
-    // GNU's uniform length-n assembly exactly: results sharing one atomic
-    // type and a length beyond one bind column-major into a matrix — the
-    // dim-of-slice answers arranging rows precisely as apply shapes them.
+    // GNU's uniform length-n assembly: results sharing one atomic
+    // type and a length beyond one bind column-major into a matrix — with
+    // the slice length as row count, matching apply().
     let lens: Vec<usize> = results
         .iter()
         .map(|r| vector_length(heap, *r).unwrap_or(0))
@@ -125,10 +125,9 @@ pub fn simplify_sapply(
             .iter()
             .all(|r| matches!(heap.object(*r), Some(RObject::List(vals)) if vals.len() == n));
         if all_list {
-            // GNU's list-matrix arrangement exactly — homogeneous list
+            // GNU's list-matrix layout — homogeneous list
             // results bind column-major into a matrix of mode list with
-            // the dim answering rows-by-count precisely as simplify2array
-            // arranges.
+            // dim set to rows-by-count, matching simplify2array.
             let mut flat: Vec<ValueId> = Vec::with_capacity(n * count);
             for r in &results {
                 if let Some(RObject::List(vals)) = heap.object(*r) {
@@ -240,8 +239,8 @@ pub fn simplify_sapply(
             // Character mixtures dominate — GNU coerces to character when
             // any result is character.
             (Some(Kind::String), _) | (_, Kind::String) => kind = Some(Kind::String),
-            // Complex dominates the numeric lattice exactly as GNU's type
-            // hierarchy arranges — logical, integer and real scalars lift
+            // Complex dominates numeric types per GNU's type hierarchy —
+            // logical, integer and real scalars lift
             // into complex with a zero imaginary part.
             (Some(Kind::Complex), _) | (_, Kind::Complex) => kind = Some(Kind::Complex),
             (Some(Kind::Logical), Kind::Integer) | (Some(Kind::Integer), Kind::Logical) => {
@@ -309,7 +308,7 @@ pub fn simplify_sapply(
                     Some(RObject::String(v)) => v[0],
                     // GNU's character-dominant simplification exactly —
                     // atomic scalar results coerce through the ordinary
-                    // as.character lattice rather than rejecting the
+                    // as.character conversion rather than rejecting the
                     // mixture. Missing atomic values become the character
                     // missing sentinel, not the literal text "NA".
                     Some(RObject::Logical(v)) => interner.intern_string(match v[0] {
@@ -420,7 +419,7 @@ pub fn apply_fun_to(
     }
 }
 
-/// Variadic application exactly as GNU's apply family arranges — the
+/// Variadic application matching GNU's apply family — the
 /// element riding first with every forwarded argument appended in order,
 /// tags preserved so named formals match.
 pub fn apply_fun_to_extra(
@@ -553,7 +552,7 @@ pub fn apply_fun_multi(
     Err(EvalError::NotCallable.into())
 }
 
-/// Filter(f, x) — keep the elements f answers TRUE for exactly as
+/// Filter(f, x) — keep the elements for which f returns TRUE, matching
 /// GNU: truthy length-one logicals decide, anything else drops.
 pub fn filter_primitive(
     heap: &mut Heap,
@@ -897,10 +896,8 @@ pub fn negation_body(
 ) -> ValueId {
     let mut nodes: Vec<(ValueId, ValueId)> = vec![(fun, ValueId::NIL)];
     let mut cursor = formals;
-    for _ in 0..10_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    let mut seen = std::collections::HashSet::new();
+    while cursor != ValueId::NIL && seen.insert(cursor) {
         let (tag, cdr) = match heap.object(cursor) {
             Some(RObject::Pairlist { tag, cdr, .. }) => (*tag, *cdr),
             _ => break,
@@ -1075,7 +1072,7 @@ pub(super) fn apply_builtin(
     roots.protect(fun);
     // GNU's object coercion exactly at the apply boundary: a
     // data.frame is dimensioned through its implicit row/column
-    // shape, then crosses as.matrix before the slicing lattice
+    // shape, then crosses as.matrix before slicing
     // reads dimensions. The input list self-evaluates inside the
     // coercion primitive, so the one-cell call carries the already
     // evaluated frame without re-reading a caller symbol.
@@ -1206,11 +1203,10 @@ pub(super) fn apply_builtin(
         roots.protect(applied);
         results.push(applied);
     }
-    // GNU's empty lattice exactly: a zero-length margin evaluates
-    // FUN once on the prototype empty slice — the NULL answer
-    // giving NULL, scalar typed answers giving the length-zero
-    // typed vector exactly as the X2FUN arrangement arranges;
-    // an all-NULL sweep answers NULL likewise.
+    // GNU's empty-margin case: a zero-length margin evaluates
+    // FUN once on the prototype empty slice — a NULL result yields
+    // NULL, scalar typed results yield the length-zero typed vector
+    // (matching X2FUN); an all-NULL sweep returns NULL likewise.
     if results.is_empty() {
         let proto = match heap.object(x) {
             Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
@@ -1305,10 +1301,9 @@ pub(super) fn ave_builtin(
         }
         cursor = next;
     }
-    // GNU's FUN lattice exactly — a non-default function applying
-    // per group through the call arrangement exactly as ave
-    // arranges, integer results preserving exactly as the
-    // replacement lattice arranges.
+    // GNU's FUN handling — a non-default function applies
+    // per group via call, matching ave(), and integer results are
+    // preserved by replacement.
     if fun_value != ValueId::NIL {
         let keys_for_fun: Vec<String> = (0..x_len)
             .map(|i| {
@@ -1339,8 +1334,8 @@ pub(super) fn ave_builtin(
                 .filter(|(_, k)| *k == key)
                 .map(|(i, _)| i)
                 .collect();
-            // The group vector reconstructs in x's own type exactly
-            // as the split arrangement arranges.
+            // The group vector reconstructs in x's own type, matching
+            // split().
             let group_vals: Vec<f64> = idxs
                 .iter()
                 .map(|i| values.get(*i).copied().unwrap_or(f64::NAN))
@@ -1352,7 +1347,7 @@ pub(super) fn ave_builtin(
             } else {
                 heap.alloc(RObject::Real(group_vals))
             };
-            // The nested call arrangement exactly — FUN applying
+            // Nested call dispatch — FUN applies
             // through eval's own dispatch exactly as a direct call.
             let arg_node = heap.alloc(RObject::Pairlist {
                 car: group_obj,
@@ -1367,9 +1362,9 @@ pub(super) fn ave_builtin(
             let applied = eval(heap, interner, call, caller_env)?;
             let applied = force_if_promise(heap, interner, applied)?;
             match heap.object(applied) {
-                // GNU's recycling lattice exactly — the FUN result
-                // projecting across the group through modular
-                // indexing exactly as the replacement arrangement.
+                // GNU's recycling rule — the FUN result projects
+                // across the group through modular indexing, matching
+                // replacement semantics.
                 Some(RObject::Integer(iv)) => {
                     let n = iv.len().max(1);
                     for (pos, i) in idxs.iter().enumerate() {

@@ -168,7 +168,7 @@ fn assemble(
     } else {
         order.iter().map(|&i| vectors[i].clone()).collect()
     };
-    // GNU's complex lattice exactly — one escaping imaginary part makes
+    // GNU's complex promotion rule — one escaping imaginary part makes
     // the whole answer complex.
     let is_complex = complex_input
         || sorted_values

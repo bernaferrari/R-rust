@@ -18,7 +18,7 @@ pub fn membership_primitive(
 /// GNU's bitwise element keys — NA_real_ and NaN are distinct bit
 /// patterns, the string sentinel is its own key, and every comparison is
 /// exact: this is what makes NA match NA in the table.
-/// GNU's match keys exactly — the numeric lattice coerces logical and
+/// GNU's match keys exactly — the numeric path coerces logical and
 /// integer keys into the real keyspace so mixed-type matching compares
 /// values, never storage types. NA keys unify across numeric types, NaN
 /// matches NaN, and negative zero canonicalizes onto positive zero.
@@ -138,7 +138,7 @@ pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
 }
 
 /// Coerce one atomic vector into match()'s character keyspace exactly as
-/// GNU's common-type lattice arranges when either side is character.
+/// GNU's common-type rule arranges when either side is character.
 fn character_match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
     let native = heap.io.native_encoding;
     let key = |text: String| format!("s:{text}");
@@ -282,7 +282,7 @@ pub fn match_primitive(
     if positional.len() < 2 {
         return Ok(heap.alloc(RObject::Integer(Vec::new())));
     }
-    // GNU's positional lattice exactly — nomatch and incomparables ride
+    // GNU's positional order exactly — nomatch and incomparables ride
     // the third and fourth positions when untagged exactly as the formals
     // arrange.
     if positional.len() > 2 && nomatch == r_core::object::NA_INTEGER {
@@ -473,7 +473,7 @@ pub fn unique_primitive(
     // GNU's unique.matrix/unique.array arrangement exactly as duplicated.R
     // arranges — unclassed dimmed input deduplicating along the first
     // margin, the surviving rows subset with drop = FALSE so dimensions
-    // and the dimnames lattice ride exactly as the matrix method arranges.
+    // and the dimnames ride exactly as the matrix method arranges.
     if get_attrib(heap, interner, value, "class").is_none()
         && let Some(dimv) = get_attrib(heap, interner, value, "dim")
     {
@@ -526,7 +526,7 @@ pub fn unique_primitive(
                             let mut result =
                                 copy_with_attrib(heap, interner, result, "dim", dim_obj)
                                     .unwrap_or(result);
-                            // GNU's dimnames lattice exactly as the
+                            // GNU's dimnames rules exactly as the
                             // drop = FALSE subset arranges — the first
                             // margin's names thinning to the survivors,
                             // the remaining margins riding untouched.
@@ -642,7 +642,7 @@ pub fn unique_primitive(
                 .filter(|&i| keep[i])
                 .map(|i| values[i].clone())
                 .collect();
-            // GNU's attribute lattice exactly — class and levels riding
+            // GNU's attribute rules exactly — class and levels riding
             // the deduplicated output exactly as unique arranges, names
             // and dimensional attributes never copying.
             let result = heap.alloc(RObject::$variant(out));
@@ -652,10 +652,8 @@ pub fn unique_primitive(
                 .map(|slot| slot.attrib)
                 .unwrap_or(ValueId::NIL);
             let mut acursor = attrib;
-            for _ in 0..10_000 {
-                if acursor == ValueId::NIL {
-                    break;
-                }
+            let mut aseen = std::collections::HashSet::new();
+            while acursor != ValueId::NIL && aseen.insert(acursor) {
                 // Extract before mutation — the attrib walk borrows
                 // immutably while copy_with_attrib mutates.
                 let parts = match heap.object(acursor) {
@@ -871,7 +869,7 @@ pub fn pmatch_primitive(
     Ok(heap.alloc(RObject::Integer(result)))
 }
 
-/// Set-op flavor — the four GNU operations share the element lattice.
+/// Set-op flavor — the four GNU operations share the element pipeline.
 pub enum SetOp {
     Union,
     Intersect,
@@ -1222,10 +1220,8 @@ pub fn matcharg_primitive(
                 && let Some(RObject::Closure { formals, .. }) = heap.object(closure).cloned()
             {
                 let mut cursor = formals;
-                for _ in 0..100_000 {
-                    if cursor == ValueId::NIL {
-                        break;
-                    }
+                let mut seen = std::collections::HashSet::new();
+                while cursor != ValueId::NIL && seen.insert(cursor) {
                     match heap.object(cursor) {
                         Some(RObject::Pairlist { car, cdr, tag }) => {
                             let tag_text = match heap.object(*tag) {
@@ -1360,7 +1356,7 @@ pub(super) fn duplicated_builtin(
         match tname.as_deref() {
             Some("fromLast") => from_last = logical_scalar(heap, v),
             Some("incomparables") => {
-                // FALSE is the empty incomparables lattice; every other
+                // FALSE is the empty incomparables case; every other
                 // atomic value participates through match() equality.
                 if !matches!(heap.object(v), Some(RObject::Logical(l)) if l.as_slice() == [0]) {
                     incomparables_value = Some(v);

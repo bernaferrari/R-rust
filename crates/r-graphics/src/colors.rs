@@ -755,9 +755,7 @@ pub fn rgb2hsv_primitive(
         let bs = slots[2]
             .and_then(|v| reals_of_value(heap, v).ok())
             .unwrap_or_default();
-        #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
-        for i in 0..rs.len() {
-            let r = rs[i];
+        for (i, &r) in rs.iter().enumerate() {
             let g = gs.get(i % gs.len().max(1)).copied().unwrap_or(0.0);
             let b = bs.get(i % bs.len().max(1)).copied().unwrap_or(0.0);
             triples.push((r / max_value, g / max_value, b / max_value));

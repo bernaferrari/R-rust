@@ -1,4 +1,4 @@
-//! `wasm-bindgen` session boundary over [`r_runtime::embed::RSession`] (M2).
+//! `wasm-bindgen` session boundary over [`r_runtime::embed::PureSession`] (M2).
 //!
 //! This crate is the browser/Node entry point to the R interpreter:
 //! [`WasmRSession`] exposes `eval` (display output), `is_input_complete`
@@ -47,7 +47,7 @@ use native_shim::JsError;
 
 /// A wasm-boundary R session.
 ///
-/// Thin wrapper around [`r_runtime::embed::RSession`]; one instance owns one isolated
+/// Thin wrapper around [`r_runtime::embed::PureSession`]; one instance owns one isolated
 /// interpreter (arena, environments, RNG, output capture). Create it on the
 /// JS side with `new WasmRSession()`.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]

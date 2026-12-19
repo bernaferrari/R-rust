@@ -16,7 +16,7 @@
 //! - `<-` / `=` / `<<-` with simple-symbol targets — the assignment half of
 //!   `x <- lapply(...)`, `x <- while(...)`. Replacement targets and quoted
 //!   string targets keep the opaque registry implementation: they carry
-//!   the desugar lattice's own temporaries and are rare in iterative code.
+//!   the desugar path's own temporaries and are rare in iterative code.
 //! - `tryCatch` / `withCallingHandlers` / `withRestarts` and
 //!   `eval` / `substitute` — evaluator-recursive bodies rather than
 //!   primitive-driven iteration. Their registrations, restart objects,
@@ -45,10 +45,6 @@ pub use conditions::{
 };
 use conditions::{invoke_handler, register_handlers};
 
-/// Defensive ceiling for chain walking — the same bound the evaluator's
-/// own pairlist walks use.
-const MAX_LIST_LENGTH: usize = 100_000;
-
 // ---------------------------------------------------------------------------
 // lapply
 // ---------------------------------------------------------------------------
@@ -57,7 +53,7 @@ const MAX_LIST_LENGTH: usize = 100_000;
 /// extraction arrangement exactly, replacing the registry port's eager
 /// explosion. The plan is fixed upfront because input values are immutable
 /// under copy-on-write: validating and measuring once, then extracting per
-/// element, produces exactly the values the eager lattice produced while
+/// element, produces exactly the values the eager path produced while
 /// keeping the not-yet-iterated tail out of memory entirely.
 enum ElementPlan {
     /// NULL or dangling input iterates zero times exactly as the
@@ -95,7 +91,7 @@ enum ElementPlan {
 
 impl ElementPlan {
     /// Validate the input and measure its iteration length — the exact
-    /// type lattice of the registry's `apply_sequence_elements`, upfront
+    /// type rules of the registry's `apply_sequence_elements`, upfront
     /// error included: non-vector inputs fail before any application runs,
     /// byte-identically to the eager arrangement.
     fn analyze(heap: &Heap, x: ValueId) -> Result<(ElementPlan, usize), RSignal> {
@@ -106,20 +102,23 @@ impl ElementPlan {
             let (formals, body) = (*formals, *body);
             let mut count = 0usize;
             let mut cursor = formals;
-            for _ in 0..MAX_LIST_LENGTH {
-                match heap.object(cursor) {
-                    Some(RObject::Pairlist { cdr, .. }) => {
-                        count += 1;
-                        if *cdr == ValueId::NIL {
-                            break;
-                        }
-                        cursor = *cdr;
-                    }
-                    _ => break,
+            let mut cycle = crate::prim::CycleGuard::new(cursor);
+            while let Some(RObject::Pairlist { cdr, .. }) = heap.object(cursor) {
+                count += 1;
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = *cdr;
+                if let Some(unique_len) = cycle.advance(cursor, |id| match heap.object(id) {
+                    Some(RObject::Pairlist { cdr, .. }) => Some(*cdr),
+                    _ => None,
+                }) {
+                    count = unique_len;
+                    break;
                 }
             }
             // The body rides as the final element exactly as the eager
-            // lattice's terminal push arranges.
+            // path's terminal push arranges.
             return Ok((
                 ElementPlan::ClosureFormals {
                     cursor: formals,
@@ -145,16 +144,23 @@ impl ElementPlan {
             Some(RObject::Pairlist { .. } | RObject::Language { .. }) => {
                 let mut count = 0usize;
                 let mut cursor = x;
-                for _ in 0..MAX_LIST_LENGTH {
-                    match heap.object(cursor) {
+                let mut cycle = crate::prim::CycleGuard::new(cursor);
+                while let Some(RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. }) =
+                    heap.object(cursor)
+                {
+                    count += 1;
+                    if *cdr == ValueId::NIL {
+                        break;
+                    }
+                    cursor = *cdr;
+                    if let Some(unique_len) = cycle.advance(cursor, |id| match heap.object(id) {
                         Some(RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. }) => {
-                            count += 1;
-                            if *cdr == ValueId::NIL {
-                                break;
-                            }
-                            cursor = *cdr;
+                            Some(*cdr)
                         }
-                        _ => break,
+                        _ => None,
+                    }) {
+                        count = unique_len;
+                        break;
                     }
                 }
                 Ok((
@@ -173,7 +179,7 @@ impl ElementPlan {
     }
 
     /// Extract the element at zero-based `index` — the exact value the
-    /// eager lattice would have produced for that position. Walk-driven
+    /// eager path would have produced for that position. Walk-driven
     /// plans advance their cursor, so callers must extract in index order.
     fn extract(&mut self, heap: &mut Heap, interner: &mut SymbolInterner, index: usize) -> ValueId {
         match self {
@@ -260,7 +266,7 @@ impl ElementPlan {
             } => {
                 if *remaining == 0 {
                     // Formals exhausted — the final element is the body
-                    // exactly as the eager lattice's terminal push arranges.
+                    // exactly as the eager path's terminal push arranges.
                     return *body;
                 }
                 let (car, next) = match heap.object(*cursor) {
@@ -271,7 +277,7 @@ impl ElementPlan {
                 *remaining -= 1;
                 // GNU's c(formals(x)) materialization exactly — the
                 // missing-default sentinel reads as the empty-name symbol
-                // once it leaves the pairlist lattice exactly as
+                // once it leaves the pairlist representation exactly as
                 // as.list.function arranges.
                 if car == ValueId::MISSING {
                     let empty_name = interner.intern_symbol("");
@@ -288,7 +294,7 @@ impl ElementPlan {
     }
 }
 
-/// GNU's iteration-names lattice exactly as the registry arranges it:
+/// GNU's iteration-names rules exactly as the registry arranges it:
 /// pairlist inputs contribute their tags (empty strings for untagged
 /// cells), vector inputs contribute their names attribute, and character
 /// inputs contribute their own values only when the use_char_values rule
@@ -305,23 +311,27 @@ fn iteration_names_impl(
     ) {
         let mut out = Vec::new();
         let mut cursor = x;
-        for _ in 0..MAX_LIST_LENGTH {
-            let (cdr, tag) = match heap.object(cursor) {
-                Some(RObject::Pairlist { cdr, tag, .. } | RObject::Language { cdr, tag, .. }) => {
-                    (*cdr, *tag)
-                }
-                _ => break,
-            };
-            match heap.object(tag) {
+        let mut cycle = crate::prim::CycleGuard::new(cursor);
+        while let Some(RObject::Pairlist { cdr, tag, .. } | RObject::Language { cdr, tag, .. }) =
+            heap.object(cursor)
+        {
+            match heap.object(*tag) {
                 Some(RObject::Symbol { name, .. }) => {
                     out.push(interner.symbol_name(*name).to_string());
                 }
                 _ => out.push(String::new()),
             }
-            if cdr == ValueId::NIL {
+            if *cdr == ValueId::NIL {
                 break;
             }
-            cursor = cdr;
+            cursor = *cdr;
+            if let Some(unique_len) = cycle.advance(cursor, |id| match heap.object(id) {
+                Some(RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. }) => Some(*cdr),
+                _ => None,
+            }) {
+                out.truncate(unique_len);
+                break;
+            }
         }
         if out.iter().all(String::is_empty) {
             out.clear();
@@ -398,17 +408,29 @@ pub fn local_form(
     roots.protect_all(&[args, caller_env]);
     let mut target: Option<ValueId> = None;
     let mut body_exprs: Vec<ValueId> = Vec::new();
+    let mut entries: Vec<(ValueId, bool)> = Vec::new();
     let mut cursor = args;
-    for _ in 0..100_000 {
-        let (car, tag, cdr) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tag_is_envir = if tag == ValueId::NIL {
+    let mut cycle = crate::prim::CycleGuard::new(cursor);
+    while let Some(RObject::Pairlist { car, tag, cdr }) = heap.object(cursor) {
+        let tag_is_envir = if *tag == ValueId::NIL {
             false
         } else {
-            matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "envir")
+            matches!(heap.object(*tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "envir")
         };
+        entries.push((*car, tag_is_envir));
+        if *cdr == ValueId::NIL {
+            break;
+        }
+        cursor = *cdr;
+        if let Some(unique_len) = cycle.advance(cursor, |id| match heap.object(id) {
+            Some(RObject::Pairlist { cdr, .. }) => Some(*cdr),
+            _ => None,
+        }) {
+            entries.truncate(unique_len);
+            break;
+        }
+    }
+    for (car, tag_is_envir) in entries {
         if tag_is_envir {
             let value = crate::eval::eval(heap, interner, car, caller_env)?;
             match heap.object(value) {
@@ -423,10 +445,6 @@ pub fn local_form(
         } else {
             body_exprs.push(car);
         }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
     }
     let target_env = match target {
         Some(env) => env,
@@ -869,7 +887,7 @@ fn lapply_extent(
 
 type TaggedEntries = Vec<(Option<String>, ValueId)>;
 
-/// Split GNU's condition-form argument lattice into the expression operand
+/// Split GNU's condition-form arguments into the expression operand
 /// and the handler entries. These primitives expose the same user-visible
 /// matching shape as GNU's closures: exact or unique partial `expr` names
 /// bind before positional matching, while unmatched named operands ride
@@ -891,7 +909,7 @@ fn split_condition_entries(
     let expr = entries[expr_index].1;
     let mut handlers = entries;
     handlers.remove(expr_index);
-    // GNU's list(...) names lattice exactly: when every handler is
+    // GNU's list(...) names rules exactly: when every handler is
     // positional the names object is NULL and the public error fires. A
     // mixture instead receives empty-string names; empty classes register
     // no handler and are silently inert.
@@ -909,7 +927,7 @@ fn split_condition_entries(
 }
 
 /// Collect a call's operands as (optional tag, unevaluated expression)
-/// entries — the exact raw lattice the condition forms consume. Every
+/// entries — the exact raw form the condition forms consume. Every
 /// ValueId in the result remains reachable through the operand pairlist;
 /// callers root that pairlist for the whole transparent extent.
 fn tagged_entries(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> TaggedEntries {
@@ -950,7 +968,7 @@ fn promise_args(heap: &mut Heap, values: &[(ValueId, ValueId)], env: ValueId) ->
 
 /// Apply a closure value to already-computed argument values exactly as
 /// the registry helper arranges. Restart handlers are closures in the
-/// current user-visible lattice; non-closures keep the same NotCallable
+/// current user-visible model; non-closures keep the same NotCallable
 /// answer rather than gaining a new dispatch path here.
 fn apply_closure_value(
     heap: &mut Heap,
@@ -1312,7 +1330,7 @@ fn with_restarts_extent(
 /// `eval(expr, envir, enclos)` — the evaluator-transparent port of the
 /// registry implementation. The evaluated expression already reaches this
 /// evaluator recursively; the port's only semantic-work beyond the registry
-/// lattice is rooting the evaluated operands and the data-mask frame so
+/// implementation is rooting the evaluated operands and the data-mask frame so
 /// loop safepoints inside that recursion cannot sweep them.
 pub fn eval_form(
     heap: &mut Heap,
@@ -1551,7 +1569,7 @@ fn eval_extent(
 }
 
 /// `substitute(expr, env)` — the evaluator-transparent port of the
-/// registry's matchArgs lattice and tree substitution. Only the env
+/// registry's matchArgs logic and tree substitution. Only the env
 /// operand evaluates; the expression itself remains unevaluated exactly
 /// as GNU. Rooted coverage protects the unevaluated actuals and the
 /// evaluated environment across that one evaluation window.
@@ -1593,10 +1611,9 @@ fn substitute_extent(
     }
     let mut actuals = Vec::new();
     let mut cursor = args;
-    for i in 0..MAX_LIST_LENGTH {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    let mut index = 0usize;
+    let mut cycle = crate::prim::CycleGuard::new(cursor);
+    while cursor != ValueId::NIL {
         let (car, tag, next) = match heap.object(cursor) {
             Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
             _ => break,
@@ -1608,9 +1625,20 @@ fn substitute_extent(
         actuals.push(Actual {
             car,
             tag: tag_name,
-            index: i,
+            index,
         });
+        index += 1;
+        if next == ValueId::NIL {
+            break;
+        }
         cursor = next;
+        if let Some(unique_len) = cycle.advance(cursor, |id| match heap.object(id) {
+            Some(RObject::Pairlist { cdr, .. }) => Some(*cdr),
+            _ => None,
+        }) {
+            actuals.truncate(unique_len);
+            break;
+        }
     }
     let formals = ["expr", "env"];
     let mut bound: [Option<ValueId>; 2] = [None, None];
@@ -1841,7 +1869,7 @@ fn substitute_in_tree(
 
 /// Whether the transparent assignment port applies to this call: exactly
 /// simple-symbol targets. Replacement targets (`x[i] <- v`, `x$name <- v`
-/// desugars) carry the registry's assign_replacement lattice temporaries
+/// desugars) carry the registry's assign_replacement temporaries
 /// and quoted-string targets are vanishingly rare in iterative code — both
 /// keep the conservative opaque dispatch, correct but vetoed.
 pub fn transparent_assign_target(heap: &Heap, args: ValueId) -> bool {
@@ -1854,7 +1882,7 @@ pub fn transparent_assign_target(heap: &Heap, args: ValueId) -> bool {
 }
 
 /// `<-` / `=` / `<<-` with a simple-symbol target — the evaluator-transparent
-/// port of the registry's `assign_form` simple-target lattice, byte-exact in
+/// port of the registry's `assign_form` simple-target path, byte-exact in
 /// every user-visible arrangement.
 ///
 /// The rooting analysis is the small end of the family: across the RHS
@@ -1862,7 +1890,7 @@ pub fn transparent_assign_target(heap: &Heap, args: ValueId) -> bool {
 /// frame's live temporaries are the operand pairlist (protected here), the
 /// caller environment (protected here), and the target symbol (a SymId —
 /// no heap object at all). Once the RHS returns, the value rides a scoped
-/// protect through the forcing and binding lattice: active-binding writes
+/// protect through the forcing and binding path: active-binding writes
 /// wrap it into the application promise the closure machinery roots, and
 /// no evaluation happens anywhere else before the define.
 pub fn assign_form(
@@ -1883,7 +1911,7 @@ pub fn assign_form(
         Some(RObject::Symbol { name, .. }) => *name,
         // The interception guard admits only symbol targets, so this arm
         // is unreachable in practice; the error text mirrors the registry
-        // lattice exactly either way.
+        // path exactly either way.
         _ => {
             return Err(EvalError::TypeError("assignment target must be a symbol").into());
         }
@@ -1939,13 +1967,13 @@ pub fn assign_form(
                             // The chain terminal exactly — the deepest
                             // environment before the empty sentinel.
                             let mut cursor = caller_env;
-                            for _ in 0..1000 {
-                                match crate::env::enclosure_of(heap, cursor) {
-                                    Some(next) if next != cursor && !next.is_sentinel() => {
-                                        cursor = next
-                                    }
-                                    _ => break,
+                            let mut cycle = crate::prim::CycleGuard::new(cursor);
+                            while let Some(next) = crate::env::enclosure_of(heap, cursor) {
+                                if next == cursor || next.is_sentinel() || cycle.step_is_cycle(next)
+                                {
+                                    break;
                                 }
+                                cursor = next;
                             }
                             cursor
                         }

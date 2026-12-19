@@ -143,7 +143,6 @@ pub(crate) fn pnorm_both(x: f64, i_tail: i32, log_p: bool) -> (f64, f64) {
     }
 
     /* Consider changing these : */
-    #[allow(unused_variables)]
     let eps = DBL_EPSILON * 0.5;
 
     /* i_tail in {0,1,2} =^= {lower, upper, both} */

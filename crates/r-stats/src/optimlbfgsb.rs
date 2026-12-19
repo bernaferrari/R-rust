@@ -1,18 +1,18 @@
 //! The L-BFGS-B driver exactly as GNU's src/appl/optim.c `lbfgsb` entry
-//! arranges — the reverse-communication task lattice over the ported
-//! kernel, the parscale/fnscale lattice and the bound-truncated central
+//! arranges — the reverse-communication task loop over the ported
+//! kernel, the parscale/fnscale scaling and the bound-truncated central
 //! differences of stats/src/optim.c's fmingr.
 
 use crate::lbfgsb::{LbfgsbState, lbfgsb, workspace_lengths};
 use std::os::raw::c_char;
 
 /// The callback surface exactly as optim.c's fminfn/fmingr arrange —
-/// parameters arrive in the user's unscaled lattice and raw unscaled
+/// parameters arrive in the user's unscaled coordinates and raw unscaled
 /// values return, the driver applying parscale/fnscale itself.
 pub trait OptimCallback {
     type Error;
     fn fn_value(&mut self, user_pars: &[f64]) -> Result<f64, Self::Error>;
-    /// Analytic gradient in the user's unscaled lattice, or None when the
+    /// Analytic gradient in the user's unscaled coordinates, or None when the
     /// caller supplied no gradient and numerical differences apply.
     fn gr_value(&mut self, user_pars: &[f64]) -> Result<Option<Vec<f64>>, Self::Error>;
 }
@@ -21,8 +21,8 @@ pub struct LbfgsbControl {
     pub parscale: Vec<f64>,
     pub fnscale: f64,
     pub ndeps: Vec<f64>,
-    /// Bounds in the user's unscaled lattice — non-finite entries mark
-    /// the unconstrained directions exactly as optim.c's nbd lattice.
+    /// Bounds in the user's unscaled coordinates — non-finite entries mark
+    /// the unconstrained directions exactly as optim.c's nbd codes.
     pub lower: Vec<f64>,
     pub upper: Vec<f64>,
     pub maxit: i32,
@@ -41,7 +41,7 @@ pub struct LbfgsbOutcome {
     pub message: String,
 }
 
-/// The typed error lattice exactly as the review arranges — validation
+/// The typed error enum — validation
 /// failures carry GNU's message verbatim, callback errors propagating
 /// untouched so a `stop()` inside the objective surfaces exactly as the
 /// user arranged it.
@@ -147,8 +147,8 @@ fn task_starts(task: &[c_char], prefix: &[u8]) -> bool {
 }
 
 /// The driver loop exactly as appl/optim.c's `lbfgsb` arranges — scaled
-/// internal lattice, FG evaluations through the callback, iter counted on
-/// NEW_X, convergence and message lattice verbatim.
+/// internal coordinates, FG evaluations through the callback, iter counted on
+/// NEW_X, convergence codes and messages verbatim.
 pub fn lbfgsb_fit<C: OptimCallback>(
     cb: &mut C,
     user_par: &[f64],
@@ -166,7 +166,7 @@ pub fn lbfgsb_fit<C: OptimCallback>(
     let int_words = int_words as i32;
     let parscale = &control.parscale;
     let fnscale = control.fnscale;
-    // The scaled lattice exactly as optim.c arranges — internal x, l, u
+    // Scaled coordinates matching optim.c — internal x, l, u
     // all divided by parscale.
     let mut x: Vec<f64> = user_par.iter().zip(parscale).map(|(p, s)| p / s).collect();
     let lower: Vec<f64> = control
@@ -194,7 +194,7 @@ pub fn lbfgsb_fit<C: OptimCallback>(
         })
         .collect();
 
-    // fminfn exactly — unscale into the user lattice, raw value scaled by
+    // fminfn exactly — unscale into the user coordinates, raw value scaled by
     // fnscale; non-finite objective values refuse exactly as optim.c.
     let eval_f = |cb: &mut C, p: &[f64]| -> Result<f64, LbfgsbError<C::Error>> {
         let user: Vec<f64> = p.iter().zip(parscale.iter()).map(|(v, s)| v * s).collect();
@@ -202,7 +202,7 @@ pub fn lbfgsb_fit<C: OptimCallback>(
         Ok(raw / fnscale)
     };
     // fmingr exactly — analytic gradients scale by parscale/fnscale, the
-    // numerical lattice truncating its steps at the scaled bounds exactly
+    // numerical path truncating its steps at the scaled bounds exactly
     // as optim.c's usebounds branch arranges.
     let eval_g = |cb: &mut C, p: &[f64], g: &mut [f64]| -> Result<(), LbfgsbError<C::Error>> {
         let user: Vec<f64> = p.iter().zip(parscale.iter()).map(|(v, s)| v * s).collect();
@@ -428,7 +428,7 @@ fn control_element(
 
 /// `.lbfgsb_fit(par, fn, gr, lower, upper, control)` exactly as optim.c's
 /// L-BFGS-B branch arranges — the control list carrying parscale, fnscale,
-/// ndeps, maxit, factr, pgtol and lmm, the answer lattice par/value/
+/// ndeps, maxit, factr, pgtol and lmm, returning par/value/
 /// counts/convergence/message verbatim.
 pub fn primitive(
     heap: &mut Heap,
@@ -503,8 +503,8 @@ pub fn primitive(
 
     let names = get_attrib(heap, interner, v[0], "names");
 
-    // GNU's n=0 lattice exactly — one objective evaluation at the upper
-    // lattice, nothing else to do.
+    // GNU's n=0 case — evaluate the objective once with an empty
+    // parameter vector, nothing else to do.
     if n == 0 {
         let mut cb = OptimEnv {
             heap,
@@ -604,7 +604,7 @@ pub fn primitive(
 // =====================================================================
 // Tests — the driver over arbitrary objectives, validation refusing
 // malformed input rather than panicking, callback errors halting the
-// lattice immediately.
+// run immediately.
 // =====================================================================
 
 #[cfg(test)]

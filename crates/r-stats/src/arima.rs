@@ -59,7 +59,7 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
     let np = r * (r + 1) / 2;
     let nrbar = np * (np - 1) / 2;
     // V: the vec'd upper triangle of the MA covariance exactly as the
-    // theta lattice arranges.
+    // theta vector arranges.
     let mut v = vec![0.0f64; np];
     let mut ind = 0usize;
     for j in 0..r {
@@ -145,7 +145,7 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
                 }
             }
         }
-        // Backsubstitution exactly as the reversed lattice arranges.
+        // Backsubstitution in reversed order.
         let mut ithisr = nrbar as i64 - 1;
         let mut im = np as i64 - 1;
         for i in 0..np {
@@ -170,7 +170,7 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
         }
         p_vec[..r].copy_from_slice(&xnext[..r]);
     } else {
-        // the pure-MA lattice exactly as the cumulative arrangement
+        // the pure-MA case as a cumulative sum
         let mut indn = np as i64;
         let mut ind = np as i64;
         for i in 0..r {
@@ -288,7 +288,7 @@ pub fn arima_invtrans(input: &[f64], arma: &[i32]) -> Vec<f64> {
 }
 
 /// GNU's ARIMA_transPars exactly — optional forward AR transformation and
-/// seasonal multiplicative expansion into the phi/theta coefficient lattice.
+/// seasonal multiplicative expansion into the phi/theta coefficient vectors.
 pub fn arima_trans_pars(input: &[f64], arma: &[i32], trans: bool) -> (Vec<f64>, Vec<f64>) {
     let mp = arma[0] as usize;
     let mq = arma[1] as usize;
@@ -601,7 +601,7 @@ pub fn tsconv(a: &[f64], b: &[f64]) -> Vec<f64> {
     out
 }
 
-/// The arima_like result lattice — (ssq, sumlog, nu-based) scalars and the
+/// The arima_like result tuple — (ssq, sumlog, nu-based) scalars and the
 /// residual/state vector outputs exactly as GNU's arima_like returns them.
 pub type ArimaLikeResult = (f64, f64, f64, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
 
@@ -628,7 +628,7 @@ pub fn arima_like(
     let mut a = a0.to_vec();
     let mut pcov = p_init.to_vec();
     // Pnew aliases Pn exactly as the C pointer arrangement — the diffuse
-    // covariance constant through the early lattice until the recursion
+    // covariance constant through the early iterations until the recursion
     // writes into the same memory.
     let mut pnew = pn_init.to_vec();
     let mut anew = vec![0.0f64; rd];
@@ -780,13 +780,13 @@ pub fn arima_like(
             pcov[..(rd * rd)].copy_from_slice(&pnew[..(rd * rd)]);
         }
     }
-    // GNU's in-place mutation lattice exactly — the C arranges the final
+    // GNU's in-place mutation behavior — the C writes the final
     // filtered state, covariance and diffuse covariance back into the
-    // model object; the pure lattice returns them for the caller to stamp.
+    // model object; this pure function returns them for the caller to stamp.
     (ssq, sumlog, nu, resid_out, a, pcov, pnew)
 }
 
-/// GNU's generic Kalman filter result lattice: divided likelihood pair,
+/// GNU's generic Kalman filter result tuple: divided likelihood pair,
 /// residual/state outputs, and the final mutable a/P/Pn model payload.
 pub type KalmanLikeResult = (f64, f64, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
 
@@ -945,7 +945,7 @@ pub fn kalman_fore(
 }
 
 /// GNU's KalmanSmooth exactly — the forward filter storing the gain/M/Pt
-/// lattice, then the backward rt/Nt recursion and the final variance
+/// arrays, then the backward rt/Nt recursion and the final variance
 /// arrangement, transliterated statement-for-statement. Returns
 /// (smooth_flat, var_flat) both in the column-major layout the C writes.
 pub fn kalman_smooth(

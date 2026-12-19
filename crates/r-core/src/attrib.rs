@@ -14,10 +14,8 @@ pub fn get_attrib(
     attr_name: &str,
 ) -> Option<ValueId> {
     let mut cursor = heap.get(obj)?.attrib;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            return None;
-        }
+    let mut cycle = crate::prim::CycleGuard::new(cursor);
+    while cursor != ValueId::NIL {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(*tag)
@@ -26,6 +24,9 @@ pub fn get_attrib(
                     return Some(*car);
                 }
                 cursor = *cdr;
+                if cycle.step_is_cycle(cursor) {
+                    break;
+                }
             }
             _ => return None,
         }

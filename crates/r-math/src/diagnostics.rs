@@ -95,14 +95,14 @@ impl fmt::Display for General {
             out.write_str(core::str::from_utf8(&digits[..len]).map_err(|_| fmt::Error)?)?;
         } else {
             let point = exponent as usize + 1;
-            // the index deliberately runs past `digits` for zero-padding, so an
-            // iterator over the buffer cannot express this loop
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..len.max(point) {
-                if i == point {
-                    out.write_char('.')?;
-                }
-                out.write_char(char::from(if i < len { digits[i] } else { b'0' }))?;
+            let whole = point.min(len);
+            out.write_str(core::str::from_utf8(&digits[..whole]).map_err(|_| fmt::Error)?)?;
+            for _ in whole..point {
+                out.write_char('0')?;
+            }
+            if point < len {
+                out.write_char('.')?;
+                out.write_str(core::str::from_utf8(&digits[point..len]).map_err(|_| fmt::Error)?)?;
             }
         }
         f.write_str(out.text())

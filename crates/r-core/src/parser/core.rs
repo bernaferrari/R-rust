@@ -822,11 +822,10 @@ impl<'h, 'i> Parser<'h, 'i> {
             return false;
         }
         let mut stack = vec![expr];
-        let mut steps = 0usize;
+        let mut visited = std::collections::HashSet::new();
         while let Some(node) = stack.pop() {
-            steps += 1;
-            if steps > 1_000_000 {
-                break;
+            if !visited.insert(node) {
+                continue;
             }
             if node == self.placeholder {
                 return true;

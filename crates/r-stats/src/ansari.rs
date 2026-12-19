@@ -39,7 +39,7 @@ fn choose(n: f64, k: f64) -> f64 {
 }
 
 /// pansari(q, m, n): cumulative probability for a single q, exactly GNU's
-/// loop arrangement: floor(q + 1e-7) clamped to the [l, u] lattice.
+/// loop arrangement: floor(q + 1e-7) clamped to the [l, u] range.
 pub fn pansari(q: f64, m: i64, n: i64) -> f64 {
     let l = ((m + 1) * (m + 1)) / 4;
     let u = l + (m * n) / 2;

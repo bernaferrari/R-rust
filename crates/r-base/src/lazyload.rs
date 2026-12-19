@@ -177,10 +177,8 @@ fn attribute_entries(
         .get(value)
         .map(|slot| slot.attrib)
         .unwrap_or(ValueId::NIL);
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    let mut seen = std::collections::HashSet::new();
+    while cursor != ValueId::NIL && seen.insert(cursor) {
         let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) else {
             break;
         };

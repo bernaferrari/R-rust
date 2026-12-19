@@ -1,4 +1,4 @@
-//! GNU's strptime exactly as datetime.c arranges — format-directed parsing
+//! GNU's strptime matching datetime.c — format-directed parsing
 //! into the POSIXlt broken-down shape: directive scanning with C-locale
 //! names, day-of-year and week reconciliation, fraction-of-second %OS
 //! forms, zone-offset conversion, and the POSIXlt list assembly with its
@@ -9,8 +9,8 @@ use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 
-/// One parsed field set — every slot optional exactly as the directive
-/// scan arranges, reconciliation deciding the final broken-down shape.
+/// One parsed field set — every slot optional during directive
+/// scanning, with reconciliation deciding the final broken-down shape.
 #[derive(Default, Clone)]
 struct Raw {
     year: Option<i64>, // full year with century
@@ -29,7 +29,7 @@ struct Raw {
     inf_sec: bool,
     /// %OS uses strtod: a consumed numeric outside GNU's accepted range
     /// leaves tm_sec missing and poisons the row, unlike a non-numeric
-    /// input for which strtod itself answers zero without consuming.
+    /// input for which strtod itself returns zero without consuming.
     sec_invalid: bool,
 }
 
@@ -69,8 +69,8 @@ const MON_ABBR: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// Case-insensitive prefix match against the name table exactly as glibc's
-/// strptime arranges — the longest matching name wins, abbreviations
+/// Case-insensitive prefix match against the name table matching glibc's
+/// strptime — the longest matching name wins, abbreviations
 /// matching their own entries first.
 fn match_name(input: &[u8], names: &[&str]) -> Option<(usize, usize)> {
     let mut best: Option<(usize, usize)> = None;
@@ -106,8 +106,8 @@ fn read_int(input: &[u8], pos: usize, max_digits: usize) -> Option<(i64, usize)>
     }
 }
 
-/// Scan one input string against the format exactly as glibc's directive
-/// loop arranges. None answers the all-NA row.
+/// Scan one input string against the format matching glibc's directive
+/// loop. Returns None for the all-NA row.
 fn scan(input: &str, format: &str, warnings: &mut Vec<String>) -> Option<Raw> {
     if input == "\0NA" {
         return None;
@@ -310,8 +310,8 @@ fn scan_fields(
                     }
                 }
                 _ => {
-                    // Unsupported directives consume nothing and fail the row
-                    // exactly as glibc's unknown-directive return arranges.
+                    // Unsupported directives consume nothing and fail the row,
+                    // matching glibc's unknown-directive return.
                     return None;
                 }
             }
@@ -331,14 +331,14 @@ fn scan_fields(
     }
     // glibc strptime returns a pointer to the first unparsed byte rather
     // than failing when input remains after the final directive. R's
-    // strptime/as.Date lattice ignores that trailing suffix, so a date
+    // strptime/as.Date ignores that trailing suffix, so a date
     // prefix followed by a time or other bytes still parses its date.
     Some(ip)
 }
 
-/// Seconds scanning with fraction exactly as %OS arranges — the bare "Inf"
-/// spelling answering positive infinity, fraction digits bounded by the
-/// count form when present. True answers success.
+/// Seconds scanning with fraction for %OS — the bare "Inf"
+/// spelling produces positive infinity, with fraction digits bounded by the
+/// count form when present. Returns Some(()) on success.
 fn scan_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw, frac_digits: Option<usize>) -> Option<()> {
     let rest = &inp[(*ip).min(inp.len())..];
     if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case(b"inf") {
@@ -368,9 +368,9 @@ fn scan_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw, frac_digits: Option<usize
     Some(())
 }
 
-/// %OS seconds scanning exactly as GNU's strtod arrangement: leading
+/// %OS seconds scanning matching GNU's strtod behavior: leading
 /// whitespace, signs, fractional digits and exponents all belong to the
-/// numeric conversion; a non-numeric input answers zero without consuming,
+/// numeric conversion; a non-numeric input returns zero without consuming,
 /// while a consumed numeric outside the seconds range leaves tm_sec
 /// missing and poisons the row. Unlike %S, the integer part is not capped
 /// at two digits — this is why "100" is invalid rather than read as "10".
@@ -378,7 +378,7 @@ fn scan_os_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw) {
     let start = *ip;
     let rest = &inp[start.min(inp.len())..];
     // R's strptime wrapper special-cases the exact capitalized infinite
-    // spellings after the internal parse. Keeping that lattice here also
+    // spellings after the internal parse. Keeping that handling here also
     // preserves its isdst = -1 shape; lower-case infinites are merely
     // strtod non-finite numerics and do not receive the override.
     if rest.len() >= 3 && &rest[..3] == b"Inf" {
@@ -485,8 +485,8 @@ fn scan_os_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw) {
     *ip = end;
 }
 
-/// The broken-down result — NA rows carry every component NA exactly as
-/// GNU's failed-parse shape arranges.
+/// The broken-down result — NA rows carry every component NA, matching
+/// GNU's failed-parse representation.
 pub struct Broken {
     pub sec: f64,
     pub min: i64,
@@ -499,7 +499,7 @@ pub struct Broken {
     pub isdst: i64,
     pub gmtoff: f64,
     /// The exact zone component when a %z override fixes it (empty for a
-    /// non-UTC target exactly as GNU arranges); None derives the target
+    /// non-UTC target per GNU); None derives the target
     /// zone's seasonal abbreviation in assemble.
     pub zone_override: Option<String>,
     pub valid: bool,
@@ -507,8 +507,8 @@ pub struct Broken {
 }
 
 const NA_I: i64 = i64::MIN;
-// GNU's NA arrangement exactly — missing times carry the canonical NA
-// payload exactly as the bit lattice arranges, NaN remaining distinct.
+// Matches GNU's NA bit pattern: missing times carry the canonical NA
+// payload, while NaN remains distinct.
 const NA_F: f64 = f64::from_bits(r_core::object::NA_REAL_BITS);
 
 fn invalid_row() -> Broken {
@@ -529,12 +529,12 @@ fn invalid_row() -> Broken {
     }
 }
 
-/// Reconcile one row exactly as GNU's post-scan logic arranges: range
+/// Reconcile one row following GNU's post-scan logic: range
 /// validation, %j filling, week reconciliation, weekday/day-of-year
 /// derivation, and the zone-offset conversion.
 fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> Broken {
     let mut invalid = invalid_row();
-    // Inf seconds stand alone exactly as the r90409 shape arranges — the
+    // Inf seconds stand alone (matching the r90409 behavior) — the
     // parse succeeds with every other field untouched and isdst at -1.
     if raw.inf_sec {
         invalid.sec = raw.sec.unwrap_or(f64::INFINITY);
@@ -554,7 +554,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     let mut mon = raw.mon;
     let mut mday = raw.mday;
 
-    // Range validation exactly as the scan-time rejects arrange.
+    // Range validation matching scan-time rejects.
     if let Some(m) = mon
         && !(1..=12).contains(&m)
     {
@@ -580,7 +580,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         && (s < 0.0 || s.floor() > 60.0)
     {
         // validate_tm checks the integer tm_sec field (0..=60); the
-        // fractional lattice rides separately, so 60.999 is valid while
+        // fractional part is tracked separately, so 60.999 is valid while
         // 61.0 is not.
         return invalid;
     }
@@ -688,7 +688,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
             )
         }
     };
-    // Hour reconciliation: %I with %p exactly as glibc arranges — 12 AM
+    // Hour reconciliation: %I with %p matching glibc — 12 AM
     // midnight, 12 PM noon.
     let mut hour = raw.hour.unwrap_or(0);
     if let Some(h12) = raw.hour12 {
@@ -753,11 +753,11 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         has_date: true,
     };
 
-    // %z conversion exactly as GNU arranges: the parsed time reads as local
+    // %z conversion matching GNU: the parsed time reads as local
     // at the parsed offset, the instant then re-derived in the target zone —
     // shifting the clock and potentially the date. A parsed %z survives as
     // the element's integer gmtoff, while a non-UTC target leaves the zone
-    // component empty exactly as GNU's strptime lattice arranges.
+    // component empty, matching GNU's strptime.
     if let Some(off) = raw.gmtoff {
         let fraction = sec - sec.trunc();
         let local = days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64;
@@ -806,7 +806,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
             out.yday = tomorrow - r_core::civil::days_from_civil(y, 1, 1);
         }
     } else {
-        // Without %z GNU leaves gmtoff unknown for the zoneinfo lattice —
+        // Without %z GNU leaves gmtoff unknown for zoneinfo zones —
         // even though the seasonal isdst flag and zone abbreviation are
         // known — while the exact UTC/GMT spellings carry their zero offset.
         let local_epoch = (days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64) as f64;
@@ -819,8 +819,8 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         if zone_eras(zone).is_some()
             && let Some(abbrev) = zone_abbrev_at(zone, local_epoch)
         {
-            // The era-aware element abbreviation exactly as GNU's strptime
-            // arranges — an 1848 EST5EDT reading surfacing LMT even though
+            // Era-aware element abbreviation matching GNU's strptime —
+            // an 1848 EST5EDT reading surfacing LMT even though
             // the tzone attribute carries the modern EST/EDT pair.
             out.zone_override = Some(abbrev);
         }
@@ -829,23 +829,23 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
     out
 }
 
-/// The POSIXlt assembly exactly as GNU arranges — eleven named components
+/// The POSIXlt assembly matching GNU — eleven named components
 /// in the documented order, the class pair and the tzone attribute.
 ///
-/// Decompose epoch seconds into the broken-down shape exactly as POSIXct
-/// conversion arranges: civil date from the day count, clock time from the
+/// Decompose epoch seconds into the broken-down shape matching POSIXct
+/// conversion: civil date from the day count, clock time from the
 /// remainder, weekday and day-of-year derived.
-/// GNU's zone-offset lattice exactly — the Etc/GMT±n zones carry the
+/// GNU's zone-offset rules — the Etc/GMT±n zones carry the
 /// POSIX sign inversion (GMT-5 reading five hours EAST of Greenwich),
-/// UTC and its spellings reading zero exactly as the tz database
-/// arranges. Unknown zones read zero — the UTC fallback GNU documents
+/// and UTC and its spellings read zero per the tz database.
+/// Unknown zones read zero — the UTC fallback GNU documents
 /// for unresolvable names.
 pub fn session_zone(heap: &Heap) -> String {
     heap.io.environment_value("TZ").unwrap_or_default()
 }
 
-/// The nth weekday of a month exactly as the civil lattice arranges —
-/// nth 1-based, weekday 0 Sunday. Used by the DST rule lattice.
+/// The nth weekday of a month in the civil calendar —
+/// nth 1-based, weekday 0 Sunday. Used by the DST rules.
 fn nth_weekday_of_month(year: i64, month: u32, weekday: i64, nth: i64) -> i64 {
     let first = r_core::civil::days_from_civil(year, month, 1);
     let first_wd = r_core::civil::weekday_of(first) as i64;
@@ -853,7 +853,7 @@ fn nth_weekday_of_month(year: i64, month: u32, weekday: i64, nth: i64) -> i64 {
     first + ahead + (nth - 1) * 7
 }
 
-/// The last weekday of a month exactly as the civil lattice arranges.
+/// The last weekday of a month in the civil calendar.
 fn last_weekday_of_month(year: i64, month: u32, weekday: i64) -> i64 {
     let next = if month == 12 {
         r_core::civil::days_from_civil(year + 1, 1, 1)
@@ -919,7 +919,7 @@ impl PosixRule {
 }
 
 /// The POSIX tail rule a table zone extrapolates past its final extracted
-/// transition exactly as the tzif footer arranges.
+/// transition per the tzif footer.
 #[derive(Clone, Copy)]
 enum Tail {
     Seasonal {
@@ -1082,8 +1082,8 @@ pub fn tz_offset_seconds(zone: &str) -> f64 {
 
 /// Whether the zone is one of GNU's two spellings whose tzone attribute
 /// stays scalar rather than expanding to the standard/DST abbreviation
-/// triple. Etc/UTC and the other aliases do expand exactly as the oracle's
-/// tz-shape lattice arranges.
+/// triple. Etc/UTC and the other aliases do expand, matching the oracle's
+/// tz-shape behavior.
 fn exact_scalar_zero_zone(zone: &str) -> bool {
     matches!(zone, "UTC" | "GMT")
 }
@@ -1140,8 +1140,8 @@ pub(crate) fn zone_isdst_at(zone: &str, epoch: f64) -> bool {
 
 /// Resolve the UTC offset governing a local civil reading. Treating the
 /// local reading as an instant gives the first estimate; refining once at
-/// the resulting instant selects the seasonal side exactly as mktime's
-/// iteration arranges away from the ambiguous transition hour.
+/// the resulting instant selects the seasonal side, matching mktime's
+/// iteration away from the ambiguous transition hour.
 pub(crate) fn tz_offset_for_local(zone: &str, local_epoch: f64) -> f64 {
     if !local_epoch.is_finite() {
         return tz_offset_at(zone, local_epoch);
@@ -1194,11 +1194,10 @@ pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64
         return Some(standard);
     }
     let offsets = {
-        // The table lattice gathers the offsets whose eras overlap the
-        // reading's neighbourhood exactly as mktime's candidate walk
-        // arranges — single-offset eras answering themselves, seasonal
-        // pairs ordering daylight-first exactly as the negative-isdst
-        // lattice arranges. Center the probe window around the zone's
+        // Gather the offsets whose eras overlap the reading's neighbourhood,
+        // matching mktime's candidate walk — single-offset eras return
+        // themselves, and seasonal pairs order daylight-first for
+        // negative isdst. Center the probe window around the zone's
         // standard offset so far-east/far-west zones stay aligned on
         // transition days.
         let probe_deltas = [-7200.0, -3600.0, 0.0, 3600.0, 7200.0];
@@ -1211,8 +1210,8 @@ pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64
                 }
             }
         }
-        // Daylight sorts first exactly as the seasonal candidate lattice
-        // arranges — the larger east offset reading the summer side.
+        // Daylight sorts first among seasonal candidates —
+        // the larger east offset is the summer side.
         gathered.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
         gathered
     };
@@ -1254,8 +1253,8 @@ fn zone_abbrev_for_isdst(zone: &str, isdst: i64) -> String {
     zone.to_string()
 }
 
-/// GNU's tzone attribute shape: UTC and GMT themselves stay scalar, the
-/// zoneinfo lattice carries c(zone, standard abbreviation, DST
+/// GNU's tzone attribute shape: UTC and GMT themselves stay scalar, while
+/// zoneinfo zones carry c(zone, standard abbreviation, DST
 /// abbreviation). Bundled tzcode also supplies this pair for unknown zones.
 fn tzone_attr_values(zone: &str) -> Vec<String> {
     if exact_scalar_zero_zone(zone) {
@@ -1293,9 +1292,9 @@ pub(crate) fn local_from_epoch(seconds: f64, zone: &str) -> Broken {
 
 pub fn broken_from_epoch(seconds: f64) -> Broken {
     if !seconds.is_finite() {
-        // GNU's non-finite lattice exactly — the seconds component carries
+        // GNU's non-finite handling — the seconds component carries
         // the input bits verbatim so NA, NaN and the infinities survive
-        // the round trip exactly as the bit lattice arranges.
+        // the round trip bit-for-bit.
         return Broken {
             sec: seconds,
             min: NA_I,
@@ -1389,14 +1388,14 @@ pub fn assemble(
     let mut isdst: Vec<i32> = Vec::with_capacity(n);
     let mut zone: Vec<r_core::intern::InternedStr> = Vec::with_capacity(n);
     // GNU's gmtoff component is integer even when empty; NA represents an
-    // unstated local-time offset exactly as the strptime lattice arranges.
+    // unstated local-time offset, matching GNU's strptime.
     let mut gmtoff: Vec<i32> = Vec::with_capacity(n);
     let na32 = r_core::object::NA_INTEGER;
     let zone_empty = interner.intern_string("");
     for row in rows {
         if !row.valid {
-            // The seconds component carries the input bits exactly as the
-            // non-finite lattice arranges — NA, NaN and the infinities
+            // The seconds component carries the input bits verbatim for
+            // non-finite values — NA, NaN and the infinities
             // surviving the round trip verbatim; GNU sets isdst = -1L and
             // an empty zone unless Date conversion supplies a zone.
             sec.push(row.sec);
@@ -1511,15 +1510,15 @@ pub fn format_uses_input_zone_name(format: &str) -> bool {
     false
 }
 
-/// Parse a vector of inputs exactly as the primitive arranges — format
+/// Parse a vector of inputs matching the primitive — format
 /// recycled across rows, unparseable rows NA.
 pub fn strptime_rows(inputs: &[String], formats: &[String], zone: &str) -> Vec<Broken> {
     strptime_rows_collect(inputs, formats, zone, &mut Vec::new())
 }
 
-/// The collecting variant exactly as the primitive arranges — scan-time
-/// warnings surfacing one per offending row exactly as GNU's per-row
-/// strptime_internal warning lattice arranges.
+/// Collecting variant matching the primitive — scan-time
+/// warnings surface one per offending row, matching GNU's per-row
+/// strptime_internal warning behavior.
 pub fn strptime_rows_collect(
     inputs: &[String],
     formats: &[String],

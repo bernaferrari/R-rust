@@ -13,7 +13,7 @@ use r_core::prim::{eval_args, eval_matched_args, reals_of_value};
 /// fixed margins, consuming exactly one uniform per cell plus the
 /// rejection-resampling uniforms exactly as GNU's rcont2 arrangement.
 /// The matrix fills column-major as matrix[l + m * nrow].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // parameter list mirrors GNU's Algorithm AS 159 rcont2 signature
 pub fn rcont2(
     rng: &mut dyn FnMut() -> f64,
     nrow: usize,
@@ -68,7 +68,7 @@ pub fn rcont2(
                 let mut y = x0;
                 let mut nll = nlm;
                 // The zigzag exactly — increment and decrement loops
-                // interleaving as the do-while lattice arranges.
+                // interleaving in the do-while loop.
                 let zigzag: Option<i32> = 'zig: {
                     loop {
                         let jj = ((id - nlm) as f64) * ((ia - nlm) as f64);
@@ -122,7 +122,7 @@ pub fn rcont2(
 /// rsmirnov(n, sizes, alternative) — GNU's Smirnov_sim arrangement
 /// exactly: per draw a randomization table over the pooled sample, the
 /// statistic the maximal cumulative ecdf difference exactly as the
-/// two-sample lattice arranges.
+/// two-sample test defines.
 pub fn rsmirnov_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -173,7 +173,7 @@ pub fn rsmirnov_primitive(
     {
         let rng = &mut heap.rng;
         let mut unif = move || rng.unif();
-        // fact[i] = lgamma(i+1) exactly as the log-factorial lattice.
+        // fact[i] = lgamma(i+1) log-factorial table.
         let mut fact = vec![0.0f64; total + 1];
         for i in 2..=total {
             fact[i] = fact[i - 1] + (i as f64).ln();

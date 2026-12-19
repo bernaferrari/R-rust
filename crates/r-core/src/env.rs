@@ -126,8 +126,8 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
 /// consults enclosing environments. A locked environment rejects only the
 /// addition of a new binding; updating an already-present unlocked cell is
 /// GNU's assignment path even though the frame itself is sealed. Locked
-/// existing bindings are silently overwritten here exactly as defineVar's
-/// low-level contract arranges — user assignment paths perform the binding
+/// existing bindings are silently overwritten here per defineVar's
+/// low-level contract — user assignment paths perform the binding
 /// lock check before calling this operation.
 pub fn define(heap: &mut Heap, env: ValueId, sym: SymId, value: ValueId) -> Result<(), EnvError> {
     define_binding(heap, env, sym, Binding::plain(value))
@@ -206,7 +206,7 @@ pub fn assign(
     };
     // The target necessarily already contains the binding. Environment
     // locks forbid additions and removals, not updates to an existing
-    // unlocked cell — GNU's unlockBinding-then-assign lattice depends on
+    // unlocked cell — GNU's unlockBinding-then-assign sequence depends on
     // exactly this distinction.
     let slot = heap.get_mut(target).ok_or(EnvError::NotAnEnvironment)?;
     match &mut slot.body {

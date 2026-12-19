@@ -3,8 +3,7 @@
 The public GNU R-level `loess`, `loess.control`, `simpleLoess` and
 `predict.loess` lattice now evaluates over an owned Rust numerical engine and
 registered native routines. The numerical module forbids unsafe code and uses
-faer SVD with the default backend. The optional system-backend build uses a
-local safe Jacobi SVD for LOESS; system LAPACK does not provide R's LOESS routines.
+`faer` (0.24, unconditional dependency in `crates/r-stats/Cargo.toml`).
 
 The implementation includes local degree 0–2 polynomial fits, one through four
 predictors, tricube neighborhoods, normalization, observation weights,
@@ -41,9 +40,9 @@ lines(x, predict(fit), col="red", lwd=3)
 The PNG backend uses [Vello CPU](https://github.com/linebender/vello), with vector
 paths and glyph outlines, transformed RGBA images, alpha compositing and clipping.
 The synchronous host API works without a GPU on native and Wasm. The optional
-`r-device-vello-gpu` crate uses Vello 0.10 and wgpu 29 compute pipelines, with
+`r-device-vello-gpu` crate uses Vello 0.12 and wgpu 30 compute pipelines, with
 explicit asynchronous initialization, adapter information, texture rendering and
-RGBA/PNG readback or a GPU texture for host compositing. The browser API can attach, resize and present directly to an HTML canvas. Native Rust hosts can pass a safe wgpu window target into `new_for_surface` and use the same intermediate-texture/blit strategy. Android/Swift UI-layer surface integration still requires a host implementation. `RSession::record_scene` finishes R evaluation synchronously;
+RGBA/PNG readback or a GPU texture for host compositing. The browser API can attach, resize and present directly to an HTML canvas. Native Rust hosts can pass a safe wgpu window target into `new_for_surface` and use the same intermediate-texture/blit strategy. Android/Swift UI-layer surface integration still requires a host implementation. `PureSession::record_scene` finishes R evaluation synchronously;
 the resulting owned scene can outlive the session and be rendered asynchronously.
 Enable the `r-wasm/vello-gpu` feature for the browser `WasmGpuRenderer`, or use `r-device-vello-gpu` directly from Rust hosts. See [GPU API and tests](../crates/r-device-vello-gpu/README.md) for native and
 browser usage. GPU initialization
@@ -186,8 +185,9 @@ check actual pixels, explicit faces, title fitting, axes, and record/replay.
 The [Rove website](../website/README.md) includes editable examples, Wasm
 execution in a worker, PNG export and optional R code drafting through Ollama
 on the user's computer. Users review and edit drafts before opening them in the
-playground. The page is prerendered and hydrates into a playground. No sharing
-feature is enabled.
+playground. The page is prerendered and hydrates into a playground. Client-side
+URL-hash snippet sharing is enabled (`website/src/lib/share.ts`); no account or
+server-side shared-script service is involved.
 
 Browser testing exposed and fixed two runtime issues: random-seed bootstrapping
 now uses browser entropy instead of unsupported native time/process APIs, and

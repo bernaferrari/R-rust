@@ -5,9 +5,9 @@
 //! (RNG, path policy, evaluation context frames), and the per-device
 //! graphics parameter state machine.
 //!
-//! This crate is the target foundation of the pure-Rust foundation plan
-//! (docs/pure-rust-foundation-plan.md section 2.1) — the first extraction
-//! of the rmath monolith split (rport-c2v5f.15).
+//! This crate implements the core object model and runtime state described in
+//! `docs/pure-rust-foundation-plan.md` section 2.1 (extracted from the retired
+//! `rmath` monolith).
 
 pub mod altrep;
 pub mod apply;

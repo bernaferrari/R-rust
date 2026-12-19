@@ -120,7 +120,7 @@ impl PureSession {
         // replacement must not strand the user's open device.
         self.end_capture(suspended);
         // The facade's interactive contract exactly: evaluation that
-        // errors after producing output or drawing answers the
+        // errors after producing output or drawing returns the
         // error-with-output shape, never a silent fold — graphics may
         // have progressed before the error and the embedder is owed
         // both halves. Clean output rides stdout; the error line itself

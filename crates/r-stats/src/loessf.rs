@@ -174,7 +174,6 @@ fn ehg129(l: usize, u: usize, d: usize, x: &[f64], pi: &[usize], n: usize, sigma
 /// vertices appended at the split coordinate and matched against existing.
 /// Here specialized structure follows the general algorithm with the
 /// (r, 0:1, s) connectivity unrolled exactly.
-#[allow(clippy::too_many_arguments)]
 fn ehg125(tess: &mut Tess, p: usize, k: usize, t: f64, r: usize, s: usize) {
     // f/l/u are the (r, 0:1, s) connectivity views into the c arrays of the
     // parent and its two children exactly as ehg124 arranges the call:
@@ -231,7 +230,6 @@ fn ehg125(tess: &mut Tess, p: usize, k: usize, t: f64, r: usize, s: usize) {
 /// position-indexed splitting over the permutation pi at the median count,
 /// the tie-avoidance offset scan, leaf conditions on count fc and diameter
 /// fd. pi is one-based with n+1 entries.
-#[allow(clippy::too_many_arguments)]
 pub fn ehg124(tess: &mut Tess, x: &[f64], pi: &mut [usize], ntol: i64, fd: f64) {
     let d = tess.d;
     let n = tess.n;
@@ -394,7 +392,7 @@ pub struct FitResult {
 /// column ordering, dqrdc decomposition, and the coefficient extraction.
 /// Specialized for kernel=1 (tricube), no parametric terms, degree ≤ 2 —
 /// the shapes the R front-end produces.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // parameter list mirrors Fortran loessf ehg127 signature
 pub fn ehg127(
     q: &[f64],
     n: usize,
@@ -604,7 +602,6 @@ pub fn ehg127(
 /// Hermite basis and the derivative terms scaled by the cell width.
 /// vval is (d+1)×nvmax column-major: row 0 the fitted values, rows 1..d the
 /// partial derivatives per vertex. Answers the interpolated value.
-#[allow(clippy::too_many_arguments)]
 pub fn ehg128(z: &[f64], d: usize, tess: &Tess, vval: &[f64]) -> f64 {
     // Descend exactly as the Fortran's t-stack walk.
     let mut j = 1usize;
@@ -712,7 +709,6 @@ pub struct LoessState {
 /// the tessellation vertices with leverage accumulation, lowesl builds the
 /// hat matrix, lowesc answers the delta statistics, lowese evaluates the
 /// fitted surface at the data points.
-#[allow(clippy::too_many_arguments)]
 pub fn loess_fit_exact(
     xs: &[f64],
     ys: &[f64],
@@ -727,7 +723,7 @@ pub fn loess_fit_exact(
 /// The multivariate interpolate/exact fit. x is the Fortran n×d column-major
 /// predictor layout; the one-dimensional wrapper above is the identical
 /// special case and remains the bitwise reference path.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // parameter list mirrors Fortran loessf fit entrypoint
 pub fn loess_fit_exact_multi(
     xcm_input: &[f64],
     n: usize,
@@ -1263,7 +1259,7 @@ pub fn rebuild_tess(parameter: &[i32], a: &[i32], xi: &[f64], vert: &[f64]) -> O
 /// n×d/m×d layout at the call boundary; this lower-level form accepts each
 /// query as one coordinate vector. psi is initialized once and carried over
 /// the evaluation loop, exactly as ehg136's tie-ordering state arranges.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // parameter list mirrors Fortran loessf direct-fit signature
 pub fn direct_fit_rows_multi(
     xcm: &[f64],
     n: usize,

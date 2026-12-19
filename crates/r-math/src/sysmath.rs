@@ -11,8 +11,8 @@
 //! (the integer-order Bessels and erf family) bind the system library
 //! directly exactly as GNU links them.
 
-#![allow(dead_code)]
-#![allow(unsafe_code)]
+#![allow(dead_code)] // platform-gated libm wrappers kept for a uniform module surface
+#![allow(unsafe_code)] // thin extern "C" bindings to platform libm for bit-exact parity
 
 // GNU links the platform C library for everything its own mathlib does
 // not reimplement — the only unsafe in the crate lives behind these

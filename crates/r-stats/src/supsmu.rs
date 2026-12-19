@@ -253,7 +253,7 @@ enum Branch {
     Spline,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f validate_native input set
 fn validate_native(
     n: usize,
     x: &[f64],
@@ -350,7 +350,7 @@ fn validate_native(
 /// ppr.f's spline/splineAA branch. The five work arrays are contiguous but
 /// shifted by n-1 in the caller's flat scratch exactly as the Fortran actual
 /// arguments `sc(n,1)` through `sc(n,5)` arrange.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f spline branch scratch association
 fn spline_branch(
     n: usize,
     x: &[f64],
@@ -430,7 +430,7 @@ fn spline_branch(
 /// owned trace events GNU would print while it ran. `smo`, `sc`, and `edf`
 /// are prefixed exactly as GNU writes them; caller tails remain the adapter's
 /// responsibility.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f supsmu entrypoint signature
 pub fn supsmu_native(
     n: usize,
     x: &[f64],
@@ -599,7 +599,7 @@ pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64)
 /// PPR's internal smoothing dispatch. `sc` is the flat seven-column scratch
 /// slice passed as supsmu's workspace; spline uses its shifted contiguous
 /// arrangement exactly as Fortran argument association arranges.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors Fortran ppr.f internal supsmu dispatch
 pub(crate) fn supsmu_ppr(
     common: &StatsFortranCommon,
     n: usize,

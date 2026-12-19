@@ -1,7 +1,7 @@
 //! GNU's nmmin Nelder-Mead simplex optimizer, transliterated from
 //! src/appl/optim.c with the same scaled-parameter callback contract.
 
-// The transliteration keeps GNU's direct indexed simplex lattice deliberately.
+// The transliteration keeps GNU's direct indexed simplex layout deliberately.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use std::error::Error;
@@ -26,7 +26,7 @@ impl<E: std::fmt::Debug + Display> Error for NmError<E> {}
 
 pub trait NmCallback {
     type Error;
-    /// Objective in GNU's scaled internal lattice, already divided by fnscale.
+    /// Objective in GNU's scaled internal coordinates, already divided by fnscale.
     fn fn_value(&mut self, p: &[f64]) -> Result<f64, Self::Error>;
 }
 
@@ -40,7 +40,7 @@ pub struct NmOutcome {
 }
 
 /// GNU nmmin exactly. The simplex stores parameters in columns precisely
-/// as the original matrix(n, n + 1) lattice arranges them.
+/// as the original matrix(n, n + 1) layout arranges them.
 pub fn nmmin<C: NmCallback>(
     n: usize,
     bvec: &mut [f64],

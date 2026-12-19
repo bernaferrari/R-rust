@@ -250,7 +250,7 @@ pub fn mad_primitive(
 }
 
 /// weighted.mean(x, w, ..., na.rm) — GNU weighted.mean.default's exact
-/// arithmetic lattice. Missing weights use the unweighted sum/length
+/// arithmetic behavior. Missing weights use the unweighted sum/length
 /// branch; explicit weights must match x in length, na.rm filters only x
 /// missingness (never w), zero-weight products are excluded, and missing
 /// weights propagate exactly as GNU's `(x * w)[w != 0]` expression does.

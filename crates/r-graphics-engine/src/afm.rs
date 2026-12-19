@@ -127,7 +127,7 @@ pub enum PostScriptFamily {
 
 impl PostScriptFamily {
     /// Resolve the user-visible family spellings admitted by the portable
-    /// base-device lattice.  `sans`, `serif`, and `mono` are GNU's standard
+    /// base devices.  `sans`, `serif`, and `mono` are GNU's standard
     /// aliases; the empty family is the device default, which the caller maps
     /// before admission (the file devices default to Helvetica).
     pub fn parse(name: &str) -> Option<Self> {
@@ -295,7 +295,7 @@ pub fn measure_postscript_text(
     }
 }
 
-/// Encode text into the device's bounded Latin-1 byte lattice.  This is the
+/// Encode text into the device's bounded Latin-1 byte set.  This is the
 /// same conversion used by measurement; multibyte transliteration remains the
 /// documented portable subset.
 pub fn encode_postscript_latin1(text: &str) -> Vec<u8> {

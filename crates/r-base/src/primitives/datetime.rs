@@ -6,11 +6,11 @@ use super::*;
 /// environment and forced. Integer+integer stays integer (except division,
 /// which is always real); any real operand yields real. Length recycling
 /// requires the longer length be a multiple of the shorter.
-/// Normalize POSIXlt's integer civil fields into the day count mktime
-/// arranges. Month zero-basing normalizes across year boundaries and the
+/// Normalize POSIXlt's integer civil fields into the day count used by
+/// mktime. Month zero-basing normalizes across year boundaries and the
 /// one-based month day then carries linearly into neighbouring months —
-/// January 31st with mon advanced by one reads March 2nd/3rd exactly as
-/// GNU's unclamped POSIXlt mutation lattice arranges, while mday zero and
+/// January 31st with mon advanced by one reads March 2nd/3rd, matching
+/// GNU's unclamped POSIXlt mutation behavior, while mday zero and
 /// negative values walk backwards through the prior month.
 fn normalized_posixlt_local_days(year1900: i64, mon0: i64, mday: i64) -> i64 {
     let total_months = (year1900 + 1900) * 12 + mon0;
@@ -20,12 +20,12 @@ fn normalized_posixlt_local_days(year1900: i64, mon0: i64, mday: i64) -> i64 {
     month_start + mday - 1
 }
 
-/// POSIXlt components reading their instants exactly as GNU's mktime
-/// arranges — unbalanced components recycling to the abstract time-point
-/// length, out-of-range civil fields normalizing rather than clamping,
-/// missing components yielding NA and non-finite seconds carrying their
-/// bits verbatim. Shared by the as.POSIXct conversion, sequence endpoint
-/// preparation, and the arithmetic operand lattice.
+/// Convert POSIXlt components to instants matching GNU's mktime —
+/// unbalanced components recycle to the abstract time-point
+/// length, out-of-range civil fields normalize rather than clamping,
+/// missing components yield NA, and non-finite seconds carry their
+/// bits verbatim. Shared by as.POSIXct conversion, sequence endpoint
+/// preparation, and arithmetic operands.
 fn posixlt_to_epochs_in_zone(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -109,7 +109,7 @@ fn posixlt_to_epochs_in_zone(
         (Some(yrs), Some(mons), Some(mdays), Some(hours), Some(mins), Some(secs)) => {
             // POSIXlt is an abstract vector whose length is the maximum
             // component length. Empty objects convert empty; in a
-            // non-empty object GNU's balancing lattice rejects any
+            // non-empty object GNU's balancing check rejects any
             // present zero-length component before recycling the rest.
             let n = (0..fields.len()).map(&component_len).max().unwrap_or(0);
             if n == 0 {
@@ -170,8 +170,8 @@ fn posixlt_to_epochs_in_zone(
                     continue;
                 }
                 // mktime consumes the integral civil fields, preserving a
-                // fractional seconds component exactly as the conversion's
-                // OS lattice arranges. Rust's `as` truncation is C's
+                // fractional seconds component per the conversion's OS
+                // behavior. Rust's `as` truncation is C's
                 // integer conversion direction for the finite in-range
                 // values POSIXlt carries here.
                 let days = normalized_posixlt_local_days(year1900, mon as i64, mday as i64);
@@ -201,8 +201,8 @@ fn posixlt_to_epochs_in_zone(
     }
 }
 
-/// Convert a POSIXlt object through its governing zone exactly as
-/// as.POSIXct.POSIXlt arranges when the conversion's tz argument is
+/// Convert a POSIXlt object through its governing zone, matching
+/// as.POSIXct.POSIXlt when the conversion's tz argument is
 /// missing. Malformed unbalanced structures propagate GNU's balancing
 /// error rather than indexing beyond the component storage.
 pub fn posixlt_to_epochs(
@@ -218,8 +218,7 @@ pub fn posixlt_to_epochs(
     posixlt_to_epochs_in_zone(heap, interner, value, &zone_name, None)
 }
 
-/// Whether the object carries POSIXlt in its class vector exactly as the
-/// class lattice arranges.
+/// Whether the object carries POSIXlt in its class vector.
 pub fn is_posixlt_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     match get_attrib(heap, interner, value, "class") {
         Some(cls) => string_vec(heap, interner, cls)
@@ -323,8 +322,8 @@ pub fn seq_datetime(
         let out_days = if dstday {
             // DSTday is a civil-day step rather than a fixed 86400-second
             // increment: the local time-of-day remainder rides unchanged
-            // while the calendar date advances exactly as POSIXlt$mday
-            // stepping arranges.
+            // while the calendar date advances, matching POSIXlt$mday
+            // stepping.
             days + k * mult
         } else {
             let mstep = months.unwrap_or(0) * mult * k;
@@ -334,15 +333,15 @@ pub fn seq_datetime(
             let target_m0 = total.rem_euclid(12);
             // GNU mutates POSIXlt$mon and leaves mday untouched. mktime
             // then normalizes the overflow rather than clamping it:
-            // January 31 plus one month reads March 2nd/3rd exactly as
-            // the oracle arranges.
+            // January 31 plus one month reads March 2nd/3rd, matching
+            // GNU R.
             let month_start = r_core::civil::days_from_civil(target_y, target_m0 as u32 + 1, 1);
             month_start + d as i64 - 1
         };
         if posix {
             let local = out_days as f64 * 86400.0 + remainder;
-            // The seq.POSIXt lattice sets isdst <- -1 before reconverting.
-            // Nonexistent civil readings therefore answer NA exactly as
+            // seq.POSIXt sets isdst <- -1 before reconverting.
+            // Nonexistent civil readings therefore return NA, matching
             // GNU's mktime conversion; ambiguous readings take GNU's
             // daylight-first negative-isdst choice.
             match crate::strptime::tz_offset_for_local_isdst(&zone, local, -1) {
@@ -434,8 +433,8 @@ pub fn is_difftime_classed(heap: &Heap, interner: &SymbolInterner, value: ValueI
         .unwrap_or(false)
 }
 
-/// The difftime units attribute — seconds per unit in the lattice exactly
-/// as GNU: secs 1, mins 60, hours 3600, days 86400, weeks 604800.
+/// The difftime units attribute — seconds per unit, matching
+/// GNU: secs 1, mins 60, hours 3600, days 86400, weeks 604800.
 pub fn difftime_units(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
     get_attrib(heap, interner, value, "units")
         .and_then(|id| match heap.object(id) {
@@ -447,7 +446,7 @@ pub fn difftime_units(heap: &Heap, interner: &SymbolInterner, value: ValueId) ->
         .unwrap_or_else(|| "secs".to_string())
 }
 
-/// Seconds per difftime unit exactly as GNU's conversion lattice.
+/// Seconds per difftime unit, matching GNU's conversion table.
 pub fn unit_seconds(units: &str) -> f64 {
     match units {
         "mins" => 60.0,
@@ -462,9 +461,9 @@ pub fn unit_seconds(units: &str) -> f64 {
 /// unit dividing every finite value exactly, defaulting to secs exactly as
 /// difftime's "auto" discipline.
 pub fn auto_difftime_units(secs: &[f64]) -> (&'static str, f64) {
-    // GNU's magnitude arrangement exactly — the smallest absolute finite
-    // difference selects the unit tier, zeros counting exactly as the
-    // difftime method arranges: all-zero differences read secs.
+    // GNU's magnitude rule — the smallest absolute finite
+    // difference selects the unit tier, with zeros counted as in
+    // difftime: all-zero differences read secs.
     let finite: Vec<f64> = secs.iter().filter(|v| v.is_finite()).copied().collect();
     if finite.is_empty() {
         return ("secs", 1.0);
@@ -493,7 +492,7 @@ pub fn strip_all_attributes(heap: &mut Heap, value: ValueId) -> ValueId {
 
 /// `strptime(x, format, tz)` — GNU's datetime.c entry exactly: format-
 /// directed scanning into POSIXlt rows, the tzone default reading the TZ
-/// environment exactly as the empty-tz path arranges.
+/// environment on the empty-tz path.
 pub fn strptime_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -550,8 +549,8 @@ pub fn strptime_primitive(
     }
     let inputs = string_vec(heap, interner, operands[0]);
     let formats = string_vec(heap, interner, operands[1]);
-    // The empty tz reads the TZ environment exactly as GNU arranges,
-    // unset answering UTC in the pinned batch world.
+    // An empty tz reads the TZ environment per GNU,
+    // defaulting to UTC when unset in the pinned batch world.
     let zone = if zone.is_empty() {
         match crate::strptime::session_zone(heap) {
             v if !v.is_empty() => v,
@@ -656,10 +655,10 @@ fn posixlt_carry_names_recycled(
 
 /// as.POSIXlt — character input parses through the strptime machinery with
 /// GNU's format detection, numeric input decomposes epoch seconds into the
-/// broken-down shape exactly as the POSIXct conversion arranges.
-/// GNU's names propagation exactly — the input's element names riding
-/// onto every vector component of the assembled POSIXlt exactly as the
-/// conversion arranges.
+/// broken-down shape matching POSIXct conversion.
+/// GNU's names propagation — the input's element names ride
+/// onto every vector component of the assembled POSIXlt during
+/// conversion.
 pub fn posixlt_carry_names(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -681,9 +680,9 @@ pub fn posixlt_carry_names(
         };
         let mut updated = Vec::with_capacity(fields.len());
         for (index, field) in fields.iter().enumerate() {
-            // GNU's POSIXlt names lattice carries the time-point names on
-            // the year component alone — names.POSIXlt reads names(x$year)
-            // exactly as datetime.R arranges.
+            // GNU's POSIXlt names rule carries the time-point names on
+            // the year component alone — names.POSIXlt reads names(x$year),
+            // matching datetime.R.
             if component_names
                 .get(index)
                 .is_some_and(|name| name == "year")
@@ -701,8 +700,7 @@ pub fn posixlt_carry_names(
             }
         }
         let body = heap.alloc(RObject::List(updated));
-        // The attribute chain rides the fresh list exactly as copy
-        // semantics arrange.
+        // The attribute chain is copied to the fresh list.
         let mut out = body;
         for key in ["names", "class", "tzone", "balanced"] {
             if let Some(val) = get_attrib(heap, interner, lt, key)
@@ -773,14 +771,14 @@ pub fn as_posixlt_primitive(
         None => String::new(),
     };
     // as.POSIXlt.character resets an explicitly non-empty tzone attribute
-    // to the scalar spelling after strptime's expanded triple exactly as
-    // GNU's method arranges.
+    // to the scalar spelling after strptime's expanded triple, matching
+    // GNU's method.
     let explicit_zone = zone.clone();
     let date_input = is_date_classed(heap, interner, operands[0]);
     let explicit_tz_operand = operands.get(1).is_some();
-    // GNU's object-zone lattice exactly as as.POSIXlt.POSIXct arranges —
-    // absent an explicit zone the input's own tzone answers before the
-    // session arrangement. Date input is different: its method defaults
+    // GNU's object-zone precedence (matching as.POSIXlt.POSIXct) —
+    // absent an explicit zone, the input's own tzone takes priority over
+    // the session zone. Date input is different: its method defaults
     // to UTC rather than inheriting either object metadata or the session.
     if !date_input
         && zone.is_empty()
@@ -843,11 +841,11 @@ pub fn as_posixlt_primitive(
                     .collect(),
                 _ => Vec::new(),
             };
-            // GNU's Date lattice exactly — a Date input is a calendar
+            // GNU's Date conversion — a Date input is a calendar
             // reading, not an instant to shift through the target zone.
             // The broken-down fields read midnight on the floor of the day
             // count, gmtoff staying zero and the requested zone spelling
-            // riding the element exactly as Date2POSIXlt arranges.
+            // carried on the element, matching Date2POSIXlt.
             let is_date = is_date_classed(heap, interner, operands[0]);
             let rows: Vec<crate::strptime::Broken> = values
                 .iter()
@@ -918,9 +916,9 @@ pub fn as_posixlt_primitive(
             let assembled = crate::strptime::assemble(heap, interner, &[], &zone);
             Ok(assembled)
         }
-        // POSIXlt input relabels exactly as GNU's method arranges — the
-        // clock reading unchanged, the zone attribute and components
-        // carrying the requested zone exactly as the relabel lattice.
+        // POSIXlt input relabels, matching GNU's method — the
+        // clock reading stays unchanged, and the zone attribute and components
+        // carry the requested zone.
         Some(RObject::List(_)) => {
             let had_tz = operands.get(1).is_some();
             if !had_tz {
@@ -1017,13 +1015,13 @@ pub(super) fn as_posixct_builtin(
     let mut tz = slots[1]
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_default();
-    // GNU's as.POSIXct.default arrangement exactly: an already-POSIXct
+    // Matches GNU's as.POSIXct.default: an already-POSIXct
     // input with tz missing is the identical object, no reconstruction
     // and no timezone reset.
     if !tz_explicit && is_posixct_classed(heap, interner, input) {
         return Ok(input);
     }
-    // GNU's as.POSIXct.POSIXlt arrangement exactly: the input's first
+    // Matches GNU's as.POSIXct.POSIXlt: the input's first
     // tzone supplies the conversion zone when the tz argument is missing.
     if !tz_explicit
         && is_posixlt_classed(heap, interner, input)
@@ -1037,9 +1035,9 @@ pub(super) fn as_posixct_builtin(
     if !tz_explicit && is_date_classed(heap, interner, input) {
         tz = "UTC".to_string();
     }
-    // The conversion zone exactly as GNU's empty-spelling lattice
-    // arranges — an empty tz reading the session zone, a named zone
-    // reading itself, exactly as .Internal's tz resolution arranges.
+    // Conversion zone resolution matching GNU — an empty tz uses the
+    // session zone and a named zone uses itself, matching .Internal's
+    // tz resolution.
     let conv_zone = if tz.is_empty() {
         match crate::strptime::session_zone(heap) {
             v if !v.is_empty() => v,
@@ -1084,8 +1082,8 @@ pub(super) fn as_posixct_builtin(
             copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)?;
         return copy_with_attrib(heap, interner, with_class, "tzone", tzone).map_err(RSignal::from);
     }
-    // POSIXlt input converts through the broken-down components exactly
-    // as mktime arranges: unbalanced components recycle, out-of-range
+    // POSIXlt input converts through the broken-down components per
+    // mktime: unbalanced components recycle, out-of-range
     // civil fields normalize, and the explicit or inherited tz argument
     // governs the seasonal reading.
     let posixlt_seconds: Option<Vec<f64>> = if matches!(heap.object(input), Some(RObject::List(_)))
@@ -1173,7 +1171,7 @@ pub(super) fn as_posixct_builtin(
     };
     let out_len = out.len();
     let mut value = heap.alloc(RObject::Real(out));
-    // Names ride the conversion exactly as GNU's lattice arranges
+    // Names carry across the conversion per GNU's rules
     // — POSIXlt input carrying its year-component names onto
     // the instant vector (padded with NA_character_ when shorter
     // than the recycled POSIXlt length, matching setAttrib(names)),
@@ -1219,12 +1217,12 @@ pub(super) fn as_posixct_builtin(
     copy_with_attrib(heap, interner, with_class, "tzone", tzone).map_err(RSignal::from)
 }
 
-/// GNU's unCfillPOSIXlt primitive exactly as datetime.c's balancePOSIXlt
-/// fill-only unclassed arrangement arranges: an object whose balanced
-/// attribute already marks it balanced or filled answers the classless
-/// copy verbatim; the unset lattice recycles every component to the
-/// lattice length modularly — the year component's names recycling with
-/// it — answering the unclassed list carrying the filled NA balanced mark.
+/// GNU's unCfillPOSIXlt primitive (datetime.c's balancePOSIXlt
+/// fill-only unclassed path): an object whose balanced
+/// attribute already marks it balanced or filled returns the classless
+/// copy verbatim; when unset, every component recycles modularly to the
+/// target length — the year component's names recycling with
+/// it — returning the unclassed list with the filled NA balanced mark.
 pub fn uncfill_posixlt_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1233,9 +1231,9 @@ pub fn uncfill_posixlt_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let x = operands[0];
-    // GNU's balanced tri-state exactly: TRUE marks the balanced lattice,
-    // NA the already-filled one, an absent attribute the unset lattice
-    // the fill path serves.
+    // GNU's balanced tri-state: TRUE marks balanced,
+    // NA marks already-filled, and an absent attribute marks the unset
+    // state handled by the fill path.
     let balanced_state =
         get_attrib(heap, interner, x, "balanced").and_then(|id| match heap.object(id) {
             Some(RObject::Logical(v)) if !v.is_empty() => Some(v[0]),
@@ -1246,8 +1244,8 @@ pub fn uncfill_posixlt_primitive(
     {
         return copy_with_attrib(heap, interner, x, "class", ValueId::NIL).map_err(RSignal::from);
     }
-    // GNU validates the inheritance only once the fill path engages
-    // exactly as the fast returns precede the check arrange.
+    // GNU validates inheritance only once the fill path engages,
+    // since the fast returns precede the check.
     if !is_posixlt_classed(heap, interner, x) {
         return Err(EvalError::Condition("'x' is not a \"POSIXlt\"".to_string()).into());
     }
@@ -1298,10 +1296,9 @@ pub fn uncfill_posixlt_primitive(
             }
         }
     }
-    // Recycle every component to the lattice length exactly as GNU's
-    // modular fill arranges — each extended slot reading its source
-    // round-robin. Types ride through untouched exactly as the component
-    // lattice arranges them.
+    // Recycle every component to the target length using GNU's
+    // modular fill — each extended slot reads its source
+    // round-robin. Component types pass through untouched.
     let mut recycled: Vec<ValueId> = Vec::with_capacity(fields.len());
     for (index, &field) in fields.iter().enumerate() {
         let len = nlens[index];
@@ -1336,10 +1333,10 @@ pub fn uncfill_posixlt_primitive(
             }
             _ => field,
         };
-        // GNU's year-names recycling exactly as the fill arranges: the
-        // time-point names riding the year component recycle modularly
-        // alongside it. The index lattice is positional exactly as the
-        // component order arranges.
+        // GNU's year-names recycling during fill: the
+        // time-point names on the year component recycle modularly
+        // alongside it. The index is positional following the
+        // component order.
         let new_field = if index == 5
             && let Some(names_id) = get_attrib(heap, interner, field, "names")
             && let Some(RObject::String(nms)) = heap.object(names_id).cloned()
@@ -1355,8 +1352,8 @@ pub fn uncfill_posixlt_primitive(
         recycled.push(new_field);
     }
     let assembled = heap.alloc(RObject::List(recycled));
-    // The attribute lattice rides verbatim exactly as GNU's duplicate
-    // arranges — names, tzone and the rest copying before the balanced
+    // Attributes copy verbatim per GNU's duplicate semantics —
+    // names, tzone and the rest are copied before the balanced
     // mark and class strip adjust.
     if let Some(chain) = heap.get(x).map(|slot| slot.attrib)
         && let Some(slot) = heap.get_mut(assembled)

@@ -1121,7 +1121,7 @@ fn with_restarts_body_loop_collects_mid_evaluation() {
 fn trycatch_error_handler_body_collects_and_preserves_condition() {
     // The handler application is user evaluation inside tryCatch's
     // extent too: the condition object must survive the handler body's
-    // own collections and still answer byte-identically afterwards.
+    // own collections and still produce byte-identical output afterwards.
     let mut session = PureSession::new();
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
@@ -1284,7 +1284,7 @@ fn eval_root_stack_empties_at_statement_boundary() {
 
 #[test]
 fn control_form_semantic_parity() {
-    // Invisibility and error lattice of the intercepted forms — the
+    // Invisibility and error behavior of the intercepted forms — the
     // byte-exact GNU contract the dispatch bypass must preserve.
     let mut session = PureSession::new();
     // Loop results are invisible: nothing prints for the while itself.
@@ -1299,7 +1299,7 @@ fn control_form_semantic_parity() {
     );
     let result = session.eval("{ invisible(1) }\nx <- 1");
     assert_eq!(result.stdout.trim(), "", "stdout: {:?}", result.stdout);
-    // if error lattice: length-zero, NA, over-length all error exactly.
+    // if error cases: length-zero, NA, over-length all error exactly.
     let result = session.eval("if (logical(0)) 1");
     assert!(
         matches!(result.typed, RValue::Error(_)),
@@ -1318,7 +1318,7 @@ fn control_form_semantic_parity() {
         "typed: {:?}",
         result.typed
     );
-    // if without else answers invisible NULL on false exactly as GNU.
+    // if without else returns invisible NULL on false, matching GNU.
     let result = session.eval("if (FALSE) 1");
     assert_eq!(result.stdout.trim(), "", "stdout: {:?}", result.stdout);
     // withVisible reads the loop invisibility flag directly.
@@ -1329,7 +1329,7 @@ fn control_form_semantic_parity() {
         "stdout: {:?}",
         result.stdout
     );
-    // Empty sequences iterate zero times and answer invisible NULL.
+    // Empty sequences iterate zero times and return invisible NULL.
     let result = session.eval("for (x in integer(0)) cat(\"never\")\ncat(\"done\")");
     assert_eq!(result.stdout.trim(), "done", "stdout: {:?}", result.stdout);
 }
@@ -1507,8 +1507,8 @@ fn library_attaches_namespace_into_the_search_path() {
     let namespace_parent = crate::value::env::enclosure_of(&session.session.heap, namespace);
     session.eval("library(synthetic)");
     // Attachment is a separate package:* environment: loading does not
-    // splice or reparent the namespace itself exactly as GNU's
-    // loadNamespace/attachNamespace separation arranges.
+    // splice or reparent the namespace itself, matching GNU's
+    // loadNamespace/attachNamespace separation.
     assert_eq!(
         crate::value::env::enclosure_of(&session.session.heap, namespace),
         namespace_parent,

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
-description = "The primitive registry: base, stats, and graphics builtins over the r-core substrate (staging crate of the rmath monolith split — domain separation into r-stats/r-graphics follows)"
+description = "The primitive registry: base dispatch over the r-core substrate, r-stats, and r-graphics"
 build = "build.rs"
 
 [lib]

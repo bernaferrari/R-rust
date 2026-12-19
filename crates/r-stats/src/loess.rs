@@ -36,9 +36,7 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
         let p = degree + 1;
         let mut a = vec![vec![0.0f64; p]; p];
         let mut bb = vec![0.0f64; p];
-        #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
-        for i in 0..nf {
-            let k = idx[i];
+        for &k in idx.iter().take(nf) {
             let u = (dist[k] / rho).sqrt();
             if u >= 1.0 {
                 continue;
@@ -75,10 +73,9 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
             }
             for r in (col + 1)..p {
                 let factor = a[r][col] / d;
-                #[allow(clippy::needless_range_loop)]
-                // multi-array index arithmetic is the algorithm
-                for c in col..p {
-                    a[r][c] -= factor * a[col][c];
+                let (head, tail) = a.split_at_mut(r);
+                for (dst, &src) in tail[0][col..p].iter_mut().zip(&head[col][col..p]) {
+                    *dst -= factor * src;
                 }
                 bb[r] -= factor * bb[col];
             }
@@ -719,7 +716,7 @@ pub fn loess_primitive(
 /// UseMethod dispatch belongs with the stats R-level layer; this
 /// primitive covers the loess contract the graphics smoke consumes.
 ///
-/// GNU's exact no-method error lattice — the implicit class vector of
+/// GNU's exact no-method error path — the implicit class vector of
 /// unclassed input deparsing exactly as the UseMethod arrangement.
 fn predict_no_method_error(heap: &Heap, object: ValueId) -> RSignal {
     let effective: Vec<String> = match heap.object(object) {

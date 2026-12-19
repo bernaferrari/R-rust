@@ -48,10 +48,8 @@ pub fn has_true_tag(
     want: &str,
 ) -> bool {
     let mut cursor = args;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
+    let mut seen = std::collections::HashSet::new();
+    while cursor != ValueId::NIL && seen.insert(cursor) {
         let (car, tag, next) = match heap.object(cursor) {
             Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
             _ => break,

@@ -866,7 +866,7 @@ fn qbeta_raw(
 }
 
 /// C qbeta.c's `L_return` tail: assemble qb[0:1] from (tx, u_n) per scale.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // mirrors R's qbeta.c L_return state directly
 fn qbeta_L_return(
     tx: f64,
     u_n: f64,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #![allow(clippy::assign_op_pattern, clippy::chunks_exact_to_as_chunks)]
+// GNU fft.c port preserves operand order and pair-chunked complex indexing
 //
 // This file is a modified translation into Rust of GNU R's C source, and keeps its copyright
 // notices:
@@ -328,11 +329,7 @@ enum Step {
 /// dimension transformed, `nspan` the distance from one such value to the next in units of
 /// values, and `isn` is -2 or 2 for the sign of the exponent. Variable names follow the
 /// original so the two can be read side by side.
-#[allow(
-    clippy::cognitive_complexity,
-    clippy::too_many_lines,
-    unused_assignments
-)]
+#[allow(unused_assignments)] // Fortran goto state machine keeps reference initializations verbatim
 fn butterflies(
     data: &mut [f64],
     n: i64,
@@ -1222,8 +1219,8 @@ fn butterflies(
 }
 
 /// Compatibility entry point for the historical `.fft_c` primitive: input and output are
-/// `(real, imaginary)` pairs, while the transform lattice itself remains the interleaved
-/// GNU lattice above.
+/// `(real, imaginary)` pairs, while the transform layout itself remains the interleaved
+/// GNU layout above.
 pub fn fft_complex(input: &[(f64, f64)], inverse: bool) -> Vec<(f64, f64)> {
     let mut data = Vec::with_capacity(input.len() * 2);
     for &(re, im) in input {

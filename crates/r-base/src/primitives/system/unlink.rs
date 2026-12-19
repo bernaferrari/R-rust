@@ -230,8 +230,16 @@ fn remove_one(heap: &mut Heap, path: &str, recursive: bool, dir_only: bool) -> i
         return denied();
     }
     let absolute = target.canonicalize()?;
+    // browser_files_enabled returned early above. Under a path_policy, guard
+    // the session's virtual working directory instead of probing the host cwd.
+    let cwd = if let Some(policy) = policy {
+        let wd = Path::new(policy.working_directory());
+        wd.canonicalize().unwrap_or_else(|_| wd.to_path_buf())
+    } else {
+        std::env::current_dir()?
+    };
     if absolute.parent().is_none()
-        || std::env::current_dir()?.starts_with(&absolute)
+        || cwd.starts_with(&absolute)
         || Path::new(&temporary_directory(heap)?)
             .canonicalize()
             .is_ok_and(|temp| temp.starts_with(&absolute))

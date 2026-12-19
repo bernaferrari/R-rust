@@ -21,7 +21,6 @@ fn pow3(x: f64) -> f64 {
 
 /// stlest — the single-point loess estimate with tricube weights.
 /// Returns None exactly as the C's `ok = false` arranges.
-#[allow(clippy::too_many_arguments)]
 fn stlest(
     y: &[f64],
     n: usize,
@@ -266,7 +265,6 @@ fn stlfts(x: &[f64], n: usize, np: usize, trend: &mut [f64], work: &mut [f64]) {
 }
 
 /// stlss — the per-cycle-position seasonal smoothing exactly.
-#[allow(clippy::too_many_arguments)]
 fn stlss(
     y: &[f64],
     n: usize,
@@ -333,8 +331,7 @@ fn stlss(
     }
 }
 
-/// stlstp — the inner iteration lattice exactly.
-#[allow(clippy::too_many_arguments)]
+/// stlstp — the inner iteration loop.
 fn stlstp(
     y: &[f64],
     n: usize,
@@ -594,7 +591,7 @@ fn stlrwt(y: &[f64], n: usize, fit: &[f64], rw: &mut [f64]) {
         } else if r <= c9 {
             let d2 = r / cmad;
             // AArch64 clang contracts GNU's `1. - d2 * d2` into a fused
-            // negative multiply-subtract; keep the single-rounded lattice.
+            // negative multiply-subtract; keep the single-rounded operation.
             let id2 = (-d2).mul_add(d2, 1.0);
             rw[i] = id2 * id2;
         } else {
@@ -605,7 +602,6 @@ fn stlrwt(y: &[f64], n: usize, fit: &[f64], rw: &mut [f64]) {
 
 /// The stl entry point exactly as the .Fortran interface arranges.
 /// Returns (rw, season, trend).
-#[allow(clippy::too_many_arguments)]
 pub fn stl(
     y: &[f64],
     np: usize,

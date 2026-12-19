@@ -5,6 +5,20 @@ arena/workspace reservation implementation. Preserve it as design and forensic
 evidence only; verify any current memory claim against the post-split `r-core`
 heap and `r-runtime` host layer before relying on it.
 
+Post-split status: `r_runtime::embed::RResourceLimits`
+(`crates/r-runtime/src/host/values.rs`) configures
+`PureSession::set_resource_limits` (mapping `0` to unlimited/`None` for
+`max_alloc_bytes` and `max_arena_nodes`), and
+`PureSession::resource_limits()` returns `PureResourceLimits`. The retired
+`RSession::memory_usage()` method is replaced by
+`PureSession::arena_stats()` (returning `PureArenaStats { active_nodes,
+retained_bytes }` from `heap.live_count()` and `heap.payload_bytes()`) and
+`PureSession::payload_bytes()`. `Heap::reserve_workspace(bytes)` ->
+`WorkspaceCharge` (`crates/r-core/src/heap/pressure.rs`) remains the
+reservation mechanism used by `PureSession::reserve_canvas`,
+`PureSession::record_scene`, `gnuser.rs`, `regex/`, `vfile.rs`, `rbg1`, and
+`graphics/state.rs`.
+
 `RResourceLimits.max_alloc_bytes` admits arena backing and registered native
 workspaces against one original-session ledger. `RSession::memory_usage()`
 reports arena bytes, workspace reservations and their sum. A reservation must

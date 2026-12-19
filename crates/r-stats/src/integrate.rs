@@ -4,6 +4,7 @@
 //! The callback contract is the one used by R's `Rintfn`: the abscissa
 //! vector is overwritten in place by the corresponding integrand values.
 
+// QUADPACK port preserves reference signatures and 1-based indexed loops verbatim.
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 
 #[derive(Debug)]
@@ -128,7 +129,7 @@ fn rdqk21(f: &mut Integrand<'_>, a: f64, b: f64) -> Result<(f64, f64, f64, f64),
     Ok((result, abserr, resabs, resasc))
 }
 
-/// Epsilon-table extrapolation, using the C/Fortran one-based lattice
+/// Epsilon-table extrapolation, using the C/Fortran one-based indexing
 /// verbatim to avoid reordering the quadrature path.
 fn rdqelg(
     n: &mut usize,
@@ -304,7 +305,6 @@ fn rdqpsrt(
 
 /// Globally adaptive finite-interval integration with extrapolation.
 /// `last` corresponds to GNU's `last`/public `subdivisions` count.
-#[allow(clippy::cognitive_complexity)]
 fn rdqagse(
     f: &mut Integrand<'_>,
     a: f64,
@@ -723,9 +723,8 @@ fn rdqk15i(
 }
 
 /// Globally adaptive infinite-interval integration with extrapolation,
-/// transliterated from `rdqagie` onto the one-based lattice used by the
+/// transliterated from `rdqagie` onto the one-based indexing used by the
 /// finite-interval port above.
-#[allow(clippy::cognitive_complexity)]
 fn rdqagie(
     f: &mut Integrand<'_>,
     bound: f64,
@@ -989,7 +988,7 @@ fn rdqagie(
         last += 1;
     }
 
-    // GNU's goto lattice exactly: convergence failure and divergence
+    // GNU's goto control flow: convergence failure and divergence
     // testing only run when the global-sum jump was not already taken;
     // area == zero exits directly without the divergence test.
     let mut test_divergence = false;

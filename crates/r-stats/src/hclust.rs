@@ -19,7 +19,7 @@ fn ioffst(n: usize, i: usize, j: usize) -> usize {
 /// `.Fortran` copyback buffers; only their first `n` entries are meaningful.
 /// `diss` is the packed lower/upper off-diagonal triangle in GNU's storage
 /// order and is updated in place exactly as the Fortran arranges.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // parameter list mirrors GNU's .Fortran hclust signature
 pub fn hclust(
     n: usize,
     len: usize,
@@ -34,7 +34,7 @@ pub fn hclust(
 ) {
     const INF: f64 = 1.0e300;
 
-    // Fortran's one-based lattice is load-bearing here: the non-monotone
+    // Fortran's one-based indexing is load-bearing here: the non-monotone
     // nearest-neighbor repair compares object numbers directly. Keep dummy
     // zero slots rather than transliterating the algorithm into a different
     // indexing algebra.

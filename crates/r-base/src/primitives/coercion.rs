@@ -555,8 +555,8 @@ pub(super) fn character_labels(
                 }
             })
             .collect(),
-        // GNU's logical lattice exactly — the TRUE/FALSE character
-        // arrangement rather than the integer coding.
+        // GNU's logical coercion — the TRUE/FALSE character
+        // representation rather than integer coding.
         Some(RObject::Logical(values)) => values
             .iter()
             .map(|&v| {
@@ -812,13 +812,13 @@ pub(super) fn coerce_complex(
     Ok(heap.alloc(RObject::Complex(vals)))
 }
 
-/// as.integer coercion — GNU's IntegerFromReal/Complex/String lattice exactly:
+/// as.integer coercion — matches GNU's IntegerFromReal/Complex/String:
 /// NaN collapses to NA silently, magnitudes at or beyond INT_MAX+1 (and any
 /// value at or below INT_MIN, which is NA_integer_ itself) collapse with the
 /// integer-range warning, unparseable strings with the plain coercion
 /// warning, nonzero imaginary parts with the imaginary-discarded warning.
-/// The warn bits accumulate across elements exactly as GNU's warn mask
-/// arranges, so one warning per class fires per coercion call regardless
+/// The warn bits accumulate across elements per GNU's warn mask,
+/// so one warning per class fires per coercion call regardless
 /// of how many elements trip it.
 pub fn coerce_integer(
     heap: &mut Heap,
@@ -875,9 +875,9 @@ fn integer_values(
             Ok(())
         };
     let mut warn: u32 = 0;
-    // GNU tests the untruncated magnitude exactly as IntegerFromReal arranges:
+    // GNU tests the untruncated magnitude per IntegerFromReal:
     // 2147483647.99 stays in range and truncates in, while 2147483648.0 and
-    // every infinity collapses — ISNAN answers before the range probe so
+    // every infinity collapses — ISNAN is checked before the range probe so
     // NaN never warns.
     let double_to_int = |v: f64, warn: &mut u32| -> i32 {
         if v.is_nan() {
@@ -962,7 +962,7 @@ fn integer_values(
     Ok(out)
 }
 
-/// as.numeric/as.double coercion — the real lattice exactly as GNU: logical
+/// as.numeric/as.double coercion — matches GNU's real coercion rules: logical
 /// and integer lift directly, strings parse with NA fallback.
 pub fn coerce_real(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> EvalResult {
     coerce_double(heap, interner, value, None)
@@ -1104,8 +1104,8 @@ pub fn alloc_homogeneous(
 }
 
 /// Gather single-element extraction results into the unified vector the
-/// slice represents — the highest lattice rank deciding storage exactly
-/// as c() unification arranges.
+/// slice represents — the highest type rank decides storage, matching
+/// c() unification.
 pub fn unify_slice_elements(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1311,10 +1311,10 @@ pub(super) fn as_list_value(
         }
         return Ok(result);
     }
-    // GNU's as.list.function exactly — closures and primitives
-    // read as c(formals(x), list(body(x))) exactly as the method
-    // arranges; primitive formals absent means the single body
-    // element exactly as the NULL-body lattice arranges.
+    // GNU's as.list.function — closures and primitives
+    // read as c(formals(x), list(body(x))) per the method;
+    // when primitive formals are absent, return the single NULL body
+    // element.
     let closure_parts = match heap.object(v) {
         Some(RObject::Closure { formals, body, .. }) => Some((*formals, *body)),
         _ => None,
@@ -1365,8 +1365,8 @@ pub(super) fn as_list_value(
     if let Some(&RObject::Primitive(builtin)) = heap.object(v) {
         // GNU's generic materialization exactly — primitives that
         // are genuine closure generics in GNU decompose into their
-        // formals plus the UseMethod body exactly as the closure
-        // lattice arranges; plain primitives read the NULL body.
+        // formals plus the UseMethod body, matching closures;
+        // plain primitives use the NULL body.
         if builtin == AS_LIST {
             let empty = interner.intern_symbol("");
             let missing_sym = heap.alloc(RObject::Symbol {
@@ -1521,7 +1521,7 @@ pub(super) fn as_vector_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     // GNU's internal as.vector generic probes as.vector.<class> before the
-    // mode lattice, forwarding the complete original argument lattice —
+    // mode dispatch, forwarding the complete original argument list —
     // mode included — exactly as as.vector.factor and user methods expect.
     let probe = dispatch_or_eval_probe(heap, interner, "as.vector", args, caller_env)?;
     if let Some(dispatched) = probe.dispatched {

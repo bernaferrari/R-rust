@@ -281,10 +281,8 @@ pub fn dollar_primitive(
         let mut cursor = root;
         let mut prefix = None;
         let mut ambiguous = false;
-        for _ in 0..100_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
+        let mut seen = std::collections::HashSet::new();
+        while cursor != ValueId::NIL && seen.insert(cursor) {
             match heap.object(cursor) {
                 Some(RObject::Pairlist {
                     car,
@@ -695,10 +693,8 @@ pub fn dollar_assign_primitive(
                 .unwrap_or(ValueId::NIL);
             let mut chain: Vec<(String, ValueId)> = Vec::new();
             let mut acursor = attrib;
-            for _ in 0..10_000 {
-                if acursor == ValueId::NIL {
-                    break;
-                }
+            let mut aseen = std::collections::HashSet::new();
+            while acursor != ValueId::NIL && aseen.insert(acursor) {
                 match heap.object(acursor) {
                     Some(RObject::Pairlist { car, cdr, tag }) => {
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {

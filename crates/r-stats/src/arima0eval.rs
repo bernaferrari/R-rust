@@ -1,7 +1,7 @@
 //! The `.arima0_eval` value primitive exactly as stats/src/pacf.c's
 //! arma0fa arranges — a local StarmaModel per call, the parameter
 //! transform, seasonal expansion, regression subtraction and the CSS/ML
-//! objective lattice verbatim, no external-pointer state anywhere.
+//! objective verbatim, no external-pointer state anywhere.
 
 use crate::starma::{StarmaModel, karma, starma};
 use r_core::eval::{EvalError, EvalResult};
@@ -12,7 +12,7 @@ use r_core::object::RObject;
 use r_core::prim::{eval_args, first_real, logical_or_na, named_list, reals_of_value};
 
 /// partrans exactly as pacf.c arranges — tanh mapping onto the PACF
-/// lattice then the Durbin-Levinson recursion recovering the
+/// coefficients then the Durbin-Levinson recursion recovering the
 /// autoregression coefficients.
 pub fn partrans(raw: &[f64], new: &mut [f64]) -> Result<(), EvalError> {
     let p = raw.len();
@@ -115,7 +115,7 @@ pub fn primitive(
     // Every shape validated before any narrowing cast — negative orders,
     // a zero seasonal period carrying seasonal orders, empty series and
     // oversized packed dimensions all refuse exactly as the checked
-    // dimension lattice arranges rather than panicking in arithmetic.
+    // dimension checks rather than panicking in arithmetic.
     let x = reals_of_value(heap, v[1])?;
     let n = x.len();
     if n == 0 {
@@ -158,7 +158,7 @@ pub fn primitive(
         return Err(EvalError::Condition("wrong parameter length".to_string()).into());
     }
 
-    // The dimension lattice and memory admission share the model's own
+    // The dimension checks and memory admission share the model's own
     // checked computation — no parallel estimates, every packed buffer
     // accounted before any allocation.
     let dims = crate::starma::compute_dims(orders5, ni32, mi32, ncond)
@@ -249,7 +249,7 @@ pub fn primitive(
 
     let ans = if css {
         // The CSS recursion exactly — AR and MA lags bounded by the
-        // conditioned lattice, non-NaN residuals alone contributing.
+        // conditioned lags, non-NaN residuals alone contributing.
         let cp = mp + ns * msp;
         let cq = mq + ns * msq;
         let mut nu = 0i64;

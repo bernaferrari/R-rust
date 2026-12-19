@@ -1,6 +1,8 @@
-//! Lower a bounded subset of GNU bytecode v12. Constant zero is source
-//! metadata. In particular, LDCONST on a symbol returns the symbol itself,
-//! while GETVAR looks it up when the promise is forced.
+//! Lower GNU bytecode v12 through specialized decoders (`closure`,
+//! `subassign2`, `calls`, `loops`, and `load`) and the full v12 bytecode VM
+//! (`bcEval`) in `switch` (see `docs/compatibility-review.md`). Constant zero
+//! is source metadata; in particular, LDCONST on a symbol returns the symbol
+//! itself, while GETVAR looks it up when the promise is forced.
 use super::{Action, Heap, Instruction, Op, RObject, ValueId};
 use crate::object::BytecodeChunk;
 

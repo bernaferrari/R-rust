@@ -86,8 +86,8 @@ impl PureSession {
     }
 
     /// Evaluate `expr` and retain the result under a private host root,
-    /// answering the opaque handle exactly as the facade's define_handle
-    /// contracts. The value stays live across garbage collections until
+    /// returning the opaque handle per the facade's define_handle
+    /// contract. The value stays live across garbage collections until
     /// remove_handle releases it; R bindings never observe the root.
     pub fn define_handle(&mut self, expr: &str) -> Result<PureValueHandle, String> {
         self.begin_evaluation();
@@ -171,7 +171,7 @@ impl PureSession {
         crate::value::env::define(heap, child, dot, current).map_err(|e| format!("{e:?}"))?;
         let expressions = crate::value::parser::parse_native_expressions(expr, heap, interner)
             .map_err(|e| format!("{e}"))?;
-        // The parsed batch roots exactly as the session drivers arrange —
+        // Protect parsed batch roots just like the session drivers do —
         // a mid-loop collection inside the first expression must not free
         // the not-yet-evaluated tail this Rust loop alone still holds.
         let parsed_roots = heap.eval.eval_roots.frame();

@@ -472,7 +472,6 @@ pub fn dqrsl_qy(x: &[f64], ldx: usize, n: usize, k: usize, qraux: &[f64], qy: &m
 /// right-vector matrix v is separate. Scalar arrays use one-based positions
 /// and must have length at least p+1 (work at least n+1). Matrix indexing is
 /// one-based at the statement level through `ix1`.
-#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 pub fn dsvdc_xu(
     xu: &mut [f64],
     ldx: usize,

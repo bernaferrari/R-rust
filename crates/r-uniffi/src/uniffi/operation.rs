@@ -37,7 +37,7 @@ const EXPIRED_TOMBSTONE_CAP: usize = 4096;
 
 /// Final status of an operation, exported across the UniFFI boundary.
 #[derive(Debug, Clone, uniffi::Enum)]
-#[allow(clippy::large_enum_variant)]
+#[allow(clippy::large_enum_variant)] // exported UniFFI enum; boxing changes the generated FFI schema
 pub enum OperationStatus {
     Queued,
     Running,
@@ -65,7 +65,7 @@ pub enum OperationStatus {
 /// callbacks optional notifications rather than the only way to recover a
 /// result. Hosts can always consume the exact operation they submitted.
 #[derive(Debug, Clone, uniffi::Enum)]
-#[allow(clippy::large_enum_variant)]
+#[allow(clippy::large_enum_variant)] // exported UniFFI enum; boxing changes the generated FFI schema
 pub enum OperationResult {
     Eval { result: EvalResult },
     Render { result: PlotResult },

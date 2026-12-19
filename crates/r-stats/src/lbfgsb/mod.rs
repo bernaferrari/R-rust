@@ -1,12 +1,11 @@
+// f2c-translated L-BFGS-B 2.3 preserves Fortran control flow and helper structure verbatim.
 #![allow(
     clippy::self_assignment,
     clippy::never_loop,
-    clippy::redundant_closure_call,
-    clippy::needless_late_init
+    clippy::needless_late_init,
+    clippy::comparison_chain,
+    dead_code
 )]
-#![allow(clippy::comparison_chain)]
-#![allow(clippy::manual_memcpy, clippy::comparison_to_empty)]
-#![allow(dead_code)]
 // Port of R's src/appl/lbfgsb.c to Rust
 //
 // L-BFGS-B (version 2.3) - A limited memory algorithm for bound constrained optimization
@@ -19,7 +18,7 @@
 // SIAM J. Scientific Computing, 16, 1190--1208.
 //
 //! Reverse-communication: the caller drives the
-//! task lattice, evaluating the objective only on FG requests.
+//! task loop, evaluating the objective only on FG requests.
 
 use std::os::raw::{c_char, c_int};
 

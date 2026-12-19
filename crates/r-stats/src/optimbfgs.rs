@@ -27,9 +27,9 @@ impl<E: std::fmt::Debug + Display> Error for BfgsError<E> {}
 
 pub trait BfgsCallback {
     type Error;
-    /// Objective in GNU's scaled internal lattice, already divided by fnscale.
+    /// Objective in GNU's scaled internal coordinates, already divided by fnscale.
     fn fn_value(&mut self, p: &[f64]) -> Result<f64, Self::Error>;
-    /// Gradient in GNU's scaled internal lattice, already scaled by
+    /// Gradient in GNU's scaled internal coordinates, already scaled by
     /// parscale/fnscale.
     fn gr_value(&mut self, p: &[f64], out: &mut [f64]) -> Result<(), Self::Error>;
 }
@@ -45,7 +45,7 @@ pub struct BfgsOutcome {
 }
 
 /// GNU vmmin exactly. `mask` selects the free variables; stats' optim
-/// entry currently passes an all-true mask, but the triangular lattice is
+/// entry currently passes an all-true mask, but the triangular storage is
 /// kept general exactly as the appl entry arranges it.
 pub fn vmmin<C: BfgsCallback>(
     n0: usize,

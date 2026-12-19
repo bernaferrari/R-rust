@@ -3040,7 +3040,7 @@ pub fn simple_lowercase(c: char) -> char {
     lookup(&TOLOWER, c)
 }
 
-/// Map a string scalar through GNU's simple case lattice.
+/// Map a string scalar through GNU's simple case mapping table.
 pub fn simple_case_text(text: &str, upper: bool) -> String {
     text.chars()
         .map(|c| {

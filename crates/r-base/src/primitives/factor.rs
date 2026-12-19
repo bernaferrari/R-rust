@@ -1,6 +1,6 @@
 use super::*;
 
-/// The level derivation lattice orders levels through GNU's Scollate —
+/// Level derivation orders levels through GNU's Scollate —
 /// the session's LC_COLLATE locale decides between exact unsigned byte
 /// order (C/POSIX, where a level "NA" precedes lowercase letters) and the
 /// UTF-8 locale families' alphabetic collation (where "NA" follows them).
@@ -24,7 +24,7 @@ pub fn factor_primitive(
 ) -> EvalResult {
     // GNU factor's x default is character(); the zero-length construction
     // is the integer-coded empty factor with an empty character level set.
-    // This is also the NULL lattice after factor's x <- character()
+    // This is also the NULL case after factor's x <- character()
     // normalization, so factor() and factor(NULL) are identical.
     if args == ValueId::NIL {
         return finish_factor(heap, interner, Vec::new(), Vec::new(), false);
@@ -125,13 +125,13 @@ pub fn factor_primitive(
             .collect();
         return finish_factor(heap, interner, codes, labels, false);
     }
-    // GNU coerces the input to character before the level lattice exactly
-    // as as.character — integer and real payloads format through the same
+    // GNU coerces the input to character before deriving levels, matching
+    // as.character — integer and real payloads format through the same
     // scalar discipline, logicals through TRUE/FALSE.
     let texts = {
         let direct = string_vec(heap, interner, operands[0]);
-        // factor input coerces through its level labels exactly as GNU's
-        // asCharacterFactor lattice — integer codes never become the
+        // factor input coerces through its level labels, matching GNU's
+        // asCharacterFactor — integer codes never become the
         // character payload itself. This is also what table's manual
         // addNA refacttoring relies upon.
         if is_factor(heap, interner, operands[0])
@@ -167,13 +167,12 @@ pub fn factor_primitive(
                 Some(RObject::Real(v)) if !v.is_empty() && direct.len() < v.len() => v
                     .iter()
                     .map(|x| {
-                        // GNU coerces through as.character exactly — the pinned
-                        // DBL_DIG rendering StringFromReal arranges, never the
+                        // GNU coerces through as.character — the pinned
+                        // DBL_DIG rendering from StringFromReal, never the
                         // shortest round-trip text. NA alone is the missing
-                        // sentinel; every other NaN payload is the genuine
-                        // "NaN" level text exactly as factor(c(NaN, 1))
-                        // arranges, Inf rendering capitalised exactly as
-                        // EncodeReal0.
+                        // sentinel; every other NaN payload produces the literal
+                        // "NaN" level text (matching factor(c(NaN, 1))),
+                        // and Inf renders capitalized as in EncodeReal0.
                         if x.to_bits() == r_core::object::NA_REAL_BITS {
                             "\0NA".to_string()
                         } else {
@@ -281,11 +280,11 @@ pub fn factor_primitive(
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
             if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                // exclude participates after as.character coercion exactly
-                // as factor arranges; numeric NA/NaN both denote the
+                // exclude participates after as.character coercion as in
+                // factor(); numeric NA/NaN both denote the
                 // missing-value exclusion sentinel.
                 // A factor-valued exclude coerces through its level
-                // labels exactly as GNU's match(levels, exclude) arranges
+                // labels, matching GNU's match(levels, exclude)
                 // — as.character maps the integer codes before matching,
                 // never the raw codes themselves.
                 let as_factor_labels = if is_factor(heap, interner, v)
@@ -329,11 +328,11 @@ pub fn factor_primitive(
                             .iter()
                             .map(|x| {
                                 // Numeric exclusion matches through the same
-                                // as.character text lattice the level set
-                                // arranges — NA denoting the missing-value
+                                // as.character text representation used for the
+                                // level set — NA denoting the missing-value
                                 // sentinel while NaN excludes only the genuine
-                                // "NaN" level exactly as factor's
-                                // match(levels, exclude) arranges.
+                                // "NaN" level, matching factor's
+                                // match(levels, exclude).
                                 if x.to_bits() == r_core::object::NA_REAL_BITS {
                                     "\0NA".to_string()
                                 } else {
@@ -501,7 +500,7 @@ pub fn factor_primitive(
                 .unwrap_or(r_core::object::NA_INTEGER)
         })
         .collect();
-    // GNU's labels lattice exactly: one label is a stem suffixed by the
+    // GNU's labels rule: one label is a stem suffixed by the
     // level index; otherwise the width must equal the level width. Duplicate
     // labels collapse levels (via levels(f) <- labels in GNU factor.R).
     // Explicit character labels are CHARSXPs. Converting them to display
@@ -959,8 +958,8 @@ pub fn aperm_impl(
     let mut dim_obj = heap.alloc(RObject::Integer(
         out_dims.iter().map(|d| *d as i32).collect(),
     ));
-    // names(dim(a)) permute together with the dimensions exactly as GNU's
-    // dimsr names arrangement.
+    // names(dim(a)) permute together with the dimensions, matching GNU's
+    // dimsr names handling.
     if let Some(old_dim) = get_attrib(heap, interner, value, "dim")
         && let Some(old_names) = get_attrib(heap, interner, old_dim, "names")
         && let Some(RObject::String(names)) = heap.object(old_names).cloned()
@@ -1088,7 +1087,7 @@ pub(super) fn interaction_builtin(
     // GNU interaction(): variadic factors combine with the first
     // factor varying fastest unless lex.order requests lexical
     // factor-major ordering. A lone list argument expands as the
-    // factor list exactly as the R-level wrapper arranges.
+    // factor list, matching the R-level wrapper.
     let mut inputs: Vec<ValueId> = Vec::new();
     let mut drop = false;
     let mut lex_order = false;

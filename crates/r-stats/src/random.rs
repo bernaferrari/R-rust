@@ -1,5 +1,5 @@
 //! Random-state, sampling, and vectorized random-variate generation — GNU's
-//! RNGkind/set.seed lattice plus the stats package's sampling and r* wrappers.
+//! RNGkind/set.seed interface plus the stats package's sampling and r* wrappers.
 
 use r_core::attrib::{get_attrib, string_vec};
 use r_core::eval::{EvalError, EvalResult, RSignal};
@@ -67,10 +67,8 @@ pub fn weighted_sample_indices_pure(
             for _ in 0..size {
                 let r_u = heap.rng.unif();
                 let mut j = nm1;
-                #[allow(clippy::needless_range_loop)]
-                // multi-array index arithmetic is the algorithm
-                for jj in 0..nm1 {
-                    if r_u <= p[jj] {
+                for (jj, &prob) in p.iter().take(nm1).enumerate() {
+                    if r_u <= prob {
                         j = jj;
                         break;
                     }
@@ -90,9 +88,8 @@ pub fn weighted_sample_indices_pure(
             let r_t = totalmass * heap.rng.unif();
             let mut mass = 0.0;
             let mut j = n - 1 - i;
-            #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
-            for jj in 0..j {
-                mass += p[jj];
+            for (jj, &prob) in p.iter().take(j).enumerate() {
+                mass += prob;
                 if r_t <= mass {
                     j = jj;
                     break;
@@ -116,7 +113,7 @@ pub fn weighted_sample_indices_pure(
 /// never silent acceptance. Supplying the uniform kind reseeds through
 /// one uniform of the outgoing stream exactly as upstream, even when the
 /// kind is unchanged. Returns the PRIOR quadruple invisibly exactly as GNU.
-/// GNU's RNG tables exactly as base RNG.R — the pmatch lattice these
+/// GNU's RNG tables matching base RNG.R — the pmatch table these
 /// close over is the user-facing contract.
 const RNG_KINDS: [&str; 9] = [
     "Wichmann-Hill",
@@ -353,7 +350,7 @@ pub fn rngkind_primitive(
         &["kind", "normal.kind", "sample.kind", "binom.kind"],
     )?;
     // GetRNGstate first exactly as the internal — a user-assigned seed
-    // lattice governs the reported kinds.
+    // value governs the reported kinds.
     import_random_seed(heap, interner, caller_env)?;
     let prior = [
         heap.rng.kind.name(),
@@ -712,7 +709,7 @@ pub fn sample_primitive(
     Ok(result)
 }
 
-/// GNU's PutRNGstate exactly — the shared r-core lattice owning the
+/// GNU's PutRNGstate exactly — the shared r-core state owning the
 /// true global frame; the caller environment rides the signature for
 /// the legacy call sites only.
 pub fn sync_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, _caller_env: ValueId) {

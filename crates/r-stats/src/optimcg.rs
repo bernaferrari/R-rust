@@ -1,7 +1,7 @@
 //! GNU's cgmin conjugate-gradient optimizer, transliterated from
 //! src/appl/optim.c with the same scaled-parameter callback contract.
 
-// The transliteration keeps GNU's control-flow and indexed vector lattice
+// The transliteration keeps GNU's control-flow and indexed vector layout
 // deliberately close to the reference C.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
@@ -32,7 +32,7 @@ pub trait CgCallback {
 }
 
 pub struct CgOutcome {
-    /// GNU's output lattice — the X vector exactly as cgmin leaves it,
+    /// GNU's output convention — the X vector exactly as cgmin leaves it,
     /// in internal scaled parameters.
     pub scaled_par: Vec<f64>,
     /// Internal scaled value; callers multiply by fnscale.
@@ -42,7 +42,7 @@ pub struct CgOutcome {
     pub convergence: i32,
 }
 
-/// GNU cgmin exactly, including the unusual output lattice in which X is
+/// GNU cgmin exactly, including the unusual output behavior in which X is
 /// the last pre-linesearch point rather than necessarily the final trial.
 pub fn cgmin<C: CgCallback>(
     n: usize,
