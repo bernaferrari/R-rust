@@ -366,6 +366,7 @@ fn dispatch_foreign(
                     return edit_native_adapter(heap, interner, &values);
                 }
                 ("tools", "parseRd") => rd::parse_rd_external(heap, interner, &values, caller_env),
+                ("tools", "parseLatex") => latex::parse_latex_external(heap, interner, &values),
                 ("stats", "modelmatrix") => {
                     // The terms object is language. Pass the already evaluated
                     // arguments as values and resolve the private implementation

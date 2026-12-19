@@ -1032,3 +1032,78 @@ stopifnot(grepl("deprecated.*as\\.data\\.frame\\.vector", w2))
         .eval_script(script)
         .expect("reg-tests-1e as.data.frame closure/deprecation parity");
 }
+
+#[test]
+fn reg_tests_1e_parse_latex_and_bibentry_parity() {
+    let mut session = Session::new();
+    let script = r#"
+## Conversion of LaTeX accents: \~{n} etc vs. \~{}, accented I and i
+stopifnot(identical(
+    tools::parseLatex("El\\~{}Ni\\~{n}o") |>
+        tools::latexToUtf8() |>
+        tools::deparseLatex(dropBraces = TRUE),
+    "El~Ni\u00F1o"))
+stopifnot(tools:::cleanupLatex(r"(\`{I}\'{I}\^{I}\"{I})")
+          == "\u00cc\u00cd\u00ce\u00cf")
+stopifnot(tools:::cleanupLatex(r"(\`{i}\'{i}\^{i}\"{i})")
+          == "\u00ec\u00ed\u00ee\u00ef")
+
+## tools::deparseLatex() can drop successive LaTeX groups
+bib1 <- bibentry("misc", key = "test", year = "2023",
+                 author = r"(averig{\"u}{\'e})")
+bib2 <- bib1; bib2$author$family <- r"(averig\"{u}\'{e})"
+roundtrip <- function (tex, drop = FALSE)
+    tex == tools::deparseLatex(tools::parseLatex(tex), dropBraces = drop)
+stopifnot(exprs = {
+    citeNatbib("test", bib1) == "(averig\u00fc\u00e9 2023)"
+    citeNatbib("test", bib2) == citeNatbib("test", bib1)
+    roundtrip(r"(\{R\})", TRUE)
+    roundtrip(r"(\href{https://bugs.R-project.org/}{Bugs})", TRUE)
+    roundtrip(r"(\item text)")
+})
+
+## Conversion of LaTeX accents in publisher and series bibentry fields
+bib <- bibentry("book", author = person("Anonymous"), title = "Title", year = 1,
+                publisher = "Universidad de Ja{\\'e}n",
+                series = "Os {Economistas}")
+rd <- tools::toRd(bib)
+stopifnot(endsWith(rd, "Ja\u00e9n."), grepl("Os Economistas", rd))
+
+## Verbatim environment, math, displaymath, comments, and definitions
+v <- tools::parseLatex(r"(\begin{verbatim}x\end{other}\end{verbatim})")
+stopifnot(identical(attr(v[[1L]], "latex_tag"), "ENVIRONMENT"),
+          identical(v[[1L]][[1L]], "verbatim"),
+          identical(attr(v[[1L]][[2L]][[1L]], "latex_tag"), "VERB"))
+e <- tryCatch(tools::parseLatex(r"(\end{verbatim})"), error = identity)
+stopifnot(inherits(e, "error"), grepl("unexpected END", conditionMessage(e)))
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-1e parseLatex/bibentry parity");
+}
+
+#[test]
+fn reg_tests_2_terms_expand_dots_parens_parity() {
+    let mut session = Session::new();
+    let script = r#"
+stopifnot(
+    identical(deparse(formula(terms(breaks ~ ., data = warpbreaks))),
+              "breaks ~ wool + tension"),
+    identical(deparse(formula(terms(breaks ~ . - tension, data = warpbreaks))),
+              "breaks ~ (wool + tension) - tension"),
+    identical(deparse(formula(terms(breaks ~ .^2, data = warpbreaks))),
+              "breaks ~ (wool + tension)^2"),
+    identical(deparse(formula(terms(breaks ~ . + 1, data = warpbreaks))),
+              "breaks ~ wool + tension + 1"),
+    identical(deparse(formula(terms(breaks ~ 1 + ., data = warpbreaks))),
+              "breaks ~ 1 + (wool + tension)"),
+    identical(deparse(formula(terms(breaks ~ (.), data = warpbreaks))),
+              "breaks ~ (wool + tension)"),
+    identical(deparse(formula(terms(breaks ~ . - tension - wool, data = warpbreaks))),
+              "breaks ~ (wool + tension) - tension - wool")
+)
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-2 terms expandDots parens parity");
+}

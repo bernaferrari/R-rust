@@ -561,16 +561,37 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
                 for (i in 2:length(framenames))
                     rhs <- as.call(list(as.name("+"), rhs, as.name(framenames[[i]])))
             }
-            expandDots <- function(node, dotexp) {
-                if (is.symbol(node) && identical(node, as.name("."))) return(dotexp)
-                if (is.call(node) || is.pairlist(node)) {
-                    for (i in seq_along(node)) node[[i]] <- expandDots(node[[i]], dotexp)
+            expandDots <- function(node, dotexp, wrap = FALSE) {
+                if (is.symbol(node) && identical(node, as.name("."))) {
+                    if (wrap) return(as.call(list(sym_paren, dotexp)))
+                    return(dotexp)
+                }
+                if (is.call(node)) {
+                    op <- node[[1L]]
+                    is_plus <- is.symbol(op) && identical(op, as.name("+"))
+                    is_paren <- is.symbol(op) && identical(op, sym_paren)
+                    is_tilde <- is.symbol(op) && identical(op, as.name("~"))
+                    for (i in seq_along(node)) {
+                        if (i == 1L) next
+                        child_wrap <- if (is_tilde || is_paren) {
+                            FALSE
+                        } else if (is_plus && i == 2L) {
+                            FALSE
+                        } else {
+                            length(framenames) > 1L
+                        }
+                        node[[i]] <- expandDots(node[[i]], dotexp, child_wrap)
+                    }
+                    return(node)
+                }
+                if (is.pairlist(node)) {
+                    for (i in seq_along(node)) node[[i]] <- expandDots(node[[i]], dotexp, wrap)
                     return(node)
                 }
                 node
             }
-            if (length(ans) == 3L) ans[[3L]] <- expandDots(ans[[3L]], rhs)
-            else ans[[2L]] <- expandDots(ans[[2L]], rhs)
+            if (length(ans) == 3L) ans[[3L]] <- expandDots(ans[[3L]], rhs, FALSE)
+            else ans[[2L]] <- expandDots(ans[[2L]], rhs, FALSE)
         } else if (!allowDotAsName && is.null(names(data))) {
             stop("'.' in formula and no 'data' argument")
         }
