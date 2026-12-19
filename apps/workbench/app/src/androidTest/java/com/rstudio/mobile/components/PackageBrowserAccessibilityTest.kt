@@ -70,6 +70,9 @@ class PackageBrowserAccessibilityTest {
         compose.waitUntil(5000) { nativeButton("Load beta")?.let { it.recycle(); true } ?: false }
         nativeButton("Load beta")!!.let { assertTrue(it.performAction(AccessibilityNodeInfo.ACTION_CLICK)); it.recycle() }
         compose.onNodeWithContentDescription("beta is loaded").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Remove beta").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Actions for beta").performClick()
+        compose.waitUntil(5000) { nativeButton("Remove beta")?.let { it.recycle(); true } ?: false }
         compose.onNodeWithContentDescription("Remove beta").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
         nativeButton("Remove beta")!!.let { assertTrue(it.performAction(AccessibilityNodeInfo.ACTION_CLICK)); it.recycle() }
         compose.runOnIdle { assertEquals(listOf("beta"), loads); assertEquals(listOf(beta), removals) }
@@ -82,6 +85,7 @@ class PackageBrowserAccessibilityTest {
         } }
         compose.onNodeWithText("Install ZIP").performClick()
         compose.onNodeWithText("Refresh").performClick()
+        compose.onNodeWithContentDescription("Actions for stock").assertDoesNotExist()
         compose.onNodeWithContentDescription("Remove stock").assertDoesNotExist()
         compose.onNodeWithText("Find a package").performClick().performTextInput("BUNDLED")
         compose.onNodeWithText("stock").assertExists()

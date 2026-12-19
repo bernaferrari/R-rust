@@ -141,7 +141,7 @@ fun FileBrowser(
                             if (!file.isDirectory) Text(formatBytes(file.size), style = MaterialTheme.typography.labelSmall)
                         }
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(Res.string.files_actions_target, file.relativePath))
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(Res.string.row_actions, file.relativePath))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(

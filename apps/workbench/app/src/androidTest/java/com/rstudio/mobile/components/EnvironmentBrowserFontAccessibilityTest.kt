@@ -58,9 +58,12 @@ class EnvironmentBrowserFontAccessibilityTest {
         open.performScrollTo()
         assertInsideViewport(open)
         open.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performTouchInput { click() }
+        val actions = compose.onNodeWithContentDescription("Actions for $name")
+        actions.performScrollTo()
+        assertInsideViewport(actions)
+        actions.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performTouchInput { click() }
         val remove = compose.onNodeWithContentDescription("Remove $name")
-        remove.performScrollTo()
-        assertInsideViewport(remove)
+        remove.assertIsDisplayed()
         remove.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performTouchInput { click() }
         compose.runOnIdle { assertEquals(listOf("refresh", "open:$name", "remove:$name"), calls) }
     }

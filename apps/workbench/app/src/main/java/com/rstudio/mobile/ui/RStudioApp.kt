@@ -14,13 +14,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
@@ -169,11 +166,12 @@ fun RStudioApp(runtime: RStudioRuntime) {
             .padding(horizontal = if (expanded) 14.dp else 8.dp, vertical = if (keyboardOpen) 0.dp else 4.dp)
         val source: @Composable () -> Unit = { EditorPane(state, runtime, actions, sessions) { runtimeInfoOpen = true } }
         if (expanded) {
-            Row(workspace, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                EditorWorkspace(Modifier.weight(1f), keyboardOpen, compact = false, source) { _, _ ->
+            TabletWorkspace(workspace, editor = {
+                EditorWorkspace(keyboardOpen = keyboardOpen, compact = false, source = source) { _, _ ->
                     ConsolePane(state, runtime, embedded = true)
                 }
-                Column(Modifier.fillMaxHeight().weight(0.85f)) {
+            }) {
+                Column(Modifier.fillMaxSize()) {
                     val active = if (destination == Destination.Files) InspectTab.Files else tab
                     InspectorTabs(active, includeFiles = true, onSelect = ::inspect)
                     WorkspacePane(Modifier.fillMaxSize()) {

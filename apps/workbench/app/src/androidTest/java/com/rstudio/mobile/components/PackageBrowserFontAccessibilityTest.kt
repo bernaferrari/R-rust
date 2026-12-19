@@ -62,9 +62,12 @@ class PackageBrowserFontAccessibilityTest {
         assertInsideViewport(load)
         compose.onNodeWithText("analysis.tools").assertIsDisplayed()
         load.performTouchInput { click() }
+        val actions = compose.onNodeWithContentDescription("Actions for analysis.tools")
+        actions.performScrollTo()
+        assertInsideViewport(actions)
+        actions.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performTouchInput { click() }
         val remove = compose.onNodeWithContentDescription("Remove analysis.tools")
-        remove.performScrollTo()
-        assertInsideViewport(remove)
+        remove.assertIsDisplayed()
         remove.performTouchInput { click() }
         compose.runOnIdle { assertEquals(listOf("install", "refresh", "analysis.tools", "remove:analysis.tools"), calls) }
     }

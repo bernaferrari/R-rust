@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rstudio.workbench.resources.*
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -75,10 +76,10 @@ fun InspectorTabs(active: InspectTab, includeFiles: Boolean = false, onSelect: (
         Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val labelStyle = if (maxWidth / tabs.size < 64.dp) {
-            MaterialTheme.typography.labelSmall
-        } else {
-            MaterialTheme.typography.labelMedium
+        val labelStyle = when {
+            maxWidth / tabs.size < 64.dp -> MaterialTheme.typography.labelSmall
+            includeFiles && maxWidth / tabs.size >= 70.dp -> MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
+            else -> MaterialTheme.typography.labelMedium
         }
         // Size every tab to the widest label when large text requires scrolling.
         val scroll = rememberScrollState()
@@ -106,13 +107,20 @@ fun InspectorTabs(active: InspectTab, includeFiles: Boolean = false, onSelect: (
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     val indicator by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent)
-                    Box(Modifier.size(48.dp, 30.dp).background(indicator, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(item.icon, null, tint = tint, modifier = Modifier.size(20.dp))
+                    if (!includeFiles) {
+                        Box(Modifier.size(48.dp, 30.dp).background(indicator, CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(item.icon, null, tint = tint, modifier = Modifier.size(20.dp))
+                        }
                     }
-                    Text(
-                        label, style = labelStyle, color = tint, maxLines = 1,
-                        modifier = if (spokenLabel == null) Modifier else Modifier.semantics { contentDescription = spokenLabel },
-                    )
+                    val background = if (includeFiles) Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                        .background(indicator, CircleShape) else Modifier
+                    Box(background, contentAlignment = Alignment.Center) {
+                        Text(
+                            label, style = labelStyle, maxLines = 1,
+                            color = if (selected && includeFiles) colors.onPrimaryContainer else tint,
+                            modifier = if (spokenLabel == null) Modifier else Modifier.semantics { contentDescription = spokenLabel },
+                        )
+                    }
                 }
             }
         }

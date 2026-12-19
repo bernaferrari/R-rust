@@ -3,9 +3,14 @@ package com.rstudio.mobile.components
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +54,38 @@ internal fun RowScope.FileAction(
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
             Icon(icon, null, tint = colors.onSurfaceVariant)
             Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/** Secondary row actions live here so tapping anywhere else stays non-destructive. */
+@Composable
+fun RowActions(
+    name: String,
+    removeDescription: String,
+    onRemove: () -> Unit,
+    onOpen: (() -> Unit)? = null,
+) {
+    var expanded by remember(name) { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.MoreVert, stringResource(Res.string.row_actions, name),
+                Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (onOpen != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.environment_open)) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) },
+                    onClick = { expanded = false; onOpen() },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.row_remove)) },
+                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = removeDescription },
+                onClick = { expanded = false; onRemove() },
+            )
         }
     }
 }

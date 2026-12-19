@@ -82,15 +82,15 @@ fun PlotView(
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(stringResource(Res.string.plots_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(Res.string.plots_title), style = MaterialTheme.typography.titleLarge)
                 Text(
                     pluralStringResource(Res.plurals.plot_session_count, plots.size, plots.size),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             TextButton(onClick = onRender, enabled = !isRunning) {

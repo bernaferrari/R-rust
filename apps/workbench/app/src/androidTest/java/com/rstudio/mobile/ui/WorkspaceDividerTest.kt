@@ -44,4 +44,29 @@ class WorkspaceDividerTest {
         compose.onNodeWithText("Restore").performClick()
         handle.assertIsDisplayed()
     }
+
+    @Test fun tabletGripTradesEditorWidthForPlotSpaceAndSupportsAnEqualSplit() {
+        compose.setContent {
+            MaterialTheme {
+                TabletWorkspace(editor = {
+                    Box(Modifier.fillMaxSize().testTag("editor"))
+                }) {
+                    Box(Modifier.fillMaxSize().testTag("tools"))
+                }
+            }
+        }
+        val grip = compose.onNodeWithContentDescription("Editor pane width").assertWidthIsAtLeast(48.dp)
+        val editor = compose.onNodeWithTag("editor")
+        val tools = compose.onNodeWithTag("tools")
+        val original = grip.getUnclippedBoundsInRoot()
+        grip.performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
+        val left = editor.getUnclippedBoundsInRoot()
+        val right = tools.getUnclippedBoundsInRoot()
+        org.junit.Assert.assertEquals((left.right - left.left).value, (right.right - right.left).value, 1f)
+        if (right.right >= 840.dp) {
+            assertTrue(left.right < original.left)
+            grip.performTouchInput { swipe(center, center + Offset(width.toFloat(), 0f)) }
+            assertTrue(editor.getUnclippedBoundsInRoot().right > left.right)
+        }
+    }
 }

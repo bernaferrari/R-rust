@@ -79,24 +79,27 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(table.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f)) {
+                    Text(table.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val shown = table.rows.size
+                    Text(
+                        if (shown < table.totalRows) {
+                            pluralStringResource(Res.plurals.table_loaded_rows, table.totalRows, shown, table.totalRows)
+                        } else {
+                            pluralStringResource(Res.plurals.table_total_rows, table.totalRows, table.totalRows)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 androidx.compose.material3.TextButton(onClick = onExport) { Text(stringResource(Res.string.table_export_csv)) }
             }
-            val shown = table.rows.size
-            Text(
-                if (shown < table.totalRows) {
-                    pluralStringResource(Res.plurals.table_loaded_rows, table.totalRows, shown, table.totalRows)
-                } else {
-                    pluralStringResource(Res.plurals.table_total_rows, table.totalRows, table.totalRows)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             PaneSearch(query, stringResource(Res.string.table_filter_label), Modifier.fillMaxWidth().padding(top = 8.dp)) { query = it }
         }
         HorizontalDivider()
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val cellWidth = maxOf(144.dp, (maxWidth - 72.dp) / table.columns.size.coerceAtLeast(1))
+            val minimum = if (table.columns.size == 2) 112.dp else 144.dp
+            val cellWidth = maxOf(minimum, (maxWidth - 72.dp) / table.columns.size.coerceAtLeast(1))
             Column(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
                 TableRow(
                     cells = listOf(stringResource(Res.string.table_row_number_marker)) + table.columns,
@@ -111,9 +114,16 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
                 )
                 HorizontalDivider()
                 LazyColumn(Modifier.fillMaxSize()) {
+                    if (visibleRows.isEmpty() && query.isNotBlank()) {
+                        item {
+                            Text(stringResource(Res.string.table_no_matches),
+                                modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     items(visibleRows, key = { it.index }) { (index, row) ->
                         TableRow(cells = listOf((table.rowOffset + index + 1).toString()) + row, cellWidth = cellWidth, header = false, onCellClick = {})
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                     }
                     if (table.rowOffset + table.rows.size < table.totalRows) {
                         item {
@@ -175,6 +185,7 @@ private fun TableRow(
             Row(cellModifier, verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = cell,
+                    color = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

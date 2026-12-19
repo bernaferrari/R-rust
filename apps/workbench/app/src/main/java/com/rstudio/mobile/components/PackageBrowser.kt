@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Surface
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,8 +44,8 @@ fun PackageBrowser(
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column {
-                Text(stringResource(R.string.packages_title), style = MaterialTheme.typography.titleMedium)
-                Text(stringResource(R.string.packages_subtitle), style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.packages_title), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.packages_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onInstall, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.packages_install_zip)) }
@@ -56,7 +56,7 @@ fun PackageBrowser(
         if (filtered.isEmpty()) {
             Text(stringResource(R.string.packages_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.fillMaxSize()) {
                 items(filtered, key = { it.name }) { pkg ->
                     val isLoaded = pkg.name in loaded
                     val loadDescription = stringResource(
@@ -64,35 +64,31 @@ fun PackageBrowser(
                         pkg.name,
                     )
                     val removeDescription = stringResource(R.string.packages_remove_description, pkg.name)
-                    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column {
-                                    Text(pkg.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(pkg.version, style = MaterialTheme.typography.labelMedium)
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(
-                                        onClick = { onLoad(pkg.name) },
-                                        enabled = !isLoaded,
-                                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = loadDescription },
-                                    ) {
-                                        Text(stringResource(if (isLoaded) R.string.packages_loaded else R.string.packages_load))
-                                    }
-                                    if (pkg.libraryPath.contains("/R/library")) {
-                                        TextButton(
-                                            onClick = { onRemove(pkg) },
-                                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = removeDescription },
-                                        ) { Text(stringResource(R.string.packages_remove)) }
-                                    }
-                                }
+                    Column(Modifier.padding(start = 4.dp, top = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column {
+                                Text(pkg.name, style = MaterialTheme.typography.titleSmall)
+                                Text(pkg.version, style = MaterialTheme.typography.labelMedium)
                             }
-                            if (pkg.title.isNotBlank()) Text(pkg.title, style = MaterialTheme.typography.bodySmall)
-                            if (pkg.needsCompilation) {
-                                Text(stringResource(R.string.packages_native_warning), color = MaterialTheme.colorScheme.error)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = { onLoad(pkg.name) },
+                                    enabled = !isLoaded,
+                                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = loadDescription },
+                                ) {
+                                    Text(stringResource(if (isLoaded) R.string.packages_loaded else R.string.packages_load))
+                                }
+                                if (pkg.libraryPath.contains("/R/library")) {
+                                    RowActions(pkg.name, removeDescription, onRemove = { onRemove(pkg) })
+                                }
                             }
                         }
+                        if (pkg.title.isNotBlank()) Text(pkg.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (pkg.needsCompilation) {
+                            Text(stringResource(R.string.packages_native_warning), color = MaterialTheme.colorScheme.error)
+                        }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                 }
             }
         }

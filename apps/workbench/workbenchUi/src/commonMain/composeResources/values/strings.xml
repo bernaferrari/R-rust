@@ -58,7 +58,7 @@
     <string name="environment_empty">Run code to create variables. They will appear here.</string>
     <string name="environment_no_matches">No objects match your search.</string>
     <string name="environment_open">Open</string>
-    <string name="environment_remove">Remove</string>
+    <string name="row_remove">Remove</string>
     <string name="environment_open_object">Open %1$s</string>
     <string name="environment_remove_object">Remove %1$s</string>
     <plurals name="environment_object_count">
@@ -69,6 +69,7 @@
     <string name="table_empty_hint">Import a CSV or evaluate a data.frame to inspect rows and columns here.</string>
     <string name="table_export_csv">Export CSV</string>
     <string name="table_filter_label">Filter loaded rows</string>
+    <string name="table_no_matches">No loaded rows match this filter.</string>
     <string name="table_load_more">Load more rows</string>
     <string name="table_row_number_marker">#</string>
     <string name="table_row_number_header">Row number</string>
@@ -104,7 +105,7 @@
     <string name="files_folder_description">Folder %1$s</string>
     <string name="files_file_description">File %1$s</string>
     <string name="files_open_action">Open %1$s</string>
-    <string name="files_actions_target">Actions for %1$s</string>
+    <string name="row_actions">Actions for %1$s</string>
     <string name="files_rename_target">Rename %1$s</string>
     <string name="files_delete_target">Delete %1$s</string>
     <string name="files_rename">Rename</string>
@@ -156,6 +157,7 @@
     <string name="collapse_output">Collapse output</string>
     <string name="show_output">Show output</string>
     <string name="output_height">Output pane height</string>
+    <string name="editor_width">Editor pane width</string>
     <string name="clear_search">Clear search</string>
     <string name="run_block">Run block</string>
     <string name="undo_edit">Undo edit</string>

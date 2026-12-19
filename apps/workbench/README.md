@@ -11,8 +11,11 @@ editing, choose **Run entire script** from the editor menu. Ctrl+Enter runs
 the current expression or selection and Ctrl+Shift+Enter runs the script.
 
 The lower pane shows the console and plots from the same evaluation.
-Drag the grip between panes to resize them. With a hardware keyboard, focus
-the grip and press Up or Down. Screen readers can adjust its range control.
+Drag the grip between panes to resize them. On a wide tablet, the editor
+and console start with 60% of the available pane space. Drag the vertical
+grip left to give plots and tables more room. With a hardware keyboard,
+focus either grip and use the arrow keys along its direction of movement.
+Screen readers can adjust each grip using its range control.
 On a phone, the chevron collapses or restores output. Tap the expand icon for
 the full console or to zoom and share a plot.
 
@@ -28,8 +31,10 @@ restores the script text after the app closes.
 
 On phones, open **Inspect → Objects** to browse the environment. On tablets,
 **Objects** and **Files** share one row with the other tools beside the editor.
-Opening a data frame takes you to its table. Use **Files** to open a folder,
-import a table or return to a saved script. After a restart, run the script
+Tap an object to inspect it. A data frame opens as a table. To remove an
+object or a user-installed package, open its three-dot menu and choose
+**Remove**. Use **Files** to open a folder, import a table or return to a
+saved script. After a restart, run the script
 to recreate objects in a fresh session.
 
 The workbench contract and report renderer are shared through the KMP `shared`
@@ -108,7 +113,7 @@ The Kotlin browser workbench builds the WASM runtime directly.
 ## Layout Behaviour
 
 - **Phone:** Editor, Console, Inspect, and Files destinations in a bottom navigation bar
-- **Tablet:** Editor + console on the left and inspect/files panes on the right
+- **Tablet** uses a resizable editor and console beside a row of six tools
 - The primary Run/Stop action remains available in the app bar
 - 48dp minimum touch targets for all interactive elements
 - Proper keyboard insets handling

@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import org.jetbrains.compose.resources.pluralStringResource
@@ -41,7 +42,7 @@ fun EnvironmentBrowser(
     onOpen: (String) -> Unit,
     onRemove: (String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(entries, query) {
         entries.filter { query.isBlank() || it.name.contains(query, true) || it.kind.contains(query, true) }
     }
@@ -51,7 +52,7 @@ fun EnvironmentBrowser(
                 Text(stringResource(Res.string.environment_title), style = MaterialTheme.typography.titleLarge)
                 Text(
                     pluralStringResource(Res.plurals.environment_object_count, entries.size, entries.size),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             TextButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(Res.string.environment_refresh)) }
@@ -86,13 +87,12 @@ fun EnvironmentBrowser(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                                 overflow = TextOverflow.Ellipsis)
                         }
-                        TextButton(
-                            onClick = { onRemove(entry.name) },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = removeLabel },
-                        ) {
-                            Text(stringResource(Res.string.environment_remove),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        RowActions(
+                            name = entry.name,
+                            removeDescription = removeLabel,
+                            onRemove = { onRemove(entry.name) },
+                            onOpen = { onOpen(entry.name) },
+                        )
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                 }

@@ -100,6 +100,11 @@ class DataTableAccessibilityTest {
         compose.onNode(hasSetTextAction()).performClick().performTextInput("EIGHT")
         compose.onNodeWithText("eight").assertExists()
         compose.onNodeWithText("seven").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput("Y")
+        compose.onNodeWithText("No loaded rows match this filter.").assertExists()
+        compose.onNodeWithContentDescription("Clear search").performClick()
+        compose.onNodeWithText("No loaded rows match this filter.").assertDoesNotExist()
+        compose.onNodeWithText("seven").assertExists()
         compose.runOnIdle { assertEquals(1, exports); assertEquals(1, loads) }
     }
 

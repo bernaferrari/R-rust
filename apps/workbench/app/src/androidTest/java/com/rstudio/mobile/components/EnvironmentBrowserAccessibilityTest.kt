@@ -101,6 +101,9 @@ class EnvironmentBrowserAccessibilityTest {
         val openButton = nativeActionForLabel("Open beta")
         assertNotNull("Named open control must be a native clickable target: ${nativeTreeDescription()}", openButton)
         openButton?.recycle()
+        compose.onNodeWithContentDescription("Remove beta").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Actions for beta").performClick()
+        compose.waitUntil(5000) { nativeActionForLabel("Remove beta")?.let { it.recycle(); true } ?: false }
         val remove = nativeActionForLabel("Remove beta")
         assertNotNull("Named remove control must be a native clickable target: ${nativeTreeDescription()}", remove)
         assertTrue(remove!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
@@ -114,12 +117,17 @@ class EnvironmentBrowserAccessibilityTest {
     }
 
     @Test
-    fun existingRemoveStillFiresImmediatelyWithoutOpeningTheObject() {
+    fun menuRemovesOnlyTheFilteredObjectWithoutOpeningIt() {
         val removed = mutableListOf<String>()
         var opens = 0
         compose.setContent {
-            MaterialTheme { EnvironmentBrowser(listOf(alpha), {}, { opens++ }, { removed.add(it) }) }
+            MaterialTheme { EnvironmentBrowser(listOf(beta, alpha), {}, { opens++ }, { removed.add(it) }) }
         }
+        compose.onNode(hasSetTextAction()).performTextInput("alp")
+        compose.onNodeWithText("Remove").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Actions for beta").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Actions for alpha").performClick()
+        compose.runOnIdle { assertTrue(removed.isEmpty()) }
         compose.onNodeWithText("Remove").performClick()
         compose.onNode(isDialog()).assertDoesNotExist()
         compose.runOnIdle {
