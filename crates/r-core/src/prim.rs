@@ -17,6 +17,7 @@ pub fn type_name(heap: &Heap, value: ValueId) -> &'static str {
     match heap.object(value) {
         Some(RObject::Nil) => "NULL",
         None if value == ValueId::EMPTY_ENV => "environment",
+        None if value == ValueId::MISSING => "symbol",
         None => "NULL",
         Some(RObject::Altrep(provider)) => match provider.logical_type() {
             AltrepLogicalType::Integer => "integer",

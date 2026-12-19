@@ -37,12 +37,14 @@ pub fn type_predicate_primitive(
             matches!(object, Some(RObject::Symbol { .. })) || operands[0] == ValueId::MISSING
         }
         IS_EXPRESSION => matches!(object, Some(RObject::Expression(_))),
-        IS_LANGUAGE => matches!(
-            object,
-            Some(RObject::Symbol { .. })
-                | Some(RObject::Language { .. })
-                | Some(RObject::Expression(_))
-        ),
+        IS_LANGUAGE => {
+            matches!(
+                object,
+                Some(RObject::Symbol { .. })
+                    | Some(RObject::Language { .. })
+                    | Some(RObject::Expression(_))
+            ) || operands[0] == ValueId::MISSING
+        }
         IS_PAIRLIST => {
             !heap.is_dots(operands[0])
                 && operands[0] != ValueId::MISSING

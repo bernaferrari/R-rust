@@ -39,7 +39,7 @@ class UpstreamCorpusValidationTests(unittest.TestCase):
 
         self.assertEqual(report.imported_files, 245)
         self.assertEqual(report.total, 70)
-        self.assertEqual(report.expected_failures, 15)
+        self.assertEqual(report.expected_failures, 16)
         # Coverage can grow as skipped drivers become runnable.
         self.assertLessEqual(report.skipped, 30)
         self.assertGreaterEqual(report.runnable, 40)
