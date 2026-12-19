@@ -969,3 +969,22 @@ stopifnot(identical(events, c("B stats4", "A stats4")))
         .eval_script(script)
         .expect("reg-tests-2 aggregate/seq/double/unload-hooks parity");
 }
+
+#[test]
+fn reg_tests_2_list_matrix_na_print_parity() {
+    let mut session = Session::new();
+    let script = r#"
+m22 <- matrix(list(NA_complex_, 3, "A string", NA_complex_), 2, 2)
+out <- capture.output(print(m22, na.print = "<missing value>"))
+stopifnot(
+    identical(out, c(
+        "     [,1]            [,2]           ",
+        "[1,] <missing value> \"A string\"     ",
+        "[2,] 3               <missing value>"
+    ))
+)
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-2 list matrix na.print parity");
+}

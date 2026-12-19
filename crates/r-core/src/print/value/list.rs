@@ -2,14 +2,14 @@ use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{EncMark, InternedStr, SymbolInterner};
 use crate::locale::NativeEncoding;
-use crate::object::{NA_INTEGER, RObject};
+use crate::object::{NA_INTEGER, RObject, is_na_real};
 use crate::unicode_width::display_width;
 
 use super::super::deparse::deparse_name;
 use super::super::number::{format_complex, format_real};
 use super::array::dimnames_full;
 use super::format::{format_attribute_blocks_in_context, format_value_in_context};
-use super::options::{index_width, is_factor, string_is_na};
+use super::options::{index_width, is_factor, string_is_na, string_option};
 use super::string::{bytes_print_projection, escape_print_string, write_native_print_bytes};
 
 /// PrintGenericVector limits a string cell by its translated byte
@@ -68,13 +68,14 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
     let Some(object) = heap.object(item) else {
         return "?".to_string();
     };
+    let na_text = || string_option(heap, interner, "na.print").unwrap_or_else(|| "NA".to_string());
     match object {
         RObject::Nil => "NULL".to_string(),
         RObject::Logical(values) => {
             if values.len() == 1 {
                 let v = values[0];
                 if v == NA_INTEGER {
-                    "NA".to_string()
+                    na_text()
                 } else if v != 0 {
                     "TRUE".to_string()
                 } else {
@@ -89,7 +90,7 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
                 if values.len() == 1 {
                     let v = values[0];
                     if v == NA_INTEGER || v <= 0 {
-                        "NA".to_string()
+                        na_text()
                     } else if let Some(levels_id) =
                         crate::attrib::get_attrib(heap, interner, item, "levels")
                         && let Some(RObject::String(levels)) = heap.object(levels_id)
@@ -97,12 +98,12 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
                     {
                         let text = interner.string_text(sid);
                         if text == "\0NA" {
-                            "NA".to_string()
+                            na_text()
                         } else {
                             text.to_string()
                         }
                     } else {
-                        "NA".to_string()
+                        na_text()
                     }
                 } else {
                     format!("factor,{}", values.len())
@@ -110,7 +111,7 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
             } else if values.len() == 1 {
                 let v = values[0];
                 if v == NA_INTEGER {
-                    "NA".to_string()
+                    na_text()
                 } else {
                     v.to_string()
                 }
@@ -120,21 +121,34 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
         }
         RObject::Real(values) => {
             if values.len() == 1 {
-                format_real(values[0])
+                if is_na_real(values[0]) {
+                    na_text()
+                } else {
+                    format_real(values[0])
+                }
             } else {
                 format!("numeric,{}", values.len())
             }
         }
         RObject::Complex(values) => {
             if values.len() == 1 {
-                format_complex(values[0])
+                if is_na_real(values[0].r) || is_na_real(values[0].i) {
+                    na_text()
+                } else {
+                    format_complex(values[0])
+                }
             } else {
                 format!("complex,{}", values.len())
             }
         }
         RObject::String(values) => {
             if values.len() == 1 {
-                list_matrix_string(interner, values[0], heap.io.native_encoding)
+                if string_is_na(interner.string_text(values[0])) {
+                    string_option(heap, interner, "na.print")
+                        .unwrap_or_else(|| "\"NA\"".to_string())
+                } else {
+                    list_matrix_string(interner, values[0], heap.io.native_encoding)
+                }
             } else {
                 format!("character,{}", values.len())
             }
