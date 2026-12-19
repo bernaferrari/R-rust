@@ -1,7 +1,6 @@
 package com.rstudio.mobile.ui
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -11,7 +10,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,7 +32,6 @@ fun EditorOutput(
     console: String,
     plot: PlotImage?,
     isRunning: Boolean,
-    header: Modifier,
     collapsed: Boolean,
     toggle: () -> Unit,
     showPlot: Boolean,
@@ -47,37 +44,37 @@ fun EditorOutput(
     val displayingPlot = showPlot && plot != null
     Column {
         Row(
-            header.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = if (collapsed) 4.dp else 12.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val consoleLabel = stringResource(Res.string.navigation_console)
             if (plot == null) {
                 Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape)
-                    .clickable { if (collapsed) toggle() else onConsole() }.padding(start = 4.dp),
+                    .clickable { if (collapsed) toggle() else onConsole() }.padding(start = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Icon(Icons.Rounded.Terminal, null, tint = colors.primary)
+                    Icon(Icons.Rounded.Terminal, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
                     Text(consoleLabel, style = MaterialTheme.typography.titleMedium)
                     if (isRunning) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
             } else {
                 Row(Modifier.weight(1f).selectableGroup().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    PaneTab(consoleLabel, false, !displayingPlot, icon = Icons.Rounded.Terminal) {
+                    PaneTab(consoleLabel, !displayingPlot) {
                         onSelectOutput(false)
                         if (collapsed) toggle()
                     }
-                    PaneTab(stringResource(Res.string.navigation_plots), true, displayingPlot, icon = Icons.AutoMirrored.Rounded.ShowChart) {
+                    PaneTab(stringResource(Res.string.navigation_plots), displayingPlot) {
                         onSelectOutput(true)
                         if (collapsed) toggle()
                     }
                 }
             }
             IconButton(onClick = if (displayingPlot) onPlot else onConsole) {
-                Icon(Icons.Rounded.OpenInFull, stringResource(Res.string.expand_output), Modifier.size(19.dp))
+                Icon(Icons.Rounded.OpenInFull, stringResource(Res.string.expand_output), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             }
             IconButton(onClick = toggle) {
                 Icon(if (collapsed) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    stringResource(if (collapsed) Res.string.show_output else Res.string.collapse_output))
+                    stringResource(if (collapsed) Res.string.show_output else Res.string.collapse_output), tint = colors.onSurfaceVariant)
             }
         }
         if (collapsed) return@Column
@@ -102,8 +99,9 @@ fun EditorOutput(
                     )
                 }
             }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant.copy(alpha = .55f))
             Row(
-                Modifier.padding(10.dp).fillMaxWidth().clip(CircleShape).background(colors.surfaceContainer)
+                Modifier.fillMaxWidth()
                     .clickable(enabled = !isRunning, onClick = onPrompt).heightIn(min = 48.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {

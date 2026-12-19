@@ -2,9 +2,14 @@
 
 package com.rstudio.mobile.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.rstudio.mobile.ui.WorkbenchTopBar
+import com.rstudio.mobile.ui.ExecutionAction
+import com.rstudio.mobile.ui.WorkspacePane
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.text.KeyboardOptions
@@ -16,11 +21,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -48,12 +51,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,7 +75,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -115,6 +113,10 @@ fun ScriptEditor(
     objects: List<String> = emptyList(),
     sessions: EditorSessions = remember { EditorSessions() },
     documentId: String = fileName,
+    onStop: (() -> Unit)? = null,
+    onRuntimeInfo: (() -> Unit)? = null,
+    onOpenProject: (() -> Unit)? = null,
+    tabs: @Composable () -> Unit = {},
 ) {
     // BasicTextField needs each edit back immediately, including the IME
     // composition and cursor. A collected model snapshot can lag a burst of
@@ -131,7 +133,6 @@ fun ScriptEditor(
         mutableStateOf(history.current ?: TextFieldValue(initialCode, TextRange(start)))
     }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val focus = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
     var suggest by remember { mutableStateOf(false) }
     val suggestions = remember(suggest, editor, objects, focused) {
@@ -185,79 +186,88 @@ fun ScriptEditor(
         if (start >= 0) change(editor.copy(selection = TextRange(start, start + searchQuery.length)))
     }
 
+    val keyboard = LocalSoftwareKeyboardController.current
+    val runWhole = !focused && editor.selection.collapsed
+    val targetLabel = stringResource(when {
+        !editor.selection.collapsed -> Res.string.run_selection
+        target.contains('\n') -> Res.string.run_block
+        !editor.text.contains('\n') -> Res.string.editor_run
+        else -> Res.string.run_line
+    })
+    val position = if (focused && !isRunning) {
+        val cursor = editor.selection.start
+        val column = cursor - editor.text.lastIndexOf('\n', cursor - 1)
+        val line = layout?.takeIf { it.layoutInput.text.text == editor.text }?.getLineForOffset(cursor)?.plus(1)
+        if (line != null) stringResource(Res.string.editor_position, line, column) else status
+    } else status
+    fun execute(whole: Boolean) {
+        if (isRunning) return
+        if (whole) onRunFile() else runTarget()
+        // Keep the caret active for stepping, including after closing the software keyboard.
+        keyboard?.hide()
+    }
+
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val narrow = maxWidth < 360.dp * LocalDensity.current.fontScale
-            val roomForRedo = maxWidth >= 390.dp * LocalDensity.current.fontScale && editor.selection.collapsed
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp, top = 6.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = if (isDirty) stringResource(Res.string.editor_dirty_file_name, fileName) else fileName,
-                        modifier = Modifier.semantics { stateDescription = documentState },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        val colors = MaterialTheme.colorScheme
-                        val dot = when {
-                            diagnostics.isNotEmpty() -> colors.error
-                            isRunning -> colors.primary
-                            else -> colors.tertiary
+            val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val roomForMark = maxWidth >= 338.dp * scale && (!showKeys || maxWidth >= 500.dp * scale)
+            val roomForUndo = showKeys && maxWidth >= 338.dp * scale && editor.selection.collapsed
+            val roomForRedo = roomForUndo && maxWidth >= 390.dp * scale
+            val saveInMenu = maxWidth < 305.dp * scale || (!editor.selection.collapsed && maxWidth < 355.dp * scale)
+            val description = if (runWhole) stringResource(Res.string.workbench_run_script) else targetLabel
+            WorkbenchTopBar(
+                fileName, isDirty, position, onRuntimeInfo.takeIf { roomForMark },
+                action = if (isRunning && onStop != null) ExecutionAction.Stop(onStop) else ExecutionAction.Run(
+                    label = when {
+                        maxWidth < 260.dp * scale -> stringResource(Res.string.editor_run)
+                        runWhole -> stringResource(Res.string.run_all)
+                        else -> targetLabel
+                    },
+                    description = description,
+                    enabled = !isRunning && (if (runWhole) editor.text else target).isNotBlank(),
+                    onClick = { execute(runWhole) },
+                ),
+                tools = {
+                    if (roomForUndo) {
+                        IconButton(onClick = { restore(false) }, enabled = history.canUndo, modifier = actionModifier) {
+                            Icon(Icons.AutoMirrored.Rounded.Undo, stringResource(Res.string.undo_edit))
                         }
-                        Box(Modifier.size(7.dp).background(dot, CircleShape))
-                        val position = if (focused && !isRunning) {
-                            val cursor = editor.selection.start
-                            val column = cursor - editor.text.lastIndexOf('\n', cursor - 1)
-                            val line = layout?.takeIf { it.layoutInput.text.text == editor.text }
-                                ?.getLineForOffset(cursor)?.plus(1)
-                            if (line != null) stringResource(Res.string.editor_position, line, column) else status
-                        } else status
-                        Text(position, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (showKeys) {
-                    IconButton(onClick = { restore(false) }, enabled = history.canUndo, modifier = actionModifier) {
-                        Icon(Icons.AutoMirrored.Rounded.Undo, stringResource(Res.string.undo_edit))
                     }
                     if (roomForRedo) {
                         IconButton(onClick = { restore(true) }, enabled = history.canRedo, modifier = actionModifier) {
                             Icon(Icons.AutoMirrored.Rounded.Redo, stringResource(Res.string.redo_edit))
                         }
                     }
-                } else if (onNew != null && !narrow) {
-                    IconButton(onClick = onNew, enabled = !isRunning, modifier = actionModifier) {
-                        Icon(Icons.Default.Add, stringResource(Res.string.files_new_script_description))
+                    if (!saveInMenu) {
+                        IconButton(onClick = onSaveScript, enabled = !isRunning, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Outlined.Save, stringResource(Res.string.editor_save), Modifier.size(21.dp))
+                        }
                     }
-                }
-                IconButton(onClick = onSaveScript, enabled = !isRunning, modifier = actionModifier) {
-                    Icon(Icons.Outlined.Save, contentDescription = stringResource(Res.string.editor_save))
-                }
-                FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = {
-                    runTarget()
-                    // A tap makes room for output. Ctrl+Enter keeps the editor focused
-                    // for the next hardware command, even when an IME is visible.
-                    if (showKeys) focus.clearFocus()
-                }, enabled = !isRunning && target.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 10.dp), modifier = actionModifier) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Text(stringResource(when {
-                        !editor.selection.collapsed -> Res.string.run_selection
-                        target.contains('\n') -> Res.string.run_block
-                        !editor.text.contains('\n') -> Res.string.editor_run
-                        else -> Res.string.run_line
-                    }))
-                }
+                },
+            ) {
                 Box {
                     IconButton(onClick = { menuExpanded = true }, modifier = actionModifier) {
                         Icon(Icons.Default.MoreVert, contentDescription = stringResource(Res.string.editor_more_actions))
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        if (onNew != null && (narrow || showKeys)) {
+                        DropdownMenuItem(
+                            text = { Text(if (runWhole) targetLabel else stringResource(Res.string.editor_run_file)) },
+                            leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
+                            enabled = !isRunning && (if (runWhole) target else editor.text).isNotBlank(),
+                            onClick = { menuExpanded = false; execute(!runWhole) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.editor_find_replace)) },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            onClick = { menuExpanded = false; searchVisible = true },
+                        )
+                        if (saveInMenu) DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.editor_save)) },
+                            leadingIcon = { Icon(Icons.Outlined.Save, null) },
+                            enabled = !isRunning,
+                            onClick = { menuExpanded = false; onSaveScript() },
+                        )
+                        if (onNew != null) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.files_new_script_description)) },
                                 leadingIcon = { Icon(Icons.Default.Add, null) },
@@ -265,25 +275,25 @@ fun ScriptEditor(
                                 onClick = { menuExpanded = false; onNew() },
                             )
                         }
-                        if (!showKeys && history.canUndo) {
+                        if (!roomForUndo && history.canUndo) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.undo_edit)) },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Undo, null) },
                                 onClick = { menuExpanded = false; restore(false) },
                             )
                         }
-                        if ((!showKeys || !roomForRedo) && history.canRedo) {
+                        if (!roomForRedo && history.canRedo) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.redo_edit)) },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Redo, null) },
                                 onClick = { menuExpanded = false; restore(true) },
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.editor_run_file)) },
-                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                        if (onOpenProject != null) DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.files_open_project_description)) },
+                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
                             enabled = !isRunning,
-                            onClick = { menuExpanded = false; onRunFile() },
+                            onClick = { menuExpanded = false; onOpenProject() },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_open)) },
@@ -306,10 +316,10 @@ fun ScriptEditor(
                             enabled = !isRunning,
                             onClick = { menuExpanded = false; onRenderPlot() },
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.editor_find_replace)) },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            onClick = { menuExpanded = false; searchVisible = true },
+                        if (!roomForMark && onRuntimeInfo != null) DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.workbench_runtime_information)) },
+                            leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                            onClick = { menuExpanded = false; onRuntimeInfo() },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_export_report)) },
@@ -321,135 +331,144 @@ fun ScriptEditor(
             }
         }
 
-        if (searchVisible) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.weight(1f),
-                        label = { Text(stringResource(Res.string.editor_find)) },
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = replacement,
-                        onValueChange = { replacement = it },
-                        modifier = Modifier.weight(1f),
-                        label = { Text(stringResource(Res.string.editor_replace_with)) },
-                        singleLine = true,
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    TextButton(onClick = ::findNext, modifier = actionModifier) { Text(stringResource(Res.string.editor_find_next)) }
-                    TextButton(onClick = {
-                        if (searchQuery.isNotEmpty()) {
-                            val replaced = editor.text.replace(searchQuery, replacement, ignoreCase = false)
-                            change(TextFieldValue(replaced, TextRange(replaced.length)))
+        tabs()
+        WorkspacePane(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxSize()) {
+                if (searchVisible) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text(stringResource(Res.string.editor_find)) },
+                                singleLine = true,
+                            )
+                            OutlinedTextField(
+                                value = replacement,
+                                onValueChange = { replacement = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text(stringResource(Res.string.editor_replace_with)) },
+                                singleLine = true,
+                            )
                         }
-                    }, modifier = actionModifier) { Text(stringResource(Res.string.editor_replace_all)) }
-                    TextButton(onClick = { searchVisible = false }, modifier = actionModifier) { Text(stringResource(Res.string.editor_close_search)) }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            TextButton(onClick = ::findNext, modifier = actionModifier) { Text(stringResource(Res.string.editor_find_next)) }
+                            TextButton(onClick = {
+                                if (searchQuery.isNotEmpty()) {
+                                    val replaced = editor.text.replace(searchQuery, replacement, ignoreCase = false)
+                                    change(TextFieldValue(replaced, TextRange(replaced.length)))
+                                }
+                            }, modifier = actionModifier) { Text(stringResource(Res.string.editor_replace_all)) }
+                            TextButton(onClick = { searchVisible = false }, modifier = actionModifier) { Text(stringResource(Res.string.editor_close_search)) }
+                        }
+                    }
                 }
-            }
-        }
 
-        if (diagnostics.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 72.dp).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp)) {
-                diagnostics.forEach { diagnostic ->
+                if (diagnostics.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 72.dp).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp)) {
+                        diagnostics.forEach { diagnostic ->
+                            Text(
+                                text = diagnostic.line?.let { line ->
+                                    stringResource(Res.string.editor_diagnostic_line, line, diagnostic.message)
+                                } ?: diagnostic.message,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    Modifier
+                        .weight(1f).fillMaxWidth()
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (event.key == Key.Tab && !event.isShiftPressed && !event.isCtrlPressed && suggestions.isNotEmpty()) {
+                                change(suggestions.first().insert(editor))
+                                return@onPreviewKeyEvent true
+                            }
+                            if (!event.isCtrlPressed) return@onPreviewKeyEvent false
+                            when {
+                                event.key == Key.Z -> { restore(event.isShiftPressed); true }
+                                event.key == Key.Y -> { restore(true); true }
+                                event.key == Key.F -> { searchVisible = true; true }
+                                event.key == Key.S -> { if (!isRunning) onSaveScript(); true }
+                                event.key == Key.Enter && event.isShiftPressed -> { if (!isRunning) onRunFile(); true }
+                                event.key == Key.Enter -> { runTarget(); true }
+                                else -> false
+                            }
+                        },
+                ) {
+                    val count = remember(editor.text) { editor.text.count { it == '\n' } + 1 }
+                    val numbers = remember(count) { (1..count).joinToString("\n") }
+                    val digits = count.toString().length.coerceAtLeast(2)
+                    val numberWidth = with(LocalDensity.current) { (digits * 8).sp.toDp() }
                     Text(
-                        text = diagnostic.line?.let { line ->
-                            stringResource(Res.string.editor_diagnostic_line, line, diagnostic.message)
-                        } ?: diagnostic.message,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = numbers,
+                        modifier = Modifier
+                            .clearAndSetSemantics {}
+                            .width(20.dp + numberWidth)
+                            .fillMaxHeight()
+                            .verticalScroll(verticalScroll, enabled = false)
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.End,
+                            lineHeight = 23.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    BasicTextField(
+                        value = editor,
+                        onValueChange = { change(indentNewLine(editor, it), fromKey = true) },
+                        onTextLayout = { layout = it },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                val result = layout ?: return@drawBehind
+                                if (!focused || !editor.selection.collapsed || result.layoutInput.text.text != editor.text) return@drawBehind
+                                val line = result.getLineForOffset(editor.selection.start)
+                                val top = result.getLineTop(line)
+                                drawRect(
+                                    lineColor, Offset(0f, top + 10.dp.toPx() - verticalScroll.value),
+                                    Size(size.width, result.getLineBottom(line) - top),
+                                )
+                            }
+                            .verticalScroll(verticalScroll)
+                            .horizontalScroll(horizontalScroll)
+                            .padding(horizontal = 6.dp, vertical = 10.dp)
+                            .onFocusChanged { focused = it.hasFocus }
+                            .semantics { contentDescription = editorLabel; stateDescription = documentState },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                        visualTransformation = remember(dark) {
+                            VisualTransformation { text ->
+                                TransformedText(RSyntaxHighlighter.highlight(text, dark), OffsetMapping.Identity)
+                            }
+                        },
                     )
                 }
-            }
-        }
 
-        Row(
-            Modifier
-                .weight(1f).fillMaxWidth()
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    if (event.key == Key.Tab && !event.isShiftPressed && !event.isCtrlPressed && suggestions.isNotEmpty()) {
-                        change(suggestions.first().insert(editor))
-                        return@onPreviewKeyEvent true
-                    }
-                    if (!event.isCtrlPressed) return@onPreviewKeyEvent false
-                    when {
-                        event.key == Key.Z -> { restore(event.isShiftPressed); true }
-                        event.key == Key.Y -> { restore(true); true }
-                        event.key == Key.F -> { searchVisible = true; true }
-                        event.key == Key.S -> { if (!isRunning) onSaveScript(); true }
-                        event.key == Key.Enter && event.isShiftPressed -> { if (!isRunning) onRunFile(); true }
-                        event.key == Key.Enter -> { runTarget(); true }
-                        else -> false
-                    }
-                },
-        ) {
-            Text(
-                text = (1..editor.text.lineSequence().count()).joinToString("\n"),
-                modifier = Modifier
-                    .clearAndSetSemantics {}
-                    .width(36.dp)
-                    .fillMaxHeight()
-                    .verticalScroll(verticalScroll, enabled = false)
-                    .padding(horizontal = 6.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.End,
-                    lineHeight = 23.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            BasicTextField(
-                value = editor,
-                onValueChange = { change(indentNewLine(editor, it), fromKey = true) },
-                onTextLayout = { layout = it },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        val result = layout ?: return@drawBehind
-                        if (!editor.selection.collapsed || result.layoutInput.text.text != editor.text) return@drawBehind
-                        val line = result.getLineForOffset(editor.selection.start)
-                        val top = result.getLineTop(line)
-                        drawRect(
-                            lineColor, Offset(0f, top + 10.dp.toPx() - verticalScroll.value),
-                            Size(size.width, result.getLineBottom(line) - top),
-                        )
-                    }
-                    .verticalScroll(verticalScroll)
-                    .horizontalScroll(horizontalScroll)
-                    .padding(horizontal = 6.dp, vertical = 10.dp)
-                    .onFocusChanged { focused = it.hasFocus }
-                    .semantics { contentDescription = editorLabel; stateDescription = documentState },
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    fontSize = 15.sp,
-                    lineHeight = 23.sp,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                visualTransformation = remember(dark) {
-                    VisualTransformation { text ->
-                        TransformedText(RSyntaxHighlighter.highlight(text, dark), OffsetMapping.Identity)
-                    }
-                },
-            )
-        }
-
-        if (suggestions.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
-                for (item in suggestions) {
-                    TextButton(onClick = { change(item.insert(editor)) }, modifier = actionModifier) {
-                        Text(if (item.function) "${item.name}()" else item.name,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                if (suggestions.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
+                        for (item in suggestions) {
+                            TextButton(onClick = { change(item.insert(editor)) }, modifier = actionModifier) {
+                                Text(if (item.function) "${item.name}()" else item.name,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                            }
+                        }
                     }
                 }
             }
@@ -457,7 +476,7 @@ fun ScriptEditor(
         if (showKeys) {
             EditorKeys(
                 onInsert = { key -> change(editor.insertRKey(key)) },
-                onHide = { focus.clearFocus() },
+                onHide = { keyboard?.hide() },
             )
         }
     }

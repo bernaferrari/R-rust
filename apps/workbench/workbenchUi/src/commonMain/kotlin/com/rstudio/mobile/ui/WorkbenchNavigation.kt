@@ -98,9 +98,9 @@ fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 fun WorkspaceModeTabs(filesSelected: Boolean, onSelectFiles: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().selectableGroup().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         listOf(Res.string.navigation_inspect, Res.string.navigation_files).forEachIndexed { index, label ->
-            PaneTab(stringResource(label), index == 1, filesSelected == (index == 1), Modifier.weight(1f)) {
+            PaneTab(stringResource(label), filesSelected == (index == 1), Modifier.weight(1f)) {
                 onSelectFiles(index == 1)
             }
         }
@@ -109,24 +109,17 @@ fun WorkspaceModeTabs(filesSelected: Boolean, onSelectFiles: (Boolean) -> Unit) 
 
 @Composable
 internal fun PaneTab(
-    label: String, end: Boolean, selected: Boolean, modifier: Modifier = Modifier,
-    icon: ImageVector? = null, onClick: () -> Unit,
+    label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
-    val color = MaterialTheme.colorScheme
-    val fill by animateColorAsState(if (selected) color.primaryContainer else color.surfaceContainer)
-    val tint = if (selected) color.onPrimaryContainer else color.onSurfaceVariant
-    val inner by androidx.compose.animation.core.animateDpAsState(if (selected) 22.dp else 5.dp)
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(
-        topStart = if (end) inner else 22.dp, bottomStart = if (end) inner else 22.dp,
-        topEnd = if (end) 22.dp else inner, bottomEnd = if (end) 22.dp else inner,
-    )
-    Row(
-        modifier.heightIn(min = 48.dp).clip(shape).background(fill)
+    val colors = MaterialTheme.colorScheme
+    val tint by animateColorAsState(if (selected) colors.primary else colors.onSurfaceVariant)
+    val width by androidx.compose.animation.core.animateDpAsState(if (selected) 28.dp else 0.dp)
+    Box(
+        modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
             .selectable(selected, role = Role.Tab, onClick = onClick).padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        if (icon != null) Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
         Text(label, color = tint, style = MaterialTheme.typography.labelLarge)
+        Box(Modifier.align(Alignment.BottomCenter).size(width, 3.dp).background(tint, CircleShape))
     }
 }

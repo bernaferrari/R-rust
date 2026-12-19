@@ -1,6 +1,12 @@
 package com.rstudio.mobile.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.ui.input.key.*
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.gestures.Orientation
@@ -29,60 +35,91 @@ fun WorkspacePane(modifier: Modifier = Modifier, content: @Composable () -> Unit
 internal fun outputFraction(current: Float, dy: Float, height: Float): Float =
     if (height <= 0f) current else (current - dy / height).coerceIn(.24f, .68f)
 
-/** Only the output header accepts vertical dragging. Both text areas keep their own scroll. */
 @Composable
 fun EditorWorkspace(
     modifier: Modifier = Modifier,
     keyboardOpen: Boolean,
     compact: Boolean,
     source: @Composable () -> Unit,
-    output: @Composable (header: Modifier, collapsed: Boolean, toggle: () -> Unit) -> Unit,
+    output: @Composable (collapsed: Boolean, toggle: () -> Unit) -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
-        var fraction by rememberSaveable { mutableFloatStateOf(.38f) }
+        var fraction by rememberSaveable { mutableFloatStateOf(.36f) }
         var collapsed by rememberSaveable { mutableStateOf(false) }
         var outputFocused by remember { mutableStateOf(false) }
         val showOutput = if (compact) !keyboardOpen && maxHeight >= 400.dp else !keyboardOpen || outputFocused
         val minimized = compact && collapsed
-        val available = maxHeight
-        // Keep the input reachable while a tablet keyboard covers the lower half.
         val typingInConsole = !compact && keyboardOpen && outputFocused
-        val minHeight = if (compact) 166.dp else 238.dp
-        val lower = (minHeight / available.coerceAtLeast(1.dp)).coerceIn(.24f, .68f)
-        val visibleFraction = fraction.coerceAtLeast(lower)
+        val resizable = showOutput && !minimized && !typingInConsole
+        val gap = if (resizable) 48.dp else 8.dp
+        val available = (maxHeight - gap).coerceAtLeast(1.dp)
+        val minHeight = if (compact) 158.dp else 238.dp
+        val lower = (minHeight / available).coerceIn(.24f, .68f)
+        // Even at the top of the drag range leave space for the toolbar and code.
+        val upper = (1f - 164.dp / available).coerceIn(lower, .68f)
+        val visibleFraction = fraction.coerceIn(lower, upper)
         val height = with(LocalDensity.current) { available.toPx() }
-        val drag = rememberDraggableState { dy ->
-            fraction = outputFraction(fraction.coerceAtLeast(lower), dy, height).coerceAtLeast(lower)
-        }
-        val label = stringResource(Res.string.output_height)
-        val header = if (minimized || typingInConsole) Modifier else Modifier
-            .draggable(state = drag, orientation = Orientation.Vertical)
-            .semantics {
-                contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(visibleFraction, lower..0.68f)
-                setProgress { value ->
-                    fraction = value.coerceIn(lower, .68f)
-                    true
-                }
-            }
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            WorkspacePane(Modifier.weight(1f).fillMaxWidth(), source)
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.weight(1f).fillMaxWidth()) { source() }
             if (showOutput) {
+                if (resizable) {
+                    PaneDivider(visibleFraction, lower..upper, height) { fraction = it }
+                } else {
+                    Spacer(Modifier.height(gap))
+                }
                 val size = when {
                     minimized -> Modifier
-                    typingInConsole -> Modifier.height(maxOf(available * .68f, minHeight).coerceAtMost((available - 8.dp).coerceAtLeast(0.dp)))
+                    typingInConsole -> Modifier.height(maxOf(available * .68f, minHeight).coerceAtMost(available))
                     else -> Modifier.height(available * visibleFraction)
                 }
                 WorkspacePane(size.fillMaxWidth().onFocusChanged { outputFocused = it.hasFocus }.focusGroup()) {
-                    Box {
-                        output(header, minimized) { collapsed = !collapsed }
-                        if (!minimized && !typingInConsole) Box(
-                            Modifier.align(Alignment.TopCenter).padding(top = 5.dp).size(32.dp, 4.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                        )
-                    }
+                    output(minimized) { collapsed = !collapsed }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PaneDivider(
+    fraction: Float,
+    range: ClosedFloatingPointRange<Float>,
+    height: Float,
+    onResize: (Float) -> Unit,
+) {
+    val label = stringResource(Res.string.output_height)
+    val interaction = remember { MutableInteractionSource() }
+    val dragging by interaction.collectIsDraggedAsState()
+    val width by animateDpAsState(if (dragging) 60.dp else 42.dp)
+    val colors = MaterialTheme.colorScheme
+    val color by animateColorAsState(if (dragging) colors.primary else colors.outline)
+    // Accumulate every delta, including several delivered before the next composition.
+    var value by remember(fraction) { mutableFloatStateOf(fraction) }
+    fun resize(next: Float) {
+        value = next.coerceIn(range)
+        onResize(value)
+    }
+    val drag = rememberDraggableState { dy -> resize(outputFraction(value, dy, height)) }
+    Box(
+        Modifier.size(160.dp, 48.dp)
+            .draggable(drag, Orientation.Vertical, interactionSource = interaction)
+            .semantics {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, range)
+                setProgress { resize(it); true }
+            }
+            .onKeyEvent {
+                if (it.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (it.key) {
+                    Key.DirectionUp -> resize(value + .05f)
+                    Key.DirectionDown -> resize(value - .05f)
+                    else -> return@onKeyEvent false
+                }
+                true
+            }
+            .focusable(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(width, 4.dp).background(color, CircleShape))
     }
 }

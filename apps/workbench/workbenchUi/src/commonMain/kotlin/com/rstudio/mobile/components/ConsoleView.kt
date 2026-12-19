@@ -74,7 +74,7 @@ fun ConsoleView(
     onEvaluate: (String) -> Unit,
     onClear: () -> Unit,
     onCancel: () -> Unit,
-    header: Modifier = Modifier,
+    embedded: Boolean = false,
     inputFocus: FocusRequester = remember { FocusRequester() },
 ) {
     val isDarkConsole = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -125,10 +125,15 @@ fun ConsoleView(
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = header.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Text(
+                stringResource(Res.string.navigation_console),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(end = 12.dp),
+            )
             Text(
                 status,
                 modifier = Modifier.weight(1f).padding(end = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -136,7 +141,7 @@ fun ConsoleView(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (isRunning) Button(onClick = onCancel, modifier = actionModifier) { Text(stringResource(Res.string.console_stop)) }
+                if (isRunning && !embedded) Button(onClick = onCancel, modifier = actionModifier) { Text(stringResource(Res.string.console_stop)) }
                 TextButton(onClick = onClear, modifier = actionModifier) { Text(stringResource(Res.string.console_clear)) }
             }
         }
@@ -160,7 +165,7 @@ fun ConsoleView(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth()
                 .semantics { contentDescription = outputLabel }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             items(consoleLines) { line ->
                 SelectionContainer { Text(

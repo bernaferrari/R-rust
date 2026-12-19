@@ -154,19 +154,6 @@ fun RStudioApp(runtime: RStudioRuntime) {
     Scaffold(
         modifier = Modifier.imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            if (!keyboardOpen || state.isRunning) WorkbenchTopBar(
-                projectName = state.projectName,
-                fileName = state.currentFileName,
-                isDirty = state.isDirty,
-                isRunning = state.isRunning,
-                onOpenProject = actions.openProject,
-                onRuntimeInfo = { runtimeInfoOpen = true },
-                onStop = runtime::cancel,
-                onRun = runtime::runCurrentCode,
-                showFile = destination != Destination.Editor && !expanded,
-            )
-        },
         bottomBar = {
             if (!expanded && !keyboardOpen) {
                 WorkbenchNavigationBar(destination, onSelect = { destination = it })
@@ -178,11 +165,11 @@ fun RStudioApp(runtime: RStudioRuntime) {
         val inspector: @Composable () -> Unit = {
             InspectPane(state, runtime, actions.exportPlot, actions.exportData, actions.installPackage, tab) { tab = it }
         }
-        val source: @Composable () -> Unit = { EditorPane(state, runtime, actions, sessions) }
+        val source: @Composable () -> Unit = { EditorPane(state, runtime, actions, sessions) { runtimeInfoOpen = true } }
         if (expanded) {
             Row(workspace, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                EditorWorkspace(Modifier.weight(1f), keyboardOpen, compact = false, source) { header, _, _ ->
-                    ConsolePane(state, runtime, modifier = header)
+                EditorWorkspace(Modifier.weight(1f), keyboardOpen, compact = false, source) { _, _ ->
+                    ConsolePane(state, runtime, embedded = true)
                 }
                 WorkspacePane(Modifier.fillMaxHeight().weight(0.85f)) {
                     Column {
@@ -192,12 +179,15 @@ fun RStudioApp(runtime: RStudioRuntime) {
                 }
             }
         } else {
-            Box(workspace) {
+            Column(workspace) {
+                if (state.isRunning && (destination == Destination.Inspect || destination == Destination.Files)) {
+                    RunningSessionBar(state.currentFileName, state.isDirty, state.status, runtime::cancel)
+                }
                 paneState.SaveableStateProvider(destination.name) {
                     when (destination) {
-                        Destination.Editor -> EditorWorkspace(keyboardOpen = keyboardOpen, compact = true, source = source) { header, collapsed, toggle ->
+                        Destination.Editor -> EditorWorkspace(keyboardOpen = keyboardOpen, compact = true, source = source) { collapsed, toggle ->
                             EditorOutput(
-                                state.console, state.lastPlot, state.isRunning, header, collapsed, toggle,
+                                state.console, state.lastPlot, state.isRunning, collapsed, toggle,
                                 showPlot = state.showPlotOutput, onSelectOutput = runtime::selectOutput,
                                 onConsole = { destination = Destination.Console },
                                 onPrompt = { focusPrompt = true; destination = Destination.Console },
@@ -242,17 +232,9 @@ private data class WorkbenchActions(
 )
 
 @Composable
-private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: WorkbenchActions, sessions: EditorSessions) {
+private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: WorkbenchActions, sessions: EditorSessions, onRuntimeInfo: () -> Unit) {
     var closeRequest by remember { mutableStateOf<com.rstudio.mobile.runtime.EditorDocument?>(null) }
     Column(Modifier.fillMaxSize()) {
-        if (state.documents.size > 1) DocumentTabs(
-            documents = state.documents,
-            activeId = state.activeDocumentId,
-            onSelect = runtime::activateDocument,
-            onClose = { document ->
-                if (document.isDirty) closeRequest = document else runtime.closeDocument(document.id)
-            },
-        )
         key(state.activeDocumentId, state.editorLoad) {
             ScriptEditor(
                 initialCode = state.code,
@@ -279,6 +261,19 @@ private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: 
                 diagnostics = state.diagnostics,
                 onExportReport = actions.exportReport,
                 onNew = runtime::newScript,
+                onRuntimeInfo = onRuntimeInfo,
+                onStop = runtime::cancel,
+                onOpenProject = actions.openProject,
+                tabs = {
+                    if (state.documents.size > 1) DocumentTabs(
+                        documents = state.documents,
+                        activeId = state.activeDocumentId,
+                        onSelect = runtime::activateDocument,
+                        onClose = { document ->
+                            if (document.isDirty) closeRequest = document else runtime.closeDocument(document.id)
+                        },
+                    )
+                },
             )
         }
     }
@@ -295,7 +290,7 @@ private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: 
 private fun ConsolePane(
     state: RStudioUiState,
     runtime: RStudioRuntime,
-    modifier: Modifier = Modifier,
+    embedded: Boolean = false,
     inputFocus: FocusRequester = remember { FocusRequester() },
 ) {
     ConsoleView(
@@ -309,7 +304,7 @@ private fun ConsolePane(
         onClear = runtime::clearConsole,
         onCancel = runtime::cancel,
         inputFocus = inputFocus,
-        header = modifier,
+        embedded = embedded,
     )
 }
 

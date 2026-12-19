@@ -6,78 +6,93 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rstudio.workbench.resources.*
+import org.jetbrains.compose.resources.stringResource
 
+internal sealed class ExecutionAction(val onClick: () -> Unit) {
+    class Run(val label: String, val description: String, val enabled: Boolean, onClick: () -> Unit) : ExecutionAction(onClick)
+    class Stop(onClick: () -> Unit) : ExecutionAction(onClick)
+}
+
+/** The active document owns the title and the only prominent action. */
 @Composable
-fun WorkbenchTopBar(
-    projectName: String?,
+internal fun WorkbenchTopBar(
     fileName: String,
     isDirty: Boolean,
-    isRunning: Boolean,
-    onOpenProject: () -> Unit,
-    onRuntimeInfo: () -> Unit,
-    onStop: () -> Unit,
-    onRun: () -> Unit,
-    showFile: Boolean = true,
+    subtitle: String,
+    onRuntimeInfo: (() -> Unit)?,
+    action: ExecutionAction,
+    tools: @Composable RowScope.() -> Unit = {},
+    menu: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val saveState = stringResource(if (isDirty) Res.string.document_unsaved_changes else Res.string.document_saved)
-    val action = stringResource(if (isRunning) Res.string.workbench_stop_execution else Res.string.workbench_run_script)
+    val stopping = action is ExecutionAction.Stop
+    val description = when (action) {
+        is ExecutionAction.Stop -> stringResource(Res.string.workbench_stop_execution)
+        is ExecutionAction.Run -> action.description
+    }
     Row(
-        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
-            .heightIn(min = 68.dp).padding(start = 10.dp, end = 14.dp),
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val info = stringResource(Res.string.workbench_runtime_information)
-        IconButton(onClick = onRuntimeInfo, modifier = Modifier.size(48.dp).semantics { contentDescription = info }) {
-            Box(Modifier.size(42.dp).background(colors.primary, MaterialShapes.Cookie9Sided.toShape())
-                .clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-                Text("R", color = colors.onPrimary, fontSize = 23.sp, style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold)
+        if (onRuntimeInfo != null) {
+            val info = stringResource(Res.string.workbench_runtime_information)
+            IconButton(onClick = onRuntimeInfo, modifier = Modifier.size(48.dp).semantics { contentDescription = info }) {
+                Box(Modifier.size(34.dp).background(colors.primaryContainer, MaterialShapes.Cookie9Sided.toShape())
+                    .clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                    Text("R", color = colors.onPrimaryContainer, fontSize = 19.sp, style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold)
+                }
             }
         }
-        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+        Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
             Text(
-                projectName ?: stringResource(Res.string.workbench_title),
-                style = MaterialTheme.typography.titleLarge, fontSize = 21.sp,
+                if (isDirty) stringResource(Res.string.editor_dirty_file_name, fileName) else fileName,
+                modifier = Modifier.semantics { stateDescription = saveState },
+                style = MaterialTheme.typography.titleMedium, fontSize = 18.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (showFile) {
-                Text(
-                    fileName, style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { stateDescription = saveState },
-                )
-            }
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = onOpenProject, enabled = !isRunning, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Outlined.FolderOpen, contentDescription = stringResource(Res.string.files_open_project_description))
-        }
-        Spacer(Modifier.width(6.dp))
+        tools()
+        Spacer(Modifier.width(4.dp))
         Button(
-            onClick = if (isRunning) onStop else onRun,
+            onClick = action.onClick,
+            enabled = action !is ExecutionAction.Run || action.enabled,
             shapes = ButtonDefaults.shapes(pressedShape = RoundedCornerShape(12.dp)),
-            colors = ButtonDefaults.buttonColors(containerColor = if (isRunning) colors.error else colors.primary,
-                contentColor = if (isRunning) colors.onError else colors.onPrimary),
-            contentPadding = PaddingValues(start = 13.dp, end = 18.dp),
-            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = action },
+            colors = ButtonDefaults.buttonColors(containerColor = if (stopping) colors.error else colors.primary,
+                contentColor = if (stopping) colors.onError else colors.onPrimary),
+            contentPadding = PaddingValues(start = 10.dp, end = 15.dp),
+            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description },
         ) {
-            Icon(if (isRunning) Icons.Default.Stop else Icons.Rounded.PlayArrow, null, Modifier.size(22.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(stringResource(if (isRunning) Res.string.console_stop else Res.string.run_all), maxLines = 1)
+            Icon(if (stopping) Icons.Default.Stop else Icons.Rounded.PlayArrow, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(3.dp))
+            Text(when (action) {
+                is ExecutionAction.Stop -> stringResource(Res.string.console_stop)
+                is ExecutionAction.Run -> action.label
+            }, maxLines = 1)
         }
+        menu()
     }
+}
+
+@Composable
+fun RunningSessionBar(fileName: String, isDirty: Boolean, status: String, onStop: () -> Unit) {
+    WorkbenchTopBar(
+        fileName = fileName, isDirty = isDirty, subtitle = status, onRuntimeInfo = null,
+        action = ExecutionAction.Stop(onStop),
+    )
 }

@@ -50,14 +50,14 @@ internal fun EditorKeys(onInsert: (String) -> Unit, onHide: () -> Unit) {
                         pressedShape = androidx.compose.foundation.shape.CircleShape,
                     ),
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = if (emphasis) scheme.primaryContainer else scheme.surfaceContainerLowest,
-                        contentColor = if (emphasis) scheme.onPrimaryContainer else scheme.onSurface,
+                        containerColor = scheme.surfaceContainerLowest,
+                        contentColor = if (emphasis) scheme.primary else scheme.onSurface,
                     ),
                     contentPadding = PaddingValues(horizontal = 6.dp),
                 ) { Text(key, fontFamily = FontFamily.Monospace) }
             }
         }
-        FilledIconButton(onClick = onHide, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = onHide, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Outlined.KeyboardHide, stringResource(Res.string.hide_keyboard))
         }
     }
