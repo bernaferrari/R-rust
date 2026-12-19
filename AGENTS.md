@@ -5,7 +5,11 @@ This project uses **bd** (beads) for issue tracking. Run `bd onboard` to get sta
 ## Build artifacts and checkpoints
 
 Use `scripts/cargo_dev.sh` in place of `cargo` for local builds, checks and tests;
-it preserves Cargo options and prunes obsolete executable variants afterward.
+it preserves Cargo options, keeps the two newest executable variants per target
+name, and clears cached compiler-warning logs larger than 10 MiB after seven days
+while retaining libraries, object files, and incremental caches (preview manual
+cleanup with `python3 scripts/prune_build_binaries.py` before adding `--apply`;
+use `CARGO_TARGET_DIR` or `--target-dir` for an isolated cache).
 Reuse each agent's existing target directory. After an agent finishes, clean its
 temporary target directory once its validation evidence has been recorded.
 Leave the user's compilation settings unchanged unless explicitly requested.

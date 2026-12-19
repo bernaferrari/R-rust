@@ -37,6 +37,18 @@ plot(x, y, pch = 16, col = "#a8b6ae",
 lines(x, predict(fit), col = "#cc5636", lwd = 3)
 ```
 
+Or embed the same runtime directly in Rust via [`r-runtime`](crates/r-runtime):
+
+```rust
+use r_runtime::embed::{PureSession, RValue};
+
+let mut session = PureSession::new();
+let result = session.eval("fit <- lm(mpg ~ wt, data = mtcars); coef(fit)[[2]]");
+if let RValue::Real(Some(slope)) = result.typed {
+    println!("wt slope = {slope:.4}");
+}
+```
+
 The website has **18 editable examples**: statistics, simulations, correlation matrices, probability formulas, and everyday data work. Run them automatically as you edit, or switch to manual execution. Open the standalone editor when you want a quieter workspace.
 
 <table>
@@ -103,7 +115,26 @@ Every number below is measured directly against the pinned GNU R oracle ([`bac58
 | GNU R v12 bytecode opcodes | **129 / 129 (100%)** | Full `compiler` lowering and `bcEval` VM |
 | Default 7 packages' exports | **2,802 / 2,816 (99.5%)** | **100%** of `stats`, `graphics`, `grDevices`, `utils`, `datasets`, `methods`; `base`: **99.0%** (only 14 host-only C-DLL/socket/FIFO/curl/zstd symbols omitted) |
 | All 13 standard packages' exports | **3,281 / 3,295 (99.6%)** | **100%** on **12 / 13** packages (incl. `grid` 249/249, `parallel` 38/38, `splines`, `stats4`, `compiler`, `tools`); `base` **99.0%** |
-| Unmodified upstream `tests/*.R` | **47 / 70 enabled** | 43 byte-exact + 4 exiting `0`; 5 more skipped drivers (incl. `reg-tests-2.R`, `lapack.R`, `PCRE.R`, `reg-S4-examples.R`, `reg-translation.R`) also exit `0`; 11 of 23 skips are Windows/network/socket/CRAN-install/configure-time tests |
+| Unmodified upstream `tests/*.R` | **51 / 70 enabled** | **35 pass** (byte-exact) + **16 xfail** (all exiting `0`, incl. `PCRE.R`, `lapack.R`, `reg-S4-examples.R`, and `reg-tests-2.R`); `reg-translation.R` also exits `0` among the `19` skips (`52 / 70` total exit `0`); `11` of `19` skips are Windows/network/socket/CRAN-install/configure-time tests |
+
+### Performance vs GNU R 4.6.2
+
+Measured natively on Apple Silicon (`target/release/r-host-cli` at `a4e4cd0e9` vs Homebrew GNU R 4.6.2 linked against OpenBLAS; `Sys.time()` median of 7 runs, exact numerical parity on all 10 workloads):
+
+| Workload | GNU R 4.6.2 | Rust | Rust / GNU |
+| --- | ---: | ---: | ---: |
+| `scalar_loop_50000` | 9.516 ms | **0.776 ms** | **0.08×** |
+| `sum_dense_250000_x16` | 8.841 ms | **0.081 ms** | **0.01×** |
+| `sum_seq_250000_x100` | 9.107 ms | **0.204 ms** | **0.02×** |
+| `sum_colon_250000_x100` | 9.335 ms | **0.225 ms** | **0.02×** |
+| `unlist_15000` | 0.639 ms | **0.255 ms** | **0.40×** |
+| `vec_arith_250000` | 2.590 ms | **1.325 ms** | **0.51×** |
+| `crossprod_150` | 0.526 ms | **0.309 ms** | **0.59×** |
+| `lapply_closure_15000` | 16.336 ms | **14.925 ms** | **0.91×** |
+| `lapply_unlist_15000` | 17.027 ms | **16.613 ms** | **0.98×** |
+| `grouped_agg_20000` (cold 1st call) | 5.532 ms | 12.487 ms | 2.26× |
+
+Warm `grouped_agg_20000` (after `stats::model.frame` loads) drops to **7 ms vs 5.5 ms**. These are microbenchmarks, not a general claim across every R workload; compact-sequence reductions benefit from closed-form sums and lazy ALTREP ranges.
 
 The remaining limits are concrete and upfront:
 
@@ -130,14 +161,7 @@ scripts/cargo_dev.sh clippy --workspace --all-targets -- -D warnings
 PATH="/path/to/R/bin:$PATH" ./scripts/conformance_parity.sh --strict
 ```
 
-The local Cargo wrapper runs Cargo with unchanged compilation settings, then
-keeps the two newest executable variants per target name. It also clears cached
-compiler-warning logs larger than 10 MiB after seven days. Libraries, object
-files and incremental caches are retained; an older executable may need relinking
-if its configuration is used again. The release gate uses this wrapper too.
-Direct `cargo` commands remain available and do not trigger cleanup. Preview
-manual cleanup with `python3 scripts/prune_build_binaries.py` before adding
-`--apply`. Use `CARGO_TARGET_DIR` or `--target-dir` for an isolated cache.
+Local builds use `scripts/cargo_dev.sh` to keep Cargo flags unchanged while pruning obsolete target binaries; see [AGENTS.md](AGENTS.md) for cache and cleanup details.
 
 ## Build something with us
 

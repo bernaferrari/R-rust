@@ -8,10 +8,14 @@ On 2026-12-19 (`73f3a97c9`, [CI #50457328070](https://github.com/bernaferrari/R-
 the full strict conformance run against the pinned GNU R 4.7.0 r90451 oracle
 (`RPORT_REQUIRE_PINNED_ORACLE=1`) passed **1,309/1,309 (100%)** curated cases
 with zero failures, xfails, or skips, alongside **15/15** curated upstream GNU
-R slices, **10/10** whole-script diff checks, **35 pass / 12 xfail / 23 skip**
-whole upstream GNU R drivers (**47/47** runnable exiting `0`, **35** byte-exact
+R slices, **10/10** whole-script diff checks, **35 pass / 16 xfail / 19 skip**
+whole upstream GNU R drivers (**51/51** runnable exiting `0`, **35** byte-exact
 under `--strict`, **50/85** combined strict passes with zero unexpected
-failures, plus **5** additional skipped drivers exiting `0`), **99.5%**
+failures, plus `reg-translation.R` among the 19 skips exiting `0` — `52/70`
+total exiting `0`; current dispositions in `tests/upstream-r/dispositions.tsv`
+reflect `PCRE.R`, `lapack.R`, `reg-S4-examples.R`, and `reg-tests-2.R` moved
+from `skip` to `xfail`, verified through
+[CI #50525816837](https://github.com/bernaferrari/R-rust/actions/runs/50525816837)), **99.5%**
 exported-symbol coverage across the default 7 packages (**99.0%** `base`,
 **100%** `stats`, `graphics`, `grDevices`, `utils`, `datasets`, `methods`),
 and **99.6%** across all 13 standard packages (**12/13 packages at 100%**,
