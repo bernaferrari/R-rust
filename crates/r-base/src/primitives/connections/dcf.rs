@@ -1,4 +1,6 @@
 use super::*;
+use r_core::intern::InternedStr;
+use std::fmt::Write;
 
 fn dcf_blank_line(line: &[u8]) -> bool {
     line.iter().all(|byte| matches!(byte, b' ' | b'\t'))
@@ -45,6 +47,36 @@ fn dcf_tag_line(line: &[u8]) -> Option<(&[u8], usize)> {
 
 fn dcf_error_prefix(line: &[u8]) -> String {
     String::from_utf8_lossy(&line[..line.len().min(20)]).into_owned()
+}
+
+/// Escape invalid UTF-8 bytes as lowercase `<xx>` per byte while preserving
+/// valid UTF-8 sequences verbatim (GNU R 4.6+, r-dev-day issue 156).
+fn intern_dcf_utf8(interner: &mut SymbolInterner, bytes: &[u8]) -> InternedStr {
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        return interner.intern_string(valid);
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let good = err.valid_up_to();
+                if good > 0
+                    && let Ok(prefix) = std::str::from_utf8(&rest[..good])
+                {
+                    out.push_str(prefix);
+                }
+                let bad = rest[good];
+                let _ = write!(&mut out, "<{bad:02x}>");
+                rest = &rest[good + 1..];
+            }
+        }
+    }
+    interner.intern_string(&out)
 }
 
 /// `.Internal(readDCF(file, fields, keep.white))` — GNU main/dcf.c's
@@ -191,7 +223,7 @@ pub fn read_dcf_primitive(
             if dynamic_fields {
                 field_skip = false;
                 fields.push(tag.to_vec());
-                field_output_ids.push(interner.intern_bytes(tag));
+                field_output_ids.push(intern_dcf_utf8(interner, tag));
                 for row in &mut rows {
                     row.push(None);
                 }
@@ -226,7 +258,7 @@ pub fn read_dcf_primitive(
     for column in 0..ncolumn {
         for row in &rows {
             if let Some(bytes) = &row[column] {
-                flat.push(interner.intern_bytes(bytes));
+                flat.push(intern_dcf_utf8(interner, bytes));
             } else {
                 flat.push(missing);
             }

@@ -74,13 +74,15 @@ function(file, fields = NULL, all = FALSE, keep.white = NULL)
     ascii_space <- " \f\n\r\t\v"
 
     lines <- readLines(file, skipNul = TRUE, encoding = "bytes")
+    Encoding(lines) <- "UTF-8"
+    lines <- .enc2utf8_sub(lines)
 
     ## Ignore comment lines.
     lines <- lines[!startsWith(lines, "#")]
 
     ## Try to find out about invalid things: mostly, lines which do not
     ## start with blanks but have no ':' ...
-    ind <- grep(paste0("^[^", ascii_blank, "][^:]*$"), lines)
+    ind <- grep(paste0("^[^", ascii_blank, "][^:]*$"), lines, useBytes = TRUE)
     if(length(ind)) {
         lines <- substr(lines[ind], 1L, 0.7 * getOption("width"))
         stop(gettextf("Invalid DCF format.\nRegular lines must have a tag.\nOffending lines start with:\n%s",
@@ -88,7 +90,7 @@ function(file, fields = NULL, all = FALSE, keep.white = NULL)
              domain = NA)
     }
 
-    line_is_not_empty <- !grepl(paste0("^[", ascii_space, "]*$"), lines)
+    line_is_not_empty <- !grepl(paste0("^[", ascii_space, "]*$"), lines, useBytes = TRUE)
     nums <- cumsum(diff(c(FALSE, line_is_not_empty) > 0L) > 0L)
     ## Remove the empty ones so that nums knows which record each line
     ## belongs to.
@@ -98,11 +100,11 @@ function(file, fields = NULL, all = FALSE, keep.white = NULL)
     ## Deal with escaped blank lines (used by Debian at least for the
     ## Description: values, see man 5 deb-control):
     line_is_escaped_blank <- grepl(paste0("^[", ascii_space, "]+\\.[",
-                                          ascii_space, "]*$"), lines)
+                                          ascii_space, "]*$"), lines, useBytes = TRUE)
     if(any(line_is_escaped_blank))
         lines[line_is_escaped_blank] <- ""
 
-    line_has_tag <- grepl(paste0("^[^", ascii_blank, "][^:]*:"), lines)
+    line_has_tag <- grepl(paste0("^[^", ascii_blank, "][^:]*:"), lines, useBytes = TRUE)
 
     ## Check that records start with tag lines.
     pos <- c(1L, which(diff(nums) > 0L) + 1L)
@@ -118,22 +120,20 @@ function(file, fields = NULL, all = FALSE, keep.white = NULL)
     ## End positions of field entries.
     pos <- cumsum(lengths)
 
-    tags <- sub(":.*", "", lines[line_has_tag])
+    tags <- sub(":.*", "", lines[line_has_tag], useBytes = TRUE)
     lines[line_has_tag] <-
-        sub(paste0("[^:]*:[", ascii_space, "]*"), "", lines[line_has_tag])
+        sub(paste0("[^:]*:[", ascii_space, "]*"), "", lines[line_has_tag], useBytes = TRUE)
     fold <- is.na(match(tags, keep.white))
     foldable <- rep.int(fold, lengths)
-    lines[foldable] <- sub("^[[:space:]]*", "", lines[foldable])
-    lines[foldable] <- sub("[[:space:]]*$", "", lines[foldable])
+    lines[foldable] <- sub(paste0("^[", ascii_space, "]*"), "", lines[foldable], useBytes = TRUE)
+    lines[foldable] <- sub(paste0("[", ascii_space, "]*$"), "", lines[foldable], useBytes = TRUE)
 
     vals <- mapply(function(from, to) paste(lines[from:to],
                                             collapse = "\n"),
                    c(1L, pos[-length(pos)] + 1L), pos)
+    vals <- .enc2utf8_sub(vals)
+    tags <- .enc2utf8_sub(tags)
     vals[fold] <- trimws(vals[fold])
-
-    ## for back-compatibility, but creates invalid strings
-    Encoding(vals) <- "unknown"
-    Encoding(tags) <- "unknown"
 
     out <- .assemble_things_into_a_data_frame(tags, vals, nums[pos])
 
@@ -184,6 +184,8 @@ function(x, file = "", append = FALSE, useBytes = FALSE,
     if(!is.data.frame(x))
         x <- as.data.frame(x, optional = TRUE, stringsAsFactors = FALSE)
     nmx <- names(x)
+    if(!useBytes)
+        nmx <- .enc2utf8_sub(nmx)
     out <- matrix("", nrow(x), ncol(x))
 
     foldable <- is.na(match(nmx, keep.white))
@@ -193,7 +195,10 @@ function(x, file = "", append = FALSE, useBytes = FALSE,
         if(is.atomic(xj)) {
             ## For atomic ("character") columns, things are simple ...
             i <- !is.na(xj)
-            out[i, j] <- fmt(nmx[j], xj[i], foldable[j])
+            val <- xj[i]
+            if(!useBytes && is.character(val))
+                val <- .enc2utf8_sub(val)
+            out[i, j] <- fmt(nmx[j], val, foldable[j])
         }
         else {
             ## Should be a list ...
@@ -203,6 +208,8 @@ function(x, file = "", append = FALSE, useBytes = FALSE,
             out[i, j] <-
 		vapply(xj[i],
                        function(s) {
+                           if(!useBytes && is.character(s))
+                               s <- .enc2utf8_sub(s)
                            paste(fmt(nmxj, s, fold), collapse = "\n")
                        }, "")
         }

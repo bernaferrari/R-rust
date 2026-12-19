@@ -854,3 +854,56 @@ stopifnot(
         .eval_script(script)
         .expect("reg-tests-1e rep/format/active-binding parity");
 }
+
+#[test]
+fn reg_tests_1e_dcf_utf8_and_closure_wrappers_parity() {
+    let mut session = Session::new();
+    let script = r#"
+## Sys.info and body are closures so formals(g) <- formals(g) and body(h) <- body(h) work
+for (f in c(Sys.info, body, lm)) {
+    g <- f; formals(g) <- formals(g)
+    h <- f; body(h) <- body(h)
+    stopifnot(identical(g, f), identical(h, f))
+}
+
+## read.dcf() and write.dcf() always use UTF-8 (r-dev-day issue 156)
+eacute <- intToUtf8(0xe9)
+ccedil <- intToUtf8(0xe7)
+tf <- tempfile()
+con <- file(tf, "wb")
+writeBin(charToRaw("Package: testpkg\nTitle: caf\xc3\xa9\nAuthor: Fran\xffois\n"), con)
+close(con)
+dC <- read.dcf(tf)
+dR <- read.dcf(tf, all = TRUE)
+unlink(tf)
+stopifnot(
+    dC[1, "Title"] == paste0("caf", eacute),
+    Encoding(dC[1, "Title"]) == "UTF-8",
+    dC[1, "Author"] == "Fran<ff>ois",
+    identical(unname(dC[1, "Title"]), dR$Title),
+    identical(unname(dC[1, "Author"]), dR$Author)
+)
+
+x <- data.frame(
+    Package = "testpkg",
+    Author = "Fran\xe7ois",
+    Note = "bad\xffbyte",
+    stringsAsFactors = FALSE
+)
+Encoding(x$Author) <- "latin1"
+Encoding(x$Note) <- "UTF-8"
+tf2 <- tempfile()
+write.dcf(x, tf2)
+stopifnot(validUTF8(rawToChar(readBin(tf2, "raw", file.size(tf2)))))
+y <- read.dcf(tf2)
+unlink(tf2)
+stopifnot(
+    y[1, "Author"] == paste0("Fran", ccedil, "ois"),
+    Encoding(y[1, "Author"]) == "UTF-8",
+    y[1, "Note"] == "bad<ff>byte"
+)
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-1e dcf/closure-wrappers parity");
+}

@@ -404,6 +404,12 @@ activeBindingFunction <- function(sym, env) {
     .Internal(activeBindingFunction(sym, env))
 }
 reg.finalizer <- function(e, f, onexit = FALSE) .Internal(reg.finalizer(e, f, onexit))
+Sys.info <- function() .Internal(Sys.info())
+body <- function(fun = sys.function(sys.parent())) {
+    if (is.character(fun))
+        fun <- get(fun, mode = \"function\", envir = parent.frame())
+    .Internal(body(fun))
+}
 ");
     let Some(base) = heap
         .packages
