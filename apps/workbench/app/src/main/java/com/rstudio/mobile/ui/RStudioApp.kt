@@ -35,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.rstudio.mobile.components.ConsoleInputState
 import com.rstudio.mobile.components.ConsoleView
+import com.rstudio.mobile.components.rememberConsoleInputState
 import com.rstudio.mobile.components.DataTableView
 import com.rstudio.mobile.components.DocumentTabs
 import com.rstudio.mobile.components.EnvironmentBrowser
@@ -116,6 +118,7 @@ fun RStudioApp(runtime: RStudioRuntime) {
     val openIds = state.documents.map { it.id }.toSet()
     LaunchedEffect(openIds) { sessions.retain(openIds) }
     val consoleFocus = remember { FocusRequester() }
+    val consoleInput = rememberConsoleInputState(state.consoleHistory)
     var focusPrompt by remember { mutableStateOf(false) }
     var previousDocument by rememberSaveable { mutableStateOf(state.activeDocumentId) }
     var previousLoad by rememberSaveable { mutableStateOf(state.editorLoad) }
@@ -168,7 +171,7 @@ fun RStudioApp(runtime: RStudioRuntime) {
         if (expanded) {
             TabletWorkspace(workspace, editor = {
                 EditorWorkspace(keyboardOpen = keyboardOpen, compact = false, source = source) { _, _ ->
-                    ConsolePane(state, runtime, embedded = true)
+                    ConsolePane(state, runtime, consoleInput, embedded = true)
                 }
             }) {
                 Column(Modifier.fillMaxSize()) {
@@ -196,7 +199,7 @@ fun RStudioApp(runtime: RStudioRuntime) {
                             )
                         }
                         Destination.Console -> WorkspacePane(Modifier.fillMaxSize()) {
-                            ConsolePane(state, runtime, inputFocus = consoleFocus)
+                            ConsolePane(state, runtime, consoleInput, inputFocus = consoleFocus)
                             LaunchedEffect(focusPrompt) {
                                 if (focusPrompt) consoleFocus.requestFocus()
                                 focusPrompt = false
@@ -296,6 +299,7 @@ private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: 
 private fun ConsolePane(
     state: RStudioUiState,
     runtime: RStudioRuntime,
+    inputState: ConsoleInputState,
     embedded: Boolean = false,
     inputFocus: FocusRequester = remember { FocusRequester() },
 ) {
@@ -310,6 +314,7 @@ private fun ConsolePane(
         onClear = runtime::clearConsole,
         onCancel = runtime::cancel,
         inputFocus = inputFocus,
+        inputState = inputState,
         embedded = embedded,
     )
 }

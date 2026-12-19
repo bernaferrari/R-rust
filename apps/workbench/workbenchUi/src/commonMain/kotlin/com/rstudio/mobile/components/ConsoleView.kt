@@ -27,6 +27,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +68,21 @@ import com.rstudio.mobile.util.AnsiParser
 import com.rstudio.workbench.resources.*
 import org.jetbrains.compose.resources.stringResource
 
+/** Shared by the full-screen console and the console below the tablet editor. */
+class ConsoleInputState internal constructor(
+    internal val input: MutableState<TextFieldValue>,
+    internal val draft: MutableState<TextFieldValue>,
+    internal val index: MutableIntState,
+)
+
+@Composable
+fun rememberConsoleInputState(history: List<String>): ConsoleInputState {
+    val input = rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val draft = rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val index = rememberSaveable(history) { mutableIntStateOf(history.size) }
+    return remember(input, draft, index) { ConsoleInputState(input, draft, index) }
+}
+
 @Composable
 fun ConsoleView(
     console: String,
@@ -79,14 +96,15 @@ fun ConsoleView(
     onCancel: () -> Unit,
     embedded: Boolean = false,
     inputFocus: FocusRequester = remember { FocusRequester() },
+    inputState: ConsoleInputState = rememberConsoleInputState(history),
 ) {
     val isDarkConsole = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val ansiPalette = if (isDarkConsole) AnsiPalette.dark else AnsiPalette.light
     val consoleLines = remember(console, ansiPalette) { AnsiParser.parseLines(console, ansiPalette) }
     val listState = rememberLazyListState()
-    var input by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
-    var historyIndex by rememberSaveable(history) { mutableIntStateOf(history.size) }
-    var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var input by inputState.input
+    var historyIndex by inputState.index
+    var draft by inputState.draft
     var historyOpen by rememberSaveable(history, isRunning) { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val actionModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
