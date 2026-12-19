@@ -3,19 +3,26 @@
 Project-first mobile R workbench built with Jetpack Compose Material 3 and the
 Rust/UniFFI R runtime.
 
-On a phone, **Run all** evaluates the current script. **Run line** evaluates
-the line at the caret and steps to the next line of code. When the line opens
-a balanced multiline call or block, **Run block** includes the matching closing
-delimiter. **Run selection** always uses the highlighted text.
-The lower pane shows console output and any plot from that same evaluation.
-Tap the expand icon to open the full console or zoom and share the plot.
-Drag the output header to resize the panes or collapse it for more room.
-Screen readers can adjust the output height using its range control. The on-screen keyboard adds a row of R keys
+The filename heads the editor. Tap **Run all** to evaluate the script.
+When you place the caret in the code, the same button changes to **Run line**
+or **Run block**. It evaluates the expression and steps to the next line of
+code. Highlight text to **Run selection**. To run the full script while
+editing, choose **Run entire script** from the editor menu. Ctrl+Enter runs
+the current expression or selection and Ctrl+Shift+Enter runs the script.
+
+The lower pane shows the console and plots from the same evaluation.
+Drag the grip between panes to resize them. With a hardware keyboard, focus
+the grip and press Up or Down. Screen readers can adjust its range control.
+On a phone, the chevron collapses or restores output. Tap the expand icon for
+the full console or to zoom and share a plot.
+
+The on-screen keyboard adds a row of R keys
 including assignment, pipe, and paired delimiters. Type two or more letters
 to see completions from the help index and the active environment. Tap a name
 or press Tab. Function completions place the cursor inside the parentheses.
 
-Undo and redo are available above the keyboard and through Ctrl+Z and Ctrl+Y.
+Use Ctrl+Z and Ctrl+Y for undo and redo. On touchscreens, these actions
+appear in the toolbar when space permits and in the editor menu otherwise.
 The last eight open tabs keep bounded edit histories in memory. Draft recovery
 restores the script text after the app closes.
 

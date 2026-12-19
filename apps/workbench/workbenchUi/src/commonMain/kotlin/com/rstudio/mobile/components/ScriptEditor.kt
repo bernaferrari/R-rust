@@ -212,8 +212,8 @@ fun ScriptEditor(
             val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
             val roomForMark = maxWidth >= 338.dp * scale && (!showKeys || maxWidth >= 500.dp * scale)
             val roomForUndo = showKeys && maxWidth >= 338.dp * scale && editor.selection.collapsed
-            val roomForRedo = roomForUndo && maxWidth >= 390.dp * scale
-            val saveInMenu = maxWidth < 305.dp * scale || (!editor.selection.collapsed && maxWidth < 355.dp * scale)
+            val roomForRedo = roomForUndo && maxWidth >= 448.dp * scale
+            val saveInMenu = maxWidth < 295.dp * scale || (!editor.selection.collapsed && maxWidth < 355.dp * scale)
             val description = if (runWhole) stringResource(Res.string.workbench_run_script) else targetLabel
             WorkbenchTopBar(
                 fileName, isDirty, position, onRuntimeInfo.takeIf { roomForMark },

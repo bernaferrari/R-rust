@@ -21,7 +21,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -93,7 +93,7 @@ fun PlotView(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            FilledTonalButton(onClick = onRender, enabled = !isRunning) {
+            TextButton(onClick = onRender, enabled = !isRunning) {
                 Text(stringResource(Res.string.plot_render))
             }
         }

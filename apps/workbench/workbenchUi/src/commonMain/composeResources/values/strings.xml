@@ -127,7 +127,6 @@
     <string name="files_imported_section">Last imported data</string>
     <string name="files_empty_hint">Open a project folder, an R script, or import a CSV/TSV file to begin.</string>
     <string name="files_title">Files</string>
-    <string name="files_project_hint">Choose an Android folder to create a working project.</string>
     <string name="files_open_project_description">Open project folder</string>
     <string name="files_export_project_description">Export project %1$s</string>
     <string name="files_close_project_description">Close project %1$s</string>

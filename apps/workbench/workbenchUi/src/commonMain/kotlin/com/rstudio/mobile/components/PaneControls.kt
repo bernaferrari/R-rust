@@ -35,19 +35,19 @@ fun PaneSearch(value: String, label: String, modifier: Modifier = Modifier, onCh
 
 @Composable
 internal fun RowScope.FileAction(
-    label: String, description: String, icon: ImageVector, onClick: () -> Unit, primary: Boolean = false,
+    label: String, description: String, icon: ImageVector, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick, modifier = Modifier.weight(1f).semantics { contentDescription = description },
         shape = MaterialTheme.shapes.medium,
-        color = if (primary) colors.primaryContainer else colors.surfaceContainer,
-        contentColor = if (primary) colors.onPrimaryContainer else colors.onSurface,
+        color = colors.surfaceContainerLow,
+        contentColor = colors.onSurface,
     ) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 84.dp).padding(8.dp),
+        Column(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
-            Icon(icon, null)
+            Icon(icon, null, tint = colors.onSurfaceVariant)
             Text(label, style = MaterialTheme.typography.labelLarge)
         }
     }

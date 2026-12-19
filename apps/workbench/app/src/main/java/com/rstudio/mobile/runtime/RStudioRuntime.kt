@@ -1504,14 +1504,15 @@ private const val DEFAULT_CODE = """# A week of temperatures
 day <- 1:7
 temp <- c(18,21,20,24,26,23,25)
 weather <- data.frame(day, temp)
-
-# Average temperature
 mean(temp)
 
 # Daily trend
 ink <- "#594ACB"
 plot(day, temp, col = ink,
-     pch = 19, cex = 2)
+     pch = 19, cex = 2,
+     las = 1, cex.axis = 2.3,
+     mgp = c(3, 1.8, 0),
+     xlab = "", ylab = "")
 lines(day, temp, lwd = 5, col = ink)
 """
 

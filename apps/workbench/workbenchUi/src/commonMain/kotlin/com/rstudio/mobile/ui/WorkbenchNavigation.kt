@@ -98,7 +98,10 @@ fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 fun WorkspaceModeTabs(filesSelected: Boolean, onSelectFiles: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(bottom = 6.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         listOf(Res.string.navigation_inspect, Res.string.navigation_files).forEachIndexed { index, label ->
             PaneTab(stringResource(label), filesSelected == (index == 1), Modifier.weight(1f)) {
                 onSelectFiles(index == 1)

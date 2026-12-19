@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,7 +54,7 @@ fun EnvironmentBrowser(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            FilledTonalButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(Res.string.environment_refresh)) }
+            TextButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(Res.string.environment_refresh)) }
         }
         PaneSearch(query, stringResource(Res.string.environment_search_label), Modifier.fillMaxWidth()) { query = it }
         if (filtered.isEmpty()) {
@@ -62,39 +64,37 @@ fun EnvironmentBrowser(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.fillMaxSize()) {
                 items(filtered, key = { it.name }) { entry ->
                     val openLabel = stringResource(Res.string.environment_open_object, entry.name)
                     val removeLabel = stringResource(Res.string.environment_remove_object, entry.name)
-                    Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                        modifier = Modifier.fillMaxWidth().clickable(
-                            onClickLabel = openLabel,
-                            role = Role.Button,
-                        ) { onOpen(entry.name) },
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 68.dp)
+                            .clickable(onClickLabel = openLabel, role = Role.Button) { onOpen(entry.name) }
+                            .semantics { contentDescription = openLabel }
+                            .padding(start = 4.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(entry.name, style = MaterialTheme.typography.titleSmall)
-                                Text(entry.kind, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(entry.name, modifier = Modifier.alignByBaseline(), style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(entry.kind, modifier = Modifier.alignByBaseline(), style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.tertiary)
                             }
-                            Text(entry.summary, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                androidx.compose.material3.TextButton(onClick = { onOpen(entry.name) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text(
-                                        stringResource(Res.string.environment_open),
-                                        modifier = Modifier.semantics { contentDescription = openLabel },
-                                    )
-                                }
-                                androidx.compose.material3.TextButton(onClick = { onRemove(entry.name) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text(
-                                        stringResource(Res.string.environment_remove),
-                                        modifier = Modifier.semantics { contentDescription = removeLabel },
-                                    )
-                                }
-                            }
+                            Text(entry.summary, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        TextButton(
+                            onClick = { onRemove(entry.name) },
+                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = removeLabel },
+                        ) {
+                            Text(stringResource(Res.string.environment_remove),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                 }
             }
         }

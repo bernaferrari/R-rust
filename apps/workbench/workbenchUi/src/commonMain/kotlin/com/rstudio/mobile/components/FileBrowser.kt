@@ -16,11 +16,9 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
@@ -79,35 +77,35 @@ fun FileBrowser(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(projectName ?: stringResource(Res.string.files_title), style = MaterialTheme.typography.titleLarge)
-                Text(
-                    projectRoot ?: stringResource(Res.string.files_project_hint),
+                if (projectRoot != null) Text(
+                    projectRoot,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (projectName == null) {
-                FilledTonalButton(onClick = onOpenProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openProjectDescription }) { Text(stringResource(Res.string.files_open_folder)) }
+                TextButton(onClick = onOpenProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openProjectDescription }) { Text(stringResource(Res.string.files_open_folder)) }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(onClick = onExportProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = exportDescription }) { Text(stringResource(Res.string.files_export)) }
-                    OutlinedButton(onClick = onCloseProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = closeDescription }) { Text(stringResource(Res.string.files_close)) }
+                    TextButton(onClick = onExportProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = exportDescription }) { Text(stringResource(Res.string.files_export)) }
+                    TextButton(onClick = onCloseProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = closeDescription }) { Text(stringResource(Res.string.files_close)) }
                 }
             }
         }
         if (projectName != null) {
-            OutlinedButton(onClick = { createFolderOpen = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            TextButton(onClick = { createFolderOpen = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(stringResource(Res.string.files_new_folder))
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FileAction(stringResource(Res.string.files_new), newDescription, Icons.Rounded.Add, onNewScript, primary = true)
+            FileAction(stringResource(Res.string.files_new), newDescription, Icons.Rounded.Add, onNewScript)
             FileAction(stringResource(Res.string.files_open_file), openDescription, Icons.Rounded.FileOpen, onOpenScript)
             FileAction(stringResource(Res.string.files_import), importDescription, Icons.Rounded.TableChart, onImportCsv)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onSaveWorkspace, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(stringResource(Res.string.files_save_workspace)) }
-            OutlinedButton(onClick = onLoadWorkspace, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(stringResource(Res.string.files_load_workspace)) }
+            TextButton(onClick = onSaveWorkspace, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(stringResource(Res.string.files_save_workspace)) }
+            TextButton(onClick = onLoadWorkspace, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(stringResource(Res.string.files_load_workspace)) }
         }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (projectFiles.isNotEmpty()) {
@@ -168,7 +166,7 @@ fun FileBrowser(
                 item { Text(stringResource(Res.string.files_recent_section), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp)) }
                 items(recentScripts, key = { it.path }) { script ->
                     val recentDescription = stringResource(Res.string.files_recent_description, script.path)
-                    ElevatedCard(modifier = Modifier.fillMaxWidth().semantics { contentDescription = recentDescription }, onClick = { onOpenRecent(script.path) }) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth().semantics { contentDescription = recentDescription }, onClick = { onOpenRecent(script.path) }) {
                         Column(Modifier.padding(12.dp)) {
                             Text(script.name, style = MaterialTheme.typography.titleSmall)
                             Text(script.path, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

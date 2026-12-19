@@ -171,9 +171,9 @@ fun RStudioApp(runtime: RStudioRuntime) {
                 EditorWorkspace(Modifier.weight(1f), keyboardOpen, compact = false, source) { _, _ ->
                     ConsolePane(state, runtime, embedded = true)
                 }
-                WorkspacePane(Modifier.fillMaxHeight().weight(0.85f)) {
-                    Column {
-                        WorkspaceModeTabs(filesSelected, onSelectFiles = { filesSelected = it })
+                Column(Modifier.fillMaxHeight().weight(0.85f)) {
+                    WorkspaceModeTabs(filesSelected, onSelectFiles = { filesSelected = it })
+                    WorkspacePane(Modifier.fillMaxSize()) {
                         if (filesSelected) FilesPane(state, runtime, actions) else inspector()
                     }
                 }

@@ -10,10 +10,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,17 +48,11 @@ fun PackageBrowser(
                 Text(stringResource(R.string.packages_subtitle), style = MaterialTheme.typography.bodySmall)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FilledTonalButton(onClick = onInstall, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.packages_install_zip)) }
-                FilledTonalButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.packages_refresh)) }
+                TextButton(onClick = onInstall, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.packages_install_zip)) }
+                TextButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.packages_refresh)) }
             }
         }
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text(stringResource(R.string.packages_search)) },
-            singleLine = true,
-        )
+        PaneSearch(query, stringResource(R.string.packages_search)) { query = it }
         if (filtered.isEmpty()) {
             Text(stringResource(R.string.packages_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
@@ -71,7 +64,7 @@ fun PackageBrowser(
                         pkg.name,
                     )
                     val removeDescription = stringResource(R.string.packages_remove_description, pkg.name)
-                    ElevatedCard(Modifier.fillMaxWidth()) {
+                    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column {
@@ -79,7 +72,7 @@ fun PackageBrowser(
                                     Text(pkg.version, style = MaterialTheme.typography.labelMedium)
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    FilledTonalButton(
+                                    TextButton(
                                         onClick = { onLoad(pkg.name) },
                                         enabled = !isLoaded,
                                         modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = loadDescription },
@@ -87,7 +80,7 @@ fun PackageBrowser(
                                         Text(stringResource(if (isLoaded) R.string.packages_loaded else R.string.packages_load))
                                     }
                                     if (pkg.libraryPath.contains("/R/library")) {
-                                        FilledTonalButton(
+                                        TextButton(
                                             onClick = { onRemove(pkg) },
                                             modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = removeDescription },
                                         ) { Text(stringResource(R.string.packages_remove)) }
