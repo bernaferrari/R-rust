@@ -1,19 +1,33 @@
 # GNU's aggregate.ts exactly — the frequency-grouped aggregation exactly
 # as the arrangement arranges.
-aggregate.ts <- function(x, nfrequency = 1, FUN = sum, ...) {
-    sp <- attr(x, "tsp")
-    of <- sp[3]
-    vals <- as.vector(x)
-    ratio <- as.integer(of / nfrequency)
-    ngroup <- length(vals) %/% ratio
-    out <- numeric(ngroup)
-    for (gi in 1:ngroup) {
-        seg <- vals[((gi - 1) * ratio + 1):(gi * ratio)]
-        out[gi] <- FUN(seg)
-    }
-    attr(out, "tsp") <- c(sp[1], sp[1] + (ngroup - 1) / nfrequency, nfrequency)
-    class(out) <- "ts"
-    out
+aggregate.ts <- function(x, nfrequency = 1, FUN = sum, ndeltat = 1,
+                         ts.eps = getOption("ts.eps"), ...) {
+    x <- as.ts(x)
+    ofrequency <- tsp(x)[3L]
+    FUN <- match.fun(FUN)
+    if (missing(nfrequency))
+        nfrequency <- 1 / ndeltat
+    if ((nfrequency > 1) && (abs(nfrequency - round(nfrequency)) < ts.eps))
+        nfrequency <- round(nfrequency)
+    if (nfrequency == ofrequency)
+        return(x)
+    ratio <- ofrequency / nfrequency
+    if (abs(ratio - round(ratio)) > ts.eps)
+        stop(gettextf("cannot change frequency from %g to %g",
+                      ofrequency, nfrequency), domain = NA)
+    len <- trunc((ofrequency / nfrequency) + ts.eps)
+    mat <- is.matrix(x)
+    if (mat)
+        cn <- colnames(x)
+    nstart <- tsp(x)[1L]
+    x <- as.matrix(x)
+    nend <- floor(nrow(x) / len) * len
+    x <- apply(array(c(x[1:nend, ]), dim = c(len, nend / len, ncol(x))),
+               MARGIN = c(2L, 3L), FUN = FUN, ...)
+    if (!mat)
+        x <- as.vector(x)
+    else colnames(x) <- cn
+    ts(x, start = nstart, frequency = nfrequency)
 }
 
 

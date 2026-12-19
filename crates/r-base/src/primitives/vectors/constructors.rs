@@ -166,6 +166,36 @@ pub fn sequence_primitive(
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
+fn checked_vector_length(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> Result<usize, RSignal> {
+    let invalid = || EvalError::Condition("invalid 'length' argument".to_string()).into();
+    let val = match heap.object(value) {
+        Some(RObject::Integer(v)) if v.len() == 1 => {
+            if v[0] == r_core::object::NA_INTEGER || v[0] < 0 {
+                return Err(invalid());
+            }
+            return Ok(v[0] as usize);
+        }
+        Some(RObject::Real(v)) if v.len() == 1 => v[0],
+        Some(RObject::String(v)) if v.len() == 1 => {
+            let coerced = coercion::coerce_double(heap, interner, value, Some(caller_env))?;
+            match heap.object(coerced) {
+                Some(RObject::Real(r)) if r.len() == 1 => r[0],
+                _ => return Err(invalid()),
+            }
+        }
+        _ => return Err(invalid()),
+    };
+    if !val.is_finite() || val < 0.0 || val > (1u64 << 52) as f64 {
+        return Err(invalid());
+    }
+    Ok(val.trunc() as usize)
+}
+
 pub(in crate::primitives) fn vector_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -205,7 +235,7 @@ pub(in crate::primitives) fn vector_builtin(
                 }
             }
             Some("length") => {
-                length = numeric_vector(heap, value).first().copied().unwrap_or(0.0) as usize
+                length = checked_vector_length(heap, interner, value, caller_env)?;
             }
             _ => {
                 positional += 1;
@@ -216,7 +246,7 @@ pub(in crate::primitives) fn vector_builtin(
                         mode = interner.string_text(*first).to_string();
                     }
                 } else if positional == 2 {
-                    length = numeric_vector(heap, value).first().copied().unwrap_or(0.0) as usize;
+                    length = checked_vector_length(heap, interner, value, caller_env)?;
                 }
             }
         }

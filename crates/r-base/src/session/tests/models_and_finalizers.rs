@@ -928,3 +928,44 @@ stopifnot(all(isErr))
         .eval_script(script)
         .expect("reg-tests-1e contextstackOverflow PR#18458 parity");
 }
+
+#[test]
+fn reg_tests_2_aggregate_seq_double_and_unload_hooks_parity() {
+    let mut session = Session::new();
+    let script = r#"
+## aggregate.ts supports ndeltat, nfrequency, ts.eps, and ...
+x <- rep(6:10, 1:5)
+a1 <- aggregate(as.ts(x), FUN = mean, ndeltat = 5)
+a2 <- aggregate(as.ts(x), FUN = mean, nfrequency = 0.2)
+stopifnot(
+    identical(tsp(a1), c(1, 11, 0.2)),
+    isTRUE(all.equal(as.numeric(a1), c(7.2, 8.8, 10.0))),
+    identical(a1, a2)
+)
+
+## seq.default checks finiteness before '(to - from)/by'
+stopifnot(
+    identical(tryCatch(seq.default(NaN), error = conditionMessage), "'from' must be a finite number"),
+    identical(tryCatch(seq.default(to = NaN), error = conditionMessage), "'to' must be a finite number"),
+    identical(tryCatch(seq.default(NaN, NaN), error = conditionMessage), "'from' must be a finite number")
+)
+
+## double() validates length (rejects logical, negative, NA, length != 1, NULL)
+for (bad in list(FALSE, TRUE, NA, -1, c(1, 2), NULL, integer(0))) {
+    stopifnot(identical(tryCatch(double(bad), error = conditionMessage), "invalid 'length' argument"))
+}
+stopifnot(identical(double("1"), 0))
+
+## unloadNamespace fires packageEvent(..., "onUnload") in reverse order even for predecoded pkgs
+events <- character()
+setHook(packageEvent("stats4", "onUnload"), function(pkg, path) events <<- c(events, paste("A", pkg)))
+setHook(packageEvent("stats4", "onUnload"), function(pkg, path) events <<- c(events, paste("B", pkg)))
+loadNamespace("stats4")
+unloadNamespace("stats4")
+setHook(packageEvent("stats4", "onUnload"), NULL, action = "replace")
+stopifnot(identical(events, c("B stats4", "A stats4")))
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-2 aggregate/seq/double/unload-hooks parity");
+}

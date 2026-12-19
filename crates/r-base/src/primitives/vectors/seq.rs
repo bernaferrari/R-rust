@@ -738,6 +738,12 @@ pub fn seq_primitive(
         Some(to) => first_real(heap, to).map_err(RSignal::from)?,
         None => 1.0,
     };
+    if !from_v.is_finite() {
+        return Err(EvalError::Condition("'from' must be a finite number".to_string()).into());
+    }
+    if !to_v.is_finite() {
+        return Err(EvalError::Condition("'to' must be a finite number".to_string()).into());
+    }
     let by_v = match lookup("by", 2) {
         Some(by) => first_real(heap, by).map_err(RSignal::from)?,
         None => match length_out {

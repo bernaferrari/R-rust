@@ -253,9 +253,9 @@ unloadNamespace <- function(ns) {
     ns <- asNamespace(ns)
     pos <- match(paste0("package:", name), search())
     if (!is.na(pos)) detach(pos = pos)
-    # A predecoded namespace has no fresh initializer. Only retire namespaces
-    # the session can rebuild, keeping the other packages' detach behavior.
-    if (!.Internal(rportCanUnloadNamespace(ns))) return(invisible(NULL))
+    # A predecoded namespace has no fresh initializer. Still run user
+    # onUnload hooks in reverse order, only skipping teardown if the
+    # session cannot rebuild the namespace.
     users <- getNamespaceUsers(ns)
     if (length(users))
         stop(gettextf("namespace %s is imported by %s so cannot be unloaded",
@@ -264,6 +264,7 @@ unloadNamespace <- function(ns) {
     nspath <- .getNamespaceInfo(ns, "path")
     for (fun in rev(getHook(packageEvent(name, "onUnload"))))
         try(fun(name, nspath))
+    if (!.Internal(rportCanUnloadNamespace(ns))) return(invisible(NULL))
     fun <- ns[[".onUnload"]]
     if (!is.null(fun)) {
         res <- tryCatch(fun(nspath), error = identity)
