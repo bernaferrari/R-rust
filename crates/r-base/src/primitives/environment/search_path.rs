@@ -352,6 +352,13 @@ pub(in crate::primitives) fn detach_builtin(
     }
     let target = chain[index];
     let pred = chain[index - 1];
+    if let Some(pkg) = search_names[index].strip_prefix("package:") {
+        let ns = heap.packages.package_registry.get(pkg).copied();
+        let hook_path = crate::primitives::packages::package_hook_path(heap, interner, ns, pkg);
+        crate::primitives::packages::run_user_hooks(
+            heap, interner, pkg, &hook_path, "detach", true,
+        )?;
+    }
     unlink_environment(heap, pred, target);
     heap.eval.visible = false;
     Ok(target)

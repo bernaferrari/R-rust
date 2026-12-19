@@ -1108,6 +1108,127 @@ pub(super) fn run_hook(
     result.map(|_| ())
 }
 
+/// Run user hooks registered with `setHook(packageEvent(package, event), ...)`.
+/// Mirrors GNU R's `runHook()` in `library()`, `loadNamespace()`, and `detach()`:
+/// forward order for `"onLoad"`/`"attach"`, reverse order for `"detach"`,
+/// passing `(pkgname, pkgpath)` to each hook function.
+pub(in crate::primitives) fn run_user_hooks(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    package: &str,
+    path: &str,
+    event: &str,
+    reverse: bool,
+) -> Result<(), RSignal> {
+    let base = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)
+        .unwrap_or(ValueId::EMPTY_ENV);
+    let hooks_env_sym = interner.intern_symbol(".userHooksEnv");
+    let Some((_, hooks_env_binding)) = env::lookup(heap, base, hooks_env_sym) else {
+        return Ok(());
+    };
+    let hooks_env = hooks_env_binding.value;
+    if !matches!(heap.object(hooks_env), Some(RObject::Environment { .. })) {
+        return Ok(());
+    }
+    let pkg_short = package.split('_').next().unwrap_or(package);
+    let hook_key = format!("UserHook::{pkg_short}::{event}");
+    let key_sym = interner.intern_symbol(&hook_key);
+    let Some(binding) = env::lookup_in_frame(heap, hooks_env, key_sym) else {
+        return Ok(());
+    };
+    let hook_list = binding.value;
+    let mut funs: Vec<ValueId> = match heap.object(hook_list) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return Ok(()),
+    };
+    if funs.is_empty() {
+        return Ok(());
+    }
+    if reverse {
+        funs.reverse();
+    }
+    let roots = heap.eval.eval_roots.frame();
+    for &f in &funs {
+        roots.protect(f);
+    }
+    let call_env = heap.packages.global_env_id.unwrap_or(base);
+    roots.protect(call_env);
+    let pkg_val = heap.alloc(RObject::String(vec![interner.intern_string(package)]));
+    roots.protect(pkg_val);
+    let path_val = heap.alloc(RObject::String(vec![interner.intern_string(path)]));
+    roots.protect(path_val);
+    let mut args = heap.alloc(RObject::Pairlist {
+        car: path_val,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    roots.protect(args);
+    args = heap.alloc(RObject::Pairlist {
+        car: pkg_val,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    roots.protect(args);
+    for fun in funs {
+        if !matches!(
+            heap.object(fun),
+            Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+        ) {
+            continue;
+        }
+        let call = heap.alloc(RObject::Language {
+            car: fun,
+            cdr: args,
+            tag: ValueId::NIL,
+        });
+        roots.protect(call);
+        if let Err(err) = eval(heap, interner, call, call_env) {
+            match err {
+                RSignal::Error(e) => {
+                    let detail = match e {
+                        EvalError::TypeError(msg) => msg.to_owned(),
+                        EvalError::Condition(msg) => msg,
+                        other => format!("{other:?}"),
+                    };
+                    let msg = format!("user hook '{event}' for '{package}' failed: {detail}");
+                    let _ = signal_warning(heap, interner, &msg, call_env);
+                }
+                other => return Err(other),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a package's library path from namespace metadata or runtime state.
+pub(in crate::primitives) fn package_hook_path(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    namespace: Option<ValueId>,
+    package: &str,
+) -> String {
+    if let Some(ns) = namespace {
+        let info_sym = interner.intern_symbol(".__NAMESPACE__.");
+        if let Some(info_binding) = env::lookup_in_frame(heap, ns, info_sym) {
+            let path_sym = interner.intern_symbol("path");
+            if let Some(path_binding) = env::lookup_in_frame(heap, info_binding.value, path_sym)
+                && let Some(path) = string_operand(heap, interner, path_binding.value)
+            {
+                return path;
+            }
+        }
+    }
+    heap.packages
+        .namespace_runtime
+        .get(package)
+        .and_then(|rt| rt.source_library.clone())
+        .map(|lib| format!("{lib}/{package}"))
+        .unwrap_or_default()
+}
+
 fn load(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

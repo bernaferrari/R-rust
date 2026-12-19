@@ -982,19 +982,28 @@ pub fn load_namespace_impl(
     {
         heap.register_loaded_namespace(pkg_name, namespace);
         packages::register_deferred_methods(heap, interner, pkg_name)?;
+        let hook_path = packages::package_hook_path(heap, interner, Some(namespace), pkg_name);
+        packages::run_user_hooks(heap, interner, pkg_name, &hook_path, "onLoad", false)?;
         return Ok(namespace);
     }
     if pkg_name == "grid" {
         let namespace = crate::packages::load_grid_namespace(heap, interner)?;
         packages::register_deferred_methods(heap, interner, pkg_name)?;
+        let hook_path = packages::package_hook_path(heap, interner, Some(namespace), pkg_name);
+        packages::run_user_hooks(heap, interner, pkg_name, &hook_path, "onLoad", false)?;
         return Ok(namespace);
     }
     if pkg_name == "parallel" {
         let namespace = crate::packages::load_parallel_namespace(heap, interner)?;
         packages::register_deferred_methods(heap, interner, pkg_name)?;
+        let hook_path = packages::package_hook_path(heap, interner, Some(namespace), pkg_name);
+        packages::run_user_hooks(heap, interner, pkg_name, &hook_path, "onLoad", false)?;
         return Ok(namespace);
     }
-    load_source_package(heap, interner, pkg_name)
+    let namespace = load_source_package(heap, interner, pkg_name)?;
+    let hook_path = packages::package_hook_path(heap, interner, Some(namespace), pkg_name);
+    packages::run_user_hooks(heap, interner, pkg_name, &hook_path, "onLoad", false)?;
+    Ok(namespace)
 }
 
 /// Wrapper around `seq_primitive` that attributes unattributed default-method

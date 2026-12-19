@@ -469,6 +469,23 @@ stopifnot(identical(names(do.call(list, na_list)), "NA"))
 stopifnot(identical(names(as.data.frame(na_list)), "NA."))
 stopifnot(identical(names(as.data.frame.list(c(na_list, list(row.names = 2)))),
                     c("NA.", "row.names")))
+## packageEvent user hooks fire in order for onLoad/attach and reverse for detach.
+hk_log <- character()
+for (id in c("A", "B")) {
+    eval(substitute({
+        setHook(packageEvent("stats4", "onLoad"), function(pkgname, ...) hk_log <<- c(hk_log, paste("onLoad", pkgname, id)))
+        setHook(packageEvent("stats4", "attach"), function(pkgname, ...) hk_log <<- c(hk_log, paste("attach", pkgname, id)))
+        setHook(packageEvent("stats4", "detach"), function(pkgname, ...) hk_log <<- c(hk_log, paste("detach", pkgname, id)))
+    }, list(id = id)))
+}
+loadNamespace("stats4")
+library("stats4")
+detach("package:stats4")
+stopifnot(identical(hk_log, c(
+    "onLoad stats4 A", "onLoad stats4 B",
+    "attach stats4 A", "attach stats4 B",
+    "detach stats4 B", "detach stats4 A"
+)))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

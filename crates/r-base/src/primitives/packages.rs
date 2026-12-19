@@ -3,6 +3,7 @@ pub(super) use source::{
     directory as source_package_directory, eval_source_file, register_deferred_methods,
     source_files,
 };
+pub(in crate::primitives) use source::{package_hook_path, run_user_hooks};
 
 use super::*;
 
@@ -498,6 +499,8 @@ fn attach_selected_namespace(
         {
             source::run_hook(heap, interner, namespace, &pkg_name, &library, ".onAttach")?;
         }
+        let hook_path = package_hook_path(heap, interner, Some(namespace), &pkg_name);
+        run_user_hooks(heap, interner, &pkg_name, &hook_path, "attach", false)?;
         names.apply(heap, interner, &pkg_name, attached, caller_env)
     })();
     if let Err(error) = result {
