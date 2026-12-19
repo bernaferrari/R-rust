@@ -81,7 +81,7 @@ fun EditorOutput(
         if (displayingPlot) {
             val bitmap = remember(plot.id) { plot.pngBytes.decodeToImageBitmap() }
             Image(bitmap, stringResource(Res.string.plot_image_description, plot.width, plot.height),
-                Modifier.fillMaxSize().clickable(onClick = onPlot).padding(vertical = 8.dp))
+                Modifier.fillMaxSize().clickable(onClick = onPlot).padding(horizontal = 14.dp, vertical = 8.dp))
         } else {
             val scroll = rememberScrollState()
             val palette = if (colors.surface.luminance() < 0.5f) AnsiPalette.dark else AnsiPalette.light
