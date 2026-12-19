@@ -33,7 +33,9 @@ import com.rstudio.mobile.util.AnsiParser
 internal fun EditorOutput(
     state: RStudioUiState,
     modifier: Modifier,
+    visible: Boolean,
     onConsole: () -> Unit,
+    onPrompt: () -> Unit,
     onPlot: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -48,6 +50,7 @@ internal fun EditorOutput(
             seenPlot = plot?.id
         }
     }
+    if (!visible) return
     val displayingPlot = showPlot && plot != null
     val open = if (displayingPlot) onPlot else onConsole
     Column(if (expanded) modifier else Modifier.fillMaxWidth()) {
@@ -76,7 +79,7 @@ internal fun EditorOutput(
             }
         }
         if (expanded) {
-            if (displayingPlot && plot != null) {
+            if (displayingPlot) {
                 val bitmap = remember(plot.id) {
                     BitmapFactory.decodeByteArray(plot.pngBytes, 0, plot.pngBytes.size)?.asImageBitmap()
                 }
@@ -98,8 +101,14 @@ internal fun EditorOutput(
                             else -> colors.onSurface
                         },
                     )
-                    Text("> ", fontFamily = FontFamily.Monospace, color = colors.primary,
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = onConsole).heightIn(min = 48.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable(onClick = onPrompt).heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("> ", fontFamily = FontFamily.Monospace, color = colors.primary)
+                        Text(stringResource(R.string.console_input_hint), color = colors.onSurfaceVariant,
+                            fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                    }
                 }
             }
         }

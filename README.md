@@ -178,8 +178,8 @@ The most useful contributions close a real contract: a small R program, its GNU 
 | [`crates/r-wasm`](crates/r-wasm) | Browser runtime boundary |
 | [`crates/r-graphics-engine`](crates/r-graphics-engine) | Portable graphics and mathematical layout |
 | [`website`](website) | React showcase, editor, examples and local AI |
-| [`apps/workbench`](apps/workbench) | Full Android and Kotlin/Wasm workbench |
-| [`examples/android-compose`](examples/android-compose) | Minimal Android embedding example: sessions, plots and cancellation |
+| [`apps/workbench`](apps/workbench) | Native Android and Kotlin/Wasm workbench with [setup and usage instructions](apps/workbench/README.md) |
+| [`crates/r-uniffi`](crates/r-uniffi) | Mobile bindings for R sessions, plots and cancellation |
 | [`tests`](tests) | Differential, conformance and upstream test evidence |
 | [`docs`](docs/README.md) | Maintained contracts, verification and release guides |
 

@@ -4,7 +4,7 @@ Project-first mobile R workbench built with Jetpack Compose Material 3 and the
 Rust/UniFFI R runtime.
 
 On a phone, **Run all** evaluates the current script. **Run line** evaluates
-the line at the caret, or **Run selection** evaluates highlighted text.
+the line at the caret and steps to the next line of code, or **Run selection** evaluates highlighted text.
 The lower pane shows console output and any plot from that same evaluation.
 Tap the expand icon to open the full console or zoom and share the plot.
 Collapse the pane for more room. The on-screen keyboard adds a row of R keys
@@ -62,7 +62,7 @@ app/src/main/java/com/rstudio/mobile/
 For Android use JDK 17, the Android SDK with platform 35, an Android NDK,
 `cargo-ndk`, and the Rust `aarch64-linux-android` target. Set `ANDROID_HOME`
 and `ANDROID_NDK_HOME` to the SDK and NDK directories. The APK targets
-arm64-v8a devices running Android 8 or later. From the repository root,
+arm64-v8a devices running Android 9 or later. From the repository root,
 verify the generated Kotlin interface with
 `scripts/generate_uniffi_bindings.sh --check`. After a Rust interface change,
 run `scripts/generate_uniffi_bindings.sh --out-dir apps/workbench/app/generated`.

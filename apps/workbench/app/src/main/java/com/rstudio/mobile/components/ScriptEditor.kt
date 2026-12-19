@@ -9,6 +9,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.SolidColor
@@ -79,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.rstudio.mobile.R
 import com.rstudio.mobile.util.RSyntaxHighlighter
 import com.rstudio.mobile.util.executionTarget
+import com.rstudio.mobile.util.nextCodeLine
 import com.rstudio.mobile.runtime.Diagnostic
 
 @Composable
@@ -109,7 +114,9 @@ fun ScriptEditor(
         restore = { TextFieldValue(initialCode, TextRange(it[0].coerceIn(0, initialCode.length), it[1].coerceIn(0, initialCode.length))) },
     )
     var editor by rememberSaveable(stateSaver = cursorSaver) {
-        mutableStateOf(TextFieldValue(initialCode, TextRange(initialCode.length)))
+        val first = initialCode.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+        val start = if (initialCode.getOrNull(first) == '#') nextCodeLine(initialCode, first) else first
+        mutableStateOf(TextFieldValue(initialCode, TextRange(start)))
     }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val focus = LocalFocusManager.current
@@ -119,16 +126,23 @@ fun ScriptEditor(
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var replacement by remember { mutableStateOf("") }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val lineColor = MaterialTheme.colorScheme.primary.copy(alpha = if (dark) 0.11f else 0.055f)
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     val editorLabel = stringResource(R.string.editor_code_label)
     val documentState = stringResource(if (isDirty) R.string.editor_unsaved_changes else R.string.editor_saved)
     val actionModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
+    val target = remember(editor.text, editor.selection) {
+        executionTarget(editor.text, editor.selection.start, editor.selection.end)
+    }
     fun runTarget() {
-        if (isRunning) return
-        val selection = editor.selection
-        onRunCode(executionTarget(editor.text, selection.start, selection.end))
+        if (isRunning || target.isBlank()) return
+        onRunCode(target)
+        if (editor.selection.collapsed) {
+            editor = editor.copy(selection = TextRange(nextCodeLine(editor.text, editor.selection.start)))
+        }
         if (showKeys) focus.clearFocus()
     }
 
@@ -162,13 +176,12 @@ fun ScriptEditor(
             IconButton(onClick = onSaveScript, enabled = !isRunning, modifier = actionModifier) {
                 Icon(Icons.Default.Save, contentDescription = stringResource(R.string.editor_save))
             }
-            FilledTonalButton(onClick = ::runTarget, enabled = !isRunning && editor.text.isNotBlank(),
+            FilledTonalButton(onClick = ::runTarget, enabled = !isRunning && target.isNotBlank(),
                 contentPadding = PaddingValues(horizontal = 10.dp), modifier = actionModifier) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Text(stringResource(when {
                     !editor.selection.collapsed -> R.string.run_selection
                     !editor.text.contains('\n') -> R.string.editor_run
-                    executionTarget(editor.text, editor.selection.start, editor.selection.end) == editor.text -> R.string.run_all
                     else -> R.string.run_line
                 }))
             }
@@ -308,13 +321,24 @@ fun ScriptEditor(
                     editor = next
                     if (textChanged) onCodeChange(next.text)
                 },
+                onTextLayout = { layout = it },
                 modifier = Modifier
                     .fillMaxSize()
-                    .onFocusChanged { focused = it.isFocused }
-                    .semantics { contentDescription = editorLabel; stateDescription = documentState }
+                    .drawBehind {
+                        val result = layout ?: return@drawBehind
+                        if (!editor.selection.collapsed || result.layoutInput.text.text != editor.text) return@drawBehind
+                        val line = result.getLineForOffset(editor.selection.start)
+                        val top = result.getLineTop(line)
+                        drawRect(
+                            lineColor, Offset(0f, top + 10.dp.toPx() - verticalScroll.value),
+                            Size(size.width, result.getLineBottom(line) - top),
+                        )
+                    }
                     .verticalScroll(verticalScroll)
                     .horizontalScroll(horizontalScroll)
-                    .padding(10.dp),
+                    .padding(10.dp)
+                    .onFocusChanged { focused = it.hasFocus }
+                    .semantics { contentDescription = editorLabel; stateDescription = documentState },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                     color = MaterialTheme.colorScheme.onSurface,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,

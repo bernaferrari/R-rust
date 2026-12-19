@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.FocusRequester
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -115,6 +116,8 @@ fun RStudioApp(runtime: RStudioRuntime) {
     var filesSelected by rememberSaveable { mutableStateOf(false) }
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val paneState = rememberSaveableStateHolder()
+    val consoleFocus = remember { FocusRequester() }
+    var focusPrompt by remember { mutableStateOf(false) }
     var previousDocument by rememberSaveable { mutableStateOf(state.activeDocumentId) }
     var previousLoad by rememberSaveable { mutableStateOf(state.editorLoad) }
     LaunchedEffect(state.activeDocumentId, state.editorLoad) {
@@ -188,13 +191,20 @@ fun RStudioApp(runtime: RStudioRuntime) {
                     when (destination) {
                         Destination.Editor -> Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f)) { EditorPane(state, runtime, actions) }
-                            if (showOutput) EditorOutput(
-                                state, Modifier.fillMaxWidth().weight(0.56f),
+                            EditorOutput(
+                                state, Modifier.fillMaxWidth().weight(0.56f), visible = showOutput,
                                 onConsole = { destination = Destination.Console },
+                                onPrompt = { focusPrompt = true; destination = Destination.Console },
                                 onPlot = { inspect(InspectTab.Plots) },
                             )
                         }
-                        Destination.Console -> ConsolePane(state, runtime)
+                        Destination.Console -> {
+                            ConsolePane(state, runtime, consoleFocus)
+                            LaunchedEffect(focusPrompt) {
+                                if (focusPrompt) consoleFocus.requestFocus()
+                                focusPrompt = false
+                            }
+                        }
                         Destination.Inspect -> inspector()
                         Destination.Files -> FilesPane(state, runtime, actions)
                     }
@@ -273,7 +283,11 @@ private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: 
 }
 
 @Composable
-private fun ConsolePane(state: RStudioUiState, runtime: RStudioRuntime) {
+private fun ConsolePane(
+    state: RStudioUiState,
+    runtime: RStudioRuntime,
+    inputFocus: FocusRequester = remember { FocusRequester() },
+) {
     ConsoleView(
         console = state.console,
         history = state.consoleHistory,
@@ -284,6 +298,7 @@ private fun ConsolePane(state: RStudioUiState, runtime: RStudioRuntime) {
         onEvaluate = runtime::evaluateConsole,
         onClear = runtime::clearConsole,
         onCancel = runtime::cancel,
+        inputFocus = inputFocus,
     )
 }
 

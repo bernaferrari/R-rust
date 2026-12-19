@@ -641,8 +641,10 @@ fn execute_operation(
                         end,
                     )
                 };
+                // Only the typed slice crosses the boundary. Auto-printing also runs
+                // user-defined print methods and can fail on an otherwise valid table.
                 let page = session
-                    .eval_result_cancellable(&slice, &op.token)
+                    .eval_result_cancellable(&format!("base::invisible({slice})"), &op.token)
                     .map_err(map_table_eval_error)?;
                 Ok(DataFramePage {
                     value: RValue::from(page.value),

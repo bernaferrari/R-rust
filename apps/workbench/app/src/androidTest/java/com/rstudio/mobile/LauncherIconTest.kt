@@ -11,7 +11,7 @@ import org.junit.Test
 
 @SdkSuppress(minSdkVersion = 33)
 class LauncherIconTest {
-    @Test fun themedIconsRetainThreeCutoutsAfterTinting() {
+    @Test fun themedIconsRetainTheCounterStemAndLegAfterTinting() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         for (id in listOf(R.mipmap.ic_launcher, R.mipmap.ic_launcher_round)) {
             val icon = context.getDrawable(id) as AdaptiveIconDrawable
@@ -20,8 +20,11 @@ class LauncherIconTest {
             val bitmap = Bitmap.createBitmap(108, 108, Bitmap.Config.ARGB_8888)
             mask.setBounds(0, 0, bitmap.width, bitmap.height)
             mask.draw(Canvas(bitmap))
-            for (y in listOf(38, 54, 70)) assertEquals(Color.TRANSPARENT, bitmap.getPixel(48, y))
-            for (y in listOf(46, 62)) assertEquals(Color.BLUE, bitmap.getPixel(48, y))
+            assertEquals(Color.TRANSPARENT, bitmap.getPixel(54, 46))
+            assertEquals(Color.TRANSPARENT, bitmap.getPixel(52, 71))
+            for (y in listOf(36, 46, 56, 70)) assertEquals(Color.BLUE, bitmap.getPixel(42, y))
+            assertEquals(Color.BLUE, bitmap.getPixel(66, 46))
+            assertEquals(Color.BLUE, bitmap.getPixel(64, 71))
             assertEquals(Color.TRANSPARENT, bitmap.getPixel(4, 4))
         }
     }

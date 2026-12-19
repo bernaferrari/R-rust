@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -74,7 +75,9 @@ class WorkbenchNavigationAccessibilityTest {
         val calls = mutableListOf<Int>()
         compose.setContent { MaterialTheme { InspectorTabs(selected.intValue) { calls += it; selected.intValue = it } } }
         compose.onNodeWithText("Data").assertIsSelected()
-        compose.onNodeWithText("Help").performScrollTo().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        val help = compose.onNodeWithText("Help")
+        if (!help.isDisplayed()) help.performScrollTo()
+        help.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
         activate("Help")
         compose.onNodeWithText("Help").assertIsSelected()
         val packages = compose.onNodeWithText("Packages")

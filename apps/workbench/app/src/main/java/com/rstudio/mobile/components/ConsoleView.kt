@@ -40,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -70,6 +72,7 @@ fun ConsoleView(
     onEvaluate: (String) -> Unit,
     onClear: () -> Unit,
     onCancel: () -> Unit,
+    inputFocus: FocusRequester = remember { FocusRequester() },
 ) {
     val isDarkConsole = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val ansiPalette = if (isDarkConsole) AnsiPalette.dark else AnsiPalette.light
@@ -197,6 +200,7 @@ fun ConsoleView(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp)
+                .focusRequester(inputFocus)
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown || history.isEmpty() || isRunning) return@onPreviewKeyEvent false
                     when (event.key) {

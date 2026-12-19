@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.TableRows
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,15 +69,18 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
     var sortColumn by remember(table.title) { mutableIntStateOf(-1) }
     var ascending by remember(table.title) { mutableStateOf(true) }
     val visibleRows = remember(table, query, sortColumn, ascending) {
-        val filtered = table.rows.filter { row -> query.isBlank() || row.any { it.contains(query, ignoreCase = true) } }
+        val filtered = table.rows.withIndex().filter { (_, row) -> query.isBlank() || row.any { it.contains(query, ignoreCase = true) } }
         if (sortColumn !in table.columns.indices) filtered else filtered.sortedWith { left, right ->
-            val comparison = compareCells(left.getOrElse(sortColumn) { "" }, right.getOrElse(sortColumn) { "" })
+            val comparison = compareCells(left.value.getOrElse(sortColumn) { "" }, right.value.getOrElse(sortColumn) { "" })
             if (ascending) comparison else -comparison
         }
     }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Text(table.title, style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(table.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                androidx.compose.material3.TextButton(onClick = onExport) { Text(stringResource(R.string.table_export_csv)) }
+            }
             val shown = table.rows.size
             Text(
                 if (shown < table.totalRows) {
@@ -85,7 +91,6 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            androidx.compose.material3.TextButton(onClick = onExport) { Text(stringResource(R.string.table_export_csv)) }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -108,7 +113,7 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
             )
             HorizontalDivider()
             LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(visibleRows) { index, row ->
+                items(visibleRows, key = { it.index }) { (index, row) ->
                     TableRow(cells = listOf((table.rowOffset + index + 1).toString()) + row, header = false, onCellClick = {})
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -167,16 +172,25 @@ private fun TableRow(
                 }
                 cellModifier = cellModifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
             }
-            Text(
-                text = cell,
-                modifier = cellModifier,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = if (header) FontFamily.Default else FontFamily.Monospace,
-                    fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-            )
+            Row(cellModifier, verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = cell,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = if (header) FontFamily.Default else FontFamily.Monospace,
+                        fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                )
+                if (header && index > 0 && index - 1 == sortColumn) {
+                    Icon(
+                        if (ascending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                        contentDescription = null, modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
     }
 }
@@ -184,6 +198,10 @@ private fun TableRow(
 private fun compareCells(left: String, right: String): Int {
     val leftNumber = left.toDoubleOrNull()
     val rightNumber = right.toDoubleOrNull()
-    return if (leftNumber != null && rightNumber != null) leftNumber.compareTo(rightNumber)
-    else left.compareTo(right, ignoreCase = true)
+    return when {
+        leftNumber != null && rightNumber != null -> leftNumber.compareTo(rightNumber)
+        leftNumber != null -> -1
+        rightNumber != null -> 1
+        else -> left.compareTo(right, ignoreCase = true)
+    }
 }

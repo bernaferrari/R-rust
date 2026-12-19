@@ -136,7 +136,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         val completeSnapshot: Boolean = false,
     )
 
-    private val context = application.applicationContext
+    private val context get() = getApplication<Application>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val projects = ProjectRepository(context.applicationContext)
     private var session = RSession()
@@ -359,6 +359,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 currentDocumentUri = null,
                 isDirty = false,
                 status = "New script",
+                diagnostics = emptyList(),
                 errorMessage = null,
                 documents = it.documents + EditorDocument(id, name, ""),
                 activeDocumentId = id,
@@ -378,6 +379,8 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 currentDocumentUri = document.sourceUri,
                 isDirty = document.isDirty,
                 activeDocumentId = document.id,
+                diagnostics = emptyList(),
+                status = if (it.isRunning) it.status else "Ready",
                 errorMessage = null,
             )
         }
@@ -1211,7 +1214,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 lastValue = result.value,
-                lastValueSummary = result.value.summary(),
+                lastValueSummary = if (result.value.kind == RValueKind.NULL) "No result yet" else result.value.summary(),
                 dataTable = result.value.toDataTable(),
                 dataSourceName = null,
                 dataRowOffset = 0,
@@ -1234,17 +1237,22 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshEnvironmentNow() {
         val owner = session
-        val namesResult = withContext(Dispatchers.IO) { owner.evalResult("ls(all.names = TRUE)") }
-        val names = namesResult.value.stringValues.filterNotNull()
-        val entries = names.take(80).map { name ->
-            val value = withContext(Dispatchers.IO) {
-                owner.evalResult("get(\"${escapeRString(name)}\", envir = .GlobalEnv)")
-            }.value
-            EnvEntry(
-                name = name,
-                kind = value.kind.displayName,
-                summary = value.summary(maxItems = 4),
-            )
+        val entries = withContext(Dispatchers.IO) {
+            val names = owner.evalResult("base::ls(all.names = TRUE)").value.stringValues.filterNotNull()
+            names.take(80).map { name ->
+                try {
+                    val value = owner.evalResult(
+                        "base::invisible(base::get(\"${escapeRString(name)}\", envir = .GlobalEnv))"
+                    ).value
+                    EnvEntry(
+                        name = name,
+                        kind = value.metadata.`class`?.firstOrNull() ?: value.kind.displayName,
+                        summary = value.summary(maxItems = 4),
+                    )
+                } catch (error: RException) {
+                    EnvEntry(name, "Unavailable", error.message.orEmpty())
+                }
+            }
         }
         if (owner === session) _state.update { it.copy(environment = entries) }
     }
@@ -1525,17 +1533,19 @@ private fun RStudioUiState.toWorkspaceProject(): WorkspaceProject? {
 
 private const val DEFAULT_CODE = """# A week of temperatures
 day <- 1:7
-temp <- c(18, 21, 20, 24, 26, 23, 25)
+temp <- c(18,21,20,24,26,23,25)
 weather <- data.frame(day, temp)
 
-# Average and daily trend
+# Average temperature
 mean(temp)
-plot(day, temp, type = "o",
-     pch = 19, col = "#1664CE",
-     xlab = "Day", ylab = "°C")
+
+# Daily trend
+blue <- "#1664CE"
+plot(day, temp, pch = 19, col = blue)
+lines(day, temp, lwd = 3, col = blue)
 """
 
-private const val R_BANNER = "R session ready. Run the script to see results."
+private const val R_BANNER = "R session ready."
 
 private const val MAX_CONSOLE_CHARS = 250_000
 private const val MAX_CONSOLE_HISTORY = 100

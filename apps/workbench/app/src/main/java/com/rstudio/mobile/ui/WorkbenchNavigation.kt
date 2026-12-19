@@ -1,6 +1,13 @@
 package com.rstudio.mobile.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.ListAlt
@@ -53,14 +60,49 @@ internal fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destinatio
 
 @Composable
 internal fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
-    ScrollableTabRow(selectedTabIndex = selectedIndex, edgePadding = 8.dp) {
-        InspectTab.entries.forEachIndexed { index, item ->
-            Tab(
-                selected = selectedIndex == index,
-                onClick = { onSelect(index) },
-                icon = { Icon(item.icon, contentDescription = null) },
-                text = { Text(stringResource(item.labelRes)) },
-            )
+    val colors = MaterialTheme.colorScheme
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Reserve more room for Environment and Packages. At large font
+        // scales keep the labels intact and let the tab strip scroll.
+        if (maxWidth >= 350.dp * LocalDensity.current.fontScale) {
+            Row(Modifier.fillMaxWidth().selectableGroup()) {
+                InspectTab.entries.forEachIndexed { index, item ->
+                    val selected = selectedIndex == index
+                    val space = when (item) {
+                        InspectTab.Environment -> 1.85f
+                        InspectTab.Packages -> 1.45f
+                        else -> 1f
+                    }
+                    Tab(
+                        selected = selected,
+                        onClick = { onSelect(index) },
+                        selectedContentColor = colors.primary,
+                        unselectedContentColor = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(space).heightIn(min = 64.dp).drawBehind {
+                            if (selected) drawLine(
+                                colors.primary, Offset(0f, size.height), Offset(size.width, size.height),
+                                strokeWidth = 5.dp.toPx(),
+                            )
+                        },
+                    ) {
+                        Icon(item.icon, null, Modifier.size(20.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        } else {
+            ScrollableTabRow(selectedTabIndex = selectedIndex, edgePadding = 8.dp) {
+                InspectTab.entries.forEachIndexed { index, item ->
+                    Tab(
+                        selected = selectedIndex == index,
+                        onClick = { onSelect(index) },
+                        icon = { Icon(item.icon, null) },
+                        text = { Text(stringResource(item.labelRes)) },
+                        unselectedContentColor = colors.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

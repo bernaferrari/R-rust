@@ -55,13 +55,20 @@ val buildRustAndroidRelease = registerRustAndroidTask(
     outputDir = generatedReleaseJni,
 )
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 android {
     namespace = "com.rstudio.mobile"
     compileSdk = 35
 
     defaultConfig {
         applicationId = "com.rstudio.mobile"
-        minSdk = 26
+        // UniFFI 0.33 uses Reference.reachabilityFence to protect live native handles.
+        minSdk = 28
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
@@ -89,9 +96,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+
     buildFeatures {
         compose = true
     }
@@ -104,6 +109,8 @@ android {
         getByName("release").jniLibs.srcDir(generatedReleaseJni)
     }
     packaging {
+        // The unminified Compose icon set is large in debug builds.
+        dex { useLegacyPackaging = true }
         jniLibs {
             useLegacyPackaging = true
         }
