@@ -261,6 +261,11 @@ library <- function(package, help, pos = 2, lib.loc = NULL, character.only = FAL
     if (missing(exclude)) exclude <- rules$exclude
     keep <- if (missing(include.only)) NULL else as.character(include.only)
     omit <- as.character(exclude)
+    if (!already && isNamespaceLoaded("methods") && pkg != "methods") {
+        ns0 <- tryCatch(loadNamespace(pkg, lib.loc = lib.loc), error = function(e) NULL)
+        if (!is.null(ns0))
+            tryCatch(methods::cacheMetaData(ns0, TRUE), error = function(e) NULL)
+    }
     res <- if (logical.return) .Internal(require(identity(pkg), lib.loc, pos, TRUE, attach.required, keep, omit))
            else .Internal(library(identity(pkg), lib.loc, pos, quietly, attach.required, keep, omit))
     if (logical.return && !res) {
@@ -271,10 +276,6 @@ library <- function(package, help, pos = 2, lib.loc = NULL, character.only = FAL
         on.exit(detach(attached, character.only = TRUE))
         .libraryConflicts(pkg, attached, warn.conflicts, mask.ok, policy)
         on.exit()
-    }
-    if (isNamespaceLoaded("methods") && pkg != "methods" && attached %in% search()) {
-        env <- as.environment(attached)
-        tryCatch(methods::cacheMetaData(asNamespace(pkg), TRUE, searchWhere = env), error = function(e) NULL)
     }
     if (logical.return) TRUE else invisible(res)
 }

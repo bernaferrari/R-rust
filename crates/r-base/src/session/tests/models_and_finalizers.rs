@@ -1076,6 +1076,19 @@ stopifnot(identical(attr(v[[1L]], "latex_tag"), "ENVIRONMENT"),
           identical(attr(v[[1L]][[2L]][[1L]], "latex_tag"), "VERB"))
 e <- tryCatch(tools::parseLatex(r"(\end{verbatim})"), error = identity)
 stopifnot(inherits(e, "error"), grepl("unexpected END", conditionMessage(e)))
+
+## PR#18855: unbalanced \begin/\end inside definition bodies, nested \Sexpr
+stopifnot(inherits(tryCatch(tools::parseLatex("{"), error = identity), "error"))
+tools::parseLatex("\\begin{foo}\\end{foo}")
+stopifnot(identical(tools::deparseLatex(tools::parseLatex("\\Sexpr{ 1 + {1} }")),
+                    "\\Sexpr{ 1 + {1} }"))
+stopifnot(inherits(tryCatch(tools::parseLatex("\\begin{foo} abc \\end{bar}"), error = identity),
+                   "error"))
+d <- tools::parseLatex("\\newcommand{\\test}{\\begin{foo}}")
+stopifnot(identical(attr(d[[1L]], "latex_tag"), "DEFINITION"),
+          identical(c(d[[1L]][[3L]][[1L]]), "\\begin"),
+          identical(attr(d[[1L]][[3L]][[1L]], "latex_tag"), "MACRO"))
+tools::parseLatex("\\newenvironment{x}{\\begin{foo}}{\\end{foo}}")
 "#;
     session
         .eval_script(script)
@@ -1106,4 +1119,31 @@ stopifnot(
     session
         .eval_script(script)
         .expect("reg-tests-2 terms expandDots parens parity");
+}
+
+#[test]
+fn namespace_package_name_and_stats4_generic_identity_parity() {
+    let mut session = Session::new();
+    let script = r#"
+## Bundled namespaces carry .packageName so library(grid)/library(parallel)
+## do not trigger getPackageName() warnings when methods is loaded.
+op <- options(warn = 2)
+library(grid)
+library(parallel)
+stopifnot(identical(get(".packageName", envir = asNamespace("grid")), "grid"),
+          identical(get(".packageName", envir = asNamespace("parallel")), "parallel"))
+options(op)
+
+## Caching S4 metadata before attaching keeps stats4::plot and package:stats4's
+## plot identical so later setMethod("plot", ...) calls register in the active generic.
+library(stats4)
+stopifnot(identical(stats4::plot, get("plot", "package:stats4")),
+          identical(getGeneric("plot"), stats4::plot))
+setClass("MyClass", representation(val = "numeric"))
+setMethod("plot", signature(x = "MyClass"), function(x, y, ...) NULL)
+stopifnot(identical(as.character(getMethod("plot", "MyClass")@defined), c("MyClass", "ANY")))
+"#;
+    session
+        .eval_script(script)
+        .expect("namespace .packageName and stats4 generic identity parity");
 }

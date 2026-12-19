@@ -341,12 +341,11 @@ suppressPackageStartupMessages <- function(expr)
         if (!is.null(r)) invokeRestart(r)
     })
 attachNamespace <- function(ns, pos = 2L, ...) {
-    res <- .Internal(rportAttachNamespace(ns, pos))
     pkg <- if (is.character(ns)) ns[1L] else environmentName(ns)
-    if (isNamespaceLoaded(\"methods\") && !identical(pkg, \"methods\") && paste0(\"package:\", pkg) %in% search()) {
-        env <- as.environment(paste0(\"package:\", pkg))
-        tryCatch(methods::cacheMetaData(asNamespace(pkg), TRUE, searchWhere = env), error = function(e) NULL)
+    if (isNamespaceLoaded(\"methods\") && !identical(pkg, \"methods\")) {
+        tryCatch(methods::cacheMetaData(asNamespace(pkg), TRUE), error = function(e) NULL)
     }
+    res <- .Internal(rportAttachNamespace(ns, pos))
     invisible(res)
 }
 loadedNamespaces <- function() .Internal(rportLoadedNamespaces())

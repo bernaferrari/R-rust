@@ -340,6 +340,9 @@ pub(crate) fn load_grid_namespace(heap: &mut Heap, interner: &mut SymbolInterner
     }
     let s3_sym = interner.intern_symbol(".__S3MethodsTable__.");
     let _ = env::define(heap, ns, s3_sym, s3_table);
+    let pkg_name_sym = interner.intern_symbol(".packageName");
+    let pkg_name_val = heap.alloc(RObject::String(vec![interner.intern_string("grid")]));
+    let _ = env::define(heap, ns, pkg_name_sym, pkg_name_val);
     // Register grid's S3 method for utils::str on "arrow" objects (PR#19001).
     let str_arrow_sym = interner.intern_symbol("str.arrow");
     if let Some(binding) = env::lookup_in_frame(heap, ns, str_arrow_sym)
@@ -441,6 +444,9 @@ pub(crate) fn load_parallel_namespace(
         env::define(heap, exports, sym, target)
             .map_err(|err| EvalError::Condition(format!("loading parallel namespace: {err:?}")))?;
     }
+    let pkg_name_sym = interner.intern_symbol(".packageName");
+    let pkg_name_val = heap.alloc(RObject::String(vec![interner.intern_string("parallel")]));
+    let _ = env::define(heap, ns, pkg_name_sym, pkg_name_val);
     for frame in [exports, ns] {
         env::lock_all_bindings(heap, frame)
             .map_err(|err| EvalError::Condition(format!("loading parallel namespace: {err:?}")))?;

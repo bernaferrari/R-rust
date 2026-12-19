@@ -49,6 +49,7 @@ struct LatexParser<'a> {
     verb_macros: HashSet<String>,
     def_cmds: HashSet<String>,
     def_envs: HashSet<String>,
+    in_definition: bool,
 }
 
 impl<'a> LatexParser<'a> {
@@ -69,6 +70,7 @@ impl<'a> LatexParser<'a> {
             verb_macros,
             def_cmds,
             def_envs,
+            in_definition: false,
         }
     }
 
@@ -373,7 +375,11 @@ impl<'a> LatexParser<'a> {
                 }
             }
             if self.peek_byte() == Some(b'{') {
-                items.push(self.read_block()?);
+                let prev = self.in_definition;
+                self.in_definition = true;
+                let block = self.read_block();
+                self.in_definition = prev;
+                items.push(block?);
             }
         } else if macro_text == "\\let" {
             self.skip_ws_and_comments_into(&mut items);
@@ -450,7 +456,11 @@ impl<'a> LatexParser<'a> {
             for _ in 0..body_count {
                 self.skip_ws_and_comments_into(&mut items);
                 if self.peek_byte() == Some(b'{') {
-                    items.push(self.read_block()?);
+                    let prev = self.in_definition;
+                    self.in_definition = true;
+                    let block = self.read_block();
+                    self.in_definition = prev;
+                    items.push(block?);
                 }
             }
         }
@@ -579,9 +589,9 @@ impl<'a> LatexParser<'a> {
                 b'%' => nodes.push(self.read_comment()),
                 b'\\' => {
                     let (macro_text, span) = self.read_macro_token();
-                    if macro_text == "\\begin" {
+                    if !self.in_definition && macro_text == "\\begin" {
                         nodes.push(self.read_environment(span.start)?);
-                    } else if macro_text == "\\end" {
+                    } else if !self.in_definition && macro_text == "\\end" {
                         if stop != Stop::Environment {
                             return Err(self.parse_error(span.start, "unexpected END '\\end'"));
                         }
