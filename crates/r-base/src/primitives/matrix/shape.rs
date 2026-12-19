@@ -82,9 +82,6 @@ pub fn transpose_primitive(
     };
     // as.matrix coercion exactly as GNU: vectors become single-column.
     let (data_len, nrow, ncol) = matrix_shape(heap, interner, x);
-    if nrow == 0 || ncol == 0 {
-        return Ok(x);
-    }
     let object = match heap.object(x) {
         Some(obj) => obj.clone(),
         None => return Ok(ValueId::NIL),

@@ -8,8 +8,8 @@ use super::context::{
 };
 use super::core::deparse_at_depth;
 use super::names::{
-    deparse_name, deparse_operand, infix_precedence, is_syntactic_name, parenthesize_caller,
-    percent_infix, spaced_pp_binary_width_breaks,
+    deparse_name, deparse_operand, deparse_operand_mode, infix_precedence, is_infix_dollar,
+    is_syntactic_name, parenthesize_caller, percent_infix, spaced_pp_binary_width_breaks,
 };
 
 /// GNU base-environment primitive bindings exactly — the symbols whose
@@ -241,7 +241,7 @@ pub(super) fn deparse_language(
 ) -> String {
     let inherited = ctx;
     let ctx = DeparseCtx {
-        left_operand: false,
+        right_op_prec: None,
         ..ctx
     };
     let op_text = match heap.object(car) {
@@ -420,7 +420,7 @@ pub(super) fn deparse_language(
             deparse_at_depth(ctx, heap, interner, item, depth + 1)
         };
     if op_text == "[" && !items.is_empty() {
-        let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
+        let target = deparse_operand(ctx, heap, interner, items[0], 13, false, depth);
         let indices: Vec<String> = items[1..]
             .iter()
             .enumerate()
@@ -435,7 +435,7 @@ pub(super) fn deparse_language(
         return format!("{}[{}]", target, indices.join(", "));
     }
     if op_text == "[[" && !items.is_empty() {
-        let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
+        let target = deparse_operand(ctx, heap, interner, items[0], 13, false, depth);
         let indices: Vec<String> = items[1..]
             .iter()
             .enumerate()
@@ -449,8 +449,8 @@ pub(super) fn deparse_language(
             .collect();
         return format!("{}[[{}]]", target, indices.join(", "));
     }
-    if op_text == "$" && items.len() == 2 {
-        let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
+    if op_text == "$" && is_infix_dollar(heap, interner, &items) {
+        let target = deparse_operand(ctx, heap, interner, items[0], 14, false, depth);
         let member = match heap.object(items[1]) {
             Some(RObject::String(vals)) if !vals.is_empty() => {
                 let text = interner.string_text(vals[0]).to_string();
@@ -465,7 +465,7 @@ pub(super) fn deparse_language(
         return format!("{}${}", target, member);
     }
     if op_text == "@" && items.len() == 2 {
-        let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
+        let target = deparse_operand(ctx, heap, interner, items[0], 14, false, depth);
         let member = match heap.object(items[1]) {
             Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
             Some(RObject::String(vals)) if !vals.is_empty() => {
@@ -508,9 +508,9 @@ pub(super) fn deparse_language(
     {
         let spaced = !matches!(op_text.as_str(), ":" | "/" | "^" | "%%" | "%/%");
         let prec = infix_precedence(&op_text);
-        let left = deparse_operand(
+        let left = deparse_operand_mode(
             DeparseCtx {
-                left_operand: true,
+                right_op_prec: Some(prec),
                 ..ctx
             },
             heap,
@@ -518,17 +518,32 @@ pub(super) fn deparse_language(
             items[0],
             prec,
             op_text == "^",
+            false,
+            false,
             depth,
         );
-        let right = deparse_operand(
-            inherited,
-            heap,
-            interner,
-            items[1],
-            prec,
-            op_text != "^",
-            depth,
-        );
+        let rhs_is_eq = matches!(op_text.as_str(), "<-" | "<<-")
+            && matches!(heap.object(items[1]), Some(RObject::Language { car, .. })
+                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. })
+                    if interner.symbol_name(*name) == "="));
+        let right = if rhs_is_eq {
+            format!(
+                "({})",
+                deparse_at_depth(ctx, heap, interner, items[1], depth + 1)
+            )
+        } else {
+            deparse_operand_mode(
+                inherited,
+                heap,
+                interner,
+                items[1],
+                prec,
+                !matches!(op_text.as_str(), "^" | "=" | "~" | "<-" | "<<-"),
+                false,
+                true,
+                depth,
+            )
+        };
         if spaced {
             let width_mark = if spaced_pp_binary_width_breaks(&op_text) {
                 LAYOUT_BIN_OP.to_string()
@@ -587,10 +602,26 @@ pub(super) fn deparse_language(
             "~" => 2,
             _ => unreachable!("operator membership checked above"),
         };
-        let operand = deparse_operand(
-            inherited, heap, interner, items[0], unary_prec, false, depth,
+        let operand = deparse_operand_mode(
+            inherited, heap, interner, items[0], unary_prec, false, true, false, depth,
         );
         return format!("{}{}", op_text, operand);
+    }
+    if op_text == "?" && items.len() == 2 && item_tags.iter().all(Option::is_none) {
+        let wrap_assign = |id: ValueId| {
+            matches!(heap.object(id), Some(RObject::Language { car, .. })
+                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. })
+                    if interner.symbol_name(*name) == "="))
+        };
+        let mut lhs = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
+        let mut rhs = deparse_at_depth(ctx, heap, interner, items[1], depth + 1);
+        if wrap_assign(items[0]) {
+            lhs = format!("({lhs})");
+        }
+        if wrap_assign(items[1]) {
+            rhs = format!("({rhs})");
+        }
+        return format!("`?`({lhs}, {rhs})");
     }
     if op_text == "(" {
         return format!(

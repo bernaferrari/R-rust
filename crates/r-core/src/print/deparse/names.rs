@@ -166,6 +166,59 @@ pub(super) fn parenthesize_caller(heap: &Heap, interner: &SymbolInterner, caller
     }
 }
 
+pub(super) fn is_control_flow(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> bool {
+    matches!(heap.object(v), Some(RObject::Language { car, .. })
+        if matches!(heap.object(*car), Some(RObject::Symbol { name, .. })
+            if matches!(interner.symbol_name(*name), "if" | "for" | "while" | "repeat")))
+}
+
+fn ends_with_control_flow(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> bool {
+    if is_control_flow(heap, interner, v) {
+        return true;
+    }
+    let Some(RObject::Language { car, cdr, .. }) = heap.object(v) else {
+        return false;
+    };
+    let Some(RObject::Symbol { name, .. }) = heap.object(*car) else {
+        return false;
+    };
+    let op = interner.symbol_name(*name);
+    if matches!(op, "(" | "{" | "[" | "[[" | "function") {
+        return false;
+    }
+    let mut last = None;
+    let mut cursor = *cdr;
+    let mut count = 0usize;
+    while let Some(RObject::Pairlist {
+        car: item,
+        cdr: next,
+        ..
+    }) = heap.object(cursor)
+    {
+        last = Some(*item);
+        count += 1;
+        if *next == ValueId::NIL || count > 4 {
+            break;
+        }
+        cursor = *next;
+    }
+    match last {
+        Some(rhs) if count <= 2 => ends_with_control_flow(heap, interner, rhs),
+        _ => false,
+    }
+}
+
+pub(super) fn is_infix_dollar(heap: &Heap, interner: &SymbolInterner, items: &[ValueId]) -> bool {
+    if items.len() != 2 || ends_with_control_flow(heap, interner, items[0]) {
+        return false;
+    }
+    match heap.object(items[1]) {
+        Some(RObject::Symbol { name, .. }) => !interner.symbol_name(*name).is_empty(),
+        Some(RObject::String(vals)) => vals.len() == 1 && interner.string_bytes(vals[0]) != b"\0NA",
+        _ => false,
+    }
+}
+
 /// The outermost operator precedence of an expression — None for atoms
 /// and calls, which bind tightest and never parenthesize.
 fn expression_precedence(
@@ -185,9 +238,18 @@ fn expression_precedence(
         // count operands
         let mut n = 0usize;
         let mut named = false;
+        let mut items = [ValueId::NIL; 2];
         let mut cursor = *cdr;
-        while let Some(RObject::Pairlist { cdr: next, tag, .. }) = heap.object(cursor) {
+        while let Some(RObject::Pairlist {
+            car: item,
+            cdr: next,
+            tag,
+        }) = heap.object(cursor)
+        {
             named |= *tag != ValueId::NIL;
+            if n < 2 {
+                items[n] = *item;
+            }
             n += 1;
             if *next == crate::id::ValueId::NIL {
                 break;
@@ -198,17 +260,22 @@ fn expression_precedence(
             }
         }
         return match op.as_str() {
-            "^" if n == 2 => Some((12, true)),
-            "-" | "+" if n == 1 => Some((11, false)),
+            "$" if n == 2 && is_infix_dollar(heap, interner, &items) => Some((14, false)),
+            "@" if n == 2 => Some((14, false)),
+            "[" | "[[" if n >= 1 => Some((14, false)),
+            "^" if n == 2 => Some((12, false)),
+            "-" | "+" if n == 1 => Some((11, true)),
             ":" if n == 2 => Some((10, false)),
             _ if n == 2 && percent_infix(&op, named) => Some((9, false)),
             "*" | "/" if n == 2 => Some((8, false)),
             "+" | "-" if n == 2 => Some((7, false)),
             "<" | ">" | "<=" | ">=" | "==" | "!=" if n == 2 => Some((6, false)),
-            "!" if n == 1 => Some((5, false)),
+            "!" if n == 1 => Some((5, true)),
             "&" | "&&" if n == 2 => Some((4, false)),
             "|" | "||" if n == 2 => Some((3, false)),
-            "~" if n == 1 || n == 2 => Some((2, false)),
+            "~" if n == 1 => Some((2, true)),
+            "~" if n == 2 => Some((2, false)),
+            "<-" | "=" | "<<-" | ":=" if n == 2 => Some((1, false)),
             _ => None,
         };
     }
@@ -229,19 +296,48 @@ pub(super) fn deparse_operand(
     equal_needs_parens: bool,
     depth: u32,
 ) -> String {
+    deparse_operand_mode(
+        ctx,
+        heap,
+        interner,
+        v,
+        parent_prec,
+        equal_needs_parens,
+        false,
+        false,
+        depth,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn deparse_operand_mode(
+    ctx: DeparseCtx<'_>,
+    heap: &Heap,
+    interner: &SymbolInterner,
+    v: crate::id::ValueId,
+    parent_prec: u8,
+    equal_needs_parens: bool,
+    parent_is_unary: bool,
+    parent_is_binary_rhs: bool,
+    depth: u32,
+) -> String {
     // An if/loop body absorbs any infix operator following it. This
     // includes the rightmost child of an ungrouped left operand.
-    let control = ctx.left_operand
-        && matches!(heap.object(v), Some(RObject::Language { car, .. })
-            if matches!(heap.object(*car), Some(RObject::Symbol {name,..})
-                if matches!(interner.symbol_name(*name), "if" | "for" | "while" | "repeat")));
+    let control = ctx.right_op_prec.is_some() && is_control_flow(heap, interner, v);
     let needs = control
-        || expression_precedence(heap, interner, v).is_some_and(|(prec, _)| {
-            !(parent_prec == 12 && prec == 11)
-                && (prec < parent_prec || (equal_needs_parens && prec == parent_prec))
+        || expression_precedence(heap, interner, v).is_some_and(|(prec, is_unary)| {
+            if is_unary && parent_is_unary {
+                ctx.right_op_prec.is_some_and(|rp| prec < rp)
+            } else if is_unary && parent_is_binary_rhs && parent_prec == 12 && prec == 11 {
+                ctx.right_op_prec.is_some_and(|rp| prec < rp)
+            } else if is_unary && parent_is_binary_rhs && matches!(prec, 2 | 5) {
+                ctx.right_op_prec.is_some_and(|rp| prec < rp)
+            } else {
+                prec < parent_prec || (equal_needs_parens && prec == parent_prec)
+            }
         });
     let child = DeparseCtx {
-        left_operand: ctx.left_operand && !needs,
+        right_op_prec: if needs { None } else { ctx.right_op_prec },
         ..ctx
     };
     let inner = deparse_at_depth(child, heap, interner, v, depth + 1);
@@ -294,6 +390,10 @@ fn push_escaped(out: &mut String, text: &str) {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0b' => out.push_str("\\v"),
+            '\x0c' => out.push_str("\\f"),
             other => out.push(other),
         }
     }

@@ -37,9 +37,15 @@ fn deparse_real_opts(v: f64, opts: u32, scipen: i32) -> String {
         if opts & HEXNUMERIC != 0 {
             return format_hex_float(v);
         }
-        if opts & DIGITS17 != 0 {
-            return format_g17(v);
+        let mut formatted = if opts & DIGITS17 != 0 {
+            format_g17(v)
+        } else {
+            format_real_scalar_with_scipen(v, 15, scipen)
+        };
+        if opts & S_COMPAT != 0 && !formatted.contains(['.', 'e', 'E']) {
+            formatted.push('.');
         }
+        return formatted;
     }
     format_real_scalar_with_scipen(v, 15, scipen)
 }

@@ -347,6 +347,11 @@ pub(in crate::primitives) fn detach_builtin(
     {
         return Err(EvalError::Condition("subscript out of bounds".to_string()).into());
     }
+    if search_names.get(pos as usize - 1).map(String::as_str) == Some("package:base") {
+        return Err(
+            EvalError::Condition("detaching \"package:base\" is not allowed".to_string()).into(),
+        );
+    }
 
     // Chain excision exactly as GNU's internal detach(pos): the selected
     // environment drops out, its predecessor inheriting its enclosure.

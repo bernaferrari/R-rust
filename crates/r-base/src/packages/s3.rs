@@ -259,8 +259,13 @@ fn populate_base_rlevel_s3_methods(heap: &mut Heap, interner: &mut SymbolInterne
         "as.character.factor",
         "summary.default",
         "as.character.error",
+        "as.POSIXlt.POSIXct",
         "print.condition",
         "pretty.default",
+        "row.names<-.data.frame",
+        "row.names<-.default",
+        "split<-.data.frame",
+        "split<-.default",
     ] {
         let sym = interner.intern_symbol(method);
         if let Some(binding) = env::lookup_in_frame(heap, home, sym) {

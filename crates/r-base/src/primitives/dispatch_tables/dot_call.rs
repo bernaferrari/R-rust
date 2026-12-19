@@ -594,6 +594,25 @@ pub(super) fn call(
                 }
                 Ok(heap.alloc(RObject::Raw(ra.to_vec())))
             }
+            ("utils", "crc64") if values.len() == 1 => {
+                let Some(RObject::String(strings)) = heap.object(values[0]) else {
+                    return Err(EvalError::TypeError("input must be a string").into());
+                };
+                let Some(&first) = strings.first() else {
+                    return Err(EvalError::TypeError("input must be a string").into());
+                };
+                let mut crc = 0xffff_ffff_ffff_ffffu64;
+                for &byte in interner.string_bytes(first) {
+                    crc ^= u64::from(byte);
+                    for _ in 0..8 {
+                        let mask = (crc & 1).wrapping_neg();
+                        crc = (crc >> 1) ^ (0xc96c_5795_d787_0f42u64 & mask);
+                    }
+                }
+                crc ^= 0xffff_ffff_ffff_ffffu64;
+                let text = interner.intern_string(&format!("{crc:x}"));
+                Ok(heap.alloc(RObject::String(vec![text])))
+            }
             _ if registration.package == "stats" => match dpq_entry_for(registration.symbol) {
                 Some(entry) => dpq_native_adapter(heap, interner, &values, entry),
                 None => Err(EvalError::Condition(format!(

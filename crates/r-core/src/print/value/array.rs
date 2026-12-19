@@ -373,14 +373,27 @@ pub fn format_array_value(
             }
             out.push_str("\n\n");
         } else {
-            out.push_str(&format!(
-                "<{} array>\n",
-                dims_usize
-                    .iter()
-                    .map(|d| d.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" x ")
-            ));
+            let type_name = match object {
+                RObject::Logical(_) => "logical",
+                RObject::Integer(_) => "integer",
+                RObject::Real(_) => "double",
+                RObject::Complex(_) => "complex",
+                RObject::String(_) => "character",
+                RObject::Raw(_) => "raw",
+                RObject::List(_) => "list",
+                RObject::Expression(_) => "expression",
+                _ => "",
+            };
+            let dims_text = dims_usize
+                .iter()
+                .map(|d| d.to_string())
+                .collect::<Vec<_>>()
+                .join(" x ");
+            if type_name.is_empty() {
+                out.push_str(&format!("<{dims_text} array>\n"));
+            } else {
+                out.push_str(&format!("<{dims_text} array of {type_name}>\n"));
+            }
         }
         let i_last = slice == nb_pr - 1;
         let use_nc = if i_last { nc_last } else { ncol };

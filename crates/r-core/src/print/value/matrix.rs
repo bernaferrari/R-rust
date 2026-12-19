@@ -6,7 +6,9 @@ use crate::unicode_width::display_width;
 use super::super::number::{encode_real, format_real_params_d};
 use super::array::ArrayPrintOptions;
 use super::format::format_element;
-use super::options::{index_width, numeric_option, string_is_na, string_option};
+use super::options::{
+    atomic_len_for_print, index_width, numeric_option, string_is_na, string_option,
+};
 use super::string::{encode_character_field, escape_print_string};
 
 type RealColumnParams = (usize, i32);
@@ -32,80 +34,87 @@ fn column_widths_and_params(
     for j in 0..ncol {
         let base = offset + j * nrow;
         let mut complex_param = None;
-        let (mut data_width, mut decimals, mut scientific) = match object {
-            RObject::Real(values) => {
-                let end = (base + nrow).min(values.len());
-                let slice = if base < end { &values[base..end] } else { &[] };
-                let (w, d, e) = format_real_params_d(slice, digits);
-                (w, d, e)
-            }
-            RObject::Integer(values) => {
-                let mut w = 1usize;
-                for i in 0..nrow {
-                    let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
-                    w = w.max(if v == NA_INTEGER {
-                        2
-                    } else {
-                        v.to_string().len()
-                    });
+        let (mut data_width, mut decimals, mut scientific) =
+            if nrow == 0 || base >= atomic_len_for_print(object) {
+                (0, 0, 0)
+            } else {
+                match object {
+                    RObject::Real(values) => {
+                        let end = (base + nrow).min(values.len());
+                        let slice = if base < end { &values[base..end] } else { &[] };
+                        let (w, d, e) = format_real_params_d(slice, digits);
+                        (w, d, e)
+                    }
+                    RObject::Integer(values) => {
+                        let mut w = 1usize;
+                        for i in 0..nrow {
+                            let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
+                            w = w.max(if v == NA_INTEGER {
+                                2
+                            } else {
+                                v.to_string().len()
+                            });
+                        }
+                        (w, 0, 0)
+                    }
+                    RObject::Logical(values) => {
+                        let mut w = 1usize;
+                        for i in 0..nrow {
+                            let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
+                            w = w.max(if v == NA_INTEGER {
+                                2
+                            } else if v != 0 {
+                                4
+                            } else {
+                                5
+                            });
+                        }
+                        (w, 0, 0)
+                    }
+                    RObject::Complex(values) => {
+                        let end = (base + nrow).min(values.len());
+                        let slice = if base < end { &values[base..end] } else { &[] };
+                        // GNU printComplexMatrix exactly: formatComplex runs over
+                        // each matrix column, excluding elements either of whose
+                        // components carries the low-word NA payload and formatting
+                        // the real and imaginary-magnitude lanes independently.
+                        let finite: Vec<&crate::object::RComplex> = slice
+                            .iter()
+                            .filter(|z| {
+                                !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i)
+                            })
+                            .collect();
+                        let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
+                        let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
+                        let (wr, dr, er) = format_real_params_d(&re_parts, digits);
+                        let (wi, di, ei) = format_real_params_d(&im_parts, digits);
+                        complex_param = Some((wr, dr, er, wi, di, ei));
+                        (wr + wi + 2, 0, 0)
+                    }
+                    RObject::String(values) => {
+                        let mut w = 0usize;
+                        for i in 0..nrow {
+                            w = w.max(values.get(base + i).map_or(2, |&id| {
+                                encode_character_field(
+                                    interner,
+                                    id,
+                                    quote.then_some('"'),
+                                    heap.io.native_encoding,
+                                )
+                                .1
+                            }));
+                        }
+                        (w, 0, 0)
+                    }
+                    _ => {
+                        let mut w = 0usize;
+                        for i in 0..nrow {
+                            w = w.max(format_element(heap, interner, object, base + i).len());
+                        }
+                        (w, 0, 0)
+                    }
                 }
-                (w, 0, 0)
-            }
-            RObject::Logical(values) => {
-                let mut w = 1usize;
-                for i in 0..nrow {
-                    let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
-                    w = w.max(if v == NA_INTEGER {
-                        2
-                    } else if v != 0 {
-                        4
-                    } else {
-                        5
-                    });
-                }
-                (w, 0, 0)
-            }
-            RObject::Complex(values) => {
-                let end = (base + nrow).min(values.len());
-                let slice = if base < end { &values[base..end] } else { &[] };
-                // GNU printComplexMatrix exactly: formatComplex runs over
-                // each matrix column, excluding elements either of whose
-                // components carries the low-word NA payload and formatting
-                // the real and imaginary-magnitude lanes independently.
-                let finite: Vec<&crate::object::RComplex> = slice
-                    .iter()
-                    .filter(|z| !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i))
-                    .collect();
-                let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
-                let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
-                let (wr, dr, er) = format_real_params_d(&re_parts, digits);
-                let (wi, di, ei) = format_real_params_d(&im_parts, digits);
-                complex_param = Some((wr, dr, er, wi, di, ei));
-                (wr + wi + 2, 0, 0)
-            }
-            RObject::String(values) => {
-                let mut w = 0usize;
-                for i in 0..nrow {
-                    w = w.max(values.get(base + i).map_or(2, |&id| {
-                        encode_character_field(
-                            interner,
-                            id,
-                            quote.then_some('"'),
-                            heap.io.native_encoding,
-                        )
-                        .1
-                    }));
-                }
-                (w, 0, 0)
-            }
-            _ => {
-                let mut w = 0usize;
-                for i in 0..nrow {
-                    w = w.max(format_element(heap, interner, object, base + i).len());
-                }
-                (w, 0, 0)
-            }
-        };
+            };
         let header_width = headers.get(j).map_or(0, |h| display_width(h));
         if data_width < header_width {
             data_width = header_width;
@@ -337,6 +346,9 @@ pub(super) fn format_gnu_matrix_trunc(
             }
             for j in c_min..c_max {
                 let idx = offset + i + j * nrow;
+                if idx >= atomic_len_for_print(object) {
+                    continue;
+                }
                 if let Some(text) = &missing_text
                     && missing(idx)
                 {

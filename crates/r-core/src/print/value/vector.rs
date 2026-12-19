@@ -107,6 +107,9 @@ pub(super) fn format_atomic_vector(
         // computed across the printed vector — fixed notation keeping its
         // trailing zeros, the width comparison deciding scientific.
         RObject::Real(values) => {
+            let out_dec = string_option(heap, interner, "OutDec")
+                .filter(|s| s.chars().count() == 1)
+                .unwrap_or_else(|| ".".to_string());
             let printed = &values[..n_print.min(values.len())];
             let (w, d, e) = format_real_params_d(printed, print_digits);
             printed
@@ -115,7 +118,12 @@ pub(super) fn format_atomic_vector(
                     if crate::object::is_na_real(v) {
                         na_text.to_string()
                     } else {
-                        encode_real(v, w, d, e).trim_start().to_string()
+                        let text = encode_real(v, w, d, e).trim_start().to_string();
+                        if out_dec != "." {
+                            text.replace('.', &out_dec)
+                        } else {
+                            text
+                        }
                     }
                 })
                 .collect()
@@ -286,7 +294,8 @@ pub(super) fn format_atomic_vector(
                             .get(i)
                             .copied()
                             .unwrap_or_else(|| display_width(element));
-                        out.push_str(&" ".repeat(uniform.saturating_sub(encoded_width)));
+                        let cell_width = uniform.min(999);
+                        out.push_str(&" ".repeat(cell_width.saturating_sub(encoded_width)));
                         out.push_str(element);
                         out.push_str(&" ".repeat(print_gap));
                     }

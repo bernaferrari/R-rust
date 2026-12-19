@@ -399,6 +399,11 @@ pub(super) fn deparse_base(
         // never surfaces exactly as the deparse output arranges; only
         // print.c's PrintClosure appends it.
         Some(RObject::Closure { formals, body, .. }) => {
+            if ctx.control & USESOURCE != 0
+                && let Some(source_text) = closure_source_text(heap, interner, value)
+            {
+                return source_text;
+            }
             let mut clos_ctx = ctx;
             clos_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES | USESOURCE);
             let mut formal_parts: Vec<String> = Vec::new();
@@ -449,6 +454,65 @@ pub(super) fn deparse_base(
         Some(RObject::S4Object) => "getClass(\"S4\")@prototype".to_string(),
         _ => "?".to_string(),
     }
+}
+
+fn closure_source_text(heap: &Heap, interner: &SymbolInterner, fun: ValueId) -> Option<String> {
+    let reference = crate::attrib::get_attrib_public(heap, interner, fun, "srcref")?;
+    let file = crate::attrib::get_attrib_public(heap, interner, reference, "srcfile")?;
+    let Some(RObject::Integer(span)) = heap.object(reference) else {
+        return None;
+    };
+    let [first, start, last, end, ..] = span.as_slice() else {
+        return None;
+    };
+    let RObject::Environment { frame, .. } = heap.object(file)? else {
+        return None;
+    };
+    let mut lines_id = None;
+    match frame {
+        crate::object::EnvFrame::Hash(map) => {
+            for (sym, binding) in map.entries() {
+                if interner.symbol_name(sym) == "lines" {
+                    lines_id = Some(binding.value);
+                    break;
+                }
+            }
+        }
+        other => {
+            if let Some(entries) = other.ordered_bindings() {
+                for (sym, binding) in entries {
+                    if interner.symbol_name(*sym) == "lines" {
+                        lines_id = Some(binding.value);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let Some(RObject::String(lines)) = heap.object(lines_id?) else {
+        return None;
+    };
+    let first = usize::try_from(*first).ok()?.checked_sub(1)?;
+    let last = usize::try_from(*last).ok()?.checked_sub(1)?;
+    let mut result = String::new();
+    for (i, line) in lines.get(first..=last)?.iter().enumerate() {
+        let text = interner.string_text(*line);
+        let from = if i == 0 {
+            usize::try_from(*start).ok()?.checked_sub(1)?
+        } else {
+            0
+        };
+        let to = if first + i == last {
+            usize::try_from(*end).ok()?
+        } else {
+            text.len()
+        };
+        if i != 0 {
+            result.push('\n');
+        }
+        result.push_str(text.get(from..to)?);
+    }
+    Some(result)
 }
 
 /// deparse.c uses names(getClassDef(class)@slots), in declaration

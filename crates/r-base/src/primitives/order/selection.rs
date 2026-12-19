@@ -468,6 +468,38 @@ pub(in crate::primitives) fn is_unsorted_builtin(
         }
         cursor = next;
     }
+    // GNU do_isunsorted: non-atomic objects (such as data.frame) with
+    // length >= 2 fall through to base::.gtn(x, strictly).
+    if matches!(heap.object(xval), Some(RObject::List(items)) if items.len() >= 2)
+        && r_core::attrib::get_attrib(heap, interner, xval, "class").is_some()
+    {
+        let gtn_sym = interner.intern_symbol(".gtn");
+        if let Some(base_ns) = heap.packages.base_namespace_id
+            && let Some(binding) = r_core::env::lookup_in_frame(heap, base_ns, gtn_sym)
+        {
+            let roots = heap.eval.eval_roots.frame();
+            let fun = roots.protect(binding.value);
+            let x_root = roots.protect(xval);
+            let strictly_val =
+                roots.protect(heap.alloc(RObject::Logical(vec![i32::from(strictly)])));
+            let tail = roots.protect(heap.alloc(RObject::Pairlist {
+                car: strictly_val,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            }));
+            let arg_list = roots.protect(heap.alloc(RObject::Pairlist {
+                car: x_root,
+                cdr: tail,
+                tag: ValueId::NIL,
+            }));
+            let call = roots.protect(heap.alloc(RObject::Language {
+                car: fun,
+                cdr: arg_list,
+                tag: ValueId::NIL,
+            }));
+            return eval(heap, interner, call, caller_env);
+        }
+    }
     // Keys as (primary, secondary, is_na) triples — complex ordering
     // uses both parts, everything else keys on the primary alone.
     let keys: Vec<(f64, f64, bool)> = match heap.object(xval) {

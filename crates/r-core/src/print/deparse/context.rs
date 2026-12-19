@@ -54,7 +54,7 @@ pub(super) struct DeparseCtx<'a> {
     pub(super) incurly: u32,
     pub(super) inlist: u32,
     pub(super) skip_s4: bool,
-    pub(super) left_operand: bool,
+    pub(super) right_op_prec: Option<u8>,
 }
 
 impl<'a> DeparseCtx<'a> {
@@ -73,7 +73,7 @@ impl<'a> DeparseCtx<'a> {
             incurly: 0,
             inlist: 0,
             skip_s4: false,
-            left_operand: false,
+            right_op_prec: None,
         }
     }
 
