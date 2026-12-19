@@ -1,4 +1,14 @@
-.Library.site <- character()
+local({
+    siteLibrary <- character()
+    .Internal(makeActiveBinding(
+        as.name(".Library.site"),
+        function(v) {
+            if (!missing(v)) siteLibrary <<- v
+            siteLibrary
+        },
+        baseenv()
+    ))
+})
 
 # Expand each component through list.files, respecting both browser roots
 # and the native host path policy. Never hand a path pattern to a shell.

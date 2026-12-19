@@ -159,6 +159,12 @@ impl Heap {
         Ok(id)
     }
 
+    /// Keep oversized real ranges as lazy providers mirroring GNU R's
+    /// `compact_realseq` for `:` ranges that leave the `i32` bounds.
+    pub fn alloc_real_sequence(&mut self, sequence: crate::altrep::CompactRealSeq) -> ValueId {
+        self.alloc(RObject::Altrep(std::rc::Rc::new(sequence)))
+    }
+
     /// Real widening of a known integer sequence is exact. Real-to-real
     /// coercion copies its values and can carry the same summary.
     pub fn widen_known_sequence(

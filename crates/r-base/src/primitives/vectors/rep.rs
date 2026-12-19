@@ -10,11 +10,18 @@ struct Repetition {
 }
 
 impl Repetition {
+    /// Matches GNU R's 64-bit `R_XLEN_T_MAX` (`2^52`) so `rep()` reports
+    /// PR#18926 overflow errors before attempting an impossible allocation.
+    const R_XLEN_T_MAX: usize = 1usize << 52;
+
     fn regular(n: usize, times: usize, each: usize) -> Result<Self, RSignal> {
         let len = n
             .checked_mul(each)
             .and_then(|m| m.checked_mul(times))
-            .ok_or(EvalError::TypeError("allocation is too large"))?;
+            .filter(|&len| len <= Self::R_XLEN_T_MAX)
+            .ok_or(EvalError::TypeError(
+                "length(x) * 'times' * 'each' is too large",
+            ))?;
         Ok(Self {
             len,
             each,
@@ -180,7 +187,7 @@ fn repetition_count(
     .trunc();
     if !raw.is_finite()
         || raw <= f64::from(i32::MIN)
-        || (argument == "each" && raw > f64::from(i32::MAX))
+        || (argument == "each" && raw > Repetition::R_XLEN_T_MAX as f64)
     {
         return Ok(None);
     }
@@ -215,6 +222,7 @@ fn repetition_vector(heap: &Heap, source: ValueId) -> bool {
                 | RObject::Raw(_)
                 | RObject::List(_)
                 | RObject::Expression(_)
+                | RObject::Altrep(_)
         )
     )
 }
@@ -254,7 +262,7 @@ pub fn rep_dispatch_inner(
             let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
             for slot in &mut slots {
                 if *slot == Some(car) {
-                    *slot = Some(roots.protect(materialize_operand(heap, value)?));
+                    *slot = Some(value);
                 }
             }
         }
@@ -265,8 +273,16 @@ pub fn rep_dispatch_inner(
     if matches!(heap.object(source), Some(RObject::Pairlist { .. })) {
         return Err(EvalError::TypeError("replication of pairlists is defunct").into());
     }
-    let length = repetition_count(heap, interner, arg(2), caller_env, "length.out")?;
-    let each = repetition_count(heap, interner, arg(3), caller_env, "each")?.unwrap_or(1);
+    let length_arg = match arg(2) {
+        Some(v) => Some(roots.protect(materialize_operand(heap, v)?)),
+        None => None,
+    };
+    let each_arg = match arg(3) {
+        Some(v) => Some(roots.protect(materialize_operand(heap, v)?)),
+        None => None,
+    };
+    let length = repetition_count(heap, interner, length_arg, caller_env, "length.out")?;
+    let each = repetition_count(heap, interner, each_arg, caller_env, "each")?.unwrap_or(1);
     if source == ValueId::NIL {
         if length.unwrap_or(0) > 0 {
             conditions::signal_warning_with_call(
@@ -315,6 +331,21 @@ pub fn rep_dispatch_inner(
             counts: None,
         }
     } else if let Some(times) = arg(1) {
+        let size = vector_length(heap, times).unwrap_or(0);
+        if size != 1 {
+            if size == 0 && each != 0 {
+                return Err(EvalError::TypeError("invalid 'times' argument").into());
+            }
+            if n.checked_mul(each) != Some(size) {
+                return Err(EvalError::TypeError(if each == 1 {
+                    "invalid 'times' argument"
+                } else {
+                    "invalid 'times' argument, given the value of 'each'"
+                })
+                .into());
+            }
+        }
+        let times = roots.protect(materialize_operand(heap, times)?);
         let times = if matches!(
             heap.object(times),
             Some(RObject::Integer(_) | RObject::Logical(_) | RObject::Real(_))
@@ -339,6 +370,14 @@ pub fn rep_dispatch_inner(
             if size == 0 && each != 0 {
                 return Err(invalid.into());
             }
+            if n.checked_mul(each) != Some(size) {
+                return Err(EvalError::TypeError(if each == 1 {
+                    "invalid 'times' argument"
+                } else {
+                    "invalid 'times' argument, given the value of 'each'"
+                })
+                .into());
+            }
             heap.check_allocation(size, size_of::<usize>() * 2)?;
             let schedule = match heap.object(times) {
                 Some(RObject::Integer(v) | RObject::Logical(v)) => v
@@ -357,6 +396,7 @@ pub fn rep_dispatch_inner(
     } else {
         Repetition::regular(n, 1, each)?
     };
+    let source = roots.protect(materialize_operand(heap, source)?);
     let mut result = roots.protect(pattern.apply(heap, source)?);
     if let Some(names) = get_attrib(heap, interner, source, "names") {
         let names = roots.protect(materialize_operand(heap, names)?);

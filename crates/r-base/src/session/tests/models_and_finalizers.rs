@@ -807,3 +807,50 @@ stopifnot(identical(sv$subdivisions, 6L), abs(sv$value - 2) < 1e-12)
         .eval_script(script)
         .expect("integrate QUADPACK regression");
 }
+
+#[test]
+fn reg_tests_1e_rep_format_active_binding_parity() {
+    let mut session = Session::new();
+    let script = r#"
+## PR#18926 rep() overflow and mismatch messages
+repXerr <- quote({
+    rep(1,   times = 4503599627370496, each = 2)
+    rep(1:2, times = 4503599627370496)
+    rep(1:2^30,                         each = 2^31+2)
+    rep(1:(2^31+1),                     each = 2^31+2)
+    rep(1:(2^31+1), times = 1:(2^31+3), each = 2^31+2)
+    rep(1:3, times = 1:3, each = 0)
+    rep(1:3, times = 1:3, each = 2)
+    rep(1, times = -1)
+    rep(1, times = NA)
+    rep(1:3, times = 1:4)
+    rep(1:(2^31+1), times = 1:(2^31+3))
+})
+repE <- vapply(repXerr[-1L], \(xpr) tryCatch(eval(xpr), error = conditionMessage), "<err>")
+stopifnot(
+    identical(repE, repE[c(rep(1, 4), rep(5, 3), rep(8, 4))]),
+    identical(repE[[1]], "length(x) * 'times' * 'each' is too large"),
+    identical(repE[[7]], "invalid 'times' argument, given the value of 'each'"),
+    identical(repE[[8]], "invalid 'times' argument")
+)
+
+## format(pi) OutDec warning comes through prettyNum(.Internal(format(...)))
+op <- options(OutDec = ".,", warn = 1)
+m <- capture.output(format(pi), type = "message")
+options(op)
+stopifnot(
+    grepl("^Warning in prettyNum\\(\\.Internal\\(format\\(", m[1]),
+    grepl("the decimal mark is more than one character wide", m[length(m)])
+)
+
+## .Library.site is an active binding in baseenv()
+stopifnot(
+    identical(.Internal(getBindingType(as.name(".Library.site"), baseenv())), "active"),
+    is.function(.Internal(activeBindingFunction(as.name(".Library.site"), baseenv()))),
+    is.character(.Library.site)
+)
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-1e rep/format/active-binding parity");
+}

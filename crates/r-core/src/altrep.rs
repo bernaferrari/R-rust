@@ -135,6 +135,58 @@ impl AltrepProvider for CompactSeq {
     }
 }
 
+/// Compact arithmetic sequence over `f64` for large `:` ranges whose endpoints
+/// exceed the non-NA `i32` bounds of `CompactSeq` (e.g. `1:(2^31 + 1)`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactRealSeq {
+    len: usize,
+    first: f64,
+    step: f64,
+}
+
+impl CompactRealSeq {
+    pub fn new(len: usize, first: f64, step: f64) -> Option<Self> {
+        if !first.is_finite() || !matches!(step, 1.0 | -1.0) {
+            return None;
+        }
+        Some(Self { len, first, step })
+    }
+
+    pub fn length(&self) -> usize {
+        self.len
+    }
+
+    pub fn fits_dense(&self) -> bool {
+        self.len <= (1usize << 27)
+    }
+}
+
+impl AltrepProvider for CompactRealSeq {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn logical_type(&self) -> AltrepLogicalType {
+        AltrepLogicalType::Real
+    }
+
+    fn materialize(&self) -> Option<RObject> {
+        if !self.fits_dense() {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.len).ok()?;
+        for i in 0..self.len {
+            out.push(self.first + self.step * i as f64);
+        }
+        Some(RObject::Real(out))
+    }
+
+    fn elt_real(&self, index: usize) -> Option<f64> {
+        (index < self.len).then_some(self.first + self.step * index as f64)
+    }
+}
+
 /// Whether `body` is an honest dense representation of `provider`: exactly
 /// the declared vector type and exactly the provider's length. Consumers use
 /// this even when a provider overrides bulk materialization; accepting a type

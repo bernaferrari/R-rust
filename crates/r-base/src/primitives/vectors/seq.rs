@@ -145,10 +145,15 @@ pub(in crate::primitives) fn seq_colon(heap: &mut Heap, from: f64, to: f64) -> E
     {
         return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
     }
-    heap.check_allocation(n, size_of::<f64>())?;
     if n > heap.limits.memory_cap_bytes.unwrap_or(1 << 30) / size_of::<f64>() {
+        if let Some(sequence) =
+            r_core::altrep::CompactRealSeq::new(n, from, if from <= to { 1.0 } else { -1.0 })
+        {
+            return Ok(heap.alloc_real_sequence(sequence));
+        }
         return Err(EvalError::TypeError("allocation is too large").into());
     }
+    heap.check_allocation(n, size_of::<f64>())?;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         out.push(if from <= to {

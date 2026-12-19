@@ -104,8 +104,7 @@ format.default <- function(x, ...) {
     if (is.function(x) || is.call(x) || is.expression(x))
         return(deparse(x, backtick = TRUE))
     if (is.name(x)) return(deparse(x, backtick = FALSE))
-    if (is.complex(x) ||
-        ("big.mark" %in% ...names() && (is.numeric(x) || is.logical(x))))
+    if (is.complex(x) || is.numeric(x) || is.logical(x))
         return(.format_marked(x, ...))
     .Internal(format(x, ...))
 }
