@@ -2,70 +2,49 @@
 
 package com.rstudio.mobile.components
 
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import com.rstudio.mobile.ui.WorkbenchTopBar
-import com.rstudio.mobile.ui.ExecutionAction
-import com.rstudio.mobile.ui.WorkspacePane
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.automirrored.rounded.Redo
-import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material.icons.outlined.Save
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -73,24 +52,44 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import org.jetbrains.compose.resources.stringResource
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.rstudio.workbench.resources.*
+import com.rstudio.mobile.runtime.Diagnostic
+import com.rstudio.mobile.ui.ExecutionAction
+import com.rstudio.mobile.ui.WorkbenchTopBar
+import com.rstudio.mobile.ui.WorkspacePane
+import com.rstudio.mobile.ui.icons.AutoMirroredRoundedFilledRedo
+import com.rstudio.mobile.ui.icons.AutoMirroredRoundedFilledUndo
+import com.rstudio.mobile.ui.icons.RoundedAdd
+import com.rstudio.mobile.ui.icons.RoundedFileOpen
+import com.rstudio.mobile.ui.icons.RoundedFilledPlayArrow
+import com.rstudio.mobile.ui.icons.RoundedFolderOpen
+import com.rstudio.mobile.ui.icons.RoundedImage
+import com.rstudio.mobile.ui.icons.RoundedInfo
+import com.rstudio.mobile.ui.icons.RoundedMoreVert
+import com.rstudio.mobile.ui.icons.RoundedSave
+import com.rstudio.mobile.ui.icons.RoundedSearch
+import com.rstudio.mobile.ui.icons.RoundedUploadFile
 import com.rstudio.mobile.util.RSyntaxHighlighter
 import com.rstudio.mobile.util.executionTarget
 import com.rstudio.mobile.util.nextCodeLine
-import com.rstudio.mobile.runtime.Diagnostic
+import com.rstudio.workbench.resources.*
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun ScriptEditor(
@@ -230,47 +229,47 @@ fun ScriptEditor(
                 tools = {
                     if (roomForUndo) {
                         IconButton(onClick = { restore(false) }, enabled = history.canUndo, modifier = actionModifier) {
-                            Icon(Icons.AutoMirrored.Rounded.Undo, stringResource(Res.string.undo_edit))
+                            Icon(AutoMirroredRoundedFilledUndo, stringResource(Res.string.undo_edit))
                         }
                     }
                     if (roomForRedo) {
                         IconButton(onClick = { restore(true) }, enabled = history.canRedo, modifier = actionModifier) {
-                            Icon(Icons.AutoMirrored.Rounded.Redo, stringResource(Res.string.redo_edit))
+                            Icon(AutoMirroredRoundedFilledRedo, stringResource(Res.string.redo_edit))
                         }
                     }
                     if (!saveInMenu) {
                         IconButton(onClick = onSaveScript, enabled = !isRunning, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Outlined.Save, stringResource(Res.string.editor_save), Modifier.size(21.dp))
+                            Icon(RoundedSave, stringResource(Res.string.editor_save), Modifier.size(21.dp))
                         }
                     }
                 },
             ) {
                 Box {
                     IconButton(onClick = { menuExpanded = true }, modifier = actionModifier) {
-                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(Res.string.editor_more_actions))
+                        Icon(RoundedMoreVert, contentDescription = stringResource(Res.string.editor_more_actions))
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                         DropdownMenuItem(
                             text = { Text(if (runWhole) targetLabel else stringResource(Res.string.editor_run_file)) },
-                            leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
+                            leadingIcon = { Icon(RoundedFilledPlayArrow, null) },
                             enabled = !isRunning && (if (runWhole) target else editor.text).isNotBlank(),
                             onClick = { menuExpanded = false; execute(!runWhole) },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_find_replace)) },
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            leadingIcon = { Icon(RoundedSearch, null) },
                             onClick = { menuExpanded = false; searchVisible = true },
                         )
                         if (saveInMenu) DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_save)) },
-                            leadingIcon = { Icon(Icons.Outlined.Save, null) },
+                            leadingIcon = { Icon(RoundedSave, null) },
                             enabled = !isRunning,
                             onClick = { menuExpanded = false; onSaveScript() },
                         )
                         if (onNew != null) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.files_new_script_description)) },
-                                leadingIcon = { Icon(Icons.Default.Add, null) },
+                                leadingIcon = { Icon(RoundedAdd, null) },
                                 enabled = !isRunning,
                                 onClick = { menuExpanded = false; onNew() },
                             )
@@ -278,52 +277,52 @@ fun ScriptEditor(
                         if (!roomForUndo && history.canUndo) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.undo_edit)) },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Undo, null) },
+                                leadingIcon = { Icon(AutoMirroredRoundedFilledUndo, null) },
                                 onClick = { menuExpanded = false; restore(false) },
                             )
                         }
                         if (!roomForRedo && history.canRedo) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.redo_edit)) },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Redo, null) },
+                                leadingIcon = { Icon(AutoMirroredRoundedFilledRedo, null) },
                                 onClick = { menuExpanded = false; restore(true) },
                             )
                         }
                         if (onOpenProject != null) DropdownMenuItem(
                             text = { Text(stringResource(Res.string.files_open_project_description)) },
-                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                            leadingIcon = { Icon(RoundedFolderOpen, null) },
                             enabled = !isRunning,
                             onClick = { menuExpanded = false; onOpenProject() },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_open)) },
-                            leadingIcon = { Icon(Icons.Default.UploadFile, contentDescription = null) },
+                            leadingIcon = { Icon(RoundedUploadFile, contentDescription = null) },
                             onClick = { menuExpanded = false; onOpenScript() },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_import_data)) },
-                            leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null) },
+                            leadingIcon = { Icon(RoundedFileOpen, contentDescription = null) },
                             onClick = { menuExpanded = false; onImportCsv() },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_export)) },
-                            leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null) },
+                            leadingIcon = { Icon(RoundedSave, contentDescription = null) },
                             onClick = { menuExpanded = false; onExportScript() },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_render_plot)) },
-                            leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                            leadingIcon = { Icon(RoundedImage, contentDescription = null) },
                             enabled = !isRunning,
                             onClick = { menuExpanded = false; onRenderPlot() },
                         )
                         if (!roomForMark && onRuntimeInfo != null) DropdownMenuItem(
                             text = { Text(stringResource(Res.string.workbench_runtime_information)) },
-                            leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                            leadingIcon = { Icon(RoundedInfo, null) },
                             onClick = { menuExpanded = false; onRuntimeInfo() },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.editor_export_report)) },
-                            leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null) },
+                            leadingIcon = { Icon(RoundedFileOpen, contentDescription = null) },
                             onClick = { menuExpanded = false; onExportReport() },
                         )
                     }

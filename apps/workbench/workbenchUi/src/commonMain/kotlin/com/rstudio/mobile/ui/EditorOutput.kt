@@ -9,8 +9,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +19,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rstudio.mobile.runtime.PlotImage
+import com.rstudio.mobile.ui.icons.RoundedExpandLess
+import com.rstudio.mobile.ui.icons.RoundedExpandMore
+import com.rstudio.mobile.ui.icons.RoundedKeyboard
+import com.rstudio.mobile.ui.icons.RoundedOpenInFull
+import com.rstudio.mobile.ui.icons.RoundedTerminal
 import com.rstudio.mobile.util.AnsiPalette
 import com.rstudio.mobile.util.AnsiParser
 import com.rstudio.workbench.resources.*
@@ -52,7 +55,7 @@ fun EditorOutput(
                 Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape)
                     .clickable { if (collapsed) toggle() else onConsole() }.padding(start = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Icon(Icons.Rounded.Terminal, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                    Icon(RoundedTerminal, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
                     Text(consoleLabel, style = MaterialTheme.typography.titleMedium)
                     if (isRunning) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
@@ -70,10 +73,10 @@ fun EditorOutput(
                 }
             }
             IconButton(onClick = if (displayingPlot) onPlot else onConsole) {
-                Icon(Icons.Rounded.OpenInFull, stringResource(Res.string.expand_output), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                Icon(RoundedOpenInFull, stringResource(Res.string.expand_output), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             }
             IconButton(onClick = toggle) {
-                Icon(if (collapsed) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                Icon(if (collapsed) RoundedExpandLess else RoundedExpandMore,
                     stringResource(if (collapsed) Res.string.show_output else Res.string.collapse_output), tint = colors.onSurfaceVariant)
             }
         }
@@ -108,7 +111,7 @@ fun EditorOutput(
                 Text(">", color = colors.primary, fontFamily = FontFamily.Monospace)
                 Text(stringResource(Res.string.console_input_hint), Modifier.weight(1f), color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium)
-                Icon(Icons.Rounded.Keyboard, null, tint = colors.onSurfaceVariant)
+                Icon(RoundedKeyboard, null, tint = colors.onSurfaceVariant)
             }
         }
     }

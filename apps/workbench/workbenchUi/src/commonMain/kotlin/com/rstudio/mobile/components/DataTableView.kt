@@ -9,19 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.filled.TableRows
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,8 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,8 +38,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.DataTable
+import com.rstudio.mobile.ui.icons.RoundedArrowDownward
+import com.rstudio.mobile.ui.icons.RoundedArrowUpward
+import com.rstudio.mobile.ui.icons.RoundedDownload
+import com.rstudio.mobile.ui.icons.RoundedTableRows
+import com.rstudio.workbench.resources.*
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -> Unit = {}) {
@@ -55,7 +54,7 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
             modifier = Modifier.fillMaxSize().padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Default.TableRows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Icon(RoundedTableRows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Text(stringResource(Res.string.table_empty_title), style = MaterialTheme.typography.titleLarge)
             Text(
                 stringResource(Res.string.table_empty_hint),
@@ -93,7 +92,7 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                PaneAction(stringResource(Res.string.table_export_csv), Icons.Rounded.FileDownload, onClick = onExport)
+                PaneAction(stringResource(Res.string.table_export_csv), RoundedDownload, onClick = onExport)
             }
             PaneSearch(query, stringResource(Res.string.table_filter_label), Modifier.fillMaxWidth().padding(top = 8.dp)) { query = it }
         }
@@ -197,7 +196,7 @@ private fun TableRow(
                 )
                 if (header && index > 0 && index - 1 == sortColumn) {
                     Icon(
-                        if (ascending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                        if (ascending) RoundedArrowUpward else RoundedArrowDownward,
                         contentDescription = null, modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.primary,
                     )

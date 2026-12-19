@@ -5,9 +5,6 @@ package com.rstudio.mobile.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -17,6 +14,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rstudio.mobile.ui.icons.RoundedFilledPlayArrow
+import com.rstudio.mobile.ui.icons.RoundedFilledStop
 import com.rstudio.workbench.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -78,7 +77,7 @@ internal fun WorkbenchTopBar(
             contentPadding = PaddingValues(start = 10.dp, end = 15.dp),
             modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description },
         ) {
-            Icon(if (stopping) Icons.Default.Stop else Icons.Rounded.PlayArrow, null, Modifier.size(20.dp))
+            Icon(if (stopping) RoundedFilledStop else RoundedFilledPlayArrow, null, Modifier.size(20.dp))
             Spacer(Modifier.width(3.dp))
             Text(when (action) {
                 is ExecutionAction.Stop -> stringResource(Res.string.console_stop)

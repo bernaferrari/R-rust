@@ -1,27 +1,23 @@
 package com.rstudio.mobile.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,15 +26,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.EnvEntry
+import com.rstudio.mobile.ui.icons.RoundedAbc
+import com.rstudio.mobile.ui.icons.RoundedDataArray
+import com.rstudio.mobile.ui.icons.RoundedDataObject
+import com.rstudio.mobile.ui.icons.RoundedFunctions
+import com.rstudio.mobile.ui.icons.RoundedNumbers
+import com.rstudio.mobile.ui.icons.RoundedTableChart
+import com.rstudio.mobile.ui.icons.RoundedToggleOn
+import com.rstudio.workbench.resources.*
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -112,17 +117,17 @@ fun EnvironmentBrowser(
 private fun ObjectTypeIcon(kind: String) {
     val colors = MaterialTheme.colorScheme
     val icon = when (kind.substringBefore(' ')) {
-        "data.frame", "matrix" -> Icons.Rounded.TableChart
-        "integer", "real", "numeric", "double" -> Icons.Rounded.Numbers
-        "string", "character" -> Icons.Rounded.Abc
-        "logical" -> Icons.Rounded.ToggleOn
-        "function", "closure" -> Icons.Rounded.Functions
-        "list" -> Icons.Rounded.DataObject
-        else -> Icons.Rounded.DataArray
+        "data.frame", "matrix" -> RoundedTableChart
+        "integer", "real", "numeric", "double" -> RoundedNumbers
+        "string", "character" -> RoundedAbc
+        "logical" -> RoundedToggleOn
+        "function", "closure" -> RoundedFunctions
+        "list" -> RoundedDataObject
+        else -> RoundedDataArray
     }
     val tint = when (icon) {
-        Icons.Rounded.TableChart -> colors.tertiary
-        Icons.Rounded.Abc -> colors.secondary
+        RoundedTableChart -> colors.tertiary
+        RoundedAbc -> colors.secondary
         else -> colors.primary
     }
     Box(

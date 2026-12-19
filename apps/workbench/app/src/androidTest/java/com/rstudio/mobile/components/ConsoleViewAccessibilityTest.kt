@@ -11,6 +11,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
@@ -50,6 +52,30 @@ class ConsoleViewAccessibilityTest {
         compose.onNode(hasSetTextAction()).assert(SemanticsMatcher("console input equals $expected") {
             it.config[SemanticsProperties.EditableText].text == expected
         })
+    }
+
+    @Test
+    fun consoleSubmitRequiresCodeAndResetsAfterTapOrKeyboardAction() {
+        val evaluated = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                ConsoleView("", emptyList(), "No result yet", null, false, "Ready", { evaluated.add(it) }, {}, {})
+            }
+        }
+        val input = compose.onNodeWithContentDescription("R console")
+        val run = compose.onNodeWithContentDescription("Run console command")
+        run.assertIsNotEnabled()
+        input.performClick().performTextInput("   ")
+        run.assertIsNotEnabled()
+        input.performTextInput("2 + 2")
+        run.assertIsEnabled().performClick()
+        assertInput("")
+        run.assertIsNotEnabled()
+        input.performClick().performTextInput("mean(1:5)")
+        input.performImeAction()
+        assertInput("")
+        run.assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(listOf("2 + 2", "mean(1:5)"), evaluated) }
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -138,7 +164,7 @@ class ConsoleViewAccessibilityTest {
         compose.onNodeWithText("calculation failed").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         )
-        compose.onNodeWithText("R console").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("R console").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Run console command").assertIsNotEnabled()
         compose.onNodeWithText("Previous command").assertIsNotEnabled()
         compose.onNodeWithText("Next command").assertIsNotEnabled()

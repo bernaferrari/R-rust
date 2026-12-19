@@ -4,17 +4,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import com.rstudio.mobile.ui.icons.RoundedKeyboardHide
 import com.rstudio.workbench.resources.*
+import org.jetbrains.compose.resources.stringResource
 
 internal fun TextFieldValue.insertRKey(key: String): TextFieldValue {
     val start = selection.min
@@ -58,7 +57,7 @@ internal fun EditorKeys(onInsert: (String) -> Unit, onHide: () -> Unit) {
             }
         }
         IconButton(onClick = onHide, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Outlined.KeyboardHide, stringResource(Res.string.hide_keyboard))
+            Icon(RoundedKeyboardHide, stringResource(Res.string.hide_keyboard))
         }
     }
 }

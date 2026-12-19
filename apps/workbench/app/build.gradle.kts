@@ -150,7 +150,6 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     // Icons
-    implementation("androidx.compose.material:material-icons-extended:1.7.5")
 
     // Test
     testImplementation("junit:junit:4.13.2")

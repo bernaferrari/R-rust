@@ -1,0 +1,5 @@
+module = ":workbenchUi"
+package = "com.rstudio.mobile.ui.icons"
+icons_dir = "src/commonMain/kotlin/com/rstudio/mobile/ui/icons"
+output_mode = "vector"
+default_style = "rounded"

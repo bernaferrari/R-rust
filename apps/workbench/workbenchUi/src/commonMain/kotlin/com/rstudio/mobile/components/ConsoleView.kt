@@ -1,7 +1,6 @@
 package com.rstudio.mobile.components
 
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,24 +11,21 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.ui.graphics.Color
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,20 +33,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -58,11 +52,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.rstudio.workbench.resources.*
-import com.rstudio.mobile.util.AnsiParser
+import com.rstudio.mobile.ui.icons.RoundedArrowUpward
+import com.rstudio.mobile.ui.icons.RoundedChevronRight
+import com.rstudio.mobile.ui.icons.RoundedCleaningServices
+import com.rstudio.mobile.ui.icons.RoundedExpandLess
+import com.rstudio.mobile.ui.icons.RoundedExpandMore
 import com.rstudio.mobile.util.AnsiPalette
+import com.rstudio.mobile.util.AnsiParser
+import com.rstudio.workbench.resources.*
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun ConsoleView(
@@ -143,7 +144,7 @@ fun ConsoleView(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isRunning && !embedded) Button(onClick = onCancel, modifier = actionModifier) { Text(stringResource(Res.string.console_stop)) }
-                PaneAction(stringResource(Res.string.console_clear), Icons.Rounded.CleaningServices, onClick = onClear)
+                PaneAction(stringResource(Res.string.console_clear), RoundedCleaningServices, onClick = onClear)
             }
         }
         if (errorMessage != null || lastValueSummary != "No result yet") {
@@ -189,7 +190,7 @@ fun ConsoleView(
                     enabled = !isRunning && historyIndex > 0,
                     modifier = actionModifier.semantics { stateDescription = historyPosition },
                 ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = null)
+                    Icon(RoundedExpandLess, contentDescription = null)
                     Text(stringResource(Res.string.console_previous_command))
                 }
                 TextButton(
@@ -197,25 +198,27 @@ fun ConsoleView(
                     enabled = !isRunning && historyIndex < history.size,
                     modifier = actionModifier.semantics { stateDescription = historyPosition },
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
+                    Icon(RoundedExpandMore, contentDescription = null)
                     Text(stringResource(Res.string.console_next_command))
                 }
             }
         }
+        val inputLabel = stringResource(Res.string.console_input_label)
         TextField(
-            shape = MaterialTheme.shapes.large,
+            shape = CircleShape,
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
                 disabledIndicatorColor = Color.Transparent,
             ),
-            leadingIcon = { Icon(Icons.Rounded.Terminal, null, tint = MaterialTheme.colorScheme.primary) },
+            leadingIcon = { Icon(RoundedChevronRight, null, tint = MaterialTheme.colorScheme.primary) },
             value = input,
             onValueChange = { input = it },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp)
+                .semantics { contentDescription = inputLabel }
                 .focusRequester(inputFocus)
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown || history.isEmpty() || isRunning) return@onPreviewKeyEvent false
@@ -232,15 +235,23 @@ fun ConsoleView(
                     }
                 },
             enabled = !isRunning,
-            label = { Text(stringResource(Res.string.console_input_label)) },
             placeholder = { Text(stringResource(Res.string.console_input_hint)) },
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 16.sp),
             singleLine = true,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onSend = { submit() }),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
+            keyboardActions = KeyboardActions(onGo = { submit() }),
             trailingIcon = {
-                IconButton(onClick = ::submit, enabled = input.isNotBlank() && !isRunning, modifier = actionModifier) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(Res.string.console_run_command))
+                FilledIconButton(
+                    onClick = ::submit,
+                    enabled = input.isNotBlank() && !isRunning,
+                    modifier = Modifier.padding(end = 4.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        disabledContentColor = MaterialTheme.colorScheme.outline,
+                    ),
+                ) {
+                    Icon(RoundedArrowUpward, contentDescription = stringResource(Res.string.console_run_command))
                 }
             },
         )

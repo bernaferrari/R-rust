@@ -1,6 +1,5 @@
 package com.rstudio.mobile.components
 
-import org.jetbrains.compose.resources.decodeToImageBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -15,13 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material.icons.filled.ZoomOut
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,8 +36,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -55,9 +45,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.PlotImage
+import com.rstudio.mobile.ui.icons.RoundedDownload
+import com.rstudio.mobile.ui.icons.RoundedFilledPlayArrow
+import com.rstudio.mobile.ui.icons.RoundedRefresh
+import com.rstudio.mobile.ui.icons.RoundedShare
+import com.rstudio.mobile.ui.icons.RoundedZoomIn
+import com.rstudio.mobile.ui.icons.RoundedZoomOut
+import com.rstudio.workbench.resources.*
 import kotlin.math.roundToInt
+import org.jetbrains.compose.resources.decodeToImageBitmap
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 
 private const val PLOT_ZOOM_STEP = 1.25f
 
@@ -93,7 +92,7 @@ fun PlotView(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            PaneAction(stringResource(Res.string.plot_render), Icons.Rounded.PlayArrow, !isRunning, onRender)
+            PaneAction(stringResource(Res.string.plot_render), RoundedFilledPlayArrow, !isRunning, onRender)
         }
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -105,7 +104,7 @@ fun PlotView(
                 enabled = plot != null && scale > MIN_PLOT_SCALE,
                 modifier = actionModifier.semantics { stateDescription = zoomDescription },
             ) {
-                Icon(Icons.Default.ZoomOut, contentDescription = stringResource(Res.string.plot_zoom_out))
+                Icon(RoundedZoomOut, contentDescription = stringResource(Res.string.plot_zoom_out))
             }
             Text(zoomDescription, style = MaterialTheme.typography.labelMedium)
             IconButton(
@@ -113,16 +112,16 @@ fun PlotView(
                 enabled = plot != null && scale < MAX_PLOT_SCALE,
                 modifier = actionModifier.semantics { stateDescription = zoomDescription },
             ) {
-                Icon(Icons.Default.ZoomIn, contentDescription = stringResource(Res.string.plot_zoom_in))
+                Icon(RoundedZoomIn, contentDescription = stringResource(Res.string.plot_zoom_in))
             }
             IconButton(onClick = { view = view.reset() }, enabled = plot != null, modifier = actionModifier) {
-                Icon(Icons.Default.Refresh, contentDescription = stringResource(Res.string.plot_reset_zoom))
+                Icon(RoundedRefresh, contentDescription = stringResource(Res.string.plot_reset_zoom))
             }
             IconButton(onClick = onExport, enabled = plot != null, modifier = actionModifier) {
-                Icon(Icons.Default.FileDownload, contentDescription = stringResource(Res.string.plot_export_png))
+                Icon(RoundedDownload, contentDescription = stringResource(Res.string.plot_export_png))
             }
             IconButton(onClick = onShare, enabled = plot != null, modifier = actionModifier) {
-                Icon(Icons.Default.Share, contentDescription = stringResource(Res.string.plot_share))
+                Icon(RoundedShare, contentDescription = stringResource(Res.string.plot_share))
             }
         }
         if (plots.size > 1) {

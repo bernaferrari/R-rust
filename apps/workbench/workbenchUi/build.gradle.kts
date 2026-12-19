@@ -16,7 +16,6 @@ kotlin {
             api(compose.ui)
             // The Expressive components are public in this Kotlin 2.1-compatible preview.
             api("org.jetbrains.compose.material3:material3:1.9.0-alpha04")
-            implementation(compose.materialIconsExtended)
             implementation(compose.components.resources)
         }
         commonTest.dependencies { implementation(kotlin("test")) }

@@ -6,49 +6,67 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.automirrored.rounded.ShowChart
-import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.rstudio.mobile.ui.icons.AutoMirroredRoundedFilledShowChart
+import com.rstudio.mobile.ui.icons.RoundedCode
+import com.rstudio.mobile.ui.icons.RoundedFilledFolder
+import com.rstudio.mobile.ui.icons.RoundedFilledHelp
+import com.rstudio.mobile.ui.icons.RoundedFilledInventory2
+import com.rstudio.mobile.ui.icons.RoundedFilledLayers
+import com.rstudio.mobile.ui.icons.RoundedFilledTableChart
+import com.rstudio.mobile.ui.icons.RoundedFilledWidgets
+import com.rstudio.mobile.ui.icons.RoundedFolder
+import com.rstudio.mobile.ui.icons.RoundedHelp
+import com.rstudio.mobile.ui.icons.RoundedInventory2
+import com.rstudio.mobile.ui.icons.RoundedLayers
+import com.rstudio.mobile.ui.icons.RoundedTableChart
+import com.rstudio.mobile.ui.icons.RoundedTerminal
+import com.rstudio.mobile.ui.icons.RoundedWidgets
 import com.rstudio.workbench.resources.*
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
-enum class Destination(val labelRes: StringResource, val icon: ImageVector) {
-    Editor(Res.string.navigation_editor, Icons.Rounded.Code),
-    Console(Res.string.navigation_console, Icons.Rounded.Terminal),
-    Inspect(Res.string.navigation_inspect, Icons.Rounded.Widgets),
-    Files(Res.string.navigation_files, Icons.Rounded.Folder),
+enum class Destination(
+    val labelRes: StringResource,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector = icon,
+) {
+    Editor(Res.string.navigation_editor, RoundedCode),
+    Console(Res.string.navigation_console, RoundedTerminal),
+    Inspect(Res.string.navigation_inspect, RoundedWidgets, RoundedFilledWidgets),
+    Files(Res.string.navigation_files, RoundedFolder, RoundedFilledFolder),
 }
 
-enum class InspectTab(val labelRes: StringResource, val icon: ImageVector) {
-    Data(Res.string.navigation_data, Icons.Rounded.TableChart),
-    Plots(Res.string.navigation_plots, Icons.AutoMirrored.Rounded.ShowChart),
-    Environment(Res.string.navigation_objects, Icons.Rounded.Layers),
-    Packages(Res.string.navigation_packages, Icons.Rounded.Inventory2),
-    Help(Res.string.navigation_help, Icons.AutoMirrored.Rounded.HelpOutline),
-    Files(Res.string.navigation_files, Icons.Rounded.Folder),
+enum class InspectTab(
+    val labelRes: StringResource,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector = icon,
+) {
+    Data(Res.string.navigation_data, RoundedTableChart, RoundedFilledTableChart),
+    Plots(Res.string.navigation_plots, AutoMirroredRoundedFilledShowChart),
+    Environment(Res.string.navigation_objects, RoundedLayers, RoundedFilledLayers),
+    Packages(Res.string.navigation_packages, RoundedInventory2, RoundedFilledInventory2),
+    Help(Res.string.navigation_help, RoundedHelp, RoundedFilledHelp),
+    Files(Res.string.navigation_files, RoundedFolder, RoundedFilledFolder),
 }
 
 @Composable
@@ -60,7 +78,7 @@ fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destination) -> Uni
                 ShortNavigationBarItem(
                     selected = selected == item,
                     onClick = { onSelect(item) },
-                    icon = { Icon(item.icon, null) },
+                    icon = { Icon(if (selected == item) item.selectedIcon else item.icon, null) },
                     label = { Text(stringResource(item.labelRes)) },
                     iconPosition = if (horizontal) NavigationItemIconPosition.Start else NavigationItemIconPosition.Top,
                 )
@@ -68,16 +86,6 @@ fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destination) -> Uni
         }
     }
 }
-
-private val InspectTab.outline: ImageVector
-    get() = when (this) {
-        InspectTab.Data -> Icons.Outlined.TableChart
-        InspectTab.Plots -> icon
-        InspectTab.Environment -> Icons.Outlined.Layers
-        InspectTab.Packages -> Icons.Outlined.Inventory2
-        InspectTab.Help -> icon
-        InspectTab.Files -> Icons.Outlined.Folder
-    }
 
 /** The companion pane already names its contents, so keep the tablet toolbar compact. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,7 +116,7 @@ fun ToolWindowBar(active: InspectTab, onSelect: (InspectTab) -> Unit) {
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(Modifier.size(42.dp).background(fill, CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(if (selected) item.icon else item.outline, label, Modifier.size(23.dp), tint)
+                            Icon(if (selected) item.selectedIcon else item.icon, label, Modifier.size(23.dp), tint)
                         }
                     }
                 }
@@ -153,7 +161,7 @@ fun InspectorTabs(active: InspectTab, onSelect: (InspectTab) -> Unit) {
                 ) {
                     val indicator by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent)
                     Box(Modifier.size(48.dp, 30.dp).background(indicator, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(if (selected) item.icon else item.outline, null, tint = tint, modifier = Modifier.size(20.dp))
+                        Icon(if (selected) item.selectedIcon else item.icon, null, tint = tint, modifier = Modifier.size(20.dp))
                     }
                     Text(
                         label, style = labelStyle, color = tint, maxLines = 1,

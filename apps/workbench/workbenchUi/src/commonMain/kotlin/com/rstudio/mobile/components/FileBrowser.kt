@@ -6,25 +6,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,15 +28,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import com.rstudio.workbench.resources.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.rstudio.mobile.data.ProjectFile
 import com.rstudio.mobile.runtime.ScriptFile
+import com.rstudio.mobile.ui.icons.RoundedAdd
+import com.rstudio.mobile.ui.icons.RoundedDescription
+import com.rstudio.mobile.ui.icons.RoundedFileOpen
+import com.rstudio.mobile.ui.icons.RoundedFolder
+import com.rstudio.mobile.ui.icons.RoundedFolderOpen
+import com.rstudio.mobile.ui.icons.RoundedMoreVert
+import com.rstudio.mobile.ui.icons.RoundedTableChart
+import com.rstudio.workbench.resources.*
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun FileBrowser(
@@ -86,7 +88,7 @@ fun FileBrowser(
             }
             if (projectName == null) {
                 TextButton(onClick = onOpenProject, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openProjectDescription }) {
-                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(18.dp))
+                    Icon(RoundedFolderOpen, null, Modifier.size(18.dp))
                     Text(stringResource(Res.string.files_open_folder), Modifier.padding(start = 6.dp))
                 }
             } else {
@@ -102,9 +104,9 @@ fun FileBrowser(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FileAction(stringResource(Res.string.files_new), newDescription, Icons.Rounded.Add, onNewScript)
-            FileAction(stringResource(Res.string.files_open_file), openDescription, Icons.Rounded.FileOpen, onOpenScript)
-            FileAction(stringResource(Res.string.files_import), importDescription, Icons.Rounded.TableChart, onImportCsv)
+            FileAction(stringResource(Res.string.files_new), newDescription, RoundedAdd, onNewScript)
+            FileAction(stringResource(Res.string.files_open_file), openDescription, RoundedFileOpen, onOpenScript)
+            FileAction(stringResource(Res.string.files_import), importDescription, RoundedTableChart, onImportCsv)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onSaveWorkspace, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(stringResource(Res.string.files_save_workspace)) }
@@ -134,7 +136,7 @@ fun FileBrowser(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            if (file.isDirectory) Icons.Default.Folder else Icons.Default.Description,
+                            if (file.isDirectory) RoundedFolder else RoundedDescription,
                             contentDescription = null,
                             tint = if (file.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -144,7 +146,7 @@ fun FileBrowser(
                             if (!file.isDirectory) Text(formatBytes(file.size), style = MaterialTheme.typography.labelSmall)
                         }
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(Res.string.row_actions, file.relativePath))
+                            Icon(RoundedMoreVert, contentDescription = stringResource(Res.string.row_actions, file.relativePath))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(

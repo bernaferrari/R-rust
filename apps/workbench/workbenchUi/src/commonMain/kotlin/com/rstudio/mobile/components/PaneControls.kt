@@ -2,15 +2,12 @@ package com.rstudio.mobile.components
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -18,6 +15,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.rstudio.mobile.ui.icons.AutoMirroredRoundedFilledOpenInNew
+import com.rstudio.mobile.ui.icons.RoundedClose
+import com.rstudio.mobile.ui.icons.RoundedDelete
+import com.rstudio.mobile.ui.icons.RoundedMoreVert
+import com.rstudio.mobile.ui.icons.RoundedRefresh
+import com.rstudio.mobile.ui.icons.RoundedSearch
 import com.rstudio.workbench.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -27,9 +30,9 @@ fun PaneSearch(value: String, label: String, modifier: Modifier = Modifier, onCh
     TextField(
         value, onChange, modifier.fillMaxWidth(), singleLine = true, shape = CircleShape,
         label = { Text(label) },
-        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+        leadingIcon = { Icon(RoundedSearch, null) },
         trailingIcon = if (value.isEmpty()) null else ({
-            IconButton(onClick = { onChange("") }) { Icon(Icons.Rounded.Close, stringResource(Res.string.clear_search)) }
+            IconButton(onClick = { onChange("") }) { Icon(RoundedClose, stringResource(Res.string.clear_search)) }
         }),
         colors = TextFieldDefaults.colors(
             focusedContainerColor = colors.surfaceContainer, unfocusedContainerColor = colors.surfaceContainer,
@@ -69,20 +72,20 @@ fun RowActions(
     var expanded by remember(name) { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Rounded.MoreVert, stringResource(Res.string.row_actions, name),
+            Icon(RoundedMoreVert, stringResource(Res.string.row_actions, name),
                 Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             if (onOpen != null) {
                 DropdownMenuItem(
                     text = { Text(stringResource(Res.string.environment_open)) },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) },
+                    leadingIcon = { Icon(AutoMirroredRoundedFilledOpenInNew, null) },
                     onClick = { expanded = false; onOpen() },
                 )
             }
             DropdownMenuItem(
                 text = { Text(stringResource(Res.string.row_remove)) },
-                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                leadingIcon = { Icon(RoundedDelete, null) },
                 modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = removeDescription },
                 onClick = { expanded = false; onRemove() },
             )
@@ -93,7 +96,7 @@ fun RowActions(
 @Composable
 fun RefreshPaneButton(label: String, onRefresh: () -> Unit) {
     IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-        Icon(Icons.Rounded.Refresh, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(RoundedRefresh, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

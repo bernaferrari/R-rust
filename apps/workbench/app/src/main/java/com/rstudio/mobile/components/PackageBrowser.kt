@@ -2,32 +2,31 @@ package com.rstudio.mobile.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import com.rstudio.mobile.R
+import androidx.compose.ui.unit.dp
 import com.rport.uniffi.PackageInfo
+import com.rstudio.mobile.R
+import com.rstudio.mobile.ui.icons.RoundedUpload
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -50,7 +49,7 @@ fun PackageBrowser(
                 Text(stringResource(R.string.packages_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                PaneAction(stringResource(R.string.packages_install_zip), Icons.Rounded.FileUpload, onClick = onInstall)
+                PaneAction(stringResource(R.string.packages_install_zip), RoundedUpload, onClick = onInstall)
                 RefreshPaneButton(stringResource(R.string.packages_refresh), onRefresh)
             }
         }

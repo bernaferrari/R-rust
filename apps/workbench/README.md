@@ -68,6 +68,12 @@ table, environment, files, help, and their UI models. Its editor and layout
 tests live in [commonTest](workbenchUi/src/commonTest). The UI fonts are
 Google Sans Flex, bundled with their [OFL license](workbenchUi/src/commonMain/composeResources/files/GoogleSansFlex-OFL.txt).
 
+[IconWire](https://github.com/bernaferrari/iconwire) generates local Kotlin
+vectors from Material Symbols Rounded under the [Apache 2.0 license](workbenchUi/src/commonMain/composeResources/files/MaterialSymbols-Apache-2.0.txt).
+From this directory, run `iconwire import <symbol> --style rounded --dry-run`
+to preview a new icon. The [configuration](iconwire.toml) places the generated
+files in the shared UI module. Commit the vectors so builds need no icon CLI.
+
 The [Android app](app/src/main/java/com/rstudio/mobile) connects the panes to
 the native R session and Android lifecycle, document pickers, sharing, storage,
 and system bars. Its package manager and runtime dialog use UniFFI types.
