@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -17,12 +19,15 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.rstudio.workbench.resources.*
@@ -39,9 +44,10 @@ enum class Destination(val labelRes: StringResource, val icon: ImageVector) {
 enum class InspectTab(val labelRes: StringResource, val icon: ImageVector) {
     Data(Res.string.navigation_data, Icons.Rounded.TableChart),
     Plots(Res.string.navigation_plots, Icons.AutoMirrored.Rounded.ShowChart),
-    Environment(Res.string.navigation_environment, Icons.Rounded.Layers),
+    Environment(Res.string.navigation_objects, Icons.Rounded.Layers),
     Packages(Res.string.navigation_packages, Icons.Rounded.Inventory2),
     Help(Res.string.navigation_help, Icons.AutoMirrored.Rounded.HelpOutline),
+    Files(Res.string.navigation_files, Icons.Rounded.Folder),
 }
 
 @Composable
@@ -63,25 +69,39 @@ fun WorkbenchNavigationBar(selected: Destination, onSelect: (Destination) -> Uni
 }
 
 @Composable
-fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
-        val scroll = maxWidth < 344.dp * LocalDensity.current.fontScale
-        val strip = if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier
-        Row(Modifier.fillMaxWidth().then(strip).selectableGroup()) {
-            InspectTab.entries.forEachIndexed { index, item ->
-                val weight = when (item) {
-                    InspectTab.Environment -> 1.9f
-                    InspectTab.Packages -> 1.5f
-                    else -> 1f
-                }
-                val selected = index == selectedIndex
+fun InspectorTabs(active: InspectTab, includeFiles: Boolean = false, onSelect: (InspectTab) -> Unit) {
+    val tabs = if (includeFiles) InspectTab.entries else InspectTab.entries - InspectTab.Files
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val labelStyle = if (maxWidth / tabs.size < 64.dp) {
+            MaterialTheme.typography.labelSmall
+        } else {
+            MaterialTheme.typography.labelMedium
+        }
+        // Size every tab to the widest label when large text requires scrolling.
+        val scroll = rememberScrollState()
+        val activeTab = remember { BringIntoViewRequester() }
+        LaunchedEffect(active, scroll.maxValue) {
+            if (scroll.maxValue in 1 until Int.MAX_VALUE) activeTab.bringIntoView()
+        }
+        Row(
+            Modifier.horizontalScroll(scroll)
+                .widthIn(min = maxWidth).width(IntrinsicSize.Max).selectableGroup(),
+        ) {
+            tabs.forEach { item ->
+                val selected = item == active
                 val colors = MaterialTheme.colorScheme
                 val tint by animateColorAsState(if (selected) colors.primary else colors.onSurfaceVariant)
+                val label = stringResource(item.labelRes)
+                val spokenLabel = if (item == InspectTab.Environment) stringResource(Res.string.navigation_environment) else null
                 Column(
-                    (if (scroll) Modifier.widthIn(min = 64.dp) else Modifier.weight(weight))
+                    Modifier.weight(1f).widthIn(min = 48.dp)
+                        .then(if (selected) Modifier.bringIntoViewRequester(activeTab) else Modifier)
                         .clip(MaterialTheme.shapes.medium)
-                        .selectable(selected, role = Role.Tab) { onSelect(index) }
-                        .padding(horizontal = if (scroll) 8.dp else 0.dp, vertical = 4.dp),
+                        .selectable(selected, role = Role.Tab) { onSelect(item) }
+                        .padding(horizontal = 3.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -89,22 +109,11 @@ fun InspectorTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
                     Box(Modifier.size(48.dp, 30.dp).background(indicator, CircleShape), contentAlignment = Alignment.Center) {
                         Icon(item.icon, null, tint = tint, modifier = Modifier.size(20.dp))
                     }
-                    Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelMedium, color = tint)
+                    Text(
+                        label, style = labelStyle, color = tint, maxLines = 1,
+                        modifier = if (spokenLabel == null) Modifier else Modifier.semantics { contentDescription = spokenLabel },
+                    )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-fun WorkspaceModeTabs(filesSelected: Boolean, onSelectFiles: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(bottom = 6.dp).selectableGroup(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        listOf(Res.string.navigation_inspect, Res.string.navigation_files).forEachIndexed { index, label ->
-            PaneTab(stringResource(label), filesSelected == (index == 1), Modifier.weight(1f)) {
-                onSelectFiles(index == 1)
             }
         }
     }

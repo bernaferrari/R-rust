@@ -144,7 +144,8 @@
     <string name="navigation_files">Files</string>
     <string name="navigation_data">Data</string>
     <string name="navigation_plots">Plots</string>
-    <string name="navigation_environment">Environment</string>
+    <string name="navigation_objects">Objects</string>
+    <string name="navigation_environment">Objects in environment</string>
     <string name="navigation_packages">Packages</string>
     <string name="navigation_help">Help</string>
     <string name="run_all">Run all</string>

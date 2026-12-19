@@ -2,8 +2,15 @@ package com.rstudio.mobile.ui
 
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -70,10 +77,42 @@ class WorkbenchNavigationAccessibilityTest {
         compose.runOnIdle { assertEquals(listOf(Destination.Console, Destination.Inspect, Destination.Files, Destination.Editor), calls) }
     }
 
+    @Test fun inspectorTabsAreEvenlySpacedOnANarrowPhone() = checkInspectorSpacing(1f)
+
+    @Test fun scrollingInspectorKeepsEqualWidthsAtDoubleTextSize() = checkInspectorSpacing(2f)
+
+    private fun checkInspectorSpacing(fontScale: Float) {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                WorkbenchTheme(dark = false) {
+                    // A 320 dp screen with 8 dp gutters on each side.
+                    Box(Modifier.width(304.dp)) { InspectorTabs(InspectTab.Environment) {} }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Objects in environment").assertIsSelected()
+        val bounds = listOf("Data", "Plots", "Objects", "Packages", "Help").map {
+            compose.onNodeWithText(it).assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+                .getUnclippedBoundsInRoot()
+        }
+        val step = (bounds.first().right - bounds.first().left).value
+        bounds.forEach { assertEquals(step, (it.right - it.left).value, 1f) }
+        bounds.zipWithNext().forEach { (a, b) ->
+            assertEquals(step, (b.left - a.left).value, 1f)
+        }
+        if (fontScale == 1f) {
+            assertEquals(296f, (bounds.last().right - bounds.first().left).value, 1f)
+        } else {
+            assertTrue(step * bounds.size > 296f)
+            compose.onNodeWithText("Help").performScrollTo()
+            assertTrue(compose.onNodeWithText("Help").isDisplayed())
+        }
+    }
+
     @Test fun inspectorCanScrollToHelpThenKeyboardNavigateToPackages() {
-        val selected = mutableIntStateOf(0)
-        val calls = mutableListOf<Int>()
-        compose.setContent { MaterialTheme { InspectorTabs(selected.intValue) { calls += it; selected.intValue = it } } }
+        val selected = mutableStateOf(InspectTab.Data)
+        val calls = mutableListOf<InspectTab>()
+        compose.setContent { MaterialTheme { InspectorTabs(selected.value) { calls += it; selected.value = it } } }
         compose.onNodeWithText("Data").assertIsSelected()
         val help = compose.onNodeWithText("Help")
         if (!help.isDisplayed()) help.performScrollTo()
@@ -92,18 +131,27 @@ class WorkbenchNavigationAccessibilityTest {
         assertTrue("Hardware Tab must reach inspector Packages", reached)
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
         packages.assertIsSelected()
-        compose.runOnIdle { assertEquals(listOf(4, 3), calls) }
+        compose.runOnIdle { assertEquals(listOf(InspectTab.Help, InspectTab.Packages), calls) }
     }
 
-    @Test fun expandedModeTabsPreserveBooleanRoutingAndSelection() {
-        val files = mutableStateOf(false)
-        val calls = mutableListOf<Boolean>()
-        compose.setContent { MaterialTheme { WorkspaceModeTabs(files.value) { calls += it; files.value = it } } }
-        compose.onNodeWithText("Inspect").assertIsSelected().assertHeightIsAtLeast(48.dp)
+    @Test fun expandedInspectorOpensFilesAndReturnsDirectlyToPlots() {
+        val active = mutableStateOf(InspectTab.Plots)
+        val calls = mutableListOf<InspectTab>()
+        compose.setContent { MaterialTheme {
+            InspectorTabs(active.value, includeFiles = true) { calls += it; active.value = it }
+        } }
+        compose.onNodeWithText("Inspect").assertDoesNotExist()
+        val plots = compose.onNodeWithText("Plots").assertIsSelected()
+        val files = compose.onNodeWithText("Files").assertHeightIsAtLeast(48.dp)
+        val first = plots.getUnclippedBoundsInRoot()
+        val last = files.getUnclippedBoundsInRoot()
+        assertEquals((first.right - first.left).value, (last.right - last.left).value, 1f)
+        files.performScrollTo()
         activate("Files")
-        compose.onNodeWithText("Files").assertIsSelected().assertHeightIsAtLeast(48.dp)
-        activate("Inspect")
-        compose.onNodeWithText("Inspect").assertIsSelected()
-        compose.runOnIdle { assertEquals(listOf(true, false), calls) }
+        files.assertIsSelected()
+        plots.performScrollTo()
+        activate("Plots")
+        plots.assertIsSelected()
+        compose.runOnIdle { assertEquals(listOf(InspectTab.Files, InspectTab.Plots), calls) }
     }
 }

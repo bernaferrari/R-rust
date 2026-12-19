@@ -13,12 +13,10 @@ import androidx.compose.ui.focus.FocusRequester
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -115,7 +113,6 @@ fun RStudioApp(runtime: RStudioRuntime) {
     var runtimeInfoOpen by rememberSaveable { mutableStateOf(false) }
 
     var tab by rememberSaveable { mutableStateOf(InspectTab.Environment) }
-    var filesSelected by rememberSaveable { mutableStateOf(false) }
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val paneState = rememberSaveableStateHolder()
     val sessions = remember { EditorSessions() }
@@ -127,15 +124,19 @@ fun RStudioApp(runtime: RStudioRuntime) {
     var previousLoad by rememberSaveable { mutableStateOf(state.editorLoad) }
     LaunchedEffect(state.activeDocumentId, state.editorLoad) {
         if (previousDocument != state.activeDocumentId || previousLoad != state.editorLoad) {
-            destination = Destination.Editor
+            // The tablet editor is already visible. Keep its companion tool open.
+            if (!expanded) destination = Destination.Editor
             previousDocument = state.activeDocumentId
             previousLoad = state.editorLoad
         }
     }
     fun inspect(target: InspectTab) {
-        tab = target
-        filesSelected = false
-        destination = Destination.Inspect
+        if (target == InspectTab.Files) {
+            destination = Destination.Files
+        } else {
+            tab = target
+            destination = Destination.Inspect
+        }
     }
     LaunchedEffect(Unit) {
         runtime.views.collect { view ->
@@ -146,8 +147,12 @@ fun RStudioApp(runtime: RStudioRuntime) {
             }
         }
     }
+    // Only a new plot should switch tools. Resizing must preserve the selected tab.
+    var previousPlotId by rememberSaveable { mutableStateOf(state.lastPlot?.id) }
     LaunchedEffect(state.lastPlot?.id) {
-        if (expanded && state.lastPlot != null) inspect(InspectTab.Plots)
+        val id = state.lastPlot?.id
+        if (expanded && id != null && id != previousPlotId) inspect(InspectTab.Plots)
+        previousPlotId = id
     }
     BackHandler(!expanded && destination != Destination.Editor) { destination = Destination.Editor }
 
@@ -162,9 +167,6 @@ fun RStudioApp(runtime: RStudioRuntime) {
     ) { padding ->
         val workspace = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()
             .padding(horizontal = if (expanded) 14.dp else 8.dp, vertical = if (keyboardOpen) 0.dp else 4.dp)
-        val inspector: @Composable () -> Unit = {
-            InspectPane(state, runtime, actions.exportPlot, actions.exportData, actions.installPackage, tab) { tab = it }
-        }
         val source: @Composable () -> Unit = { EditorPane(state, runtime, actions, sessions) { runtimeInfoOpen = true } }
         if (expanded) {
             Row(workspace, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -172,9 +174,10 @@ fun RStudioApp(runtime: RStudioRuntime) {
                     ConsolePane(state, runtime, embedded = true)
                 }
                 Column(Modifier.fillMaxHeight().weight(0.85f)) {
-                    WorkspaceModeTabs(filesSelected, onSelectFiles = { filesSelected = it })
+                    val active = if (destination == Destination.Files) InspectTab.Files else tab
+                    InspectorTabs(active, includeFiles = true, onSelect = ::inspect)
                     WorkspacePane(Modifier.fillMaxSize()) {
-                        if (filesSelected) FilesPane(state, runtime, actions) else inspector()
+                        InspectPane(state, runtime, actions, active)
                     }
                 }
             }
@@ -201,7 +204,12 @@ fun RStudioApp(runtime: RStudioRuntime) {
                                 focusPrompt = false
                             }
                         }
-                        Destination.Inspect -> WorkspacePane(Modifier.fillMaxSize(), inspector)
+                        Destination.Inspect -> WorkspacePane(Modifier.fillMaxSize()) {
+                            Column {
+                                InspectorTabs(tab, onSelect = ::inspect)
+                                InspectPane(state, runtime, actions, tab)
+                            }
+                        }
                         Destination.Files -> WorkspacePane(Modifier.fillMaxSize()) { FilesPane(state, runtime, actions) }
                     }
                 }
@@ -312,48 +320,41 @@ private fun ConsolePane(
 private fun InspectPane(
     state: RStudioUiState,
     runtime: RStudioRuntime,
-    onExportPlot: () -> Unit,
-    onExportData: () -> Unit,
-    onInstallPackage: () -> Unit,
+    actions: WorkbenchActions,
     tab: InspectTab,
-    onSelect: (InspectTab) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
-        InspectorTabs(tab.ordinal, onSelect = { onSelect(InspectTab.entries[it]) })
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                InspectTab.Data -> DataTableView(state.dataTable, onExport = onExportData, onLoadMore = runtime::loadMoreData)
-                InspectTab.Plots -> PlotView(
-                    plot = state.lastPlot,
-                    plots = state.plots,
-                    isRunning = state.isRunning,
-                    onRender = runtime::renderCurrentCode,
-                    onSelect = runtime::selectPlot,
-                    onExport = onExportPlot,
-                    onShare = runtime::sharePlot,
-                )
-                InspectTab.Environment -> EnvironmentBrowser(
-                    entries = state.environment,
-                    onRefresh = runtime::refreshEnvironment,
-                    onOpen = runtime::inspectEnvironment,
-                    onRemove = runtime::removeEnvironment,
-                )
-                InspectTab.Packages -> PackageBrowser(
-                    packages = state.packages,
-                    loaded = state.loadedPackages,
-                    onRefresh = runtime::refreshPackages,
-                    onLoad = runtime::loadPackage,
-                    onInstall = onInstallPackage,
-                    onRemove = runtime::removePackage,
-                )
-                InspectTab.Help -> HelpViewer(
-                    helpResult = state.helpResult,
-                    helpLoading = state.helpLoading,
-                    onLookupHelp = runtime::evaluateHelp,
-                    onClearHelp = runtime::clearHelpResult,
-                )
-            }
-        }
+    when (tab) {
+        InspectTab.Data -> DataTableView(state.dataTable, onExport = actions.exportData, onLoadMore = runtime::loadMoreData)
+        InspectTab.Plots -> PlotView(
+            plot = state.lastPlot,
+            plots = state.plots,
+            isRunning = state.isRunning,
+            onRender = runtime::renderCurrentCode,
+            onSelect = runtime::selectPlot,
+            onExport = actions.exportPlot,
+            onShare = runtime::sharePlot,
+        )
+        InspectTab.Environment -> EnvironmentBrowser(
+            entries = state.environment,
+            onRefresh = runtime::refreshEnvironment,
+            onOpen = runtime::inspectEnvironment,
+            onRemove = runtime::removeEnvironment,
+        )
+        InspectTab.Packages -> PackageBrowser(
+            packages = state.packages,
+            loaded = state.loadedPackages,
+            onRefresh = runtime::refreshPackages,
+            onLoad = runtime::loadPackage,
+            onInstall = actions.installPackage,
+            onRemove = runtime::removePackage,
+        )
+        InspectTab.Help -> HelpViewer(
+            helpResult = state.helpResult,
+            helpLoading = state.helpLoading,
+            onLookupHelp = runtime::evaluateHelp,
+            onClearHelp = runtime::clearHelpResult,
+        )
+        InspectTab.Files -> FilesPane(state, runtime, actions)
     }
 }
 

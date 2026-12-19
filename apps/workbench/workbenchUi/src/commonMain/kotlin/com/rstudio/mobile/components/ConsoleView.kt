@@ -134,7 +134,7 @@ fun ConsoleView(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(end = 12.dp),
             )
-            Text(
+            if (!embedded && status != "Ready") Text(
                 status,
                 modifier = Modifier.weight(1f).padding(end = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelLarge,

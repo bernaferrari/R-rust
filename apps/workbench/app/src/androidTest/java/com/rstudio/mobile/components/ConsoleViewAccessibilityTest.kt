@@ -34,6 +34,18 @@ class ConsoleViewAccessibilityTest {
     @get:Rule
     val compose = createComposeRule()
 
+    @Test
+    fun embeddedConsoleDoesNotRepeatTheEditorStatus() {
+        compose.setContent {
+            MaterialTheme {
+                ConsoleView("", emptyList(), "No result yet", null, false, "Ready", {}, {}, {}, embedded = true)
+            }
+        }
+        compose.onNodeWithText("Console").assertExists()
+        compose.onNodeWithText("Ready").assertDoesNotExist()
+        compose.onNodeWithText("Clear").assertExists()
+    }
+
     private fun assertInput(expected: String) {
         compose.onNode(hasSetTextAction()).assert(SemanticsMatcher("console input equals $expected") {
             it.config[SemanticsProperties.EditableText].text == expected

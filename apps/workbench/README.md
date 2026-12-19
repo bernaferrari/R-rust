@@ -26,10 +26,11 @@ appear in the toolbar when space permits and in the editor menu otherwise.
 The last eight open tabs keep bounded edit histories in memory. Draft recovery
 restores the script text after the app closes.
 
-Open **Inspect → Environment** to browse objects. Opening a data frame takes
-you to its table. Use **Files** to open a folder, import a table or return to
-a saved script. The editor restores drafts after a restart. Run the script to
-recreate objects in a fresh session.
+On phones, open **Inspect → Objects** to browse the environment. On tablets,
+**Objects** and **Files** share one row with the other tools beside the editor.
+Opening a data frame takes you to its table. Use **Files** to open a folder,
+import a table or return to a saved script. After a restart, run the script
+to recreate objects in a fresh session.
 
 The workbench contract and report renderer are shared through the KMP `shared`
 module. Android keeps the native Rust/UniFFI session; `webApp` is a Kotlin/Wasm
