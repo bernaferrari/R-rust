@@ -282,7 +282,7 @@ impl RSession {
                 dispatcher: dispatcher.clone(),
                 init,
             },
-        );
+        )?;
 
         match ready_rx.recv_timeout(init_timeout) {
             Ok(Ok(())) => Ok(Self {

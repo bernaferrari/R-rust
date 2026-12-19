@@ -282,10 +282,11 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 when (val status = awaitOperation(operationSession, operationId)) {
                     is OperationStatus.Succeeded -> when (val result = status.result) {
                         is OperationResult.Eval -> {
-                            if (!completeOperation(operationGeneration, operationId)) return@launch
-                            publishResult(result.result)
-                            result.result.plot?.let(::setPlot)
-                            refreshEnvironment()
+                            val completed = completeOperation(operationGeneration, operationId) {
+                                val evaluated = withResult(result.result)
+                                result.result.plot?.let { evaluated.withPlot(it) } ?: evaluated
+                            }
+                            if (completed) refreshEnvironment()
                         }
                         is OperationResult.Render -> finishUnexpectedOperation(operationGeneration, operationId, "evaluation returned a plot")
                     }
@@ -666,8 +667,10 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 when (val status = awaitOperation(operationSession, operationId)) {
                     is OperationStatus.Succeeded -> when (val result = status.result) {
                         is OperationResult.Render -> {
-                            if (!completeOperation(operationGeneration, operationId)) return@launch
-                            setPlot(result.result)
+                            val completed = completeOperation(operationGeneration, operationId) {
+                                withPlot(result.result)
+                            }
+                            if (!completed) return@launch
                             _views.emit(ResultView.Plot)
                             refreshEnvironment()
                             appendConsole("Rendered plot ${result.result.width}x${result.result.height}")
@@ -1124,7 +1127,12 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun completeOperation(generation: Long, operationId: ULong): Boolean {
+    // Observers must see the output, typed value and plot together with the idle state.
+    private fun completeOperation(
+        generation: Long,
+        operationId: ULong,
+        publish: RStudioUiState.() -> RStudioUiState = { this },
+    ): Boolean {
         if (!asyncOperation.complete(generation, operationId)) return false
         cancellationPending = false
         _state.update {
@@ -1134,7 +1142,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 operationPhase = OperationPhase.IDLE,
                 progress = 1.0,
                 status = "Ready",
-            )
+            ).publish()
         }
         return true
     }
@@ -1184,34 +1192,31 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     private fun publishResult(result: EvalResult) {
-        if (result.output.isNotBlank()) {
-            appendConsole(result.output.trimEnd())
-        }
-        _state.update {
-            it.copy(
-                lastValue = result.value,
-                lastValueSummary = if (result.output.isBlank() && result.value.kind != RValueKind.NULL) {
-                    result.value.summary()
-                } else null,
-                dataTable = result.value.toDataTable(),
-                dataSourceName = null,
-                dataRowOffset = 0,
-                status = "Ready",
-                errorMessage = null,
-            )
-        }
+        _state.update { it.withResult(result) }
     }
 
-    private fun setPlot(plot: PlotResult) {
+    private fun RStudioUiState.withResult(result: EvalResult): RStudioUiState =
+        copy(
+            console = if (result.output.isBlank()) console else consoleWith(result.output.trimEnd()),
+            lastValue = result.value,
+            lastValueSummary = if (result.output.isBlank() && result.value.kind != RValueKind.NULL) {
+                result.value.summary()
+            } else null,
+            dataTable = result.value.toDataTable(),
+            dataSourceName = null,
+            dataRowOffset = 0,
+            status = "Ready",
+            errorMessage = null,
+        )
+
+    private fun RStudioUiState.withPlot(plot: PlotResult): RStudioUiState {
         val image = PlotImage(id = System.nanoTime(), width = plot.width.toInt(), height = plot.height.toInt(), pngBytes = plot.pngBytes)
-        _state.update {
-            it.copy(
-                lastPlot = image,
-                showPlotOutput = true,
-                plots = (it.plots + image).takeLast(MAX_PLOT_HISTORY),
-                status = "Ready",
-            )
-        }
+        return copy(
+            lastPlot = image,
+            showPlotOutput = true,
+            plots = (plots + image).takeLast(MAX_PLOT_HISTORY),
+            status = "Ready",
+        )
     }
 
     private suspend fun refreshEnvironmentNow() {
@@ -1236,12 +1241,13 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         if (owner === session) _state.update { it.copy(environment = entries) }
     }
 
+    private fun RStudioUiState.consoleWith(line: String): String {
+        val separator = if (console.isBlank()) "" else "\n"
+        return (console + separator + line).takeLast(MAX_CONSOLE_CHARS)
+    }
+
     private fun appendConsole(line: String) {
-        _state.update { state ->
-            val separator = if (state.console.isBlank()) "" else "\n"
-            val next = state.console + separator + line
-            state.copy(console = if (next.length > MAX_CONSOLE_CHARS) next.takeLast(MAX_CONSOLE_CHARS) else next)
-        }
+        _state.update { it.copy(console = it.consoleWith(line)) }
     }
 
     private fun markError(rawMessage: String) {

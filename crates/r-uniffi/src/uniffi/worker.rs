@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use r_runtime::embed::CancellationToken;
+use r_runtime::value::eval::DEFAULT_EVAL_STACK_BUDGET;
 
 use super::cancellation::map_eval_error;
 use super::conversion::{
@@ -324,6 +325,9 @@ pub(crate) fn default_init() -> WorkerInit {
         // App-private roots are granted later by ConfigurePaths. Until
         // then no absolute path or relative working directory is shared.
         let mut session = r_runtime::embed::PureSession::new_with_path_policy(Vec::new(), "");
+        // Android cannot measure pthread bounds. Publishing the budget of
+        // our own worker lets deparse use the same limit as evaluation.
+        session.set_eval_stack_budget(Some(DEFAULT_EVAL_STACK_BUDGET));
         session.set_resource_limits(r_runtime::embed::RResourceLimits {
             max_eval_depth: 1000,
             max_execution_time_ms: 15_000,
@@ -353,7 +357,18 @@ pub(crate) fn spawn_worker(
     commands: SyncSender<SessionCommand>,
     exited_rx: Receiver<()>,
     config: WorkerConfig,
-) -> WorkerHandle {
+) -> Result<WorkerHandle, RError> {
+    // Reserve the usual 2 MiB thread stack for initialization, FFI and
+    // result handling in addition to the interpreter's guarded frames.
+    let join = std::thread::Builder::new()
+        .name("r-interpreter".into())
+        .stack_size(DEFAULT_EVAL_STACK_BUDGET + 2 * 1024 * 1024)
+        .spawn(move || run_worker(config))
+        .map_err(|error| RError::InitFailed(format!("cannot start interpreter worker: {error}")))?;
+    Ok(WorkerHandle::new(commands, exited_rx, join))
+}
+
+fn run_worker(config: WorkerConfig) {
     let WorkerConfig {
         commands: rx,
         ready,
@@ -363,50 +378,46 @@ pub(crate) fn spawn_worker(
         init,
     } = config;
 
-    let join = std::thread::spawn(move || {
-        // Initialization handshake: build the interpreter session on this
-        // thread and report the outcome exactly once.
-        let initialized = catch_unwind(AssertUnwindSafe(init));
-        let mut session = match initialized {
-            Ok(Ok(session)) => {
-                let _ = ready.send(Ok(()));
-                session
-            }
-            Ok(Err(err)) => {
-                let _ = ready.send(Err(err.to_string()));
-                return;
-            }
-            Err(payload) => {
-                let _ = ready.send(Err(panic_message(&payload)));
-                return;
-            }
-        };
+    // Initialization handshake: build the interpreter session on this
+    // thread and report the outcome exactly once.
+    let initialized = catch_unwind(AssertUnwindSafe(init));
+    let mut session = match initialized {
+        Ok(Ok(session)) => {
+            let _ = ready.send(Ok(()));
+            session
+        }
+        Ok(Err(err)) => {
+            let _ = ready.send(Err(err.to_string()));
+            return;
+        }
+        Err(payload) => {
+            let _ = ready.send(Err(panic_message(&payload)));
+            return;
+        }
+    };
 
-        while let Ok(command) = rx.recv() {
-            match command {
-                SessionCommand::Op { op, kind } => {
-                    let op_id = op.id;
-                    let executed = run_guarded(|| {
-                        execute_operation(&mut session, op, kind, &table, &dispatcher);
-                        Ok(())
-                    });
-                    // execute_operation is panic-free by construction; this is
-                    // the belt-and-braces record if that ever changes.
-                    if let Err(err) = executed {
-                        lock(&table).complete(op_id, OpOutcome::Failed(err.to_string()));
-                        dispatcher.dispatch(SessionEvent::Error(op_id, err.to_string()));
-                    }
+    while let Ok(command) = rx.recv() {
+        match command {
+            SessionCommand::Op { op, kind } => {
+                let op_id = op.id;
+                let executed = run_guarded(|| {
+                    execute_operation(&mut session, op, kind, &table, &dispatcher);
+                    Ok(())
+                });
+                // execute_operation is panic-free by construction; this is
+                // the belt-and-braces record if that ever changes.
+                if let Err(err) = executed {
+                    lock(&table).complete(op_id, OpOutcome::Failed(err.to_string()));
+                    dispatcher.dispatch(SessionEvent::Error(op_id, err.to_string()));
                 }
-                SessionCommand::Shutdown => {
-                    session.close();
-                    break;
-                }
+            }
+            SessionCommand::Shutdown => {
+                session.close();
+                break;
             }
         }
-        let _ = exited.send(());
-    });
-
-    WorkerHandle::new(commands, exited_rx, join)
+    }
+    let _ = exited.send(());
 }
 
 /// Execute one operation: mark it running, run the interpreter call under a
