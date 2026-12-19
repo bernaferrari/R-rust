@@ -1301,15 +1301,31 @@ pub(super) fn as_list_value(
     }
     if is_chain {
         let result = heap.alloc(RObject::List(items));
+        let mut out = result;
+        if matches!(heap.object(v), Some(RObject::Language { .. })) {
+            let mut attr_items = Vec::new();
+            let mut cell = heap.get(v).map_or(ValueId::NIL, |slot| slot.attrib);
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, cell) {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                    let attr_name = interner.symbol_name(*name).to_owned();
+                    if attr_name != "names" {
+                        attr_items.push((attr_name, car));
+                    }
+                }
+                cell = cdr;
+            }
+            for (attr_name, attr_val) in attr_items {
+                out = copy_with_attrib(heap, interner, out, &attr_name, attr_val)?;
+            }
+        }
         if names
             .iter()
             .any(|&name| !interner.string_bytes(name).is_empty())
         {
             let names_obj = heap.alloc(RObject::String(names));
-            return copy_with_attrib(heap, interner, result, "names", names_obj)
-                .map_err(Into::into);
+            return copy_with_attrib(heap, interner, out, "names", names_obj).map_err(Into::into);
         }
-        return Ok(result);
+        return Ok(out);
     }
     // GNU's as.list.function — closures and primitives
     // read as c(formals(x), list(body(x))) per the method;

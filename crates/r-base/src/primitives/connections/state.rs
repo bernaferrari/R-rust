@@ -48,6 +48,7 @@ pub struct ConnState {
 pub(super) enum TextEncoding {
     #[default]
     Native,
+    Utf8Bom,
     Latin1,
     Utf16Le,
     Utf16Be,
@@ -57,7 +58,8 @@ pub(super) enum TextEncoding {
 impl TextEncoding {
     pub(super) fn parse(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
-            "" | "native.enc" | "utf-8" | "utf8" | "utf-8-bom" => Some(Self::Native),
+            "" | "native.enc" | "utf-8" | "utf8" => Some(Self::Native),
+            "utf-8-bom" => Some(Self::Utf8Bom),
             "latin1" | "iso-8859-1" => Some(Self::Latin1),
             "ucs-2le" | "ucs2le" | "utf-16le" | "utf16le" => Some(Self::Utf16Le),
             "ucs-2be" | "ucs2be" | "utf-16be" | "utf16be" => Some(Self::Utf16Be),

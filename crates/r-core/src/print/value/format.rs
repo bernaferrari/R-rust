@@ -4,7 +4,7 @@ use crate::intern::SymbolInterner;
 use crate::object::{NA_INTEGER, RObject};
 use crate::prim::pairlist_parts;
 
-use super::super::deparse::deparse_with_control;
+use super::super::deparse::{USESOURCE, deparse_with_control};
 use super::super::number::{
     format_complex, format_complex_scalar_with_scipen, format_real, format_real_scalar_with_scipen,
 };
@@ -64,13 +64,15 @@ fn printed_language(heap: &Heap, names: &SymbolInterner, value: ValueId) -> Stri
         .map(|n| n as usize)
         .filter(|n| (20..=500).contains(n))
         .unwrap_or(60);
+    let use_source = heap
+        .eval
+        .options
+        .iter()
+        .find(|(key, _)| key == "print.use_source")
+        .is_none_or(|_| logical_option(heap, "print.use_source"));
+    let control = PRINT_LANGUAGE | if use_source { USESOURCE } else { 0 };
     let flat = super::super::deparse::deparse_with_width_control(
-        heap,
-        names,
-        value,
-        true,
-        cutoff,
-        PRINT_LANGUAGE,
+        heap, names, value, true, cutoff, control,
     );
     if !flat.contains("{  ") {
         return flat;

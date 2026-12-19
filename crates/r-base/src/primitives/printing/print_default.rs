@@ -106,6 +106,7 @@ pub fn print_default_render(
     max_print: Option<usize>,
     width_override: Option<usize>,
     class_blind: bool,
+    use_source: bool,
 ) {
     let old_digits = heap
         .eval
@@ -141,9 +142,12 @@ pub fn print_default_render(
     };
     let blind_value = heap.alloc(RObject::Logical(vec![if class_blind { 1 } else { 0 }]));
     let old_class_blind = install_print_option(heap, "print.class_blind", blind_value);
+    let source_value = heap.alloc(RObject::Logical(vec![if use_source { 1 } else { 0 }]));
+    let old_use_source = install_print_option(heap, "print.use_source", source_value);
     let text = r_core::print::format_value_with_array_options(
         heap, interner, source, quote, right, print_gap,
     );
+    restore_print_option(heap, "print.use_source", old_use_source);
     restore_print_option(heap, "print.class_blind", old_class_blind);
     if let Some(old) = old_width {
         restore_print_option(heap, "width", old);
@@ -493,6 +497,7 @@ pub fn print_default_internal_primitive(
             max: max_print,
             width: width_override,
             class_blind: true,
+            use_source,
             root_source_text,
             forward_args,
         },

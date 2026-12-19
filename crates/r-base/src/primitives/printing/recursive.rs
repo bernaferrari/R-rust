@@ -9,6 +9,7 @@ pub(super) struct PrintSettings {
     pub max: Option<usize>,
     pub width: Option<usize>,
     pub class_blind: bool,
+    pub use_source: bool,
     /// Source text selected by print.default's useSource control for the
     /// root closure, kept separate because the scalar formatter has no
     /// useSource parameter.
@@ -32,6 +33,7 @@ impl PrintSettings {
             self.max,
             self.width,
             self.class_blind,
+            self.use_source,
         )
     }
 }
@@ -274,8 +276,16 @@ fn render_node(
                 display = copy_with_attrib(heap, names, display, name, ValueId::NIL)?;
             }
         }
-        if !nested && let Some(source_text) = &settings.root_source_text {
-            heap.emit(source_text);
+        let source_text = if !nested {
+            settings.root_source_text.clone()
+        } else if settings.use_source && matches!(heap.object(value), Some(RObject::Closure { .. }))
+        {
+            r_core::print::closure_source_text(heap, names, value)
+        } else {
+            None
+        };
+        if let Some(source_text) = source_text {
+            heap.emit(&source_text);
             heap.emit("\n");
             if let Some(line) = r_core::print::closure_bytecode_line(heap, value) {
                 heap.emit(&line);

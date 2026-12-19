@@ -924,8 +924,13 @@ fn echo_saved_span(
     let Some(src) = get_attrib(heap, interner, srcref, "srcfile") else {
         return false;
     };
-    let Some(binding) = r_core::env::lookup_in_frame(heap, src, interner.intern_symbol("lines"))
-    else {
+    let lines_sym = interner.intern_symbol("lines");
+    let binding = r_core::env::lookup_in_frame(heap, src, lines_sym).or_else(|| {
+        let original =
+            r_core::env::lookup_in_frame(heap, src, interner.intern_symbol("original"))?.value;
+        r_core::env::lookup_in_frame(heap, original, lines_sym)
+    });
+    let Some(binding) = binding else {
         return false;
     };
     let Some(RObject::String(lines)) = heap.object(binding.value) else {
@@ -1209,7 +1214,15 @@ pub fn source_primitive(
                 echo_deparsed_expression(heap, interner, expr, &config);
             }
             ran_any = true;
-            last = eval(heap, interner, expr, target_env)?;
+            let prev_srcref = heap.eval.current_srcref;
+            if let Some(&srcref) = refs.get(index)
+                && srcref != ValueId::NIL
+            {
+                heap.eval.current_srcref = srcref;
+            }
+            let eval_res = eval(heap, interner, expr, target_env);
+            heap.eval.current_srcref = prev_srcref;
+            last = eval_res?;
             if let Ok(forced) = force_if_promise(heap, interner, last) {
                 last = forced;
             }

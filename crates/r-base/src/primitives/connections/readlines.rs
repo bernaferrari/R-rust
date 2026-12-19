@@ -1,4 +1,5 @@
 use super::file_open::check_file_target;
+use super::state::TextEncoding;
 use super::*;
 
 /// `readLines(con)`: the file's lines as a character vector, trailing
@@ -89,6 +90,8 @@ pub fn readlines_primitive(
         r_core::intern::EncMark::Unknown
     };
     let skip_nul = flag(slots[5], false, "invalid 'skipNul' argument")?;
+    let conn_text_encoding =
+        with_conn(heap, con_arg, |state| state.text_encoding).unwrap_or_default();
     let description = with_conn(heap, con_arg, |state| state.description.clone())
         .or_else(|| string_operand(heap, interner, con_arg));
     let content: Vec<u8> = if connection_index(heap, con_arg) == Some(0) {
@@ -223,14 +226,16 @@ pub fn readlines_primitive(
         };
         // GNU do_readLines tests the first returned record of each call
         // after skipNul filtering, even when the connection is midstream.
-        let line_bytes =
-            if index == 0 && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8 {
-                line_bytes
-                    .strip_prefix(&[0xEF, 0xBB, 0xBF])
-                    .unwrap_or(line_bytes)
-            } else {
-                line_bytes
-            };
+        let line_bytes = if index == 0
+            && (conn_text_encoding == TextEncoding::Utf8Bom
+                || heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8)
+        {
+            line_bytes
+                .strip_prefix(&[0xEF, 0xBB, 0xBF])
+                .unwrap_or(line_bytes)
+        } else {
+            line_bytes
+        };
         lines.push(interner.intern_bytes_marked(line_bytes, enc_mark));
     }
     if warn_incomplete && incomplete {

@@ -30,6 +30,9 @@ nls <- function(formula, data, start, control = list(), trace = FALSE,
         }
     }
     theta <- names(start)
+    if (!length(theta) ||
+        (!missing(data) && is.list(data) && !length(setdiff(theta, names(data)))))
+        stop("no parameters to fit")
     vals <- as.numeric(unlist(start))
     names(vals) <- theta
     for (i in seq_along(theta)) assign(theta[i], vals[i], envir = env)

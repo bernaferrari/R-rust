@@ -12,6 +12,7 @@ mod sourceable;
 #[cfg(test)]
 mod tests;
 
+pub use base::closure_source_text;
 pub use core::{
     deparse, deparse_with_backtick, deparse_with_control, deparse_with_width,
     deparse_with_width_control, try_deparse_with_control, try_deparse_with_width_control,

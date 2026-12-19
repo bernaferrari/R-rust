@@ -169,11 +169,20 @@ pub(in crate::primitives) fn sys_context_builtin(
         });
     }
     let ctx = &contexts[n as usize - 1];
-    Ok(match id {
-        SYS_FRAME => ctx.frame,
-        SYS_CALL => ctx.call,
-        _ => ctx.closure,
-    })
+    let (frame, call, srcref, closure) = (ctx.frame, ctx.call, ctx.srcref, ctx.closure);
+    match id {
+        SYS_FRAME => Ok(frame),
+        SYS_CALL => {
+            if srcref != ValueId::NIL && call != ValueId::NIL {
+                Ok(r_core::prim::copy_with_attrib(
+                    heap, interner, call, "srcref", srcref,
+                )?)
+            } else {
+                Ok(call)
+            }
+        }
+        _ => Ok(closure),
+    }
 }
 
 pub(in crate::primitives) fn parent_frame_builtin(

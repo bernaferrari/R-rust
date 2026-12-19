@@ -319,7 +319,11 @@ pub fn force_if_promise(
             ValueId::NIL,
         )?;
     }
-    let result = if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
+    let result = if expr == ValueId::MISSING
+        || matches!(heap.object(expr), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+    {
+        Err(unnamed_missing_argument(heap, interner, env_id))
+    } else if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
         crate::eval::jit::eval_bytecode(heap, interner, expr, env_id)
     } else {
         eval(heap, interner, expr, env_id)

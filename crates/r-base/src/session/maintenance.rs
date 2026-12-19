@@ -414,7 +414,10 @@ impl Session {
                 value,
                 true,
                 60,
-                r_core::print::KEEPINTEGER | r_core::print::KEEPNA | r_core::print::NICE_NAMES,
+                r_core::print::KEEPINTEGER
+                    | r_core::print::KEEPNA
+                    | r_core::print::NICE_NAMES
+                    | r_core::print::USESOURCE,
             );
             self.heap.emit(&text);
             self.heap.emit("\n");

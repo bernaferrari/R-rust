@@ -456,7 +456,7 @@ pub(super) fn deparse_base(
     }
 }
 
-fn closure_source_text(heap: &Heap, interner: &SymbolInterner, fun: ValueId) -> Option<String> {
+pub fn closure_source_text(heap: &Heap, interner: &SymbolInterner, fun: ValueId) -> Option<String> {
     let reference = crate::attrib::get_attrib_public(heap, interner, fun, "srcref")?;
     let file = crate::attrib::get_attrib_public(heap, interner, reference, "srcfile")?;
     let Some(RObject::Integer(span)) = heap.object(reference) else {

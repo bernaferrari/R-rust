@@ -1,4 +1,5 @@
 //! The bounded lookahead used by utils::read.table (GNU R utils/src/io.c).
+use super::state::TextEncoding;
 use super::*;
 
 struct Header {
@@ -108,7 +109,7 @@ pub(in crate::primitives) fn read(
     let outcome = (|| -> EvalResult {
         let mut result = Vec::new();
         while result.len() < n {
-            let (record, terminated, description, binary) = {
+            let (record, terminated, description, binary, strip_bom) = {
                 let mut state = cell
                     .0
                     .try_borrow_mut()
@@ -122,7 +123,18 @@ pub(in crate::primitives) fn read(
                 };
                 let end = state.input_len(heap)?;
                 state.finish_text_read(start, end);
-                (line, terminated, state.description.clone(), state.binary())
+                (
+                    line,
+                    terminated,
+                    state.description.clone(),
+                    state.binary(),
+                    start == 0 && state.text_encoding == TextEncoding::Utf8Bom,
+                )
+            };
+            let record = if strip_bom {
+                record.strip_prefix('\u{feff}').unwrap_or(&record)
+            } else {
+                &record
             };
             let blank = record.is_empty()
                 || record.chars().next() == header.comment
@@ -140,7 +152,7 @@ pub(in crate::primitives) fn read(
                     )?;
                     first
                 } else {
-                    &record
+                    record
                 };
                 heap.check_allocation(result.len() + 1, std::mem::size_of::<usize>())?;
                 result.push(interner.intern_string(text));

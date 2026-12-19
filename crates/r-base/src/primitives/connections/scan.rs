@@ -254,6 +254,7 @@ struct Input<'a> {
     bytes: &'a [u8],
     latin1: bool,
     skip_nul: bool,
+    saw_nul: bool,
     // Borrow the pushed lines in stack order. Peeking clones only cursors.
     pushed: &'a [String],
     offset: usize,
@@ -303,10 +304,11 @@ impl Iterator for Input<'_> {
         if let Some(c) = self.pending.next() {
             return Some(c);
         }
-        if self.skip_nul {
-            while let Some(rest) = self.bytes.strip_prefix(&[0]) {
-                self.bytes = rest;
+        while let Some(rest) = self.bytes.strip_prefix(&[0]) {
+            if !self.skip_nul {
+                self.saw_nul = true;
             }
+            self.bytes = rest;
         }
         let (&first, rest) = self.bytes.split_first()?;
         if first == b'\r' {
@@ -355,6 +357,8 @@ fn with_source(
         "" | "native.enc" | "utf-8" | "utf8" | "utf-8-bom" => false,
         _ => return Err(EvalError::TypeError("invalid connection").into()),
     };
+    let strip_bom = encoding.eq_ignore_ascii_case("utf-8-bom")
+        || (!latin1 && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8);
     let skip_nul = bound[21].is_some_and(|id| logical_scalar(heap, id));
     let consume = |heap: &Heap,
                    interner: &mut SymbolInterner,
@@ -388,6 +392,7 @@ fn with_source(
             bytes: &rest[..len],
             latin1,
             skip_nul,
+            saw_nul: false,
             pushed: &pushed[first..],
             offset: 0,
             pending: prefix
@@ -397,7 +402,7 @@ fn with_source(
                 .into_iter(),
             lookahead: false,
         };
-        if at_start && start + skipped == 0 && !latin1 {
+        if at_start && start + skipped == 0 && strip_bom {
             input.bytes = input
                 .bytes
                 .strip_prefix(b"\xef\xbb\xbf")
@@ -594,6 +599,7 @@ pub fn scan_primitive(
     let quiet = flag(13, false);
     let multiline = flag(15, true);
     let mut row = 0usize;
+    let mut saw_nul = false;
     with_source(
         heap,
         interner,
@@ -652,9 +658,13 @@ pub fn scan_primitive(
                     }
                 }
             }
+            saw_nul = chars.saw_nul;
             Ok(())
         },
     )?;
+    if saw_nul {
+        signal_warning(heap, interner, "embedded nul(s) found in input", caller_env)?;
+    }
     if !quiet {
         let noun = if records { "record" } else { "item" };
         let plural = if row == 1 { "" } else { "s" };

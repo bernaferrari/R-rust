@@ -29,9 +29,17 @@ pub fn make_names_primitive(
         let Some(RObject::String(inputs)) = heap.object(operands[0]) else {
             return Err(EvalError::TypeError("non-character names").into());
         };
-        let text = interner.string_text(inputs[i]);
-        heap.check_allocation(text.len().saturating_add(2), 1)?;
-        let name = make_one_name_allow(text, allow != 0);
+        let id = inputs[i];
+        let bytes = interner.string_bytes(id);
+        heap.check_allocation(bytes.len().saturating_add(2), 1)?;
+        let name = if heap.io.native_encoding != r_core::locale::NativeEncoding::Utf8
+            && interner.enc_mark(id) != r_core::intern::EncMark::Utf8
+        {
+            make_one_name_bytes(bytes, allow != 0)
+        } else {
+            let text = interner.string_text(id);
+            make_one_name_allow(text, allow != 0)
+        };
         out.push(interner.intern_owned_text(heap, name)?);
     }
     drop(reservation);
@@ -60,6 +68,55 @@ pub fn make_names_texts(originals: &[String], unique: bool, allow_underscore: bo
         }
     }
     transformed
+}
+
+fn make_one_name_bytes(input: &[u8], allow_underscore: bool) -> String {
+    let input = if input == b"\0NA" {
+        b"NA".as_slice()
+    } else {
+        input
+    };
+    let prefix = match input.first().copied() {
+        Some(b'.') => input.get(1).is_some_and(u8::is_ascii_digit),
+        Some(first) => !first.is_ascii_alphabetic(),
+        None => true,
+    };
+    let mut name = String::with_capacity(input.len().saturating_add(2));
+    if prefix {
+        name.push('X');
+    }
+    for &b in input {
+        if b.is_ascii_alphanumeric() || b == b'.' || (b == b'_' && allow_underscore) {
+            name.push(b as char);
+        } else {
+            name.push('.');
+        }
+    }
+    const RESERVED: &[&str] = &[
+        "if",
+        "else",
+        "repeat",
+        "while",
+        "function",
+        "for",
+        "in",
+        "next",
+        "break",
+        "TRUE",
+        "FALSE",
+        "NULL",
+        "Inf",
+        "NaN",
+        "NA",
+        "NA_integer_",
+        "NA_real_",
+        "NA_complex_",
+        "NA_character_",
+    ];
+    if RESERVED.contains(&name.as_str()) {
+        name.push('.');
+    }
+    name
 }
 
 pub fn make_one_name(input: &str) -> String {

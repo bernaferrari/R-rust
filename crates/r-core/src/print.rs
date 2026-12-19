@@ -13,8 +13,8 @@ mod value;
 
 pub use deparse::{
     DEFAULT_DEPARSE_OPTS, DELAYPROMISES, DIGITS17, HEXNUMERIC, KEEPINTEGER, KEEPNA, NICE_NAMES,
-    QUOTEEXPRESSIONS, S_COMPAT, SHOWATTRIBUTES, USESOURCE, WARNINCOMPLETE, deparse,
-    deparse_is_sourceable, deparse_name, deparse_with_backtick, deparse_with_control,
+    QUOTEEXPRESSIONS, S_COMPAT, SHOWATTRIBUTES, USESOURCE, WARNINCOMPLETE, closure_source_text,
+    deparse, deparse_is_sourceable, deparse_name, deparse_with_backtick, deparse_with_control,
     deparse_with_width, deparse_with_width_control, try_deparse_with_control,
     try_deparse_with_width_control,
 };

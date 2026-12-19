@@ -225,7 +225,36 @@ pub fn subset_impl(
         Excluding(Vec<usize>),
     }
     if let Some(positions) = coordinate_positions(heap, interner, source, index)? {
-        return extract_elements(heap, interner, source, &positions).map_err(RSignal::from);
+        let extracted =
+            extract_elements(heap, interner, source, &positions).map_err(RSignal::from)?;
+        // GNU's coordinate extraction on a 1D array carries dimnames[[1]]
+        // onto the extracted vector (reg-tests-2.R:1624, PR#937).
+        if let Some(dim) = get_attrib(heap, interner, source, "dim")
+            && dim_vector_usize(heap, dim).len() == 1
+            && let Some(dimnames) = get_attrib(heap, interner, source, "dimnames")
+            && let Some(names_id) = dimnames_vector_parts(heap, dimnames)
+                .first()
+                .copied()
+                .filter(|part| *part != ValueId::NIL)
+            && let Some(RObject::String(source_names)) = heap.object(names_id).cloned()
+            && !source_names.is_empty()
+        {
+            let na_text = interner.intern_string("\0NA");
+            let selected: Vec<r_core::intern::InternedStr> = positions
+                .iter()
+                .map(|p| {
+                    if *p == usize::MAX || *p >= source_names.len() {
+                        na_text
+                    } else {
+                        source_names[*p]
+                    }
+                })
+                .collect();
+            let names_vec = heap.alloc(RObject::String(selected));
+            return copy_with_attrib(heap, interner, extracted, "names", names_vec)
+                .map_err(RSignal::from);
+        }
+        return Ok(extracted);
     }
     // GNU's `[.data.frame` matrix escape exactly — a matrix single index
     // never selects columns but coerces the frame through as.matrix and
@@ -566,7 +595,30 @@ pub fn subset_impl(
             .collect(),
     };
 
-    let extracted = extract_elements(heap, interner, source, &positions).map_err(RSignal::from)?;
+    let mut extracted =
+        extract_elements(heap, interner, source, &positions).map_err(RSignal::from)?;
+    // GNU's ExtractSubset transfers `srcref` alongside list/expression subsets
+    // (needed by `withAutoprint({ ... })`, PR#18572).
+    if matches!(
+        heap.object(source),
+        Some(RObject::List(_) | RObject::Expression(_))
+    ) && let Some(srcref_id) = get_attrib(heap, interner, source, "srcref")
+        && let Some(RObject::List(srcrefs)) = heap.object(srcref_id).cloned()
+    {
+        let selected_srcrefs: Vec<ValueId> = positions
+            .iter()
+            .map(|p| {
+                if *p == usize::MAX {
+                    ValueId::NIL
+                } else {
+                    srcrefs.get(*p).copied().unwrap_or(ValueId::NIL)
+                }
+            })
+            .collect();
+        let srcref_vec = heap.alloc(RObject::List(selected_srcrefs));
+        extracted = copy_with_attrib(heap, interner, extracted, "srcref", srcref_vec)
+            .map_err(RSignal::from)?;
+    }
     // GNU fidelity: `[` carries the names of selected elements across —
     // positional and named subsetting alike. One-dimensional arrays read
     // their sole dimnames margin as the vector names exactly as VectorSubset

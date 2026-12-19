@@ -424,6 +424,7 @@ pub(crate) fn print_builtin(
             max: max_print,
             width: width_override,
             class_blind: false,
+            use_source: true,
             root_source_text: None,
             forward_args: ValueId::NIL,
         },
@@ -486,7 +487,7 @@ pub(in crate::primitives) fn prmatrix(
     let dn = heap.alloc(RObject::List(labels.to_vec()));
     let display = copy_with_attrib(heap, names, source, "dimnames", dn)?;
     print_default_render(
-        heap, names, display, None, quote, right, 1, na, None, None, true,
+        heap, names, display, None, quote, right, 1, na, None, None, true, true,
     );
     heap.eval.visible = false;
     Ok(source)
