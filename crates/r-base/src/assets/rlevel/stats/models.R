@@ -129,7 +129,9 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
                 if (!matchVar(var1[[i]], var2[[i]])) return(FALSE)
             return(TRUE)
         }
-        if (is.numeric(var1) && is.numeric(var2) && length(var1) == 1L && length(var2) == 1L) {
+        if ((is.numeric(var1) || is.logical(var1)) &&
+            (is.numeric(var2) || is.logical(var2)) &&
+            length(var1) == 1L && length(var2) == 1L) {
             if (is.na(var1) || is.na(var2)) return(is.na(var1) && is.na(var2))
             return(var1 == var2)
         }

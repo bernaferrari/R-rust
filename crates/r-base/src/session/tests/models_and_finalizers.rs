@@ -493,6 +493,11 @@ ar_err <- tryCatch(arima(presidents, order = c(2, 0, 1), seasonal = c(1, 0)),
                    error = conditionMessage)
 stopifnot(grepl("'seasonal'", ar_err, fixed = TRUE))
 stopifnot(grepl("must be a non-negative numeric vector", ar_err, fixed = TRUE))
+## PR#15275: terms.formula() matches logical and numeric literals (FALSE/0L/0, NA/NA_integer_/NA_real_).
+stopifnot(identical(
+    attr(terms(~x + f(FALSE) + f(0L) + f(0) + g(NA) + g(NA_integer_) + g(NA_real_)), "variables"),
+    quote(list(x, f(FALSE), g(NA)))
+))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2
