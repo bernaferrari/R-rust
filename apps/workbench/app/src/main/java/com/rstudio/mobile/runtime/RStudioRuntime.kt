@@ -1499,9 +1499,10 @@ weather <- data.frame(day, temp)
 mean(temp)
 
 # Daily trend
-blue <- "#1664CE"
-plot(day, temp, pch = 19, col = blue)
-lines(day, temp, lwd = 3, col = blue)
+ink <- "#594ACB"
+plot(day, temp, col = ink,
+     pch = 19, cex = 2)
+lines(day, temp, lwd = 5, col = ink)
 """
 
 private const val R_BANNER = "R session ready."

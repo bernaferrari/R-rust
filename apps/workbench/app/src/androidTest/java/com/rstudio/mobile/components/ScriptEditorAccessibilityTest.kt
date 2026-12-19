@@ -38,6 +38,28 @@ class ScriptEditorAccessibilityTest {
 
     @OptIn(ExperimentalTestApi::class)
     @Test
+    fun completionPlacesTheCursorInsideTheCallAndSupportsUndoRedo() {
+        val edits = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                ScriptEditor("", "script.R", false, false, "Ready", { edits.add(it) }, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
+        val editor = compose.onNode(hasSetTextAction())
+        editor.performClick().performTextInput("mea")
+        compose.onNodeWithText("mean()").performClick()
+        editor.performKeyInput {
+            keyDown(Key.CtrlLeft)
+            pressKey(Key.Z)
+            pressKey(Key.Y)
+            keyUp(Key.CtrlLeft)
+        }
+        editor.performTextInput("x")
+        compose.runOnIdle { assertEquals(listOf("mea", "mean()", "mea", "mean()", "mean(x)"), edits) }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
     fun aLateModelEchoCannotReplaceNewerHardwareEdits() {
         val model = mutableStateOf("")
         val load = mutableStateOf(0)

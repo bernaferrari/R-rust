@@ -4,11 +4,20 @@ Project-first mobile R workbench built with Jetpack Compose Material 3 and the
 Rust/UniFFI R runtime.
 
 On a phone, **Run all** evaluates the current script. **Run line** evaluates
-the line at the caret and steps to the next line of code, or **Run selection** evaluates highlighted text.
+the line at the caret and steps to the next line of code. When the line opens
+a balanced multiline call or block, **Run block** includes the matching closing
+delimiter. **Run selection** always uses the highlighted text.
 The lower pane shows console output and any plot from that same evaluation.
 Tap the expand icon to open the full console or zoom and share the plot.
-Collapse the pane for more room. The on-screen keyboard adds a row of R keys
-including assignment, pipe, and paired delimiters.
+Drag the output header to resize the panes or collapse it for more room.
+Screen readers can adjust the output height using its range control. The on-screen keyboard adds a row of R keys
+including assignment, pipe, and paired delimiters. Type two or more letters
+to see completions from the help index and the active environment. Tap a name
+or press Tab. Function completions place the cursor inside the parentheses.
+
+Undo and redo are available above the keyboard and through Ctrl+Z and Ctrl+Y.
+The last eight open tabs keep bounded edit histories in memory. Draft recovery
+restores the script text after the app closes.
 
 Open **Inspect → Environment** to browse objects. Opening a data frame takes
 you to its table. Use **Files** to open a folder, import a table or return to
@@ -36,26 +45,20 @@ browser target behind the same `RSessionBackend` boundary.
 ✅ Dark/Light theme support
 ✅ Touch optimized interactions
 
-## Project Structure
+## Project structure
 
-```
-app/src/main/java/com/rstudio/mobile/
-├── MainActivity.kt          # Entry point
-├── ui/
-│   ├── RStudioApp.kt        # Adaptive workbench shell
-│   └── Theme.kt             # Material 3 theme
-├── components/
-│   ├── ScriptEditor.kt      # R code editor
-│   ├── ConsoleView.kt       # Console output
-│   ├── PlotView.kt          # Plot renderer with zoom
-│   ├── EnvironmentBrowser.kt
-│   ├── FileBrowser.kt       # SAF-backed project files
-│   ├── PackageBrowser.kt
-│   └── HelpViewer.kt
-└── util/
-    ├── RSyntaxHighlighter.kt
-    └── AnsiParser.kt
-```
+Start UI changes in [workbenchUi/src/commonMain](workbenchUi/src/commonMain).
+This Compose Multiplatform library builds for Android and JVM. It owns the
+Material Expressive theme, pane layout, navigation, editor, console, plots,
+table, environment, files, help, and their UI models. Its editor and layout
+tests live in [commonTest](workbenchUi/src/commonTest). The UI fonts are
+Google Sans Flex, bundled with their [OFL license](workbenchUi/src/commonMain/composeResources/files/GoogleSansFlex-OFL.txt).
+
+The [Android app](app/src/main/java/com/rstudio/mobile) connects the panes to
+the native R session and Android lifecycle, document pickers, sharing, storage,
+and system bars. Its package manager and runtime dialog use UniFFI types.
+The existing [shared](shared) module stays independent of Compose so the
+browser workbench can use the same reporting and session contracts.
 
 ## Building
 
@@ -69,7 +72,7 @@ run `scripts/generate_uniffi_bindings.sh --out-dir apps/workbench/app/generated`
 
 ```bash
 cd apps/workbench
-./gradlew :app:assembleDebug :app:testDebugUnitTest
+./gradlew :workbenchUi:jvmTest :app:assembleDebug :app:testDebugUnitTest
 ./gradlew :app:connectedDebugAndroidTest  # with an arm64 device or emulator
 
 # Verify the shared/browser Wasm target

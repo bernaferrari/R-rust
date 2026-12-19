@@ -20,11 +20,13 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,6 +74,7 @@ fun ConsoleView(
     onEvaluate: (String) -> Unit,
     onClear: () -> Unit,
     onCancel: () -> Unit,
+    header: Modifier = Modifier,
     inputFocus: FocusRequester = remember { FocusRequester() },
 ) {
     val isDarkConsole = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -122,7 +125,7 @@ fun ConsoleView(
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = header.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -153,7 +156,6 @@ fun ConsoleView(
                 )
             }
         }
-        HorizontalDivider()
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth()
@@ -194,7 +196,15 @@ fun ConsoleView(
                 }
             }
         }
-        OutlinedTextField(
+        TextField(
+            shape = MaterialTheme.shapes.large,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+            ),
+            leadingIcon = { Icon(Icons.Rounded.Terminal, null, tint = MaterialTheme.colorScheme.primary) },
             value = input,
             onValueChange = { input = it },
             modifier = Modifier

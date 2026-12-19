@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
@@ -77,7 +78,7 @@ fun FileBrowser(
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(projectName ?: stringResource(Res.string.files_title), style = MaterialTheme.typography.titleMedium)
+                Text(projectName ?: stringResource(Res.string.files_title), style = MaterialTheme.typography.titleLarge)
                 Text(
                     projectRoot ?: stringResource(Res.string.files_project_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -99,10 +100,10 @@ fun FileBrowser(
                 Text(stringResource(Res.string.files_new_folder))
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onNewScript, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = newDescription }) { Text(stringResource(Res.string.files_new)) }
-            OutlinedButton(onClick = onOpenScript, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = openDescription }) { Text(stringResource(Res.string.files_open_file)) }
-            FilledTonalButton(onClick = onImportCsv, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = importDescription }) { Text(stringResource(Res.string.files_import)) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FileAction(stringResource(Res.string.files_new), newDescription, Icons.Rounded.Add, onNewScript, primary = true)
+            FileAction(stringResource(Res.string.files_open_file), openDescription, Icons.Rounded.FileOpen, onOpenScript)
+            FileAction(stringResource(Res.string.files_import), importDescription, Icons.Rounded.TableChart, onImportCsv)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onSaveWorkspace, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(stringResource(Res.string.files_save_workspace)) }

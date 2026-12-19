@@ -36,4 +36,20 @@ class EditorExecutionTest {
         assertEquals(next, nextCodeLine(text, 2))
         assertEquals(next, nextCodeLine(text, next))
     }
+
+    @Test
+    fun runBlockRespectsNestedCallsQuotesAndComments() {
+        val block = "answer <- list(\n  x = c(1, 2), # )\n  y = ')',\n  z = df[[1]]\n)"
+        val text = block + "\n# next\nprint(answer)"
+        assertEquals(block, executionTarget(text, 4, 4))
+        assertEquals(text.indexOf("print"), nextCodeLine(text, 4, block))
+        assertEquals("answer", executionTarget(text, 0, 6))
+    }
+
+    @Test
+    fun unbalancedInputNeverSwallowsTheFollowingScript() {
+        assertEquals("x <- c(", executionTarget("x <- c(\nother <- 2", 0, 0))
+        assertEquals("x <- c(]", executionTarget("x <- c(]\nother <- 2", 0, 0))
+        assertEquals("# example (", executionTarget("# example (\nother <- 2\n)", 0, 0))
+    }
 }

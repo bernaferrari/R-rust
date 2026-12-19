@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.DataTable
@@ -54,7 +55,7 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(Icons.Default.TableRows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text(stringResource(Res.string.table_empty_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(Res.string.table_empty_title), style = MaterialTheme.typography.titleLarge)
             Text(
                 stringResource(Res.string.table_empty_hint),
                 style = MaterialTheme.typography.bodyMedium,
@@ -78,7 +79,7 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(table.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(table.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 androidx.compose.material3.TextButton(onClick = onExport) { Text(stringResource(Res.string.table_export_csv)) }
             }
             val shown = table.rows.size
@@ -91,36 +92,34 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                label = { Text(stringResource(Res.string.table_filter_label)) },
-                singleLine = true,
-            )
+            PaneSearch(query, stringResource(Res.string.table_filter_label), Modifier.fillMaxWidth().padding(top = 8.dp)) { query = it }
         }
         HorizontalDivider()
-        Column(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
-            TableRow(
-                cells = listOf(stringResource(Res.string.table_row_number_marker)) + table.columns,
-                header = true,
-                sortColumn = sortColumn,
-                ascending = ascending,
-                onCellClick = { index ->
-                    val column = index - 1
-                    if (column == sortColumn) ascending = !ascending else { sortColumn = column; ascending = true }
-                },
-            )
-            HorizontalDivider()
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(visibleRows, key = { it.index }) { (index, row) ->
-                    TableRow(cells = listOf((table.rowOffset + index + 1).toString()) + row, header = false, onCellClick = {})
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-                if (table.rowOffset + table.rows.size < table.totalRows) {
-                    item {
-                        androidx.compose.material3.TextButton(onClick = onLoadMore, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(Res.string.table_load_more))
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val cellWidth = maxOf(144.dp, (maxWidth - 72.dp) / table.columns.size.coerceAtLeast(1))
+            Column(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
+                TableRow(
+                    cells = listOf(stringResource(Res.string.table_row_number_marker)) + table.columns,
+                    cellWidth = cellWidth,
+                    header = true,
+                    sortColumn = sortColumn,
+                    ascending = ascending,
+                    onCellClick = { index ->
+                        val column = index - 1
+                        if (column == sortColumn) ascending = !ascending else { sortColumn = column; ascending = true }
+                    },
+                )
+                HorizontalDivider()
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(visibleRows, key = { it.index }) { (index, row) ->
+                        TableRow(cells = listOf((table.rowOffset + index + 1).toString()) + row, cellWidth = cellWidth, header = false, onCellClick = {})
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    if (table.rowOffset + table.rows.size < table.totalRows) {
+                        item {
+                            androidx.compose.material3.TextButton(onClick = onLoadMore, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(Res.string.table_load_more))
+                            }
                         }
                     }
                 }
@@ -132,6 +131,7 @@ fun DataTableView(table: DataTable?, onExport: () -> Unit = {}, onLoadMore: () -
 @Composable
 private fun TableRow(
     cells: List<String>,
+    cellWidth: Dp,
     header: Boolean,
     sortColumn: Int = -1,
     ascending: Boolean = true,
@@ -139,11 +139,11 @@ private fun TableRow(
 ) {
     Row(
         modifier = Modifier
-            .background(if (header) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .background(if (header) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLowest)
+            .padding(horizontal = 8.dp, vertical = if (header) 2.dp else 10.dp),
     ) {
         cells.forEachIndexed { index, cell ->
-            var cellModifier = Modifier.width(if (index == 0) 56.dp else 144.dp).padding(end = 10.dp)
+            var cellModifier = Modifier.width(if (index == 0) 56.dp else cellWidth).padding(end = 10.dp)
             if (header) {
                 if (index > 0) {
                     val selected = sortColumn == index - 1
@@ -178,8 +178,8 @@ private fun TableRow(
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = if (header) FontFamily.Default else FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = if (header) MaterialTheme.typography.labelLarge.fontFamily else FontFamily.Monospace,
                         fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
                     ),
                 )

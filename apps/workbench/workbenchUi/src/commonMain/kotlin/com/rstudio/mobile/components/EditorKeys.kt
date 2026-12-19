@@ -30,20 +30,34 @@ internal fun TextFieldValue.insertRKey(key: String): TextFieldValue {
     return TextFieldValue(text.replaceRange(start, end, inserted), TextRange(cursor))
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun EditorKeys(onInsert: (String) -> Unit, onHide: () -> Unit) {
-    HorizontalDivider()
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (key in listOf("<-", "|>", "()", "[]", "$", ",", "\"\"", "#", "{}", "~", "%in%", "::")) {
-                TextButton(
+                val emphasis = key == "<-" || key == "|>"
+                val scheme = MaterialTheme.colorScheme
+                FilledTonalButton(
                     onClick = { onInsert(key) },
                     modifier = Modifier.sizeIn(minHeight = 48.dp, minWidth = 48.dp),
+                    shapes = ButtonDefaults.shapes(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        pressedShape = androidx.compose.foundation.shape.CircleShape,
+                    ),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (emphasis) scheme.primaryContainer else scheme.surfaceContainerLowest,
+                        contentColor = if (emphasis) scheme.onPrimaryContainer else scheme.onSurface,
+                    ),
                     contentPadding = PaddingValues(horizontal = 6.dp),
                 ) { Text(key, fontFamily = FontFamily.Monospace) }
             }
         }
-        IconButton(onClick = onHide) {
+        FilledIconButton(onClick = onHide, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Outlined.KeyboardHide, stringResource(Res.string.hide_keyboard))
         }
     }

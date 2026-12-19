@@ -16,12 +16,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,7 +40,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.rstudio.workbench.resources.*
 
-private data class HelpTopic(
+internal data class HelpTopic(
     val name: String,
     val summary: String,
     val category: String,
@@ -48,7 +48,7 @@ private data class HelpTopic(
 
 private val ALL_CATEGORY = "All"
 
-private val HELP_TOPICS = listOf(
+internal val HELP_TOPICS = listOf(
     // ── base ──────────────────────────────────────────────────────
     HelpTopic("c", "Combine values into a vector or list", "base"),
     HelpTopic("length", "Get or set the length of an object", "base"),
@@ -267,7 +267,7 @@ fun HelpViewer(
                 Column(Modifier.padding(start = 4.dp)) {
                     Text(
                         "${selectedTopic!!.name}()",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.semantics { heading() },
                     )
                     Text(
@@ -332,17 +332,11 @@ fun HelpViewer(
     ) {
         Text(
             stringResource(Res.string.help_title),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.semantics { heading() },
         )
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text(stringResource(Res.string.help_search)) },
-            singleLine = true,
-        )
+        PaneSearch(query, stringResource(Res.string.help_search), Modifier.fillMaxWidth()) { query = it }
 
         Row(
             modifier = Modifier
@@ -371,7 +365,8 @@ fun HelpViewer(
         ) {
             items(filtered, key = { it.name }) { topic ->
                 val openAction = stringResource(Res.string.help_view_topic, topic.name)
-                ElevatedCard(
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClickLabel = openAction, role = Role.Button) {

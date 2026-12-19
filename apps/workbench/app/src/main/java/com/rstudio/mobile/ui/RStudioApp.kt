@@ -2,7 +2,6 @@ package com.rstudio.mobile.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
@@ -21,13 +20,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.WindowHeightSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -50,6 +49,7 @@ import com.rstudio.mobile.components.HelpViewer
 import com.rstudio.mobile.components.PackageBrowser
 import com.rstudio.mobile.components.PlotView
 import com.rstudio.mobile.components.ScriptEditor
+import com.rstudio.mobile.components.EditorSessions
 import com.rstudio.mobile.runtime.RStudioRuntime
 import com.rstudio.mobile.runtime.RStudioUiState
 
@@ -108,7 +108,9 @@ fun RStudioApp(runtime: RStudioRuntime) {
         saveWorkspace = { workspaceExporter.launch("workspace.RData") },
         loadWorkspace = { workspacePicker.launch(arrayOf("application/octet-stream", "application/x-rdata", "*/*")) },
     )
-    val expanded = calculateWindowSizeClass(activity).widthSizeClass == WindowWidthSizeClass.Expanded
+    val window = calculateWindowSizeClass(activity)
+    val expanded = window.widthSizeClass == WindowWidthSizeClass.Expanded &&
+        window.heightSizeClass != WindowHeightSizeClass.Compact
     var destination by rememberSaveable { mutableStateOf(Destination.Editor) }
     var runtimeInfoOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -116,6 +118,9 @@ fun RStudioApp(runtime: RStudioRuntime) {
     var filesSelected by rememberSaveable { mutableStateOf(false) }
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val paneState = rememberSaveableStateHolder()
+    val sessions = remember { EditorSessions() }
+    val openIds = state.documents.map { it.id }.toSet()
+    LaunchedEffect(openIds) { sessions.retain(openIds) }
     val consoleFocus = remember { FocusRequester() }
     var focusPrompt by remember { mutableStateOf(false) }
     var previousDocument by rememberSaveable { mutableStateOf(state.activeDocumentId) }
@@ -148,6 +153,7 @@ fun RStudioApp(runtime: RStudioRuntime) {
 
     Scaffold(
         modifier = Modifier.imePadding(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (!keyboardOpen || state.isRunning) WorkbenchTopBar(
                 projectName = state.projectName,
@@ -168,45 +174,44 @@ fun RStudioApp(runtime: RStudioRuntime) {
         },
     ) { padding ->
         val workspace = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()
+            .padding(horizontal = if (expanded) 14.dp else 8.dp, vertical = if (keyboardOpen) 0.dp else 4.dp)
         val inspector: @Composable () -> Unit = {
             InspectPane(state, runtime, actions.exportPlot, actions.exportData, actions.installPackage, tab) { tab = it }
         }
+        val source: @Composable () -> Unit = { EditorPane(state, runtime, actions, sessions) }
         if (expanded) {
-            Row(workspace) {
-                Column(Modifier.weight(1f)) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) { EditorPane(state, runtime, actions) }
-                    HorizontalDivider()
-                    Box(Modifier.weight(0.62f).fillMaxWidth()) { ConsolePane(state, runtime) }
+            Row(workspace, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                EditorWorkspace(Modifier.weight(1f), keyboardOpen, compact = false, source) { header, _, _ ->
+                    ConsolePane(state, runtime, modifier = header)
                 }
-                VerticalDivider()
-                Column(Modifier.width(390.dp).fillMaxHeight()) {
-                    WorkspaceModeTabs(filesSelected, onSelectFiles = { filesSelected = it })
-                    if (filesSelected) FilesPane(state, runtime, actions) else inspector()
+                WorkspacePane(Modifier.fillMaxHeight().weight(0.85f)) {
+                    Column {
+                        WorkspaceModeTabs(filesSelected, onSelectFiles = { filesSelected = it })
+                        if (filesSelected) FilesPane(state, runtime, actions) else inspector()
+                    }
                 }
             }
         } else {
-            BoxWithConstraints(workspace) {
-                val showOutput = maxHeight >= 440.dp && !keyboardOpen
+            Box(workspace) {
                 paneState.SaveableStateProvider(destination.name) {
                     when (destination) {
-                        Destination.Editor -> Column(Modifier.fillMaxSize()) {
-                            Box(Modifier.weight(1f)) { EditorPane(state, runtime, actions) }
+                        Destination.Editor -> EditorWorkspace(keyboardOpen = keyboardOpen, compact = true, source = source) { header, collapsed, toggle ->
                             EditorOutput(
-                                state.console, state.lastPlot, state.isRunning, Modifier.fillMaxWidth().weight(0.56f), visible = showOutput,
+                                state.console, state.lastPlot, state.isRunning, header, collapsed, toggle,
                                 onConsole = { destination = Destination.Console },
                                 onPrompt = { focusPrompt = true; destination = Destination.Console },
                                 onPlot = { inspect(InspectTab.Plots) },
                             )
                         }
-                        Destination.Console -> {
-                            ConsolePane(state, runtime, consoleFocus)
+                        Destination.Console -> WorkspacePane(Modifier.fillMaxSize()) {
+                            ConsolePane(state, runtime, inputFocus = consoleFocus)
                             LaunchedEffect(focusPrompt) {
                                 if (focusPrompt) consoleFocus.requestFocus()
                                 focusPrompt = false
                             }
                         }
-                        Destination.Inspect -> inspector()
-                        Destination.Files -> FilesPane(state, runtime, actions)
+                        Destination.Inspect -> WorkspacePane(Modifier.fillMaxSize(), inspector)
+                        Destination.Files -> WorkspacePane(Modifier.fillMaxSize()) { FilesPane(state, runtime, actions) }
                     }
                 }
             }
@@ -236,7 +241,7 @@ private data class WorkbenchActions(
 )
 
 @Composable
-private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: WorkbenchActions) {
+private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: WorkbenchActions, sessions: EditorSessions) {
     var closeRequest by remember { mutableStateOf<com.rstudio.mobile.runtime.EditorDocument?>(null) }
     Column(Modifier.fillMaxSize()) {
         if (state.documents.size > 1) DocumentTabs(
@@ -250,6 +255,9 @@ private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: 
         key(state.activeDocumentId, state.editorLoad) {
             ScriptEditor(
                 initialCode = state.code,
+                sessions = sessions,
+                documentId = state.activeDocumentId,
+                objects = state.environment.map { it.name },
                 fileName = state.currentFileName,
                 isDirty = state.isDirty,
                 isRunning = state.isRunning,
@@ -286,6 +294,7 @@ private fun EditorPane(state: RStudioUiState, runtime: RStudioRuntime, actions: 
 private fun ConsolePane(
     state: RStudioUiState,
     runtime: RStudioRuntime,
+    modifier: Modifier = Modifier,
     inputFocus: FocusRequester = remember { FocusRequester() },
 ) {
     ConsoleView(
@@ -299,6 +308,7 @@ private fun ConsolePane(
         onClear = runtime::clearConsole,
         onCancel = runtime::cancel,
         inputFocus = inputFocus,
+        header = modifier,
     )
 }
 

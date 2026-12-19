@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,7 +46,7 @@ fun EnvironmentBrowser(
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Column {
-                Text(stringResource(Res.string.environment_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(Res.string.environment_title), style = MaterialTheme.typography.titleLarge)
                 Text(
                     pluralStringResource(Res.plurals.environment_object_count, entries.size, entries.size),
                     style = MaterialTheme.typography.bodySmall,
@@ -54,13 +54,7 @@ fun EnvironmentBrowser(
             }
             FilledTonalButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(Res.string.environment_refresh)) }
         }
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text(stringResource(Res.string.environment_search_label)) },
-            singleLine = true,
-        )
+        PaneSearch(query, stringResource(Res.string.environment_search_label), Modifier.fillMaxWidth()) { query = it }
         if (filtered.isEmpty()) {
             Text(
                 stringResource(if (entries.isEmpty()) Res.string.environment_empty else Res.string.environment_no_matches),
@@ -72,7 +66,8 @@ fun EnvironmentBrowser(
                 items(filtered, key = { it.name }) { entry ->
                     val openLabel = stringResource(Res.string.environment_open_object, entry.name)
                     val removeLabel = stringResource(Res.string.environment_remove_object, entry.name)
-                    ElevatedCard(
+                    Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         modifier = Modifier.fillMaxWidth().clickable(
                             onClickLabel = openLabel,
                             role = Role.Button,

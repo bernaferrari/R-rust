@@ -6,8 +6,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.rstudio.workbench.resources.*
 import com.rstudio.mobile.runtime.EditorDocument
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DocumentTabs(
     documents: List<EditorDocument>,
@@ -35,7 +37,7 @@ fun DocumentTabs(
     // Recreate the row when its positions change in number, so a newly
     // selected tab never indexes the shorter list of old positions.
     key(documents.size) {
-        ScrollableTabRow(selectedTabIndex = selected, edgePadding = 4.dp) {
+        PrimaryScrollableTabRow(selectedTabIndex = selected, edgePadding = 4.dp) {
             documents.forEach { document ->
                 val saveState = stringResource(
                     if (document.isDirty) Res.string.document_unsaved_changes else Res.string.document_saved
