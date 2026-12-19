@@ -172,3 +172,59 @@ fn r46_base_corner_fixes() {
         "#,
     );
 }
+
+#[test]
+fn r47_reg_tests_1e_corner_fixes() {
+    let mut session = Session::new();
+    eval_ok(
+        &mut session,
+        r#"
+        # Attributed .OBJSXP() deparse round-trips (RConsortium/S7#524)
+        exexpr <- quote(structure(.OBJSXP(), class = "S7_object", foo = 1:2))
+        obj <- eval(exexpr)
+        stopifnot(
+            typeof(obj) == "object",
+            !isS4(obj),
+            identical(deparse(obj), format(exexpr)),
+            identical(eval(parse(text = deparse(obj))[[1]]), obj)
+        )
+
+        # Call equality uses 17-digit precision (PR#18676)
+        stopifnot(
+            quote({a}) != quote({b}),
+            quote(c(1)) != quote(c(1L)),
+            quote(c(1.234567890123456)) != quote(c(1.2345678901234567)),
+            quote(c(1.2345678901234567)) == "c(1.2345678901234567)"
+        )
+
+        # Zero-extent huge array dims do not overflow (PR#19109)
+        t30 <- 2^30
+        d <- c(rep(t30, 35), 0)
+        x <- integer()
+        dim(x) <- d
+        y <- array(integer(), dim = d)
+        stopifnot(identical(x, y), is.integer(dim(y)), length(y) == 0L)
+
+        # Matrix [[<- with negative scalar index (PR#19116)
+        m <- matrix(1:4, 2)
+        mm <- m
+        mm[[-1, 1]] <- 99L
+        stopifnot(identical(mm[, 1], c(1L, 99L)), identical(m[[-1L, 1L]], 2L))
+
+        # expression[[<- rejects list before mutating
+        ex <- expression(a)
+        err <- tryCatch(ex[[2]] <- list(), error = identity)
+        stopifnot(inherits(err, "error"), identical(ex, expression(a)))
+
+        # .TAOCP1997init is a delayed binding in baseenv()
+        stopifnot(identical(.Internal(getBindingType(as.name(".TAOCP1997init"), baseenv())), "delayed"))
+
+        # summary is a standard S3 generic (PR#18143)
+        stopifnot(isTRUE(isS3stdGeneric(summary)))
+        debugcall(summary(factor(1)))
+        stopifnot(isdebugged(summary.factor))
+        undebug(summary.factor)
+        stopifnot(!isdebugged(summary.factor))
+        "#,
+    );
+}

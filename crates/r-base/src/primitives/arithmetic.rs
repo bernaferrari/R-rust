@@ -1453,7 +1453,12 @@ fn comparison_inner(
     for operand in &mut operands {
         let spelling = match heap.object(*operand) {
             Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_owned(),
-            Some(RObject::Language { .. }) => r_core::print::deparse(heap, interner, *operand),
+            Some(RObject::Language { .. }) => r_core::print::deparse_with_control(
+                heap,
+                interner,
+                *operand,
+                r_core::print::DEFAULT_DEPARSE_OPTS | r_core::print::DIGITS17,
+            ),
             _ => continue,
         };
         if !matches!(op, EQ | NE) {

@@ -595,7 +595,7 @@ libcurlVersion <- function() .Internal(curlVersion())
     }
 }
 
-.TAOCP1997init <- function(seed) {
+.Internal(delayedAssign(".TAOCP1997init", quote(function(seed) {
     KK <- 100L
     LL <- 37L
     MM <- as.integer(2^30)
@@ -628,7 +628,7 @@ libcurlVersion <- function() .Internal(curlVersion())
     }
     rs <- c(X[(LL + 1L):KK], X[1L:LL])
     invisible(rs)
-}
+}), environment(), environment()))
 
 .__H__.cbind <- function(..., deparse.level = 1) .Defunct("base::cbind")
 .__H__.rbind <- function(..., deparse.level = 1) .Defunct("base::rbind")

@@ -442,7 +442,23 @@ pub fn array_primitive(
     }
     let dims: Vec<i32> = match heap.object(dim_arg) {
         Some(RObject::Integer(vals)) => vals.clone(),
-        Some(RObject::Real(vals)) => vals.iter().map(|&v| v as i32).collect(),
+        Some(RObject::Real(vals)) => {
+            let mut out = Vec::with_capacity(vals.len());
+            for &v in vals {
+                if v.is_nan() {
+                    out.push(r_core::object::NA_INTEGER);
+                } else if v < 0.0 {
+                    return Err(
+                        EvalError::TypeError("negative length vectors are not allowed").into(),
+                    );
+                } else if v > i32::MAX as f64 {
+                    return Err(EvalError::TypeError("'dim' specifies too large an array").into());
+                } else {
+                    out.push(v as i32);
+                }
+            }
+            out
+        }
         None | Some(RObject::Nil) => Vec::new(),
         _ => vec![1],
     };
@@ -452,15 +468,28 @@ pub fn array_primitive(
     if dims.is_empty() {
         return Err(EvalError::TypeError("'dim' cannot be of length 0").into());
     }
-    let mut total = 1usize;
+    let mut has_zero = false;
     for &d in &dims {
+        if d == r_core::object::NA_INTEGER {
+            return Err(EvalError::TypeError("the dims contain missing values").into());
+        }
         if d < 0 {
             return Err(EvalError::TypeError("negative length vectors are not allowed").into());
         }
-        total = total
-            .checked_mul(d as usize)
-            .ok_or(EvalError::TypeError("'dim' specifies too large an array"))?;
+        if d == 0 {
+            has_zero = true;
+        }
     }
+    let total = if has_zero {
+        0usize
+    } else {
+        dims.iter()
+            .try_fold(1u64, |acc, &d| {
+                acc.checked_mul(d as u64).filter(|&n| n <= (1u64 << 52))
+            })
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(EvalError::TypeError("'dim' specifies too large an array"))?
+    };
     let n = heap.alloc(RObject::Real(vec![total as f64]));
     let rep_args = promise_args(heap, &[data_arg, n], caller_env);
     let value = rep_len_primitive(heap, interner, rep_args, caller_env)?;

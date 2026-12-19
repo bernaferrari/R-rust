@@ -2397,7 +2397,7 @@ identity <- function(x) x
 dontCheck <- identity
 cbind <- function(..., deparse.level = 1) .Internal(cbind(deparse.level, ...))
 rbind <- function(..., deparse.level = 1) .Internal(rbind(deparse.level, ...))
-summary <- function(object, ...) .Internal(summary(object, ...))
+summary <- function(object, ...) UseMethod(\"summary\")
 plot <- function(x, y, ...) if (is.object(x)) UseMethod(\"plot\") else if (missing(y)) .Internal(plot(x, ...)) else .Internal(plot(x, y, ...))
 print.AsIs <- function(x, ...) {
     cl <- oldClass(x)

@@ -1258,8 +1258,137 @@ pub fn subset2_assign_primitive(
         for (k, &dim_len) in dims.iter().enumerate() {
             let sub = force_if_promise(heap, interner, operands[1 + k])?;
             let pos0 = match heap.object(sub) {
-                Some(RObject::Integer(v)) if v.len() == 1 && v[0] >= 1 => (v[0] - 1) as usize,
-                Some(RObject::Real(v)) if v.len() == 1 && v[0] >= 1.0 => (v[0] as usize) - 1,
+                Some(RObject::Integer(v)) => {
+                    if v.is_empty() {
+                        return Err(EvalError::Condition(
+                            "attempt to select less than one element in get1index".to_string(),
+                        )
+                        .into());
+                    }
+                    if v.len() > 1 {
+                        return Err(EvalError::Condition(
+                            "attempt to select more than one element in get1index".to_string(),
+                        )
+                        .into());
+                    }
+                    let idx = v[0];
+                    if idx == r_core::object::NA_INTEGER {
+                        return Err(EvalError::Condition(
+                            "[[ ]] subscript out of bounds".to_string(),
+                        )
+                        .into());
+                    }
+                    if idx == 0 {
+                        return Err(EvalError::Condition(
+                            "attempt to select less than one element in get1index".to_string(),
+                        )
+                        .into());
+                    }
+                    if idx > 0 {
+                        (idx - 1) as usize
+                    } else {
+                        let excluded = idx.unsigned_abs() as usize;
+                        let remaining = if excluded <= dim_len {
+                            dim_len - 1
+                        } else {
+                            dim_len
+                        };
+                        if remaining == 0 {
+                            return Err(EvalError::Condition(
+                                "attempt to select less than one element in get1index".to_string(),
+                            )
+                            .into());
+                        }
+                        if remaining > 1 {
+                            return Err(EvalError::Condition(
+                                "attempt to select more than one element in get1index".to_string(),
+                            )
+                            .into());
+                        }
+                        // Exactly one position remains in 0..dim_len.
+                        if excluded == 1 { 1 } else { 0 }
+                    }
+                }
+                Some(RObject::Real(v)) => {
+                    if v.is_empty() {
+                        return Err(EvalError::Condition(
+                            "attempt to select less than one element in get1index".to_string(),
+                        )
+                        .into());
+                    }
+                    if v.len() > 1 {
+                        return Err(EvalError::Condition(
+                            "attempt to select more than one element in get1index".to_string(),
+                        )
+                        .into());
+                    }
+                    let x = v[0];
+                    if x.is_nan() {
+                        return Err(EvalError::Condition(
+                            "[[ ]] subscript out of bounds".to_string(),
+                        )
+                        .into());
+                    }
+                    let t = x.trunc();
+                    if t == 0.0 {
+                        return Err(EvalError::Condition(
+                            "attempt to select less than one element in get1index".to_string(),
+                        )
+                        .into());
+                    }
+                    if t > 0.0 {
+                        if t > dim_len as f64 {
+                            return Err(EvalError::Condition(
+                                "subscript out of bounds".to_string(),
+                            )
+                            .into());
+                        }
+                        (t as usize) - 1
+                    } else {
+                        let abs_t = -t;
+                        let in_range = abs_t <= dim_len as f64;
+                        let remaining = if in_range { dim_len - 1 } else { dim_len };
+                        if remaining == 0 {
+                            return Err(EvalError::Condition(
+                                "attempt to select less than one element in get1index".to_string(),
+                            )
+                            .into());
+                        }
+                        if remaining > 1 {
+                            return Err(EvalError::Condition(
+                                "attempt to select more than one element in get1index".to_string(),
+                            )
+                            .into());
+                        }
+                        if abs_t == 1.0 { 1 } else { 0 }
+                    }
+                }
+                Some(RObject::Logical(v)) => {
+                    if v.len() != 1 {
+                        return Err(EvalError::Condition(
+                            if v.is_empty() {
+                                "attempt to select less than one element in get1index"
+                            } else {
+                                "attempt to select more than one element in get1index"
+                            }
+                            .to_string(),
+                        )
+                        .into());
+                    }
+                    if v[0] == r_core::object::NA_INTEGER {
+                        return Err(EvalError::Condition(
+                            "[[ ]] subscript out of bounds".to_string(),
+                        )
+                        .into());
+                    }
+                    if v[0] == 0 {
+                        return Err(EvalError::Condition(
+                            "attempt to select less than one element in get1index".to_string(),
+                        )
+                        .into());
+                    }
+                    0
+                }
                 Some(RObject::String(v)) if v.len() == 1 => {
                     let wanted = interner.string_text(v[0]).to_string();
                     let margin_names = dn_parts
@@ -1474,6 +1603,24 @@ pub fn subset2_assign_primitive(
 
     if let Some(RObject::List(items) | RObject::Expression(items)) = heap.object(object) {
         let is_expression = matches!(heap.object(object), Some(RObject::Expression(_)));
+        if is_expression && !is_null_value {
+            match heap.object(value) {
+                Some(RObject::List(_)) => {
+                    return Err(EvalError::Condition(
+                        "incompatible types (from expression to list) in [[ assignment".to_string(),
+                    )
+                    .into());
+                }
+                Some(RObject::Raw(_) | RObject::Closure { .. } | RObject::Environment { .. }) => {
+                    let ty = types::type_name(heap, value);
+                    return Err(EvalError::Condition(format!(
+                        "incompatible types (from expression to {ty}) in subassignment type fix"
+                    ))
+                    .into());
+                }
+                _ => {}
+            }
+        }
         let items = items.clone();
         let empty_id = interner.intern_string("");
         let source_names = get_attrib(heap, interner, object, "names");

@@ -1712,6 +1712,7 @@ fn deparse_inner(
             | Some(RObject::Expression(_))
             | Some(RObject::Pairlist { .. })
             | Some(RObject::Closure { .. })
+            | Some(RObject::S4Object)
     );
     // S4 objects own their rendering entirely — the new() construction
     // already accounts for class and slots, so the generic attribute
