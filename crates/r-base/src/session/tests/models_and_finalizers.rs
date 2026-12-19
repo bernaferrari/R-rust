@@ -504,6 +504,10 @@ stopifnot(identical(
     attr(terms(~x + f(FALSE) + f(0L) + f(0) + g(NA) + g(NA_integer_) + g(NA_real_)), "variables"),
     quote(list(x, f(FALSE), g(NA)))
 ))
+stopifnot(identical(
+    attr(terms(~x + f(0+0i) + f(0+0i) + g(NA_complex_) + g(NA_complex_)), "variables"),
+    quote(list(x, f(0+0i), f(0+0i), g(NA_complex_), g(NA_complex_)))
+))
 ## as.data.frame() dispatches 1D and 3D+ arrays to as.data.frame.array.
 y3_arr <- array(1:40, dim = c(10, 2, 2), dimnames = list(NULL, letters[1:2], NULL))
 stopifnot(identical(names(as.data.frame(y3_arr)), c("a.1", "b.1", "a.2", "b.2")))

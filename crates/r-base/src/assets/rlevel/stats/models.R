@@ -120,8 +120,8 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
     ## numeric literals compare by value with NaN matching NA, symbols by
     ## identity, strings by content.
     matchVar <- function(var1, var2) {
-        if (identical(var1, var2)) return(TRUE)
-        if (is.null(var1) || is.null(var2)) return(FALSE)
+        if (is.complex(var1) || is.complex(var2)) return(FALSE)
+        if (is.null(var1) || is.null(var2)) return(is.null(var1) && is.null(var2))
         if ((is.pairlist(var1) || is.call(var1)) && (is.pairlist(var2) || is.call(var2))) {
             if (length(var1) != length(var2)) return(FALSE)
             if (!identical(names(var1), names(var2))) return(FALSE)
@@ -129,6 +129,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
                 if (!matchVar(var1[[i]], var2[[i]])) return(FALSE)
             return(TRUE)
         }
+        if (identical(var1, var2)) return(TRUE)
         if ((is.numeric(var1) || is.logical(var1)) &&
             (is.numeric(var2) || is.logical(var2)) &&
             length(var1) == 1L && length(var2) == 1L) {
@@ -138,7 +139,8 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
         FALSE
     }
 
-    installVar <- function(var) {
+    enc_used <- logical(0)
+    installVar <- function(var, in_encode = FALSE) {
         if (is.symbol(var)) {
             nm <- as.character(var)
             hit <- match(nm, varsym)
@@ -153,6 +155,14 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             modelError("invalid term in model formula")
         for (i in seq_along(varlist))
             if (is.na(varsym[i]) && matchVar(var, varlist[[i]])) return(i)
+        if (in_encode) {
+            for (i in seq_along(varlist)) {
+                if (is.na(varsym[i]) && !enc_used[i] && identical(var, varlist[[i]])) {
+                    enc_used[i] <<- TRUE
+                    return(i)
+                }
+            }
+        }
         idx <- length(varlist) + 1L
         varlist[[idx]] <<- var
         varsym[idx] <<- NA_character_
@@ -443,7 +453,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             if (identical(op, as.name("("))) {
                 return(encodeVars(formula[[2L]]))
             }
-            which <- installVar(formula)
+            which <- installVar(formula, in_encode = TRUE)
             term <- allocTerm()
             term[which] <- TRUE
             return(list(term))
@@ -451,6 +461,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
         modelError("invalid model formula in EncodeVars")
     }
 
+    enc_used <- logical(nvar)
     formula_terms <- encodeVars(x)
 
     ## Step 2a — variable names exactly as deparse1line arranges.
