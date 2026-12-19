@@ -83,6 +83,8 @@ pub struct RMetadata {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct EvalResult {
+    /// Present only when an interactive request drew on the host surface.
+    pub plot: Option<super::plot::PlotResult>,
     pub output: String,
     pub value: RValue,
 }
@@ -216,6 +218,7 @@ pub(crate) fn empty_value(kind: RValueKind) -> RValue {
 /// (e.g. retained async render results report `"render complete"`).
 pub(crate) fn null_eval_result(output: &str) -> EvalResult {
     EvalResult {
+        plot: None,
         output: output.to_string(),
         value: empty_value(RValueKind::Null),
     }

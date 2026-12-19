@@ -123,6 +123,7 @@ fn sync_request_times_out_and_unwinds() {
     let started = Instant::now();
     let result = session.request_with_timeout(
         |reply| OpKind::Eval {
+            canvas: None,
             code: "1 + 1".to_string(),
             reply: Some(reply),
         },

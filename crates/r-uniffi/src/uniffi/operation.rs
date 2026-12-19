@@ -78,7 +78,14 @@ impl OperationResult {
     pub(super) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + match self {
-                Self::Eval { result } => result.output.capacity() + result.value.owned_bytes(),
+                Self::Eval { result } => {
+                    result.output.capacity()
+                        + result.value.owned_bytes()
+                        + result
+                            .plot
+                            .as_ref()
+                            .map_or(0, |plot| plot.png_bytes.capacity())
+                }
                 Self::Render { result } => result.png_bytes.capacity(),
             }
     }

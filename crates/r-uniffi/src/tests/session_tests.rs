@@ -739,3 +739,27 @@ fn worker_starts_confined_and_only_uses_configured_directories() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "original");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn interactive_eval_retains_a_plot_and_typed_output_without_replaying_code() {
+    let session = RSession::new().expect("session");
+    session.eval("runs <- 0".into()).unwrap();
+    for (code, drew) in [("runs <- runs + 1; plot(1:3); runs", true), ("runs", false)] {
+        let id = session
+            .eval_interactive_async(code.into(), 320, 240)
+            .unwrap();
+        let OperationStatus::Succeeded {
+            result: OperationResult::Eval { result },
+        } = super::support::wait_for_terminal_status(&session, id)
+        else {
+            panic!("expected interactive evaluation to succeed");
+        };
+        assert_eq!(result.output, "[1] 1");
+        assert_eq!(result.value.real_scalar, Some(1.0));
+        assert_eq!(result.plot.is_some(), drew);
+        if let Some(plot) = result.plot {
+            assert_eq!((plot.width, plot.height), (320, 240));
+            assert!(plot.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+    }
+}

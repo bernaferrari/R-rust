@@ -289,6 +289,7 @@ pub(crate) enum OpKind {
     },
     Eval {
         code: String,
+        canvas: Option<(u32, u32)>,
         reply: Reply<EvalResult>,
     },
     DataFramePage {
@@ -533,7 +534,11 @@ fn execute_operation(
             });
             settle(op, result, table, dispatcher, reply, null_eval_result(""));
         }
-        OpKind::Eval { code, reply } => {
+        OpKind::Eval {
+            code,
+            canvas,
+            reply,
+        } => {
             dispatcher.dispatch(SessionEvent::Progress(
                 op.id,
                 ProgressUpdate {
@@ -542,14 +547,31 @@ fn execute_operation(
                 },
             ));
             let result = run_guarded(|| {
-                session
-                    .eval_result_cancellable(&code, &op.token)
-                    .map(|output| {
+                let evaluated = match canvas {
+                    Some((width, height)) => session
+                        .eval_with_plot_cancellable(&code, width, height, &op.token)
+                        .map(|(output, png)| {
+                            (
+                                output,
+                                png.map(|png_bytes| PlotResult {
+                                    width,
+                                    height,
+                                    png_bytes,
+                                }),
+                            )
+                        }),
+                    None => session
+                        .eval_result_cancellable(&code, &op.token)
+                        .map(|output| (output, None)),
+                };
+                evaluated
+                    .map(|(output, plot)| {
                         let mut text = output.output;
                         if text.ends_with('\n') {
                             text.pop();
                         }
                         EvalResult {
+                            plot,
                             output: text,
                             value: RValue::from(output.value),
                         }

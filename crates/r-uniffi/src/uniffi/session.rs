@@ -67,6 +67,7 @@ impl RSession {
 
     pub fn eval_result(&self, code: String) -> Result<EvalResult, RError> {
         self.request(|reply| OpKind::Eval {
+            canvas: None,
             code,
             reply: Some(reply),
         })
@@ -178,7 +179,26 @@ impl RSession {
     }
 
     pub fn eval_async(&self, code: String) -> Result<u64, RError> {
-        self.enqueue(true, || OpKind::Eval { code, reply: None })
+        self.enqueue(true, || OpKind::Eval {
+            code,
+            canvas: None,
+            reply: None,
+        })
+    }
+
+    /// Execute once and retain both the typed evaluation and any plot it produced.
+    pub fn eval_interactive_async(
+        &self,
+        code: String,
+        width: u32,
+        height: u32,
+    ) -> Result<u64, RError> {
+        validate_plot_dimensions(width, height)?;
+        self.enqueue(true, || OpKind::Eval {
+            code,
+            canvas: Some((width, height)),
+            reply: None,
+        })
     }
 
     pub fn render_async(&self, code: String, width: u32, height: u32) -> Result<u64, RError> {

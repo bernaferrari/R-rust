@@ -84,6 +84,50 @@ impl PureSession {
         width: u32,
         height: u32,
     ) -> Result<super::facade::InteractiveOutput, super::facade::RSessionError> {
+        let (full, png) = self.capture_evaluation(width, height, |session| {
+            session.begin_evaluation();
+            session.session.eval_full(code)
+        })?;
+        // The facade's interactive contract exactly: evaluation that
+        // errors after producing output or drawing returns the
+        // error-with-output shape, never a silent fold — graphics may
+        // have progressed before the error and the embedder is owed
+        // both halves. Clean output rides stdout; the error line itself
+        // belongs to the message, not the transcript.
+        match full.error {
+            Some(message) => Err(super::facade::RSessionError::EvalErrorWithOutput {
+                message,
+                output: full.stdout,
+                png,
+            }),
+            None => Ok(super::facade::InteractiveOutput {
+                output: full.output,
+                png,
+            }),
+        }
+    }
+
+    /// Capture the same host surface as interactive evaluation while retaining
+    /// the bounded typed result and cancellation of an embedded IDE session.
+    pub fn eval_with_plot_cancellable(
+        &mut self,
+        code: &str,
+        width: u32,
+        height: u32,
+        cancellation: &super::facade::HostCancellationToken,
+    ) -> Result<(super::facade::EvalOutput, Option<Vec<u8>>), super::facade::RSessionError> {
+        let (result, png) = self.capture_evaluation(width, height, |session| {
+            session.eval_result_cancellable(code, cancellation)
+        })?;
+        Ok((result?, png))
+    }
+
+    fn capture_evaluation<T>(
+        &mut self,
+        width: u32,
+        height: u32,
+        evaluate: impl FnOnce(&mut Self) -> T,
+    ) -> Result<(T, Option<Vec<u8>>), super::facade::RSessionError> {
         if width < 32 || height < 32 {
             return Err(super::facade::RSessionError::RenderError(
                 "plot width and height must be at least 32 pixels".to_string(),
@@ -105,8 +149,7 @@ impl PureSession {
             heap.graphics.clear_scene();
         }
         let before = heap.graphics.host_surface_progress();
-        self.begin_evaluation();
-        let full = self.session.eval_full(code);
+        let result = evaluate(self);
         let drew = self.session.heap.graphics.host_surface_progress() != before;
         let scene = self.session.heap.graphics.host_surface_scene();
         let png = if drew && !scene.operations().is_empty() {
@@ -119,23 +162,7 @@ impl PureSession {
         // the device after every callback — the embedder's surface
         // replacement must not strand the user's open device.
         self.end_capture(suspended);
-        // The facade's interactive contract exactly: evaluation that
-        // errors after producing output or drawing returns the
-        // error-with-output shape, never a silent fold — graphics may
-        // have progressed before the error and the embedder is owed
-        // both halves. Clean output rides stdout; the error line itself
-        // belongs to the message, not the transcript.
-        match full.error {
-            Some(message) => Err(super::facade::RSessionError::EvalErrorWithOutput {
-                message,
-                output: full.stdout,
-                png,
-            }),
-            None => Ok(super::facade::InteractiveOutput {
-                output: full.output,
-                png,
-            }),
-        }
+        Ok((result, png))
     }
 
     // Render ordinary R evaluation into owned PNG bytes — the facade's
