@@ -339,7 +339,7 @@ as.character.numeric_version <-
 function(x, ...)
     as.character(format(x))
 
-as.data.frame.numeric_version <- as.data.frame.vector
+as.data.frame.numeric_version <- .as.data.frame.vector.method("numeric_version")
 
 as.list.numeric_version <-
 function(x, ...)

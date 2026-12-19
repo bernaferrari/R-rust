@@ -1332,10 +1332,32 @@ is.na.data.frame <- function (x)
     y
 }
 
-as.data.frame.logical <- as.data.frame.integer <- as.data.frame.numeric <-
-as.data.frame.complex <- as.data.frame.raw <- as.data.frame.factor <-
-as.data.frame.ordered <- as.data.frame.Date <- as.data.frame.POSIXct <-
-as.data.frame.difftime <- as.data.frame.noquote <- as.data.frame.vector
+.as.data.frame.vector.method <- function(cls) {
+    force(cls)
+    function(x, row.names = NULL, optional = FALSE, ...,
+             nm = deparse1(substitute(x))) {
+        if (sys.nframe() <= 1L || !(identical(sys.function(-1L), as.data.frame) ||
+            (.isMethodsDispatchOn() && methods::is(sys.function(-1L), "derivedDefaultMethod") &&
+             identical(sys.function(-1L)@generic, structure("as.data.frame", package = "base"))))) {
+            .Deprecated(msg = gettextf(
+                "Direct call of '%s()' is deprecated.  Use '%s()' or '%s()' instead",
+                paste0("as.data.frame.", cls), "as.data.frame.vector", "as.data.frame"))
+        }
+        as.data.frame.vector(x, row.names = row.names, optional = optional, ..., nm = nm)
+    }
+}
+
+as.data.frame.logical <- .as.data.frame.vector.method("logical")
+as.data.frame.integer <- .as.data.frame.vector.method("integer")
+as.data.frame.numeric <- .as.data.frame.vector.method("numeric")
+as.data.frame.complex <- .as.data.frame.vector.method("complex")
+as.data.frame.raw <- .as.data.frame.vector.method("raw")
+as.data.frame.factor <- .as.data.frame.vector.method("factor")
+as.data.frame.ordered <- .as.data.frame.vector.method("ordered")
+as.data.frame.Date <- .as.data.frame.vector.method("Date")
+as.data.frame.POSIXct <- .as.data.frame.vector.method("POSIXct")
+as.data.frame.difftime <- .as.data.frame.vector.method("difftime")
+as.data.frame.noquote <- .as.data.frame.vector.method("noquote")
 
 as.data.frame.ts <- function(x, ...) {
     if (is.matrix(x))

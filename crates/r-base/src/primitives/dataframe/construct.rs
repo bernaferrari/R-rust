@@ -354,14 +354,30 @@ pub fn data_frame_primitive(
                         args.push((valid, "validRN".to_string()));
                     }
                     let arg_node = roots.protect(evaluated_pairlist(heap, interner, &args));
-                    let coerced = dispatch::s3_apply_args_named(
-                        heap,
-                        interner,
-                        method,
-                        arg_node,
-                        caller_env,
-                        Some(method_sym),
-                    )?;
+                    let adf_sym = interner.intern_symbol("as.data.frame");
+                    let adf_fn = heap
+                        .packages
+                        .base_namespace_id
+                        .or(heap.packages.base_env_id)
+                        .and_then(|base| r_core::env::lookup_in_frame(heap, base, adf_sym))
+                        .map(|b| b.value);
+                    let coerced = if let Some(adf_fn) = adf_fn {
+                        let call = heap.alloc(RObject::Language {
+                            car: adf_fn,
+                            cdr: arg_node,
+                            tag: ValueId::NIL,
+                        });
+                        eval(heap, interner, call, caller_env)?
+                    } else {
+                        dispatch::s3_apply_args_named(
+                            heap,
+                            interner,
+                            method,
+                            arg_node,
+                            caller_env,
+                            Some(method_sym),
+                        )?
+                    };
                     value = force_if_promise(heap, interner, coerced)?;
                     roots.protect(value);
                     is_frame = class_contains(heap, interner, value, "data.frame");

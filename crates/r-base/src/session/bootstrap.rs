@@ -410,6 +410,11 @@ body <- function(fun = sys.function(sys.parent())) {
         fun <- get(fun, mode = \"function\", envir = parent.frame())
     .Internal(body(fun))
 }
+as.data.frame <- function(x, row.names = NULL, optional = FALSE, ...) {
+    if (is.null(x))
+        return(as.data.frame(list()))
+    UseMethod(\"as.data.frame\")
+}
 ");
     let Some(base) = heap
         .packages

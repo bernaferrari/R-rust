@@ -1004,3 +1004,31 @@ stopifnot(identical(out, "M : <missing>"))
         .eval_script(script)
         .expect("reg-tests-1e ls.str missing argument parity");
 }
+
+#[test]
+fn reg_tests_1e_as_data_frame_closure_and_deprecation_parity() {
+    let mut session = Session::new();
+    let script = r#"
+## base::as.data.frame is a closure so setGeneric("as.data.frame") works
+stopifnot(is.function(as.data.frame), !is.primitive(as.data.frame))
+setGeneric("as.data.frame")
+f <- as.data.frame(factor(1))
+removeGeneric("as.data.frame")
+stopifnot(is.data.frame(f), is.factor(f[[1L]]))
+
+## mapply(as.data.frame, ...) must not warn
+op <- options(warn = 2)
+d2 <- mapply(as.data.frame, x = 1:3, row.names = letters[1:3])
+stopifnot(is.list(d2), identical(unlist(unname(d2)), 1:3))
+options(op)
+
+## Direct calls to as.data.frame.<cls>() emit deprecation warnings
+w <- tryCatch(as.data.frame.logical(TRUE), warning = conditionMessage)
+stopifnot(grepl("deprecated.*as\\.data\\.frame\\.vector", w))
+w2 <- tryCatch(as.data.frame.numeric_version(numeric_version("1.0")), warning = conditionMessage)
+stopifnot(grepl("deprecated.*as\\.data\\.frame\\.vector", w2))
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-1e as.data.frame closure/deprecation parity");
+}
