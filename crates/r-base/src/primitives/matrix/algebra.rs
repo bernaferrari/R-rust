@@ -196,30 +196,55 @@ fn matrix_product(
     (rows, inner, columns): (usize, usize, usize),
 ) -> Result<RObject, EvalError> {
     use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+
+    const K_BLOCK: usize = 1024;
+
+    #[derive(Clone, Copy)]
+    enum RealView<'a> {
+        Real(&'a [f64]),
+        Int(&'a [i32]),
+    }
+    impl<'a> RealView<'a> {
+        #[inline]
+        fn get(self, i: usize) -> f64 {
+            match self {
+                Self::Real(v) => v[i],
+                Self::Int(v) => {
+                    let x = v[i];
+                    if x == NA_INTEGER {
+                        f64::from_bits(NA_REAL_BITS)
+                    } else {
+                        x as f64
+                    }
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum ComplexView<'a> {
+        Complex(&'a [RComplex]),
+        Real(RealView<'a>),
+    }
+    impl<'a> ComplexView<'a> {
+        #[inline]
+        fn get(self, i: usize) -> RComplex {
+            match self {
+                Self::Complex(v) => v[i],
+                Self::Real(v) => RComplex {
+                    r: v.get(i),
+                    i: 0.0,
+                },
+            }
+        }
+    }
+
     let entries = |id| {
         heap.object(id)
             .ok_or(EvalError::TypeError("invalid matrix operand"))
     };
     let a = entries(pair[0])?;
     let b = entries(pair[1])?;
-    let real = |obj: &RObject, i| match obj {
-        RObject::Real(v) => v[i],
-        RObject::Logical(v) | RObject::Integer(v) => {
-            if v[i] == NA_INTEGER {
-                f64::from_bits(NA_REAL_BITS)
-            } else {
-                v[i] as f64
-            }
-        }
-        _ => unreachable!("validated real matrix operand"),
-    };
-    let complex = |obj: &RObject, i| match obj {
-        RObject::Complex(v) => v[i],
-        _ => RComplex {
-            r: real(obj, i),
-            i: 0.0,
-        },
-    };
     let count = rows
         .checked_mul(columns)
         .ok_or(EvalError::TypeError("allocation is too large"))?;
@@ -247,48 +272,469 @@ fn matrix_product(
     } else {
         (inner, 1)
     };
-    let mut budget = 0u16;
-    let mut step = || {
-        budget = budget.wrapping_add(1);
-        if budget == 0 {
-            heap.check_numerical_limits()?;
-        }
-        Ok::<(), EvalError>(())
-    };
     if matches!(a, RObject::Complex(_)) || matches!(b, RObject::Complex(_)) {
-        let mut out = allocate(heap, count)?;
-        for cell in 0..count {
-            step()?;
-            let left = (cell % rows) * ai;
-            let right = (cell / rows) * bj;
-            let mut sum = RComplex { r: 0., i: 0. };
-            for k in 0..inner {
-                step()?;
-                let product = arithmetic::complex_ops::multiply(
-                    complex(a, left + k * ak),
-                    complex(b, right + k * bk),
-                );
-                sum.r += product.r;
-                sum.i += product.i;
+        fn to_complex(obj: &RObject) -> ComplexView<'_> {
+            match obj {
+                RObject::Complex(v) => ComplexView::Complex(v),
+                RObject::Real(v) => ComplexView::Real(RealView::Real(v)),
+                RObject::Logical(v) | RObject::Integer(v) => ComplexView::Real(RealView::Int(v)),
+                _ => unreachable!("validated complex matrix operand"),
             }
-            out.push(sum);
         }
-        Ok(RObject::Complex(out))
-    } else {
+        let av = to_complex(a);
+        let bv = to_complex(b);
         let mut out = allocate(heap, count)?;
-        for cell in 0..count {
-            step()?;
-            let left = (cell % rows) * ai;
-            let right = (cell / rows) * bj;
-            let mut sum = 0.;
-            for k in 0..inner {
-                step()?;
-                sum = r_stats::blas_madd(real(a, left + k * ak), real(b, right + k * bk), sum);
+        for col in 0..columns {
+            let right = col * bj;
+            for row in 0..rows {
+                let left = row * ai;
+                let mut sum = RComplex { r: 0., i: 0. };
+                let mut k0 = 0;
+                while k0 < inner {
+                    heap.check_numerical_limits()?;
+                    let k1 = (k0 + K_BLOCK).min(inner);
+                    for k in k0..k1 {
+                        let product = arithmetic::complex_ops::multiply(
+                            av.get(left + k * ak),
+                            bv.get(right + k * bk),
+                        );
+                        sum.r += product.r;
+                        sum.i += product.i;
+                    }
+                    k0 = k1;
+                }
+                out.push(sum);
             }
-            out.push(sum);
         }
-        Ok(RObject::Real(out))
+        return Ok(RObject::Complex(out));
     }
+
+    if let (RObject::Real(av), RObject::Real(bv)) = (a, b) {
+        let mut out = allocate(heap, count)?;
+        out.resize(count, 0.0);
+        let symmetric =
+            pair[0] == pair[1] && rows == columns && matches!(op, CROSSPROD | TCROSSPROD);
+        let use_symmetry = symmetric && !av.iter().any(|x| x.is_nan());
+        matrix_product_real(
+            heap,
+            op,
+            av,
+            bv,
+            MatMulSpec {
+                rows,
+                inner,
+                columns,
+                symmetric: use_symmetry,
+                k_block: K_BLOCK,
+            },
+            &mut out,
+        )?;
+        return Ok(RObject::Real(out));
+    }
+
+    fn to_real(obj: &RObject) -> RealView<'_> {
+        match obj {
+            RObject::Real(v) => RealView::Real(v),
+            RObject::Logical(v) | RObject::Integer(v) => RealView::Int(v),
+            _ => unreachable!("validated real matrix operand"),
+        }
+    }
+    let av = to_real(a);
+    let bv = to_real(b);
+    let mut out = allocate(heap, count)?;
+    for col in 0..columns {
+        let right = col * bj;
+        for row in 0..rows {
+            let left = row * ai;
+            let mut sum = 0.;
+            let mut k0 = 0;
+            while k0 < inner {
+                heap.check_numerical_limits()?;
+                let k1 = (k0 + K_BLOCK).min(inner);
+                for k in k0..k1 {
+                    sum = r_stats::blas_madd(av.get(left + k * ak), bv.get(right + k * bk), sum);
+                }
+                k0 = k1;
+            }
+            out.push(sum);
+        }
+    }
+    Ok(RObject::Real(out))
+}
+
+struct MatMulSpec {
+    rows: usize,
+    inner: usize,
+    columns: usize,
+    symmetric: bool,
+    k_block: usize,
+}
+
+fn matrix_product_real(
+    heap: &Heap,
+    op: PrimitiveId,
+    a: &[f64],
+    b: &[f64],
+    spec: MatMulSpec,
+    out: &mut [f64],
+) -> Result<(), EvalError> {
+    use r_stats::blas_madd;
+    let MatMulSpec {
+        rows,
+        inner,
+        columns,
+        symmetric,
+        k_block,
+    } = spec;
+    if rows == 0 || columns == 0 {
+        return Ok(());
+    }
+    let rows4 = (rows / 4) * 4;
+    let cols4 = (columns / 4) * 4;
+
+    if op == CROSSPROD {
+        // Both operands are contiguous along `inner`. Use 4x4 register tiles
+        // keeping exact `k = 0..inner` accumulation order.
+        let mut jj = 0;
+        while jj < cols4 {
+            let b0 = &b[jj * inner..][..inner];
+            let b1 = &b[(jj + 1) * inner..][..inner];
+            let b2 = &b[(jj + 2) * inner..][..inner];
+            let b3 = &b[(jj + 3) * inner..][..inner];
+            let ii_end = if symmetric { jj + 4 } else { rows4 };
+            let mut ii = 0;
+            while ii < ii_end {
+                let a0 = &a[ii * inner..][..inner];
+                let a1 = &a[(ii + 1) * inner..][..inner];
+                let a2 = &a[(ii + 2) * inner..][..inner];
+                let a3 = &a[(ii + 3) * inner..][..inner];
+                let (mut c00, mut c10, mut c20, mut c30) = (0.0, 0.0, 0.0, 0.0);
+                let (mut c01, mut c11, mut c21, mut c31) = (0.0, 0.0, 0.0, 0.0);
+                let (mut c02, mut c12, mut c22, mut c32) = (0.0, 0.0, 0.0, 0.0);
+                let (mut c03, mut c13, mut c23, mut c33) = (0.0, 0.0, 0.0, 0.0);
+                let mut k0 = 0;
+                while k0 < inner {
+                    heap.check_numerical_limits()?;
+                    let k1 = (k0 + k_block).min(inner);
+                    let len = k1 - k0;
+                    let sa0 = &a0[k0..k1];
+                    let sa1 = &a1[k0..k1];
+                    let sa2 = &a2[k0..k1];
+                    let sa3 = &a3[k0..k1];
+                    let sb0 = &b0[k0..k1];
+                    let sb1 = &b1[k0..k1];
+                    let sb2 = &b2[k0..k1];
+                    let sb3 = &b3[k0..k1];
+                    for k in 0..len {
+                        let x0 = sa0[k];
+                        let x1 = sa1[k];
+                        let x2 = sa2[k];
+                        let x3 = sa3[k];
+                        let y0 = sb0[k];
+                        let y1 = sb1[k];
+                        let y2 = sb2[k];
+                        let y3 = sb3[k];
+                        c00 = blas_madd(x0, y0, c00);
+                        c10 = blas_madd(x1, y0, c10);
+                        c20 = blas_madd(x2, y0, c20);
+                        c30 = blas_madd(x3, y0, c30);
+                        c01 = blas_madd(x0, y1, c01);
+                        c11 = blas_madd(x1, y1, c11);
+                        c21 = blas_madd(x2, y1, c21);
+                        c31 = blas_madd(x3, y1, c31);
+                        c02 = blas_madd(x0, y2, c02);
+                        c12 = blas_madd(x1, y2, c12);
+                        c22 = blas_madd(x2, y2, c22);
+                        c32 = blas_madd(x3, y2, c32);
+                        c03 = blas_madd(x0, y3, c03);
+                        c13 = blas_madd(x1, y3, c13);
+                        c23 = blas_madd(x2, y3, c23);
+                        c33 = blas_madd(x3, y3, c33);
+                    }
+                    k0 = k1;
+                }
+                let cols = [
+                    [c00, c10, c20, c30],
+                    [c01, c11, c21, c31],
+                    [c02, c12, c22, c32],
+                    [c03, c13, c23, c33],
+                ];
+                for (dc, vals) in cols.iter().enumerate() {
+                    let base = (jj + dc) * rows + ii;
+                    out[base..base + 4].copy_from_slice(vals);
+                }
+                if symmetric && ii < jj {
+                    for dc in 0..4 {
+                        for dr in 0..4 {
+                            out[(ii + dr) * rows + (jj + dc)] = cols[dc][dr];
+                        }
+                    }
+                }
+                ii += 4;
+            }
+            if !symmetric {
+                for row in rows4..rows {
+                    let a_row = &a[row * inner..][..inner];
+                    let [mut c0, mut c1, mut c2, mut c3] = [0.0; 4];
+                    let mut k0 = 0;
+                    while k0 < inner {
+                        heap.check_numerical_limits()?;
+                        let k1 = (k0 + k_block).min(inner);
+                        let len = k1 - k0;
+                        let sa = &a_row[k0..k1];
+                        let sb0 = &b0[k0..k1];
+                        let sb1 = &b1[k0..k1];
+                        let sb2 = &b2[k0..k1];
+                        let sb3 = &b3[k0..k1];
+                        for k in 0..len {
+                            let x = sa[k];
+                            c0 = blas_madd(x, sb0[k], c0);
+                            c1 = blas_madd(x, sb1[k], c1);
+                            c2 = blas_madd(x, sb2[k], c2);
+                            c3 = blas_madd(x, sb3[k], c3);
+                        }
+                        k0 = k1;
+                    }
+                    out[jj * rows + row] = c0;
+                    out[(jj + 1) * rows + row] = c1;
+                    out[(jj + 2) * rows + row] = c2;
+                    out[(jj + 3) * rows + row] = c3;
+                }
+            }
+            jj += 4;
+        }
+        for col in cols4..columns {
+            let b_col = &b[col * inner..][..inner];
+            let row_end = if symmetric { col + 1 } else { rows };
+            for row in 0..row_end {
+                let a_row = &a[row * inner..][..inner];
+                let mut sum = 0.0;
+                let mut k0 = 0;
+                while k0 < inner {
+                    heap.check_numerical_limits()?;
+                    let k1 = (k0 + k_block).min(inner);
+                    let len = k1 - k0;
+                    let sa = &a_row[k0..k1];
+                    let sb = &b_col[k0..k1];
+                    for k in 0..len {
+                        sum = blas_madd(sa[k], sb[k], sum);
+                    }
+                    k0 = k1;
+                }
+                out[col * rows + row] = sum;
+                if symmetric && row < col {
+                    out[row * rows + col] = sum;
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    if op == MATRIX_MULT {
+        let mut jj = 0;
+        while jj < cols4 {
+            let b0 = &b[jj * inner..][..inner];
+            let b1 = &b[(jj + 1) * inner..][..inner];
+            let b2 = &b[(jj + 2) * inner..][..inner];
+            let b3 = &b[(jj + 3) * inner..][..inner];
+            let mut ii = 0;
+            while ii < rows4 {
+                let (mut c00, mut c10, mut c20, mut c30) = (0.0, 0.0, 0.0, 0.0);
+                let (mut c01, mut c11, mut c21, mut c31) = (0.0, 0.0, 0.0, 0.0);
+                let (mut c02, mut c12, mut c22, mut c32) = (0.0, 0.0, 0.0, 0.0);
+                let (mut c03, mut c13, mut c23, mut c33) = (0.0, 0.0, 0.0, 0.0);
+                let mut k0 = 0;
+                while k0 < inner {
+                    heap.check_numerical_limits()?;
+                    let k1 = (k0 + k_block).min(inner);
+                    for k in k0..k1 {
+                        let a_col = &a[k * rows + ii..k * rows + ii + 4];
+                        let x0 = a_col[0];
+                        let x1 = a_col[1];
+                        let x2 = a_col[2];
+                        let x3 = a_col[3];
+                        let y0 = b0[k];
+                        let y1 = b1[k];
+                        let y2 = b2[k];
+                        let y3 = b3[k];
+                        c00 = blas_madd(x0, y0, c00);
+                        c10 = blas_madd(x1, y0, c10);
+                        c20 = blas_madd(x2, y0, c20);
+                        c30 = blas_madd(x3, y0, c30);
+                        c01 = blas_madd(x0, y1, c01);
+                        c11 = blas_madd(x1, y1, c11);
+                        c21 = blas_madd(x2, y1, c21);
+                        c31 = blas_madd(x3, y1, c31);
+                        c02 = blas_madd(x0, y2, c02);
+                        c12 = blas_madd(x1, y2, c12);
+                        c22 = blas_madd(x2, y2, c22);
+                        c32 = blas_madd(x3, y2, c32);
+                        c03 = blas_madd(x0, y3, c03);
+                        c13 = blas_madd(x1, y3, c13);
+                        c23 = blas_madd(x2, y3, c23);
+                        c33 = blas_madd(x3, y3, c33);
+                    }
+                    k0 = k1;
+                }
+                out[jj * rows + ii..jj * rows + ii + 4].copy_from_slice(&[c00, c10, c20, c30]);
+                out[(jj + 1) * rows + ii..(jj + 1) * rows + ii + 4]
+                    .copy_from_slice(&[c01, c11, c21, c31]);
+                out[(jj + 2) * rows + ii..(jj + 2) * rows + ii + 4]
+                    .copy_from_slice(&[c02, c12, c22, c32]);
+                out[(jj + 3) * rows + ii..(jj + 3) * rows + ii + 4]
+                    .copy_from_slice(&[c03, c13, c23, c33]);
+                ii += 4;
+            }
+            for row in rows4..rows {
+                let [mut c0, mut c1, mut c2, mut c3] = [0.0; 4];
+                let mut k0 = 0;
+                while k0 < inner {
+                    heap.check_numerical_limits()?;
+                    let k1 = (k0 + k_block).min(inner);
+                    for k in k0..k1 {
+                        let x = a[k * rows + row];
+                        c0 = blas_madd(x, b0[k], c0);
+                        c1 = blas_madd(x, b1[k], c1);
+                        c2 = blas_madd(x, b2[k], c2);
+                        c3 = blas_madd(x, b3[k], c3);
+                    }
+                    k0 = k1;
+                }
+                out[jj * rows + row] = c0;
+                out[(jj + 1) * rows + row] = c1;
+                out[(jj + 2) * rows + row] = c2;
+                out[(jj + 3) * rows + row] = c3;
+            }
+            jj += 4;
+        }
+        for col in cols4..columns {
+            let b_col = &b[col * inner..][..inner];
+            for row in 0..rows {
+                let mut sum = 0.0;
+                let mut k0 = 0;
+                while k0 < inner {
+                    heap.check_numerical_limits()?;
+                    let k1 = (k0 + k_block).min(inner);
+                    for k in k0..k1 {
+                        sum = blas_madd(a[k * rows + row], b_col[k], sum);
+                    }
+                    k0 = k1;
+                }
+                out[col * rows + row] = sum;
+            }
+        }
+        return Ok(());
+    }
+
+    // TCROSSPROD: both A (rows x inner) and B (columns x inner) are contiguous
+    // along their output margins.
+    let mut jj = 0;
+    while jj < cols4 {
+        let ii_end = if symmetric { jj + 4 } else { rows4 };
+        let mut ii = 0;
+        while ii < ii_end {
+            let (mut c00, mut c10, mut c20, mut c30) = (0.0, 0.0, 0.0, 0.0);
+            let (mut c01, mut c11, mut c21, mut c31) = (0.0, 0.0, 0.0, 0.0);
+            let (mut c02, mut c12, mut c22, mut c32) = (0.0, 0.0, 0.0, 0.0);
+            let (mut c03, mut c13, mut c23, mut c33) = (0.0, 0.0, 0.0, 0.0);
+            let mut k0 = 0;
+            while k0 < inner {
+                heap.check_numerical_limits()?;
+                let k1 = (k0 + k_block).min(inner);
+                for k in k0..k1 {
+                    let a_col = &a[k * rows + ii..k * rows + ii + 4];
+                    let b_col = &b[k * columns + jj..k * columns + jj + 4];
+                    let x0 = a_col[0];
+                    let x1 = a_col[1];
+                    let x2 = a_col[2];
+                    let x3 = a_col[3];
+                    let y0 = b_col[0];
+                    let y1 = b_col[1];
+                    let y2 = b_col[2];
+                    let y3 = b_col[3];
+                    c00 = blas_madd(x0, y0, c00);
+                    c10 = blas_madd(x1, y0, c10);
+                    c20 = blas_madd(x2, y0, c20);
+                    c30 = blas_madd(x3, y0, c30);
+                    c01 = blas_madd(x0, y1, c01);
+                    c11 = blas_madd(x1, y1, c11);
+                    c21 = blas_madd(x2, y1, c21);
+                    c31 = blas_madd(x3, y1, c31);
+                    c02 = blas_madd(x0, y2, c02);
+                    c12 = blas_madd(x1, y2, c12);
+                    c22 = blas_madd(x2, y2, c22);
+                    c32 = blas_madd(x3, y2, c32);
+                    c03 = blas_madd(x0, y3, c03);
+                    c13 = blas_madd(x1, y3, c13);
+                    c23 = blas_madd(x2, y3, c23);
+                    c33 = blas_madd(x3, y3, c33);
+                }
+                k0 = k1;
+            }
+            let cols = [
+                [c00, c10, c20, c30],
+                [c01, c11, c21, c31],
+                [c02, c12, c22, c32],
+                [c03, c13, c23, c33],
+            ];
+            for (dc, vals) in cols.iter().enumerate() {
+                let base = (jj + dc) * rows + ii;
+                out[base..base + 4].copy_from_slice(vals);
+            }
+            if symmetric && ii < jj {
+                for dc in 0..4 {
+                    for dr in 0..4 {
+                        out[(ii + dr) * rows + (jj + dc)] = cols[dc][dr];
+                    }
+                }
+            }
+            ii += 4;
+        }
+        if !symmetric {
+            for row in rows4..rows {
+                let [mut c0, mut c1, mut c2, mut c3] = [0.0; 4];
+                let mut k0 = 0;
+                while k0 < inner {
+                    heap.check_numerical_limits()?;
+                    let k1 = (k0 + k_block).min(inner);
+                    for k in k0..k1 {
+                        let x = a[k * rows + row];
+                        let b_col = &b[k * columns + jj..k * columns + jj + 4];
+                        c0 = blas_madd(x, b_col[0], c0);
+                        c1 = blas_madd(x, b_col[1], c1);
+                        c2 = blas_madd(x, b_col[2], c2);
+                        c3 = blas_madd(x, b_col[3], c3);
+                    }
+                    k0 = k1;
+                }
+                out[jj * rows + row] = c0;
+                out[(jj + 1) * rows + row] = c1;
+                out[(jj + 2) * rows + row] = c2;
+                out[(jj + 3) * rows + row] = c3;
+            }
+        }
+        jj += 4;
+    }
+    for col in cols4..columns {
+        let row_end = if symmetric { col + 1 } else { rows };
+        for row in 0..row_end {
+            let mut sum = 0.0;
+            let mut k0 = 0;
+            while k0 < inner {
+                heap.check_numerical_limits()?;
+                let k1 = (k0 + k_block).min(inner);
+                for k in k0..k1 {
+                    sum = blas_madd(a[k * rows + row], b[k * columns + col], sum);
+                }
+                k0 = k1;
+            }
+            out[col * rows + row] = sum;
+            if symmetric && row < col {
+                out[row * rows + col] = sum;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn matrix_ops_primitive(

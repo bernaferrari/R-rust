@@ -8,6 +8,67 @@ pub fn extract_elements(
     source: ValueId,
     positions: &[usize],
 ) -> Result<ValueId, EvalError> {
+    if let Some(RObject::Altrep(provider)) = heap.object(source) {
+        let len = provider.len();
+        match provider.logical_type() {
+            r_core::object::AltrepLogicalType::Integer => {
+                let mut out = Vec::with_capacity(positions.len());
+                for &p in positions {
+                    if p == usize::MAX || p >= len {
+                        out.push(r_core::object::NA_INTEGER);
+                    } else {
+                        out.push(
+                            provider
+                                .elt_int(p)
+                                .ok_or(EvalError::TypeError("invalid ALTREP representation"))?,
+                        );
+                    }
+                }
+                return Ok(heap.alloc(RObject::Integer(out)));
+            }
+            r_core::object::AltrepLogicalType::Logical => {
+                let mut out = Vec::with_capacity(positions.len());
+                for &p in positions {
+                    if p == usize::MAX || p >= len {
+                        out.push(r_core::object::NA_INTEGER);
+                    } else {
+                        out.push(
+                            provider
+                                .elt_int(p)
+                                .ok_or(EvalError::TypeError("invalid ALTREP representation"))?,
+                        );
+                    }
+                }
+                return Ok(heap.alloc(RObject::Logical(out)));
+            }
+            r_core::object::AltrepLogicalType::Real => {
+                let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+                let mut out = Vec::with_capacity(positions.len());
+                for &p in positions {
+                    if p == usize::MAX || p >= len {
+                        out.push(na);
+                    } else {
+                        out.push(
+                            provider
+                                .elt_real(p)
+                                .ok_or(EvalError::TypeError("invalid ALTREP representation"))?,
+                        );
+                    }
+                }
+                return Ok(heap.alloc(RObject::Real(out)));
+            }
+            _ => {
+                let source = match materialize_operand(heap, source) {
+                    Ok(id) => id,
+                    Err(RSignal::Error(err)) => return Err(err),
+                    Err(_) => {
+                        return Err(EvalError::TypeError("invalid ALTREP representation"));
+                    }
+                };
+                return extract_elements(heap, interner, source, positions);
+            }
+        }
+    }
     macro_rules! extract {
         ($variant:ident, $na:expr) => {
             match heap.object(source) {
@@ -101,6 +162,7 @@ pub fn extract_positions(
     source: ValueId,
     positions: &[usize],
 ) -> Result<ValueId, RSignal> {
+    let source = materialize_operand(heap, source)?;
     let object = heap
         .object(source)
         .cloned()

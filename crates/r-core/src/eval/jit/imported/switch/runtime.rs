@@ -341,6 +341,11 @@ pub(super) fn resolve_switch_target(
 
 pub(super) enum ForElements {
     Integers(Vec<i32>),
+    Compact {
+        first: i32,
+        increment: i32,
+        len: usize,
+    },
     References(Vec<ValueId>),
 }
 
@@ -348,6 +353,7 @@ impl ForElements {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Integers(v) => v.len(),
+            Self::Compact { len, .. } => *len,
             Self::References(v) => v.len(),
         }
     }

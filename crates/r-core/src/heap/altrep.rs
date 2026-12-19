@@ -68,8 +68,15 @@ impl Heap {
         slot.body = body;
         // Read-only expansion preserves GNU's compact wire representation.
         // A subsequent mutable borrow drops this provenance in slot_mut.
+        let compact_sum = provider
+            .compact_integer_sequence()
+            .filter(|seq| seq.length() >= 64)
+            .map(crate::altrep::CompactSeq::sum);
         slot.compact_integer_sequence = provider.compact_integer_sequence().is_some()
             || provider.compact_real_sequence().is_some();
+        if let Some(sum) = compact_sum {
+            self.arena.sequence_sums.insert(id, sum);
+        }
         self.settle_storage();
         Ok(true)
     }

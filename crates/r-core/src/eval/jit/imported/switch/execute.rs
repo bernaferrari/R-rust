@@ -244,14 +244,25 @@ impl Block {
                     let seq = stack.pop().ok_or_else(invalid)?;
                     let seq = try_with_loop_cntxt!(force_if_promise(heap, names, seq));
                     let seq = crate::eval::factor_as_character(heap, names, seq);
-                    let elements = if let Some(RObject::Integer(values)) = heap.object(seq) {
-                        ForElements::Integers(values.clone())
-                    } else {
-                        let values =
-                            crate::eval::sequence_elements(heap, seq).inspect_err(|_| {
-                                crate::eval::set_error_call(heap, names, source);
-                            })?;
-                        ForElements::References(values)
+                    let elements = match heap.object(seq) {
+                        Some(RObject::Integer(values)) => ForElements::Integers(values.clone()),
+                        Some(RObject::Altrep(provider))
+                            if provider.compact_integer_sequence().is_some() =>
+                        {
+                            let compact = provider.compact_integer_sequence().unwrap();
+                            ForElements::Compact {
+                                first: compact.first(),
+                                increment: compact.increment(),
+                                len: compact.length(),
+                            }
+                        }
+                        _ => {
+                            let values =
+                                crate::eval::sequence_elements(heap, seq).inspect_err(|_| {
+                                    crate::eval::set_error_call(heap, names, source);
+                                })?;
+                            ForElements::References(values)
+                        }
                     };
                     assign_inner(heap, names, env, var_sym, ValueId::NIL, false)?;
                     for_stack.push(ForFrame {
@@ -276,6 +287,12 @@ impl Block {
                             let sym = frame.symbol;
                             let item = match &frame.elements {
                                 ForElements::Integers(v) => Err(v[idx]),
+                                ForElements::Compact {
+                                    first, increment, ..
+                                } => {
+                                    Err((i64::from(*first) + (idx as i64) * i64::from(*increment))
+                                        as i32)
+                                }
                                 ForElements::References(v) => Ok(v[idx]),
                             };
                             Some((sym, item))

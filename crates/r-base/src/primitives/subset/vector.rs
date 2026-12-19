@@ -461,6 +461,7 @@ pub fn subset_impl(
     let source_length = vector_length(heap, source)
         .ok_or(EvalError::TypeError("subscript requires a vector"))
         .map_err(RSignal::from)?;
+    let index = materialize_operand(heap, index)?;
     let selection = match heap.object(index) {
         Some(RObject::Nil) => Selection::Positions(Vec::new()),
         _ if index == ValueId::NIL => Selection::Positions(Vec::new()),

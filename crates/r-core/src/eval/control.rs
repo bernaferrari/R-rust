@@ -323,28 +323,49 @@ pub(super) fn run_for(
     let seq = factor_as_character(heap, interner, seq);
     enum IterationValues {
         Integers(Vec<i32>),
+        Compact { first: i32, increment: i32 },
         References(Vec<ValueId>),
     }
-    let (elements, len, _reference_roots) = if let Some(RObject::Integer(values)) = heap.object(seq)
-    {
-        (
+    let (elements, len, _reference_roots) = match heap.object(seq) {
+        Some(RObject::Integer(values)) => (
             IterationValues::Integers(values.clone()),
             values.len(),
             None,
-        )
-    } else {
-        let elements = sequence_elements(heap, seq).inspect_err(|_| {
-            // STARTFOR carries the actual loop call in its constant pool.
-            if imported.is_some() {
-                set_error_call(heap, interner, body);
+        ),
+        Some(RObject::Altrep(provider)) if provider.compact_integer_sequence().is_some() => {
+            let compact = provider.compact_integer_sequence().unwrap();
+            let len = compact.length();
+            if compact.fits_dense() && heap.check_allocation(len, size_of::<i32>()).is_ok() {
+                (
+                    IterationValues::Integers(compact.integer_values()),
+                    len,
+                    None,
+                )
+            } else {
+                (
+                    IterationValues::Compact {
+                        first: compact.first(),
+                        increment: compact.increment(),
+                    },
+                    len,
+                    None,
+                )
             }
-        })?;
-        let roots = heap.eval.eval_roots.frame();
-        for &value in &elements {
-            roots.protect(value);
         }
-        let len = elements.len();
-        (IterationValues::References(elements), len, Some(roots))
+        _ => {
+            let elements = sequence_elements(heap, seq).inspect_err(|_| {
+                // STARTFOR carries the actual loop call in its constant pool.
+                if imported.is_some() {
+                    set_error_call(heap, interner, body);
+                }
+            })?;
+            let roots = heap.eval.eval_roots.frame();
+            for &value in &elements {
+                roots.protect(value);
+            }
+            let len = elements.len();
+            (IterationValues::References(elements), len, Some(roots))
+        }
     };
     if len == 0 || imported.is_some() {
         bind(heap, interner, ValueId::NIL)?;
@@ -367,6 +388,12 @@ pub(super) fn run_for(
     for index in progress.completed..len {
         let element = match &elements {
             IterationValues::Integers(values) => heap.alloc(RObject::Integer(vec![values[index]])),
+            IterationValues::Compact {
+                first, increment, ..
+            } => {
+                let value = (i64::from(*first) + (index as i64) * i64::from(*increment)) as i32;
+                heap.alloc(RObject::Integer(vec![value]))
+            }
             IterationValues::References(values) => values[index],
         };
         bind(heap, interner, element)?;
@@ -395,6 +422,31 @@ pub fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, 
         Some(RObject::Real(values)) => values.iter().map(|v| RObject::Real(vec![*v])).collect(),
         Some(RObject::Integer(values)) => {
             values.iter().map(|v| RObject::Integer(vec![*v])).collect()
+        }
+        Some(RObject::Altrep(provider)) => {
+            if let Some(compact) = provider.compact_integer_sequence() {
+                let len = compact.length();
+                heap.check_allocation(len, size_of::<i32>())?;
+                let first = i64::from(compact.first());
+                let inc = i64::from(compact.increment());
+                (0..len)
+                    .map(|i| RObject::Integer(vec![(first + (i as i64) * inc) as i32]))
+                    .collect()
+            } else {
+                let read = crate::prim::read_operand(heap, seq)?;
+                match read.as_ref().map(|r| r.as_object()) {
+                    Some(RObject::Integer(values)) => {
+                        values.iter().map(|v| RObject::Integer(vec![*v])).collect()
+                    }
+                    Some(RObject::Logical(values)) => {
+                        values.iter().map(|v| RObject::Logical(vec![*v])).collect()
+                    }
+                    Some(RObject::Real(values)) => {
+                        values.iter().map(|v| RObject::Real(vec![*v])).collect()
+                    }
+                    _ => return Err(EvalError::TypeError("invalid for() loop sequence").into()),
+                }
+            }
         }
         Some(RObject::Logical(values)) => {
             values.iter().map(|v| RObject::Logical(vec![*v])).collect()

@@ -254,9 +254,9 @@ pub(super) fn fold_real_arithmetic(
     warnings: &mut usize,
 ) -> Vec<f64> {
     match op {
-        ADD => fold_recycled(a, b, |x, y| real_operation(x, y, x + y)),
-        SUB => fold_recycled(a, b, |x, y| real_operation(x, y, x - y)),
-        MUL => fold_recycled(a, b, |x, y| real_operation(x, y, x * y)),
+        ADD => fold_real_fast(a, b, |x, y| x + y),
+        SUB => fold_real_fast(a, b, |x, y| x - y),
+        MUL => fold_real_fast(a, b, |x, y| x * y),
         POW => fold_recycled(a, b, |x, y| {
             // R_pow returns y itself when x is zero and y is NaN.
             if x == 0. && y.is_nan() {
@@ -267,7 +267,32 @@ pub(super) fn fold_real_arithmetic(
         }),
         IDIV => fold_recycled(a, b, real_floor_division),
         MOD => fold_recycled(a, b, |x, y| real_modulus(x, y, warnings)),
-        _ => fold_recycled(a, b, |x, y| real_operation(x, y, x / y)),
+        _ => fold_real_fast(a, b, |x, y| x / y),
+    }
+}
+
+/// Compute simple IEEE arithmetic without per-element NaN branches so LLVM can
+/// vectorize the hot pass, then restore GNU NaN payloads only if any NaN appears.
+fn fold_real_fast(a: &[f64], b: &[f64], mut f: impl FnMut(f64, f64) -> f64) -> Vec<f64> {
+    let mut out = fold_recycled(a, b, &mut f);
+    if out.iter().any(|v| v.is_nan()) {
+        fixup_real_nans(a, b, &mut out);
+    }
+    out
+}
+
+#[cold]
+fn fixup_real_nans(a: &[f64], b: &[f64], out: &mut [f64]) {
+    let na_len = a.len();
+    let nb_len = b.len();
+    for (i, slot) in out.iter_mut().enumerate() {
+        if slot.is_nan() {
+            let x = if na_len == 1 { a[0] } else { a[i % na_len] };
+            let y = if nb_len == 1 { b[0] } else { b[i % nb_len] };
+            if !USE_EXTENDED || x.is_nan() || y.is_nan() {
+                *slot = arithmetic_nan(&[x, y]);
+            }
+        }
     }
 }
 

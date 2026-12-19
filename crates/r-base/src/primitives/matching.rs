@@ -1413,7 +1413,44 @@ pub(super) fn duplicated_builtin(
     }
     // Use the same atomic equality as match and unique. In particular,
     // signed zeros compare equal and NA is distinct from ordinary NaN.
+    if incomparables_value.is_none()
+        && let Some(RObject::Altrep(provider)) = heap.object(positional[0])
+        && let Some(_seq) = provider.compact_integer_sequence()
+    {
+        return if id == DUPLICATED {
+            let n = provider.len();
+            heap.check_allocation(n, size_of::<i32>())?;
+            Ok(heap.alloc(RObject::Logical(vec![0; n])))
+        } else {
+            Ok(heap.alloc(RObject::Integer(vec![0])))
+        };
+    }
     let value = roots.protect(materialize_operand(heap, positional[0])?);
+    if incomparables_value.is_none()
+        && let Some(RObject::Integer(values) | RObject::Logical(values)) = heap.object(value)
+    {
+        let n = values.len();
+        let mut seen = std::collections::HashSet::<i32>::with_capacity(n.min(4096));
+        let mut dup = if id == DUPLICATED {
+            vec![0i32; n]
+        } else {
+            Vec::new()
+        };
+        for offset in 0..n {
+            let i = if from_last { n - 1 - offset } else { offset };
+            if !seen.insert(values[i]) {
+                if id != DUPLICATED {
+                    return Ok(heap.alloc(RObject::Integer(vec![(i + 1) as i32])));
+                }
+                dup[i] = 1;
+            }
+        }
+        return Ok(heap.alloc(if id == DUPLICATED {
+            RObject::Logical(dup)
+        } else {
+            RObject::Integer(vec![0])
+        }));
+    }
     let vals = match_keys(heap, interner, value);
     // GNU unique.c coerces exclusions to the type of x before comparison.
     // In particular, logical NA must exclude NA_character_ but not "NA".

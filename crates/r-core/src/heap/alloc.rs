@@ -139,23 +139,18 @@ impl Heap {
         id
     }
 
-    /// Keep oversized integer ranges as providers. Smaller dense vectors
-    /// retain their closed-form sum for the reduction fast path.
+    /// Keep large and oversized integer ranges as lazy providers mirroring GNU
+    /// R's `compact_intseq`. Short dense vectors avoid Rc/vtable overhead.
     pub fn alloc_integer_sequence(
         &mut self,
         sequence: crate::altrep::CompactSeq,
     ) -> Result<ValueId, crate::eval::EvalError> {
-        if !sequence.fits_dense() {
-            return Ok(self.alloc(RObject::Altrep(std::rc::Rc::new(sequence))));
+        if !sequence.fits_dense() || sequence.length() >= 64 {
+            return Ok(self.alloc_body(RObject::Altrep(std::rc::Rc::new(sequence)), true));
         }
         self.check_allocation(sequence.length(), size_of::<i32>())?;
         let values = sequence.integer_values();
-        // A short vector is cheaper to fold than to track in the heap table.
-        let summary = (values.len() >= 64).then(|| sequence.sum());
         let id = self.alloc_body(RObject::Integer(values), sequence.length() > 1);
-        if let Some(sum) = summary {
-            self.arena.sequence_sums.insert(id, sum);
-        }
         Ok(id)
     }
 
@@ -174,15 +169,31 @@ impl Heap {
         let Some(slot) = self.get(source).filter(|s| s.compact_integer_sequence) else {
             return Ok(None);
         };
-        let sum = self.sequence_sum(source);
-        let values = match &slot.body {
+        let (values, sum) = match &slot.body {
             RObject::Integer(values) => {
                 self.check_allocation(values.len(), size_of::<f64>())?;
-                values.iter().map(|&v| f64::from(v)).collect()
+                (
+                    values.iter().map(|&v| f64::from(v)).collect(),
+                    self.sequence_sum(source),
+                )
             }
             RObject::Real(values) => {
                 self.check_allocation(values.len(), size_of::<f64>())?;
-                values.clone()
+                (values.clone(), self.sequence_sum(source))
+            }
+            RObject::Altrep(provider) => {
+                let Some(seq) = provider.compact_integer_sequence() else {
+                    return Ok(None);
+                };
+                if !seq.fits_dense() {
+                    return Ok(None);
+                }
+                let len = seq.length();
+                self.check_allocation(len, size_of::<f64>())?;
+                let first = f64::from(seq.first());
+                let inc = f64::from(seq.increment());
+                let values = (0..len).map(|i| first + inc * i as f64).collect();
+                (values, Some(seq.sum()))
             }
             _ => return Ok(None),
         };

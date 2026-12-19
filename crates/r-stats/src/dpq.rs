@@ -126,6 +126,7 @@ pub fn dpq_primitive(
         arg_texts.push((tag_text, text));
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        let value = r_core::prim::materialize_operand(heap, value)?;
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
                 named.push((interner.symbol_name(*name).to_string(), value));
@@ -990,26 +991,32 @@ fn bessel_vector_primitive(
         BesselKind::J | BesselKind::Y => &["x", "nu"],
     };
     let bound = bind_formals(heap, interner, args, caller_env, names)?;
-    let vec_of = |v: Option<&ValueId>| -> Vec<f64> {
+    let vec_of = |heap: &mut Heap, v: Option<&ValueId>| -> Result<Vec<f64>, RSignal> {
         match v {
-            Some(id) => match heap.object(*id) {
-                Some(RObject::Real(vals)) => vals.clone(),
-                Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals
-                    .iter()
-                    .map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 })
-                    .collect(),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
+            Some(id) => {
+                let id = r_core::prim::materialize_operand(heap, *id)?;
+                Ok(match heap.object(id) {
+                    Some(RObject::Real(vals)) => vals.clone(),
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals
+                        .iter()
+                        .map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 })
+                        .collect(),
+                    _ => Vec::new(),
+                })
+            }
+            None => Ok(Vec::new()),
         }
     };
-    let xs = vec_of(bound[0].as_ref());
-    let nus = vec_of(bound[1].as_ref());
+    let xs = vec_of(heap, bound[0].as_ref())?;
+    let nus = vec_of(heap, bound[1].as_ref())?;
     if xs.is_empty() || nus.is_empty() {
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
     let expo = match kind {
-        BesselKind::I | BesselKind::K => vec_of(bound[2].as_ref()).first().copied().unwrap_or(1.0),
+        BesselKind::I | BesselKind::K => vec_of(heap, bound[2].as_ref())?
+            .first()
+            .copied()
+            .unwrap_or(1.0),
         BesselKind::J | BesselKind::Y => 1.0,
     };
     let n = xs.len().max(nus.len());
