@@ -1,0 +1,50 @@
+package com.rstudio.mobile.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardHide
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import com.rstudio.mobile.R
+
+internal fun TextFieldValue.insertRKey(key: String): TextFieldValue {
+    val start = selection.min
+    val end = selection.max
+    val selected = text.substring(start, end)
+    val pair = key in listOf("()", "[]", "{}", "\"\"")
+    val inserted = when {
+        pair -> key.first() + selected + key.last()
+        key == "<-" || key == "|>" -> " $key "
+        else -> key
+    }
+    val cursor = start + inserted.length - if (pair) 1 else 0
+    return TextFieldValue(text.replaceRange(start, end, inserted), TextRange(cursor))
+}
+
+@Composable
+internal fun EditorKeys(onInsert: (String) -> Unit, onHide: () -> Unit) {
+    HorizontalDivider()
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+            for (key in listOf("<-", "|>", "()", "[]", "$", ",", "\"\"", "#", "{}", "~", "%in%", "::")) {
+                TextButton(
+                    onClick = { onInsert(key) },
+                    modifier = Modifier.sizeIn(minHeight = 48.dp, minWidth = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) { Text(key, fontFamily = FontFamily.Monospace) }
+            }
+        }
+        IconButton(onClick = onHide) {
+            Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard))
+        }
+    }
+}

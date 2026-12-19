@@ -20,6 +20,9 @@ class BindingOutputTests(unittest.TestCase):
         scripts.mkdir()
         self.script = scripts / GENERATOR.name
         shutil.copyfile(GENERATOR, self.script)
+        self.bindings = self.root / "apps/workbench/app/generated/kotlin"
+        self.bindings.mkdir(parents=True)
+        (self.bindings / "example.kt").write_text("package example\n")
         self.temp = self.root / "temporary files"
         self.temp.mkdir()
         self.output = self.root / "my bindings"
@@ -88,3 +91,12 @@ fi
         result = self.invoke("--check", extra_env={"EMPTY_BINDING": "1"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing or empty", result.stderr)
+
+
+    def test_check_rejects_stale_android_bindings_without_replacing_them(self):
+        binding = self.bindings / "example.kt"
+        binding.write_text("stale\n")
+        result = self.invoke("--check")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Refresh Android bindings", result.stderr)
+        self.assertEqual(binding.read_text(), "stale\n")

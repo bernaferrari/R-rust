@@ -112,6 +112,11 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
         echo "Error: generated $LANGUAGE UniFFI bindings are missing or empty" >&2
         exit 1
     fi
+    ANDROID_BINDINGS="$ROOT_DIR/apps/workbench/app/generated/kotlin"
+    if [[ "$LANGUAGE" == kotlin ]] && ! diff -ru "$ANDROID_BINDINGS" "$OUT_DIR/kotlin"; then
+        echo "Refresh Android bindings with scripts/generate_uniffi_bindings.sh --out-dir apps/workbench/app/generated" >&2
+        exit 1
+    fi
     echo "Generated $LANGUAGE UniFFI bindings verified."
 fi
 

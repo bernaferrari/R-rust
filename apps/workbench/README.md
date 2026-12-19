@@ -3,10 +3,17 @@
 Project-first mobile R workbench built with Jetpack Compose Material 3 and the
 Rust/UniFFI R runtime.
 
-This is the full application. For a small example of embedding the runtime in
-your own Android app, start with [the Compose embedding example](../../examples/android-compose/).
-It is an independent Gradle project demonstrating sessions, plots, packages and
-cancellation without the workbench UI or shared modules.
+On a phone, **Run all** evaluates the current script. **Run line** evaluates
+the line at the caret, or **Run selection** evaluates highlighted text.
+The lower pane shows console output and any plot from that same evaluation.
+Tap the expand icon to open the full console or zoom and share the plot.
+Collapse the pane for more room. The on-screen keyboard adds a row of R keys
+including assignment, pipe, and paired delimiters.
+
+Open **Inspect → Environment** to browse objects. Opening a data frame takes
+you to its table. Use **Files** to open a folder, import a table or return to
+a saved script. The editor restores drafts after a restart. Run the script to
+recreate objects in a fresh session.
 
 The workbench contract and report renderer are shared through the KMP `shared`
 module. Android keeps the native Rust/UniFFI session; `webApp` is a Kotlin/Wasm
@@ -52,9 +59,18 @@ app/src/main/java/com/rstudio/mobile/
 
 ## Building
 
+For Android use JDK 17, the Android SDK with platform 35, an Android NDK,
+`cargo-ndk`, and the Rust `aarch64-linux-android` target. Set `ANDROID_HOME`
+and `ANDROID_NDK_HOME` to the SDK and NDK directories. The APK targets
+arm64-v8a devices running Android 8 or later. From the repository root,
+verify the generated Kotlin interface with
+`scripts/generate_uniffi_bindings.sh --check`. After a Rust interface change,
+run `scripts/generate_uniffi_bindings.sh --out-dir apps/workbench/app/generated`.
+
 ```bash
 cd apps/workbench
-./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+./gradlew :app:connectedDebugAndroidTest  # with an arm64 device or emulator
 
 # Verify the shared/browser Wasm target
 ../../scripts/web_toolchain_check.sh
@@ -76,7 +92,7 @@ with:
 ./gradlew :webApp:checkWasmProductionBundleSize
 ```
 
-The Kotlin browser workbench builds the WASM runtime directly (Android APK packaging was removed in `bf1f811ae`).
+The Kotlin browser workbench builds the WASM runtime directly.
 
 ## Layout Behaviour
 
@@ -100,8 +116,7 @@ each scrollable axis. At an edge the corresponding action disappears.
 ## Current Runtime Scope
 
 Gradle builds the Rust runtime through `cargo-ndk` and packages the generated
-Kotlin UniFFI binding and arm64-v8a `libr_uniffi.so`. The APK smoke check fails
-if the native runtime is absent. Native CRAN extensions and arbitrary package
+Kotlin UniFFI binding and arm64-v8a `libr_uniffi.so`. Gradle checks that the library exists before packaging. Native CRAN extensions and arbitrary package
 installation remain outside the supported scope; the package browser describes
 the current pure-R package policy explicitly.
 
