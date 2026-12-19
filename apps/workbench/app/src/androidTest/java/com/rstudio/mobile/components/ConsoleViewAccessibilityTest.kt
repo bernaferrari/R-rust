@@ -11,6 +11,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -40,11 +41,12 @@ class ConsoleViewAccessibilityTest {
     fun embeddedConsoleDoesNotRepeatTheEditorStatus() {
         compose.setContent {
             MaterialTheme {
-                ConsoleView("", emptyList(), "No result yet", null, false, "Ready", {}, {}, {}, embedded = true)
+                ConsoleView("", emptyList(), null, null, false, "Ready", {}, {}, {}, embedded = true)
             }
         }
         compose.onNodeWithText("Console").assertExists()
         compose.onNodeWithText("Ready").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Command history").assertDoesNotExist()
         compose.onNodeWithText("Clear").assertExists()
     }
 
@@ -59,7 +61,7 @@ class ConsoleViewAccessibilityTest {
         val evaluated = mutableListOf<String>()
         compose.setContent {
             MaterialTheme {
-                ConsoleView("", emptyList(), "No result yet", null, false, "Ready", { evaluated.add(it) }, {}, {})
+                ConsoleView("", emptyList(), null, null, false, "Ready", { evaluated.add(it) }, {}, {})
             }
         }
         val input = compose.onNodeWithContentDescription("R console")
@@ -85,7 +87,7 @@ class ConsoleViewAccessibilityTest {
         val evaluated = mutableListOf<String>()
         compose.setContent {
             MaterialTheme {
-                ConsoleView("", history.value, "No result yet", null, false, "Ready", {
+                ConsoleView("", history.value, null, null, false, "Ready", {
                     evaluated.add(it)
                     history.value = listOf("latest()", it)
                 }, {}, {})
@@ -108,30 +110,54 @@ class ConsoleViewAccessibilityTest {
     }
 
     @Test
-    fun labelledHistoryButtonsRespectBoundsAndPreserveDraft() {
+    fun historyRecallsWithoutRunningAndRestoresTheOriginalDraft() {
         var evaluated = 0
         compose.setContent {
             MaterialTheme {
-                ConsoleView("", listOf("older()", "latest()"), "No result yet", null, false, "Ready", { evaluated++ }, {}, {})
+                ConsoleView("", listOf("older()", "latest()"), null, null, false, "Ready", { evaluated++ }, {}, {})
             }
         }
-        compose.onNode(hasSetTextAction()).performClick().performTextInput("draft()")
-        val previous = compose.onNodeWithText("Previous command")
-        val next = compose.onNodeWithText("Next command")
-        next.assertIsNotEnabled()
-        previous.performClick()
-        assertInput("latest()")
-        previous.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Command 2 of 2"))
-        previous.performClick()
+        val input = compose.onNodeWithContentDescription("R console")
+        val history = compose.onNodeWithContentDescription("Command history")
+        input.performClick().performTextInput("draft()")
+        history.performClick()
+        val latest = compose.onNodeWithText("latest()").assertIsDisplayed()
+        val older = compose.onNodeWithText("older()").assertIsDisplayed()
+        assertTrue(latest.fetchSemanticsNode().boundsInRoot.top < older.fetchSemanticsNode().boundsInRoot.top)
+        older.performClick()
         assertInput("older()")
-        previous.assertIsNotEnabled()
-        next.performClick()
+        input.assertIsFocused().performTextInput(" + 1")
+        assertInput("older() + 1")
+        history.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Command 1 of 2"))
+        history.performClick()
+        compose.onNodeWithText("latest()").performClick()
         assertInput("latest()")
-        next.performClick()
+        history.performClick()
+        compose.onNodeWithText("Current draft").performClick()
         assertInput("draft()")
-        next.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current draft"))
-        next.assertIsNotEnabled()
+        history.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current draft"))
+        history.performClick()
+        compose.onNodeWithContentDescription("Close command history").performClick()
+        assertInput("draft()")
         compose.runOnIdle { assertEquals(0, evaluated) }
+    }
+
+    @Test
+    fun historySearchFindsOlderCommandsAndKeepsDuplicateEntriesSeparate() {
+        val commands = listOf("mean(iris)") + List(12) { "print(1)" }
+        compose.setContent {
+            MaterialTheme {
+                ConsoleView("", commands, null, null, false, "Ready", {}, {}, {})
+            }
+        }
+        compose.onNodeWithContentDescription("Command history").performClick()
+        val query = compose.onNodeWithText("Search commands")
+        query.performClick().performTextInput("nothing")
+        compose.onNodeWithText("No matching commands").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Clear search").performClick()
+        query.performTextInput("IRIS")
+        compose.onNodeWithText("mean(iris)").performClick()
+        assertInput("mean(iris)")
     }
 
     private data class AccessibleNode(val text: String?, val label: String?, val clickable: Boolean, val liveRegion: Int)
@@ -155,7 +181,7 @@ class ConsoleViewAccessibilityTest {
         var clears = 0
         compose.setContent {
             MaterialTheme {
-                ConsoleView("first line\nsecond line", listOf("older()"), "No result yet", "calculation failed", true, "Running", {}, { clears++ }, { cancellations++ })
+                ConsoleView("first line\nsecond line", listOf("older()"), null, "calculation failed", true, "Running", {}, { clears++ }, { cancellations++ })
             }
         }
         compose.onNodeWithText("Running").assertHasNoClickAction().assert(
@@ -166,8 +192,7 @@ class ConsoleViewAccessibilityTest {
         )
         compose.onNodeWithContentDescription("R console").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Run console command").assertIsNotEnabled()
-        compose.onNodeWithText("Previous command").assertIsNotEnabled()
-        compose.onNodeWithText("Next command").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Command history").assertIsNotEnabled()
         compose.onNodeWithText("Stop").performClick()
         compose.onNodeWithText("Clear").performClick()
         compose.waitUntil(timeoutMillis = 5_000) {

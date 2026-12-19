@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rstudio.mobile.components.consoleLineColor
 import com.rstudio.mobile.runtime.PlotImage
 import com.rstudio.mobile.ui.icons.RoundedExpandLess
 import com.rstudio.mobile.ui.icons.RoundedExpandMore
@@ -94,11 +95,7 @@ fun EditorOutput(
                 Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 4.dp)) {
                     for (line in lines) Text(
                         line, fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 20.sp,
-                        color = when {
-                            line.text.startsWith("Error:") -> colors.error
-                            line.text.startsWith("> ") || line.text.startsWith("+ ") -> colors.primary
-                            else -> colors.onSurface
-                        },
+                        color = colors.consoleLineColor(line.text),
                     )
                 }
             }

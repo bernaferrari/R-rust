@@ -49,6 +49,7 @@ class WorkbenchRecoveryTest {
             }
             assertTrue(!textResult.showPlotOutput)
             assertNull(textResult.errorMessage)
+            assertNull(textResult.lastValueSummary)
             assertEquals(1, textResult.plots.size)
             assertEquals(2, textResult.console.lines().count { it.startsWith("[1] 22.42857") })
         }

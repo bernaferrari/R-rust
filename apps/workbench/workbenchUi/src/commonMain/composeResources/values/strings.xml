@@ -45,8 +45,10 @@
     <string name="console_stop">Stop</string>
     <string name="console_clear">Clear</string>
     <string name="console_output">Console output</string>
-    <string name="console_previous_command">Previous command</string>
-    <string name="console_next_command">Next command</string>
+    <string name="console_history">Command history</string>
+    <string name="console_close_history">Close command history</string>
+    <string name="console_search_history">Search commands</string>
+    <string name="console_history_empty">No matching commands</string>
     <string name="console_history_draft">Current draft</string>
     <string name="console_history_position">Command %1$d of %2$d</string>
     <string name="console_input_label">R console</string>

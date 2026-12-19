@@ -19,6 +19,12 @@ Screen readers can adjust each grip using its range control.
 On a phone, the chevron collapses or restores output. Tap the expand icon for
 the full console or to zoom and share a plot.
 
+In the console, tap the history icon beside the run arrow to recall a command.
+Commands appear newest first, with search for longer histories. Tap a command
+to edit it, then tap the arrow to run it. To return to unfinished input, choose
+**Current draft** in history. Up and Down also move through commands and back
+to the draft. **Clear** clears the transcript and keeps command history.
+
 The on-screen keyboard adds a row of R keys
 including assignment, pipe, and paired delimiters. Type two or more letters
 to see completions from the help index and the active environment. Tap a name

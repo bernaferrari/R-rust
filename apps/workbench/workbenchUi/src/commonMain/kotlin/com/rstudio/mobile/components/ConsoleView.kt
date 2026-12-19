@@ -1,29 +1,28 @@
 package com.rstudio.mobile.components
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -45,21 +44,23 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rstudio.mobile.ui.icons.RoundedArrowUpward
 import com.rstudio.mobile.ui.icons.RoundedChevronRight
 import com.rstudio.mobile.ui.icons.RoundedCleaningServices
-import com.rstudio.mobile.ui.icons.RoundedExpandLess
-import com.rstudio.mobile.ui.icons.RoundedExpandMore
+import com.rstudio.mobile.ui.icons.RoundedHistory
 import com.rstudio.mobile.util.AnsiPalette
 import com.rstudio.mobile.util.AnsiParser
 import com.rstudio.workbench.resources.*
@@ -69,7 +70,7 @@ import org.jetbrains.compose.resources.stringResource
 fun ConsoleView(
     console: String,
     history: List<String>,
-    lastValueSummary: String,
+    lastValueSummary: String?,
     errorMessage: String?,
     isRunning: Boolean,
     status: String,
@@ -83,9 +84,11 @@ fun ConsoleView(
     val ansiPalette = if (isDarkConsole) AnsiPalette.dark else AnsiPalette.light
     val consoleLines = remember(console, ansiPalette) { AnsiParser.parseLines(console, ansiPalette) }
     val listState = rememberLazyListState()
-    var input by rememberSaveable { mutableStateOf("") }
+    var input by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var historyIndex by rememberSaveable(history) { mutableIntStateOf(history.size) }
-    var draft by rememberSaveable { mutableStateOf("") }
+    var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var historyOpen by rememberSaveable(history, isRunning) { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
     val actionModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
     val outputLabel = stringResource(Res.string.console_output)
     val historyPosition = if (historyIndex == history.size) {
@@ -94,35 +97,42 @@ fun ConsoleView(
         stringResource(Res.string.console_history_position, historyIndex + 1, history.size)
     }
 
-    fun previousCommand() {
-        if (isRunning || history.isEmpty()) return
-        val index = historyIndex.coerceIn(0, history.size)
-        if (index == 0) return
-        if (index == history.size) draft = input
-        historyIndex = index - 1
-        input = history[historyIndex]
+    fun recall(index: Int) {
+        if (isRunning || index !in 0..history.size) return
+        if (historyIndex == history.size) draft = input
+        historyIndex = index
+        input = if (index == history.size) draft else {
+            val code = history[index]
+            TextFieldValue(code, selection = TextRange(code.length))
+        }
     }
 
-    fun nextCommand() {
-        if (isRunning || history.isEmpty()) return
-        val index = historyIndex.coerceIn(0, history.size)
-        if (index == history.size) return
-        historyIndex = index + 1
-        input = history.getOrElse(historyIndex) { draft }
+    if (historyOpen && !isRunning && history.isNotEmpty()) {
+        CommandHistory(
+            history = history,
+            draft = draft.text.takeIf { historyIndex < history.size },
+            onDismiss = { historyOpen = false },
+            onRecall = {
+                recall(it)
+                historyOpen = false
+                inputFocus.requestFocus()
+                keyboard?.show()
+            },
+        )
     }
 
     fun submit() {
-        val command = input.trim()
+        val command = input.text.trim()
         if (command.isNotEmpty() && !isRunning) {
             onEvaluate(command)
-            input = ""
-            draft = ""
+            input = TextFieldValue()
+            draft = TextFieldValue()
             historyIndex = history.size
         }
     }
 
     LaunchedEffect(console) {
-        if (consoleLines.isNotEmpty()) listState.scrollToItem(consoleLines.lastIndex)
+        if (consoleLines.isNotEmpty()) listState.scrollToItem(0)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -147,7 +157,10 @@ fun ConsoleView(
                 PaneAction(stringResource(Res.string.console_clear), RoundedCleaningServices, onClick = onClear)
             }
         }
-        if (errorMessage != null || lastValueSummary != "No result yet") {
+        val summary = if (errorMessage == null) lastValueSummary else {
+            errorMessage.takeUnless { console.endsWith("Error: $it") }
+        }
+        if (summary != null) {
             Card(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
                 colors = CardDefaults.cardColors(
@@ -156,51 +169,36 @@ fun ConsoleView(
                 ),
             ) {
                 Text(
-                    text = errorMessage ?: lastValueSummary,
+                    text = summary,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(10.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
+        // Anchor the newest output to the input when the keyboard changes the viewport.
         LazyColumn(
             state = listState,
+            reverseLayout = true,
+            verticalArrangement = Arrangement.Top,
             modifier = Modifier.weight(1f).fillMaxWidth()
                 .semantics { contentDescription = outputLabel }
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
-            items(consoleLines) { line ->
+            items(consoleLines.size) { index ->
+                val line = consoleLines[consoleLines.lastIndex - index]
                 SelectionContainer { Text(
                     text = line,
+                    color = MaterialTheme.colorScheme.consoleLineColor(line.text),
+                    modifier = if (line.text.startsWith("Error:") || index == 0) {
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    } else Modifier,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                     ),
                 ) }
-            }
-        }
-        if (history.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    onClick = ::previousCommand,
-                    enabled = !isRunning && historyIndex > 0,
-                    modifier = actionModifier.semantics { stateDescription = historyPosition },
-                ) {
-                    Icon(RoundedExpandLess, contentDescription = null)
-                    Text(stringResource(Res.string.console_previous_command))
-                }
-                TextButton(
-                    onClick = ::nextCommand,
-                    enabled = !isRunning && historyIndex < history.size,
-                    modifier = actionModifier.semantics { stateDescription = historyPosition },
-                ) {
-                    Icon(RoundedExpandMore, contentDescription = null)
-                    Text(stringResource(Res.string.console_next_command))
-                }
             }
         }
         val inputLabel = stringResource(Res.string.console_input_label)
@@ -224,36 +222,55 @@ fun ConsoleView(
                     if (event.type != KeyEventType.KeyDown || history.isEmpty() || isRunning) return@onPreviewKeyEvent false
                     when (event.key) {
                         Key.DirectionUp -> {
-                            previousCommand()
+                            recall(historyIndex - 1)
                             true
                         }
                         Key.DirectionDown -> {
-                            nextCommand()
+                            recall(historyIndex + 1)
                             true
                         }
                         else -> false
                     }
                 },
             enabled = !isRunning,
-            placeholder = { Text(stringResource(Res.string.console_input_hint)) },
+            placeholder = {
+                Text(stringResource(Res.string.console_input_hint), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 16.sp),
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onGo = { submit() }),
             trailingIcon = {
-                FilledIconButton(
-                    onClick = ::submit,
-                    enabled = input.isNotBlank() && !isRunning,
-                    modifier = Modifier.padding(end = 4.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        disabledContentColor = MaterialTheme.colorScheme.outline,
-                    ),
-                ) {
-                    Icon(RoundedArrowUpward, contentDescription = stringResource(Res.string.console_run_command))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (history.isNotEmpty()) {
+                        IconButton(
+                            onClick = { historyOpen = true },
+                            enabled = !isRunning,
+                            modifier = Modifier.semantics { stateDescription = historyPosition },
+                        ) {
+                            Icon(RoundedHistory, stringResource(Res.string.console_history), Modifier.size(22.dp))
+                        }
+                    }
+                    FilledIconButton(
+                        onClick = ::submit,
+                        enabled = input.text.isNotBlank() && !isRunning,
+                        modifier = Modifier.padding(end = 4.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            disabledContentColor = MaterialTheme.colorScheme.outline,
+                        ),
+                    ) {
+                        Icon(RoundedArrowUpward, contentDescription = stringResource(Res.string.console_run_command))
+                    }
                 }
             },
         )
     }
+}
+
+internal fun ColorScheme.consoleLineColor(line: String) = when {
+    line.startsWith("Error:") -> error
+    line.startsWith("> ") || line.startsWith("+ ") -> primary
+    else -> onSurface
 }

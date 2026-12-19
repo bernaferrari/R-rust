@@ -57,7 +57,7 @@ data class RStudioUiState(
     val status: String = "Ready",
     val errorMessage: String? = null,
     val lastValue: RValue? = null,
-    val lastValueSummary: String = "No result yet",
+    val lastValueSummary: String? = null,
     val dataTable: DataTable? = null,
     val environment: List<EnvEntry> = emptyList(),
     val lastPlot: PlotImage? = null,
@@ -258,6 +258,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 progress = 0.0,
                 status = "Running…",
                 errorMessage = null,
+                lastValueSummary = null,
                 diagnostics = emptyList(),
             )
         }
@@ -976,7 +977,14 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearConsole() {
-        _state.update { it.copy(console = "") }
+        _state.update {
+            it.copy(
+                console = "",
+                lastValueSummary = null,
+                errorMessage = null,
+                status = if (it.status == "Error") "Ready" else it.status,
+            )
+        }
     }
 
     fun cancel() {
@@ -1013,7 +1021,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 dataSourceName = null,
                 dataRowOffset = 0,
                 lastValue = null,
-                lastValueSummary = "No result yet",
+                lastValueSummary = null,
                 loadedPackages = emptySet(),
                 lastPlot = null,
                 showPlotOutput = false,
@@ -1182,7 +1190,9 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 lastValue = result.value,
-                lastValueSummary = if (result.value.kind == RValueKind.NULL) "No result yet" else result.value.summary(),
+                lastValueSummary = if (result.output.isBlank() && result.value.kind != RValueKind.NULL) {
+                    result.value.summary()
+                } else null,
                 dataTable = result.value.toDataTable(),
                 dataSourceName = null,
                 dataRowOffset = 0,
@@ -1234,7 +1244,9 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun markError(message: String) {
+    private fun markError(rawMessage: String) {
+        // The native bridge and the evaluator can both supply the same prefix.
+        val message = rawMessage.replaceFirst(Regex("^(?:Evaluation error: )+"), "")
         val line = Regex("(?i)(?:line|at)\\s+(\\d+)").find(message)?.groupValues?.getOrNull(1)?.toIntOrNull()
         _state.update {
             it.copy(
@@ -1243,7 +1255,7 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
                 operationPhase = OperationPhase.IDLE,
                 status = "Error",
                 errorMessage = message,
-                lastValueSummary = message,
+                lastValueSummary = null,
                 diagnostics = listOf(Diagnostic(message = message, line = line)),
             )
         }
