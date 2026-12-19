@@ -453,6 +453,15 @@ nm_some <- function(object, ...) NextMethod()
 nm_x <- structure(list(a = 1, b = 2), class = c("nm_s2", "nm_some"))
 nm_out <- capture.output(str(nm_x))
 stopifnot(any(grepl("\\$ a: num 1", nm_out)))
+## as.POSIXct() preserves dim/dimnames on Date, numeric, and integer matrices,
+## so diff() on Date matrices keeps 2D dimensions (reg-tests-1e.R).
+dm_src <- provideDimnames(matrix(0, 10L, 1L))
+names(dimnames(dm_src)) <- c("row", "col")
+stopifnot(identical(dim(as.POSIXct(dm_src)), c(10L, 1L)))
+stopifnot(identical(dim(as.POSIXct(matrix(0L, 2L, 3L))), c(2L, 3L)))
+dm_date <- .Date(dm_src)
+dm_d0 <- dm_date[0L, , drop = FALSE]
+stopifnot(identical(dm_d0 - dm_d0, diff(dm_date, lag = 2L, differences = 5L)))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

@@ -1069,9 +1069,11 @@ pub(super) fn as_posixct_builtin(
         && let Some(RObject::Integer(values)) = heap.object(input).cloned()
     {
         let mut value = heap.alloc(RObject::Integer(values));
-        if let Some(elem_names) = get_attrib(heap, interner, input, "names") {
-            value = copy_with_attrib(heap, interner, value, "names", elem_names)
-                .map_err(RSignal::from)?;
+        for attr_name in ["names", "dim", "dimnames"] {
+            if let Some(attr_val) = get_attrib(heap, interner, input, attr_name) {
+                value = copy_with_attrib(heap, interner, value, attr_name, attr_val)
+                    .map_err(RSignal::from)?;
+            }
         }
         let class = heap.alloc(RObject::String(vec![
             interner.intern_string("POSIXct"),
@@ -1203,9 +1205,13 @@ pub(super) fn as_posixct_builtin(
             value = copy_with_attrib(heap, interner, value, "names", fitted_names)
                 .map_err(RSignal::from)?;
         }
-    } else if let Some(elem_names) = get_attrib(heap, interner, input, "names") {
-        value =
-            copy_with_attrib(heap, interner, value, "names", elem_names).map_err(RSignal::from)?;
+    } else {
+        for attr_name in ["names", "dim", "dimnames"] {
+            if let Some(attr_val) = get_attrib(heap, interner, input, attr_name) {
+                value = copy_with_attrib(heap, interner, value, attr_name, attr_val)
+                    .map_err(RSignal::from)?;
+            }
+        }
     }
     let class = heap.alloc(RObject::String(vec![
         interner.intern_string("POSIXct"),
