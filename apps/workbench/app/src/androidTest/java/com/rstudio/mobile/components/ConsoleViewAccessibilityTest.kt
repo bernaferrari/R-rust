@@ -6,6 +6,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -158,6 +160,25 @@ class ConsoleViewAccessibilityTest {
         query.performTextInput("IRIS")
         compose.onNodeWithText("mean(iris)").performClick()
         assertInput("mean(iris)")
+    }
+
+    @Test
+    fun wideOutputPansAcrossColumnsAndNewCommandsReturnToThePrompt() {
+        val output = mutableStateOf("header".padEnd(200) + "last column\n" + "row".padEnd(200) + "42")
+        compose.setContent {
+            MaterialTheme {
+                ConsoleView(output.value, emptyList(), null, null, false, "Ready", {}, {}, {})
+            }
+        }
+        val transcript = compose.onNodeWithContentDescription("Console output")
+        fun scrollRange() = transcript.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertTrue(scrollRange().maxValue() > 0f)
+        transcript.performSemanticsAction(SemanticsActions.ScrollBy) { it(240f, 0f) }
+        compose.waitForIdle()
+        assertTrue(scrollRange().value() > 0f)
+        compose.runOnIdle { output.value += "\n> 1 + 1\n[1] 2" }
+        compose.waitForIdle()
+        assertEquals(0f, scrollRange().value())
     }
 
     private data class AccessibleNode(val text: String?, val label: String?, val clickable: Boolean, val liveRegion: Int)

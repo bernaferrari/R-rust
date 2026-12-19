@@ -1,5 +1,6 @@
 package com.rstudio.mobile.components
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -102,6 +104,7 @@ fun ConsoleView(
     val ansiPalette = if (isDarkConsole) AnsiPalette.dark else AnsiPalette.light
     val consoleLines = remember(console, ansiPalette) { AnsiParser.parseLines(console, ansiPalette) }
     val listState = rememberLazyListState()
+    val horizontal = rememberScrollState()
     var input by inputState.input
     var historyIndex by inputState.index
     var draft by inputState.draft
@@ -150,6 +153,7 @@ fun ConsoleView(
     }
 
     LaunchedEffect(console) {
+        horizontal.scrollTo(0)
         if (consoleLines.isNotEmpty()) listState.scrollToItem(0)
     }
 
@@ -201,7 +205,8 @@ fun ConsoleView(
             verticalArrangement = Arrangement.Top,
             modifier = Modifier.weight(1f).fillMaxWidth()
                 .semantics { contentDescription = outputLabel }
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .horizontalScroll(horizontal),
         ) {
             items(consoleLines.size) { index ->
                 val line = consoleLines[consoleLines.lastIndex - index]

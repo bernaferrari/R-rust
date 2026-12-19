@@ -88,11 +88,16 @@ fun EditorOutput(
                 Modifier.fillMaxSize().clickable(onClick = onPlot).padding(horizontal = 14.dp, vertical = 8.dp))
         } else {
             val scroll = rememberScrollState()
+            val horizontal = rememberScrollState()
+            LaunchedEffect(console) { horizontal.scrollTo(0) }
             val palette = if (colors.surface.luminance() < 0.5f) AnsiPalette.dark else AnsiPalette.light
             val lines = remember(console, palette) { AnsiParser.parseLines(console.takeLast(3000), palette).takeLast(30) }
             LaunchedEffect(console, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
             SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
-                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp)
+                        .verticalScroll(scroll).horizontalScroll(horizontal),
+                ) {
                     for (line in lines) Text(
                         line, fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 20.sp,
                         color = colors.consoleLineColor(line.text),
