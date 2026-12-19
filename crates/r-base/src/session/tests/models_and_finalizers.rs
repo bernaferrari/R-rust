@@ -442,6 +442,17 @@ stopifnot(identical(64 * as.data.frame(qr)[, 3:4],
 stopifnot(identical(8 * as.data.frame(qr2[3:4]),
                     data.frame(lwr = c(NA, NA, NA, 1:4 + 0),
                                upr = c(4:7 + 0, NA, NA, NA))))
+## format() preserves names (and array geometry) on raw vectors.
+rr <- as.raw(c(0, 7, 14))
+names(rr) <- c("a", "b", "c")
+stopifnot(identical(names(format(rr)), c("a", "b", "c")))
+## Chained NextMethod() preserves .GenericDefEnv so non-base S3 tables stay visible.
+nm_some <- function(object, ...) NextMethod()
+.S3method("str", "nm_some", nm_some)
+.S3method("str", "nm_s2", nm_some)
+nm_x <- structure(list(a = 1, b = 2), class = c("nm_s2", "nm_some"))
+nm_out <- capture.output(str(nm_x))
+stopifnot(any(grepl("\\$ a: num 1", nm_out)))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

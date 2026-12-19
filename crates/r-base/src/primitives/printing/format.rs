@@ -301,7 +301,7 @@ pub(in crate::primitives) fn format_builtin(
             &mut control,
         );
     }
-    Ok(coerced)
+    format_preserve_geometry(heap, interner, operands[0], coerced)
 }
 
 /// GNU's complex layout exactly: the real part right-

@@ -471,6 +471,18 @@ pub(super) fn s3_apply_args_named_with_call(
                     if let Some(base) = heap.packages.base_env_id {
                         bindings.push((interner.intern_symbol(".GenericDefEnv"), base));
                     }
+                } else if let Some(def_env) = r_core::env::lookup_in_frame(
+                    heap,
+                    caller_env,
+                    interner.intern_symbol(".GenericDefEnv"),
+                )
+                .map(|b| b.value)
+                .filter(|&v| v != ValueId::UNBOUND)
+                {
+                    // NextMethod() invokes the next method from the active
+                    // method's frame; keep the generic's .GenericDefEnv so
+                    // chained dispatches still see non-base package S3 tables.
+                    bindings.push((interner.intern_symbol(".GenericDefEnv"), def_env));
                 } else if let Some(ctx) = heap
                     .eval
                     .contexts
