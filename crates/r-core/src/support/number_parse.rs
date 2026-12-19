@@ -87,13 +87,87 @@ trait Mantissa: Copy {
     fn finish(self, check_range: bool) -> f64;
 }
 
+/// Exact single-rounding IEEE-754 binary64 `a * base + digit` for the parser's
+/// non-negative accumulator (`base` is `10.0` or `16.0`, `digit` in `0..=15`).
+/// Implemented in pure integer arithmetic so strict portable builds and Miri
+/// never invoke `libm::fma`'s x86 CPUID dispatch.
+fn fused_mul_add_digit(a: f64, base: f64, digit: u8) -> f64 {
+    debug_assert!(base == 10.0 || base == 16.0);
+    let d = u128::from(digit);
+    if !a.is_finite() {
+        return a * base + f64::from(digit);
+    }
+    if a == 0.0 {
+        return f64::from(digit);
+    }
+    let bits = a.to_bits();
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let a_exp = exp_bits - 1023;
+    if a_exp < 0 {
+        // Parser accumulators are always 0.0 or >= 1.0; handle < 1.0 defensively.
+        return a * base + f64::from(digit);
+    }
+    let mant = (1_u64 << 52) | (bits & ((1_u64 << 52) - 1));
+    let p = u128::from(mant) * u128::from(base as u64);
+    let e = a_exp - 52;
+    let (s, exp2): (u128, i32) = if e >= 0 {
+        if e <= 70 {
+            ((p << (e as u32)) + d, 0)
+        } else if d == 0 {
+            (p, e)
+        } else {
+            // `digit` is strictly smaller than 1/2 ULP of `p * 2^e`; keep it as a sticky bit.
+            ((p << 1) | 1, e - 1)
+        }
+    } else {
+        let shift = (-e) as u32;
+        (p + (d << shift), e)
+    };
+    round_u128_to_f64(s, exp2)
+}
+
+/// Round a strictly positive integer `s * 2^exp2` to binary64 using
+/// round-to-nearest, ties-to-even.
+fn round_u128_to_f64(s: u128, exp2: i32) -> f64 {
+    let bits_len = 128 - s.leading_zeros();
+    let mut unbiased = exp2 + (bits_len as i32) - 1;
+    if unbiased > 1023 {
+        return f64::INFINITY;
+    }
+    let sig = if bits_len <= 53 {
+        s << (53 - bits_len)
+    } else {
+        let drop = bits_len - 53;
+        let q = s >> drop;
+        let rem = s & ((1_u128 << drop) - 1);
+        let half = 1_u128 << (drop - 1);
+        let rounded = if rem > half || (rem == half && (q & 1) == 1) {
+            q + 1
+        } else {
+            q
+        };
+        if rounded == (1_u128 << 53) {
+            unbiased += 1;
+            if unbiased > 1023 {
+                return f64::INFINITY;
+            }
+            rounded >> 1
+        } else {
+            rounded
+        }
+    };
+    let biased = (unbiased + 1023) as u64;
+    let frac = (sig as u64) & ((1_u64 << 52) - 1);
+    f64::from_bits((biased << 52) | frac)
+}
+
 impl Mantissa for f64 {
     const EXPLICIT_NA: f64 = NA_REAL;
     fn new(value: f64) -> Self {
         value
     }
     fn digit(self, base: f64, digit: u8) -> Self {
-        libm::fma(self, base, f64::from(digit))
+        fused_mul_add_digit(self, base, digit)
     }
     fn times(self, value: Self) -> Self {
         self * value
@@ -345,6 +419,37 @@ mod tests {
         let fused = parse_with::<f64>(b"20000000000000011", b'.', false, 0);
         assert_eq!(fused.consumed, 17);
         assert_eq!(fused.value.to_bits(), 0x4351_c379_37e0_8003);
+
+        // Exact ties-to-even, large exponent sticky-bit, and overflow boundaries.
+        assert_eq!(fused_mul_add_digit(0.0, 10.0, 7), 7.0);
+        assert_eq!(
+            fused_mul_add_digit(2_000_000_000_000_001.0, 10.0, 1).to_bits(),
+            0x4351_c379_37e0_8003
+        );
+        assert_eq!(fused_mul_add_digit(f64::MAX, 10.0, 0), f64::INFINITY);
+        assert_eq!(
+            fused_mul_add_digit(f64::from_bits(0x47c0_0000_0000_0000), 16.0, 15).to_bits(),
+            0x4800_0000_0000_0000
+        );
+        assert_eq!(
+            fused_mul_add_digit(f64::from_bits(0x7fd0_0000_0000_0000), 10.0, 9),
+            f64::INFINITY
+        );
+        // Exact largest finite input that rounds to f64::MAX under * 10 + 9,
+        // and the next ULP which overflows to infinity.
+        assert_eq!(
+            fused_mul_add_digit(f64::from_bits(0x7fb9_9999_9999_9999), 10.0, 9),
+            f64::MAX
+        );
+        assert_eq!(
+            fused_mul_add_digit(f64::from_bits(0x7fb9_9999_9999_999a), 10.0, 9),
+            f64::INFINITY
+        );
+        // Exact tie-to-even check at 2^53 boundary: 2^52 * 10 = 5 * 2^53 (odd ULP + 1 -> even).
+        assert_eq!(
+            fused_mul_add_digit((1_u64 << 52) as f64, 10.0, 1).to_bits(),
+            (((1_u64 << 52) * 10) as f64).to_bits()
+        );
     }
 
     #[test]

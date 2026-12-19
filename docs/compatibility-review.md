@@ -5,9 +5,10 @@ Fortran runtime. Keep the release label experimental: strong conformance on the
 standard library and language core does not imply compatibility with arbitrary
 compiled CRAN packages, native host sockets, or untrusted code.
 
-## Current measured scope (`9fcb6b6c6`, 2026-12-18)
+## Current measured scope (`73f3a97c9`, 2026-12-19)
 
-Measured on x86_64 Linux against the pinned GNU R 4.7.0 r90451 oracle
+Measured on x86_64 Linux in [CI #50457328070](https://github.com/bernaferrari/R-rust/actions/runs/50457328070)
+against the pinned GNU R 4.7.0 r90451 oracle
 (`bac583951b728e97b9786804d3b4081f0fe18df5`, `RPORT_REQUIRE_PINNED_ORACLE=1`),
 with release WebAssembly (`wasm32-unknown-unknown`) verified for `r-wasm`:
 
@@ -16,7 +17,8 @@ with release WebAssembly (`wasm32-unknown-unknown`) verified for `r-wasm`:
 | Exact-oracle conformance (`scripts/conformance_parity.sh --strict`) | **1,309 / 1,309 (100%)** | `0` failed, `0` xfail, `0` skipped |
 | Curated upstream slices (`--suite curated --strict`) | **15 / 15 (100%)** | All 15 byte-exact against pinned GNU R |
 | Whole-script diff parity (`scripts/script_diff_parity.sh --check`) | **10 / 10 (100%)** | Byte-exact |
-| Whole upstream GNU R `tests/*.R` (`70` tracked drivers) | **47 runnable, 23 skipped** | **43** byte-exact under `--strict` (incl. `utf8-regex.R`, `reg-plot.R`, `reg-IO.R`, `reg-IO2.R`, `reg-S4.R`, `reg-encodings.R`, `d-p-q-r-tests.R`, `lm-tests.R`, `arith.R`, `complex.R`, `conditions.R`, `eval-etc.R`, `print-tests.R`, `r-strict-tst.R`); **4** (`reg-tests-1a.R`..`1d.R`) exit `0` with only clock/pointer/`.libPaths`/SVD-sign diffs |
+| Whole upstream GNU R `tests/*.R` (`70` tracked drivers) | **35 pass, 12 xfail, 23 skip** | **47 / 47** runnable exit `0`; **35** byte-exact under `--strict` (incl. `utf8-regex.R`, `reg-plot.R`, `reg-IO.R`, `reg-IO2.R`, `reg-S4.R`, `reg-encodings.R`, `lm-tests.R`, `arith.R`, `complex.R`, `conditions.R`, `eval-etc.R`, `print-tests.R`, `r-strict-tst.R`); **12** `xfail` (`classes-methods.R`, `d-p-q-r-tests.R`, `datetime2.R`..`datetime4.R`, `demos.R`, `iconv.R`, `reg-BLAS.R`, `reg-tests-1a.R`..`1d.R`) exit `0` with only pointer/timing/locale/tz/OpenMP/`.libPaths`/SVD-sign/gc diffs tracked in [`tests/upstream-r/dispositions.tsv`](../tests/upstream-r/dispositions.tsv) |
+| Combined pinned upstream union (`15` curated + `70` whole) | **50 pass, 12 xfail, 23 skip** | `0` unexpected failures (`strict_pass: true`, `full_inventory_complete: true`) |
 | Additional skipped upstream drivers exiting `0` | **5 / 23** (`52 / 70` total exit `0`) | `reg-tests-2.R` (3,437 lines), `lapack.R`, `PCRE.R`, `reg-S4-examples.R`, and `reg-translation.R` all run to completion with exit `0` |
 | Out-of-scope host/Windows/network/CRAN skips | **11 / 23** | `reg-win.R`, `internet.R`, `internet2.R`, `download.file.R`, `libcurl.R`, `sockets.R`, `test-system.R`, `CRANtools.R`, `reg-packages.R`, `isas-tests.Rin`, `no-segfault.Rin` (`52 / 59 = 88.1%` of in-scope upstream drivers execute cleanly to exit `0`) |
 | GNU R v12 bytecode VM (`compiler` + `bcEval`) | **129 / 129 opcodes (100%)** | Full lowering and bytecode execution in pure Rust |
@@ -57,8 +59,8 @@ whole-file counts would double count evidence; keep each suite reported separate
 
 | Area | Evidence and limit |
 | --- | --- |
-| Evaluator, bytecode, and packages | Full GNU R v12 bytecode lowering and all 129 `bcEval` opcodes are implemented. `classes-methods.R`, `reg-S4.R`, `reg-tests-3.R`, and `reg-examples3.R` pass byte-exact; `reg-tests-1a.R`..`1d.R` and `reg-tests-2.R` run to exit `0` with only clock/address/library-path/SVD-sign or remaining `stats4`/S3-call-attribution diffs. |
-| Statistics and host behavior | `d-p-q-r-tests.R`, `datetime2.R`..`datetime4.R`, `demos.R`, `iconv.R`, `utf8.R`, `utf8-regex.R`, `reg-plot.R`, and `reg-plot-latin1.R` all pass byte-exact under `--strict`. |
+| Evaluator, bytecode, and packages | Full GNU R v12 bytecode lowering and all 129 `bcEval` opcodes are implemented. `reg-S4.R`, `reg-tests-3.R`, and `reg-examples3.R` pass byte-exact; `classes-methods.R`, `demos.R`, `reg-tests-1a.R`..`1d.R`, and `reg-tests-2.R` run to exit `0` with only pointer/base-count/clock/library-path/SVD-sign or remaining `stats4`/S3-call-attribution diffs. |
+| Statistics and host behavior | `utf8.R`, `utf8-regex.R`, `reg-plot.R`, and `reg-plot-latin1.R` pass byte-exact under `--strict`; `d-p-q-r-tests.R`, `datetime2.R`..`datetime4.R`, `iconv.R`, and `reg-BLAS.R` exit `0` as documented `xfail`s in `tests/upstream-r/dispositions.tsv` (timing, internal vs glibc tz/iconv strings, OpenMP SIMD warning). |
 | Random numbers | [The default generator](../tests/conformance/cases/534_mersenne_twister_default_stream.R) and [generator changes](../tests/conformance/cases/1223_random_kinds.R) have distinct probes. The latter exercises seven uniform generators, five normal generators, state restoration and sampled draws. These checks do not prove every distribution or every input. |
 | Native extensions | [The resolver inventory](gnu-r-api-inventory.md) records package, interface and arity. A resolved registration says nothing about the effects of calling it. Require a behavioral probe for each advertised workflow. Arbitrary shared libraries from CRAN cannot be loaded into the browser build. |
 | Browser | [Worker tests](../website/tests/runtime-memory-regex.spec.ts) exercise actual Wasm, resource refusal and session recovery. Run those tests on the built site as well as the development server for any advertised release path. Native filesystem and process behavior do not carry over to the browser. |

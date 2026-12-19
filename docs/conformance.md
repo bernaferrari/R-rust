@@ -4,17 +4,19 @@
 It is the release-facing proof that a checked-in fixture behaves the same in
 both engines.
 
-On 2026-12-18 (HEAD `9fcb6b6c6`), the full strict conformance run
-against the pinned GNU R 4.7.0 r90451 oracle (`RPORT_REQUIRE_PINNED_ORACLE=1`)
-passed **1,309/1,309 (100%)** curated cases with zero failures, xfails, or
-skips, alongside **15/15** curated upstream GNU R slices, **10/10** whole-script
-diff checks, **47/70** enabled whole upstream GNU R drivers (**43**
-byte-exact under `--strict`, **47/47** exiting `0`, plus **5** additional
-skipped drivers exiting `0`), **99.5%** exported-symbol coverage across the
-default 7 packages (**99.0%** `base`, **100%** `stats`, `graphics`, `grDevices`,
-`utils`, `datasets`, `methods`), and **99.6%** across all 13 standard packages
-(**12/13 packages at 100%**, including `grid` 249/249 and `parallel` 38/38),
-with release `r-wasm` compiling cleanly for `wasm32-unknown-unknown`. See
+On 2026-12-19 (`73f3a97c9`, [CI #50457328070](https://github.com/bernaferrari/R-rust/actions/runs/50457328070)),
+the full strict conformance run against the pinned GNU R 4.7.0 r90451 oracle
+(`RPORT_REQUIRE_PINNED_ORACLE=1`) passed **1,309/1,309 (100%)** curated cases
+with zero failures, xfails, or skips, alongside **15/15** curated upstream GNU
+R slices, **10/10** whole-script diff checks, **35 pass / 12 xfail / 23 skip**
+whole upstream GNU R drivers (**47/47** runnable exiting `0`, **35** byte-exact
+under `--strict`, **50/85** combined strict passes with zero unexpected
+failures, plus **5** additional skipped drivers exiting `0`), **99.5%**
+exported-symbol coverage across the default 7 packages (**99.0%** `base`,
+**100%** `stats`, `graphics`, `grDevices`, `utils`, `datasets`, `methods`),
+and **99.6%** across all 13 standard packages (**12/13 packages at 100%**,
+including `grid` 249/249 and `parallel` 38/38), with release `r-wasm` compiling
+cleanly for `wasm32-unknown-unknown`. See
 [docs/compatibility-review.md](compatibility-review.md) for the full
 per-package export census and upstream driver breakdown.
 

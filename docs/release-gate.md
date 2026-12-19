@@ -69,10 +69,7 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 | --- | --- | --- | --- |
 | Rust formatting | yes | yes | `cargo fmt --check --all` |
 | Rust tests | yes | yes | `scripts/cargo_dev.sh test -p r-runtime`, `scripts/cargo_dev.sh test -p r-uniffi` |
-| Android global-state scan | yes | yes | `scripts/check_android_globals.sh` through `scripts/android_toolchain_check.sh` |
-| Android aarch64 cargo check | yes | yes | `scripts/android_toolchain_check.sh` |
 | WASM cargo check | yes | yes | `scripts/wasm_toolchain_check.sh` |
-| Android shared library size | yes | yes | `scripts/android_artifact_size.sh --check` |
 | Conformance parity | yes | yes | `scripts/conformance_parity.sh --check --strict --report target/release-gate/conformance` |
 | Pinned upstream GNU R inventory and slices | yes | yes | `scripts/upstream_core_slices.sh --strict --report target/release-gate/upstream-core-slices` |
 | Artifact sanity | yes | yes | JSON/Markdown conformance report validation |
@@ -83,21 +80,16 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 | Git whitespace | yes | yes | `git diff --check` |
 | Desktop host smoke | optional | yes | `scripts/desktop_host_smoke.sh` |
 | UniFFI binding comparison | optional | yes | `scripts/generate_uniffi_bindings.sh --check` |
-| Android Gradle package smoke | optional | yes | `scripts/android_package_smoke.sh --check` |
 | Performance report | separate | separate | `scripts/performance_report.sh --quick --check` |
 | Strict Clippy | yes | yes | `scripts/cargo_dev.sh clippy --workspace --all-targets -- -D warnings` |
 | UniFFI without default features | yes | yes | `scripts/cargo_dev.sh check -p r-uniffi --no-default-features` |
 
 ## Prerequisites
 
-- Rust stable toolchain with `cargo`, `rustfmt`, and the Android/WASM targets
+- Rust stable toolchain with `cargo`, `rustfmt`, and the WASM target
 - The exact C R oracle installed by `scripts/install_r_oracle.sh`, with its
   printed `bin` directory prepended to `PATH`
 - Python 3 for conformance artifact validation
-- Android SDK and NDK for the default Android target check. CI uses platform 35,
-  NDK 29.0.14206865 and the Rust target `aarch64-linux-android`.
-- For APK packaging, run `scripts/cargo_dev.sh install cargo-ndk --version 4.1.2 --locked`.
-- Java 17 and Gradle wrapper support for `--full` Android packaging
 - The binding script installs the `uniffi-bindgen` version from `Cargo.lock`
   for `--full` if the installed CLI differs
 

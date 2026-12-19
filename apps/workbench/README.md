@@ -76,11 +76,7 @@ with:
 ./gradlew :webApp:checkWasmProductionBundleSize
 ```
 
-For the release smoke path, run:
-
-```bash
-../../scripts/android_package_smoke.sh --check
-```
+The Kotlin browser workbench builds the WASM runtime directly (Android APK packaging was removed in `bf1f811ae`).
 
 ## Layout Behaviour
 
