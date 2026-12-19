@@ -94,7 +94,28 @@ impl<'h, 'i> Parser<'h, 'i> {
             pos_byte: Vec::new(),
             pos_col: Vec::new(),
             stack_base: 0,
+            context_depth: 0,
         }
+    }
+
+    /// GNU R `gram.y`'s `#define CONTEXTSTACK_SIZE 50` guard (PR#18458):
+    /// `{`, `(`, `[`, and `if` push one context slot and `[[` pushes two.
+    pub(crate) fn push_context(&mut self, slots: usize, index: usize) -> Result<(), ParseError> {
+        if self.context_depth + slots >= 50 {
+            return Err(self.token_condition(
+                index,
+                "contextstackOverflow",
+                ValueId::NIL,
+                ParseValue::Null,
+                "contextstack overflow",
+            ));
+        }
+        self.context_depth += slots;
+        Ok(())
+    }
+
+    pub(crate) fn pop_context(&mut self, slots: usize) {
+        self.context_depth = self.context_depth.saturating_sub(slots);
     }
 
     /// The measured native-stack guard exactly as the evaluator's

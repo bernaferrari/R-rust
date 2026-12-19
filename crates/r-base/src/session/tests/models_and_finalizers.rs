@@ -907,3 +907,24 @@ stopifnot(
         .eval_script(script)
         .expect("reg-tests-1e dcf/closure-wrappers parity");
 }
+
+#[test]
+fn reg_tests_1e_contextstack_overflow_parity() {
+    let mut session = Session::new();
+    let script = r#"
+nTXT <- 50L
+txtL <- list(
+    brace = strrep("{", nTXT),
+    paren = strrep("(", nTXT),
+    brack = strrep("x[", nTXT),
+    brac2 = strrep("x[[", nTXT %/% 2L),
+    cmpIf = paste0("{", strrep("if(1)", nTXT), "}")
+)
+E <- lapply(txtL, \(txt) tryCatch(parse(text = txt), error = identity))
+isErr <- vapply(E, inherits, NA, what = c("contextstackOverflow", "parseError", "error"))
+stopifnot(all(isErr))
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-1e contextstackOverflow PR#18458 parity");
+}

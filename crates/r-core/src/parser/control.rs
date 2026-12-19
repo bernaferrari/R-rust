@@ -33,6 +33,10 @@ impl<'h, 'i> Parser<'h, 'i> {
         // group depth HERE (gram.y pushes 'i' at IF-time when inside a
         // group; a bare `[[` later in the body must not change the answer).
         let if_pos = self.pos;
+        let if_opener = self.group_opener.get(if_pos).copied().flatten();
+        if if_opener.is_some() {
+            self.push_context(1, if_pos)?;
+        }
         self.advance(); // consume 'if'
         self.skip_newlines();
         self.expect(&Token::LParen)?;
@@ -53,7 +57,6 @@ impl<'h, 'i> Parser<'h, 'i> {
         // `if` keyword itself: `None` (top level) rejects a
         // newline-crossing `else`, `Some(_)` (inside a group) accepts it.
         let body_end = self.pos;
-        let if_opener = self.group_opener.get(if_pos).copied().flatten();
         self.skip_newlines();
         if self.peek() == &Token::KwElse {
             // A newline ends `else` only at top level. Inside `{` or `(`,
@@ -64,6 +67,9 @@ impl<'h, 'i> Parser<'h, 'i> {
             self.advance();
             self.skip_newlines();
             let alt = self.parse_expr()?;
+            if if_opener.is_some() {
+                self.pop_context(1);
+            }
             {
                 let if_sym = self.install_symbol("if");
                 let nil = ValueId::NIL;
@@ -77,6 +83,9 @@ impl<'h, 'i> Parser<'h, 'i> {
             // not postfix call openers: `if (c) f()\n(x)` is two expressions
             // (gram.y), not `f()(x)`.
             self.pos = body_end;
+            if if_opener.is_some() {
+                self.pop_context(1);
+            }
             {
                 let if_sym = self.install_symbol("if");
                 self.lang3(if_sym, cond, body)

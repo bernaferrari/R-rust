@@ -36,16 +36,19 @@ impl<'h, 'i> Parser<'h, 'i> {
             Token::LBrace => self.parse_block(),
             // Parenthesized expr or tuple
             Token::LParen => {
+                self.push_context(1, self.pos)?;
                 self.advance();
                 self.skip_newlines();
                 if self.peek() == &Token::RParen {
                     // Empty parens → NULL
                     self.advance();
+                    self.pop_context(1);
                     return Ok(ValueId::NIL);
                 }
                 let expr = self.parse_expr()?;
                 self.skip_newlines();
                 self.expect(&Token::RParen)?;
+                self.pop_context(1);
                 {
                     // Parentheses are part of R's language object, not merely
                     // parser grouping.  In particular, evaluating the `(`

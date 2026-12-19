@@ -123,6 +123,7 @@ pub struct Parser<'h, 'i> {
     /// baseline arranges. Parses nested inside evaluation measure against
     /// the evaluation's baseline instead.
     pub(crate) stack_base: usize,
+    pub(crate) context_depth: usize,
 }
 
 /// Parse R source into top-level expressions as new-world heap objects —

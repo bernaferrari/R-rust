@@ -8,6 +8,7 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// { expr; expr; ... }
     pub fn parse_block(&mut self) -> Result<ValueId, ParseError> {
         let lbrace_span = self.spans.get(self.pos).copied().unwrap_or((0, 0));
+        self.push_context(1, self.pos)?;
         self.advance(); // consume '{'
         self.skip_terminators();
 
@@ -35,6 +36,7 @@ impl<'h, 'i> Parser<'h, 'i> {
         }
         let rbrace_span = self.spans.get(self.pos).copied().unwrap_or((0, 0));
         self.expect(&Token::RBrace)?;
+        self.pop_context(1);
 
         let call = if exprs.is_empty() {
             {

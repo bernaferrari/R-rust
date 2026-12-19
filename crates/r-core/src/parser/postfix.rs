@@ -14,9 +14,11 @@ impl<'h, 'i> Parser<'h, 'i> {
             match self.peek() {
                 // Function call: f(args)
                 Token::LParen => {
+                    self.push_context(1, self.pos)?;
                     self.advance();
                     let args = self.parse_arglist()?;
                     self.expect(&Token::RParen)?;
+                    self.pop_context(1);
 
                     let nil = ValueId::NIL;
                     let mut arg_list = nil;
@@ -33,9 +35,11 @@ impl<'h, 'i> Parser<'h, 'i> {
                 // Subscript: x[i], x[i, j]; empty slots (leading/trailing/
                 // doubled commas) become missing arguments, like gram.y xxsub0.
                 Token::LBracket => {
+                    self.push_context(1, self.pos)?;
                     self.advance();
                     let slots = self.parse_subscript_slots(&Token::RBracket)?;
                     self.expect(&Token::RBracket)?;
+                    self.pop_context(1);
 
                     {
                         let bracket_sym = self.install_symbol("[");
@@ -59,10 +63,12 @@ impl<'h, 'i> Parser<'h, 'i> {
                 // lexer never fuses `]]`): the first closes the slot list,
                 // the second closes the `[[` opener.
                 Token::LDoubleBracket => {
+                    self.push_context(2, self.pos)?;
                     self.advance();
                     let slots = self.parse_subscript_slots(&Token::RBracket)?;
                     self.expect(&Token::RBracket)?;
                     self.expect(&Token::RBracket)?;
+                    self.pop_context(2);
 
                     {
                         let dbracket_sym = self.install_symbol("[[");
