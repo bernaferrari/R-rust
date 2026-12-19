@@ -2422,6 +2422,9 @@ fn deparse_base(
         // GNU's environment rendering exactly as deparse.c arranges — the
         // placeholder never reconstructs, the sourceable flag dropping.
         Some(RObject::Environment { .. }) => "<environment>".to_string(),
+        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => {
+            ".OBJSXP()".to_string()
+        }
         Some(RObject::S4Object) => "getClass(\"S4\")@prototype".to_string(),
         _ => "?".to_string(),
     }

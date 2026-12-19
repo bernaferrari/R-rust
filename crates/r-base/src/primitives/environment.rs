@@ -947,8 +947,8 @@ pub(super) fn lookup_variable(
         "name" => "symbol",
         "call" => "language",
         "any" | "NULL" | "symbol" | "pairlist" | "language" | "environment" | "logical"
-        | "complex" | "character" | "list" | "expression" | "raw" | "S4" | "externalptr"
-        | "weakref" | "bytecode" | "promise" | "..." => &mode,
+        | "complex" | "character" | "list" | "expression" | "raw" | "S4" | "object"
+        | "externalptr" | "weakref" | "bytecode" | "promise" | "..." => &mode,
         _ => return Err(EvalError::Condition(format!("invalid 'mode' argument '{mode}'")).into()),
     };
     let inherits = match heap.object(values[3]) {
@@ -1039,6 +1039,7 @@ fn lookup_mode(heap: &Heap, value: ValueId) -> &'static str {
         Some(RObject::External(_)) => "externalptr",
         Some(RObject::WeakRef { .. }) => "weakref",
         Some(RObject::Promise { .. }) => "promise",
+        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => "object",
         Some(RObject::S4Object) => "S4",
     }
 }
@@ -2040,6 +2041,17 @@ pub(super) fn environment_assign_builtin(
         return Err(EvalError::TypeError("replacement object is not an environment").into());
     }
     match heap.object(operands[0]).cloned() {
+        Some(RObject::Primitive(_)) => {
+            if !env_is_null {
+                signal_warning(
+                    heap,
+                    interner,
+                    "setting environment of a primitive is deprecated",
+                    caller_env,
+                )?;
+            }
+            Ok(operands[0])
+        }
         Some(RObject::Closure { formals, body, .. }) => {
             if env_is_null {
                 return Err(EvalError::TypeError("use of NULL environment is defunct").into());

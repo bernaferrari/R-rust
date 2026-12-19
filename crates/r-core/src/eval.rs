@@ -103,6 +103,9 @@ pub enum RSignal {
     /// `return(value)` unwinding to the target closure/eval frame (`None`
     /// means the immediately enclosing closure, e.g. `UseMethod`).
     Return(ValueId, Option<ValueId>),
+    /// `Tailcall(FUN, ...)` unwinding directly to its target closure frame
+    /// (bypassing `.Internal(eval())` frames, unlike `return()`).
+    Tailcall(ValueId, ValueId),
     /// `break` unwinding to the innermost loop.
     Break(ValueId),
     /// `next` unwinding to the innermost loop iteration.
@@ -791,6 +794,10 @@ pub fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &Ev
             if let Some(t) = target {
                 frame.protect(*t);
             }
+        }
+        Err(RSignal::Tailcall(value, target)) => {
+            frame.protect(*value);
+            frame.protect(*target);
         }
         Err(RSignal::RestartInvoke { args, .. }) => {
             for &(value, tag) in args {
@@ -2080,6 +2087,7 @@ fn return_value_for_frame(outcome: &EvalResult, frame: ValueId) -> Option<ValueI
         Ok(value) => Some(*value),
         Err(RSignal::Return(value, None)) => Some(*value),
         Err(RSignal::Return(value, Some(target))) if *target == frame => Some(*value),
+        Err(RSignal::Tailcall(value, target)) if *target == frame => Some(*value),
         _ => None,
     }
 }
@@ -2144,6 +2152,7 @@ pub fn finish_closure_activation(
                 handler_return_visible = match &signal {
                     RSignal::Return(_, None) => Some(heap.eval.visible),
                     RSignal::Return(_, Some(target)) if *target == frame => Some(heap.eval.visible),
+                    RSignal::Tailcall(_, target) if *target == frame => Some(heap.eval.visible),
                     _ => None,
                 };
                 outcome = Err(signal);
@@ -2158,12 +2167,14 @@ pub fn finish_closure_activation(
         return match outcome {
             Err(RSignal::Return(value, None)) => Ok(value),
             Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
+            Err(RSignal::Tailcall(value, target)) if target == frame => Ok(value),
             other => other,
         };
     }
     match result {
         Err(RSignal::Return(value, None)) => Ok(value),
         Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
+        Err(RSignal::Tailcall(value, target)) if target == frame => Ok(value),
         other => other,
     }
 }
@@ -2410,28 +2421,59 @@ pub fn dots_elt(
 
 /// Read the raw dots pairlist visible from an environment — forwarding
 /// splices these cells exactly as GNU's promise-preserving expansion.
+/// Non-DOTSXP values bound to `...` (e.g. `NULL`, numeric) are skipped
+/// when `inherits` is true, matching GNU R 4.6+ `R_findDotsEnv` (PR#18928).
+pub fn dots_cells_in(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    env_id: ValueId,
+    inherits: bool,
+) -> Option<Vec<(ValueId, ValueId)>> {
+    let dots_sym = interner.intern_symbol("...");
+    let mut cur_env = env_id;
+    for _ in 0..10_000 {
+        if let Some(binding) = env::lookup_in_frame(heap, cur_env, dots_sym) {
+            if binding.value == ValueId::MISSING {
+                return Some(Vec::new());
+            }
+            if matches!(heap.object(binding.value), Some(RObject::Pairlist { .. })) {
+                let mut cells = Vec::new();
+                let mut cursor = binding.value;
+                for _ in 0..MAX_LIST_LENGTH {
+                    match heap.object(cursor) {
+                        Some(RObject::Pairlist { car, cdr, tag }) => {
+                            cells.push((*car, *tag));
+                            if *cdr == ValueId::NIL {
+                                return Some(cells);
+                            }
+                            cursor = *cdr;
+                        }
+                        _ => return Some(cells),
+                    }
+                }
+                return Some(cells);
+            }
+        }
+        if !inherits {
+            return None;
+        }
+        match heap.object(cur_env) {
+            Some(RObject::Environment { enclos, .. }) if *enclos != ValueId::EMPTY_ENV => {
+                cur_env = *enclos;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Read the raw dots pairlist visible from an environment (inheriting).
 pub fn dots_cells(
     heap: &Heap,
     interner: &mut SymbolInterner,
     env_id: ValueId,
 ) -> Option<Vec<(ValueId, ValueId)>> {
-    let dots_sym = interner.intern_symbol("...");
-    let (_, binding) = env::lookup(heap, env_id, dots_sym)?;
-    let mut cells = Vec::new();
-    let mut cursor = binding.value;
-    for _ in 0..MAX_LIST_LENGTH {
-        match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, tag }) => {
-                cells.push((*car, *tag));
-                if *cdr == ValueId::NIL {
-                    return Some(cells);
-                }
-                cursor = *cdr;
-            }
-            _ => return Some(cells),
-        }
-    }
-    Some(cells)
+    dots_cells_in(heap, interner, env_id, true)
 }
 
 #[cfg(test)]

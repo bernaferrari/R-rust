@@ -533,18 +533,31 @@ fn array_logical_positions(values: &[i32], extent: usize) -> Result<Vec<usize>, 
     Ok(positions)
 }
 
+struct ArrayMarginContext<'a> {
+    object: ValueId,
+    margin: usize,
+    extent: usize,
+    dimnames_present: bool,
+    margin_names: Option<&'a [String]>,
+}
+
 /// Evaluate one array-margin subscript into zero-based positions, with
 /// `usize::MAX` carrying the NA-element sentinel exactly as the vector
 /// extraction lattice already arranges.
 fn array_margin_positions(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
+    ctx: &ArrayMarginContext<'_>,
     raw: ValueId,
-    extent: usize,
-    dimnames_present: bool,
-    margin_names: Option<&[String]>,
     caller_env: ValueId,
 ) -> Result<Vec<usize>, RSignal> {
+    let ArrayMarginContext {
+        object,
+        margin,
+        extent,
+        dimnames_present,
+        margin_names,
+    } = *ctx;
     if raw == ValueId::MISSING {
         return Ok((0..extent).collect());
     }
@@ -554,9 +567,42 @@ fn array_margin_positions(
     if evaluated == ValueId::NIL || matches!(heap.object(evaluated), Some(RObject::Nil)) {
         return Ok(Vec::new());
     }
-    match heap.object(evaluated) {
-        Some(RObject::Integer(values)) => array_integer_positions(values, extent),
+    match heap.object(evaluated).cloned() {
+        Some(RObject::Integer(values)) => {
+            if let Some(&maximum) = values.iter().max()
+                && maximum > 0
+                && maximum as usize > extent
+            {
+                return Err(subassign::array_bounds_error(
+                    heap,
+                    interner,
+                    object,
+                    margin,
+                    RObject::Real(vec![f64::from(maximum)]),
+                    caller_env,
+                ));
+            }
+            array_integer_positions(&values, extent)
+        }
         Some(RObject::Real(values)) => {
+            // Check numeric upper bound before integer truncation so out-of-bounds
+            // reports the exact offending maximum in `subscriptOutOfBoundsError`.
+            let max_pos = values
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(f64::trunc)
+                .fold(0.0f64, f64::max);
+            if max_pos > extent as f64 {
+                return Err(subassign::array_bounds_error(
+                    heap,
+                    interner,
+                    object,
+                    margin,
+                    RObject::Real(vec![max_pos]),
+                    caller_env,
+                ));
+            }
             // GNU coerces the real margin to integer before the integer
             // lattice — truncation toward zero, non-finite values NA.
             let ints: Vec<i32> = values
@@ -571,7 +617,7 @@ fn array_margin_positions(
                 .collect();
             array_integer_positions(&ints, extent)
         }
-        Some(RObject::Logical(values)) => array_logical_positions(values, extent),
+        Some(RObject::Logical(values)) => array_logical_positions(&values, extent),
         Some(RObject::String(values)) => {
             if !dimnames_present {
                 return Err(
@@ -581,16 +627,32 @@ fn array_margin_positions(
             let names = margin_names.unwrap_or(&[]);
             let mut positions = Vec::with_capacity(values.len());
             for value in values {
-                let text = interner.string_text(*value).to_string();
+                let text = interner.string_text(value).to_string();
                 if text == "\0NA" || text.is_empty() {
-                    return Err(EvalError::TypeError("subscript out of bounds").into());
+                    return Err(subassign::array_bounds_error(
+                        heap,
+                        interner,
+                        object,
+                        margin,
+                        RObject::String(vec![value]),
+                        caller_env,
+                    ));
                 }
                 match names
                     .iter()
                     .position(|name| !name.is_empty() && name == &text)
                 {
                     Some(position) => positions.push(position),
-                    None => return Err(EvalError::TypeError("subscript out of bounds").into()),
+                    None => {
+                        return Err(subassign::array_bounds_error(
+                            heap,
+                            interner,
+                            object,
+                            margin,
+                            RObject::String(vec![value]),
+                            caller_env,
+                        ));
+                    }
                 }
             }
             Ok(positions)
@@ -823,14 +885,15 @@ fn array_subset_nd(
     for (margin, (raw, extent)) in subscripts.iter().zip(dims.iter()).enumerate() {
         let part = dimnames_parts.get(margin).copied().unwrap_or(ValueId::NIL);
         let names = strings_of_part(heap, interner, part);
+        let ctx = ArrayMarginContext {
+            object,
+            margin,
+            extent: *extent,
+            dimnames_present: source_dimnames != ValueId::NIL,
+            margin_names: names.as_deref(),
+        };
         selections.push(array_margin_positions(
-            heap,
-            interner,
-            *raw,
-            *extent,
-            source_dimnames != ValueId::NIL,
-            names.as_deref(),
-            caller_env,
+            heap, interner, &ctx, *raw, caller_env,
         )?);
     }
 
@@ -2512,6 +2575,17 @@ fn extraction_names(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
         }
     }
     get_attrib(heap, interner, value, "names")
+        .or_else(|| {
+            let dim = get_attrib(heap, interner, value, "dim")?;
+            if dim_vector_usize(heap, dim).len() != 1 {
+                return None;
+            }
+            let dimnames = get_attrib(heap, interner, value, "dimnames")?;
+            dimnames_vector_parts(heap, dimnames)
+                .first()
+                .copied()
+                .filter(|id| *id != ValueId::NIL)
+        })
         .map(|names| string_vec(heap, interner, names))
         .unwrap_or_default()
 }

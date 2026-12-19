@@ -1759,9 +1759,10 @@ pub(super) fn exec_builtin(
     eval(heap, interner, expr, env)
 }
 
-/// GNU Tailcall(FUN, ...) without a tail-call jump target: construct the
-/// tail call and evaluate it in the current environment. The argument
-/// pairlist stays unevaluated exactly as the primitive's call arranges.
+/// GNU Tailcall(FUN, ...): jump out of the target closure frame (bypassing
+/// intermediate expressions and `.Internal(eval())` frames), forward symbol
+/// promises / missing arguments from `caller_env`, and run `FUN` with the
+/// target closure's `callenv` as its `parent.frame()`.
 pub(super) fn tailcall_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1774,12 +1775,94 @@ pub(super) fn tailcall_builtin(
     if fun == ValueId::MISSING {
         return Err(EvalError::TypeError("argument \"FUN\" is missing, with no default").into());
     }
+    let target_ctx = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env && ctx.closure != ValueId::NIL)
+        .map(|ctx| (ctx.frame, ctx.callenv));
     let call = heap.alloc(RObject::Language {
         car: fun,
         cdr: tail,
         tag: ValueId::NIL,
     });
-    eval(heap, interner, call, caller_env)
+    let fun_val = eval(heap, interner, fun, caller_env)?;
+    let fun_val = force_if_promise(heap, interner, fun_val)?;
+    let value = if let (Some((_, target_callenv)), Some(RObject::Closure { formals, body, env })) =
+        (target_ctx, heap.object(fun_val).cloned())
+    {
+        // Build argument pairlist forwarding promises and missing-arg markers
+        // from `caller_env` so `substitute()` and default arguments work as in GNU R.
+        let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+        let mut cursor = tail;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            let forwarded = if car == ValueId::MISSING {
+                ValueId::MISSING
+            } else if let Some(RObject::Symbol { name, .. }) = heap.object(car) {
+                let sym = *name;
+                if sym == interner.intern_symbol("...") {
+                    if let Some(dot_cells) = r_core::eval::dots_cells(heap, interner, caller_env) {
+                        for (dcar, dtag) in dot_cells {
+                            cells.push((dcar, dtag));
+                        }
+                    }
+                    cursor = cdr;
+                    continue;
+                }
+                match r_core::env::lookup_in_frame(heap, caller_env, sym) {
+                    Some(binding) if binding.value == ValueId::MISSING => ValueId::MISSING,
+                    Some(binding)
+                        if matches!(heap.object(binding.value), Some(RObject::Promise { .. })) =>
+                    {
+                        binding.value
+                    }
+                    _ => heap.alloc(RObject::Promise {
+                        expr: car,
+                        env: caller_env,
+                        value: ValueId::UNBOUND,
+                    }),
+                }
+            } else {
+                heap.alloc(RObject::Promise {
+                    expr: car,
+                    env: caller_env,
+                    value: ValueId::UNBOUND,
+                })
+            };
+            cells.push((forwarded, tag));
+            cursor = cdr;
+        }
+        let mut call_args = ValueId::NIL;
+        for (car, tag) in cells.into_iter().rev() {
+            call_args = heap.alloc(RObject::Pairlist {
+                car,
+                cdr: call_args,
+                tag,
+            });
+        }
+        let roots = heap.eval.eval_roots.frame();
+        roots.protect(fun_val);
+        roots.protect(call_args);
+        roots.protect(call);
+        r_core::eval::apply_closure_dispatched(
+            heap,
+            interner,
+            formals,
+            body,
+            env,
+            call_args,
+            target_callenv,
+            fun_val,
+            call,
+        )?
+    } else {
+        eval(heap, interner, call, caller_env)?
+    };
+    if let Some((target_frame, _)) = target_ctx {
+        return Err(RSignal::Tailcall(value, target_frame));
+    }
+    Ok(value)
 }
 
 /// GNU serialize.c::do_lazyLoadDBfetch. Force each argument once
@@ -2013,25 +2096,381 @@ pub(super) fn dots_length_builtin(
                 ))
                 .into());
             }
-            if r_core::env::lookup(heap, caller_env, interner.intern_symbol("...")).is_none() {
+            let Some(dot_cells) = r_core::eval::dots_cells_in(heap, interner, caller_env, true)
+            else {
                 return Err(EvalError::Condition(format!(
                     "..{idx} used in an incorrect context, no ... to look in"
                 ))
                 .into());
-            }
+            };
             let index = idx as usize;
-            // The index expression does not control visibility. A fresh
-            // promise may change it, while a cached value is visible.
-            heap.eval.visible = true;
-            r_core::eval::dots_elt(heap, interner, caller_env, index).ok_or_else(|| {
-                EvalError::Condition(format!(
+            let Some(&(cell, _)) = dot_cells.get(index - 1) else {
+                return Err(EvalError::Condition(format!(
                     "the ... list contains fewer than {index} element{}",
                     if index == 1 { "" } else { "s" }
                 ))
-                .into()
-            })
+                .into());
+            };
+            // The index expression does not control visibility. A fresh
+            // promise may change it, while a cached value is visible.
+            heap.eval.visible = true;
+            if cell == ValueId::MISSING {
+                return Err(EvalError::MissingArgument(format!("..{index}")).into());
+            }
+            force_if_promise(heap, interner, cell)
         }
     }
+}
+
+/// Unwrap nested promise chains (e.g. from `...` forwarding) to the innermost
+/// promise, returning `(innermost_expr, innermost_env, any_forced)`.
+fn unwrap_promise_chain(heap: &Heap, mut cur: ValueId) -> Option<(ValueId, ValueId, bool)> {
+    let mut any_forced = false;
+    let mut last_expr = ValueId::NIL;
+    let mut last_env = ValueId::NIL;
+    let mut is_promise = false;
+    for _ in 0..1000 {
+        match heap.object(cur) {
+            Some(RObject::Promise { expr, env, value }) => {
+                is_promise = true;
+                if *value != ValueId::UNBOUND {
+                    any_forced = true;
+                }
+                last_expr = *expr;
+                last_env = *env;
+                if matches!(heap.object(*expr), Some(RObject::Promise { .. })) {
+                    cur = *expr;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    is_promise.then_some((last_expr, last_env, any_forced))
+}
+
+fn binding_introspection_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(r_core::intern::SymId, ValueId), RSignal> {
+    let operands = eval_internal_args(heap, interner, args, caller_env)?;
+    if operands.len() != 2 {
+        return Err(EvalError::TypeError("wrong number of arguments").into());
+    }
+    let sym = match heap.object(operands[0]) {
+        Some(RObject::Symbol { name, .. }) => *name,
+        Some(RObject::String(v)) if !v.is_empty() => {
+            let text = interner.string_text(v[0]).to_owned();
+            interner.intern_symbol(&text)
+        }
+        _ => return Err(EvalError::TypeError("not a symbol").into()),
+    };
+    let env = operands[1];
+    if env != ValueId::EMPTY_ENV && !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        return Err(EvalError::TypeError("not an environment").into());
+    }
+    Ok((sym, env))
+}
+
+fn dot_introspection_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(usize, ValueId, bool), RSignal> {
+    let operands = eval_internal_args(heap, interner, args, caller_env)?;
+    if operands.len() != 3 {
+        return Err(EvalError::TypeError("wrong number of arguments").into());
+    }
+    let raw_idx = first_real(heap, operands[0]).map_err(RSignal::from)?;
+    if !raw_idx.is_finite() {
+        return Err(EvalError::Condition("indexing '...' with invalid index".to_string()).into());
+    }
+    let idx = raw_idx.trunc() as i64;
+    if idx <= 0 {
+        return Err(
+            EvalError::Condition(format!("indexing '...' with non-positive index {idx}")).into(),
+        );
+    }
+    let env = operands[1];
+    if env != ValueId::EMPTY_ENV && !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        return Err(EvalError::TypeError("not an environment").into());
+    }
+    let inherits = first_as_integer(heap, operands[2]) != 0;
+    Ok((idx as usize, env, inherits))
+}
+
+fn dots_env_inherits_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(ValueId, bool), RSignal> {
+    let operands = eval_internal_args(heap, interner, args, caller_env)?;
+    if operands.len() != 2 {
+        return Err(EvalError::TypeError("wrong number of arguments").into());
+    }
+    let env = operands[0];
+    if env != ValueId::EMPTY_ENV && !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        return Err(EvalError::TypeError("not an environment").into());
+    }
+    let inherits = first_as_integer(heap, operands[1]) != 0;
+    Ok((env, inherits))
+}
+
+/// `.Internal(getBindingType(sym, env))` (R 4.6+).
+pub(super) fn get_binding_type_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (sym, env) = binding_introspection_args(heap, interner, args, caller_env)?;
+    let kind = match r_core::env::lookup_in_frame(heap, env, sym) {
+        None => "unbound",
+        Some(binding) if binding.active => "active",
+        Some(binding) if binding.value == ValueId::MISSING => "missing",
+        Some(binding) => match unwrap_promise_chain(heap, binding.value) {
+            Some((expr, _, false)) if expr == ValueId::MISSING => "missing",
+            Some((_, _, false)) => "delayed",
+            Some((_, _, true)) => "forced",
+            None => "value",
+        },
+    };
+    let s = interner.intern_string(kind);
+    Ok(heap.alloc(RObject::String(vec![s])))
+}
+
+/// `.Internal(delayedBindingExpression(sym, env))` (R 4.6+).
+pub(super) fn delayed_binding_expr_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (sym, env) = binding_introspection_args(heap, interner, args, caller_env)?;
+    let Some(binding) = r_core::env::lookup_in_frame(heap, env, sym) else {
+        return Err(EvalError::TypeError("binding is not delayed").into());
+    };
+    if binding.active {
+        return Err(EvalError::TypeError("binding is not delayed").into());
+    }
+    match unwrap_promise_chain(heap, binding.value) {
+        Some((expr, _, false)) => Ok(expr),
+        _ => Err(EvalError::TypeError("binding is not delayed").into()),
+    }
+}
+
+/// `.Internal(delayedBindingEnvironment(sym, env))` (R 4.6+).
+pub(super) fn delayed_binding_env_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (sym, env) = binding_introspection_args(heap, interner, args, caller_env)?;
+    let Some(binding) = r_core::env::lookup_in_frame(heap, env, sym) else {
+        return Err(EvalError::TypeError("binding is not delayed").into());
+    };
+    if binding.active {
+        return Err(EvalError::TypeError("binding is not delayed").into());
+    }
+    match unwrap_promise_chain(heap, binding.value) {
+        Some((_, penv, false)) => Ok(penv),
+        _ => Err(EvalError::TypeError("binding is not delayed").into()),
+    }
+}
+
+/// `.Internal(forcedBindingExpression(sym, env))` (R 4.6+).
+pub(super) fn forced_binding_expr_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (sym, env) = binding_introspection_args(heap, interner, args, caller_env)?;
+    let Some(binding) = r_core::env::lookup_in_frame(heap, env, sym) else {
+        return Err(EvalError::TypeError("binding is not forced").into());
+    };
+    if binding.active {
+        return Err(EvalError::TypeError("binding is not forced").into());
+    }
+    match unwrap_promise_chain(heap, binding.value) {
+        Some((expr, _, true)) => Ok(expr),
+        _ => Err(EvalError::TypeError("binding is not forced").into()),
+    }
+}
+
+fn dot_cell_checked(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    index: usize,
+    env: ValueId,
+    inherits: bool,
+) -> Result<ValueId, RSignal> {
+    let Some(cells) = r_core::eval::dots_cells_in(heap, interner, env, inherits) else {
+        return Err(EvalError::Condition(format!(
+            "..{index} used in an incorrect context, no ... to look in"
+        ))
+        .into());
+    };
+    cells.get(index - 1).map(|&(car, _)| car).ok_or_else(|| {
+        EvalError::Condition(format!(
+            "the ... list contains fewer than {index} element{}",
+            if index == 1 { "" } else { "s" }
+        ))
+        .into()
+    })
+}
+
+/// `.Internal(getDotType(i, env, inherits))` (R 4.6+).
+pub(super) fn get_dot_type_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (index, env, inherits) = dot_introspection_args(heap, interner, args, caller_env)?;
+    let cell = dot_cell_checked(heap, interner, index, env, inherits)?;
+    let kind = if cell == ValueId::MISSING {
+        "missing"
+    } else {
+        match unwrap_promise_chain(heap, cell) {
+            Some((expr, _, false)) if expr == ValueId::MISSING => "missing",
+            Some((_, _, false)) => "delayed",
+            Some((_, _, true)) => "forced",
+            None => "value",
+        }
+    };
+    let s = interner.intern_string(kind);
+    Ok(heap.alloc(RObject::String(vec![s])))
+}
+
+/// `.Internal(dotDelayedExpression(i, env, inherits))` (R 4.6+).
+pub(super) fn dot_delayed_expr_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (index, env, inherits) = dot_introspection_args(heap, interner, args, caller_env)?;
+    let cell = dot_cell_checked(heap, interner, index, env, inherits)?;
+    match unwrap_promise_chain(heap, cell) {
+        Some((expr, _, false)) => Ok(expr),
+        _ => Err(EvalError::TypeError("dot element is not delayed").into()),
+    }
+}
+
+/// `.Internal(dotDelayedEnvironment(i, env, inherits))` (R 4.6+).
+pub(super) fn dot_delayed_env_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (index, env, inherits) = dot_introspection_args(heap, interner, args, caller_env)?;
+    let cell = dot_cell_checked(heap, interner, index, env, inherits)?;
+    match unwrap_promise_chain(heap, cell) {
+        Some((_, penv, false)) => Ok(penv),
+        _ => Err(EvalError::TypeError("dot element is not delayed").into()),
+    }
+}
+
+/// `.Internal(dotForcedExpression(i, env, inherits))` (R 4.6+).
+pub(super) fn dot_forced_expr_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (index, env, inherits) = dot_introspection_args(heap, interner, args, caller_env)?;
+    let cell = dot_cell_checked(heap, interner, index, env, inherits)?;
+    match unwrap_promise_chain(heap, cell) {
+        Some((expr, _, true)) => Ok(expr),
+        _ => Err(EvalError::TypeError("dot element is not forced").into()),
+    }
+}
+
+/// `.Internal(dotsExist(env, inherits))` (R 4.6+).
+pub(super) fn dots_exist_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (env, inherits) = dots_env_inherits_args(heap, interner, args, caller_env)?;
+    let exists = r_core::eval::dots_cells_in(heap, interner, env, inherits).is_some();
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(exists)])))
+}
+
+/// `.Internal(dotsLength(env, inherits))` (R 4.6+).
+pub(super) fn dots_length_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (env, inherits) = dots_env_inherits_args(heap, interner, args, caller_env)?;
+    let Some(cells) = r_core::eval::dots_cells_in(heap, interner, env, inherits) else {
+        return Err(EvalError::TypeError(
+            "incorrect context: the current call has no '...' to look in",
+        )
+        .into());
+    };
+    Ok(heap.alloc(RObject::Integer(vec![cells.len() as i32])))
+}
+
+/// `.Internal(dotsNames(env, inherits))` (R 4.6+).
+pub(super) fn dots_names_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (env, inherits) = dots_env_inherits_args(heap, interner, args, caller_env)?;
+    let Some(cells) = r_core::eval::dots_cells_in(heap, interner, env, inherits) else {
+        return Err(EvalError::TypeError(
+            "incorrect context: the current call has no '...' to look in",
+        )
+        .into());
+    };
+    let mut any_named = false;
+    let names: Vec<_> = cells
+        .iter()
+        .map(|(_, tag)| match heap.object(*tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                let sym = interner.symbol_name(*name).to_string();
+                if !sym.is_empty() {
+                    any_named = true;
+                }
+                interner.intern_string(&sym)
+            }
+            _ => interner.intern_string(""),
+        })
+        .collect();
+    if !any_named {
+        return Ok(ValueId::NIL);
+    }
+    Ok(heap.alloc(RObject::String(names)))
+}
+
+/// `.Internal(dotsElt(i, env, inherits))` (R 4.6+).
+pub(super) fn dots_elt_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (index, env, inherits) = dot_introspection_args(heap, interner, args, caller_env)?;
+    let cell = dot_cell_checked(heap, interner, index, env, inherits)?;
+    heap.eval.visible = true;
+    if cell == ValueId::MISSING {
+        return Err(EvalError::MissingArgument(format!("..{index}")).into());
+    }
+    force_if_promise(heap, interner, cell)
 }
 
 pub(super) fn pairlist_ctor_builtin(

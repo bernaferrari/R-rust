@@ -443,6 +443,7 @@ pub fn array_primitive(
     let dims: Vec<i32> = match heap.object(dim_arg) {
         Some(RObject::Integer(vals)) => vals.clone(),
         Some(RObject::Real(vals)) => vals.iter().map(|&v| v as i32).collect(),
+        None | Some(RObject::Nil) => Vec::new(),
         _ => vec![1],
     };
     if data_arg == ValueId::NIL || matches!(heap.object(data_arg), Some(RObject::Nil)) {

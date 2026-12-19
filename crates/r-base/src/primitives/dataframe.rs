@@ -3548,13 +3548,16 @@ pub fn bind_internal(
         Some(RObject::Symbol { name, .. })
             if r_core::env::lookup_in_frame(heap, caller_env, *name).is_some_and(|b| b.omitted)
     );
-    let deparse_level = if dl_expr == ValueId::MISSING {
-        1
+    let (deparse_level, dl_value) = if dl_expr == ValueId::MISSING {
+        (1, None)
     } else {
         let evaluated = eval(heap, interner, dl_expr, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
         let integer = coerce_integer(heap, interner, value, caller_env)?;
-        first_as_integer(heap, integer)
+        (
+            first_as_integer(heap, integer),
+            if dl_missing { None } else { Some(value) },
+        )
     };
     let data_args = crate::primitives::splice_internal_dots(heap, interner, rest, caller_env);
     let result = bind_primitive_with_deparse_level(
@@ -3563,7 +3566,7 @@ pub fn bind_internal(
         op,
         data_args,
         caller_env,
-        Some((deparse_level, dl_missing)),
+        Some((deparse_level, dl_value)),
         inner_call,
     )?;
     // GNU do_bind returns visibly exactly — assignment operands
@@ -3601,7 +3604,7 @@ fn bind_primitive_with_deparse_level(
     op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
-    explicit_dl: Option<(i32, bool)>,
+    explicit_dl: Option<(i32, Option<ValueId>)>,
     method_call: ValueId,
 ) -> EvalResult {
     // GNU exposes cbind/rbind as function(..., deparse.level = 1). Because
@@ -3633,26 +3636,29 @@ fn bind_primitive_with_deparse_level(
         .into());
     }
     let control_position = control_positions.first().copied();
-    let (deparse_level, dl_supplied) = match explicit_dl {
-        Some((dl, missing)) => (dl, !missing),
+    let (deparse_level, dl_value) = match explicit_dl {
+        Some((dl, val)) => (dl, val),
         None => match control_position {
             Some(position) => {
                 let control_expr = raw_args[position].0;
                 if control_expr == ValueId::MISSING {
-                    (1, false)
+                    (1, None)
                 } else {
                     let evaluated = eval(heap, interner, control_expr, caller_env)?;
                     let value = force_if_promise(heap, interner, evaluated)?;
                     let integer = coerce_integer(heap, interner, value, caller_env)?;
-                    (first_as_integer(heap, integer), true)
+                    (first_as_integer(heap, integer), Some(value))
                 }
             }
-            None => (1, false),
+            None => (1, None),
         },
     };
 
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
+    if let Some(v) = dl_value {
+        roots.protect(v);
+    }
     let mut operands = Vec::new();
     let mut operand_exprs: Vec<ValueId> = Vec::new();
     let mut explicit_tags: Vec<Option<String>> = Vec::new();
@@ -3677,32 +3683,45 @@ fn bind_primitive_with_deparse_level(
     // Preserve the promises for substitute() in .makeNamesTs, and never
     // evaluate operands again when forwarding them to the method.
     let generic = if op == CBIND { "cbind" } else { "rbind" };
+    let search_env = if explicit_dl.is_some() {
+        heap.eval
+            .contexts
+            .last()
+            .map(|ctx| ctx.callenv)
+            .unwrap_or(caller_env)
+    } else {
+        caller_env
+    };
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let s3_table = heap
+        .packages
+        .base_env_id
+        .and_then(|env| r_core::env::lookup_in_frame(heap, env, table_sym))
+        .map(|b| b.value);
     let mut method = None;
-    if op == CBIND {
-        let table = interner.intern_symbol(".__S3MethodsTable__.");
-        if let Some(methods) = heap
-            .packages
-            .base_env_id
-            .and_then(|env| r_core::env::lookup_in_frame(heap, env, table))
-        {
-            'search: for &operand in &operands {
-                let Some(RObject::String(classes)) =
-                    get_attrib(heap, interner, operand, "class").and_then(|id| heap.object(id))
-                else {
-                    continue;
-                };
-                for &class in classes {
-                    let name = interner.string_text(class);
-                    if name == "data.frame" {
-                        // cbind.data.frame has a native implementation below.
-                        break 'search;
-                    }
-                    let sym = interner.intern_symbol(&format!("{generic}.{name}"));
-                    if let Some(binding) = r_core::env::lookup_in_frame(heap, methods.value, sym) {
-                        method = Some(binding.value);
-                        break 'search;
-                    }
-                }
+    'search: for &operand in &operands {
+        let Some(RObject::String(classes)) =
+            get_attrib(heap, interner, operand, "class").and_then(|id| heap.object(id))
+        else {
+            continue;
+        };
+        let classes = classes.clone();
+        for class in classes {
+            let name = interner.string_text(class);
+            if name == "data.frame" {
+                // cbind.data.frame / rbind.data.frame are handled below.
+                break 'search;
+            }
+            let sym = interner.intern_symbol(&format!("{generic}.{name}"));
+            if let Some((_, binding)) = r_core::env::lookup(heap, search_env, sym) {
+                method = Some(binding.value);
+                break 'search;
+            }
+            if let Some(table_env) = s3_table
+                && let Some(binding) = r_core::env::lookup_in_frame(heap, table_env, sym)
+            {
+                method = Some(binding.value);
+                break 'search;
             }
         }
     }
@@ -3745,8 +3764,7 @@ fn bind_primitive_with_deparse_level(
                 cells.push((promise, tag));
             }
             let dl_sym = interner.intern_symbol("deparse.level");
-            if dl_supplied {
-                let dl_val = heap.alloc(RObject::Integer(vec![deparse_level]));
+            if let Some(dl_val) = dl_value {
                 let dl_prom = heap.alloc(RObject::Promise {
                     expr: dl_val,
                     env: caller_env,
@@ -3831,9 +3849,8 @@ fn bind_primitive_with_deparse_level(
                     };
                     cells.push((promise, tag));
                 }
-                if dl_supplied {
+                if let Some(dl_val) = dl_value {
                     let dl_sym = interner.intern_symbol("deparse.level");
-                    let dl_val = heap.alloc(RObject::Integer(vec![deparse_level]));
                     let dl_prom = heap.alloc(RObject::Promise {
                         expr: dl_val,
                         env: caller_env,

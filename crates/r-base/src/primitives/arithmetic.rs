@@ -5037,6 +5037,40 @@ pub fn trig_unary(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_core::object::{NA_REAL_BITS, RComplex};
+    let argc = raw_args(heap, args).len();
+    if argc != 1 {
+        let name = match op {
+            LOG10 => "log10",
+            LOG2 => "log2",
+            SIN => "sin",
+            COS => "cos",
+            TAN => "tan",
+            ASIN => "asin",
+            ACOS => "acos",
+            ATAN => "atan",
+            SINH => "sinh",
+            COSH => "cosh",
+            TANH_F => "tanh",
+            ASINH => "asinh",
+            ACOSH => "acosh",
+            ATANH => "atanh",
+            COSPI => "cospi",
+            SINPI => "sinpi",
+            TANPI => "tanpi",
+            GAMMAFN => "gamma",
+            LGAMMAFN => "lgamma",
+            DIGAMMA => "digamma",
+            TRIGAMMA => "trigamma",
+            FACTORIAL => "factorial",
+            LFACTORIAL => "lfactorial",
+            _ => "math",
+        };
+        return Err(EvalError::Condition(format!(
+            "{argc} argument{} passed to '{name}' which requires 1",
+            if argc == 1 { "" } else { "s" }
+        ))
+        .into());
+    }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     if let Some(value) =
         dispatch::group_method(heap, interner, "Math", op, args, caller_env, &operands)?

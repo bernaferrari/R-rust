@@ -2189,6 +2189,70 @@ fn call_primitive_cold(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
+                                Some(DirectInternal::GetBindingType) => {
+                                    return evaluation::get_binding_type_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DelayedBindingExpression) => {
+                                    return evaluation::delayed_binding_expr_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DelayedBindingEnvironment) => {
+                                    return evaluation::delayed_binding_env_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::ForcedBindingExpression) => {
+                                    return evaluation::forced_binding_expr_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::GetDotType) => {
+                                    return evaluation::get_dot_type_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DotDelayedExpression) => {
+                                    return evaluation::dot_delayed_expr_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DotDelayedEnvironment) => {
+                                    return evaluation::dot_delayed_env_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DotForcedExpression) => {
+                                    return evaluation::dot_forced_expr_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DotsExist) => {
+                                    return evaluation::dots_exist_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DotsLength) => {
+                                    return evaluation::dots_length_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DotsNames) => {
+                                    return evaluation::dots_names_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::DotsElt) => {
+                                    return evaluation::dots_elt_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                Some(DirectInternal::ObjSxp) => {
+                                    let obj = heap.alloc(RObject::S4Object);
+                                    return Ok(obj);
+                                }
                                 Some(DirectInternal::Open) => {
                                     return connections::open_connection_internal(
                                         heap, interner, inner_args, caller_env,

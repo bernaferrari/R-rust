@@ -804,7 +804,7 @@ fn check_negative_subscripts(indices: &[i32]) -> Result<(), EvalError> {
 
 // GNU arraySubscript reports the array, one-based margin, and offending
 // index on the condition. Numeric subscripts carry a double maximum.
-fn array_bounds_error(
+pub(super) fn array_bounds_error(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     object: ValueId,
@@ -2070,7 +2070,30 @@ fn subset_replace_core(
                     Some(RObject::String(entries)) => entries.clone(),
                     _ => Vec::new(),
                 },
-                None => Vec::new(),
+                None => {
+                    // For a 1D array without `names`, GNU R resolves character
+                    // subscripts against `dimnames[[1]]` (PR#18936).
+                    let is_1d = get_attrib(heap, interner, object, "dim").is_some_and(|dim_id| {
+                        matches!(
+                            heap.object(dim_id),
+                            Some(RObject::Integer(d)) if d.len() == 1
+                        )
+                    });
+                    if is_1d {
+                        get_attrib(heap, interner, object, "dimnames")
+                            .and_then(|dn_id| match heap.object(dn_id) {
+                                Some(RObject::List(parts)) => parts.first().copied(),
+                                _ => None,
+                            })
+                            .and_then(|first| match heap.object(first) {
+                                Some(RObject::String(entries)) => Some(entries.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    }
+                }
             };
         let base_length = vector_length(heap, object).unwrap_or(0);
         if names.len() < base_length {

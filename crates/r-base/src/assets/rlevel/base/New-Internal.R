@@ -214,6 +214,18 @@ unz <- function(description, filename, open = "",
                 encoding = getOption("encoding"))
     .Internal(unz(paste(description, filename, sep = ":"), open, encoding))
 
+.OBJSXP <- function() .Internal(rportObjSxp())
+
+.enc2utf8_sub <- function(x) {
+    if (!is.character(x) || !length(x)) return(x)
+    out <- enc2utf8(x)
+    bad <- !is.na(out) & !validUTF8(out)
+    if (any(bad)) {
+        out[bad] <- iconv(out[bad], from = "UTF-8", to = "UTF-8", sub = "byte")
+    }
+    out
+}
+
 ## GNU verbatim from src/library/base/R/connections.R — character input is
 ## collapsed with newlines before compression; the internal entries receive
 ## GNU's positional codec integers exactly as match() arranges.
