@@ -12,13 +12,14 @@ struct Repetition {
 impl Repetition {
     /// Matches GNU R's 64-bit `R_XLEN_T_MAX` (`2^52`) so `rep()` reports
     /// PR#18926 overflow errors before attempting an impossible allocation.
-    const R_XLEN_T_MAX: usize = 1usize << 52;
+    /// Typed as `u64` so 32-bit targets such as `wasm32` compile cleanly.
+    const R_XLEN_T_MAX: u64 = 1u64 << 52;
 
     fn regular(n: usize, times: usize, each: usize) -> Result<Self, RSignal> {
         let len = n
             .checked_mul(each)
             .and_then(|m| m.checked_mul(times))
-            .filter(|&len| len <= Self::R_XLEN_T_MAX)
+            .filter(|&len| (len as u64) <= Self::R_XLEN_T_MAX)
             .ok_or(EvalError::TypeError(
                 "length(x) * 'times' * 'each' is too large",
             ))?;
