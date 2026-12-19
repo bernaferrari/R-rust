@@ -464,6 +464,21 @@ pub fn print_default_internal_primitive(
     } else {
         None
     };
+    let contains_float = matches!(
+        heap.object(source),
+        Some(RObject::Real(v)) if !v.is_empty()
+    ) || matches!(
+        heap.object(source),
+        Some(RObject::Complex(v)) if !v.is_empty()
+    );
+    if contains_float
+        && let Some(RObject::String(vals)) =
+            lookup_option(heap, interner, "OutDec").and_then(|id| heap.object(id))
+        && let Some(&first) = vals.first()
+    {
+        let decimal_mark = interner.string_text(first).to_owned();
+        super::format_real::warn_illegal_outdec(heap, interner, &decimal_mark, caller_env)?;
+    }
     recursive::render(
         heap,
         interner,

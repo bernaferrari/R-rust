@@ -509,6 +509,21 @@ y3_arr <- array(1:40, dim = c(10, 2, 2), dimnames = list(NULL, letters[1:2], NUL
 stopifnot(identical(names(as.data.frame(y3_arr)), c("a.1", "b.1", "a.2", "b.2")))
 y1_arr <- array(1:10, dim = 10)
 stopifnot(identical(names(as.data.frame(y1_arr)), "y1_arr"))
+## PR#18860: model.frame()/model.matrix() reject non-atomic variables with the GNU error.
+mf_dd2 <- mtcars[-match("mpg", names(mtcars))]
+mf_err <- tryCatch(
+    local({ mpg <- USJudgeRatings; model.matrix(mpg ~ wt, data = mf_dd2) }),
+    error = conditionMessage
+)
+stopifnot(identical(mf_err, "invalid type (list) for variable 'mpg'"))
+## print.default() warns once on illegal OutDec when printing floats.
+od_old <- suppressWarnings(options(OutDec = "_._", warn = 0))
+od_w1 <- tryCatch(print(pi), warning = conditionMessage)
+suppressWarnings(options(OutDec = ""))
+od_w2 <- tryCatch(print(pi), warning = conditionMessage)
+options(od_old)
+stopifnot(grepl("more than one character wide", od_w1, fixed = TRUE))
+stopifnot(grepl("less than one character wide", od_w2, fixed = TRUE))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

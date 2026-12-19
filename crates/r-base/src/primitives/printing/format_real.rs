@@ -1,6 +1,30 @@
 use super::format::{FormatControlMatcher, format_digits, format_preserve_geometry};
 use super::*;
 
+pub(super) fn warn_illegal_outdec(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    decimal_mark: &str,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    if decimal_mark.chars().count() > 1 {
+        signal_warning(
+            heap,
+            interner,
+            "the decimal mark is more than one character wide; this will become an error",
+            caller_env,
+        )?;
+    } else if decimal_mark.is_empty() {
+        signal_warning(
+            heap,
+            interner,
+            "the decimal mark is less than one character wide; this will become an error",
+            caller_env,
+        )?;
+    }
+    Ok(())
+}
+
 /// GNU's formatReal logic exactly as format.c — the
 /// vector deciding fixed versus scientific by width
 /// comparison exactly as the arrangement arranges, the
@@ -219,21 +243,7 @@ pub(super) fn format_numeric(
         })
         .unwrap_or(0);
     let scipen = scientific_arg.unwrap_or(session_scipen);
-    if decimal_mark.chars().count() > 1 {
-        signal_warning(
-            heap,
-            interner,
-            "the decimal mark is more than one character wide; this will become an error",
-            caller_env,
-        )?;
-    } else if decimal_mark.is_empty() {
-        signal_warning(
-            heap,
-            interner,
-            "the decimal mark is less than one character wide; this will become an error",
-            caller_env,
-        )?;
-    }
+    warn_illegal_outdec(heap, interner, &decimal_mark, caller_env)?;
     let (mut width, decimals, exp_mode, _, _) =
         format_real_vector_params(&reals, digits, nsmall, scipen);
     let sci = exp_mode != 0;

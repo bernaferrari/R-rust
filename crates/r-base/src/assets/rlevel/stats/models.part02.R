@@ -60,6 +60,16 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
         }
         variables <- c(variables, extras)
     }
+    if (length(variables)) {
+        vn <- names(variables)
+        for (i in seq_along(variables)) {
+            vi <- variables[[i]]
+            if (is.null(vi) || !is.atomic(vi)) {
+                stop(gettextf("invalid type (%s) for variable '%s'", typeof(vi), vn[i]),
+                     domain = NA)
+            }
+        }
+    }
     nr_vars <- if (length(variables))
         max(vapply(variables, NROW, integer(1L)))
     else if (is.data.frame(data))
