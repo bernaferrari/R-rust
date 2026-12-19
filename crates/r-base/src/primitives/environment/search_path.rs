@@ -106,6 +106,11 @@ pub(in crate::primitives) fn as_environment_builtin(
         return Ok(dispatched);
     }
     let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+    if operands[0] == ValueId::NIL || matches!(heap.object(operands[0]), Some(RObject::Nil)) {
+        return Err(
+            EvalError::Condition("using 'as.environment(NULL)' is defunct".to_string()).into(),
+        );
+    }
     if matches!(heap.object(operands[0]), Some(RObject::Environment { .. })) {
         return Ok(operands[0]);
     }

@@ -561,6 +561,12 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
                     env::define(heap, exports, sym, target).expect("fresh compiler export");
                 }
             }
+            let s3_sym = interner.intern_symbol(".__S3MethodsTable__.");
+            let s3_table = env::new_environment(heap, ValueId::EMPTY_ENV);
+            let _ = env::define(heap, namespace, s3_sym, s3_table);
+            let pkg_sym = interner.intern_symbol(".packageName");
+            let pkg_val = heap.alloc(RObject::String(vec![interner.intern_string("compiler")]));
+            let _ = env::define(heap, namespace, pkg_sym, pkg_val);
             let runtime = heap
                 .packages
                 .namespace_runtime
@@ -568,6 +574,7 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
                 .or_default();
             runtime.namespace_env = Some(namespace);
             runtime.exports_env = Some(exports);
+            runtime.s3methods_env = Some(s3_table);
         }
     }
 }
@@ -616,6 +623,14 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     // namespace frame (so datasets:::swiss errors as GNU requires).
     let lazydata = env::new_environment(heap, ValueId::EMPTY_ENV);
     let _ = env::define(heap, info, interner.intern_symbol("lazydata"), lazydata);
+    let s3_table = env::new_environment(heap, ValueId::EMPTY_ENV);
+    let _ = env::define(
+        heap,
+        datasets,
+        interner.intern_symbol(".__S3MethodsTable__."),
+        s3_table,
+    );
+    let _ = env::define(heap, datasets, interner.intern_symbol(".packageName"), name);
     for (object, _, _) in crate::datasets::OBJECTS {
         let promise = crate::packages::make_lazy_variable_promise(
             heap, interner, "datasets", object, datasets,

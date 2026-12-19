@@ -45,6 +45,7 @@ pub fn type_predicate_primitive(
         ),
         IS_PAIRLIST => {
             !heap.is_dots(operands[0])
+                && operands[0] != ValueId::MISSING
                 && matches!(
                     object,
                     Some(RObject::Pairlist { .. }) | Some(RObject::Nil) | None

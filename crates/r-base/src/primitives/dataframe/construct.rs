@@ -781,14 +781,14 @@ pub fn data_frame_primitive(
     if let Some(labels) = merged_row_names {
         return copy_with_attrib(heap, interner, frame, "row.names", labels).map_err(RSignal::from);
     }
-    // GNU exactly — a character row.names of matching length replaces the
-    // automatic sequence.
-    if let Some(rn) = row_names_arg
-        && let Some(RObject::String(_)) = heap.object(rn)
-    {
+    // GNU exactly — explicit row.names of matching length replaces the
+    // automatic sequence, compacting integer 1:n (n > 2) to c(NA, n).
+    if let Some(rn) = row_names_arg {
         let frame_nrows = data_frame_shape(heap, interner, frame).map_or(0, |(n, _)| n);
         if vector_length(heap, rn).unwrap_or(0) == frame_nrows {
-            return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
+            let labels = empty_frame_labels(heap, interner, rn)?;
+            return copy_with_attrib(heap, interner, frame, "row.names", labels)
+                .map_err(RSignal::from);
         }
     }
     Ok(frame)

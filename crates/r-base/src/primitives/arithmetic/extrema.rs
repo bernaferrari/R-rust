@@ -357,10 +357,11 @@ pub fn pminmax_primitive(
         return copy_pminmax_attributes(heap, interner, res, inputs[0], len);
     }
     let all_int = inputs.iter().all(|v| {
-        matches!(
-            heap.object(*v),
-            Some(RObject::Integer(_)) | Some(RObject::Logical(_))
-        )
+        *v == ValueId::NIL
+            || matches!(
+                heap.object(*v),
+                Some(RObject::Integer(_)) | Some(RObject::Logical(_)) | Some(RObject::Nil)
+            )
     });
     let columns: Vec<Vec<f64>> = inputs.iter().map(|v| numeric_vector(heap, *v)).collect();
     let int_columns: Vec<Vec<i32>> = if all_int {
@@ -378,7 +379,11 @@ pub fn pminmax_primitive(
     // empty result rather than recycling the others.
     let len = columns.iter().map(|c| c.len()).max().unwrap_or(0);
     if len == 0 || columns.iter().any(|c| c.is_empty()) {
-        return Ok(heap.alloc(RObject::Real(Vec::new())));
+        return Ok(heap.alloc(if all_int {
+            RObject::Integer(Vec::new())
+        } else {
+            RObject::Real(Vec::new())
+        }));
     }
     if all_int {
         let mut out = Vec::with_capacity(len);

@@ -11,8 +11,8 @@ or a claim that tests passed on a particular commit.
 | Total curated fixtures | 1309 |
 | Whole upstream files tracked | 70 |
 | Upstream files declared expected-pass | 35 |
-| Upstream files marked xfail | 12 |
-| Upstream files marked skip | 23 |
+| Upstream files marked xfail | 15 |
+| Upstream files marked skip | 20 |
 | Real packages with selected probes | 11 |
 | Package probe sets declared expected-pass | 11 |
 | Package probe sets marked partial | 0 |

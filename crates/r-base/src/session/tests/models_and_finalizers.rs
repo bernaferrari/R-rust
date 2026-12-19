@@ -1147,3 +1147,42 @@ stopifnot(identical(as.character(getMethod("plot", "MyClass")@defined), c("MyCla
         .eval_script(script)
         .expect("namespace .packageName and stats4 generic identity parity");
 }
+
+#[test]
+fn reg_tests_1d_and_2_matchvar_pmin_rownames_methods_parity() {
+    let mut session = Session::new();
+    let script = r#"
+## reg-tests-1d.R:1906: missing-argument symbol inside AST call (y[, 1])
+e <- quote(y[, 1])
+stopifnot(is.symbol(e[[3L]]), !is.pairlist(e[[3L]]), identical(length(e[[3L]]), 1L))
+y <- matrix(1:6, 3, 2)
+m2 <- lm(y ~ exp(y[, 1]^2))
+stopifnot(inherits(m2, "mlm"))
+
+## reg-tests-2.R:2178-2180: pmin/pmax with NULL and empty/integer inputs
+stopifnot(
+    identical(pmin(NULL, integer(0)), integer(0)),
+    identical(pmax(integer(0), NULL), integer(0)),
+    identical(pmin(NULL, 1:3), integer(0)),
+    identical(pmin(NULL, 1.5), numeric(0)),
+    identical(pmin(NULL, "a"), character(0))
+)
+
+## reg-tests-2.R:2115: data.frame(1:4, row.names = 1:4) compacts to c(NA, 4L)
+d0 <- d1 <- data.frame(1:4, row.names = 1:4)
+row.names(d0) <- NULL
+stopifnot(identical(.row_names_info(d0, 0L), c(NA_integer_, -4L)),
+          identical(.row_names_info(d1, 0L), c(NA_integer_, 4L)))
+
+## reg-tests-2.R:1025: .S3methods(class = ...) excludes non-generic base functions
+m_df <- c(utils::.S3methods(class = "data.frame"))
+stopifnot(!("as.data.frame" %in% m_df), !("is.data.frame" %in% m_df),
+          "as.data.frame.data.frame" %in% m_df, "is.na.data.frame" %in% m_df,
+          "[.data.frame" %in% m_df, "print.data.frame" %in% m_df)
+m_ct <- c(utils::.S3methods(class = "POSIXct"))
+stopifnot(!("as.POSIXct" %in% m_ct), "print.POSIXct" %in% m_ct)
+"#;
+    session
+        .eval_script(script)
+        .expect("reg-tests-1d/2 matchVar, pmin, row.names, methods parity");
+}

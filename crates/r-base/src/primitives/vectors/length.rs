@@ -133,8 +133,10 @@ pub(in crate::primitives) fn storage_length(
         Some(RObject::Pairlist { .. }) => pairlist_chain_len(heap, source, 0)?,
         // GNU: length of a call counts the operator plus every argument.
         Some(RObject::Language { cdr, .. }) => pairlist_chain_len(heap, *cdr, 1)?,
-        // GNU's null extent exactly: the empty object measures zero.
+        // GNU's null extent exactly: the empty object measures zero; the
+        // missing-argument symbol measures one like any other symbol.
         None if source == ValueId::NIL => 0usize,
+        None if source == ValueId::MISSING => 1usize,
         _ => return Err(EvalError::TypeError("length requires a vector").into()),
     };
     Ok(length)
