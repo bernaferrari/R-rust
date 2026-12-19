@@ -211,7 +211,6 @@ contr.poly.part03.R
 aggregate.R
 smspline.part01.R
 smspline.R
-qqplot.part02.R
 Pair.R
 ave.R
 bandwidths.R

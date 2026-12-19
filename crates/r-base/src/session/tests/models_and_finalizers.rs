@@ -428,6 +428,20 @@ stopifnot(identical(mfm(dfm, , 2), c(3L, 4L)))
 stopifnot(identical(mfm(dfm, 1, ), dfm[1, ]))
 nv <- numeric_version(c("1.2", "3.4"))
 stopifnot(identical(format(nv[, 2]), c("2", "4")))
+## Default pkgType matches .Platform$pkgType so contrib.url() works on startup.
+stopifnot(identical(getOption("pkgType"), "source"))
+stopifnot(identical(contrib.url(character()), character()))
+## qqplot() supports unequal-length interpolation and conf.level bands (PR#18570).
+qx <- (7:1) / 8
+qy <- (1:63) / 64
+qr <- qqplot(qx, qy, plot.it = FALSE, conf.level = 0.90)
+qr2 <- qqplot(qy, qx, plot.it = FALSE, conf.level = 0.90)
+stopifnot(identical(64 * as.data.frame(qr)[, 3:4],
+                    data.frame(lwr = c(NA, NA, NA, 6, 15, 24, 33),
+                               upr = c(31, 40, 49, 58, NA, NA, NA))))
+stopifnot(identical(8 * as.data.frame(qr2[3:4]),
+                    data.frame(lwr = c(NA, NA, NA, 1:4 + 0),
+                               upr = c(4:7 + 0, NA, NA, NA))))
 ## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
 ## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
 qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2

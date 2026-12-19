@@ -171,6 +171,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("na.action", "na.omit"),
             ("OutDec", "."),
             ("matprod", "default"),
+            ("pkgType", "source"),
         ] {
             let id = heap.alloc(RObject::String(vec![interner.intern_string(text)]));
             seeded.push((key.to_string(), id));
