@@ -461,6 +461,11 @@ pub(super) fn call(
                                 heap, interner, inner_args, caller_env,
                             );
                         }
+                        Some(DirectInternal::DecimalIntegers) => {
+                            return super::super::connections::scan::decimal_integers(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
                         Some(DirectInternal::NumericFrame) => {
                             return super::super::model::numeric_frame(
                                 heap, interner, inner_args, caller_env,

@@ -13,7 +13,7 @@ mod lifecycle;
 mod position;
 mod raw_conn;
 mod readlines;
-mod scan;
+pub(super) mod scan;
 mod sink;
 mod state;
 pub(super) mod table_header;

@@ -24,23 +24,33 @@ tapply <- function (X, INDEX, FUN = NULL, ..., default = NA, simplify = TRUE)
         if (is.data.frame(X)) INDEX <- .formula2varlist(INDEX, X)
         else stop("'X' must be a data frame when 'INDEX' is a formula")
     }
-    if (!is.list(INDEX)) INDEX <- list(INDEX)
-    INDEX <- lapply(INDEX, as.factor)
-    nI <- length(INDEX)  # now, 'INDEX' is not classed
-    if (!nI) stop("'INDEX' is of length zero")
-    if (!is.object(X) && !all(lengths(INDEX) == length(X)))
-        stop("arguments must have same length")
-    namelist <- lapply(INDEX, levels)#- all of them, yes !
-    extent <- lengths(namelist, use.names = FALSE)
-    cumextent <- cumprod(extent)
-    if (cumextent[nI] > .Machine$integer.max)
-        stop("total number of levels >= 2^31")
-    storage.mode(cumextent) <- "integer"
-    ngroup <- cumextent[nI]
-    group <- as.integer(INDEX[[1L]]) #- to contain the splitting vector
-    if (nI > 1L)
-        for (i in 2L:nI)
-           group <- group + cumextent[i - 1L] * (as.integer(INDEX[[i]]) - 1L)
+    ## One factor has no interaction strides. Keep the original levels
+    ## (including empty groups) and still call split and FUN normally.
+    if (identical(class(INDEX), "factor") && !is.object(X)) {
+        if (length(INDEX) != length(X)) stop("arguments must have same length")
+        namelist <- list(levels(INDEX))
+        extent <- ngroup <- length(namelist[[1L]])
+        if (ngroup > .Machine$integer.max) stop("total number of levels >= 2^31")
+        group <- as.integer(INDEX)
+    } else {
+        if (!is.list(INDEX)) INDEX <- list(INDEX)
+        INDEX <- lapply(INDEX, as.factor)
+        nI <- length(INDEX)  # now, 'INDEX' is not classed
+        if (!nI) stop("'INDEX' is of length zero")
+        if (!is.object(X) && !all(lengths(INDEX) == length(X)))
+            stop("arguments must have same length")
+        namelist <- lapply(INDEX, levels)#- all of them, yes !
+        extent <- lengths(namelist, use.names = FALSE)
+        cumextent <- cumprod(extent)
+        if (cumextent[nI] > .Machine$integer.max)
+            stop("total number of levels >= 2^31")
+        storage.mode(cumextent) <- "integer"
+        ngroup <- cumextent[nI]
+        group <- as.integer(INDEX[[1L]]) #- to contain the splitting vector
+        if (nI > 1L)
+            for (i in 2L:nI)
+               group <- group + cumextent[i - 1L] * (as.integer(INDEX[[i]]) - 1L)
+    }
     if (is.null(FUN)) return(group)
     levels(group) <- as.character(seq_len(ngroup))
     class(group) <- "factor"

@@ -57,4 +57,21 @@ stopifnot(identical(match(rep(words,4),words),rep(c(1L,2L,1L,4L,5L),4)),
                     list(c("","a","","b"),character(),"")))
 mag <- Mod(complex(real=c(3,3e200,3e-200,Inf), imaginary=c(4,4e200,4e-200,1)))
 stopifnot(max(abs(mag[1:3]/c(5,5e200,5e-200)-1)) < 1e-14, is.infinite(mag[4]))
+# Keep the level order, absent groups and the original dimension name.
+bins <- factor(c("b","a","b",NA),levels=c("c","b","a"))
+freq <- table(bins)
+stopifnot(identical(dimnames(freq),list(bins=c("c","b","a"))),
+          identical(as.integer(freq),c(0L,2L,1L)),
+          identical(as.integer(table(bins,useNA="always")),c(0L,2L,1L,1L)))
+sums <- tapply(1:4,bins,sum,default=0L)
+stopifnot(identical(as.integer(sums),c(0L,4L,2L)),
+          identical(dimnames(sums),list(c("c","b","a"))))
+grp <- c(2L,10L,-3L,2L,0L,10L)
+totals <- aggregate(list(value=1:6),list(group=grp),sum)
+stopifnot(identical(totals$group,c(-3L,0L,2L,10L)),
+          identical(totals$value,c(3L,5L,5L,8L)))
+stopifnot(identical(type.convert(c(NA_character_,"000","-999999999","+999999999"),
+                                 na.strings=character(),as.is=TRUE),
+                    c(NA_integer_,0L,-999999999L,999999999L)),
+          identical(read.csv(text="v\nNA\nNA")$v,c(NA,NA)))
 cat("workload checks passed\n")

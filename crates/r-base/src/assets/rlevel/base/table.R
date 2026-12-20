@@ -57,6 +57,19 @@ table <- function (..., exclude = if (useNA=="no") c(NA, NaN),
     }
     if (!length(args))
 	stop("nothing to tabulate")
+    ## For one ordinary factor the codes already are one-based bins.
+    ## tabulate ignores NA codes and retains every unused level.
+    if (miss.exc && !doNA && length(args) == 1L &&
+        identical(class(args[[1L]]), "factor") && typeof(args[[1L]]) == "integer") {
+        ll <- levels(args[[1L]])
+        if (is.character(ll) && length(ll) <= .Machine$integer.max) {
+            dn <- list(ll)
+            names(dn) <- dnn
+            y <- array(tabulate(args[[1L]], length(ll)), length(ll), dimnames = dn)
+            class(y) <- "table"
+            return(y)
+        }
+    }
     # 0L, 1L, etc: keep 'bin' and 'pd' integer - as long as tabulate() requires it
     bin <- 0L
     lens <- NULL

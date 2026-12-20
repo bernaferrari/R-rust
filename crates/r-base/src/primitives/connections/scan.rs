@@ -3,6 +3,55 @@ use super::*;
 use r_core::intern::EncMark;
 use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
 
+/// type.convert has already handled na.strings. Fuse its signed decimal
+/// test and conversion so scanned integer fields are read only once. Leave
+/// empty, all-missing, and ambiguous columns to the general R converter.
+pub(in crate::primitives) fn decimal_integers(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let x = eval_args(heap, interner, args, caller, 1)?[0];
+    let Some(RObject::String(fields)) = heap.object(x) else {
+        return Ok(ValueId::NIL);
+    };
+    heap.check_allocation(fields.len(), size_of::<i32>())?;
+    let mut values = Vec::with_capacity(fields.len());
+    let mut present = false;
+    for (i, &id) in fields.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        let raw = interner.string_bytes(id);
+        if raw == b"\0NA" {
+            values.push(NA_INTEGER);
+            continue;
+        }
+        let (sign, digits) = match raw {
+            [b'-', rest @ ..] => (-1, rest),
+            [b'+', rest @ ..] => (1, rest),
+            _ => (1, raw),
+        };
+        if !(1..=9).contains(&digits.len()) {
+            return Ok(ValueId::NIL);
+        }
+        let mut value = 0;
+        for &digit in digits {
+            if !digit.is_ascii_digit() {
+                return Ok(ValueId::NIL);
+            }
+            value = 10 * value + i32::from(digit - b'0');
+        }
+        present = true;
+        values.push(sign * value);
+    }
+    if !present {
+        return Ok(ValueId::NIL);
+    }
+    Ok(heap.alloc(RObject::Integer(values)))
+}
+
 struct Syntax {
     sep: Option<char>,
     quotes: String,

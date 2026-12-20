@@ -26,7 +26,12 @@ rowsum.default <- function(x, group, reorder = TRUE, na.rm = FALSE, ...)
     if (length(group) != nr) stop("incorrect length for 'group'")
     if (anyNA(group)) warning("missing values for 'group'")
     ugroup <- unique(group)
-    if (reorder) ugroup <- sort(ugroup, na.last = TRUE, method = "quick")
+    if (reorder) {
+        ## Plain integer keys have no names or class to restore after sorting.
+        ugroup <- if (is.integer(ugroup) && is.null(attributes(ugroup)))
+            .Internal(sort(ugroup, FALSE))
+        else sort(ugroup, na.last = TRUE, method = "quick")
+    }
     ## ugroup can be either a vector or a factor, so do as.character here
     .Internal(rowsum_matrix(x, group, ugroup, na.rm, as.character(ugroup)))
 }
@@ -37,6 +42,11 @@ rowsum.data.frame <- function(x, group, reorder = TRUE, na.rm = FALSE, ...)
     if (length(group) != NROW(x)) stop("incorrect length for 'group'")
     if (anyNA(group)) warning("missing values for 'group'")
     ugroup <- unique(group)
-    if (reorder) ugroup <- sort(ugroup, na.last = TRUE, method = "quick")
+    if (reorder) {
+        ## Plain integer keys have no names or class to restore after sorting.
+        ugroup <- if (is.integer(ugroup) && is.null(attributes(ugroup)))
+            .Internal(sort(ugroup, FALSE))
+        else sort(ugroup, na.last = TRUE, method = "quick")
+    }
     .Internal(rowsum_df(x, group, ugroup, na.rm, as.character(ugroup)))
 }

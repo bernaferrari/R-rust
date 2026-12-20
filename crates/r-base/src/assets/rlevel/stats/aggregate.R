@@ -106,7 +106,11 @@ aggregate.data.frame <- function(x, by, FUN, ..., simplify = TRUE, drop = TRUE)
         levels(y) <- paste0(strrep("0", n[l] - n), s)
         y # levels used for drop = FALSE
     }
-    grp <- lapply(y, ident)
+    ## A single complete numeric key already has the desired sort order.
+    ## Use integer codes for grouping without formatting padded labels.
+    single <- missing(drop) && ncol(y) == 1L && .Internal(rportNumericFrame(y)) &&
+        .Internal(rportNumericFrame(x))
+    grp <- if (single) as.integer(as.factor(y[[1L]])) else lapply(y, ident)
     multi.y <- !drop && ncol(y)
     if(multi.y) {
         lev <- lapply(grp, levels)
@@ -121,7 +125,7 @@ aggregate.data.frame <- function(x, by, FUN, ..., simplify = TRUE, drop = TRUE)
             expand.grid(L, KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE)
 	y <- eGrid(y)
     }
-    grp <- if(ncol(y)) {
+    if (!single) grp <- if(ncol(y)) {
         names(grp) <- NULL
 	do.call(paste, c(rev(grp), list(sep = ".")))
     } else
