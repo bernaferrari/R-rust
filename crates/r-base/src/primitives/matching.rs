@@ -325,6 +325,37 @@ fn match_transform(
     evaluation::eval_call_with_values(heap, interner, env, "mtfrm", &[value])
 }
 
+// For repeated numeric lookups, index the first occurrence of each key.
+// Real keys follow duplicated() so NA, NaN and the two zeros match R.
+fn indexed_positions<T: Copy>(
+    heap: &Heap,
+    needles: &[T],
+    table: &[T],
+    key: impl Fn(T) -> u64,
+    nomatch: i32,
+) -> Result<Vec<i32>, RSignal> {
+    let bytes = table
+        .len()
+        .saturating_mul(2 * size_of::<(u64, i32)>())
+        .saturating_add(needles.len().saturating_mul(size_of::<i32>()));
+    heap.check_allocation(bytes, 1)?;
+    let mut first = std::collections::HashMap::with_capacity(table.len());
+    for (i, &v) in table.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        first.entry(key(v)).or_insert((i + 1) as i32);
+    }
+    let mut out = Vec::with_capacity(needles.len());
+    for (i, &v) in needles.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        out.push(first.get(&key(v)).copied().unwrap_or(nomatch));
+    }
+    Ok(out)
+}
+
 // GNU match5 handles empty inputs using their storage lengths before
 // methods run. A transform may return a different number of match keys.
 fn match_operands(
@@ -399,6 +430,17 @@ fn match_operands(
                 heap.object(v), Some(RObject::Logical(values)) if values.as_slice() == [0]
             )
     });
+    if incomparable.is_none() && output_len >= 16 {
+        match (heap.object(operands[0]), heap.object(operands[1])) {
+            (Some(RObject::Real(x)), Some(RObject::Real(table))) => {
+                return indexed_positions(heap, x, table, real_duplicate_key, nomatch);
+            }
+            (Some(RObject::Integer(x)), Some(RObject::Integer(table))) => {
+                return indexed_positions(heap, x, table, |v| v as u64, nomatch);
+            }
+            _ => {}
+        }
+    }
     if character_family {
         for v in operands.iter_mut().chain(incomparable.iter_mut()) {
             if !matches!(heap.object(*v), Some(RObject::String(_))) {

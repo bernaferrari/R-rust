@@ -1,26 +1,7 @@
-# GNU's family constructors exactly — the link lattice resolving through
-# substitute/deparse and make.link exactly as the arrangement arranges,
-# the deviance residuals and mean derivatives computed in pure R exactly
-# as the registered C arrangements compute them.
-
-.binomial_dev_resids <- function(y, mu, wt) {
-    ## GNU's C_binomial_dev_resids exactly — y_log_y answering zero at the
-    ## boundary exactly as the saturated lattice arranges.
-    dev <- numeric(length(y))
-    lmu <- length(mu); lwt <- length(wt)
-    for (i in seq_along(y)) {
-        yi <- y[i]
-        ## GNU's length-one recycling exactly — the scalar mu/wt lattice
-        ## answering the single element at every position exactly as the
-        ## C arrangement's index discipline arranges.
-        mui <- if (lmu > 1) mu[i] else mu[1]
-        wi <- if (lwt > 1) wt[i] else wt[1]
-        if (yi > 0) dev[i] <- dev[i] + yi * log(yi/mui)
-        if (yi < 1) dev[i] <- dev[i] + (1 - yi) * log((1 - yi)/(1 - mui))
-        dev[i] <- 2 * wi * dev[i]
-    }
-    dev
-}
+# Binomial and quasibinomial share the registered stats routine. It checks
+# vector lengths and recycles scalar probabilities and weights.
+.binomial_dev_resids <- function(y, mu, wt)
+    .Call(C_binomial_dev_resids, y, mu, wt)
 
 binomial <- function(link = "logit") {
     linktemp <- substitute(link)

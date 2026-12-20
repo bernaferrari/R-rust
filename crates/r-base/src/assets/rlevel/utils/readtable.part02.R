@@ -6,6 +6,18 @@ type.convert.default <- function(x, na.strings = "NA", as.is = FALSE, dec = ".",
                                  tryLogical = TRUE, ...) {
     if (!is.character(x)) return(x)
     numerals <- match.arg(numerals)
+    # scan has already applied na.strings in read.table. Convert ordinary
+    # decimal columns in bulk, without a list and closure frame per cell.
+    # Nine digits always fit an R integer. Leave ambiguous or precision-
+    # sensitive inputs to the per-field conversion below.
+    if (!length(na.strings) && length(x) && is.null(attributes(x)) && identical(dec, ".")) {
+        present <- if (anyNA(x)) x[!is.na(x)] else x
+        if (length(present) && all(grepl("^[-+]?[0-9]{1,9}$", present)))
+            return(as.integer(x))
+        if (numerals == "allow.loss" && any(grepl("[.eE]", present)) &&
+            all(grepl("^[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?$", present)))
+            return(as.numeric(x))
+    }
     loss_detected <- FALSE
     has_loss <- function(str_num, val) {
         if (!is.finite(val)) return(FALSE)

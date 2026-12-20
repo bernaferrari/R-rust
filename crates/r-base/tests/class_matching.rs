@@ -76,3 +76,10 @@ mtfrm.factor <- function(x) stop("factor must use labels")
 stopifnot(identical(match(factor("a"),"a"),1L))
 "#).unwrap();
 }
+
+#[test]
+fn analysis_workloads_preserve_matching_csv_and_binomial_semantics() {
+    Session::new()
+        .eval_script(include_str!("fixtures/analysis-workloads.R"))
+        .unwrap();
+}
