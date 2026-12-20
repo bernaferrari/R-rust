@@ -277,10 +277,8 @@ pub use vectors::{
     unlist_internal_primitive, unlist_primitive, vector_constructor,
 };
 
-use r_core::attrib::string_vec;
 pub use r_core::attrib::{
-    attrib_names, get_attrib, get_attrib_public, is_date_classed, is_posixct_classed,
-    string_vec_pub,
+    attrib_names, get_attrib, is_date_classed, is_posixct_classed, string_vec,
 };
 pub use r_core::prim::*;
 pub use r_graphics::*;

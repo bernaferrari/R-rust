@@ -208,7 +208,7 @@ impl Loop {
         // The body uses the evaluator's signal path, so a return payload
         // survives the iteration GC boundary and bypasses the loop trailer.
         let value = match value {
-            Err(RSignal::Return(value, Some(target))) if target == env => return Ok(value),
+            Err(RSignal::Return(value, target)) if target == env => return Ok(value),
             other => other?,
         };
         match &self.after {

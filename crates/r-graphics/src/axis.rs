@@ -23,7 +23,7 @@ use r_graphics_engine::{
 };
 
 fn condition(message: String) -> RSignal {
-    RSignal::Error(EvalError::Condition(message))
+    RSignal::error(EvalError::Condition(message))
 }
 
 pub(crate) fn par_real(heap: &Heap, name: &str, fallback: f64) -> f64 {

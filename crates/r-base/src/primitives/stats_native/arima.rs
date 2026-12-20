@@ -71,9 +71,11 @@ pub(in crate::primitives) fn arima_like_native_adapter(
     if values.len() != 4 {
         return Err(EvalError::TypeError("ARIMA_Like expects 4 arguments").into());
     }
-    let y = strict_real_vector(heap, values[0]).ok_or(RSignal::Error(EvalError::TypeError(
-        "REAL() can only be applied to a 'numeric', not a 'integer'",
-    )))?;
+    let y = strict_real_vector(heap, values[0]).ok_or_else(|| {
+        RSignal::error(EvalError::TypeError(
+            "REAL() can only be applied to a 'numeric', not a 'integer'",
+        ))
+    })?;
     let model = values[1];
     let (_phi_v, phi) = state_model_field(heap, interner, model, "phi")?;
     let (_theta_v, theta) = state_model_field(heap, interner, model, "theta")?;
@@ -372,7 +374,7 @@ pub(in crate::primitives) fn getq0bis_native_adapter(
     let phi = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
     let theta = strict_real_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
     let covariance = r_stats::arima::getq0bis(&phi, &theta).ok_or_else(|| {
-        RSignal::Error(EvalError::Condition(
+        RSignal::error(EvalError::Condition(
             "system is exactly singular".to_string(),
         ))
     })?;

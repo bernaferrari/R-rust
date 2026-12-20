@@ -164,7 +164,7 @@ fn pad_or_check_names(
 
 fn names_error(signal: RSignal) -> EvalError {
     match signal {
-        RSignal::Error(error) => error,
+        RSignal::Error(error) => *error,
         _ => EvalError::TypeError("invalid names"),
     }
 }

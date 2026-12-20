@@ -19,7 +19,7 @@ pub(super) fn format_condition(
 ) -> String {
     let field = |name: &str| -> Option<ValueId> {
         let names_id = crate::attrib::get_attrib(heap, interner, value, "names")?;
-        let names = crate::attrib::string_vec_pub(heap, interner, names_id);
+        let names = crate::attrib::string_vec(heap, interner, names_id);
         let index = names.iter().position(|n| n == name)?;
         match heap.object(value) {
             Some(RObject::List(items)) => items.get(index).copied(),
@@ -57,7 +57,7 @@ pub(super) fn format_summary_default(
     object: &RObject,
 ) -> String {
     let headers: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "names") {
-        Some(n) => crate::attrib::string_vec_pub(heap, interner, n),
+        Some(n) => crate::attrib::string_vec(heap, interner, n),
         None => Vec::new(),
     };
     // Numeric cells format as a uniform-decimal group exactly as GNU's
@@ -307,7 +307,7 @@ pub(super) fn format_factor(heap: &Heap, interner: &SymbolInterner, value: Value
         None => Vec::new(),
     };
     let classes: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "class") {
-        Some(id) => crate::attrib::string_vec_pub(heap, interner, id),
+        Some(id) => crate::attrib::string_vec(heap, interner, id),
         None => Vec::new(),
     };
     let ordered = classes.iter().any(|c| c == "ordered");

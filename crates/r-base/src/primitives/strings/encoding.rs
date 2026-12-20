@@ -318,7 +318,7 @@ pub fn validutf8_primitive(
     let vals = match heap.object(x) {
         Some(RObject::String(vals)) => vals.clone(),
         _ => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "invalid 'x' argument".to_string(),
             )));
         }

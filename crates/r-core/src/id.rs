@@ -45,6 +45,10 @@ impl ValueId {
     /// shared marker would read the cache as still-under-evaluation exactly
     /// as the removeSource recursion arranged.
     pub const FORCING: ValueId = ValueId::sentinel(7);
+    /// The no-explicit-target marker for `RSignal::Return` (meaning the
+    /// immediately enclosing closure, e.g. `UseMethod`), avoiding an extra
+    /// `Option<ValueId>` word on every `EvalResult`.
+    pub const NO_TARGET: ValueId = ValueId::sentinel(8);
 
     const fn sentinel(tag: u32) -> ValueId {
         ValueId {
@@ -87,6 +91,7 @@ impl std::fmt::Debug for ValueId {
                 ValueId::GLOBAL_ENV => "GLOBAL_ENV",
                 ValueId::NO_CALL => "NO_CALL",
                 ValueId::FORCING => "FORCING",
+                ValueId::NO_TARGET => "NO_TARGET",
                 _ => "SENTINEL?",
             };
             write!(f, "ValueId::{name}")
@@ -111,6 +116,7 @@ mod tests {
             (ValueId::GLOBAL_ENV, "ValueId::GLOBAL_ENV"),
             (ValueId::NO_CALL, "ValueId::NO_CALL"),
             (ValueId::FORCING, "ValueId::FORCING"),
+            (ValueId::NO_TARGET, "ValueId::NO_TARGET"),
         ];
         for (i, &(a, expected_debug)) in all.iter().enumerate() {
             assert!(a.is_sentinel());

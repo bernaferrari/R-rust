@@ -50,7 +50,7 @@ pub(super) fn eval_checked(
                 if !heap.conditions.error_signaled
                     && crate::apply::has_condition_handlers(heap) =>
             {
-                crate::apply::signal_eval_error(heap, interner, error, env_id)
+                crate::apply::signal_eval_error(heap, interner, *error, env_id)
             }
             other => other,
         }

@@ -258,7 +258,7 @@ pub(super) fn delayed_assign(
     });
     let sym = interner.intern_symbol(&name);
     r_core::env::define(heap, assign_env_v, sym, promise)
-        .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("delayedAssign define")))?;
+        .map_err(|_| RSignal::error(EvalError::UnsupportedForm("delayedAssign define")))?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }

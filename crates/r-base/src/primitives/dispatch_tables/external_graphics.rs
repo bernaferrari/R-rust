@@ -83,7 +83,7 @@ pub(super) fn call(
             cursor = cdr;
         }
         if operands.len() != 5 {
-            return Err(RSignal::Error(EvalError::UnsupportedForm(
+            return Err(RSignal::error(EvalError::UnsupportedForm(
                 "wrong argument count",
             )));
         }
@@ -144,7 +144,7 @@ pub(super) fn call(
         .into());
     }
     let name = string_operand(heap, interner, operands[0]).unwrap_or_else(|| "unknown".to_string());
-    Err(RSignal::Error(EvalError::Condition(format!(
+    Err(RSignal::error(EvalError::Condition(format!(
         "'{name}' not in load table"
     ))))
 }

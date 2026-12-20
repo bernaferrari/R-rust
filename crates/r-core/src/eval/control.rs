@@ -43,7 +43,7 @@ pub(super) fn eval_block<T>(
     roots: &crate::roots::RootFrame,
     mut execute: impl FnMut(&mut Heap, &mut SymbolInterner, &T) -> EvalResult,
 ) -> EvalResult {
-    let refs = crate::attrib::get_attrib_public(heap, interner, call_expr, "srcref");
+    let refs = crate::attrib::get_attrib(heap, interner, call_expr, "srcref");
     let previous = heap.eval.current_srcref;
     roots.protect_all(&[previous, call_expr]);
     if let Some(refs) = refs {
@@ -254,13 +254,13 @@ pub(crate) fn factor_as_character(
     interner: &mut SymbolInterner,
     seq: ValueId,
 ) -> ValueId {
-    let is_factor = crate::attrib::get_attrib_public(heap, interner, seq, "class")
+    let is_factor = crate::attrib::get_attrib(heap, interner, seq, "class")
         .map(|class| crate::attrib::string_vec(heap, interner, class))
         .is_some_and(|classes| classes.iter().any(|c| c == "factor"));
     let Some(RObject::Integer(codes)) = heap.object(seq).filter(|_| is_factor).cloned() else {
         return seq;
     };
-    let levels = crate::attrib::get_attrib_public(heap, interner, seq, "levels")
+    let levels = crate::attrib::get_attrib(heap, interner, seq, "levels")
         .map(|levels| crate::attrib::string_vec(heap, interner, levels))
         .unwrap_or_default();
     let na = interner.intern_string("\0NA");
@@ -306,7 +306,7 @@ pub fn for_form(
         (parts[2], None),
         |heap, _, element| {
             env::define(heap, caller_env, sym, element)
-                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))
+                .map_err(|_| RSignal::error(EvalError::UnsupportedForm("for define")))
         },
     )
 }

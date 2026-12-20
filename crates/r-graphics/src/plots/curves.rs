@@ -290,14 +290,24 @@ pub fn matplot_primitive(
                 Ok(v) => match force_if_promise(heap, interner, v) {
                     Ok(val) if val != ValueId::MISSING => Some(val),
                     Ok(_) => None,
-                    Err(RSignal::Error(
-                        EvalError::MissingArgument(_) | EvalError::GetMissingArgument(_),
-                    )) => None,
+                    Err(RSignal::Error(err))
+                        if matches!(
+                            err.as_ref(),
+                            EvalError::MissingArgument(_) | EvalError::GetMissingArgument(_)
+                        ) =>
+                    {
+                        None
+                    }
                     Err(err) => return Err(err),
                 },
-                Err(RSignal::Error(
-                    EvalError::MissingArgument(_) | EvalError::GetMissingArgument(_),
-                )) => None,
+                Err(RSignal::Error(err))
+                    if matches!(
+                        err.as_ref(),
+                        EvalError::MissingArgument(_) | EvalError::GetMissingArgument(_)
+                    ) =>
+                {
+                    None
+                }
                 Err(err) => return Err(err),
             }
         };

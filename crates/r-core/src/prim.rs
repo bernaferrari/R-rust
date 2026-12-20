@@ -716,7 +716,7 @@ pub fn eval_matched_args_indexed(
             if let Some(tag) = items[i].0.as_deref()
                 && names.contains(&tag)
             {
-                return Err(RSignal::Error(EvalError::Condition(format!(
+                return Err(RSignal::error(EvalError::Condition(format!(
                     "formal argument \"{}\" matched by multiple actual arguments",
                     tag
                 ))));
@@ -747,7 +747,7 @@ pub fn eval_matched_args_indexed(
         } else {
             format!("{} {}", label, joined)
         };
-        return Err(RSignal::Error(EvalError::Condition(message)));
+        return Err(RSignal::error(EvalError::Condition(message)));
     }
     Ok((slots, indices))
 }
@@ -859,7 +859,7 @@ pub fn match_raw_args(
             if let Some(tag) = items[i].0.as_deref()
                 && names.contains(&tag)
             {
-                return Err(RSignal::Error(EvalError::Condition(format!(
+                return Err(RSignal::error(EvalError::Condition(format!(
                     "formal argument \"{}\" matched by multiple actual arguments",
                     tag
                 ))));
@@ -893,7 +893,7 @@ pub fn match_raw_args(
         } else {
             format!("{} {}", label, joined)
         };
-        return Err(RSignal::Error(EvalError::Condition(message)));
+        return Err(RSignal::error(EvalError::Condition(message)));
     }
     Ok(slots)
 }
@@ -1010,7 +1010,7 @@ pub fn eval_matched_args_dots(
         if let Some(tag) = tag.as_deref()
             && names.contains(&tag)
         {
-            return Err(RSignal::Error(EvalError::Condition(format!(
+            return Err(RSignal::error(EvalError::Condition(format!(
                 "formal argument \"{}\" matched by multiple actual arguments",
                 tag
             ))));

@@ -40,7 +40,7 @@ pub(super) fn signal_with_muffle(
     let fired = r_core::apply::signal_condition(heap, interner, condition, caller_env);
     heap.conditions.restart_stack.truncate(depth);
     match fired {
-        Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => Ok(true),
+        Err(RSignal::RestartInvoke(invoke)) if invoke.id == id => Ok(true),
         Err(other) => Err(other),
         Ok(()) => Ok(false),
     }

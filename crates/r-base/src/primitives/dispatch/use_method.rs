@@ -148,7 +148,7 @@ fn usemethod_dispatch_object(
             }
         };
         let multiple = || {
-            RSignal::Error(EvalError::Condition(format!(
+            RSignal::error(EvalError::Condition(format!(
                 "formal argument \"{}\" matched by multiple actual arguments",
                 formal_name
             )))
@@ -378,7 +378,7 @@ pub fn usemethod_primitive(
             // transparent, while an intervening closure is the inappropriate-
             // use case rather than a valid dispatch frame.
             return match result {
-                Ok(value) => Err(RSignal::Return(value, None)),
+                Ok(value) => Err(RSignal::Return(value, ValueId::NO_TARGET)),
                 Err(signal) => Err(signal),
             };
         }

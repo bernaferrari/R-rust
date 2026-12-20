@@ -131,9 +131,11 @@ fn recursive_subroutine_respects_session_memory_cap_and_recovers() {
     assert!(
         matches!(
             err,
-            SessionError::Eval(RSignal::Error(
-                EvalError::TypeError("memory limit exceeded") | EvalError::Condition(_)
-            ))
+            SessionError::Eval(RSignal::Error(ref err))
+                if matches!(
+                    err.as_ref(),
+                    EvalError::TypeError("memory limit exceeded") | EvalError::Condition(_)
+                )
         ),
         "unexpected error: {err:?}"
     );

@@ -175,7 +175,7 @@ pub fn invoke_restart_primitive(
         .find(|entry| restart_exit(heap, entry.object) == Some(exit))
         .map(|entry| entry.id)
         .ok_or(EvalError::TypeError("restart not on stack"))?;
-    Err(RSignal::RestartInvoke { id, args: values })
+    Err(RSignal::restart_invoke(id, values))
 }
 
 /// findRestart(name) — the innermost matching restart object or NULL.

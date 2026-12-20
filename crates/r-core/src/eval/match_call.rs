@@ -39,7 +39,7 @@ pub(super) fn match_arguments(
         for (ai, (name, _)) in arg_list.iter().enumerate() {
             if name == &Some(*sym) {
                 if found.is_some() {
-                    return Err(RSignal::Error(EvalError::Condition(format!(
+                    return Err(RSignal::error(EvalError::Condition(format!(
                         "formal argument \"{}\" matched by multiple actual arguments",
                         interner.symbol_name(*sym)
                     ))));
@@ -71,13 +71,13 @@ pub(super) fn match_arguments(
                 continue;
             }
             if used_args[ai] == 1 {
-                return Err(RSignal::Error(EvalError::Condition(format!(
+                return Err(RSignal::error(EvalError::Condition(format!(
                     "argument {} matches multiple formal arguments",
                     ai + 1
                 ))));
             }
             if found.is_some() {
-                return Err(RSignal::Error(EvalError::Condition(format!(
+                return Err(RSignal::error(EvalError::Condition(format!(
                     "formal argument \"{}\" matched by multiple actual arguments",
                     interner.symbol_name(*sym)
                 ))));

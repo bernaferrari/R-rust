@@ -28,7 +28,7 @@ pub fn math2_primitive(
         cursor = next;
     }
     if operands.len() != 2 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "{} argument(s) supplied but 2 needed",
             operands.len()
         ))));

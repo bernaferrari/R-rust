@@ -871,7 +871,7 @@ pub fn negate_primitive(
     // evaluator's closure-construction slice for variadic forwarding;
     // fixed-formals closures construct exactly.
     if formals == ValueId::NIL {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "Negate over primitives is outside the closure-construction slice".to_string(),
         )));
     }

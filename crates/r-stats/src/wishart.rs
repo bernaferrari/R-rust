@@ -72,12 +72,12 @@ pub fn native(
         .into());
     }
     let psqr = p.checked_mul(p).ok_or_else(|| {
-        RSignal::Error(EvalError::Condition(
+        RSignal::error(EvalError::Condition(
             "rWishart dimension overflow".to_string(),
         ))
     })?;
     let total = psqr.checked_mul(n as usize).ok_or_else(|| {
-        RSignal::Error(EvalError::Condition(
+        RSignal::error(EvalError::Condition(
             "rWishart allocation overflow".to_string(),
         ))
     })?;

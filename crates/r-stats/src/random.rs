@@ -28,12 +28,12 @@ pub fn weighted_sample_indices_pure(
     let mut npos = 0usize;
     for value in p.iter() {
         if !value.is_finite() {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "NA in probability vector".to_string(),
             )));
         }
         if *value < 0.0 {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "negative probability".to_string(),
             )));
         }
@@ -43,7 +43,7 @@ pub fn weighted_sample_indices_pure(
         }
     }
     if npos == 0 || (!replace && size > npos) {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "too few positive probabilities".to_string(),
         )));
     }
@@ -186,7 +186,7 @@ fn kind_arg(
                 if leading {
                     return Ok(KindArg::Absent);
                 }
-                return Err(RSignal::Error(EvalError::Condition(format!(
+                return Err(RSignal::error(EvalError::Condition(format!(
                     "'{name}' must be a character string"
                 ))));
             }
@@ -196,7 +196,7 @@ fn kind_arg(
                 } else {
                     format!("'{name}' must be a character string")
                 };
-                return Err(RSignal::Error(EvalError::Condition(message)));
+                return Err(RSignal::error(EvalError::Condition(message)));
             }
             Ok(KindArg::Value(interner.string_text(entries[0]).to_string()))
         }
@@ -206,7 +206,7 @@ fn kind_arg(
             } else {
                 format!("'{name}' must be a character string")
             };
-            Err(RSignal::Error(EvalError::Condition(message)))
+            Err(RSignal::error(EvalError::Condition(message)))
         }
     }
 }
@@ -230,7 +230,7 @@ fn match_kind(text: &str, table: &[&str], name: &str, leading: bool) -> Result<i
             } else {
                 format!("'NA' is not valid for '{name}'")
             };
-            Err(RSignal::Error(EvalError::Condition(message)))
+            Err(RSignal::error(EvalError::Condition(message)))
         }
     }
 }
@@ -249,7 +249,7 @@ fn apply_kind_args(
             let ord = match_kind(text, &RNG_KINDS, "kind", true)?;
             Some(
                 RngKind::from_ordinal(if ord == -1 { 3 } else { ord }).ok_or_else(|| {
-                    RSignal::Error(EvalError::Condition(
+                    RSignal::error(EvalError::Condition(
                         "'user_unif_rand' not in load table".to_string(),
                     ))
                 })?,
@@ -262,7 +262,7 @@ fn apply_kind_args(
         KindArg::Value(text) => {
             let ord = match_kind(text, &RNG_NKINDS, "normal.kind", false).map_err(|e| {
                 if seeding {
-                    RSignal::Error(EvalError::Condition(
+                    RSignal::error(EvalError::Condition(
                         "'NA' is not a valid choice".to_string(),
                     ))
                 } else {
@@ -271,7 +271,7 @@ fn apply_kind_args(
             })?;
             if ord == 0 {
                 if seeding {
-                    return Err(RSignal::Error(EvalError::Condition(
+                    return Err(RSignal::error(EvalError::Condition(
                         "buggy version of Kinderman-Ramage generator is not allowed".to_string(),
                     )));
                 }
@@ -279,7 +279,7 @@ fn apply_kind_args(
             }
             Some(
                 NormalKind::from_ordinal(if ord == -1 { 4 } else { ord }).ok_or_else(|| {
-                    RSignal::Error(EvalError::Condition(
+                    RSignal::error(EvalError::Condition(
                         "'user_norm_rand' not in load table".to_string(),
                     ))
                 })?,
@@ -435,7 +435,7 @@ pub fn set_seed_primitive(
         _ => None,
     });
     let Some(seed) = seed_valid else {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "supplied seed is not a valid integer".to_string(),
         )));
     };
@@ -581,7 +581,7 @@ pub fn sample_primitive(
         let n = population.len();
         let k = size.unwrap_or(n);
         if !replace && k > n {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "cannot take a sample larger than the population when 'replace = FALSE'"
                     .to_string(),
             )));
@@ -591,7 +591,7 @@ pub fn sample_primitive(
         // the Fisher-Yates copy-out loop pool[j] = pool[--remaining].
         if !probs.is_empty() {
             if probs.len() != n {
-                return Err(RSignal::Error(EvalError::Condition(
+                return Err(RSignal::error(EvalError::Condition(
                     "incorrect number of probabilities".to_string(),
                 )));
             }
@@ -633,14 +633,14 @@ pub fn sample_primitive(
         None => Vec::new(),
     };
     if !replace && k > len {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "cannot take a sample larger than the population when 'replace = FALSE'".to_string(),
         )));
     }
     let mut chosen_idx: Vec<usize> = Vec::with_capacity(k);
     if !probs.is_empty() {
         if probs.len() != len {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "incorrect number of probabilities".to_string(),
             )));
         }

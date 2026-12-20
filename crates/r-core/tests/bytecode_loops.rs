@@ -43,8 +43,11 @@ fn direct_loop_execution_validates_all_edges_before_assignment() {
         let mut bad = words;
         bad[index] = wrong;
         let bc = code(&mut heap, &bad, &pool);
-        assert!(matches!(eval_bytecode(&mut heap,&mut names,bc,frame),
-            Err(RSignal::Error(EvalError::Condition(message))) if message=="invalid byte code constant"));
+        assert!(matches!(
+            eval_bytecode(&mut heap, &mut names, bc, frame),
+            Err(RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::Condition(message) if message == "invalid byte code constant")
+        ));
         assert!(env::lookup_in_frame(&heap, frame, i).is_none());
         assert!(env::lookup_in_frame(&heap, frame, y).is_none());
     }
@@ -65,8 +68,11 @@ fn direct_loop_execution_validates_all_edges_before_assignment() {
         &pool,
     );
     heap.limits.cancellation = Some(Arc::new(AtomicBool::new(true)));
-    assert!(matches!(eval_bytecode(&mut heap,&mut names,test,frame),
-        Err(RSignal::Error(EvalError::Condition(message))) if message=="operation cancelled"));
+    assert!(matches!(
+        eval_bytecode(&mut heap, &mut names, test, frame),
+        Err(RSignal::Error(err))
+            if matches!(err.as_ref(), EvalError::Condition(message) if message == "operation cancelled")
+    ));
     assert!(heap.eval.loop_frames.is_empty());
     heap.limits.cancellation = None;
     assert_eq!(

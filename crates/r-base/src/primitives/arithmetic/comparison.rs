@@ -724,7 +724,7 @@ fn comparison_inner(
             return finalize_array_binary_result(heap, interner, original[0], original[1], result);
         }
         if left_list && right_list {
-            return Err(RSignal::Error(EvalError::TypeError(
+            return Err(RSignal::error(EvalError::TypeError(
                 "comparison of these types is not implemented",
             )));
         }

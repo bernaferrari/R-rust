@@ -431,7 +431,7 @@ pub fn writelines_primitive(
             "writeLines connection must be a filename",
         ))?;
         r_core::vfile::write_file(heap, &path, content.as_bytes())
-            .map_err(|_| RSignal::Error(EvalError::TypeError("writeLines: cannot open file")))?;
+            .map_err(|_| RSignal::error(EvalError::TypeError("writeLines: cannot open file")))?;
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)

@@ -338,16 +338,20 @@ mod tests {
         heap.limits.cancellation = Some(Arc::new(AtomicBool::new(true)));
         let cancelled = run(&mut heap);
         assert_eq!(cancelled.completed, 0);
-        assert!(
-            matches!(cancelled.interrupt, Some(RSignal::Error(EvalError::Condition(message))) if message == "operation cancelled")
-        );
+        assert!(matches!(
+            cancelled.interrupt,
+            Some(RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::Condition(message) if message == "operation cancelled")
+        ));
         heap.limits.cancellation = None;
         heap.limits.eval_deadline = Some(web_time::Instant::now());
         let expired = run(&mut heap);
         assert_eq!(expired.completed, 0);
-        assert!(
-            matches!(expired.interrupt, Some(RSignal::Error(EvalError::Condition(message))) if message == "evaluation time limit exceeded")
-        );
+        assert!(matches!(
+            expired.interrupt,
+            Some(RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::Condition(message) if message == "evaluation time limit exceeded")
+        ));
         heap.limits.eval_deadline = None;
         heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + 4000);
         assert_eq!(run(&mut heap).completed, 0);

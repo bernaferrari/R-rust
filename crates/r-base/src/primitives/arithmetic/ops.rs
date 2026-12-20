@@ -114,7 +114,7 @@ fn unary_arithmetic(
         Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
     );
     if !unary_valid {
-        return Err(RSignal::Error(EvalError::TypeError(
+        return Err(RSignal::error(EvalError::TypeError(
             "invalid argument to unary operator",
         )));
     }

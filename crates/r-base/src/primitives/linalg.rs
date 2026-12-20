@@ -5,7 +5,7 @@ use super::*;
 /// bridge raises.
 fn la_rcond_type(text: &str) -> Result<char, RSignal> {
     if text.chars().count() != 1 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "argument type[1]='{text}' must be a character string of string length 1"
         ))));
     }
@@ -13,7 +13,7 @@ fn la_rcond_type(text: &str) -> Result<char, RSignal> {
     match up {
         '1' | 'O' => Ok('O'),
         'I' => Ok('I'),
-        _ => Err(RSignal::Error(EvalError::Condition(format!(
+        _ => Err(RSignal::error(EvalError::Condition(format!(
             "argument type[1]='{text}' must be one of '1','O', or 'I'"
         )))),
     }
@@ -22,14 +22,14 @@ fn la_rcond_type(text: &str) -> Result<char, RSignal> {
 /// GNU's La_valid_uplo exactly — the one-character uplo string uppercased.
 fn la_valid_uplo(text: &str) -> Result<char, RSignal> {
     if text.chars().count() != 1 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "argument type[1]='{text}' must be a character string of string length 1"
         ))));
     }
     let up = text.chars().next().unwrap_or('U').to_ascii_uppercase();
     match up {
         'U' | 'L' => Ok(up),
-        _ => Err(RSignal::Error(EvalError::Condition(format!(
+        _ => Err(RSignal::error(EvalError::Condition(format!(
             "argument type[1]='{text}' must be 'U' or 'L'"
         )))),
     }
@@ -90,7 +90,7 @@ pub(super) fn la_dgecon_internal(
     let dims = match la_matrix_dims(heap, interner, ops[0]) {
         Some(d) => d,
         None => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'A' must be a numeric matrix".to_string(),
             )));
         }
@@ -98,7 +98,7 @@ pub(super) fn la_dgecon_internal(
     let norm_text = match string_operand(heap, interner, ops[1]) {
         Some(t) => t,
         None => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'norm' must be a character string".to_string(),
             )));
         }
@@ -108,7 +108,7 @@ pub(super) fn la_dgecon_internal(
     let vals = match reals_of_value(heap, ops[0]) {
         Ok(v) => v,
         Err(_) => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'A' must be a numeric matrix".to_string(),
             )));
         }
@@ -121,7 +121,7 @@ pub(super) fn la_dgecon_internal(
     let (info, _pivots) =
         crate::lapack::dgetrf(m, n, &mut lu, lda, || heap.check_numerical_limits())?;
     if info < 0 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "error code {info} from Lapack routine 'dgetrf()'"
         ))));
     }
@@ -140,7 +140,7 @@ pub(super) fn la_dgecon_internal(
     }
     let (rcond, ginfo) = crate::lapack::dgecon(norm == 'O', n, &square, n.max(1), anorm);
     if ginfo < 0 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "error code {ginfo} from Lapack routine 'dgecon()'"
         ))));
     }
@@ -162,7 +162,7 @@ pub(super) fn la_zgecon_internal(
     let norm_text = match string_operand(heap, interner, ops[1]) {
         Some(t) => t,
         None => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'norm' must be a character string".to_string(),
             )));
         }
@@ -170,13 +170,13 @@ pub(super) fn la_zgecon_internal(
     let is_complex = matches!(heap.object(ops[0]), Some(RObject::Complex(_)));
     let dims = la_matrix_dims(heap, interner, ops[0]);
     if !is_complex || dims.is_none() {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "'A' must be a complex matrix".to_string(),
         )));
     }
     let (m, n) = dims.unwrap_or((0, 0));
     if m != n {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "'A' must be a *square* matrix".to_string(),
         )));
     }
@@ -194,7 +194,7 @@ pub(super) fn la_zgecon_internal(
     let (info, _pivots) =
         crate::lapack::zgetrf(n, n, &mut lu, lda, || heap.check_numerical_limits())?;
     if info < 0 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "error code {info} from Lapack routine 'zgetrf()'"
         ))));
     }
@@ -203,7 +203,7 @@ pub(super) fn la_zgecon_internal(
     }
     let (rcond, ginfo) = crate::lapack::zgecon(norm == 'O', n, &lu, lda.max(1), anorm);
     if ginfo < 0 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "error code {ginfo} from Lapack routine 'zgecon()'"
         ))));
     }
@@ -233,7 +233,7 @@ pub(super) fn la_dtrcon_internal(
     let dims = match la_matrix_dims(heap, interner, ops[0]) {
         Some(d) => d,
         None => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'A' must be a numeric matrix".to_string(),
             )));
         }
@@ -241,14 +241,14 @@ pub(super) fn la_dtrcon_internal(
     let norm_text = match string_operand(heap, interner, ops[1]) {
         Some(t) => t,
         None => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'norm' must be a character string".to_string(),
             )));
         }
     };
     let (m, n) = dims;
     if m != n {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "'A' must be a *square* matrix".to_string(),
         )));
     }
@@ -256,7 +256,7 @@ pub(super) fn la_dtrcon_internal(
         let uplo_text = match ops.get(2).and_then(|v| string_operand(heap, interner, *v)) {
             Some(t) => t,
             None => {
-                return Err(RSignal::Error(EvalError::Condition(
+                return Err(RSignal::error(EvalError::Condition(
                     "'uplo' must be a character string".to_string(),
                 )));
             }
@@ -269,7 +269,7 @@ pub(super) fn la_dtrcon_internal(
     let vals = match reals_of_value(heap, ops[0]) {
         Ok(v) => v,
         Err(_) => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'A' must be a numeric matrix".to_string(),
             )));
         }
@@ -310,7 +310,7 @@ pub(super) fn la_ztrcon_internal(
     let norm_text = match string_operand(heap, interner, ops[1]) {
         Some(t) => t,
         None => {
-            return Err(RSignal::Error(EvalError::Condition(
+            return Err(RSignal::error(EvalError::Condition(
                 "'norm' must be a character string".to_string(),
             )));
         }
@@ -318,13 +318,13 @@ pub(super) fn la_ztrcon_internal(
     let is_complex = matches!(heap.object(ops[0]), Some(RObject::Complex(_)));
     let dims = la_matrix_dims(heap, interner, ops[0]);
     if !is_complex || dims.is_none() {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "'A' must be a complex matrix".to_string(),
         )));
     }
     let (m, n) = dims.unwrap_or((0, 0));
     if m != n {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "'A' must be a *square* matrix".to_string(),
         )));
     }
@@ -332,7 +332,7 @@ pub(super) fn la_ztrcon_internal(
         let uplo_text = match ops.get(2).and_then(|v| string_operand(heap, interner, *v)) {
             Some(t) => t,
             None => {
-                return Err(RSignal::Error(EvalError::Condition(
+                return Err(RSignal::error(EvalError::Condition(
                     "'uplo' must be a character string".to_string(),
                 )));
             }

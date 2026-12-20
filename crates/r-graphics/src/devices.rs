@@ -118,7 +118,7 @@ fn set_ask(heap: &mut Heap, ask: bool) -> Result<(), RSignal> {
     use r_core::graphics::layout::ParValue;
     heap.graphics
         .apply("ask", &ParValue::Logical(vec![i32::from(ask)]))
-        .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
+        .map_err(|message| RSignal::error(EvalError::Condition(message)))?;
     Ok(())
 }
 

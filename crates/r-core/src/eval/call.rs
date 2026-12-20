@@ -271,7 +271,7 @@ pub(crate) fn call(
                     let opaque = (!transparent).then(|| heap.enter_opaque_primitive());
                     let dispatched = match heap.eval.primitive_dispatcher {
                         Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
-                        None => Err(RSignal::Error(EvalError::TypeError(
+                        None => Err(RSignal::error(EvalError::TypeError(
                             "primitive dispatcher not installed",
                         ))),
                     };
@@ -437,7 +437,7 @@ pub fn eval_replacement_setter(
         Err(RSignal::Error(error))
             if !heap.conditions.error_signaled && crate::apply::has_condition_handlers(heap) =>
         {
-            crate::apply::signal_eval_error(heap, interner, error, env_id)
+            crate::apply::signal_eval_error(heap, interner, *error, env_id)
         }
         other => other,
     };

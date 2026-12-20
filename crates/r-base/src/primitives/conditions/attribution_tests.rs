@@ -31,15 +31,15 @@ fn stop_condition_copies_only_for_unhandled_errors_after_admission() {
     heap.limits.memory_cap_bytes = Some(base);
     assert!(matches!(
         stop_condition(&mut heap, &mut names, condition, ValueId::NIL),
-        Err(RSignal::RestartInvoke { id: 7, args }) if args == [(condition, ValueId::NIL)]
+        Err(RSignal::RestartInvoke(invoke))
+            if invoke.id == 7 && invoke.args == [(condition, ValueId::NIL)]
     ));
     heap.conditions.calling_handlers.clear();
     heap.limits.memory_cap_bytes = Some(base + bytes.len() - 1);
     assert!(matches!(
         stop_condition(&mut heap, &mut names, condition, ValueId::NIL),
-        Err(RSignal::Error(EvalError::TypeError(
-            "memory limit exceeded"
-        )))
+        Err(RSignal::Error(err))
+            if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
     ));
     assert_eq!(heap.payload_bytes(), base);
     assert!(!heap.limits.memory_cap_tripped);
@@ -47,7 +47,11 @@ fn stop_condition_copies_only_for_unhandled_errors_after_admission() {
     let mut result = stop_condition(&mut heap, &mut names, condition, ValueId::NIL);
     let charge = heap.hold_pending_error(&mut result).unwrap();
     assert_eq!(heap.payload_bytes(), base + bytes.len());
-    assert!(matches!(result, Err(RSignal::Error(EvalError::ByteCondition(raw))) if raw == bytes));
+    assert!(matches!(
+        result,
+        Err(RSignal::Error(err))
+            if matches!(err.as_ref(), EvalError::ByteCondition(raw) if *raw == bytes)
+    ));
     drop(charge);
     assert_eq!(heap.payload_bytes(), base);
 }
@@ -65,9 +69,8 @@ fn math_warning_batch_checks_workspace_and_drains_even_on_denial() {
     let result = call_primitive(&mut heap, &mut names, GLOBALENV, ValueId::NIL, ValueId::NIL);
     assert!(matches!(
         result,
-        Err(RSignal::Error(EvalError::TypeError(
-            "memory limit exceeded"
-        )))
+        Err(RSignal::Error(err))
+            if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
     ));
     assert_eq!(heap.payload_bytes(), before);
     assert_eq!(heap.eval.eval_roots.frame_depth(), depth);
@@ -101,9 +104,8 @@ fn warning_render_denial_releases_workspace_and_skips_output() {
         );
         assert!(matches!(
             result,
-            Err(RSignal::Error(EvalError::TypeError(
-                "memory limit exceeded"
-            )))
+            Err(RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
         ));
         assert_eq!(heap.payload_bytes(), before);
         assert_eq!(heap.eval.eval_roots.frame_depth(), depth);

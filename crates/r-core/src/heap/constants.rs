@@ -535,9 +535,10 @@ mod tests {
                 gc(&mut heap, &[object]);
                 assert!(heap.modified_constants(false));
             } else {
-                let Err(crate::eval::RSignal::Error(crate::eval::EvalError::TypeError(message))) =
-                    result
-                else {
+                let Err(crate::eval::RSignal::Error(err)) = result else {
+                    panic!()
+                };
+                let crate::eval::EvalError::TypeError(message) = err.as_ref() else {
                     panic!()
                 };
                 assert!(message.contains(".Call"));

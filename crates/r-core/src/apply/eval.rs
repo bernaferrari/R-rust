@@ -292,7 +292,7 @@ fn eval_extent(
             // reachable through operands[0], which eval_args_up_to_rooted
             // protected as soon as it was produced.
             let items = items.clone();
-            let refs = crate::attrib::get_attrib_public(heap, interner, operands[0], "srcref");
+            let refs = crate::attrib::get_attrib(heap, interner, operands[0], "srcref");
             if let Some(refs) = refs {
                 frame.protect(refs);
             }
@@ -322,7 +322,7 @@ fn eval_extent(
     heap.eval.current_srcref = wrapper.srcref;
     heap.eval.contexts.pop();
     match outcome {
-        Err(RSignal::Return(value, Some(target))) if target == eval_env => Ok(value),
+        Err(RSignal::Return(value, target)) if target == eval_env => Ok(value),
         other => other,
     }
 }

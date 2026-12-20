@@ -244,7 +244,8 @@ mod tests {
                 classify(&mut s.heap, &mut s.interner, input, class, s.global_env).unwrap_err();
             assert!(matches!(
                 err,
-                RSignal::Error(EvalError::TypeError("memory limit exceeded"))
+                RSignal::Error(err)
+                    if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
             ));
             assert_eq!(s.heap.payload_bytes(), before);
         }
@@ -254,7 +255,8 @@ mod tests {
         let err = classify(&mut s.heap, &mut s.interner, input, invalid, s.global_env).unwrap_err();
         assert!(matches!(
             err,
-            RSignal::Error(EvalError::TypeError("memory limit exceeded"))
+            RSignal::Error(err)
+                if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
         ));
         assert!(s.heap.error_message_bytes().is_empty());
         assert_eq!(s.heap.payload_bytes(), before);

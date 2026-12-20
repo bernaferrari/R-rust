@@ -216,9 +216,11 @@ fn lazy_fetch_admits_encoded_bytes_before_reading_a_record() {
     );
     assert!(matches!(
         result,
-        Err(r_core::eval::RSignal::Error(
-            r_core::eval::EvalError::TypeError("memory limit exceeded")
-        ))
+        Err(r_core::eval::RSignal::Error(err))
+            if matches!(
+                err.as_ref(),
+                r_core::eval::EvalError::TypeError("memory limit exceeded")
+            )
     ));
     assert_eq!(heap.payload_bytes(), before);
 }

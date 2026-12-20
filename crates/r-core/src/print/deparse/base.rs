@@ -457,8 +457,8 @@ pub(super) fn deparse_base(
 }
 
 pub fn closure_source_text(heap: &Heap, interner: &SymbolInterner, fun: ValueId) -> Option<String> {
-    let reference = crate::attrib::get_attrib_public(heap, interner, fun, "srcref")?;
-    let file = crate::attrib::get_attrib_public(heap, interner, reference, "srcfile")?;
+    let reference = crate::attrib::get_attrib(heap, interner, fun, "srcref")?;
+    let file = crate::attrib::get_attrib(heap, interner, reference, "srcfile")?;
     let Some(RObject::Integer(span)) = heap.object(reference) else {
         return None;
     };
@@ -529,7 +529,7 @@ pub(super) fn s4_deparse_slots(
         return crate::attrib::s4_all_slots(heap, class)
             .into_iter()
             .filter_map(|(name, _)| {
-                let slot = crate::attrib::get_attrib_public(heap, interner, value, &name)?;
+                let slot = crate::attrib::get_attrib(heap, interner, value, &name)?;
                 Some((name, slot))
             })
             .collect();
@@ -565,7 +565,7 @@ pub(super) fn s4_class_of(
     interner: &SymbolInterner,
     value: ValueId,
 ) -> Option<String> {
-    let attrib = crate::attrib::get_attrib_public(heap, interner, value, "class")?;
+    let attrib = crate::attrib::get_attrib(heap, interner, value, "class")?;
     if let Some(RObject::String(vals)) = heap.object(attrib) {
         if heap.get(value).is_some_and(|slot| slot.flags.s4())
             && let Some(first) = vals.first()

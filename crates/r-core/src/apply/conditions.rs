@@ -263,10 +263,7 @@ pub fn signal_condition(
             continue;
         }
         if let Some(id) = entry.exit {
-            outcome = Err(RSignal::RestartInvoke {
-                id,
-                args: vec![(condition, ValueId::NIL)],
-            });
+            outcome = Err(RSignal::restart_invoke(id, vec![(condition, ValueId::NIL)]));
             break;
         }
         heap.conditions
@@ -433,7 +430,7 @@ pub(crate) fn signal_eval_error(
     let outcome = signal_condition(heap, names, condition, env);
     if let Some(bytes) = message_bytes
         && (outcome.is_ok()
-            || matches!(&outcome, Err(RSignal::RestartInvoke { args, .. }) if args.as_slice() == [(condition, ValueId::NIL)]))
+            || matches!(&outcome, Err(RSignal::RestartInvoke(invoke)) if invoke.args.as_slice() == [(condition, ValueId::NIL)]))
     {
         heap.retain_error_message(bytes)?;
     }
@@ -476,9 +473,8 @@ mod tests {
             let result = signal_eval_error(&mut heap, &mut names, error, ValueId::NIL);
             assert!(matches!(
                 result,
-                Err(RSignal::Error(EvalError::TypeError(
-                    "memory limit exceeded"
-                )))
+                Err(RSignal::Error(err))
+                    if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
             ));
             assert_eq!(heap.payload_bytes(), base);
             assert!(!heap.limits.memory_cap_tripped);

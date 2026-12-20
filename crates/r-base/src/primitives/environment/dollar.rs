@@ -398,7 +398,7 @@ pub fn dollar_assign_primitive(
                 }
             }
             r_core::env::define(heap, object, sym, value).map_err(|error| {
-                RSignal::Error(EvalError::Condition(
+                RSignal::error(EvalError::Condition(
                     error.message(interner.symbol_name(sym)),
                 ))
             })?;

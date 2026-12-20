@@ -509,7 +509,7 @@ pub fn data_primitive(
         if let Some(value) = value {
             let sym = interner.intern_symbol(name);
             r_core::env::define(heap, envir, sym, value)
-                .map_err(|_| RSignal::Error(EvalError::TypeError("cannot add binding")))?;
+                .map_err(|_| RSignal::error(EvalError::TypeError("cannot add binding")))?;
         } else {
             let (left, right) = attributes::squote_marks(heap, interner);
             conditions::signal_warning(
@@ -1025,13 +1025,13 @@ pub fn save_rds_primitive(
             escaped
         };
         if normalized {
-            return Err(RSignal::Error(EvalError::Condition(format!(
+            return Err(RSignal::error(EvalError::Condition(format!(
                 "path '{path}' escapes the session's virtual root"
             ))));
         }
         let limit = r_core::support::MAX_BROWSER_FILE_BYTES;
         if bytes.len() > limit {
-            return Err(RSignal::Error(EvalError::Condition(format!(
+            return Err(RSignal::error(EvalError::Condition(format!(
                 "browser file exceeds {limit} byte limit"
             ))));
         }
@@ -1751,7 +1751,8 @@ mod bounded_container_tests {
         heap.limits.node_cap = Some(heap.live_count());
         assert!(matches!(
             read_raw_frame(&mut heap, &mut interner, source, ValueId::NIL,ValueId::NIL),
-            Err(RSignal::Error(EvalError::Condition(message))) if message == "arena node limit exceeded"
+            Err(RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::Condition(message) if message == "arena node limit exceeded")
         ));
         heap.limits.node_cap = None;
         heap.arena.gctorture_wait = 1;

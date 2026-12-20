@@ -103,7 +103,7 @@ pub fn assign_form(
                     }
                 };
                 r_core::env::define(heap, global, sym, value).map_err(|_| {
-                    RSignal::Error(EvalError::UnsupportedForm("superassign define"))
+                    RSignal::error(EvalError::UnsupportedForm("superassign define"))
                 })?;
             }
             Err(_) => {
@@ -112,7 +112,7 @@ pub fn assign_form(
         }
     } else {
         r_core::env::define(heap, caller_env, sym, value)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))?;
+            .map_err(|_| RSignal::error(EvalError::UnsupportedForm("assign define")))?;
     }
     Ok(value)
 }
@@ -148,7 +148,7 @@ pub fn return_form(
             EvalError::TypeError("no function to return from, jumping to top level").into(),
         );
     }
-    Err(RSignal::Return(value, Some(caller_env)))
+    Err(RSignal::Return(value, caller_env))
 }
 
 /// A loop jump belongs to the environment evaluating the expression.

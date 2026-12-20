@@ -218,7 +218,7 @@ pub(super) fn format_value_in_context(
     // when NULL exactly as GNU — the class answering the first class.
     if !class_blind && let RObject::List(_) = object {
         let classes: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "class") {
-            Some(id) => crate::attrib::string_vec_pub(heap, interner, id),
+            Some(id) => crate::attrib::string_vec(heap, interner, id),
             None => Vec::new(),
         };
         if classes.iter().any(|c| c == "condition") {

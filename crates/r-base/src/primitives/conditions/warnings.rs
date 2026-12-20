@@ -418,7 +418,7 @@ pub fn signal_deprecated_warning(
     );
     heap.conditions.restart_stack.truncate(depth);
     match fired {
-        Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => return Ok(()),
+        Err(RSignal::RestartInvoke(invoke)) if invoke.id == id => return Ok(()),
         Err(other) => return Err(other),
         Ok(()) => {}
     }

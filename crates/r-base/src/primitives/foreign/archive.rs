@@ -84,12 +84,12 @@ pub(crate) fn read_zip_member(
     member: &str,
 ) -> Result<Vec<u8>, RSignal> {
     let bytes = r_core::vfile::read_file(heap, zipfile).map_err(|_| {
-        RSignal::Error(EvalError::Condition(format!(
+        RSignal::error(EvalError::Condition(format!(
             "cannot open zip file '{zipfile}'"
         )))
     })?;
     let entries = zip_central_directory(&bytes).map_err(|_| {
-        RSignal::Error(EvalError::Condition(format!(
+        RSignal::error(EvalError::Condition(format!(
             "cannot open zip file '{zipfile}'"
         )))
     })?;
@@ -201,12 +201,12 @@ pub(super) fn unzip_native_adapter(
     let junkpaths = logical_scalar(values[5], "junkpaths")?;
     let _set_times = logical_scalar(values[6], "setTimes")?;
     let bytes = r_core::vfile::read_file(heap, &zipfile).map_err(|_| {
-        RSignal::Error(EvalError::Condition(format!(
+        RSignal::error(EvalError::Condition(format!(
             "zip file '{zipfile}' cannot be opened"
         )))
     })?;
     let entries = zip_central_directory(&bytes).map_err(|_| {
-        RSignal::Error(EvalError::Condition(format!(
+        RSignal::error(EvalError::Condition(format!(
             "zip file '{zipfile}' cannot be opened"
         )))
     })?;

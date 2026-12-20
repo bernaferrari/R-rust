@@ -553,7 +553,7 @@ mod retained_error_tests {
         text.push_str("bad");
         let bytes = text.capacity();
         heap.limits.memory_cap_bytes = Some(base + bytes + 3);
-        let mut outcome = Err(RSignal::Error(EvalError::Condition(text)));
+        let mut outcome = Err(RSignal::error(EvalError::Condition(text)));
         let guard = heap.hold_pending_error(&mut outcome).unwrap();
         let second = heap.reserve_diagnostic(3).unwrap();
         assert_eq!(heap.payload_bytes(), base + bytes + 3);
@@ -577,7 +577,7 @@ mod retained_error_tests {
         assert!(owner.hold_pending_error(&mut outcome).is_none());
         assert_eq!(
             outcome,
-            Err(RSignal::Error(EvalError::TypeError(
+            Err(RSignal::error(EvalError::TypeError(
                 "memory limit exceeded"
             )))
         );
@@ -623,10 +623,10 @@ mod retained_error_tests {
             }
             _ => panic!("unexpected primitive"),
         });
-        let outcome = Err(RSignal::Error(EvalError::Condition("original".to_string())));
+        let outcome = Err(RSignal::error(EvalError::Condition("original".to_string())));
         assert_eq!(
             finish_closure_activation(&mut heap, &mut names, frame, outcome),
-            Err(RSignal::Error(EvalError::Condition("new".to_string())))
+            Err(RSignal::error(EvalError::Condition("new".to_string())))
         );
         assert_eq!(heap.arena.workspace_bytes.get(), 0);
     }

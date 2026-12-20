@@ -334,7 +334,7 @@ impl Block {
                 Step::Break => return Err(RSignal::Break(env)),
                 Step::LoopReturn => {
                     let value = stack.pop().ok_or_else(invalid)?;
-                    return Err(RSignal::Return(value, Some(env)));
+                    return Err(RSignal::Return(value, env));
                 }
                 Step::Get(name) => {
                     let val = try_with_loop_cntxt!(eval_symbol(heap, names, name, env));
@@ -683,7 +683,7 @@ impl Block {
                 Step::Return => return Ok(stack.pop().ok_or_else(invalid)?),
                 Step::ReturnJmp => {
                     let value = stack.pop().ok_or_else(invalid)?;
-                    return Err(RSignal::Return(value, Some(env)));
+                    return Err(RSignal::Return(value, env));
                 }
             }
         }

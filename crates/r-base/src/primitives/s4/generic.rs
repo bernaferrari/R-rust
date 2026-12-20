@@ -168,7 +168,7 @@ pub(in crate::primitives) fn standard_generic(
     let wrap_arg_err = |arg: &str, sig_err: RSignal| -> RSignal {
         match sig_err {
             RSignal::Error(err) => {
-                let msg = match err {
+                let msg = match *err {
                     EvalError::Condition(m) => m,
                     EvalError::ByteCondition(b) => String::from_utf8_lossy(&b).into_owned(),
                     EvalError::TypeError(m) | EvalError::UnsupportedForm(m) => m.to_string(),
@@ -187,7 +187,7 @@ pub(in crate::primitives) fn standard_generic(
                             .to_string()
                     }
                 };
-                RSignal::Error(EvalError::Condition(format!(
+                RSignal::error(EvalError::Condition(format!(
                     "error in evaluating the argument '{arg}' in selecting a method for function '{name}': {msg}"
                 )))
             }

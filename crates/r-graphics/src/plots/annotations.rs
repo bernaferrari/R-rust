@@ -208,5 +208,5 @@ pub fn rug_primitive(
 }
 
 fn condition_error(message: &str) -> RSignal {
-    RSignal::Error(EvalError::Condition(message.to_string()))
+    RSignal::error(EvalError::Condition(message.to_string()))
 }

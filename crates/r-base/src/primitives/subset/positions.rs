@@ -60,7 +60,7 @@ pub fn extract_elements(
             _ => {
                 let source = match materialize_operand(heap, source) {
                     Ok(id) => id,
-                    Err(RSignal::Error(err)) => return Err(err),
+                    Err(RSignal::Error(err)) => return Err(*err),
                     Err(_) => {
                         return Err(EvalError::TypeError("invalid ALTREP representation"));
                     }

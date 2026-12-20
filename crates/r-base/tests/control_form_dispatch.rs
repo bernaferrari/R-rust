@@ -46,7 +46,7 @@ fn registry_control_forms_share_visibility_and_loop_safepoints() {
     assert!(matches!(s.heap.object(value), Some(RObject::Integer(v)) if v == &[1]));
     assert_eq!(
         registry(&mut s, WHILE, "while (NA) break"),
-        Err(RSignal::Error(EvalError::TypeError(
+        Err(RSignal::error(EvalError::TypeError(
             "missing value where TRUE/FALSE needed"
         )))
     );

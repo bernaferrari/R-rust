@@ -478,7 +478,7 @@ pub fn regex_workspace_guard(pattern: &str) -> Result<(), RSignal> {
         .saturating_mul(WORKSPACE_BYTES_PER_CHAR)
         > SESSION_WORKSPACE_BUDGET
     {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "regex workspace exceeds session memory limit".to_string(),
         )));
     }

@@ -229,8 +229,7 @@ pub fn apply_closure_with_bindings(
     // eval.c::applyClosure saves the call site in the context. A closure
     // without source must not attribute its body to that outer statement.
     heap.eval.current_srcref =
-        crate::attrib::get_attrib_public(heap, interner, closure_id, "srcref")
-            .unwrap_or(ValueId::NIL);
+        crate::attrib::get_attrib(heap, interner, closure_id, "srcref").unwrap_or(ValueId::NIL);
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
     // .addCondHands installs local handlers for this activation only.
@@ -248,8 +247,11 @@ pub fn apply_closure_with_bindings(
 fn return_value_for_frame(outcome: &EvalResult, frame: ValueId) -> Option<ValueId> {
     match outcome {
         Ok(value) => Some(*value),
-        Err(RSignal::Return(value, None)) => Some(*value),
-        Err(RSignal::Return(value, Some(target))) if *target == frame => Some(*value),
+        Err(RSignal::Return(value, target))
+            if *target == ValueId::NO_TARGET || *target == frame =>
+        {
+            Some(*value)
+        }
         Err(RSignal::Tailcall(value, target)) if *target == frame => Some(*value),
         _ => None,
     }
@@ -313,8 +315,11 @@ pub fn finish_closure_activation(
                 // payload joins the rooted set before the next handler can
                 // trigger a collection.
                 handler_return_visible = match &signal {
-                    RSignal::Return(_, None) => Some(heap.eval.visible),
-                    RSignal::Return(_, Some(target)) if *target == frame => Some(heap.eval.visible),
+                    RSignal::Return(_, target)
+                        if *target == ValueId::NO_TARGET || *target == frame =>
+                    {
+                        Some(heap.eval.visible)
+                    }
                     RSignal::Tailcall(_, target) if *target == frame => Some(heap.eval.visible),
                     _ => None,
                 };
@@ -328,15 +333,19 @@ pub fn finish_closure_activation(
         heap.eval.exit_return_value = saved_exit_return_value;
         heap.eval.visible = handler_return_visible.unwrap_or(body_visible);
         return match outcome {
-            Err(RSignal::Return(value, None)) => Ok(value),
-            Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
+            Err(RSignal::Return(value, target))
+                if target == ValueId::NO_TARGET || target == frame =>
+            {
+                Ok(value)
+            }
             Err(RSignal::Tailcall(value, target)) if target == frame => Ok(value),
             other => other,
         };
     }
     match result {
-        Err(RSignal::Return(value, None)) => Ok(value),
-        Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
+        Err(RSignal::Return(value, target)) if target == ValueId::NO_TARGET || target == frame => {
+            Ok(value)
+        }
         Err(RSignal::Tailcall(value, target)) if target == frame => Ok(value),
         other => other,
     }
@@ -370,7 +379,7 @@ fn bind_closure_arguments(
         let name = *name;
         let promise = supplied_promise(heap, expr, caller_env);
         env::define(heap, frame, name, promise)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+            .map_err(|_| RSignal::error(EvalError::UnsupportedForm("frame define")))?;
         let supplied = if promise == expr {
             args
         } else {
@@ -439,7 +448,7 @@ fn bind_closure_arguments(
         let mut binding = crate::object::Binding::plain(value);
         binding.omitted = supplied.is_none();
         env::define_binding(heap, frame, name, binding)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+            .map_err(|_| RSignal::error(EvalError::UnsupportedForm("frame define")))?;
     }
 
     // Dots capture: every argument matching left unconsumed joins the
@@ -471,7 +480,7 @@ fn bind_closure_arguments(
             dots = ValueId::MISSING;
         }
         env::define(heap, frame, dots_sym, dots)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("dots define")))?;
+            .map_err(|_| RSignal::error(EvalError::UnsupportedForm("dots define")))?;
     }
 
     // The supplied pairlist exactly as GNU's rematching arrangement —

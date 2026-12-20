@@ -141,7 +141,7 @@ fn deparse_sourceable_walk(
         }
         Some(RObject::Closure { formals, body, .. }) => {
             if ctx.control & USESOURCE != 0
-                && crate::attrib::get_attrib_public(heap, interner, value, "srcref").is_some()
+                && crate::attrib::get_attrib(heap, interner, value, "srcref").is_some()
             {
                 return true;
             }

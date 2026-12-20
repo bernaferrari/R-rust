@@ -108,7 +108,7 @@ pub fn lines_primitive(
 ) -> EvalResult {
     use r_graphics_engine::{DrawOperation, Path, PathCommand};
     if !heap.graphics.frame_started() {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "plot.new has not been called yet".to_string(),
         )));
     }
@@ -550,7 +550,7 @@ pub fn rect_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     if !heap.graphics.frame_started() {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "plot.new has not been called yet".to_string(),
         )));
     }

@@ -211,7 +211,7 @@ fn math_unary_inner(
         Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
     );
     if !math_valid {
-        return Err(RSignal::Error(EvalError::TypeError(
+        return Err(RSignal::error(EvalError::TypeError(
             "non-numeric argument to mathematical function",
         )));
     }
@@ -758,7 +758,7 @@ pub(in crate::primitives) fn log_builtin(
         let xs = match reals_of_value(heap, operands[0]) {
             Ok(v) => v,
             Err(_) => {
-                return Err(RSignal::Error(EvalError::TypeError(
+                return Err(RSignal::error(EvalError::TypeError(
                     "non-numeric argument to mathematical function",
                 )));
             }
@@ -766,7 +766,7 @@ pub(in crate::primitives) fn log_builtin(
         let bs = match reals_of_value(heap, operands[1]) {
             Ok(v) => v,
             Err(_) => {
-                return Err(RSignal::Error(EvalError::TypeError(
+                return Err(RSignal::error(EvalError::TypeError(
                     "non-numeric argument to mathematical function",
                 )));
             }

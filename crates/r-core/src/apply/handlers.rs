@@ -247,15 +247,15 @@ fn trycatch_extent(
     let result = eval(heap, interner, expr, caller_env);
     heap.conditions.calling_handlers.truncate(depth);
     let mut outcome = match result {
-        Err(RSignal::RestartInvoke { id, args }) => {
-            if let Some(entry) = handlers.iter().find(|entry| entry.exit == Some(id)) {
+        Err(RSignal::RestartInvoke(invoke)) => {
+            if let Some(entry) = handlers.iter().find(|entry| entry.exit == Some(invoke.id)) {
                 heap.conditions.error_call = ValueId::NIL;
                 heap.conditions.error_traceback = Default::default();
                 heap.conditions.error_before_entry = false;
                 let handler = entry.handler;
-                invoke_handler(heap, interner, handler, args[0].0, caller_env)
+                invoke_handler(heap, interner, handler, invoke.args[0].0, caller_env)
             } else {
-                Err(RSignal::RestartInvoke { id, args })
+                Err(RSignal::RestartInvoke(invoke))
             }
         }
         other => other,
@@ -431,11 +431,11 @@ fn with_restarts_extent(
         let Some(entry) = heap.conditions.restart_stack.pop() else {
             break;
         };
-        if let Err(RSignal::RestartInvoke { id, args }) = &result
-            && *id == entry.id
+        if let Err(RSignal::RestartInvoke(invoke)) = &result
+            && invoke.id == entry.id
         {
             crate::eval::protect_eval_result_payload(frame, &result);
-            result = apply_closure_value(heap, interner, entry.handler, args, caller_env);
+            result = apply_closure_value(heap, interner, entry.handler, &invoke.args, caller_env);
         }
     }
     heap.conditions.restart_context = previous;

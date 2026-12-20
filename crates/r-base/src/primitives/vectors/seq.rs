@@ -290,7 +290,7 @@ pub fn seq_primitive(
             continue;
         }
         let evaluated = match eval(heap, interner, car, caller_env) {
-            Err(RSignal::Error(EvalError::MissingArgument(_))) => {
+            Err(RSignal::Error(err)) if matches!(err.as_ref(), EvalError::MissingArgument(_)) => {
                 if is_untagged {
                     pos_index += 1;
                 }

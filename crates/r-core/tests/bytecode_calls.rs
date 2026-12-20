@@ -111,8 +111,11 @@ fn invalid_frames_fail_before_any_assignment_or_lookup() {
         words.extend_from_slice(args);
         words.extend_from_slice(&[38, 0, 1]);
         let bc = code(&mut heap, &words, &pool);
-        assert!(matches!(eval_bytecode(&mut heap,&mut names,bc,frame),
-            Err(RSignal::Error(EvalError::Condition(message))) if message=="invalid byte code constant"));
+        assert!(matches!(
+            eval_bytecode(&mut heap, &mut names, bc, frame),
+            Err(RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::Condition(message) if message == "invalid byte code constant")
+        ));
         assert!(env::lookup_in_frame(&heap, frame, changed).is_none());
     }
 }
@@ -137,8 +140,11 @@ fn branches_unwind_only_the_matching_loop_and_preserve_results() {
         let mut bad = mixed;
         bad[index] = wrong;
         let bc = code(&mut heap, &bad, &pool);
-        assert!(matches!(eval_bytecode(&mut heap,&mut names,bc,frame),
-            Err(RSignal::Error(EvalError::Condition(message))) if message=="invalid byte code constant"));
+        assert!(matches!(
+            eval_bytecode(&mut heap, &mut names, bc, frame),
+            Err(RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::Condition(message) if message == "invalid byte code constant")
+        ));
         assert!(env::lookup_in_frame(&heap, frame, i).is_none());
     }
     let bc = code(&mut heap, &mixed, &pool);

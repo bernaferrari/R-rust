@@ -42,7 +42,7 @@ fn denied_call_rendering_reports_memory_limit_and_recovers() {
     session.heap.conditions.error_call = call;
     let base = session.heap.payload_bytes();
     session.heap.limits.memory_cap_bytes = Some(base + 256);
-    let signal = RSignal::Error(EvalError::TypeError("problem"));
+    let signal = RSignal::error(EvalError::TypeError("problem"));
     let failure = session.compose_uncaught_error(&signal);
     assert_eq!(failure.text, "Error: memory limit exceeded\n");
     assert_eq!(session.heap.payload_bytes(), base);

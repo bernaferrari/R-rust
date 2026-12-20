@@ -35,7 +35,7 @@ pub(in crate::primitives) fn recall_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let recall_error = || {
-        RSignal::Error(EvalError::Condition(
+        RSignal::error(EvalError::Condition(
             "'Recall' called from outside a closure".to_string(),
         ))
     };

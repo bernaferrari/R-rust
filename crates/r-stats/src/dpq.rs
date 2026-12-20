@@ -360,7 +360,7 @@ pub fn dpq_primitive(
         .or_else(|| lookup("q", 0))
         .or_else(|| lookup("p", 0))
         .ok_or_else(|| {
-            RSignal::Error(EvalError::Condition(format!(
+            RSignal::error(EvalError::Condition(format!(
                 "argument \"{}\" is missing, with no default",
                 x_name
             )))
@@ -393,13 +393,13 @@ pub fn dpq_primitive(
     let mu_supplied =
         matches!(which, DNBINOM | PNBINOM | QNBINOM) && named.iter().any(|(n, _)| n == "mu");
     if !p1n.is_empty() && p1d.is_nan() && lookup(p1n, 1).is_none() {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "argument \"{}\" is missing, with no default",
             p1n
         ))));
     }
     if !p2n.is_empty() && p2d.is_nan() && lookup(p2n, 2).is_none() && !mu_supplied {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "argument \"{}\" is missing, with no default",
             p2n
         ))));

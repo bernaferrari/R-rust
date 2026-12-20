@@ -1138,5 +1138,15 @@ mod tests {
             "Slot={}",
             std::mem::size_of::<Slot>()
         );
+        assert!(
+            std::mem::size_of::<crate::eval::RSignal>() <= 24,
+            "RSignal={}",
+            std::mem::size_of::<crate::eval::RSignal>()
+        );
+        assert!(
+            std::mem::size_of::<crate::eval::EvalResult>() <= 24,
+            "EvalResult={}",
+            std::mem::size_of::<crate::eval::EvalResult>()
+        );
     }
 }

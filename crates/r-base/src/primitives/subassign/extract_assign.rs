@@ -277,8 +277,10 @@ pub fn subset2_assign_primitive(
                 // GNU vectorIndex reports a missing parent against the
                 // replacement call itself. Keep a diagnostic call distinct
                 // from the setter rewritten to assignment syntax on unwind.
-                if matches!(child, Err(RSignal::Error(EvalError::Condition(_))))
-                    && heap.conditions.error_call == ValueId::NIL
+                if matches!(
+                    &child,
+                    Err(RSignal::Error(err)) if matches!(err.as_ref(), EvalError::Condition(_))
+                ) && heap.conditions.error_call == ValueId::NIL
                     && let Some((setter, _)) = heap.eval.replacement_call
                     && setter == heap.eval.primitive_call
                     && let Some(call @ RObject::Language { .. }) = heap.object(setter).cloned()
@@ -403,7 +405,7 @@ pub fn subset2_assign_primitive(
         };
         let sym = interner.intern_symbol(&name);
         r_core::env::define(heap, object, sym, value).map_err(|error| {
-            RSignal::Error(EvalError::Condition(
+            RSignal::error(EvalError::Condition(
                 error.message(interner.symbol_name(sym)),
             ))
         })?;

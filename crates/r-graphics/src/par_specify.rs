@@ -104,7 +104,7 @@ pub fn par_code(name: &str) -> i32 {
 }
 
 pub(crate) fn par_error(what: &str) -> RSignal {
-    RSignal::Error(EvalError::Condition(format!(
+    RSignal::error(EvalError::Condition(format!(
         "invalid value specified for graphical parameter \"{what}\""
     )))
 }
@@ -116,7 +116,7 @@ pub(crate) fn length_check(
     n: usize,
 ) -> Result<(), RSignal> {
     if vector_length(heap, value).unwrap_or(0) != n {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "graphical parameter \"{what}\" has the wrong length"
         ))));
     }
@@ -261,7 +261,7 @@ pub(crate) fn rgbpar_name(
             }
             match crate::colors::resolve_named_color(text) {
                 Some((r, g, b, a)) => Ok(rgba_name(r, g, b, a)),
-                None => Err(RSignal::Error(EvalError::Condition(format!(
+                None => Err(RSignal::error(EvalError::Condition(format!(
                     "invalid color name '{text}'"
                 )))),
             }
@@ -282,7 +282,7 @@ pub(crate) fn rgbpar_name(
 
 fn palette_index_name(heap: &Heap, index: i32, bg: &dyn Fn() -> String) -> Result<String, RSignal> {
     if index < 0 {
-        return Err(RSignal::Error(EvalError::Condition(format!(
+        return Err(RSignal::error(EvalError::Condition(format!(
             "numerical color values must be >= 0, found {index}"
         ))));
     }
@@ -322,7 +322,7 @@ pub(crate) fn lty_at(
     value: ValueId,
     index: usize,
 ) -> Result<String, RSignal> {
-    let invalid = || RSignal::Error(EvalError::Condition("invalid line type".to_string()));
+    let invalid = || RSignal::error(EvalError::Condition("invalid line type".to_string()));
     let code: u32 = match heap.object(value) {
         Some(RObject::String(values)) => {
             let text = values
@@ -335,7 +335,7 @@ pub(crate) fn lty_at(
             } else {
                 let len = text.len();
                 if !((2..=8).contains(&len) && len % 2 == 0) {
-                    return Err(RSignal::Error(EvalError::Condition(
+                    return Err(RSignal::error(EvalError::Condition(
                         "invalid line type: must be length 2, 4, 6 or 8".to_string(),
                     )));
                 }
@@ -343,12 +343,12 @@ pub(crate) fn lty_at(
                 let mut shift = 0;
                 for ch in text.chars() {
                     let digit = ch.to_digit(16).ok_or_else(|| {
-                        RSignal::Error(EvalError::Condition(
+                        RSignal::error(EvalError::Condition(
                             "invalid hex digit in 'color' or 'lty'".to_string(),
                         ))
                     })?;
                     if digit == 0 {
-                        return Err(RSignal::Error(EvalError::Condition(
+                        return Err(RSignal::error(EvalError::Condition(
                             "invalid line type: zeroes are not allowed".to_string(),
                         )));
                     }
@@ -395,7 +395,7 @@ fn line_end_join(
     what: &str,
 ) -> Result<String, RSignal> {
     let invalid = || {
-        RSignal::Error(EvalError::Condition(format!(
+        RSignal::error(EvalError::Condition(format!(
             "invalid line {what} specification"
         )))
     };
@@ -508,12 +508,12 @@ pub fn specify(
             if what == "fg" {
                 heap.graphics
                     .apply("col", &ParValue::String(name.clone()))
-                    .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+                    .map_err(|m| RSignal::error(EvalError::Condition(m)))?;
             }
             if what == "bg" {
                 heap.graphics
                     .apply("new", &ParValue::Logical(vec![0]))
-                    .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+                    .map_err(|m| RSignal::error(EvalError::Condition(m)))?;
             }
             ParValue::String(name)
         }
@@ -564,7 +564,7 @@ pub fn specify(
             length_check(heap, what, value, 1)?;
             let text = text.unwrap_or_default();
             if text.len() > 200 {
-                return Err(RSignal::Error(EvalError::Condition(
+                return Err(RSignal::error(EvalError::Condition(
                     "graphical parameter 'family' has a maximum length of 200 bytes".into(),
                 )));
             }
@@ -683,7 +683,7 @@ pub fn specify(
             if let Some(other_value) = other_new {
                 heap.graphics
                     .apply(other, &ParValue::Real(vec![other_value]))
-                    .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+                    .map_err(|m| RSignal::error(EvalError::Condition(m)))?;
             }
             ParValue::Real(vec![x])
         }
@@ -757,7 +757,7 @@ pub fn specify(
             }
             heap.graphics
                 .apply("usr", &ParValue::Real(v.clone()))
-                .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+                .map_err(|m| RSignal::error(EvalError::Condition(m)))?;
             // GSetupAxis(1/2): GPretty over gpptr->usr (data units).
             for is_x in [true, false] {
                 let log = heap
@@ -781,7 +781,7 @@ pub fn specify(
                 };
                 let mut warnings = Vec::new();
                 r_core::graphics::axis_scales::ge_pretty(&mut lo, &mut hi, &mut n, &mut warnings)
-                    .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+                    .map_err(|m| RSignal::error(EvalError::Condition(m)))?;
                 for message in warnings {
                     warn(heap, message);
                 }
@@ -809,7 +809,7 @@ pub fn specify(
             let warnings = heap
                 .graphics
                 .apply(what, &coerced)
-                .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+                .map_err(|m| RSignal::error(EvalError::Condition(m)))?;
             for message in warnings {
                 warn(heap, message);
             }
@@ -818,7 +818,7 @@ pub fn specify(
     };
     heap.graphics
         .apply(what, &stored)
-        .map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+        .map_err(|m| RSignal::error(EvalError::Condition(m)))?;
     Ok(())
 }
 

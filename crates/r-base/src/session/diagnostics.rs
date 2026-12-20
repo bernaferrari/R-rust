@@ -75,24 +75,23 @@ pub(super) fn project_signal(
         _charge: source,
     };
     let rendered = match signal {
-        RSignal::Error(EvalError::Condition(text)) => return transfer(text),
-        RSignal::Error(EvalError::ByteCondition(bytes)) => match String::from_utf8(bytes) {
-            Ok(text) => return transfer(text),
-            Err(error) => checked_escape_diagnostic_bytes(heap, error.as_bytes()),
+        RSignal::Error(err) => match *err {
+            EvalError::Condition(text) => return transfer(text),
+            EvalError::ByteCondition(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => return transfer(text),
+                Err(error) => checked_escape_diagnostic_bytes(heap, error.as_bytes()),
+            },
+            EvalError::UnboundVariable(name) => checked_message(heap, unbound_variable(&name)),
+            EvalError::UnboundFunction(name) => checked_message(heap, unbound_function(&name)),
+            EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name) => {
+                checked_message(heap, missing_argument(&name))
+            }
+            EvalError::UnsupportedForm(form) => {
+                checked_message(heap, ["unsupported form: ", form, ""])
+            }
+            EvalError::TypeError(text) => return ProjectedError::literal(text),
+            other => Ok(render_eval_error_body(&other)),
         },
-        RSignal::Error(EvalError::UnboundVariable(name)) => {
-            checked_message(heap, unbound_variable(&name))
-        }
-        RSignal::Error(EvalError::UnboundFunction(name)) => {
-            checked_message(heap, unbound_function(&name))
-        }
-        RSignal::Error(EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name)) => {
-            checked_message(heap, missing_argument(&name))
-        }
-        RSignal::Error(EvalError::UnsupportedForm(form)) => {
-            checked_message(heap, ["unsupported form: ", form, ""])
-        }
-        RSignal::Error(EvalError::TypeError(text)) => return ProjectedError::literal(text),
         other => Ok(render_eval_error(&other)),
     };
     rendered
@@ -182,7 +181,7 @@ impl Session {
         let charge = self.heap.hold_pending_error(&mut outcome);
         let signal = match outcome {
             Err(signal) => signal,
-            Ok(_) => RSignal::Error(EvalError::Condition("memory limit exceeded".to_string())),
+            Ok(_) => RSignal::error(EvalError::Condition("memory limit exceeded".to_string())),
         };
         (signal, charge)
     }
@@ -229,30 +228,33 @@ impl Session {
             return Err(EvalError::TypeError("memory limit exceeded"));
         }
         let message_bytes: Cow<'_, [u8]> = match signal {
-            RSignal::Error(EvalError::ByteCondition(bytes)) => Cow::Borrowed(bytes),
-            RSignal::Error(EvalError::Condition(text)) => Cow::Borrowed(text.as_bytes()),
-            RSignal::Error(EvalError::TypeError(text)) => Cow::Borrowed(text.as_bytes()),
-            RSignal::Error(EvalError::UnboundVariable(name)) => {
-                Cow::Owned(checked_message(&self.heap, unbound_variable(name))?.into_bytes())
-            }
-            RSignal::Error(EvalError::UnboundFunction(name)) => {
-                Cow::Owned(checked_message(&self.heap, unbound_function(name))?.into_bytes())
-            }
-            RSignal::Error(
-                EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name),
-            ) => Cow::Owned(checked_message(&self.heap, missing_argument(name))?.into_bytes()),
-            RSignal::Error(EvalError::UnsupportedForm(form)) => Cow::Owned(
-                checked_message(&self.heap, ["unsupported form: ", form, ""])?.into_bytes(),
-            ),
-            RSignal::Error(EvalError::NotCallable) => {
-                Cow::Borrowed(r_core::diagnostic::NOT_CALLABLE.as_bytes())
-            }
-            RSignal::Error(EvalError::RecursiveForcing) => {
-                Cow::Borrowed(r_core::diagnostic::RECURSIVE_FORCING.as_bytes())
-            }
-            RSignal::Error(error) if let Some((_, message)) = error.stack_overflow() => {
-                Cow::Borrowed(message.as_bytes())
-            }
+            RSignal::Error(err) => match err.as_ref() {
+                EvalError::ByteCondition(bytes) => Cow::Borrowed(bytes),
+                EvalError::Condition(text) => Cow::Borrowed(text.as_bytes()),
+                EvalError::TypeError(text) => Cow::Borrowed(text.as_bytes()),
+                EvalError::UnboundVariable(name) => {
+                    Cow::Owned(checked_message(&self.heap, unbound_variable(name))?.into_bytes())
+                }
+                EvalError::UnboundFunction(name) => {
+                    Cow::Owned(checked_message(&self.heap, unbound_function(name))?.into_bytes())
+                }
+                EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name) => {
+                    Cow::Owned(checked_message(&self.heap, missing_argument(name))?.into_bytes())
+                }
+                EvalError::UnsupportedForm(form) => Cow::Owned(
+                    checked_message(&self.heap, ["unsupported form: ", form, ""])?.into_bytes(),
+                ),
+                EvalError::NotCallable => {
+                    Cow::Borrowed(r_core::diagnostic::NOT_CALLABLE.as_bytes())
+                }
+                EvalError::RecursiveForcing => {
+                    Cow::Borrowed(r_core::diagnostic::RECURSIVE_FORCING.as_bytes())
+                }
+                error => match error.stack_overflow() {
+                    Some((_, message)) => Cow::Borrowed(message.as_bytes()),
+                    None => Cow::Owned(render_eval_error_body(error).into_bytes()),
+                },
+            },
             _ => Cow::Owned(render_eval_error(signal).into_bytes()),
         };
         let formatted = match &message_bytes {
@@ -575,39 +577,34 @@ pub fn render_eval_error(signal: &RSignal) -> String {
     match signal {
         RSignal::Abort => "execution aborted".to_string(),
         RSignal::Quit(_) => "session quit".to_string(),
-        RSignal::Error(error) if let Some((_, message)) = error.stack_overflow() => {
-            message.to_string()
-        }
-        RSignal::Error(r_core::eval::EvalError::UnboundVariable(name)) => {
-            r_core::diagnostic::unbound_variable(name).concat()
-        }
-        RSignal::Error(r_core::eval::EvalError::UnboundFunction(name)) => {
-            r_core::diagnostic::unbound_function(name).concat()
-        }
-        RSignal::Error(r_core::eval::EvalError::NotCallable) => {
-            r_core::diagnostic::NOT_CALLABLE.to_string()
-        }
-        RSignal::Error(r_core::eval::EvalError::MissingArgument(name))
-        | RSignal::Error(r_core::eval::EvalError::GetMissingArgument(name)) => {
+        RSignal::Error(error) => render_eval_error_body(error),
+        // Control-flow signals reaching top level are evaluator bugs in
+        // disguise; surface them readably rather than panicking.
+        other => format!("{other:?}"),
+    }
+}
+
+fn render_eval_error_body(error: &EvalError) -> String {
+    match error {
+        EvalError::UnboundVariable(name) => r_core::diagnostic::unbound_variable(name).concat(),
+        EvalError::UnboundFunction(name) => r_core::diagnostic::unbound_function(name).concat(),
+        EvalError::NotCallable => r_core::diagnostic::NOT_CALLABLE.to_string(),
+        EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name) => {
             r_core::diagnostic::missing_argument(name).concat()
         }
-        RSignal::Error(r_core::eval::EvalError::RecursiveForcing) => {
-            r_core::diagnostic::RECURSIVE_FORCING.to_string()
-        }
-        RSignal::Error(r_core::eval::EvalError::UnsupportedForm(form)) => {
-            format!("unsupported form: {form}")
-        }
-        RSignal::Error(r_core::eval::EvalError::TypeError(message)) => message.to_string(),
-        RSignal::Error(r_core::eval::EvalError::Condition(message)) => message.clone(),
-        RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => {
+        EvalError::RecursiveForcing => r_core::diagnostic::RECURSIVE_FORCING.to_string(),
+        EvalError::UnsupportedForm(form) => format!("unsupported form: {form}"),
+        EvalError::TypeError(message) => message.to_string(),
+        EvalError::Condition(message) => message.clone(),
+        EvalError::ByteCondition(bytes) => {
             // The host projection escapes invalid bytes explicitly exactly
             // as the printing module arranges — replacement characters
             // would destroy the offending input the diagnostic exists to
             // show.
             r_core::diagnostic::escape_diagnostic_bytes(bytes)
         }
-        // Control-flow signals reaching top level are evaluator bugs in
-        // disguise; surface them readably rather than panicking.
-        other => format!("{other:?}"),
+        other => other
+            .stack_overflow()
+            .map_or_else(|| format!("{other:?}"), |(_, message)| message.to_string()),
     }
 }

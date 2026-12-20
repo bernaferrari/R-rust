@@ -187,15 +187,15 @@ pub fn assign_primitive(
         return Ok(operands[1]);
     }
     r_core::env::define(heap, target, sym, operands[1]).map_err(|error| match error {
-        r_core::env::EnvError::LockedEnvironment => RSignal::Error(EvalError::Condition(
+        r_core::env::EnvError::LockedEnvironment => RSignal::error(EvalError::Condition(
             "cannot add bindings to a locked environment".to_string(),
         )),
-        r_core::env::EnvError::LockedBinding => RSignal::Error(EvalError::Condition(format!(
+        r_core::env::EnvError::LockedBinding => RSignal::error(EvalError::Condition(format!(
             "cannot change value of locked binding for '{}'",
             name
         ))),
         r_core::env::EnvError::NotAnEnvironment => {
-            RSignal::Error(EvalError::Condition("invalid 'envir' argument".to_string()))
+            RSignal::error(EvalError::Condition("invalid 'envir' argument".to_string()))
         }
     })?;
     // GNU: assign returns the value invisibly.
@@ -279,7 +279,7 @@ pub(in crate::primitives) fn lock_binding_builtin(
     } else {
         r_core::env::unlock_binding(heap, operands[1], sym)
     };
-    result.map_err(|_| RSignal::Error(EvalError::TypeError("binding operation failed")))?;
+    result.map_err(|_| RSignal::error(EvalError::TypeError("binding operation failed")))?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
@@ -322,7 +322,7 @@ pub(in crate::primitives) fn lock_environment_builtin(
         return Err(EvalError::TypeError("lockEnvironment requires an environment").into());
     }
     r_core::env::lock_environment(heap, positional[0])
-        .map_err(|_| RSignal::Error(EvalError::TypeError("not an environment")))?;
+        .map_err(|_| RSignal::error(EvalError::TypeError("not an environment")))?;
     if lock_bindings {
         let _ = r_core::env::lock_all_bindings(heap, positional[0]);
     }
@@ -360,9 +360,9 @@ pub(in crate::primitives) fn make_active_binding_builtin(
         return Err(EvalError::TypeError("cannot add bindings to a locked environment").into());
     }
     r_core::env::define(heap, operands[2], sym, operands[1])
-        .map_err(|_| RSignal::Error(EvalError::TypeError("not an environment")))?;
+        .map_err(|_| RSignal::error(EvalError::TypeError("not an environment")))?;
     r_core::env::mutate_binding_public(heap, operands[2], sym, |b| b.active = true)
-        .map_err(|_| RSignal::Error(EvalError::TypeError("active binding install")))?;
+        .map_err(|_| RSignal::error(EvalError::TypeError("active binding install")))?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }

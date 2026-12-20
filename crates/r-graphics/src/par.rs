@@ -374,11 +374,11 @@ pub fn layout_primitive(
     heap.graphics
         .layout
         .set_layout(nr, nc, &order, num_figures.max(1), cexbase, 1.0, 1.0)
-        .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
+        .map_err(|message| RSignal::error(EvalError::Condition(message)))?;
     let cex = r_core::graphics::layout::LayoutState::split_cex(nr, nc);
     heap.graphics
         .apply("cex", &r_core::graphics::layout::ParValue::Real(vec![cex]))
-        .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
+        .map_err(|message| RSignal::error(EvalError::Condition(message)))?;
     // GNU's layout returns the panel count invisibly.
     heap.eval.visible = false;
     Ok(heap.alloc(RObject::Integer(vec![max_cell as i32])))
@@ -405,7 +405,7 @@ pub fn plot_new_primitive(
     for name in ["xlog", "ylog"] {
         heap.graphics
             .apply(name, &r_core::graphics::layout::ParValue::Logical(vec![0]))
-            .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
+            .map_err(|message| RSignal::error(EvalError::Condition(message)))?;
     }
     g_scale_axis(heap, 0.0, 1.0, 1, None, None)?;
     g_scale_axis(heap, 0.0, 1.0, 2, None, None)?;
@@ -468,7 +468,7 @@ pub(crate) fn g_scale_axis(
     for message in warnings {
         crate::par_specify::warn(heap, message);
     }
-    let scale = result.map_err(|m| RSignal::Error(EvalError::Condition(m)))?;
+    let scale = result.map_err(|m| RSignal::error(EvalError::Condition(m)))?;
     heap.graphics.set_axis_scale(is_x, &scale);
     Ok(())
 }
@@ -490,7 +490,7 @@ pub fn plot_window_primitive(
         caller_env,
         &["xlim", "ylim", "log", "asp"],
     )?;
-    let err = |message: String| RSignal::Error(EvalError::Condition(message));
+    let err = |message: String| RSignal::error(EvalError::Condition(message));
     let limits = |heap: &Heap, slot: Option<ValueId>, what: &str| -> Result<(f64, f64), RSignal> {
         let value =
             slot.ok_or_else(|| err(format!("argument \"{what}\" is missing, with no default")))?;

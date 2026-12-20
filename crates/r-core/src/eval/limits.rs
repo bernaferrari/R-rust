@@ -328,16 +328,16 @@ pub fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &Ev
         }
         Err(RSignal::Return(value, target)) => {
             frame.protect(*value);
-            if let Some(t) = target {
-                frame.protect(*t);
+            if *target != ValueId::NO_TARGET {
+                frame.protect(*target);
             }
         }
         Err(RSignal::Tailcall(value, target)) => {
             frame.protect(*value);
             frame.protect(*target);
         }
-        Err(RSignal::RestartInvoke { args, .. }) => {
-            for &(value, tag) in args {
+        Err(RSignal::RestartInvoke(invoke)) => {
+            for &(value, tag) in &invoke.args {
                 frame.protect(value);
                 frame.protect(tag);
             }

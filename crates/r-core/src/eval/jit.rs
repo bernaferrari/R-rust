@@ -835,8 +835,8 @@ mod tests {
         assert_eq!(progress.completed, 0);
         assert!(matches!(
             progress.interrupt,
-            Some(crate::eval::RSignal::Error(EvalError::Condition(message)))
-                if message == "operation cancelled"
+            Some(crate::eval::RSignal::Error(err))
+                if matches!(err.as_ref(), EvalError::Condition(message) if message == "operation cancelled")
         ));
 
         // Four nested RHS nodes cannot run under a three-frame budget.

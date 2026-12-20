@@ -119,18 +119,18 @@ pub fn assign_form(
                 };
                 crate::env::define(heap, global, sym, value).map_err(|error| match error {
                     crate::env::EnvError::LockedEnvironment => {
-                        RSignal::Error(EvalError::Condition(
+                        RSignal::error(EvalError::Condition(
                             "cannot add bindings to a locked environment".to_string(),
                         ))
                     }
                     crate::env::EnvError::LockedBinding => {
-                        RSignal::Error(EvalError::Condition(format!(
+                        RSignal::error(EvalError::Condition(format!(
                             "cannot change value of locked binding for '{}'",
                             interner.symbol_name(sym)
                         )))
                     }
                     crate::env::EnvError::NotAnEnvironment => {
-                        RSignal::Error(EvalError::TypeError("invalid assignment environment"))
+                        RSignal::error(EvalError::TypeError("invalid assignment environment"))
                     }
                 })?;
             }
@@ -153,15 +153,15 @@ pub fn assign_form(
         }
     } else {
         crate::env::define(heap, caller_env, sym, value).map_err(|error| match error {
-            crate::env::EnvError::LockedEnvironment => RSignal::Error(EvalError::Condition(
+            crate::env::EnvError::LockedEnvironment => RSignal::error(EvalError::Condition(
                 "cannot add bindings to a locked environment".to_string(),
             )),
-            crate::env::EnvError::LockedBinding => RSignal::Error(EvalError::Condition(format!(
+            crate::env::EnvError::LockedBinding => RSignal::error(EvalError::Condition(format!(
                 "cannot change value of locked binding for '{}'",
                 interner.symbol_name(sym)
             ))),
             crate::env::EnvError::NotAnEnvironment => {
-                RSignal::Error(EvalError::TypeError("invalid assignment environment"))
+                RSignal::error(EvalError::TypeError("invalid assignment environment"))
             }
         })?;
     }

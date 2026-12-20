@@ -1188,7 +1188,7 @@ pub(in crate::primitives) fn run_user_hooks(
         if let Err(err) = eval(heap, interner, call, call_env) {
             match err {
                 RSignal::Error(e) => {
-                    let detail = match e {
+                    let detail = match *e {
                         EvalError::TypeError(msg) => msg.to_owned(),
                         EvalError::Condition(msg) => msg,
                         other => format!("{other:?}"),

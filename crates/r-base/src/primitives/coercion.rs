@@ -1887,9 +1887,8 @@ mod list_character_tests {
         assert_eq!(same_atomic(&mut heap, value, "integer"), Some(Ok(value)));
         assert!(matches!(
             same_atomic(&mut heap, tagged, "any"),
-            Some(Err(RSignal::Error(EvalError::TypeError(
-                "memory limit exceeded"
-            ))))
+            Some(Err(RSignal::Error(err)))
+                if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
         ));
         assert_eq!(heap.payload_bytes(), before);
         heap.limits.memory_cap_bytes = Some(before + 8);
@@ -1942,9 +1941,8 @@ mod list_character_tests {
                 heap.limits.memory_cap_bytes = Some(before + 7);
                 assert!(matches!(
                     coerce_character(&mut heap, &mut interner, value),
-                    Err(RSignal::Error(EvalError::TypeError(
-                        "memory limit exceeded"
-                    )))
+                    Err(RSignal::Error(err))
+                        if matches!(err.as_ref(), EvalError::TypeError("memory limit exceeded"))
                 ));
                 assert_eq!(heap.payload_bytes(), before);
                 heap.limits.memory_cap_bytes = Some(before + 8);

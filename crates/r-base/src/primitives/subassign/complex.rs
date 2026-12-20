@@ -203,7 +203,7 @@ fn update_tmp_binding(
     value: ValueId,
 ) -> Result<(), RSignal> {
     r_core::env::define(heap, env, tmp_sym, value)
-        .map_err(|_| RSignal::Error(EvalError::TypeError("cannot replace binding")))
+        .map_err(|_| RSignal::error(EvalError::TypeError("cannot replace binding")))
 }
 
 fn define_superassignment_fallback(
@@ -352,7 +352,7 @@ fn complex_assignment_define(
         && r_core::env::lookup(heap, caller_env, base_sym).is_some()
     {
         r_core::env::define(heap, caller_env, base_sym, base_value)
-            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))?;
+            .map_err(|_| RSignal::error(EvalError::UnsupportedForm("assign define")))?;
     }
 
     let tmp_sym_obj = symbol_object(heap, tmp_sym);
@@ -488,7 +488,7 @@ pub fn assign_replacement(
     }
     if prior_tmp.is_none() {
         r_core::env::define(heap, caller_env, tmp_sym, ValueId::NIL)
-            .map_err(|_| RSignal::Error(EvalError::TypeError("cannot replace binding")))?;
+            .map_err(|_| RSignal::error(EvalError::TypeError("cannot replace binding")))?;
     }
 
     let warning_start = heap.conditions.pending_warnings.len();

@@ -89,25 +89,6 @@ pub fn attrib_names(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
         .unwrap_or_default()
 }
 
-/// Read one named attribute off an object's slot attribute chain — the
-/// pairlist walk every attribute access shares. Attribute chains are
-/// pairlist nodes whose tags are the attribute name symbols.
-/// Cross-module attribute access for the deparser — same reading as the
-/// internal getter.
-pub fn get_attrib_public(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    value: ValueId,
-    name: &str,
-) -> Option<ValueId> {
-    get_attrib(heap, interner, value, name)
-}
-
-/// print.rs reaches the same extraction through this crate-visible alias.
-pub fn string_vec_pub(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
-    string_vec(heap, interner, value)
-}
-
 pub fn string_vec(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
     match heap.object(value) {
         Some(RObject::String(values)) => values

@@ -512,7 +512,7 @@ pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner) -> Res
     let Some(RObject::Integer(vals)) = heap.object(binding.value) else {
         return Ok(());
     };
-    let error = |message: &str| RSignal::Error(EvalError::Condition(message.to_string()));
+    let error = |message: &str| RSignal::error(EvalError::Condition(message.to_string()));
     let length_error = || error("'.Random.seed' has wrong length");
     let invalid = || error("'.Random.seed' does not have a valid RNG kind");
     let kinds = *vals.first().ok_or_else(length_error)?;

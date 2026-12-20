@@ -88,7 +88,7 @@ mod eval_integration_tests {
         let x_expr = symbol(&mut heap, &mut interner, "nonexistent");
         assert_eq!(
             eval(&mut heap, &mut interner, x_expr, env_id),
-            Err(RSignal::Error(EvalError::UnboundVariable(
+            Err(RSignal::error(EvalError::UnboundVariable(
                 "nonexistent".to_string(),
             )))
         );

@@ -374,7 +374,7 @@ pub(in crate::primitives) fn dpermdist2_native_adapter(
         return invalid_input();
     }
     let overflow = || {
-        RSignal::Error(EvalError::Condition(
+        RSignal::error(EvalError::Condition(
             "overflow error; cannot compute exact distribution".to_string(),
         ))
     };
@@ -450,7 +450,7 @@ pub(in crate::primitives) fn dpermdist1_native_adapter(
         return invalid_input();
     }
     let overflow = || {
-        RSignal::Error(EvalError::Condition(
+        RSignal::error(EvalError::Condition(
             "overflow error: cannot compute exact distribution".to_string(),
         ))
     };

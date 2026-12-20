@@ -23,7 +23,7 @@ pub fn pretty_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 8)?;
     let invalid =
-        |name: &str| RSignal::Error(EvalError::Condition(format!("invalid '{name}' argument")));
+        |name: &str| RSignal::error(EvalError::Condition(format!("invalid '{name}' argument")));
     let lo = first_real(heap, operands[0]).map_err(|_| invalid("l"))?;
     if !lo.is_finite() {
         return Err(invalid("l"));
@@ -58,12 +58,12 @@ pub fn pretty_primitive(
         return Err(invalid("f.min"));
     }
     let eps_correct = first_real(heap, operands[6]).map_err(|_| {
-        RSignal::Error(EvalError::Condition(
+        RSignal::error(EvalError::Condition(
             "'eps.correct' must be 0, 1, or 2".to_string(),
         ))
     })? as i32;
     if !(0..=2).contains(&eps_correct) {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "'eps.correct' must be 0, 1, or 2".to_string(),
         )));
     }
@@ -74,7 +74,7 @@ pub fn pretty_primitive(
         _ => r_core::object::NA_INTEGER,
     };
     if bounded == r_core::object::NA_INTEGER {
-        return Err(RSignal::Error(EvalError::Condition(
+        return Err(RSignal::error(EvalError::Condition(
             "'bounds' must be TRUE or FALSE".to_string(),
         )));
     }

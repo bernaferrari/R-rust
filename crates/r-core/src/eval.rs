@@ -137,11 +137,19 @@ impl EvalError {
 /// channel because both unwind evaluation, which is what makes
 /// `Result<ValueId, RSignal>` the single evaluation result type the plan
 /// specifies — no panics, no catch_unwind.
+/// Payload for `invokeRestart` unwinding to the owning `withRestarts` frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestartInvoke {
+    pub id: u64,
+    pub args: Vec<(ValueId, ValueId)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum RSignal {
-    /// `return(value)` unwinding to the target closure/eval frame (`None`
-    /// means the immediately enclosing closure, e.g. `UseMethod`).
-    Return(ValueId, Option<ValueId>),
+    /// `return(value)` unwinding to the target closure/eval frame
+    /// (`ValueId::NO_TARGET` means the immediately enclosing closure, e.g.
+    /// `UseMethod`).
+    Return(ValueId, ValueId),
     /// `Tailcall(FUN, ...)` unwinding directly to its target closure frame
     /// (bypassing `.Internal(eval())` frames, unlike `return()`).
     Tailcall(ValueId, ValueId),
@@ -155,14 +163,24 @@ pub enum RSignal {
     /// `q()` / `quit()` clean session termination with an exit status code.
     /// Unwinds out of evaluation and bypasses error/condition handlers.
     Quit(i32),
-    /// An evaluation error condition.
-    Error(EvalError),
-    /// `invokeRestart` unwinding to the owning withRestarts frame — the
-    /// restart identity and already-evaluated (value, argument tag) pairs.
-    RestartInvoke {
-        id: u64,
-        args: Vec<(ValueId, ValueId)>,
-    },
+    /// An evaluation error condition (boxed so `RSignal` and `EvalResult` stay
+    /// 24 bytes instead of 40 bytes on every `eval()` return).
+    Error(Box<EvalError>),
+    /// `invokeRestart` unwinding to the owning withRestarts frame (boxed to
+    /// keep `RSignal` and `EvalResult` compact at 24 bytes).
+    RestartInvoke(Box<RestartInvoke>),
+}
+
+impl RSignal {
+    #[inline]
+    pub fn error(error: EvalError) -> Self {
+        Self::Error(Box::new(error))
+    }
+
+    #[inline]
+    pub fn restart_invoke(id: u64, args: Vec<(ValueId, ValueId)>) -> Self {
+        Self::RestartInvoke(Box::new(RestartInvoke { id, args }))
+    }
 }
 
 /// The single evaluation result type.
@@ -196,7 +214,7 @@ impl std::error::Error for EvalError {}
 
 impl From<EvalError> for RSignal {
     fn from(error: EvalError) -> RSignal {
-        RSignal::Error(error)
+        RSignal::error(error)
     }
 }
 
@@ -214,7 +232,7 @@ mod tests {
         let label = "名".repeat(128);
         let sym = names.intern_symbol(&label);
         let env = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
-        let denied = Err(RSignal::Error(EvalError::TypeError(
+        let denied = Err(RSignal::error(EvalError::TypeError(
             "memory limit exceeded",
         )));
         heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + label.len() - 1);
@@ -231,7 +249,7 @@ mod tests {
         heap.limits.memory_cap_bytes = Some(heap.payload_bytes() + label.len());
         assert_eq!(
             eval_symbol(&mut heap, &mut names, sym, env),
-            Err(RSignal::Error(EvalError::MissingArgument(label)))
+            Err(RSignal::error(EvalError::MissingArgument(label)))
         );
     }
 
