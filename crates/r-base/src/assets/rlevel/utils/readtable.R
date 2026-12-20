@@ -41,15 +41,24 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
         # Probe field counts with scan() just as GNU R's read.table does
         # (PR#7789): count.fields() does not handle escaped quotes in
         # whitespace-separated mode, whereas scan() matches the body parser.
-        counts <- integer(nlines)
-        for (i in seq_len(nlines)) {
-            counts[i] <- length(scan(text = lines[i], what = "", sep = sep,
-                quote = quote, nlines = 1L, quiet = TRUE, skip = 0L,
-                strip.white = if (i == 1L) TRUE else strip.white,
-                blank.lines.skip = FALSE,
-                na.strings = if (i == 1L) character() else na.strings,
-                comment.char = comment.char, allowEscapes = allowEscapes,
-                encoding = encoding, skipNul = skipNul))
+        # Without quotes, escapes, comments or blank lines, only separators
+        # determine the width. Append a sentinel to count trailing empty fields.
+        if (identical(sep, ",") && identical(quote, '"') &&
+            identical(comment.char, "") && identical(allowEscapes, FALSE) &&
+            identical(strip.white, FALSE) && identical(encoding, "UTF-8") &&
+            all(nzchar(lines)) && !any(grepl('"', lines, fixed = TRUE))) {
+            counts <- lengths(strsplit(paste0(lines, "."), ",", fixed = TRUE))
+        } else {
+            counts <- integer(nlines)
+            for (i in seq_len(nlines)) {
+                counts[i] <- length(scan(text = lines[i], what = "", sep = sep,
+                    quote = quote, nlines = 1L, quiet = TRUE, skip = 0L,
+                    strip.white = if (i == 1L) TRUE else strip.white,
+                    blank.lines.skip = FALSE,
+                    na.strings = if (i == 1L) character() else na.strings,
+                    comment.char = comment.char, allowEscapes = allowEscapes,
+                    encoding = encoding, skipNul = skipNul))
+            }
         }
         records <- which(counts > 0L | !blank.lines.skip)
         if (!length(records)) {
@@ -82,28 +91,36 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
         col.names <- make.names(col.names, unique = TRUE)
     if (rlabp)
         col.names <- c("row.names", col.names)
-    nmColClasses <- names(colClasses)
-    if (is.null(nmColClasses)) {
-        if (length(colClasses) < cols)
-            colClasses <- rep_len(colClasses, cols)
+    if (missing(colClasses)) {
+        colClasses <- rep_len(NA, cols)
+        what <- rep.int(list(""), cols)
+        names(what) <- col.names
+        known <- rep_len(FALSE, cols)
+        keep <- rep_len(TRUE, cols)
+    } else {
+        nmColClasses <- names(colClasses)
+        if (is.null(nmColClasses)) {
+            if (length(colClasses) < cols)
+                colClasses <- rep_len(colClasses, cols)
+        }
+        else {
+            tmp <- rep_len(NA_character_, cols)
+            names(tmp) <- col.names
+            i <- match(nmColClasses, col.names, 0L)
+            if (any(i <= 0L))
+                warning("not all columns named in 'colClasses' exist")
+            tmp[i[i > 0L]] <- colClasses[i > 0L]
+            colClasses <- tmp
+        }
+        what <- rep.int(list(""), cols)
+        names(what) <- col.names
+        colClasses[colClasses %in% c("real", "double")] <- "numeric"
+        known <- colClasses %in% c("logical", "integer", "numeric",
+            "complex", "character", "raw")
+        what[known] <- lapply(colClasses[known], do.call, list(0))
+        what[colClasses %in% "NULL"] <- list(NULL)
+        keep <- !vapply(what, is.null, NA)
     }
-    else {
-        tmp <- rep_len(NA_character_, cols)
-        names(tmp) <- col.names
-        i <- match(nmColClasses, col.names, 0L)
-        if (any(i <= 0L))
-            warning("not all columns named in 'colClasses' exist")
-        tmp[i[i > 0L]] <- colClasses[i > 0L]
-        colClasses <- tmp
-    }
-    what <- rep.int(list(""), cols)
-    names(what) <- col.names
-    colClasses[colClasses %in% c("real", "double")] <- "numeric"
-    known <- colClasses %in% c("logical", "integer", "numeric",
-        "complex", "character", "raw")
-    what[known] <- lapply(colClasses[known], do.call, list(0))
-    what[colClasses %in% "NULL"] <- list(NULL)
-    keep <- !vapply(what, is.null, NA)
     if (length(lines)) pushBack(lines, file)
     data <- scan(file = file, what = what, sep = sep, quote = quote,
         dec = dec, nmax = nrows, skip = 0, na.strings = na.strings,

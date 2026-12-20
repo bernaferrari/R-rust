@@ -226,14 +226,15 @@ fn plain_frame(
         return None;
     }
     let n = plain_columns(heap, interner, cols, kind)?;
-    let RObject::Integer(rows) = attr("row.names")? else {
-        return None;
-    };
-    // An explicit all-row selection (including na.omit on factors) makes
-    // the compact count positive. Both signs expand to the same labels.
-    let compact = matches!(rows.as_slice(), [r_core::object::NA_INTEGER, count] if count.unsigned_abs() as usize == n);
-    if !compact && !(rows.len() == n && rows.iter().enumerate().all(|(i, &v)| v == i as i32 + 1)) {
-        return None;
+    // Subsetting can leave explicit row labels in the original order.
+    // The design matrix must carry those labels through to predictions.
+    match attr("row.names")? {
+        RObject::Integer(rows) if matches!(rows.as_slice(), [r_core::object::NA_INTEGER, count] if count.unsigned_abs() as usize == n) =>
+            {}
+        RObject::Integer(rows) if rows.len() == n && rows.iter().all(|&v| v > 0) => {}
+        RObject::String(rows)
+            if rows.len() == n && rows.iter().all(|&v| interner.string_text(v) != "\0NA") => {}
+        _ => return None,
     }
     Some(n)
 }

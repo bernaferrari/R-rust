@@ -58,13 +58,12 @@ quantile.default <-
             index <- 1 + max(n - 1, 0) * probs
             lo <- floorF(index)
             hi <- ceiling(index)
-            ## The partial index vector is an execution strategy in GNU, not
-            ## an observable quantile result: every read below is an order
-            ## statistic whose value a full sort answers identically. The
-            ## port uses the total ordering here because GNU's psort lattice
-            ## is not yet bit-conformant; classed objects still use sort's
-            ## object branch exactly as GNU arranges.
-            x <- sort(x)
+            ## Plain doubles need only the adjacent order statistics.
+            ## Retain sort dispatch for classed inputs and their methods.
+            if (is.double(x) && !is.object(x) && n > 0L && np > 0L && np <= 5L &&
+                all(p.ok) && fuzz == 0)
+                x <- sort(x, partial = unique(c(lo, hi)))
+            else x <- sort(x)
             qs <- x[lo]
             i <- which(!p.ok | (index > lo & x[hi] != qs))# '!=' for '>' working w/ complex
             h <- (index - lo)[i] # > 0 by construction

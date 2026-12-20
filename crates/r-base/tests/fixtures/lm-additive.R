@@ -15,6 +15,16 @@ stopifnot(identical(colnames(m$x), c("(Intercept)","x","z")),
           identical(m$xlevels,structure(list(), names=character())),
           identical(environment(m$terms),environment()),
           max(abs(coef(m)-c(3,1,-2)))<1e-10)
+subset_fit <- lm(y ~ x + z, df, subset=x > 2, x=TRUE)
+stopifnot(identical(rownames(subset_fit$x), as.character(3:6)),
+          identical(attr(subset_fit$x,"assign"),0:2))
+newdata <- data.frame(x=c(4,1),z=c(3L,2L),row.names=c("later","earlier"))
+pr <- predict(m,newdata=newdata)
+stopifnot(identical(names(pr),row.names(newdata)), max(abs(pr-c(1,0))) < 1e-10)
+tt <- delete.response(terms(m))
+dm <- model.matrix(tt,model.frame(tt,newdata))
+stopifnot(identical(attr(dm,"assign"),0:2),identical(colnames(dm),colnames(m$x)),
+          identical(rownames(dm),row.names(newdata)))
 df$x[3] <- NA
 b <- lm(y ~ x + z, df, na.action=na.exclude)
 stopifnot(length(b$residuals)==5L,is.na(residuals(b)[3]), nrow(m$model)==6L)

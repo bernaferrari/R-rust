@@ -2,34 +2,36 @@
 use super::*;
 
 // Accept only a frame already in formula order with an identity block of
-// main effects below the response row. Check the actual terms attributes:
+// main effects after any response row. Check the actual terms attributes:
 // callers can edit terms objects, reorder data or supply a custom frame.
 fn additive_columns(
     heap: &Heap,
     interner: &mut SymbolInterner,
     terms: ValueId,
     frame: ValueId,
-) -> Option<(usize, usize)> {
+) -> Option<(usize, usize, usize)> {
     let attr = |id, key| get_attrib(heap, interner, id, key);
     let RObject::List(cols) = heap.object(frame)? else {
         return None;
     };
     let len = plain_frame(heap, interner, frame, FrameKind::Model)?;
-    if cols.len() < 2 {
-        return None;
-    }
     let RObject::String(names) = heap.object(attr(frame, "names")?)? else {
         return None;
     };
     if names.len() != cols.len() {
         return None;
     }
-    for key in ["intercept", "response"] {
-        if !matches!(heap.object(attr(terms, key)?), Some(RObject::Integer(v)) if v.as_slice() == [1])
-        {
-            return None;
-        }
+    if !matches!(heap.object(attr(terms, "intercept")?), Some(RObject::Integer(v)) if v.as_slice() == [1])
+    {
+        return None;
     }
+    // delete.response() sets a double zero for prediction on new data.
+    let response = match heap.object(attr(terms, "response")?)? {
+        RObject::Integer(v) if v.as_slice() == [1] => 1,
+        RObject::Integer(v) if v.as_slice() == [0] => 0,
+        RObject::Real(v) if v.as_slice() == [0.0] => 0,
+        _ => return None,
+    };
     let f = attr(terms, "factors")?;
     let RObject::Integer(factors) = heap.object(f)? else {
         return None;
@@ -43,10 +45,10 @@ fn additive_columns(
     let n = usize::try_from(nr).ok()?;
     // model.frame appends weights and offsets after the formula variables.
     // They belong to the fit but must never become design columns.
-    if n < 2
+    if n <= response
         || n > names.len()
-        || nc != nr - 1
-        || factors.len() != n.checked_mul(n - 1)?
+        || nc != nr - response as i32
+        || factors.len() != n.checked_mul(n - response)?
         || names[n..]
             .iter()
             .any(|&name| !matches!(interner.string_text(name), "(weights)" | "(offset)"))
@@ -64,7 +66,7 @@ fn additive_columns(
         if col
             .iter()
             .enumerate()
-            .any(|(i, &v)| v != i32::from(i == j + 1))
+            .any(|(i, &v)| v != i32::from(i == j + response))
         {
             return None;
         }
@@ -88,7 +90,7 @@ fn additive_columns(
         }
         cdr = tail;
     }
-    (cdr == ValueId::NIL).then_some((len, n))
+    (cdr == ValueId::NIL).then_some((len, n, response))
 }
 
 fn named_values(
@@ -109,7 +111,7 @@ pub(in crate::primitives) fn additive_design(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller, 4)?;
     let (terms, frame) = (operands[0], operands[1]);
-    let Some((n, p)) = additive_columns(heap, interner, terms, frame) else {
+    let Some((n, p, response)) = additive_columns(heap, interner, terms, frame) else {
         return Ok(ValueId::NIL);
     };
     let Some(RObject::List(cols)) = heap.object(frame) else {
@@ -122,8 +124,8 @@ pub(in crate::primitives) fn additive_design(
     };
     let mut keys = Vec::new();
     let mut levels = Vec::new();
-    let mut width = p;
-    for j in 1..p {
+    let mut width = p + 1 - response;
+    for j in response..p {
         if heap.get(cols[j]).is_some_and(|s| s.attrib != ValueId::NIL) {
             let Some(id) = get_attrib(heap, interner, cols[j], "levels") else {
                 return Ok(ValueId::NIL);
@@ -161,7 +163,7 @@ pub(in crate::primitives) fn additive_design(
     labels.push(interner.intern_string("(Intercept)"));
     assign.push(0);
     let mut factors = levels.into_iter();
-    for j in 1..p {
+    for j in response..p {
         heap.check_numerical_limits()?;
         match heap.object(cols[j]) {
             Some(RObject::Real(v)) => values.extend_from_slice(v),
@@ -182,7 +184,7 @@ pub(in crate::primitives) fn additive_design(
                         interner.string_text(level)
                     );
                     labels.push(interner.intern_string(&label));
-                    assign.push(j as i32);
+                    assign.push((j + 1 - response) as i32);
                     values.extend(v.iter().map(|&code| f64::from(code as usize == k + 1)));
                 }
                 continue;
@@ -197,11 +199,21 @@ pub(in crate::primitives) fn additive_design(
             _ => return Ok(ValueId::NIL),
         }
         labels.push(names[j]);
-        assign.push(j as i32);
+        assign.push((j + 1 - response) as i32);
     }
-    let rows = heap.alloc(RObject::String(
-        (1..=n).map(|i| interner.intern_integer(i as i32)).collect(),
-    ));
+    let Some(row_names) = get_attrib(heap, interner, frame, "row.names") else {
+        return Ok(ValueId::NIL);
+    };
+    let rows = match heap.object(row_names) {
+        Some(RObject::String(_)) => row_names,
+        Some(RObject::Integer(ids)) if ids.first() != Some(&r_core::object::NA_INTEGER) => heap
+            .alloc(RObject::String(
+                ids.iter().map(|&i| interner.intern_integer(i)).collect(),
+            )),
+        _ => heap.alloc(RObject::String(
+            (1..=n).map(|i| interner.intern_integer(i as i32)).collect(),
+        )),
+    };
     let labels = heap.alloc(RObject::String(labels));
     let dims = heap.alloc(RObject::Integer(vec![n as i32, width as i32]));
     let dn = heap.alloc(RObject::List(vec![rows, labels]));

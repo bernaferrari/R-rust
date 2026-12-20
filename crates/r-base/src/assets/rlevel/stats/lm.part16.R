@@ -52,28 +52,26 @@ lm.fit <- function (x, y, offset = NULL, method = "qr", tol = 1e-07,
     r1 <- seq_len(z$rank)
     dn <- colnames(x) %||% paste0("x", 1L:p)
     nmeffects <- c(dn[pivot[r1]], rep.int("", n - z$rank))
-    r2 <- if(z$rank < p) (z$rank+1L):p else integer()
     if (is.matrix(y)) {
-	coef[r2, ] <- NA
+	if (z$rank < p) coef[(z$rank+1L):p, ] <- NA
 	if(z$pivoted) coef[pivot, ] <- coef
 	dimnames(coef) <- list(dn, colnames(y))
 	dimnames(z$effects) <- list(nmeffects, colnames(y))
     } else {
-	coef[r2] <- NA
+	if (z$rank < p) coef[(z$rank+1L):p] <- NA
         ## avoid copy
 	if(z$pivoted) coef[pivot] <- coef
 	names(coef) <- dn
 	names(z$effects) <- nmeffects
     }
-    z$coefficients <- coef
-    r1 <- y - z$residuals ; if(!is.null(offset)) r1 <- r1 + offset
-    ## avoid unnecessary copy
-    if(z$pivoted) colnames(z$qr) <- colnames(x)[z$pivot]
-    qr <- z[c("qr", "qraux", "pivot", "tol", "rank")]
-    c(z[c("coefficients", "residuals", "effects", "rank")],
-      list(fitted.values = r1, assign = attr(x, "assign"),
-	   qr = structure(qr, class="qr"),
-	   df.residual = n - z$rank))
+    fitted <- y - z$residuals
+    if (!is.null(offset)) fitted <- fitted + offset
+    if (z$pivoted) colnames(z$qr) <- colnames(x)[z$pivot]
+    qr <- list(qr=z$qr, qraux=z$qraux, pivot=pivot, tol=z$tol, rank=z$rank)
+    class(qr) <- "qr"
+    list(coefficients=coef, residuals=z$residuals, effects=z$effects,
+         rank=z$rank, fitted.values=fitted, assign=attr(x, "assign"),
+         qr=qr, df.residual=n - z$rank)
 }
 
 
