@@ -279,13 +279,6 @@ nav a:hover,
   gap: 8px;
   color: #62685b;
 }
-.tiny-orbit {
-  width: 8px;
-  height: 8px;
-  border: 2px solid var(--brand);
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px oklch(0.91 0.025 180);
-}
 .hero h1 {
   font-size: clamp(64px, 6.9vw, 91px);
   line-height: 0.97;
@@ -1701,10 +1694,6 @@ h3 {
 .runtime-label {
   font-variant-numeric: tabular-nums;
 }
-.tiny-orbit {
-  pointer-events: none;
-  user-select: none;
-}
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
@@ -3096,4 +3085,18 @@ footer { flex-wrap: wrap; }
 @media (max-width: 365px) {
   .output-control-bar .output-tabs svg { display: none; }
   .playground-help summary, .playground-help > a { font-size: 12px; }
+}
+
+.hero .film-link {
+  width: fit-content;
+  min-height: 44px;
+  margin-block: -10px;
+  color: var(--brand);
+  font-size: 14px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.hero .film-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }

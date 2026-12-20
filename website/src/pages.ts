@@ -4,9 +4,9 @@ export const pages = {
   home: {
     path: "",
     label: "Home",
-    title: "Rove — R belongs everywhere.",
+    title: "R.rs — R in Rust for the browser and Android",
     description:
-      "Run R in your browser or on Android. Explore editable examples, fit models and make plots locally with Rove.",
+      "R.rs runs R locally through WebAssembly in the browser and natively on Android. Watch the film or explore data and charts in Rove.",
   },
   console: {
     path: "console/",
