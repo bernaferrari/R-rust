@@ -67,9 +67,9 @@ impl<'a> Script<'a> {
         Ok(Self::from_parsed(session, source, initial, with_source))
     }
 
-    // The evaluator has returned. The result, saved closures and pending
-    // conditions have their own roots. Only future expressions still need
-    // protection from the script itself during boundary collection.
+    // A task callback receives the original expression, even if boundary
+    // maintenance or printing collected garbage after evaluation. Retire
+    // both syntax trees only after the last consumer has returned.
     fn finish_expression(&mut self, index: usize) {
         let expr = std::mem::replace(&mut self.initial[index], ValueId::NIL);
         self.roots.retire(index, expr);
@@ -107,6 +107,20 @@ impl<'a> Script<'a> {
 }
 
 impl Session {
+    fn defer_parse_warnings(&mut self, expr_index: usize) {
+        let scheduled = std::mem::take(&mut self.heap.conditions.parse_warning_schedule);
+        for (index, message) in scheduled {
+            if index == expr_index {
+                self.heap.defer_warning((message, None));
+            } else {
+                self.heap
+                    .conditions
+                    .parse_warning_schedule
+                    .push((index, message));
+            }
+        }
+    }
+
     /// Whether a non-interactive top-level error returns control to the
     /// script instead of halting it — GNU main.c's catch.script.errors gate.
     fn catch_script_errors_enabled(&mut self) -> bool {
@@ -215,7 +229,6 @@ impl Session {
             };
             // Printing and finalizers can change visibility. Keep the result of eval.
             let visible = self.heap.eval.visible;
-            script.finish_expression(expr_index);
             if let Err(text) = self.boundary_maintenance(value, &script.initial) {
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
@@ -235,22 +248,7 @@ impl Session {
                 self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(signal));
             }
-            // Parse-time literal warnings keyed to this expression join
-            // the deferred channel exactly as GNU's per-expression
-            // attachment arranges.
-            if !self.heap.conditions.parse_warning_schedule.is_empty() {
-                let mut remaining = Vec::new();
-                for (idx, message) in
-                    std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
-                {
-                    if idx == expr_index {
-                        self.heap.defer_warning((message, None));
-                    } else {
-                        remaining.push((idx, message));
-                    }
-                }
-                self.heap.conditions.parse_warning_schedule = remaining;
-            }
+            self.defer_parse_warnings(expr_index);
             // Deferred warnings flush at end-of-task exactly as GNU's
             // REPL — after the visible result prints.
             if !self.heap.conditions.pending_warnings.is_empty() {
@@ -266,6 +264,7 @@ impl Session {
             // drained inside this helper rather than left for a later task.
             self.drain_finalizers_into_output();
             self.run_task_callbacks(expr, value, true, visible);
+            script.finish_expression(expr_index);
         }
         Ok(self.take_output_capture().stdout)
     }
@@ -378,13 +377,8 @@ impl Session {
     /// and both streams interleave chronologically in `output`. The first
     /// error aborts the remaining script with output-so-far preserved.
     pub fn eval_full(&mut self, source: &str) -> FullEval {
-        self.heap.io.output_bytes_emitted = 0;
-        self.heap.io.output_capture_truncated = false;
-        let mut full = FullEval {
-            stderr_ranges: self.heap.io.tracking_message_ranges().then(Vec::new),
-            ..FullEval::default()
-        };
-        let mut script = match Script::new(self, source) {
+        let mut full = self.start_full_eval();
+        let script = match Script::new(self, source) {
             Ok(expressions) => expressions,
             Err(error) => {
                 full.append_diagnostic(&self.render_parse_error(&error).text, &mut self.heap.io);
@@ -394,6 +388,22 @@ impl Session {
                 return full;
             }
         };
+        self.eval_parsed(script, &mut full);
+        self.finish_full_eval(full)
+    }
+
+    fn start_full_eval(&mut self) -> FullEval {
+        self.heap.io.output_bytes_emitted = 0;
+        self.heap.io.output_capture_truncated = false;
+        FullEval {
+            stderr_ranges: self.heap.io.tracking_message_ranges().then(Vec::new),
+            ..FullEval::default()
+        }
+    }
+
+    /// Both complete scripts and individual stdin chunks use the same
+    /// statement lifecycle. Only the parser owns the input cursor.
+    fn eval_parsed(&mut self, mut script: Script<'_>, full: &mut FullEval) {
         for expr_index in 0..script.initial.len() {
             let expr = match script.expression(self, expr_index) {
                 Ok(id) => id,
@@ -405,141 +415,120 @@ impl Session {
                     self.heap.limits.memory_cap_tripped = false;
                     self.heap.limits.node_cap_tripped = false;
                     full.error = Some(error.0);
-                    return full;
+                    return;
                 }
             };
-            // Parse-time literal warnings keyed to this expression join
-            // the deferred channel exactly as GNU's per-expression
-            // attachment arranges.
-            if !self.heap.conditions.parse_warning_schedule.is_empty() {
-                let mut remaining = Vec::new();
-                for (idx, message) in
-                    std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
-                {
-                    if idx == expr_index {
-                        self.heap.defer_warning((message, None));
-                    } else {
-                        remaining.push((idx, message));
-                    }
-                }
-                self.heap.conditions.parse_warning_schedule = remaining;
+            self.defer_parse_warnings(expr_index);
+            self.eval_statement(expr, &script.initial, full);
+            script.finish_expression(expr_index);
+            if full.error.is_some() || full.quit_status.is_some() {
+                return;
             }
-            match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
-                Ok(value) => {
-                    // Printing and finalizers can change visibility. Keep the result of eval.
-                    let visible = self.heap.eval.visible;
-                    script.finish_expression(expr_index);
-                    if let Err(text) = self.boundary_maintenance(value, &script.initial) {
-                        append_capture_to_full(&mut full, self.take_output_capture());
-                        self.drain_finalizers_into_full(&mut full);
-                        self.heap.limits.memory_cap_tripped = false;
-                        self.heap.limits.node_cap_tripped = false;
-                        let line = format!("Error: {text}\n");
-                        full.append_diagnostic(&line, &mut self.heap.io);
-                        full.error = Some(text);
-                        return full;
-                    }
-                    self.heap.set_last_value(&mut self.interner, value);
-                    // Primitive writes accumulate in the output buffer; the
-                    // auto-printed value joins them before the chunk is
-                    // lifted — the interleave is evaluation order exactly.
-                    let print_signal = if visible {
-                        self.auto_print_value(value).err()
-                    } else {
-                        None
-                    };
-                    if let Some(signal) = print_signal {
-                        let (signal, _source) = self.hold_uncaught(signal);
-                        let composed =
-                            self.report_statement_error(&mut full, &signal, &script.initial);
-                        if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
-                            && let Some(quit_status) =
-                                self.run_error_option_handler(&mut full, &script.initial)
-                        {
-                            if let Some(status) = quit_status {
-                                full.quit_status = Some(status);
-                                self.last_quit_status = Some(status);
-                                return full;
-                            }
-                            continue;
-                        }
-                        if self.catch_script_errors_enabled() {
-                            continue;
-                        }
-                        full.error = Some(composed.text.into_owned());
-                        return full;
-                    }
-                    append_capture_to_full(&mut full, self.take_output_capture());
-                    if !self.heap.conditions.pending_warnings.is_empty() {
-                        let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
-                        save_last_warning(&mut self.heap, &mut self.interner, &pending);
-                        full.append_warnings(
-                            &pending,
-                            self.heap.warning_limit(),
-                            &mut self.heap.io,
-                        );
-                    }
-                    // The statement's output and deferred-warning task are
-                    // complete before finalizer cleanup runs. Its stdout and
-                    // nonfatal diagnostics join the streams after those
-                    // effects rather than rewriting their ordering.
-                    self.drain_finalizers_into_full(&mut full);
-                    self.run_task_callbacks(expr, value, true, visible);
-                    append_capture_to_full(&mut full, self.take_output_capture());
-                    full.value = Some(value);
-                    full.visible = visible;
-                }
-                Err(RSignal::Quit(status)) => {
-                    let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
-                    append_capture_to_full(&mut full, self.take_output_capture());
-                    if !self.heap.conditions.pending_warnings.is_empty() {
-                        let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
-                        save_last_warning(&mut self.heap, &mut self.interner, &pending);
-                        full.append_warnings(
-                            &pending,
-                            self.heap.warning_limit(),
-                            &mut self.heap.io,
-                        );
-                    }
-                    self.drain_finalizers_into_full(&mut full);
+        }
+    }
+
+    fn flush_statement_output(&mut self, full: &mut FullEval) {
+        append_capture_to_full(full, self.take_output_capture());
+        let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
+        if !pending.is_empty() {
+            save_last_warning(&mut self.heap, &mut self.interner, &pending);
+            full.append_warnings(&pending, self.heap.warning_limit(), &mut self.heap.io);
+        }
+    }
+
+    /// An error handler can resume the script or request a clean exit.
+    /// Otherwise catch.script.errors controls whether evaluation continues.
+    fn handle_statement_error(
+        &mut self,
+        signal: &RSignal,
+        full: &mut FullEval,
+        pending: &[ValueId],
+    ) -> bool {
+        if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
+            && let Some(quit_status) = self.run_error_option_handler(full, pending)
+        {
+            if let Some(status) = quit_status {
+                full.quit_status = Some(status);
+                self.last_quit_status = Some(status);
+            }
+            return true;
+        }
+        self.catch_script_errors_enabled()
+    }
+
+    fn eval_statement(&mut self, expr: ValueId, pending_exprs: &[ValueId], full: &mut FullEval) {
+        match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
+            Ok(value) => {
+                // Printing and finalizers can change visibility. Keep the result of eval.
+                let visible = self.heap.eval.visible;
+                if let Err(text) = self.boundary_maintenance(value, pending_exprs) {
+                    append_capture_to_full(full, self.take_output_capture());
+                    self.drain_finalizers_into_full(full);
                     self.heap.limits.memory_cap_tripped = false;
                     self.heap.limits.node_cap_tripped = false;
-                    full.quit_status = Some(status);
-                    self.last_quit_status = Some(status);
-                    return full;
-                }
-                Err(signal) => {
-                    let (signal, source) = self.hold_uncaught(signal);
-                    self.report_statement_error(&mut full, &signal, &script.initial);
-                    if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
-                        && let Some(quit_status) =
-                            self.run_error_option_handler(&mut full, &script.initial)
-                    {
-                        if let Some(status) = quit_status {
-                            full.quit_status = Some(status);
-                            self.last_quit_status = Some(status);
-                            return full;
-                        }
-                        continue;
-                    }
-                    // GNU's non-interactive REPL jumps back to top level after
-                    // rendering the error. catch.script.errors=TRUE keeps the
-                    // session alive for the next input instead of halting the
-                    // script (main.c check_session_exit).
-                    if self.catch_script_errors_enabled() {
-                        continue;
-                    }
-                    // Transfer owned text to the caller. The session only
-                    // retains the independently admitted diagnostic above.
-                    let text = project_signal(&mut self.heap, signal, source)
-                        .text
-                        .into_owned();
-                    self.heap.limits.memory_cap_tripped = false;
-                    self.heap.limits.node_cap_tripped = false;
+                    let line = format!("Error: {text}\n");
+                    full.append_diagnostic(&line, &mut self.heap.io);
                     full.error = Some(text);
-                    return full;
+                    return;
                 }
+                self.heap.set_last_value(&mut self.interner, value);
+                // Primitive writes accumulate in the output buffer; the
+                // auto-printed value joins them before the chunk is
+                // lifted — the interleave is evaluation order exactly.
+                let print_signal = if visible {
+                    self.auto_print_value(value).err()
+                } else {
+                    None
+                };
+                if let Some(signal) = print_signal {
+                    let (signal, _source) = self.hold_uncaught(signal);
+                    let composed = self.report_statement_error(full, &signal, pending_exprs);
+                    if !self.handle_statement_error(&signal, full, pending_exprs) {
+                        full.error = Some(composed.text.into_owned());
+                    }
+                    return;
+                }
+                self.flush_statement_output(full);
+                // The statement's output and deferred-warning task are
+                // complete before finalizer cleanup runs. Its stdout and
+                // nonfatal diagnostics join the streams after those
+                // effects rather than rewriting their ordering.
+                self.drain_finalizers_into_full(full);
+                self.run_task_callbacks(expr, value, true, visible);
+                append_capture_to_full(full, self.take_output_capture());
+                full.value = Some(value);
+                full.visible = visible;
             }
+            Err(RSignal::Quit(status)) => {
+                let _ = self.boundary_maintenance(ValueId::NIL, pending_exprs);
+                self.flush_statement_output(full);
+                self.drain_finalizers_into_full(full);
+                self.heap.limits.memory_cap_tripped = false;
+                self.heap.limits.node_cap_tripped = false;
+                full.quit_status = Some(status);
+                self.last_quit_status = Some(status);
+            }
+            Err(signal) => {
+                let (signal, source) = self.hold_uncaught(signal);
+                self.report_statement_error(full, &signal, pending_exprs);
+                if self.handle_statement_error(&signal, full, pending_exprs) {
+                    return;
+                }
+                // Transfer owned text to the caller. The session only
+                // retains the independently admitted diagnostic above.
+                let text = project_signal(&mut self.heap, signal, source)
+                    .text
+                    .into_owned();
+                self.heap.limits.memory_cap_tripped = false;
+                self.heap.limits.node_cap_tripped = false;
+                full.error = Some(text);
+            }
+        }
+    }
+
+    fn finish_full_eval(&mut self, mut full: FullEval) -> FullEval {
+        if full.error.is_some() || full.quit_status.is_some() {
+            return full;
         }
         if self.heap.io.output_capture_truncated {
             // The capture marker joins stdout and both transcript lanes
@@ -584,12 +573,7 @@ impl Session {
     }
 
     fn eval_full_bytes_streaming(&mut self) -> FullEval {
-        self.heap.io.output_bytes_emitted = 0;
-        self.heap.io.output_capture_truncated = false;
-        let mut full = FullEval {
-            stderr_ranges: self.heap.io.tracking_message_ranges().then(Vec::new),
-            ..FullEval::default()
-        };
+        let mut full = self.start_full_eval();
         while let Some((start, total_len)) = self
             .heap
             .io
@@ -665,149 +649,12 @@ impl Session {
             if parsed_exprs.is_empty() {
                 continue;
             }
-            let mut script = Script::from_parsed(self, &chunk_text, parsed_exprs, with_source);
-            for expr_index in 0..script.initial.len() {
-                let expr = match script.expression(self, expr_index) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        full.append_diagnostic(
-                            &self.render_parse_error(&error).text,
-                            &mut self.heap.io,
-                        );
-                        self.heap.limits.memory_cap_tripped = false;
-                        self.heap.limits.node_cap_tripped = false;
-                        full.error = Some(error.0);
-                        return full;
-                    }
-                };
-                if !self.heap.conditions.parse_warning_schedule.is_empty() {
-                    let mut remaining = Vec::new();
-                    for (idx, message) in
-                        std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
-                    {
-                        if idx == expr_index {
-                            self.heap.defer_warning((message, None));
-                        } else {
-                            remaining.push((idx, message));
-                        }
-                    }
-                    self.heap.conditions.parse_warning_schedule = remaining;
-                }
-                match eval(&mut self.heap, &mut self.interner, expr, self.global_env) {
-                    Ok(value) => {
-                        let visible = self.heap.eval.visible;
-                        script.finish_expression(expr_index);
-                        if let Err(text) = self.boundary_maintenance(value, &script.initial) {
-                            append_capture_to_full(&mut full, self.take_output_capture());
-                            self.drain_finalizers_into_full(&mut full);
-                            self.heap.limits.memory_cap_tripped = false;
-                            self.heap.limits.node_cap_tripped = false;
-                            let line = format!("Error: {text}\n");
-                            full.append_diagnostic(&line, &mut self.heap.io);
-                            full.error = Some(text);
-                            return full;
-                        }
-                        self.heap.set_last_value(&mut self.interner, value);
-                        let print_signal = if visible {
-                            self.auto_print_value(value).err()
-                        } else {
-                            None
-                        };
-                        if let Some(signal) = print_signal {
-                            let (signal, _source) = self.hold_uncaught(signal);
-                            let composed =
-                                self.report_statement_error(&mut full, &signal, &script.initial);
-                            if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
-                                && let Some(quit_status) =
-                                    self.run_error_option_handler(&mut full, &script.initial)
-                            {
-                                if let Some(status) = quit_status {
-                                    full.quit_status = Some(status);
-                                    self.last_quit_status = Some(status);
-                                    return full;
-                                }
-                                continue;
-                            }
-                            if self.catch_script_errors_enabled() {
-                                continue;
-                            }
-                            full.error = Some(composed.text.into_owned());
-                            return full;
-                        }
-                        append_capture_to_full(&mut full, self.take_output_capture());
-                        if !self.heap.conditions.pending_warnings.is_empty() {
-                            let pending_warn =
-                                std::mem::take(&mut self.heap.conditions.pending_warnings);
-                            save_last_warning(&mut self.heap, &mut self.interner, &pending_warn);
-                            full.append_warnings(
-                                &pending_warn,
-                                self.heap.warning_limit(),
-                                &mut self.heap.io,
-                            );
-                        }
-                        self.drain_finalizers_into_full(&mut full);
-                        self.run_task_callbacks(expr, value, true, visible);
-                        append_capture_to_full(&mut full, self.take_output_capture());
-                        full.value = Some(value);
-                        full.visible = visible;
-                    }
-                    Err(RSignal::Quit(status)) => {
-                        let _ = self.boundary_maintenance(ValueId::NIL, &script.initial);
-                        append_capture_to_full(&mut full, self.take_output_capture());
-                        if !self.heap.conditions.pending_warnings.is_empty() {
-                            let pending_warn =
-                                std::mem::take(&mut self.heap.conditions.pending_warnings);
-                            save_last_warning(&mut self.heap, &mut self.interner, &pending_warn);
-                            full.append_warnings(
-                                &pending_warn,
-                                self.heap.warning_limit(),
-                                &mut self.heap.io,
-                            );
-                        }
-                        self.drain_finalizers_into_full(&mut full);
-                        self.heap.limits.memory_cap_tripped = false;
-                        self.heap.limits.node_cap_tripped = false;
-                        full.quit_status = Some(status);
-                        self.last_quit_status = Some(status);
-                        return full;
-                    }
-                    Err(signal) => {
-                        let (signal, source) = self.hold_uncaught(signal);
-                        self.report_statement_error(&mut full, &signal, &script.initial);
-                        if !matches!(signal, RSignal::Abort | RSignal::Quit(_))
-                            && let Some(quit_status) =
-                                self.run_error_option_handler(&mut full, &script.initial)
-                        {
-                            if let Some(status) = quit_status {
-                                full.quit_status = Some(status);
-                                self.last_quit_status = Some(status);
-                                return full;
-                            }
-                            continue;
-                        }
-                        if self.catch_script_errors_enabled() {
-                            continue;
-                        }
-                        let text = project_signal(&mut self.heap, signal, source)
-                            .text
-                            .into_owned();
-                        self.heap.limits.memory_cap_tripped = false;
-                        self.heap.limits.node_cap_tripped = false;
-                        full.error = Some(text);
-                        return full;
-                    }
-                }
+            let script = Script::from_parsed(self, &chunk_text, parsed_exprs, with_source);
+            self.eval_parsed(script, &mut full);
+            if full.error.is_some() || full.quit_status.is_some() {
+                return full;
             }
         }
-        if self.heap.io.output_capture_truncated {
-            let marker = "\n[captured console output truncated by runtime limit]";
-            self.heap.io.stream_fragment(false, marker.as_bytes());
-            full.stdout.push_str(marker);
-            full.stdout_bytes.extend_from_slice(marker.as_bytes());
-            full.output.push_str(marker);
-            full.output_bytes.extend_from_slice(marker.as_bytes());
-            full.emission_output.push_str(marker);
-        }
-        full
+        self.finish_full_eval(full)
     }
 }

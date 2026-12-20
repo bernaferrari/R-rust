@@ -101,3 +101,28 @@ stopifnot(fails(.Fortran(.F_dqrdc2,1,1L,1L,1L,1e-7,0L,0,1L,0)),
         )
         .unwrap();
 }
+
+#[test]
+fn task_callbacks_see_the_expression_after_boundary_collection() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        id <- addTaskCallback(function(expr, value, ok, visible) {
+            if (visible) cat(deparse(expr), "=", value, "\n")
+            TRUE
+        })
+    "#,
+        )
+        .unwrap();
+
+    session.heap.arena.gc_requested = true;
+    let expected = "[1] 42\n40 + 2 = 42 \n";
+    assert_eq!(session.eval_script("40 + 2").unwrap(), expected);
+    session.heap.arena.gc_requested = true;
+    assert_eq!(session.eval_full("40 + 2").stdout, expected);
+    session.heap.arena.gc_requested = true;
+    let stream = session.eval_full_bytes(b"40 + 2\ninvisible(readLines(n=1))\ninput\n");
+    assert_eq!(stream.error, None);
+    assert_eq!(stream.stdout, expected);
+}
