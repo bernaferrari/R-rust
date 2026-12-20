@@ -2,6 +2,18 @@
 
 use super::super::*;
 use super::shape::matrix_shape;
+#[cfg(not(target_arch = "wasm32"))]
+use r_stats::blas_madd;
+
+// Match GNU R's WebAssembly BLAS: multiply and add in k order with
+// separate rounding. Strict Wasm has no fused instruction, so mul_add
+// here would call a software FMA once per element of every dot product.
+// Keep the native BLAS policy and the statistics kernels independent.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn blas_madd(x: f64, y: f64, sum: f64) -> f64 {
+    x * y + sum
+}
 
 /// Evaluate every supplied matrix operand once before the matrixOps
 /// dispatch/fallback split. GNU's primitive entry receives an evaluated
@@ -352,7 +364,7 @@ fn matrix_product(
                 heap.check_numerical_limits()?;
                 let k1 = (k0 + K_BLOCK).min(inner);
                 for k in k0..k1 {
-                    sum = r_stats::blas_madd(av.get(left + k * ak), bv.get(right + k * bk), sum);
+                    sum = blas_madd(av.get(left + k * ak), bv.get(right + k * bk), sum);
                 }
                 k0 = k1;
             }
@@ -378,7 +390,6 @@ fn matrix_product_real(
     spec: MatMulSpec,
     out: &mut [f64],
 ) -> Result<(), EvalError> {
-    use r_stats::blas_madd;
     let MatMulSpec {
         rows,
         inner,

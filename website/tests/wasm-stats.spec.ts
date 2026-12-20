@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { test, expect } from "@playwright/test"
 import fixture from "./fixtures/wasm-stats-oracle.json" with { type: "json" }
 
@@ -56,4 +57,25 @@ test("FFT errors are recoverable and text-only calculations need no plot mode", 
   await command.fill("fft(c(1, 2, 3, 4))")
   await command.press("Enter")
   await expect(page.getByRole("log")).toContainText(/10\+0(?:\.0+)?(?:e\+00)?i/)
+})
+
+test("matrix products preserve Wasm rounding, tile edges and missing values", async ({
+  page,
+}) => {
+  const script = readFileSync(
+    new URL("./fixtures/wasm-matrix-products.R", import.meta.url),
+    "utf8"
+  )
+  await page.goto("/console/")
+  const result = await page.evaluate(async (code) => {
+    const { RRuntime } = await import("/src/runtime/r-runtime.ts")
+    const runtime = new RRuntime()
+    try {
+      return await runtime.run(code, "console")
+    } finally {
+      runtime.dispose()
+    }
+  }, script)
+  expect(result.error).toBeUndefined()
+  expect(result.output).toBe("matrix checks passed\n")
 })
