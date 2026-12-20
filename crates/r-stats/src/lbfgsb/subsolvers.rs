@@ -4,6 +4,10 @@
 // behavior of the original DO loops.
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 use super::*;
+// Match the reference build's contraction of products within a single
+// expression. Rounding a product early changes the projected search
+// direction and can turn convergence into a failed line search.
+use crate::matrix_madd;
 
 pub(crate) fn cauchy(
     n: i32,
@@ -109,10 +113,11 @@ pub(crate) fn cauchy(
                 d[i] = 0.0;
             } else {
                 d[i] = neggi;
-                f1 -= neggi * neggi;
+                f1 = matrix_madd(-neggi, neggi, f1);
                 for j in 0..*col as usize {
-                    p[j] += wy[i + pointr * n_i] * neggi;
-                    p[*col as usize + j] += ws[i + pointr * n_i] * neggi;
+                    p[j] = matrix_madd(wy[i + pointr * n_i], neggi, p[j]);
+                    let pj = &mut p[*col as usize + j];
+                    *pj = matrix_madd(ws[i + pointr * n_i], neggi, *pj);
                     pointr = (pointr + 1) % m_i;
                 }
                 if nbd[i] <= 2 && nbd[i] != 0 && neggi < 0.0 {
@@ -234,8 +239,9 @@ pub(crate) fn cauchy(
 
                 *nint += 1;
                 let dibp2 = dibp * dibp;
-                f1 += dt * f2 + dibp2 - *theta * dibp * zibp;
-                f2 -= *theta * dibp2;
+                let change = matrix_madd(dt, f2, dibp2);
+                f1 += matrix_madd(-*theta * dibp, zibp, change);
+                f2 = matrix_madd(-*theta, dibp2, f2);
                 if *col > 0 {
                     daxpy(col2, dt, p, 1, c, 1);
                     let mut pointr = (*head - 1) as usize;
@@ -252,8 +258,8 @@ pub(crate) fn cauchy(
                     wmp = ddot(col2, p, 1, v, 1);
                     wmw = ddot(col2, wbp, 1, v, 1);
                     daxpy(col2, -dibp, wbp, 1, p, 1);
-                    f1 += dibp * wmc;
-                    f2 += 2.0 * dibp * wmp - dibp2 * wmw;
+                    f1 = matrix_madd(dibp, wmc, f1);
+                    f2 += matrix_madd(2.0 * dibp, wmp, -dibp2 * wmw);
                 }
                 let f2_floor = *epsmch * f2_org;
                 if f2 < f2_floor {
@@ -341,7 +347,7 @@ pub(crate) fn cmprlb(
             let n_f = *nfree;
             for i in 0..n_f as usize {
                 let k = (indx[i] - 1) as usize;
-                r[i] = -*theta * (z[k] - x[k]) - g[k];
+                r[i] = matrix_madd(-*theta, z[k] - x[k], -g[k]);
             }
             let (wa_out, wa_in) = wa.split_at_mut((2 * m) as usize);
             bmv(m, sy, wt, col, wa_in, wa_out, info);
@@ -355,7 +361,7 @@ pub(crate) fn cmprlb(
                 let a2 = *theta * wa[col_v as usize + j];
                 for i in 0..n_f as usize {
                     let k = (indx[i] - 1) as usize;
-                    r[i] += wy[k + pointr * n_i] * a1 + ws[k + pointr * n_i] * a2;
+                    r[i] += matrix_madd(wy[k + pointr * n_i], a1, ws[k + pointr * n_i] * a2);
                 }
                 pointr = (pointr + 1) % m_i;
             }
@@ -632,7 +638,7 @@ pub(crate) fn formt(
                 for k in 0..i {
                     ddum += sy[i + k * mi] * sy[j + k * mi] / sy[k + k * mi];
                 }
-                wt[i + j * mi] = ddum + *theta * ss[i + j * mi];
+                wt[i + j * mi] = matrix_madd(*theta, ss[i + j * mi], ddum);
             }
         }
         *info = dpofa(wt, m, *col);
@@ -1115,7 +1121,7 @@ pub(crate) fn subsm(
         }
         for i in 0..ns as usize {
             let k = (ind[i] - 1) as usize;
-            x[k] += alpha * d[i];
+            x[k] = matrix_madd(alpha, d[i], x[k]);
         }
         *iword = if alpha < 1.0 { 1 } else { 0 };
     }
