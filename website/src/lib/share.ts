@@ -1,5 +1,8 @@
 const HASH_PREFIX = "#code="
 export const MAX_SHARE_CODE_LENGTH = 16_384
+// One UTF-16 code unit needs at most three UTF-8 bytes, which encode
+// to four base64url characters. Enforce the source limit after decoding.
+const MAX_SHARE_PAYLOAD_LENGTH = MAX_SHARE_CODE_LENGTH * 4
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = ""
@@ -39,11 +42,14 @@ export function encodeSharedCode(code: string): string | null {
 export function decodeSharedCode(hash: string): string | null {
   if (!hash.startsWith(HASH_PREFIX)) return null
   const payload = hash.slice(HASH_PREFIX.length)
-  if (!payload || payload.length > MAX_SHARE_CODE_LENGTH * 2) return null
+  if (!payload || payload.length > MAX_SHARE_PAYLOAD_LENGTH) return null
   const bytes = fromBase64Url(payload)
   if (!bytes) return null
   try {
-    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    const decoded = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(bytes)
     if (!decoded.trim() || decoded.length > MAX_SHARE_CODE_LENGTH) return null
     return decoded
   } catch {
