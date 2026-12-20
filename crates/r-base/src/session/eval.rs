@@ -327,9 +327,9 @@ impl Session {
         stdout: &mut impl std::io::Write,
         stderr: &mut impl std::io::Write,
     ) -> std::io::Result<bool> {
-        self.heap.io.message_ranges = Some(Vec::new());
+        self.heap.io.set_track_message_ranges(true);
         let full = self.eval_full(source);
-        self.heap.io.message_ranges = None;
+        self.heap.io.set_track_message_ranges(false);
         let mut cursor = 0;
         for range in full.stderr_ranges.into_iter().flatten() {
             stdout.write_all(&full.output_bytes[cursor..range.start])?;
@@ -381,7 +381,7 @@ impl Session {
         self.heap.io.output_bytes_emitted = 0;
         self.heap.io.output_capture_truncated = false;
         let mut full = FullEval {
-            stderr_ranges: self.heap.io.message_ranges.as_ref().map(|_| Vec::new()),
+            stderr_ranges: self.heap.io.tracking_message_ranges().then(Vec::new),
             ..FullEval::default()
         };
         let mut script = match Script::new(self, source) {
@@ -587,7 +587,7 @@ impl Session {
         self.heap.io.output_bytes_emitted = 0;
         self.heap.io.output_capture_truncated = false;
         let mut full = FullEval {
-            stderr_ranges: self.heap.io.message_ranges.as_ref().map(|_| Vec::new()),
+            stderr_ranges: self.heap.io.tracking_message_ranges().then(Vec::new),
             ..FullEval::default()
         };
         while let Some((start, total_len)) = self

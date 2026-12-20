@@ -303,8 +303,7 @@ fn final_complex_assignment(
             }
         }
         match r_core::env::assign(heap, search_start, sym, value) {
-            Ok(r_core::env::AssignOutcome::Assigned)
-            | Ok(r_core::env::AssignOutcome::ReplacedActiveBinding) => Ok(()),
+            Ok(r_core::env::AssignOutcome::Assigned) => Ok(()),
             Ok(r_core::env::AssignOutcome::NoExistingBinding) => {
                 define_superassignment_fallback(heap, interner, caller_env, sym, value)
             }

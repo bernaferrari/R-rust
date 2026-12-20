@@ -248,18 +248,14 @@ impl Session {
     /// text lane is the long-standing embedder projection; the byte lane is
     /// authoritative for native Rprintf output that need not be valid UTF-8.
     pub(super) fn take_output_capture(&mut self) -> OutputCapture {
-        let io = &mut self.heap.io;
+        let taken = self.heap.io.take_capture();
         OutputCapture {
-            stdout: std::mem::take(&mut io.output),
-            stdout_bytes: std::mem::take(&mut io.output_bytes),
-            messages: std::mem::take(&mut io.message_output),
-            transcript: std::mem::take(&mut io.transcript),
-            transcript_bytes: std::mem::take(&mut io.transcript_bytes),
-            message_ranges: io
-                .message_ranges
-                .as_mut()
-                .map(std::mem::take)
-                .unwrap_or_default(),
+            stdout: taken.stdout,
+            stdout_bytes: taken.stdout_bytes,
+            messages: taken.messages,
+            transcript: taken.transcript,
+            transcript_bytes: taken.transcript_bytes,
+            message_ranges: taken.message_ranges,
         }
     }
 

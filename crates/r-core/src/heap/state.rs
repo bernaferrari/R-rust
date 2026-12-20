@@ -499,28 +499,27 @@ pub struct IoState {
     pub pipebind_enabled: bool,
     /// GNU coerce.c caches this setting on the first same-mode list or expression conversion.
     pub as_vector_experiments: Option<bool>,
-    /// Output capture — print/cat append GNU-formatted text here. Session
-    /// output state lives with the runtime state for the migration slice;
-    /// the console/connection subsystem migration owns the final shape.
-    pub output: String,
+    /// Output capture — kept `pub(super)` so all emissions flow through `emit*`
+    /// and text/byte/transcript lanes cannot desync.
+    pub(super) output: String,
     /// True only for a host running a live R prompt.
     pub interactive: bool,
     /// Byte-exact stdout capture parallel to `output`. Rprintf-style native
     /// output is a byte stream in GNU and can be invalid UTF-8; the String
     /// lane remains the embedder-facing Unicode projection, while native
     /// hosts drain this lane when byte fidelity matters.
-    pub output_bytes: Vec<u8>,
+    pub(super) output_bytes: Vec<u8>,
     /// GNU's message lane before it is drained onto stderr.
-    pub message_output: String,
+    pub(super) message_output: String,
     /// Byte ranges in the current transcript when the host requests
     /// separate, chronologically ordered streams.
-    pub message_ranges: Option<Vec<std::ops::Range<usize>>>,
+    pub(super) message_ranges: Option<Vec<std::ops::Range<usize>>>,
     /// Chronological console transcript across stdout and message emissions.
-    pub transcript: String,
+    pub(super) transcript: String,
     /// Byte-exact chronological transcript parallel to `transcript`. GNU's
     /// console is a byte stream: invalid native bytes keep their order here
     /// even though the String projection replaces them for embedders.
-    pub transcript_bytes: Vec<u8>,
+    pub(super) transcript_bytes: Vec<u8>,
     /// The LC_CTYPE locale selected when the session was initialized.
     pub locale_ctype: String,
     /// The LC_COLLATE locale selected when the session was initialized —
@@ -892,6 +891,41 @@ impl IoState {
         self.transcript_bytes.extend_from_slice(added.as_bytes());
         self.transcript.push_str(added);
     }
+
+    pub fn set_track_message_ranges(&mut self, enabled: bool) {
+        self.message_ranges = enabled.then(Vec::new);
+    }
+
+    pub fn tracking_message_ranges(&self) -> bool {
+        self.message_ranges.is_some()
+    }
+
+    /// Take all synchronized console capture lanes atomically.
+    pub fn take_capture(&mut self) -> ConsoleCaptureSnapshot {
+        ConsoleCaptureSnapshot {
+            stdout: std::mem::take(&mut self.output),
+            stdout_bytes: std::mem::take(&mut self.output_bytes),
+            messages: std::mem::take(&mut self.message_output),
+            transcript: std::mem::take(&mut self.transcript),
+            transcript_bytes: std::mem::take(&mut self.transcript_bytes),
+            message_ranges: self
+                .message_ranges
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// Snapshot drained from [`IoState::take_capture`].
+#[derive(Debug, Default)]
+pub struct ConsoleCaptureSnapshot {
+    pub stdout: String,
+    pub stdout_bytes: Vec<u8>,
+    pub messages: String,
+    pub transcript: String,
+    pub transcript_bytes: Vec<u8>,
+    pub message_ranges: Vec<std::ops::Range<usize>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

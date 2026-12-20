@@ -90,8 +90,7 @@ pub fn assign_form(
         // defining in the global environment rather than the frame.
         let search_start = crate::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
         match crate::env::assign(heap, search_start, sym, value) {
-            Ok(crate::env::AssignOutcome::Assigned)
-            | Ok(crate::env::AssignOutcome::ReplacedActiveBinding) => {}
+            Ok(crate::env::AssignOutcome::Assigned) => {}
             Ok(crate::env::AssignOutcome::NoExistingBinding) => {
                 // GNU's fallback exactly — the binding defining in the
                 // global environment exactly as the arrangement arranges,
@@ -154,6 +153,9 @@ pub fn assign_form(
             Err(crate::env::EnvError::NotAnEnvironment) => {
                 return Err(EvalError::TypeError("invalid assignment environment").into());
             }
+            Err(error @ crate::env::EnvError::ActiveBinding) => {
+                return Err(EvalError::Condition(error.message(interner.symbol_name(sym))).into());
+            }
         }
     } else {
         crate::env::define(heap, caller_env, sym, value).map_err(|error| match error {
@@ -167,6 +169,9 @@ pub fn assign_form(
             crate::env::EnvError::NotAnEnvironment => {
                 RSignal::error(EvalError::TypeError("invalid assignment environment"))
             }
+            crate::env::EnvError::ActiveBinding => RSignal::error(EvalError::Condition(
+                error.message(interner.symbol_name(sym)),
+            )),
         })?;
     }
     // GNU's invisibility exactly as the registry's central discipline

@@ -197,6 +197,9 @@ pub fn assign_primitive(
         r_core::env::EnvError::NotAnEnvironment => {
             RSignal::error(EvalError::Condition("invalid 'envir' argument".to_string()))
         }
+        r_core::env::EnvError::ActiveBinding => {
+            RSignal::error(EvalError::Condition(error.message(&name)))
+        }
     })?;
     // GNU: assign returns the value invisibly.
     heap.eval.visible = false;

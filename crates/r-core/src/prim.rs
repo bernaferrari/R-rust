@@ -792,7 +792,18 @@ pub fn eval_matched_args_rooted(
     names: &[&str],
     frame: &crate::roots::RootFrame,
 ) -> Result<Vec<Option<ValueId>>, RSignal> {
-    let mut slots = match_raw_args(heap, interner, args, names)?;
+    let (mut slots, partials) = match_raw_args_inner(heap, interner, args, names)?;
+    let fixed_names = names.strip_suffix(&["..."]).unwrap_or(names);
+    for (tag_id, slot_idx) in partials {
+        let prefix = interner.symbol_name(tag_id).to_owned();
+        heap.warn_partial_argument(
+            interner,
+            &prefix,
+            fixed_names[slot_idx],
+            caller_env,
+            heap.eval.primitive_call,
+        )?;
+    }
     for slot in slots.iter_mut().flatten() {
         let evaluated = eval(heap, interner, *slot, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
@@ -806,14 +817,26 @@ pub fn eval_matched_args_rooted(
 /// exact, partial, and positional passes plus unused/duplicate diagnostics
 /// matching [`eval_matched_args_indexed`] for SPECIAL primitives such as
 /// `on.exit` and `browser`. Cannot emit `warnPartialMatchArgs` warnings
-/// because it borrows `heap` and `interner` immutably and takes no
-/// `caller_env`.
+/// directly because it borrows `heap` and `interner` immutably and takes no
+/// `caller_env`; callers that evaluate matched args should prefer
+/// [`eval_matched_args_rooted`].
 pub fn match_raw_args(
     heap: &Heap,
     interner: &SymbolInterner,
     args: ValueId,
     names: &[&str],
 ) -> Result<Vec<Option<ValueId>>, RSignal> {
+    match_raw_args_inner(heap, interner, args, names).map(|(slots, _)| slots)
+}
+
+type RawMatchResult = (Vec<Option<ValueId>>, Vec<(SymId, usize)>);
+
+fn match_raw_args_inner(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    args: ValueId,
+    names: &[&str],
+) -> Result<RawMatchResult, RSignal> {
     // A trailing ... accepts unused actuals without evaluating them.
     // Only the fixed formals contribute slots to the result.
     let (names, dots) = match names.strip_suffix(&["..."]) {
@@ -821,6 +844,7 @@ pub fn match_raw_args(
         None => (names, false),
     };
     let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
+    let mut partials: Vec<(SymId, usize)> = Vec::new();
     let items = collect_arg_items(heap, args);
     let mut used = vec![false; items.len()];
     for (slot, &param) in names.iter().enumerate() {
@@ -844,6 +868,7 @@ pub fn match_raw_args(
         };
         if let Some(slot) = find_unique_partial_slot(&slots, names, interner.symbol_name(tag_id)) {
             slots[slot] = Some(*car);
+            partials.push((tag_id, slot));
             used[i] = true;
         }
     }
@@ -865,11 +890,11 @@ pub fn match_raw_args(
     if !unused.is_empty() {
         check_duplicate_formal_match(interner, &items, &unused, names)?;
         if dots {
-            return Ok(slots);
+            return Ok((slots, partials));
         }
         return Err(unused_arguments_error(heap, interner, &items, &unused));
     }
-    Ok(slots)
+    Ok((slots, partials))
 }
 
 /// The eval_matched_args_dots payload — formal slots in signature order

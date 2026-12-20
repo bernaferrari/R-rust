@@ -21,6 +21,9 @@ pub enum EnvError {
     LockedEnvironment,
     /// GNU: "cannot change value of locked binding".
     LockedBinding,
+    /// Direct chain assignment (`env::assign`) cannot overwrite an active
+    /// binding; callers must intercept active bindings and invoke their setter.
+    ActiveBinding,
 }
 
 impl EnvError {
@@ -33,6 +36,9 @@ impl EnvError {
             }
             EnvError::LockedBinding => {
                 format!("cannot change value of locked binding for '{name}'")
+            }
+            EnvError::ActiveBinding => {
+                format!("cannot assign directly to active binding '{name}'")
             }
         }
     }
@@ -218,13 +224,7 @@ pub fn assign(
                     return Err(EnvError::LockedBinding);
                 }
                 if existing.active {
-                    // Active bindings do not accept direct assignment in GNU;
-                    // the write replaces the binding with a plain one. GNU's
-                    // actual behavior is to error in most paths — replicating
-                    // the replacement keeps the operation total for now and is
-                    // revisited when the evaluator migration lands.
-                    frame.insert(sym, value);
-                    return Ok(AssignOutcome::ReplacedActiveBinding);
+                    return Err(EnvError::ActiveBinding);
                 }
             }
             frame.insert(sym, value);
@@ -306,7 +306,6 @@ pub enum AssignOutcome {
     /// No enclosing frame binds the symbol; the caller decides where the
     /// definition lands (GNU: the global environment).
     NoExistingBinding,
-    ReplacedActiveBinding,
 }
 
 /// Allocate a fresh empty environment with the given enclosure.
@@ -605,5 +604,25 @@ mod tests {
         }
         let x = interner.intern_symbol("x");
         assert!(lookup(&heap, env, x).is_none(), "cyclic chains terminate");
+    }
+
+    #[test]
+    fn active_binding_rejects_direct_assign() {
+        let (mut heap, mut interner) = fixture();
+        let env = new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let x = interner.intern_symbol("x");
+        let getter = heap.alloc(RObject::Real(vec![1.0]));
+        let updated = heap.alloc(RObject::Real(vec![2.0]));
+
+        define(&mut heap, env, x, getter).expect("define");
+        mutate_binding_public(&mut heap, env, x, |binding| binding.active = true)
+            .expect("mark active");
+        assert_eq!(
+            assign(&mut heap, env, x, updated),
+            Err(EnvError::ActiveBinding)
+        );
+        let binding = lookup_in_frame(&heap, env, x).expect("binding remains");
+        assert!(binding.active);
+        assert_eq!(binding.value, getter);
     }
 }
