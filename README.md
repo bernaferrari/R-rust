@@ -61,9 +61,11 @@ R makes it easy to ask a follow-up. Does the relationship hold after accounting 
 | Eigenvalues (ms) | 3.00 | 2.90 | 3.20 |
 | `loess` (ms) | 6.10 | 6.00 | 8.10 |
 
-Sizes cover the core Wasm modules with identical Brotli settings. Timings are three-run medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both R.rs builds led on all [seven linear fits](docs/performance.md#linear-models). In [additional tests](docs/performance.md#before-and-after), webR led on a short prediction and LOESS with statistics disabled.
+Sizes cover the core Wasm modules with identical Brotli settings. Timings are three-run medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both R.rs builds led on all [seven linear fits](docs/performance.md#linear-models). In [15 additional tests](docs/performance.md#data-analysis), both builds led by more than 5% on ten, including `rank()`, `findInterval()` and `scale()`. webR led on four, and short predictions were within 5%.
 
-[Download CSV](docs/webr-benchmarks.csv) · [Run the benchmark](docs/performance.md#rrs-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
+**How close is native R.rs to GNU R?** Across [72 native tests](docs/performance.md#native-gnu-r-and-openblas) on the same Mac, R.rs took a median of 1.53× GNU R’s time and was faster on 19. Three cases exceeded 3×. The largest gap was `t.test()` at 3.42×.
+
+[Browser CSV](docs/webr-benchmarks.csv) · [Run the benchmark](docs/performance.md#rrs-and-webr-in-chromium) · [Native CSV](docs/native-benchmarks.csv) · [What slim omits](website/README.md#smaller-analysis-build)
 
 ## Open a plot in the editor
 

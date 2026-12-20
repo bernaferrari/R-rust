@@ -73,9 +73,14 @@ Run `RPORT_WASM_PKG=../target/website-runtime pnpm dev` to switch back.
 After setup, run `pnpm bench:webr` for the five core timings. Add `--models`
 for [six linear fits](../docs/performance.md#linear-models), `--extended` for
 more numerical routines, `--workloads` for [37 everyday operations](../docs/performance.md#everyday-workloads),
+`--data` for [15 more data analysis cases](../docs/performance.md#data-analysis),
 or `--sizes` for Brotli sizes. The published comparison uses
 `CARGO_PROFILE_RELEASE_OPT_LEVEL=2 pnpm build:runtime:slim`. The default
 slim build uses `z` to minimize size.
+
+The [native comparison](../docs/performance.md#native-gnu-r-and-openblas)
+uses the same expressions. Build the release CLI first, then run
+`pnpm bench:native --extended --models --workloads --data` with GNU R installed.
 
 ## Checks and production build
 

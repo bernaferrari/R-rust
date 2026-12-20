@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "predev": "node scripts/prepare-runtime.mjs",
+    "bench:native": "node scripts/benchmark-native.mjs",
     "bench:webr": "node scripts/benchmark-webr.mjs",
     "pack:runtime": "node scripts/package-runtime.mjs",
     "build:runtime": "node scripts/build-runtime.mjs",

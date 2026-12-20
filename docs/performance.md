@@ -24,8 +24,9 @@ It trades some compressed size for speed. Plain `pnpm build:runtime:slim`
 still defaults to `z`. Neither command changes your local Cargo settings.
 
 Run `pnpm bench:webr` for the five core timings. Add `--models` for five more
-[linear models](#linear-models), `--extended` for ten numerical tests or
-`--workloads` for 37 [everyday operations](#everyday-workloads).
+[linear models](#linear-models), `--extended` for ten numerical tests,
+`--workloads` for 37 [everyday operations](#everyday-workloads) or
+`--data` for 15 [data analysis cases](#data-analysis).
 Use `--sizes` to recompress the binaries and reproduce the size comparison.
 See the [build requirements](../website/README.md#checks-and-production-build).
 
@@ -284,6 +285,51 @@ to strings for lookup when all rows are selected. This saves more time in
 the matrix examples than in an entire prediction. webR still led on the
 short prediction and on LOESS with `loess.control(statistics = "none")`.
 
+### Data analysis
+
+Run `pnpm bench:webr --data` for the five core operations and 15 new
+[expressions](../website/scripts/benchmark-cases.mjs). The [three-run CSV](webr-data-benchmarks.csv)
+covers the full and slim builds at `8f4abae6f` and webR 0.6.1. The original
+57-case comparison above stays pinned to its published build.
+
+Of the 15 new operations, both R.rs builds led by more than 5% on ten.
+Short predictions came within 5%. webR was faster on `which()`, `cut()`,
+`approx()` and LOESS with statistics disabled. With complete double columns,
+`scale(U)` took 0.65 ms in both R.rs builds and 1.60 ms in webR. R.rs
+computes all column norms together when they share a divisor. Missing
+values still use per-column counts. The slim module at `8f4abae6f` was
+8,699,066 bytes with Brotli, or 8,721,102 bytes including its loader.
+
+A separate check compared the full runtime at `a46982e14` with `ef68761b2`
+and webR 0.6.1 in the same Chromium session. Times are medians of three
+runs in milliseconds per call. The ordered interval test includes building
+the 10,000 breaks on each call. The `--data` suite prepares those breaks
+before timing.
+
+| Operation | Calls per batch | Before | After | webR |
+| --- | ---: | ---: | ---: | ---: |
+| `findInterval(x, grid)`, 100,000 values and 501 breaks | 3 | 13.87 | 1.40 | 4.60 |
+| `findInterval(j, seq(1, 100000, by = 10))`, ordered | 4 | 248.55 | 0.57 | 0.98 |
+| `rank(x)`, 100,000 doubles | 3 | 19.60 | 3.87 | 15.57 |
+| Rank integer values with ties, maximum rank | 4 | 12.30 | 3.35 | 13.85 |
+| First 100 rows of a 100,000-row frame, then extract `x` | 6 | 0.28 | 0.13 | 0.22 |
+| Predict from the first 100 rows, including slicing | 8 | 0.90 | 0.81 | 0.80 |
+| `aperm(U)`, 1,000 × 16 matrix | 4 | 0.75 | 0.18 | 0.30 |
+| Permute a 100 × 50 × 20 array to axes 3, 1, 2 | 3 | 4.73 | 0.73 | 1.40 |
+| `apply(U, 2, mean)` | 2 | 1.55 | 0.90 | 1.70 |
+| `sweep(U, 2, colMeans(U))` | 5 | 1.04 | 0.44 | 0.78 |
+| `scale(U)` | 4 | 3.07 | 1.25 | 1.75 |
+| `which(x > 0)` | 6 | 0.45 | 0.43 | 0.37 |
+| `cut()` on 10,000 values with 20 bins | 4 | 1.10 | 1.13 | 0.75 |
+| LOESS with statistics disabled | 5 | 1.96 | 2.08 | 1.68 |
+
+Ordered queries can walk the breakpoints once. Unordered queries use binary
+search. Numeric ranks reuse the stable ordering code. Array permutations
+advance through the source by stride, which also reduces the work inside
+`scale()` and `sweep()`. The short prediction spent less time slicing its
+input. When we prepared the subset ahead of time, prediction alone took
+0.70 ms before and 0.71 ms after.
+
 ### Matrix products in Wasm
 
 On the same benchmark, the full build went from 76.65 to 1.47 ms for
@@ -335,6 +381,64 @@ singular value decomposition. The browser tests measure complete R calls,
 so the timings include more than the underlying numerical routines.
 
 ## Native GNU R and OpenBLAS
+
+The native release build at `55dd0ff25` ran against GNU R 4.6.2 with
+OpenBLAS 0.3.34 on an Apple M2 Max. All 72 cases passed the output checks
+in three runs. R.rs was faster in 19 cases and took less than three times
+as long in 69. The median ratio was 1.53×, giving every expression equal
+weight. This measures time per call on this machine. It excludes startup,
+package installation and browser overhead.
+
+[Download all 72 native timings and individual runs](native-benchmarks.csv).
+The table includes every case at or above 3× and selected comparisons
+below that threshold. Ratios divide the R.rs median by the GNU R median.
+
+| R expression | R.rs (ms) | GNU R (ms) | Ratio |
+| --- | ---: | ---: | ---: |
+| `unname(t.test(predictor)$statistic)` | 0.0954 | 0.0279 | 3.42× |
+| `tapply(predictor, groups, mean)` | 0.2023 | 0.0606 | 3.34× |
+| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.2915 | 0.0946 | 3.08× |
+| `predict(model, newdata = recordsNew)` | 0.2405 | 0.0916 | 2.63× |
+| `chol(S)` | 0.3459 | 0.1408 | 2.46× |
+| `qr(U)$qr` | 0.2135 | 0.0921 | 2.32× |
+| `coef(lm(response ~ predictor))` | 0.3255 | 0.1655 | 1.97× |
+| `rowSums(U)` | 0.0149 | 0.0077 | 1.94× |
+| `cumsum(x)` | 0.1712 | 0.0886 | 1.93× |
+| `colMeans(U)` | 0.0252 | 0.0152 | 1.66× |
+| `scale(U)` | 0.5190 | 0.3203 | 1.62× |
+| `A %*% B` | 0.3757 | 0.3348 | 1.12× |
+| `cor(U)` | 0.1720 | 0.1900 | 0.91× |
+| `rank(x)` | 2.8162 | 11.0846 | 0.25× |
+
+The native tests caught a `cut()` boundary difference. GNU R on arm64
+fuses the multiply and add in `seq.int()` interpolation. R.rs now matches
+that rounding when constructing the breaks. The [regression test](../crates/r-base/tests/seq_length.rs)
+checks the interval assignment. Separate byte comparisons with the previous
+R.rs build covered QR factors, ranks, scaling, matrix products and reductions.
+The largest absolute difference from local GNU R in the tested correlation
+and covariance matrices was about `1.1e-16`.
+
+Build the native release CLI from the repository root and run the same
+[72 expressions](../website/scripts/benchmark-cases.mjs) used in Chromium.
+
+```sh
+scripts/cargo_dev.sh build --release -p r-host-cli
+cd website
+pnpm bench:native --extended --models --workloads --data
+```
+
+Set `RSCRIPT` to the GNU Rscript executable if it is outside your PATH.
+Set `R_HOST_CLI` to compare another CLI build. The [runner](../website/scripts/benchmark-native.mjs)
+sets `LC_ALL=C` for consistent string sorting. It sets both
+`OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` in the child processes
+so OpenMP builds of OpenBLAS also use one thread. It times the R loops
+with `Sys.time()` after startup and setup. Each batch repeats the expression four times as often
+as the browser harness to reduce timer overhead. It discards three warmup
+batches and keeps the median of seven. Result checks run outside the timer.
+A missing measurement or mismatch in the length, sum, sum of squares,
+position-weighted sum or sampled values fails the run.
+
+### Earlier native comparison
 
 This earlier Apple Silicon run compared the native Rust CLI at `a4e4cd0e9`
 with Homebrew GNU R 4.6.2 linked against OpenBLAS. Each value is the median
