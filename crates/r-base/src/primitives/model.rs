@@ -267,7 +267,7 @@ fn numeric_columns(
     interner: &SymbolInterner,
     terms: ValueId,
     frame: ValueId,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     let attr = |id, key| get_attrib(heap, interner, id, key);
     let RObject::List(cols) = heap.object(frame)? else {
         return None;
@@ -279,8 +279,7 @@ fn numeric_columns(
     let RObject::String(names) = heap.object(attr(frame, "names")?)? else {
         return None;
     };
-    let n = cols.len();
-    if names.len() != n {
+    if names.len() != cols.len() {
         return None;
     }
     for key in ["intercept", "response"] {
@@ -293,11 +292,26 @@ fn numeric_columns(
     let RObject::Integer(factors) = heap.object(f)? else {
         return None;
     };
-    if factors.len() != n.checked_mul(n - 1)?
-        || !matches!(heap.object(attr(f, "dim")?), Some(RObject::Integer(v)) if v.as_slice() == [n as i32, n as i32 - 1])
+    let RObject::Integer(dims) = heap.object(attr(f, "dim")?)? else {
+        return None;
+    };
+    let &[nr, nc] = dims.as_slice() else {
+        return None;
+    };
+    let n = usize::try_from(nr).ok()?;
+    // model.frame appends weights and offsets after the formula variables.
+    // They belong to the fit but must never become design columns.
+    if n < 2
+        || n > names.len()
+        || nc != nr - 1
+        || factors.len() != n.checked_mul(n - 1)?
+        || names[n..]
+            .iter()
+            .any(|&name| !matches!(interner.string_text(name), "(weights)" | "(offset)"))
     {
         return None;
     }
+    let names = &names[..n];
     let RObject::List(dn) = heap.object(attr(f, "dimnames")?)? else {
         return None;
     };
@@ -335,7 +349,7 @@ fn numeric_columns(
         }
         cdr = tail;
     }
-    (cdr == ValueId::NIL).then_some(len)
+    (cdr == ValueId::NIL).then_some((len, n))
 }
 
 pub(super) fn numeric_design(
@@ -346,7 +360,7 @@ pub(super) fn numeric_design(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller, 3)?;
     let (terms, frame) = (operands[0], operands[1]);
-    let Some(n) = numeric_columns(heap, interner, terms, frame) else {
+    let Some((n, p)) = numeric_columns(heap, interner, terms, frame) else {
         return Ok(ValueId::NIL);
     };
     // .getXlevels needs only proof that the predictors are numeric.
@@ -356,13 +370,12 @@ pub(super) fn numeric_design(
     let Some(RObject::List(cols)) = heap.object(frame) else {
         return Ok(ValueId::NIL);
     };
-    let p = cols.len();
     let cells = n.saturating_mul(p);
     heap.check_allocation(cells, size_of::<f64>())?;
     heap.check_allocation(n, size_of::<InternedStr>())?;
     let mut values = Vec::with_capacity(cells);
     values.resize(n, 1.0);
-    for &id in &cols[1..] {
+    for &id in &cols[1..p] {
         heap.check_numerical_limits()?;
         match heap.object(id) {
             Some(RObject::Real(v)) => values.extend_from_slice(v),
@@ -380,7 +393,7 @@ pub(super) fn numeric_design(
     let Some(RObject::String(names)) = attr("names") else {
         return Ok(ValueId::NIL);
     };
-    let mut names = names.clone();
+    let mut names = names[..p].to_vec();
     names[0] = interner.intern_string("(Intercept)");
     let rows = heap.alloc(RObject::String(
         (1..=n).map(|i| interner.intern_integer(i as i32)).collect(),

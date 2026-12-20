@@ -842,29 +842,20 @@ pub fn cdqrls_data(x: &[f64], n: usize, p: usize, y: &[f64], ny: usize, tol: f64
     let mut effects = y.to_vec();
     if k > 0 {
         for col in 0..ny {
-            let ycol = &y[col * n..(col + 1) * n];
-            // qty = Q'y, ascending reflectors exactly as dqrsl's cqty path.
-            let mut qty = ycol.to_vec();
-            linpack_apply(&qr, n, &qraux, k, &mut qty, true);
-            effects[col * n..(col + 1) * n].copy_from_slice(&qty);
+            // Use the result columns as scratch space. The effects start
+            // as y, and the trailing coefficients stay zero for a short rank.
+            let range = col * n..(col + 1) * n;
+            let qty = &mut effects[range.clone()];
+            linpack_apply(&qr, n, &qraux, k, qty, true);
+            let b = &mut coefficients[col * p..col * p + k];
+            b.copy_from_slice(&qty[..k]);
+            let _ = linpack_backsolve(&qr, n, k, b);
 
-            // b solves the triangular system over the leading rank rows of
-            // qty. Rows beyond rank stay zero exactly as dqrls's tail loop.
-            let mut b = qty[..k].to_vec();
-            let _ = linpack_backsolve(&qr, n, k, &mut b);
-            for (row, value) in b.iter().enumerate() {
-                coefficients[row + col * p] = *value;
-            }
-
-            // rsd begins as zero in the fitted rows and the tail of qty in
-            // the residual rows; reverse reflector application then forms
-            // the orthogonal residual vector exactly as dqrsl(job=1110).
-            let mut rsd = vec![0.0; n];
-            if k < n {
-                rsd[k..n].copy_from_slice(&qty[k..n]);
-            }
-            linpack_apply(&qr, n, &qraux, k, &mut rsd, false);
-            residuals[col * n..(col + 1) * n].copy_from_slice(&rsd);
+            // Reverse the reflectors on the tail of Q'y (dqrsl job 1110).
+            let rsd = &mut residuals[range];
+            rsd[..k].fill(0.0);
+            rsd[k..].copy_from_slice(&qty[k..]);
+            linpack_apply(&qr, n, &qraux, k, rsd, false);
         }
     }
     let pivoted = pivot

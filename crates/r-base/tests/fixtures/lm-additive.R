@@ -30,4 +30,13 @@ handle <- function(d) { count <<- count + 1L; d }
 f <- lm(y ~ x, na.action=handle)
 stopifnot(count==1L,identical(attr(terms(y~x+x),"term.labels"),"x"))
 stopifnot(identical(deparse(quote(x)),deparse(quote(x),control=c("keepNA","keepInteger","niceNames","showAttributes"))))
+w <- c(1,2,3,2,2,1)
+off <- x / 2
+weighted <- lm(y ~ x + z, weights=w, offset=off, x=TRUE)
+stopifnot(identical(weighted$x, m$x), identical(weighted$weights, w),
+          identical(weighted$offset, off), identical(weighted$xlevels, m$xlevels),
+          max(abs(coef(weighted)-c(3,0.5,-2))) < 1e-10)
+both <- lm.fit(m$x, cbind(y, 2*y))
+stopifnot(max(abs(both$coefficients-cbind(coef(m),2*coef(m)))) < 1e-10,
+          max(abs(both$residuals)) < 1e-10)
 cat("model checks passed\n")

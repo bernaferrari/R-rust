@@ -84,7 +84,14 @@ test("matrix kernels handle rounding, rank deficiency and missing values", async
         runtime.dispose()
       }
     },
-    script + "\n" + models
+    // The low-level entry point must raise an R error and leave the worker
+    // able to fit all the models that follow.
+    script +
+      `
+      err <- tryCatch(.lm.fit(matrix(numeric(), 0, 2), numeric()), error=conditionMessage)
+      stopifnot(identical(err, "0 (non-NA) cases"))
+    ` +
+      models
   )
   expect(result.error).toBeUndefined()
   expect(result.output).toBe("matrix checks passed\nmodel checks passed\n")

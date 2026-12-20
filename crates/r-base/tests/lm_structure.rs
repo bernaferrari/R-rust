@@ -79,3 +79,32 @@ stopifnot(identical(rownames(na.omit(d)), c("1","3","4")))
         )
         .unwrap();
 }
+
+#[test]
+fn empty_qr_input_returns_an_r_error_and_keeps_the_session_alive() {
+    Session::new()
+        .eval_script(
+            r#"
+msg <- tryCatch(.lm.fit(matrix(numeric(), 0, 2), numeric()), error=conditionMessage)
+stopifnot(identical(msg, "0 (non-NA) cases"))
+stopifnot(max(abs(.lm.fit(cbind(1, 1:4), 1:4)$coefficients - c(0,1))) < 1e-12)
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn qr_rejects_oversized_coefficient_matrices_before_fitting() {
+    let mut session = Session::new();
+    session
+        .eval_script("x <- matrix(1, 2, 1000); y <- matrix(2, 2, 1000); invisible(gc())")
+        .unwrap();
+    // Each input is 16 kB, but the coefficients alone need 8 MB.
+    session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 1024 * 1024);
+    let err = session.eval_script(".lm.fit(x, y)").unwrap_err();
+    assert!(err.to_string().contains("memory limit exceeded"), "{err}");
+    assert!(!session.heap.limits.memory_cap_tripped);
+    session
+        .eval_script("stopifnot(abs(.lm.fit(x[,1,drop=FALSE], y[,1])$coefficients - 2) < 1e-12)")
+        .unwrap();
+}

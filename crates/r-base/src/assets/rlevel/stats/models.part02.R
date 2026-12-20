@@ -101,6 +101,7 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
     ## GNU's post-construction factor-level fixup. xlev is authoritative
     ## when supplied; otherwise drop.unused.levels applies factor subsetting
     ## to every factor column that actually has unused levels.
+    classes <- NULL
     if (length(xlev)) {
         for (nm in names(xlev)) {
             if (!is.null(xl <- xlev[[nm]])) {
@@ -118,10 +119,13 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
                 }
             }
         }
-    } else if (drop.unused.levels && !.Internal(rportNumericFrame(d, FALSE))) {
+    } else if (.Internal(rportNumericFrame(d, FALSE))) {
+        classes <- rep.int("numeric", length(d))
+        names(classes) <- names(d)
+    } else if (drop.unused.levels) {
         d <- .drop_unused_frame_levels(d)
     }
-    attr(formula, "dataClasses") <- vapply(d, .MFclass, "")
+    attr(formula, "dataClasses") <- classes %||% vapply(d, .MFclass, "")
     attr(d, "terms") <- formula
     d
 }

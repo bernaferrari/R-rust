@@ -272,14 +272,18 @@ pub(in crate::primitives) fn cdqrls_native_adapter(
     if values.len() != 4 {
         return Err(EvalError::TypeError("Cdqrls expects 4 arguments").into());
     }
-    let check = scalar_logical_value(heap, values[3]);
+    // Both lm.fit and the lower-level .lm.fit need safe dimensions, even
+    // when the caller has already checked the R-level matrix contract.
     let Some((n, p)) = matrix_rows_cols(heap, interner, values[0]) else {
-        if check {
-            return Err(EvalError::TypeError("'x' is not a matrix").into());
-        }
         return Err(EvalError::TypeError("'x' is not a matrix").into());
     };
+    if n == 0 {
+        return Err(EvalError::TypeError("0 (non-NA) cases").into());
+    }
     let x = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    if n.checked_mul(p) != Some(x.len()) {
+        return Err(EvalError::TypeError("invalid matrix dimensions").into());
+    }
     let y = reals_of_value(heap, values[1]).map_err(RSignal::from)?;
     let ny = y.len() / n;
     if n * ny != y.len() {
@@ -299,6 +303,19 @@ pub(in crate::primitives) fn cdqrls_native_adapter(
         .ok()
         .and_then(|items| items.first().copied())
         .unwrap_or(f64::NAN);
+    // A wide design and multiple responses can produce a coefficient
+    // matrix much larger than either input. Account for QR, both response
+    // copies, coefficients, qraux, work and the integer pivot vector.
+    let doubles = x
+        .len()
+        .saturating_add(y.len().saturating_mul(2))
+        .saturating_add(p.saturating_mul(ny))
+        .saturating_add(p.saturating_mul(3));
+    let bytes = doubles
+        .saturating_mul(size_of::<f64>())
+        .saturating_add(p.saturating_mul(size_of::<i32>()));
+    heap.check_allocation(bytes, 1)?;
+    heap.check_numerical_limits()?;
     let fit = r_stats::qr::cdqrls_data(&x, n, p, &y, ny, tol);
 
     let qr = heap.alloc(RObject::Real(fit.qr));
