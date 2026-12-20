@@ -39,3 +39,40 @@ fn axis_retains_tick_and_axis_line_widths_dashes_and_label_style() {
     }
     assert!(ops.iter().any(|op|matches!(op,DrawOperation::Text{text,params,..} if text=="quarter" && params.font_size==18. && params.text_color==Color::BLUE && params.font_face==FontFace::Italic && params.text_angle==90.)));
 }
+
+#[test]
+fn reversed_log_axis_keeps_label_permutation_and_skips_missing_and_overlapping_text() {
+    let mut session = Session::new();
+    session.eval_script(r#"
+        plot.new()
+        plot.window(xlim=c(100,1),ylim=c(0,4),log="x")
+        ticks <- axis(1,at=c(100,10,1,5,NaN),labels=c("hundred",NA,"one","five","nan"),padj=c(.1,.5))
+        stopifnot(identical(ticks,c(1,5,10,100,NaN)))
+        axis(3,at=c(1,1.01,1.02,5,50),las=2,outer=TRUE,tcl=-.4,mgp=c(3,1,.5))
+    "#).unwrap();
+    let labels: Vec<_> = session
+        .heap
+        .graphics
+        .scene()
+        .operations()
+        .iter()
+        .filter_map(|op| {
+            if let DrawOperation::Text {
+                text,
+                position,
+                params,
+            } = op
+            {
+                Some((text.as_str(), position.x, params.text_angle))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let text: Vec<_> = labels.iter().map(|entry| entry.0).collect();
+    assert_eq!(text, ["hundred", "five", "one", "50.00", "5.00", "1.02"]);
+    for (line, angle) in labels.chunks_exact(3).zip([0., 90.]) {
+        assert!(line.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert!(line.iter().all(|entry| entry.2 == angle));
+    }
+}

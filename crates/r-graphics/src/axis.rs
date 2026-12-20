@@ -4,6 +4,10 @@
 //! xaxt/yaxt, xpd), tick/label clipping through GetAxisLimits, the
 //! gap.axis overlap rule, and the sorted `at` return value.
 
+mod drawing;
+mod options;
+use options::{AxisOptions, Labels};
+
 use crate::par::dots_value;
 use crate::par_specify::{length_check, par_error, warn};
 use r_core::prim::vector_length;
@@ -291,617 +295,161 @@ pub fn axis_primitive(
     if !heap.graphics.frame_started() {
         return Err(EvalError::TypeError("plot.new has not been called yet").into());
     }
-    let side_value = slots[0]
-        .ok_or_else(|| condition("argument \"side\" is missing, with no default".to_string()))?;
-    let side = as_integer(heap, interner, side_value);
-    if !(1..=4).contains(&side) {
-        return Err(condition(format!(
-            "invalid axis number {}",
-            if side == NA_INTEGER {
-                "NA".to_string()
-            } else {
-                side.to_string()
-            }
-        )));
+
+    for (_, value) in &dots {
+        roots.protect(*value);
     }
-    let x_axis = side == 1 || side == 3;
-    // labels
-    let mut dolabels = true;
-    let mut lab: Option<Vec<Option<String>>> = None;
-    match slots[2] {
-        None => {}
-        Some(value) => match heap.object(value) {
-            Some(RObject::Logical(v)) if !v.is_empty() => {
-                if v[0] == 0 || v[0] == NA_INTEGER {
-                    dolabels = false;
-                }
-            }
-            _ => lab = Some(label_strings(heap, interner, value)?),
-        },
-    }
-    let flag = |slot: Option<ValueId>, default: bool| -> bool {
-        match slot.and_then(|v| heap.object(v)) {
-            Some(RObject::Logical(v) | RObject::Integer(v)) if !v.is_empty() => {
-                if v[0] == NA_INTEGER {
-                    default
-                } else {
-                    v[0] != 0
-                }
-            }
-            Some(RObject::Real(v)) if !v.is_empty() => {
-                if v[0].is_nan() {
-                    default
-                } else {
-                    v[0] != 0.0
-                }
-            }
-            _ => default,
-        }
-    };
-    let doticks = flag(slots[3], true);
-    let outer = flag(slots[6], false);
-    let real_slot = |heap: &mut Heap, interner: &SymbolInterner, slot: Option<ValueId>| {
-        slot.map(|v| axis_real(heap, interner, v))
-            .unwrap_or(f64::NAN)
-    };
-    let mut line = real_slot(heap, interner, slots[4]);
-    let mut pos = real_slot(heap, interner, slots[5]);
-    let font = match slots[7] {
-        Some(v) if vector_length(heap, v).unwrap_or(0) > 0 => {
-            if !matches!(
-                heap.object(v),
-                Some(
-                    RObject::Real(_)
-                        | RObject::Logical(_)
-                        | RObject::Integer(_)
-                        | RObject::Altrep(_)
-                )
-            ) {
-                return Err(EvalError::TypeError("invalid font specification").into());
-            }
-            let n = as_integer(heap, interner, v);
-            if (1..=5).contains(&n) { n } else { NA_INTEGER }
-        }
-        _ => NA_INTEGER,
-    };
-    let lty = match slots[8] {
-        Some(v) if vector_length(heap, v) == Some(0) || v == ValueId::NIL => "blank".to_owned(),
-        Some(v) => lty_name(heap, interner, v)?,
-        None => "solid".to_string(),
-    };
-    let lwd = axis_width(heap, interner, slots[9]);
-    let lwd_ticks = axis_width(heap, interner, slots[10].or(slots[9]));
-    // R wrapper: col defaults to an inline fg before the C code.
-    let col_value = slots[11]
-        .filter(|v| *v != ValueId::NIL)
-        .or_else(|| dots_value(&dots, "fg"));
-    let fg_name = par_text(heap, "fg", "black");
-    let col = match col_value {
-        Some(v) => rgbpar_name(heap, interner, v, "col")?,
-        None => fg_name,
-    };
-    let col_ticks = match slots[12].filter(|v| *v != ValueId::NIL) {
-        Some(v) => rgbpar_name(heap, interner, v, "col.ticks")?,
-        None => col.clone(),
-    };
-    if let Some(v) = slots[13]
-        && r_core::prim::vector_length(heap, v).unwrap_or(0) != 1
-    {
-        return Err(condition("'hadj' must be of length one".to_string()));
-    }
-    let hadj = real_slot(heap, interner, slots[13]);
-    let padj: Vec<f64> = match slots[14] {
-        Some(v) => {
-            warn_character_numbers(heap, interner, v);
-            heap.check_allocation(vector_length(heap, v).unwrap_or(0), size_of::<f64>())?;
-            crate::par_specify::reals(heap, interner, v)
-        }
-        None => vec![f64::NAN],
-    };
-    if padj.is_empty() {
-        return Err(condition("zero-length 'padj' specified".to_string()));
-    }
-    if let Some(v) = slots[15]
-        && r_core::prim::vector_length(heap, v).unwrap_or(0) != 1
-    {
-        return Err(condition("'gap.axis' must be of length one".to_string()));
-    }
-    let mut gap = real_slot(heap, interner, slots[15]);
-    // ProcessInlinePars in call order. A bad inline value is an error even
-    // when the labels are hidden or the option applies to the other axis.
-    let mut las = par_int(heap, "las", 0);
-    let cexbase = par_real(heap, "cex", 1.);
-    let mut cex_axis = par_real(heap, "cex.axis", 1.);
-    let mut font_axis = par_int(heap, "font.axis", 1);
-    let mut col_axis = par_text(heap, "col.axis", "black");
-    let mut mgp = par_reals(heap, "mgp");
-    if mgp.len() != 3 {
-        mgp = vec![3., 1., 0.];
-    }
-    let mut tck = par_real(heap, "tck", f64::NAN);
-    let mut tcl = par_real(heap, "tcl", -0.5);
-    let axt_name = if x_axis { "xaxt" } else { "yaxt" };
-    let mut axt = par_text(heap, axt_name, "s");
-    let mut xpd = par_int(heap, "xpd", 0);
-    for (tag, value) in &dots {
-        let value = *value;
-        let Some(name) = tag.as_deref() else {
-            continue;
-        };
-        match name {
-            "las" | "font.axis" | "font.main" | "font.sub" | "font.lab" | "xpd" => {
-                length_check(heap, name, value, 1)?;
-                let v = axis_real(heap, interner, value);
-                if !v.is_nan() && v.abs() >= 2147483648. {
-                    warn(heap, "NAs introduced by coercion to integer range".into());
-                }
-                let n = if v.is_finite() && v.abs() < 2147483648. {
-                    v as i32
-                } else {
-                    NA_INTEGER
-                };
-                match name {
-                    "las" if (0..=3).contains(&n) => las = n,
-                    "las" => return Err(par_error(name)),
-                    "xpd" => xpd = n,
-                    _ if n <= 0 => return Err(par_error(name)),
-                    "font.axis" => font_axis = n,
-                    _ => {}
-                }
-            }
-            "adj" | "cex" | "cex.axis" | "cex.main" | "cex.lab" | "cex.sub" | "tck" | "tcl" => {
-                if name != "cex" {
-                    length_check(heap, name, value, 1)?;
-                }
-                let n = axis_real(heap, interner, value);
-                match name {
-                    "tck" => {
-                        tck = n;
-                        if n.is_finite() {
-                            tcl = f64::NAN;
-                        } else if !tcl.is_finite() {
-                            tcl = -0.5;
-                        }
-                    }
-                    "tcl" => {
-                        tcl = n;
-                        if n.is_finite() {
-                            tck = f64::NAN;
-                        } else if !tck.is_finite() {
-                            tck = -0.01;
-                        }
-                    }
-                    "adj" if (0.0..=1.0).contains(&n) => {}
-                    "adj" => return Err(par_error(name)),
-                    _ if !n.is_finite() || n <= 0. => return Err(par_error(name)),
-                    "cex.axis" => cex_axis = n,
-                    _ => {}
-                }
-            }
-            "col.axis" | "col.lab" | "col.main" | "col.sub" | "fg" => {
-                length_check(heap, name, value, 1)?;
-                let color = rgbpar_name(heap, interner, value, name)?;
-                if name == "col.axis" {
-                    col_axis = color;
-                }
-            }
-            "mgp" => {
-                warn_character_numbers(heap, interner, value);
-                length_check(heap, name, value, 3)?;
-                mgp = crate::par_specify::reals(heap, interner, value);
-                if mgp.len() != 3 || mgp.iter().any(|v| !v.is_finite()) {
-                    return Err(par_error(name));
-                }
-                if mgp[0] * mgp[1] < 0. || mgp[0] * mgp[2] < 0. {
-                    warn(heap, "`mgp[1:3]' are of differing sign".into());
-                }
-            }
-            "xaxt" | "yaxt" => {
-                let setting = crate::par_specify::axis_char(
-                    heap,
-                    interner,
-                    value,
-                    name,
-                    &['s', 'l', 't', 'n'],
-                )?;
-                if name == axt_name
-                    && let ParValue::String(style) = setting
-                {
-                    axt = style;
-                }
-            }
-            _ if crate::par_specify::par_code(name) == -1 => {
-                warn(heap, format!("\"{name}\" is not a graphical parameter"))
-            }
-            _ => {}
-        }
-    }
-    let xpd = if xpd == NA_INTEGER {
-        2
-    } else {
-        i32::from(xpd != 0)
-    };
-    let perpendicular = if x_axis {
-        las == 2 || las == 3
-    } else {
-        las == 1 || las == 2
-    };
-    if gap.is_nan() {
-        gap = if perpendicular { 0.25 } else { 1.0 };
-    } else if !gap.is_finite() {
-        return Err(condition(
-            "'gap.axis' must be NA or a finite number".to_string(),
-        ));
-    }
-    // par values
-    let axp: Vec<f64> = par_reals(heap, if x_axis { "xaxp" } else { "yaxp" });
-    let usr_pres = par_reals(heap, "usr");
-    let logflag = heap
-        .graphics
-        .logical_override(if x_axis { "xlog" } else { "ylog" });
-    let (u0, u1) = if x_axis {
-        (usr_pres[0], usr_pres[1])
-    } else {
-        (usr_pres[2], usr_pres[3])
-    };
-    // dpptr->usr is in data units: 10^logusr on log axes.
-    let usr = if logflag {
-        [10f64.powf(u0), 10f64.powf(u1)]
-    } else {
-        [u0, u1]
-    };
-    let lab_par = par_reals(heap, "lab");
-    let nint = if x_axis {
-        lab_par.first().copied().unwrap_or(5.0)
-    } else {
-        lab_par.get(1).copied().unwrap_or(5.0)
-    } as i32;
-    let lineoff = if line.is_finite() {
-        0.0
-    } else {
-        line = mgp[2];
-        line
-    };
-    let lineoff = if pos.is_finite() {
-        0.0
-    } else {
-        pos = f64::NAN;
-        lineoff
-    };
-    let at_value = slots[1].filter(|v| *v != ValueId::NIL);
-    let create_at = at_value.is_none();
-    let mut at: Vec<f64> = match at_value {
-        None => {
-            let mut warnings = Vec::new();
-            let ticks = r_core::graphics::axis_scales::create_at_vector(
-                [axp[0], axp[1], axp[2]],
-                usr,
-                nint,
-                logflag,
-                &mut warnings,
-            )
-            .map_err(condition)?;
-            for message in warnings {
-                warn(heap, message);
-            }
-            ticks
-        }
-        Some(v) => match heap.object(v) {
-            Some(RObject::String(values)) => values
-                .iter()
-                .map(|s| {
-                    interner
-                        .string_text(*s)
-                        .trim()
-                        .parse::<f64>()
-                        .unwrap_or(f64::NAN)
-                })
-                .collect(),
-            _ => reals_of_value(heap, v)
-                .map_err(|_| condition("invalid type for axis labels".to_string()))?,
-        },
-    };
-    let mut labels: Vec<Option<String>> = Vec::new();
-    if dolabels {
-        labels = match lab {
-            Some(lab) if !lab.is_empty() => {
-                if create_at {
-                    return Err(condition("'labels' is supplied and not 'at'".to_string()));
-                }
-                lab
-            }
-            _ => labelformat_reals(&at).into_iter().map(Some).collect(),
-        };
-        if at.len() != labels.len() {
-            return Err(condition(format!(
-                "'at' and 'labels' lengths differ, {} != {}",
-                at.len(),
-                labels.len()
-            )));
-        }
-    }
-    // rsort_with_index: NaNs last, the label index carried along.
-    let mut order: Vec<usize> = (0..at.len()).collect();
-    order.sort_by(|&a, &b| {
-        let (x, y) = (at[a], at[b]);
-        match (x.is_nan(), y.is_nan()) {
-            (true, true) => std::cmp::Ordering::Equal,
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
-            _ => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-        }
-    });
-    at = order.iter().map(|&i| at[i]).collect();
-    let n_all = at.len();
-    let mut n = 0;
-    for (i, x) in at.iter().enumerate() {
-        if x.is_finite() {
-            n = i + 1;
-        }
-    }
-    if n_all > 0 && n == 0 {
-        return Err(condition("no locations are finite".to_string()));
-    }
+    let (options, labels) = AxisOptions::parse(heap, interner, &slots, &dots)?;
+    let scale = AxisScale::from_par(heap, options.horizontal());
+    let source = slots[1].filter(|v| *v != ValueId::NIL);
+    let ticks = Ticks::prepare(heap, interner, source, &scale, labels)?;
     heap.eval.visible = false;
-    if n == 0 || axt == "n" {
+    if ticks.positions.is_empty() || options.hidden {
         return Ok(ValueId::NIL);
     }
     heap.graphics.begin_drawing();
-    let result = heap.alloc(RObject::Real(at.clone()));
+    let operations = drawing::operations(heap, &options, &scale, &ticks)?;
+    let result = roots.protect(heap.alloc(RObject::Real(ticks.positions)));
     // coerceVector/duplicate keep the supplied at's attributes; the
     // in-place sort leaves them unpermuted.
-    if let Some(source) = at_value
+    if let Some(source) = source
         && let Some(attrib) = heap.get(source).map(|cell| cell.attrib)
         && attrib != ValueId::NIL
         && let Some(cell) = heap.get_mut(result)
     {
         cell.attrib = attrib;
     }
-    roots.protect(result);
-
-    // ---- drawing, in device (y-down raster) units ----
-    let regions = heap.graphics.layout.regions();
-    let plot = regions.plot;
-    let ps = par_real(heap, "ps", heap.graphics.device_pointsize());
-    let mex = par_real(heap, "mex", 1.0);
-    let line_h = mex * cexbase * 1.2 * heap.graphics.device_pointsize();
-    let pin = par_reals(heap, "pin");
-    let to_dev = |heap: &Heap, v: f64| -> f64 {
-        let (dx, dy) = if x_axis {
-            heap.graphics.user_to_device(v, 1.0)
-        } else {
-            heap.graphics.user_to_device(1.0, v)
-        };
-        if x_axis { f64::from(dx) } else { f64::from(dy) }
-    };
-    // Clip limits (getxlimits/getylimits) in user units.
-    let limits = match xpd {
-        0 => usr,
-        region => {
-            let rect = if region == 1 {
-                regions.figure
-            } else {
-                regions.device
-            };
-            let (lo_dev, hi_dev) = if x_axis {
-                (rect[0], rect[2])
-            } else {
-                (rect[3], rect[1])
-            };
-            let (p_lo, p_hi) = if x_axis {
-                (plot[0], plot[2])
-            } else {
-                (plot[3], plot[1])
-            };
-            let (l0, l1) = if logflag { (u0, u1) } else { (usr[0], usr[1]) };
-            let map = |d: f64| {
-                let v = l0 + (d - p_lo) / (p_hi - p_lo) * (l1 - l0);
-                if logflag { 10f64.powf(v) } else { v }
-            };
-            [map(lo_dev), map(hi_dev)]
-        }
-    };
-    let (low, high) = get_axis_limits(limits[0], limits[1], logflag);
-    let clamp = |v: f64| high.min(low.max(v));
-    let axis_low = to_dev(heap, clamp(at[0]));
-    let axis_high = to_dev(heap, clamp(at[n - 1]));
-    // Outward is +y (down) for side 1, -y for 3, -x for 2, +x for 4.
-    let outward = if side == 1 || side == 4 { 1.0 } else { -1.0 };
-    let edge = match side {
-        1 => {
-            if outer {
-                regions.inner[3]
-            } else {
-                plot[3]
-            }
-        }
-        3 => {
-            if outer {
-                regions.inner[1]
-            } else {
-                plot[1]
-            }
-        }
-        2 => {
-            if outer {
-                regions.inner[0]
-            } else {
-                plot[0]
-            }
-        }
-        _ => {
-            if outer {
-                regions.inner[2]
-            } else {
-                plot[2]
-            }
-        }
-    };
-    let axis_base = if pos.is_finite() {
-        if x_axis {
-            f64::from(heap.graphics.user_to_device(1.0, pos).1)
-        } else {
-            f64::from(heap.graphics.user_to_device(pos, 1.0).0)
-        }
-    } else {
-        edge + outward * line * line_h
-    };
-    // Tick offset, inward positive exactly as GNU's NFC tck_offset.
-    let tick_inward = if tck.is_finite() {
-        let plot_extent = if x_axis {
-            plot[3] - plot[1]
-        } else {
-            plot[2] - plot[0]
-        };
-        if tck > 0.5 {
-            tck * plot_extent
-        } else {
-            let xu = tck * pin.first().copied().unwrap_or(1.0);
-            let yu = tck * pin.get(1).copied().unwrap_or(1.0);
-            (if xu.abs() < yu.abs() { xu } else { yu }) * 72.0
-        }
-    } else {
-        tcl * line_h
-    };
-    let axis_tick = axis_base - outward * tick_inward;
-    let stroke_for = |heap: &Heap, color: &str, width: f64| {
-        crate::drawing::stroke_with_line_style(
-            heap,
-            color_of_name(color),
-            Some(width),
-            Some(lty.clone()),
-        )
-    };
-    let point = |along: f64, across: f64| -> (f32, f32) {
-        if x_axis {
-            (along as f32, across as f32)
-        } else {
-            (across as f32, along as f32)
-        }
-    };
-    let mut operations = Vec::new();
-    if doticks {
-        if lwd == f64::INFINITY || lwd_ticks == f64::INFINITY {
-            return Err(EvalError::TypeError("'lwd' must be non-negative and finite").into());
-        }
-        if lwd > 0.0 {
-            let (x0, y0) = point(axis_low, axis_base);
-            let (x1, y1) = point(axis_high, axis_base);
-            let stroke = stroke_for(heap, &col, lwd);
-            operations.push(DrawOperation::Path(Path {
-                commands: vec![PathCommand::MoveTo(x0, y0), PathCommand::LineTo(x1, y1)],
-                stroke,
-                anti_alias: true,
-                ..Default::default()
-            }));
-        }
-        if lwd_ticks > 0.0 {
-            let mut commands = Vec::new();
-            for &v in &at[..n] {
-                if low <= v && v <= high {
-                    let d = to_dev(heap, v);
-                    let (x0, y0) = point(d, axis_base);
-                    let (x1, y1) = point(d, axis_tick);
-                    commands.push(PathCommand::MoveTo(x0, y0));
-                    commands.push(PathCommand::LineTo(x1, y1));
-                }
-            }
-            if !commands.is_empty() {
-                let stroke = stroke_for(heap, &col_ticks, lwd_ticks);
-                operations.push(DrawOperation::Path(Path {
-                    commands,
-                    stroke,
-                    anti_alias: true,
-                    ..Default::default()
-                }));
-            }
-        }
-    }
-    if dolabels {
-        let font_used = if font == NA_INTEGER { font_axis } else { font };
-        let face = font_face(font_used);
-        let size = (ps * cexbase * cex_axis) as f32;
-        let book = r_graphics_engine::default_font_book();
-        let m_metrics = book.measure_text("m", size, face);
-        let gap_dev = gap
-            * if perpendicular {
-                f64::from(m_metrics.ascent + m_metrics.descent)
-            } else {
-                f64::from(m_metrics.width)
-            };
-        let adj = if hadj.is_finite() {
-            hadj
-        } else if perpendicular {
-            if side == 1 || side == 2 { 1.0 } else { 0.0 }
-        } else {
-            0.5
-        };
-        // Distance of the label line from the plot edge, in lines.
-        let base_lines = (axis_base - edge) * outward / line_h;
-        let axis_lab = base_lines + mgp[1] - lineoff;
-        let color = color_of_name(&col_axis);
-        let reversed = usr[0] > usr[1];
-        let indices: Vec<usize> = if reversed {
-            (0..n).rev().collect()
-        } else {
-            (0..n).collect()
-        };
-        let ylbias = par_real(heap, "ylbias", 0.2);
-        let mut tlast = f64::NEG_INFINITY;
-        for i in indices {
-            let v = at[i];
-            if !v.is_finite() || !(low < v && v < high) {
-                continue;
-            }
-            let Some(text) = labels.get(order[i]).cloned().flatten() else {
-                continue;
-            };
-            let padjval = compute_padj(padj[i % padj.len()], side, las);
-            let metrics = book.measure_text(&text, size, face);
-            let along = to_dev(heap, v);
-            let labw = if perpendicular {
-                f64::from(metrics.ascent + metrics.descent)
-            } else {
-                f64::from(metrics.width)
-            };
-            // Overlap test along increasing device coordinate.
-            let temp = if x_axis { along } else { -along };
-            let tnew = temp - 0.5 * labw;
-            if tnew - tlast < gap_dev {
-                continue;
-            }
-            tlast = temp + 0.5 * labw;
-            let height = f64::from(metrics.ascent);
-            // GMtext: the label's baseline sits on margin line
-            // axis_lab + ylbias, padj moving it along the text's up axis.
-            let across = edge + outward * (axis_lab + ylbias) * line_h;
-            let shift = padjval * height;
-            let (angle, position) = match (x_axis, perpendicular) {
-                (true, false) => (0.0, point(along, across + shift)),
-                (true, true) => (90.0, point(along + shift, across)),
-                (false, false) => (90.0, point(along, across + shift)),
-                (false, true) => (0.0, point(along + shift, across)),
-            };
-            let anchor = TextAnchor::Adjust(adj as f32);
-            operations.push(DrawOperation::Text {
-                text,
-                position: Point {
-                    x: position.0,
-                    y: position.1,
-                },
-                params: PlotParameters {
-                    font_face: face,
-                    font_size: size,
-                    text_color: color,
-                    dpi: 72.0,
-                    text_anchor: anchor,
-                    text_angle: angle,
-                    ..Default::default()
-                },
-            });
-        }
-    }
     crate::draw_in_margins(heap, operations);
     heap.eval.visible = false;
     Ok(result)
+}
+
+/// On log axes par("usr") stores exponents, but tick positions and
+/// clipping limits are in the original data units.
+struct AxisScale {
+    horizontal: bool,
+    log: bool,
+    limits: [f64; 2],
+    data: [f64; 2],
+}
+
+impl AxisScale {
+    fn from_par(heap: &Heap, horizontal: bool) -> Self {
+        let usr = par_reals(heap, "usr");
+        let limits = if horizontal {
+            [usr[0], usr[1]]
+        } else {
+            [usr[2], usr[3]]
+        };
+        let log = heap
+            .graphics
+            .logical_override(if horizontal { "xlog" } else { "ylog" });
+        let data = if log {
+            limits.map(|v| 10f64.powf(v))
+        } else {
+            limits
+        };
+        Self {
+            horizontal,
+            log,
+            limits,
+            data,
+        }
+    }
+
+    fn default_ticks(&self, heap: &mut Heap) -> Result<Vec<f64>, RSignal> {
+        let axp = par_reals(heap, if self.horizontal { "xaxp" } else { "yaxp" });
+        let lab = par_reals(heap, "lab");
+        let nint = lab
+            .get(usize::from(!self.horizontal))
+            .copied()
+            .unwrap_or(5.) as i32;
+        let mut warnings = Vec::new();
+        let ticks = r_core::graphics::axis_scales::create_at_vector(
+            [axp[0], axp[1], axp[2]],
+            self.data,
+            nint,
+            self.log,
+            &mut warnings,
+        )
+        .map_err(condition)?;
+        for message in warnings {
+            warn(heap, message);
+        }
+
+        Ok(ticks)
+    }
+}
+
+struct Ticks {
+    positions: Vec<f64>,
+    labels: Vec<Option<String>>,
+}
+
+impl Ticks {
+    fn prepare(
+        heap: &mut Heap,
+        interner: &SymbolInterner,
+        source: Option<ValueId>,
+        scale: &AxisScale,
+        labels: Option<Labels>,
+    ) -> Result<Self, RSignal> {
+        let at = match source {
+            None => scale.default_ticks(heap)?,
+            Some(v) => match heap.object(v) {
+                Some(RObject::String(values)) => values
+                    .iter()
+                    .map(|s| {
+                        interner
+                            .string_text(*s)
+                            .trim()
+                            .parse::<f64>()
+                            .unwrap_or(f64::NAN)
+                    })
+                    .collect(),
+                _ => reals_of_value(heap, v)
+                    .map_err(|_| condition("invalid type for axis labels".to_string()))?,
+            },
+        };
+
+        let labels = match labels {
+            None => Vec::new(),
+            Some(Labels::Automatic) => labelformat_reals(&at).into_iter().map(Some).collect(),
+            Some(Labels::Explicit(_)) if source.is_none() => {
+                return Err(condition("'labels' is supplied and not 'at'".to_string()));
+            }
+            Some(Labels::Explicit(lab)) if lab.len() != at.len() => {
+                return Err(condition(format!(
+                    "'at' and 'labels' lengths differ, {} != {}",
+                    at.len(),
+                    lab.len()
+                )));
+            }
+            Some(Labels::Explicit(lab)) => lab,
+        };
+        Self::sorted(at, labels)
+    }
+
+    fn sorted(at: Vec<f64>, mut labels: Vec<Option<String>>) -> Result<Self, RSignal> {
+        if !at.is_empty() && !at.iter().any(|v| v.is_finite()) {
+            return Err(condition("no locations are finite".to_string()));
+        }
+        // rsort_with_index: NaNs last, the label index carried along.
+        let mut order: Vec<usize> = (0..at.len()).collect();
+        order.sort_by(|&a, &b| {
+            let (x, y) = (at[a], at[b]);
+            match (x.is_nan(), y.is_nan()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                _ => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+            }
+        });
+
+        let positions = order.iter().map(|&i| at[i]).collect();
+        if !labels.is_empty() {
+            labels = order.into_iter().map(|i| labels[i].take()).collect();
+        }
+        Ok(Self { positions, labels })
+    }
 }
