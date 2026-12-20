@@ -235,7 +235,7 @@ pub(super) fn sortable(heap: &Heap, x: ValueId) -> bool {
 // The missing-value bucket is independent of direction. Flipping the sign
 // bit for positive doubles and all bits for negative doubles gives unsigned
 // keys in numeric order, with space at both ends for missing values.
-fn numeric_order(
+pub(super) fn numeric_order(
     heap: &Heap,
     x: ValueId,
     decreasing: bool,

@@ -249,7 +249,7 @@ pub fn subset_impl(
         && (slot.attrib == ValueId::NIL
             || (matches!(get_attrib(heap, interner, source, "names").and_then(|names| heap.object(names)),
                   Some(RObject::String(names)) if names.len() == mask.len())
-                && r_core::attrib::attrib_names(heap, interner, source).len() == 1))
+                && r_core::attrib::has_attribute_count(heap, source, 1)))
     {
         heap.check_allocation(v.len(), size_of::<f64>())?;
         let selected = heap.alloc(RObject::Real(v.clone()));

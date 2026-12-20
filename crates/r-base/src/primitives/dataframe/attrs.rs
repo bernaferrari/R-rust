@@ -1,6 +1,7 @@
 use super::*;
 
-/// Select rows once for all columns of an ordinary data frame. Leave
+/// Apply a logical mask or increasing integer row indices once across
+/// all columns of an ordinary data frame. Leave
 /// recycling, missing rows, explicit labels, subclasses and column methods
 /// to [.data.frame. This path is only for calls that keep the frame shape.
 pub(in crate::primitives) fn filter_rows(
@@ -12,28 +13,32 @@ pub(in crate::primitives) fn filter_rows(
     let roots = heap.eval.eval_roots.frame();
     let values = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
     let (frame, mask) = (values[0], values[1]);
-    let (Some(RObject::List(cols)), Some(RObject::Logical(flags))) =
-        (heap.object(frame), heap.object(mask))
-    else {
+    let Some(RObject::List(cols)) = heap.object(frame) else {
         return Ok(ValueId::NIL);
     };
-    let n = flags.len();
     let attr = |name| get_attrib(heap, interner, frame, name);
     let (Some(class), Some(names), Some(rows)) = (attr("class"), attr("names"), attr("row.names"))
     else {
         return Ok(ValueId::NIL);
     };
-    if n == 0
-        || n > i32::MAX as usize
-        || cols.is_empty()
+    let Some(RObject::Integer(row_names)) = heap.object(rows) else {
+        return Ok(ValueId::NIL);
+    };
+    let &[r_core::object::NA_INTEGER, count] = row_names.as_slice() else {
+        return Ok(ValueId::NIL);
+    };
+    if count >= 0 || count == i32::MIN {
+        return Ok(ValueId::NIL);
+    }
+    let n = (-count) as usize;
+    if cols.is_empty()
         || heap.get(frame).is_some_and(|s| s.flags.s4)
         || heap
             .get(mask)
             .is_some_and(|s| s.attrib != ValueId::NIL || s.flags.s4)
         || !matches!(heap.object(class),Some(RObject::String(v)) if v.len()==1 && interner.string_text(v[0])=="data.frame")
         || !matches!(heap.object(names), Some(RObject::String(v)) if v.len()==cols.len())
-        || !matches!(heap.object(rows),Some(RObject::Integer(v)) if v.as_slice()==[r_core::object::NA_INTEGER,-(n as i32)])
-        || r_core::attrib::attrib_names(heap, interner, frame).len() != 3
+        || !r_core::attrib::has_attribute_count(heap, frame, 3)
         || !cols.iter().all(|&id| {
             heap.get(id).is_some_and(|s| {
                 !s.flags.s4
@@ -54,27 +59,69 @@ pub(in crate::primitives) fn filter_rows(
     {
         return Ok(ValueId::NIL);
     }
-    let mut kept = 0usize;
-    for (i, &flag) in flags.iter().enumerate() {
-        if i.is_multiple_of(4096) {
-            heap.check_numerical_limits()?;
+    // Strictly increasing positive indices preserve unique integer row
+    // labels. Duplicates, negatives and missing rows need R's name repair.
+    let kept = match heap.object(mask) {
+        Some(RObject::Logical(flags)) if flags.len() == n => {
+            let mut kept = 0;
+            for (i, &flag) in flags.iter().enumerate() {
+                if i.is_multiple_of(4096) {
+                    heap.check_numerical_limits()?;
+                }
+                match flag {
+                    1 => kept += 1,
+                    0 => (),
+                    _ => return Ok(ValueId::NIL),
+                }
+            }
+            kept
         }
-        match flag {
-            1 => kept += 1,
-            0 => (),
-            _ => return Ok(ValueId::NIL),
+        Some(RObject::Integer(indices)) if indices.len() <= n => {
+            let mut prev = 0;
+            for (i, &v) in indices.iter().enumerate() {
+                if i.is_multiple_of(4096) {
+                    heap.check_numerical_limits()?;
+                }
+                if v <= prev || v as usize > n {
+                    return Ok(ValueId::NIL);
+                }
+                prev = v;
+            }
+            indices.len()
         }
-    }
+        Some(RObject::Altrep(provider))
+            if provider.compact_integer_sequence().is_some_and(|seq| {
+                seq.increment() == 1
+                    && seq
+                        .bounds()
+                        .is_some_and(|(lo, hi)| lo > 0 && hi as usize <= n)
+            }) =>
+        {
+            provider.len()
+        }
+        _ => return Ok(ValueId::NIL),
+    };
     let columns = cols.clone();
     let workspace = heap.reserve_workspace(kept.saturating_mul(size_of::<usize>()))?;
     let mut positions = Vec::with_capacity(kept);
-    if let Some(RObject::Logical(flags)) = heap.object(mask) {
-        positions.extend(
+    match heap.object(mask) {
+        Some(RObject::Logical(flags)) => positions.extend(
             flags
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &keep)| (keep == 1).then_some(i)),
-        );
+        ),
+        Some(RObject::Integer(indices)) => {
+            positions.extend(indices.iter().map(|&i| i as usize - 1))
+        }
+        Some(RObject::Altrep(provider)) => {
+            let Some(seq) = provider.compact_integer_sequence() else {
+                return Ok(ValueId::NIL);
+            };
+            let start = seq.first() as usize - 1;
+            positions.extend(start..start + kept);
+        }
+        _ => return Ok(ValueId::NIL),
     }
     let mut filtered = Vec::with_capacity(columns.len());
     for col in columns {
@@ -90,10 +137,11 @@ pub(in crate::primitives) fn filter_rows(
         )?;
         filtered.push(roots.protect(extract_elements(heap, interner, col, &positions)?));
     }
-    // Selecting all rows by logical index produces *explicit* 1:n labels.
+    // As in attr(x, "row.names") <- rows, compact explicit 1:k labels
+    // only for k > 2. Increasing positions make the last item sufficient.
     heap.check_allocation(kept, size_of::<i32>())?;
-    let labels = if kept == n {
-        vec![r_core::object::NA_INTEGER, n as i32]
+    let labels = if kept > 2 && positions[kept - 1] == kept - 1 {
+        vec![r_core::object::NA_INTEGER, kept as i32]
     } else {
         positions.iter().map(|&i| i as i32 + 1).collect()
     };

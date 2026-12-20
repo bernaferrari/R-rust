@@ -2,8 +2,8 @@
 
 use super::super::*;
 use super::keys::{
-    StringOrder, atomic_compare_elements, atomic_is_missing, comparison_error, sortable,
-    stable_multi_order, unsupported_comparison,
+    StringOrder, atomic_compare_elements, atomic_is_missing, comparison_error, numeric_order,
+    sortable, stable_multi_order, unsupported_comparison,
 };
 
 /// GNU's order(na.last, decreasing, ...) internal entry: positional flags
@@ -273,14 +273,30 @@ pub fn rank_internal_primitive(
             );
         }
     }
-    let mut order: Vec<usize> = (0..len).collect();
-    if !object {
-        order.sort_by(|&a, &b| {
-            atomic_compare_elements(heap, interner, x, a, b)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.cmp(&b))
-        });
-    }
+    // rank() removes missing values before calling .Internal. Reuse the
+    // stable numeric order only for complete slices. Direct internal calls
+    // can supply a prefix or missing values with different ordering rules.
+    let dense = !object
+        && match heap.object(x) {
+            Some(RObject::Real(v)) => v.len() == len && !v.iter().any(|x| x.is_nan()),
+            Some(RObject::Integer(v) | RObject::Logical(v)) => {
+                v.len() == len && !v.contains(&r_core::object::NA_INTEGER)
+            }
+            _ => false,
+        };
+    let mut order = if dense && let Some(indices) = numeric_order(heap, x, false, Some(true)) {
+        indices
+    } else {
+        let mut order: Vec<_> = (0..len).collect();
+        if !object {
+            order.sort_by(|&a, &b| {
+                atomic_compare_elements(heap, interner, x, a, b)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.cmp(&b))
+            });
+        }
+        order
+    };
     let mut compare = |i: usize, j: usize| -> Result<std::cmp::Ordering, RSignal> {
         if !object {
             return Ok(atomic_compare_elements(heap, interner, x, i, j)
@@ -316,15 +332,15 @@ pub fn rank_internal_primitive(
         rank_object_order(&mut order, &mut compare)?;
     }
     let average = ties == "average";
-    let mut ranks_real = vec![0.0; len];
-    let mut ranks_int = vec![0i32; len];
+    let mut ranks_real = vec![0.0; if average { len } else { 0 }];
+    let mut ranks_int = vec![0i32; if average { 0 } else { len }];
     let mut cursor = 0usize;
     while cursor < order.len() {
         let mut end = cursor + 1;
         while end < order.len() && compare(order[end - 1], order[end])?.is_eq() {
             end += 1;
         }
-        for &idx in order.iter().take(end).skip(cursor) {
+        for &idx in &order[cursor..end] {
             if average {
                 ranks_real[idx] = (cursor + end + 1) as f64 / 2.0;
             } else if ties == "min" {

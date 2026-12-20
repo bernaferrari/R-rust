@@ -61,6 +61,22 @@ pub fn s4_all_slots(heap: &Heap, class: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Check the size of the attribute chain without expanding the names
+/// vector. Used after looking up every attribute a fast path can preserve.
+pub fn has_attribute_count(heap: &Heap, value: ValueId, count: usize) -> bool {
+    let Some(slot) = heap.get(value) else {
+        return false;
+    };
+    let mut cursor = slot.attrib;
+    for _ in 0..count {
+        let Some(RObject::Pairlist { cdr, .. }) = heap.object(cursor) else {
+            return false;
+        };
+        cursor = *cdr;
+    }
+    cursor == ValueId::NIL
+}
+
 /// The names attribute as plain strings — slot ordering for the S4
 /// deparser exactly as the attribute carries it.
 pub fn attrib_names(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {

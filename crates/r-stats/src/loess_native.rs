@@ -48,17 +48,17 @@ pub fn check_workspace(
         .map_err(|_| EvalError::TypeError("LOESS workspace limit exceeded"))
 }
 
-fn expand(values: &[f64], n: usize) -> Vec<f64> {
+fn expand(values: &[f64], n: usize) -> std::borrow::Cow<'_, [f64]> {
     if values.len() == n {
-        values.to_vec()
+        std::borrow::Cow::Borrowed(values)
     } else if values.len() == 1 {
-        vec![values[0]; n]
+        vec![values[0]; n].into()
     } else {
         let mut out = vec![0.0; n];
         for i in 0..n {
             out[i] = values.get(i).copied().unwrap_or(1.0);
         }
-        out
+        out.into()
     }
 }
 
@@ -146,8 +146,6 @@ pub fn raw(
     surf_stat: &str,
     setlf: bool,
 ) -> RawOutput {
-    let weights = expand(weights_in, n);
-    let robust = expand(robust_in, n);
     let interpolate = surf_stat.starts_with("interpolate/");
     let statistics = surf_stat.rsplit('/').next().unwrap_or("");
     let mut out = RawOutput {
@@ -163,23 +161,28 @@ pub fn raw(
         delta2: None,
     };
     let tau = coefficient_count(d, degree);
-    if interpolate {
-        let rw = if statistics == "none" {
-            robust
+    // Only fits without statistics use robustness weights.
+    let rw = expand(
+        if statistics == "none" {
+            robust_in
         } else {
-            weights
-        };
+            weights_in
+        },
+        n,
+    );
+    if interpolate {
         let work = match statistics {
             "exact" => loessf::FitWork::Exact,
             "1.approx" => loessf::FitWork::Diagonal,
             _ => loessf::FitWork::Surface,
         };
         let state = loessf::interpolate(x, (n, d), y, &rw, (span, degree, cell), work);
-        out.fitted = Some(state.fitted.clone());
+        let (parameter, a, xi, vert, vval) = prune(&state, span, degree, setlf);
+        out.fitted = Some(state.fitted);
         match statistics {
             "1.approx" => {
-                out.diagonal = Some(state.diagonal.clone());
                 let trl: f64 = state.diagonal.iter().sum();
+                out.diagonal = Some(state.diagonal);
                 let (d1, d2) = loessf::lowesa(trl, n, d, tau, 0);
                 out.trl = Some(trl);
                 out.delta1 = Some(d1);
@@ -193,14 +196,13 @@ pub fn raw(
                 out.delta2 = Some(d2);
             }
             "exact" => {
-                out.diagonal = Some(state.diagonal.clone());
+                out.diagonal = Some(state.diagonal);
                 out.trl = Some(state.trl);
                 out.delta1 = Some(state.delta1);
                 out.delta2 = Some(state.delta2);
             }
             _ => {}
         }
-        let (parameter, a, xi, vert, vval) = prune(&state, span, degree, setlf);
         out.parameter = Some(parameter);
         out.a = Some(a);
         out.xi = Some(xi);
@@ -209,14 +211,7 @@ pub fn raw(
         return out;
     }
 
-    // Direct surfaces evaluate at the data order itself. statistics=none uses
-    // the robustness-weight vector; statistics paths use case weights exactly
-    // as loess_raw dispatches them.
-    let rw = if statistics == "none" {
-        robust
-    } else {
-        weights
-    };
+    // Direct surfaces evaluate at the data order itself.
     let queries: Vec<Vec<f64>> = (0..n)
         .map(|i| (1..=d).map(|j| x[i + (j - 1) * n]).collect())
         .collect();

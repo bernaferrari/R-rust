@@ -909,40 +909,38 @@ pub fn aperm_impl(
         return Err(EvalError::TypeError("aperm dimension mismatch").into());
     }
     let out_dims: Vec<usize> = perm.iter().map(|p| dims[p - 1]).collect();
-    let total: usize = dims.iter().product();
-    // Input strides column-major.
-    let mut in_strides = vec![1usize; n];
-    for k in 1..n {
-        in_strides[k] = in_strides[k - 1] * dims[k - 1];
+    // Walk in output order. Each axis advances by its original
+    // column-major stride and wraps independently, so no per-element
+    // coordinate vectors or full-size index map are needed.
+    let mut total = 1usize;
+    let mut strides = Vec::with_capacity(n);
+    for &extent in dims {
+        strides.push(total);
+        total = total
+            .checked_mul(extent)
+            .ok_or(EvalError::TypeError("aperm dimension overflow"))?;
     }
-    let mut out_strides = vec![1usize; n];
-    for k in 1..n {
-        out_strides[k] = out_strides[k - 1] * out_dims[k - 1];
-    }
-    // Walk output linear positions column-major, mapping each back to the
-    // input linear index through the permutation.
-    let mut mapping = vec![0usize; total];
-    #[allow(clippy::needless_range_loop)] // multi-array coordinate arithmetic is the algorithm
-    for linear in 0..total {
-        let mut rem = linear;
-        let mut in_index = 0usize;
-        let mut out_coord = vec![0usize; n];
-        for k in 0..n {
-            out_coord[k] = rem % out_dims[k];
-            rem /= out_dims[k];
+    let mut axes: Vec<_> = perm
+        .iter()
+        .map(|&axis| (0usize, dims[axis - 1], strides[axis - 1]))
+        .collect();
+    let mut offset = 0usize;
+    let indices = (0..total).map(|_| {
+        let here = offset;
+        for (coord, extent, stride) in &mut axes {
+            if *coord + 1 < *extent {
+                *coord += 1;
+                offset += *stride;
+                break;
+            }
+            offset -= *coord * *stride;
+            *coord = 0;
         }
-        let mut in_coord = vec![0usize; n];
-        for m in 0..n {
-            in_coord[perm[m] - 1] = out_coord[m];
-        }
-        for k in 0..n {
-            in_index += in_coord[k] * in_strides[k];
-        }
-        mapping[linear] = in_index;
-    }
+        here
+    });
     macro_rules! permute {
         ($v:expr, $variant:ident) => {{
-            let out: Vec<_> = mapping.iter().filter_map(|i| $v.get(*i).copied()).collect();
+            let out = indices.filter_map(|i| $v.get(i).copied()).collect();
             heap.alloc(RObject::$variant(out))
         }};
     }

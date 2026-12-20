@@ -878,11 +878,11 @@ pub(crate) fn interpolate(
         _ => ((d + 2) * (d + 1)) / 2,
     };
     // x in column-major n×d for the worker functions.
-    let xcm: Vec<f64> = xcm_input[..n * d].to_vec();
+    let xcm = &xcm_input[..n * d];
     let mut tess = Tess::new(d, n);
     // ehg126 bounding box exactly.
     let nvmax = tess.nvmax;
-    ehg126(d, n, vc, &xcm, &mut tess.v, nvmax);
+    ehg126(d, n, vc, xcm, &mut tess.v, nvmax);
     tess.nv = vc;
     // Initial cell: corners are vertices 1..vc exactly as ehg131 arranges.
     for j in 1..=vc {
@@ -898,7 +898,7 @@ pub(crate) fn interpolate(
     // already-multiplied span×cell control in wv(2). This is deliberately
     // not floor(n×cell): the span factor is part of GNU's leaf threshold.
     let ntol = ifloor(n as f64 * span * cell).max(1);
-    ehg124(&mut tess, &xcm, &mut pi, ntol, fd);
+    ehg124(&mut tess, xcm, &mut pi, ntol, fd);
     // Vertex fits exactly as ehg139 arranges: each vertex once, in order.
     let nv = tess.nv;
     let mut vval = vec![0.0f64; (d + 1) * tess.nvmax];
@@ -908,7 +908,7 @@ pub(crate) fn interpolate(
     let mut rwcm = vec![0.0f64; n + 1];
     rwcm[1..n + 1].copy_from_slice(&weights[..n]);
     // Per-vertex fits with the leverage accumulation exactly.
-    let mut diagonal = vec![0.0f64; n + 1];
+    let mut diagonal = vec![0.0f64; n];
     // lf/lq — the per-vertex coefficient storage exactly as setlf arranges.
     let nvmax_cap = tess.nvmax;
     let (mut lf, mut lq) = if work == FitWork::Exact {
@@ -932,7 +932,7 @@ pub(crate) fn interpolate(
             d,
             nf,
             span,
-            &xcm,
+            xcm,
             &mut psi,
             &ycm,
             &rwcm,
@@ -1020,11 +1020,12 @@ pub(crate) fn interpolate(
                         *coord = xcm[point - 1 + j * n];
                     }
                     let term = ehg128(&zi, d, &tess, &vval2_diag);
-                    diagonal[point] += term;
+                    diagonal[point - 1] += term;
                 }
             }
         }
     }
+    let mut zi = vec![0.0; d];
     let (lmat, trl, delta1, delta2) = if work == FitWork::Exact {
         // lowesl/ehg191 — the hat matrix exactly: row j of L answers the
         // interpolation-weighted combination of the per-vertex influences for
@@ -1049,7 +1050,9 @@ pub(crate) fn interpolate(
             }
             // l(i,j) = ehg128(x_i) over the influence surface exactly.
             for i in 1..=n {
-                let zi: Vec<f64> = (1..=d).map(|j| xcm[(i - 1) + (j - 1) * n]).collect();
+                for (j, coord) in zi.iter_mut().enumerate() {
+                    *coord = xcm[i - 1 + j * n];
+                }
                 let lv = ehg128(&zi, d, &tess, &vval2);
                 lmat[(i - 1) + (j - 1) * n] = lv;
             }
@@ -1062,7 +1065,6 @@ pub(crate) fn interpolate(
     };
     // lowese — the fitted surface at the data points exactly.
     let mut fitted = vec![0.0f64; n];
-    let mut zi = vec![0.0; d];
     for i in 0..n {
         for (j, coord) in zi.iter_mut().enumerate() {
             *coord = xcm[i + j * n];
@@ -1080,7 +1082,7 @@ pub(crate) fn interpolate(
         d,
         k,
         fitted,
-        diagonal: diagonal[1..].to_vec(),
+        diagonal,
         trl,
         delta1,
         delta2,

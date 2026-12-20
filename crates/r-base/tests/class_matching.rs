@@ -83,3 +83,10 @@ fn analysis_workloads_preserve_matching_csv_and_binomial_semantics() {
         .eval_script(include_str!("fixtures/analysis-workloads.R"))
         .unwrap();
 }
+
+#[test]
+fn selection_and_array_workloads_preserve_order_and_metadata() {
+    Session::new()
+        .eval_script(include_str!("fixtures/selection-and-arrays.R"))
+        .unwrap();
+}

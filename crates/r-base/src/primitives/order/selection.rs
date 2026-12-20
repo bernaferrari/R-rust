@@ -11,30 +11,28 @@ pub fn which_primitive(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
-    let positions: Vec<usize> = match heap.object(value) {
-        Some(RObject::Logical(values)) => values
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| **v == 1)
-            .map(|(i, _)| i)
-            .collect(),
-        _ => {
-            return Err(
-                EvalError::Condition("argument to 'which' is not logical".to_string()).into(),
-            );
-        }
+    let Some(RObject::Logical(values)) = heap.object(value) else {
+        return Err(EvalError::Condition("argument to 'which' is not logical".to_string()).into());
     };
+    let positions: Vec<i32> = values
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| (v == 1).then_some((i + 1) as i32))
+        .collect();
     let names = match get_attrib(heap, interner, value, "names") {
         Some(id) => match heap.object(id) {
-            Some(RObject::String(names)) => {
-                Some(positions.iter().map(|&i| names[i]).collect::<Vec<_>>())
-            }
+            Some(RObject::String(names)) => Some(
+                values
+                    .iter()
+                    .zip(names)
+                    .filter_map(|(&v, &name)| (v == 1).then_some(name))
+                    .collect::<Vec<_>>(),
+            ),
             _ => None,
         },
         None => None,
     };
-    let out: Vec<i32> = positions.iter().map(|&i| (i + 1) as i32).collect();
-    let result = heap.alloc(RObject::Integer(out));
+    let result = heap.alloc(RObject::Integer(positions));
     match names {
         Some(names) => {
             let names = heap.alloc(RObject::String(names));
@@ -363,12 +361,18 @@ pub fn find_interval_primitive(
         caller_env,
         &["x", "vec", "rightmost.closed", "all.inside", "left.open"],
     )?;
-    let xs = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let breaks = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
+    let numbers = |slot: Option<ValueId>| {
+        use std::borrow::Cow;
+        match slot.and_then(|v| heap.object(v)) {
+            Some(RObject::Real(values)) => Cow::Borrowed(values.as_slice()),
+            _ => Cow::Owned(
+                slot.and_then(|v| reals_of_value(heap, v).ok())
+                    .unwrap_or_default(),
+            ),
+        }
+    };
+    let xs = numbers(slots[0]);
+    let breaks = numbers(slots[1]);
     let flag = |slot: Option<ValueId>| -> bool {
         slot.and_then(|v| match heap.object(v) {
             Some(RObject::Logical(vals)) => vals
@@ -387,7 +391,14 @@ pub fn find_interval_primitive(
     // coerces every outside answer into 1 or n-1. The interior count
     // reads as the largest index the bisection's equality direction
     // arranges — xt[i] <= x counting left-inclusive, xt[i] < x left-open.
+    // The public contract requires sorted breaks. Keep the original scan
+    // for unchecked, unordered inputs rather than bisecting invalid data.
+    let sorted = breaks.windows(2).all(|w| w[0] <= w[1]);
     let n = breaks.len();
+    // Ascending queries can share a cursor for a linear merge. For short
+    // batches a binary search avoids traversing a much longer break vector.
+    let ascending = sorted && xs.len() >= n && xs.windows(2).all(|w| w[0] <= w[1]);
+    let mut cursor = 0;
     let out: Vec<i32> = xs
         .iter()
         .map(|x| {
@@ -413,16 +424,20 @@ pub fn find_interval_primitive(
                     0
                 };
             }
-            let mut count = 0i32;
-            for b in &breaks {
-                let inside = if left_open { *b < *x } else { *b <= *x };
-                if inside {
-                    count += 1;
-                } else {
-                    break;
+            if ascending {
+                while cursor < n && x_grtr(breaks[cursor]) {
+                    cursor += 1;
                 }
+                return cursor as i32;
             }
-            count
+            if !sorted {
+                return breaks.iter().take_while(|&&b| x_grtr(b)).count() as i32;
+            }
+            if left_open {
+                breaks.partition_point(|b| *b < *x) as i32
+            } else {
+                breaks.partition_point(|b| *b <= *x) as i32
+            }
         })
         .collect();
     Ok(heap.alloc(RObject::Integer(out)))
