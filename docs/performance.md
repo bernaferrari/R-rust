@@ -383,36 +383,45 @@ so the timings include more than the underlying numerical routines.
 
 ## Native GNU R and OpenBLAS
 
-The native release build based on `f874d9551` ran against GNU R 4.6.2 with
+The native release build based on `45d9ff666` ran against GNU R 4.6.2 with
 OpenBLAS 0.3.34 on an Apple M2 Max. All 83 cases passed the output checks
-in three runs. R.rs was faster in 22 cases and took less than three times
-as long in 80. The median ratio was 1.51×, giving every expression equal
-weight. This measures time per call on this machine. It excludes startup,
+in three runs. R.rs was faster in 26 cases. The median time ratio was
+1.23×, giving every expression equal weight. The largest ratio of medians
+was 2.68×. One individual run of the 100-row prediction took 3.44× GNU R’s
+time. Its three-run ratio was 2.53×. This comparison excludes startup,
 package installation and browser overhead.
 
 The native and browser reruns included a local change to the `is.object`,
 `is.complex` and `is.raw` metadata checks in `objects_s4.rs` alongside the
-optimization commit.
+optimization commits.
 
 [Download all 83 native timings and individual runs](native-benchmarks.csv).
-The table includes every case at or above 3× and selected comparisons
-below that threshold. Ratios divide the R.rs median by the GNU R median.
+The table includes the largest gap and selected comparisons. Ratios divide
+the R.rs median by the GNU R median.
 
 | R expression | R.rs (ms) | GNU R (ms) | Ratio |
 | --- | ---: | ---: | ---: |
-| `abs(x)` | 0.1290 | 0.0329 | 3.92× |
-| `cbind(x, x)` | 0.2321 | 0.0760 | 3.05× |
-| `apply(U, 2, mean)` | 0.4033 | 0.1327 | 3.04× |
-| `tapply(predictor, groups, mean)` | 0.1792 | 0.0661 | 2.71× |
-| `unname(t.test(predictor)$statistic)` | 0.0767 | 0.0291 | 2.64× |
-| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.2512 | 0.1031 | 2.44× |
-| `coef(lm(response ~ predictor))` | 0.3367 | 0.1886 | 1.79× |
-| `rbind(x, x)` | 0.2999 | 0.2429 | 1.23× |
-| `A %*% B` | 0.4143 | 0.3458 | 1.20× |
-| `x[-(1:100)]` | 0.1196 | 0.1760 | 0.68× |
-| `match(codes, 1:100)` | 0.1281 | 0.2589 | 0.49× |
-| `rank(x)` | 3.0665 | 11.8560 | 0.26× |
-| `as.numeric(table(codes))` | 0.5046 | 2.0690 | 0.24× |
+| `tapply(predictor, groups, mean)` | 0.1769 | 0.0659 | 2.68× |
+| `unname(t.test(predictor)$statistic)` | 0.0812 | 0.0309 | 2.63× |
+| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.2726 | 0.1078 | 2.53× |
+| `apply(U, 2, mean)` | 0.2686 | 0.1351 | 1.99× |
+| `coef(lm(response ~ predictor))` | 0.3485 | 0.1999 | 1.74× |
+| `cbind(x, x)` | 0.0779 | 0.0656 | 1.19× |
+| `A %*% B` | 0.4015 | 0.3548 | 1.13× |
+| `abs(x)` | 0.0362 | 0.0325 | 1.11× |
+| `rbind(x, x)` | 0.1555 | 0.2510 | 0.62× |
+| `rank(x)` | 3.0002 | 11.8938 | 0.25× |
+| `match(codes, 1:100)` | 0.0598 | 0.2614 | 0.23× |
+| `x[-(1:100)]` | 0.0321 | 0.1726 | 0.19× |
+| `as.numeric(table(codes))` | 0.3661 | 2.0575 | 0.18× |
+
+The previous full run took 0.1290 ms for `abs(x)`, 0.2321 ms for
+`cbind(x, x)` and 0.4033 ms for `apply(U, 2, mean)`. A separate trace
+with `gc.time()` showed that most of the time in the first two calls went
+to garbage collection. The collector now skips empty blocks of 64 slots.
+It still checks reachability and processes finalizers at the same points.
+For plain matrices, `apply()` can use the original column order and
+`X[, i]` can return a vector without adding and removing dimensions.
 
 The native tests caught a `cut()` boundary difference. GNU R on arm64
 fuses the multiply and add in `seq.int()` interpolation. R.rs now matches
@@ -447,10 +456,10 @@ position-weighted sum or sampled values fails the run.
 The `--vectors` option adds 11 operations on 100,000 values to the five core
 benchmarks. Run `pnpm bench:native --vectors` or `pnpm bench:webr --vectors`
 from `website/`. Each number below is the median of [three runs](vector-benchmarks.csv)
-with just that option. The [full native CSV](native-benchmarks.csv) measures these
-calls at the end of a longer session. For example, `cbind()` took 0.2321 ms
-in the longer session and 0.1064 ms here. These timings alone cannot
-separate allocator costs from garbage collection or other effects.
+with just that option. The tables in this section compare the earlier
+builds shown below. The [current native results](native-benchmarks.csv)
+include the subsequent garbage collector changes and measure these calls
+at the end of the 83-case session.
 
 **Native time per call, in milliseconds**
 
