@@ -16,6 +16,7 @@ import {
   Code2,
   Compass,
   Moon,
+  CirclePlay,
   Sun,
   Globe2,
   Search,
@@ -472,18 +473,22 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
           <>
             <section className="hero">
               <div className="hero-copy">
-                <div className="hero-kicker">
-                  <span className="tiny-orbit" />
-                  R, REBUILT IN RUST
-                </div>
+                <a
+                  className="hero-kicker film-link"
+                  href={`${import.meta.env.BASE_URL}film/index.html`}
+                >
+                  <CirclePlay size={19} aria-hidden="true" />
+                  Watch R.rs in 42 seconds
+                </a>
                 <h1>
                   R belongs
                   <br />
                   <em>everywhere.</em>
                 </h1>
                 <p>
-                  Fit a model and watch the plot change as you type. Explore R
-                  in your browser or on Android.
+                  R.rs brings R to your browser with WebAssembly and runs
+                  natively on Android. Try it in Rove and watch your data turn
+                  into a chart.
                 </p>
                 <div className="hero-actions">
                   <a className="primary-link" href={pageHref("editor")}>

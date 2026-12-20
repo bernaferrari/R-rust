@@ -6,7 +6,7 @@
 
 Analyze data and draw charts locally on Android, in a browser or in a Rust app. No separate R installation required.
 
-[Try Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore the gallery](https://bernaferrari.github.io/R-rust/examples/) · [Benchmarks](#benchmarks) · [Android](#rove-for-android) · [Docs](docs/README.md)
+[Watch the 42-second film](https://bernaferrari.github.io/R-rust/film/) · [Try Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore the gallery](https://bernaferrari.github.io/R-rust/examples/) · [Benchmarks](#benchmarks) · [Android](#rove-for-android) · [Docs](docs/README.md)
 
 </div>
 
@@ -14,13 +14,13 @@ Analyze data and draw charts locally on Android, in a browser or in a Rust app. 
 
 ## Why R on a phone?
 
-I want to ask my phone **“Which day do I walk the most?”** and see a calendar. Then I’d ask **“Am I walking more lately?”** and get a trend line.
+I want to ask my phone **“Am I walking more lately?”** and get a chart that shows what changed.
 
 ![Illustrative activity report. Saturday averaged 10,361 steps. Over the last four weeks, daily steps rose 21% from 6,579 to 7,957.](docs/screenshots/walking.svg)
 
-R.rs calculated these averages from 12 weeks of sample data. Each square represents a day. Brighter green means more steps.
+R.rs compared two four-week periods in this sample. The daily average went from 6,579 to 7,957 steps, up **21%**. Each square represents a day. Brighter green means more steps.
 
-As local AI improves, I’d like assistants to have more options than JavaScript. **R.rs can do the analysis behind the scenes.** An app can pass in the data and show you a chart without ever showing you R code.
+A local AI agent could use R instead of JavaScript for data analysis and charts. **R.rs can do the calculations on the device.** The app could show you the answer without showing any code or sending your step counts to a server. The [film](promo/README.md) imagines that workflow.
 
 On Android, Kotlin calls the Rust runtime through UniFFI. In a browser, the same runtime runs in a WebAssembly worker. Rust implementations of [BLAS and LAPACK](docs/performance.md#what-the-modules-contain) handle matrix calculations, and [Vello CPU](docs/loess-and-portable-graphics.md) draws plots without a GPU.
 
@@ -31,7 +31,7 @@ On Android, Kotlin calls the Rust runtime through UniFFI. In a browser, the same
 
 ## R.rs vs native GNU R and webR
 
-**R.rs was faster on 51 of 83 native tests against GNU R.** In Chromium, the full R.rs build was more than 5% faster than webR on **54 of 57 tests**. The other three were within 5%.
+R.rs took **8% less time than GNU R** at the median across 83 native tasks. It was faster on 51. In Chromium, full R.rs took **26% less time than webR** at the median across 57 tasks. It was faster on 55, with 54 wins above 5% and two ties at the published precision.
 
 Here are eight tasks from the [57 tested in both environments](docs/benchmark-comparison.md). Times are **milliseconds per call**. Bold marks the faster result in each pair.
 
@@ -111,7 +111,11 @@ To embed R.rs, use the [Rust session API](crates/r-runtime/src/embed.rs) to keep
 
 </details>
 
-## Compatibility
+<a id="compatibility"></a>
+
+## Memory safety and compatibility
+
+The [interpreter core](crates/r-core/src/lib.rs) forbids unsafe Rust. The compiler checks [memory ownership](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html), catching errors such as using a value after it has been freed. The browser build also caps Wasm linear memory at **256 MiB**. Untrusted scripts still need isolation. See the [safety audit and its limits](docs/safe-api-audit.md).
 
 R.rs is experimental. It passed [1,309 curated comparisons with GNU R](docs/conformance.md). Coverage varies by package. Portable builds cannot load arbitrary compiled CRAN binaries. Verify important results against GNU R and only run code you trust.
 

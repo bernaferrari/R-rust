@@ -18,6 +18,33 @@ test("home opens the editor and links directly to the featured LOESS example", a
   })
 })
 
+test("the R.rs film waits for playback and includes captions and a transcript", async ({
+  page,
+}) => {
+  const mediaRequests: string[] = []
+  page.on("request", (request) => {
+    if (request.url().endsWith("R-rust.mp4")) mediaRequests.push(request.url())
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/")
+  await page.getByRole("link", { name: "Watch R.rs in 42 seconds" }).click()
+  const play = page.getByRole("button", { name: /Play film/ })
+  await expect(play).toBeVisible()
+  expect(mediaRequests).toHaveLength(0)
+  const video = page.locator("video")
+  await expect(video.locator('track[kind="captions"]')).toHaveAttribute(
+    "srclang",
+    "en"
+  )
+  await play.click()
+  await expect(video).toHaveJSProperty("controls", true)
+  await expect.poll(() => mediaRequests.length).toBeGreaterThan(0)
+  await page.getByText("Read the film transcript").click()
+  await expect(
+    page.getByText(/The calendar turns into a line chart/)
+  ).toBeVisible()
+})
+
 test("focused editor runs R and gallery opens its chosen recipe", async ({
   page,
 }) => {

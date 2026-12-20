@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f9f7ee" />
+    <title>R.rs — R in Rust. On your device.</title>
+    <meta
+      name="description"
+      content="Watch how R in pure Rust runs in the browser and natively on Android. This 42-second film imagines an AI agent turning a question into a chart on your phone."
+    />
+    <meta property="og:title" content="R.rs — R in Rust. On your device." />
+    <meta
+      property="og:description"
+      content="What if an AI agent on your phone could use R for analysis and charts? A 42-second film."
+    />
+    <meta
+      property="og:image"
+      content="https://bernaferrari.github.io/R-rust/film/Cover.png"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        background: #f9f7ee;
+        color: #0a352f;
+        margin: 0;
+        font:
+          1rem/1.55 system-ui,
+          sans-serif;
+      }
+      main {
+        width: min(1120px, 92vw);
+        margin: 0 auto;
+        padding: clamp(16px, 4vh, 48px) 0 50px;
+      }
+      header,
+      footer,
+      nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      a,
+      summary {
+        color: #156657;
+        font-weight: 580;
+        text-underline-offset: 4px;
+        cursor: pointer;
+      }
+      header a,
+      nav a {
+        text-decoration: none;
+      }
+      a:hover,
+      summary:hover {
+        text-decoration: underline;
+      }
+      :focus-visible {
+        outline: 3px solid #d7522e;
+        outline-offset: 5px;
+      }
+      .mark {
+        font:
+          2.45rem/1 Georgia,
+          serif;
+        letter-spacing: -0.06em;
+        color: #0a352f;
+      }
+      .mark span {
+        color: #d7522e;
+      }
+      h1 {
+        font:
+          normal clamp(2.25rem, 5.2vw, 4.5rem)/1.04 Georgia,
+          serif;
+        letter-spacing: -0.047em;
+        margin: clamp(24px, 5vh, 54px) 0 24px;
+        text-wrap: balance;
+      }
+      em {
+        color: #156657;
+      }
+      .player {
+        position: relative;
+        background: #0a352f;
+        border-radius: clamp(10px, 1.3vw, 20px);
+      }
+      video {
+        display: block;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 16/9;
+        border-radius: inherit;
+      }
+      button {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        border: 0;
+        padding: 0;
+        border-radius: inherit;
+        background: transparent;
+        cursor: pointer;
+        font: inherit;
+      }
+      button span {
+        position: absolute;
+        left: 50%;
+        top: 77%;
+        transform: translate(-50%, -50%);
+        display: flex;
+        align-items: center;
+        gap: 0.6em;
+        border-radius: 100px;
+        background: #f9f7ee;
+        color: #0a352f;
+        padding: 0.72em 1.2em;
+        white-space: nowrap;
+        font-size: clamp(0.875rem, 1.5vw, 1.125rem);
+        font-weight: 600;
+      }
+      button:hover span,
+      button:focus-visible span {
+        background: #9deacc;
+      }
+      button span::before {
+        content: "";
+        border-left: 0.7em solid;
+        border-block: 0.43em solid transparent;
+      }
+      footer {
+        font-size: 0.9rem;
+        margin: 18px 0 26px;
+        color: #406458;
+      }
+      p {
+        max-width: 68ch;
+        font-size: 1.075rem;
+      }
+      details {
+        margin-top: 28px;
+        border-top: 1px solid #0a352f35;
+        padding-top: 18px;
+      }
+      @media (max-width: 620px) {
+        body {
+          font-size: 0.925rem;
+        }
+        footer {
+          gap: 8px;
+        }
+        p {
+          font-size: 1rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <a class="mark" href="../" aria-label="R.rs home">R<span>.</span>rs</a>
+        <nav aria-label="Explore R.rs">
+          <a href="../examples/">Examples</a>
+          <a href="https://github.com/bernaferrari/R-rust">GitHub ↗</a>
+        </nav>
+      </header>
+      <h1>R in Rust. <em>On your device.</em></h1>
+      <div class="player">
+        <video
+          controls
+          playsinline
+          preload="none"
+          poster="Cover.png"
+          width="1920"
+          height="1080"
+          aria-label="R.rs — R in Rust. On your device."
+        >
+          <source src="R-rust.mp4" type="video/mp4" />
+          <track
+            kind="captions"
+            src="R-rust.vtt"
+            srclang="en"
+            label="English"
+          />
+          <a href="R-rust.mp4">Download the film</a>
+        </video>
+        <button hidden type="button"><span>Play film · 42s</span></button>
+      </div>
+      <script>
+        const film = document.querySelector("video")
+        const play = document.querySelector(".player button")
+        film.controls = false
+        play.hidden = false
+        play.addEventListener("click", () => {
+          play.hidden = true
+          film.controls = true
+          film.focus()
+          film.play().catch(() => {
+            // Leave native controls and the download link available.
+          })
+        })
+      </script>
+      <footer>
+        <span>English captions and transcript</span>
+        <a href="R-rust.mp4" download>Download MP4 ↓</a>
+      </footer>
+      <p>
+        R.rs runs R in a browser through WebAssembly and natively on
+        <a href="../android/">Android</a>. You can
+        <a href="../editor/?example=loess">try the runtime in Rove</a> today.
+      </p>
+      <p>
+        On an Apple M2 Max, R.rs took
+        <strong>8% less time than GNU R</strong> at the median across 83 native
+        tasks. In Chromium, it took <strong>26% less time than webR</strong> at
+        the median across 57 tasks. See the
+        <a
+          href="https://github.com/bernaferrari/R-rust/blob/main/docs/benchmark-comparison.md"
+          >measurements and setup</a
+        >.
+      </p>
+      <p>
+        The interpreter core forbids unsafe Rust. The compiler checks
+        <a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html"
+          >memory ownership</a
+        >. These protections have <a href="../compatibility/">limits</a>.
+        Untrusted scripts still need isolation.
+      </p>
+      <p>
+        The local assistant is a concept. R.rs calculated the walking averages
+        from twelve weeks of sample data.
+      </p>
+      <details>
+        <summary>Read the film transcript</summary>
+        <p>
+          R.rs. R, written in Rust. A piano plays a melody based on the weekly
+          averages. Eighty-four points move into a browser window. A phone shows
+          the same data. The browser uses WebAssembly. Android runs native Rust.
+        </p>
+        <p>
+          Native R.rs took 8% less time than GNU R at the median, winning 51 of
+          83 tasks. The browser version took 26% less time than webR at the
+          median, winning 55 of 57. Each mark represents one task in three runs
+          on an Apple M2 Max.
+        </p>
+        <p>
+          The core forbids unsafe Rust. Rust catches errors like reading memory
+          after it’s freed. A grid of 256 squares illustrates the browser’s 256
+          MiB limit on Wasm linear memory. Untrusted scripts still need
+          isolation.
+        </p>
+        <p>
+          Your data can stay on your phone. A local AI agent could use R instead
+          of JavaScript to analyze data and draw charts.
+        </p>
+        <p>
+          “Am I walking more lately?” The calendar turns into a line chart. The
+          music follows each point. The daily average rose from 6,579 steps in
+          the previous four weeks to 7,957 in the last four weeks. That’s 21%
+          more.
+        </p>
+        <p>R.rs. R in Rust. On your device.</p>
+      </details>
+    </main>
+  </body>
+</html>
