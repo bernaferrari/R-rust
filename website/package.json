@@ -21,6 +21,7 @@
     "typecheck": "tsc -b",
     "pretypecheck": "node scripts/prepare-runtime.mjs",
     "preview": "vite preview",
+    "render:social": "node scripts/render-social.mjs",
     "test:e2e": "playwright test",
     "test:runtime": "node scripts/check-runtime.mjs && node ../tests/browser/browser-analysis-tools.mjs ../target/website-runtime",
     "test:runtime:extended": "node ../tests/browser/browser-analysis-tools.mjs ../target/website-runtime-extended --extended",

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <title>R.rs — R in Rust. On your device.</title>
+  <style>
+    @font-face {
+      font-family: "Instrument Serif";
+      src: url("../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2");
+    }
+    @font-face {
+      font-family: "Instrument Serif";
+      font-style: italic;
+      src: url("../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2");
+    }
+    text { font-family: "Instrument Serif", serif; text-anchor: middle; }
+  </style>
+  <defs>
+    <radialGradient id="ink" cx=".5" cy=".33" r=".72">
+      <stop stop-color="#10483f"/>
+      <stop offset="1" stop-color="#052a27"/>
+    </radialGradient>
+    <g id="curves" fill="none" stroke="#88e2bf" stroke-width="1.5" stroke-opacity=".58">
+      <path d="M-60 -20 C-386 242 167 219 96 443 C60.5 555 -106 605 -194 740"/>
+      <path d="M-50 -20 C-364 242 176 219 102 443 C65.0 555 -94 605 -178 740"/>
+      <path d="M-40 -20 C-342 242 185 219 108 443 C69.5 555 -82 605 -162 740"/>
+      <path d="M-30 -20 C-320 242 194 219 114 443 C74.0 555 -70 605 -146 740"/>
+      <path d="M-20 -20 C-298 242 203 219 120 443 C78.5 555 -58 605 -130 740"/>
+      <path d="M-10 -20 C-276 242 212 219 126 443 C83.0 555 -46 605 -114 740"/>
+      <path d="M0 -20 C-254 242 221 219 132 443 C87.5 555 -34 605 -98 740"/>
+      <path d="M10 -20 C-232 242 230 219 138 443 C92.0 555 -22 605 -82 740"/>
+      <path d="M20 -20 C-210 242 239 219 144 443 C96.5 555 -10 605 -66 740"/>
+      <path d="M30 -20 C-188 242 248 219 150 443 C101.0 555 2 605 -50 740"/>
+      <path d="M40 -20 C-166 242 257 219 156 443 C105.5 555 14 605 -34 740"/>
+      <path d="M50 -20 C-144 242 266 219 162 443 C110.0 555 26 605 -18 740"/>
+      <path d="M60 -20 C-122 242 275 219 168 443 C114.5 555 38 605 -2 740"/>
+      <path d="M70 -20 C-100 242 284 219 174 443 C119.0 555 50 605 14 740"/>
+      <path d="M80 -20 C-78 242 293 219 180 443 C123.5 555 62 605 30 740"/>
+      <path d="M100 -20 C-34 242 311 219 192 443 C132.5 555 86 605 62 740"/>
+      <path d="M110 -20 C-12 242 320 219 198 443 C137.0 555 98 605 78 740"/>
+      <path d="M120 -20 C10 242 329 219 204 443 C141.5 555 110 605 94 740"/>
+      <path d="M130 -20 C32 242 338 219 210 443 C146.0 555 122 605 110 740"/>
+      <path d="M140 -20 C54 242 347 219 216 443 C150.5 555 134 605 126 740"/>
+      <path d="M150 -20 C76 242 356 219 222 443 C155.0 555 146 605 142 740"/>
+      <path d="M160 -20 C98 242 365 219 228 443 C159.5 555 158 605 158 740"/>
+      <path d="M170 -20 C120 242 374 219 234 443 C164.0 555 170 605 174 740"/>
+      <path d="M180 -20 C142 242 383 219 240 443 C168.5 555 182 605 190 740"/>
+      <path d="M190 -20 C164 242 392 219 246 443 C173.0 555 194 605 206 740"/>
+      <path d="M200 -20 C186 242 401 219 252 443 C177.5 555 206 605 222 740"/>
+      <path d="M90 -20 C-56 242 302 219 186 443 C128 555 74 605 46 740" stroke="#ffb38c" stroke-width="4.5" stroke-opacity="1"/>
+    </g>
+  </defs>
+  <rect width="1200" height="630" fill="url(#ink)"/>
+  <use href="#curves"/>
+  <use href="#curves" transform="translate(1200 630) rotate(180)"/>
+  <text x="600" y="368" font-size="322" fill="#fdf9ed">R<tspan fill="#ffb38c">.</tspan>rs</text>
+  <text x="603" y="483" font-size="61" font-style="italic" fill="#ffb38c">R in Rust. On your device.</text>
+</svg>
