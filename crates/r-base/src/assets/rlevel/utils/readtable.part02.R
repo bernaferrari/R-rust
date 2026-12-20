@@ -5,7 +5,7 @@ type.convert.default <- function(x, na.strings = "NA", as.is = FALSE, dec = ".",
                                  numerals = c("allow.loss", "warn.loss", "no.loss"),
                                  tryLogical = TRUE, ...) {
     if (!is.character(x)) return(x)
-    numerals <- match.arg(numerals)
+    if (!identical(numerals, "allow.loss")) numerals <- match.arg(numerals)
     # scan has already applied na.strings in read.table. Convert ordinary
     # decimal columns in bulk, without a list and closure frame per cell.
     # Nine digits always fit an R integer. Leave ambiguous or precision-

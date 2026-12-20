@@ -102,4 +102,14 @@ stopifnot(identical(gsub("[a-c0-9]+","!",s),c("!_!","",NA_character_,"---","z!")
 stopifnot(identical(names(read.csv(text="a,b,\n1,2,3")),c("a","b","X")),
           identical(names(read.csv(text=" a , b\n1,2")),c("a","b")),
           identical(read.csv(text="x,y\n1,2\n3,4")$y,c(2L,4L)))
+# Defaults, explicit options, alternatives and optional prefixes.
+stopifnot(identical(mean(c(1,NA,5),na.rm=TRUE),3),
+          identical(mean(c(1,3,5,100),trim=0.25),4),
+          identical(mean(c(1,NA,5)),NA_real_),
+          identical(names(dimnames(table(f,deparse.level=0))),""),
+          identical(names(dimnames(table(a=f))),"a"))
+subjects <- c("abc","ab","dabc","aa","b","",NA_character_)
+stopifnot(identical(grepl("^abc?",subjects),c(TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE)),
+          identical(grepl("^a|b",subjects),c(TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE)),
+          identical(grepl("^ab[cd]",subjects),c(TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE)))
 cat("workload checks passed\n")

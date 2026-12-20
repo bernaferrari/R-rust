@@ -23,7 +23,7 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
         open(file, "rt")
         on.exit(close(file))
     }
-    numerals <- match.arg(numerals)
+    numerals <- if (missing(numerals)) "allow.loss" else match.arg(numerals)
     if (skip > 0L) readLines(file, skip)
     nprobe <- if (nrows < 0L) 5L else min(5L, header + nrows)
     lines <- .External(C_readtablehead, file, nprobe, comment.char,

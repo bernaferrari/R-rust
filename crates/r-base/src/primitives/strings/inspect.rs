@@ -337,6 +337,9 @@ pub fn strsplit_primitive(
     } else {
         EncMark::Unknown
     };
+    // Repeated short fields are common in delimited text. Verify the
+    // entire field on every hit. Collisions only evict a cached handle.
+    let mut recent = [None; 128];
     for (i, &original) in originals.iter().enumerate() {
         if i.is_multiple_of(256) {
             heap.check_numerical_limits()?;
@@ -353,11 +356,33 @@ pub fn strsplit_primitive(
             let count = text.bytes().filter(|&b| b == sep).count()
                 + usize::from(!text.is_empty() && !text.ends_with(sep as char));
             let (mut ids, charge) = regex::workspace_vec(heap, count)?;
-            for (index, field) in text.split_terminator(sep as char).enumerate() {
-                if index != 0 && index.is_multiple_of(512) {
+            let mut start = 0;
+            for end in 0..=text.len() {
+                if end != 0 && end.is_multiple_of(4096) {
                     heap.check_numerical_limits()?;
                 }
-                ids.push(interner.intern_borrowed_text(heap, field)?);
+                if end == text.len() {
+                    if start == end {
+                        break;
+                    }
+                } else if text.as_bytes()[end] != sep {
+                    continue;
+                }
+                let field = &text[start..end];
+                let key = field.as_bytes().first().copied().unwrap_or(0) as usize * 31
+                    + field.as_bytes().last().copied().unwrap_or(0) as usize
+                    + field.len();
+                let slot = &mut recent[key % 128];
+                let id = match *slot {
+                    Some(id) if interner.string_bytes(id) == field.as_bytes() => id,
+                    _ => {
+                        let id = interner.intern_borrowed_text(heap, field)?;
+                        *slot = Some(id);
+                        id
+                    }
+                };
+                ids.push(id);
+                start = end + 1;
             }
             drop(charge);
             heap.check_allocation(ids.len(), regex::STRING_ELEMENT_BYTES)?;

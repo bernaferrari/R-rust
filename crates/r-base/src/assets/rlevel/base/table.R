@@ -25,6 +25,8 @@ table <- function (..., exclude = if (useNA=="no") c(NA, NaN),
 	if (length(l) == 1L && is.list(..1) && !is.null(nm <- names(..1)))
 	    return(nm)
 	nm <- names(l)
+        if (is.null(nm) && length(l) == 1L && is.symbol(l[[1L]]) &&
+            identical(deparse.level, 1)) return(as.character(l[[1L]]))
 	fixup <- if (is.null(nm)) seq_along(l) else nm == ""
 	dep <- vapply(l[fixup], function(x)
 		      switch(deparse.level + 1,
@@ -43,7 +45,7 @@ table <- function (..., exclude = if (useNA=="no") c(NA, NaN),
     miss.use <- missing(useNA)
     miss.exc <- missing(exclude)
     ## useNA <- if (!miss.exc && is.null(exclude)) "always" (2.8.0 <= R <= 3.3.1)
-    useNA <- if (miss.use && !miss.exc &&
+    useNA <- if (miss.use && miss.exc) "no" else if (miss.use && !miss.exc &&
 		 !match(NA, exclude, nomatch=0L)) "ifany"
 	     else match.arg(useNA)
     doNA <- useNA != "no"

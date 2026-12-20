@@ -301,10 +301,7 @@ enum Step {
     L130,
     L140,
     L150,
-    L160,
     L170,
-    L180,
-    L190,
     L200,
     Five,
     L220,
@@ -617,48 +614,58 @@ fn butterflies(
                 step = Step::L150;
             }
             Step::L150 => {
-                k1 = kk + kspan;
-                k2 = k1 + kspan;
-                k3 = k2 + kspan;
-                akp = a!(kk) + a!(k2);
-                akm = a!(kk) - a!(k2);
-                ajp = a!(k1) + a!(k3);
-                ajm = a!(k1) - a!(k3);
-                a!(kk) = akp + ajp;
-                ajp = akp - ajp;
-                bkp = b!(kk) + b!(k2);
-                bkm = b!(kk) - b!(k2);
-                bjp = b!(k1) + b!(k3);
-                bjm = b!(k1) - b!(k3);
-                b!(kk) = bkp + bjp;
-                bjp = bkp - bjp;
-                if isn < 0 {
-                    step = Step::L180;
-                    continue;
+                // Radix four (GNU labels 150–190). Complete a whole stride
+                // with the same twiddles before resuming the state machine.
+                // Preserve the forward and inverse arithmetic order.
+                loop {
+                    checkpoint!();
+                    k1 = kk + kspan;
+                    k2 = k1 + kspan;
+                    k3 = k2 + kspan;
+                    akp = a!(kk) + a!(k2);
+                    akm = a!(kk) - a!(k2);
+                    ajp = a!(k1) + a!(k3);
+                    ajm = a!(k1) - a!(k3);
+                    a!(kk) = akp + ajp;
+                    ajp = akp - ajp;
+                    bkp = b!(kk) + b!(k2);
+                    bkm = b!(kk) - b!(k2);
+                    bjp = b!(k1) + b!(k3);
+                    bjm = b!(k1) - b!(k3);
+                    b!(kk) = bkp + bjp;
+                    bjp = bkp - bjp;
+                    if isn < 0 {
+                        akp = akm + bjm;
+                        akm -= bjm;
+                        bkp = bkm - ajm;
+                        bkm += ajm;
+                    } else {
+                        akp = akm - bjm;
+                        akm += bjm;
+                        bkp = bkm + ajm;
+                        bkm -= ajm;
+                    }
+                    if s1 == 0.0 {
+                        a!(k1) = akp;
+                        b!(k1) = bkp;
+                        a!(k2) = ajp;
+                        b!(k2) = bjp;
+                        a!(k3) = akm;
+                        b!(k3) = bkm;
+                    } else {
+                        a!(k1) = fft_madd(akp, c1, -(bkp * s1));
+                        b!(k1) = fft_madd(akp, s1, bkp * c1);
+                        a!(k2) = fft_madd(ajp, c2, -(bjp * s2));
+                        b!(k2) = fft_madd(ajp, s2, bjp * c2);
+                        a!(k3) = fft_madd(akm, c3, -(bkm * s3));
+                        b!(k3) = fft_madd(akm, s3, bkm * c3);
+                    }
+                    kk = k3 + kspan;
+                    if kk > nt {
+                        break;
+                    }
                 }
-                akp = akm - bjm;
-                akm += bjm;
-                bkp = bkm + ajm;
-                bkm -= ajm;
-                if s1 == 0.0 {
-                    step = Step::L190;
-                } else {
-                    step = Step::L160;
-                }
-            }
-            Step::L160 => {
-                a!(k1) = fft_madd(akp, c1, -(bkp * s1));
-                b!(k1) = fft_madd(akp, s1, bkp * c1);
-                a!(k2) = fft_madd(ajp, c2, -(bjp * s2));
-                b!(k2) = fft_madd(ajp, s2, bjp * c2);
-                a!(k3) = fft_madd(akm, c3, -(bkm * s3));
-                b!(k3) = fft_madd(akm, s3, bkm * c3);
-                kk = k3 + kspan;
-                if kk <= nt {
-                    step = Step::L150;
-                } else {
-                    step = Step::L170;
-                }
+                step = Step::L170;
             }
             Step::L170 => {
                 kk = kk - nt + jc;
@@ -679,31 +686,6 @@ fn butterflies(
                     step = Step::Finish;
                 } else {
                     step = Step::Start;
-                }
-            }
-            Step::L180 => {
-                akp = akm + bjm;
-                akm -= bjm;
-                bkp = bkm - ajm;
-                bkm += ajm;
-                if s1 != 0.0 {
-                    step = Step::L160;
-                } else {
-                    step = Step::L190;
-                }
-            }
-            Step::L190 => {
-                a!(k1) = akp;
-                b!(k1) = bkp;
-                a!(k2) = ajp;
-                b!(k2) = bjp;
-                a!(k3) = akm;
-                b!(k3) = bkm;
-                kk = k3 + kspan;
-                if kk <= nt {
-                    step = Step::L150;
-                } else {
-                    step = Step::L170;
                 }
             }
             Step::L200 => {

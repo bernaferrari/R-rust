@@ -94,10 +94,11 @@ impl Syntax {
         &self,
         chars: &mut Input<'_>,
         offset: usize,
+        field: &mut String,
         mut emit: impl FnMut(&str) -> Result<bool, EvalError>,
     ) -> Result<bool, EvalError> {
         let mut fields = 0;
-        let mut field = String::new();
+        field.clear();
         let mut quoted = None;
         let mut started = false;
         let mut keep = 0;
@@ -114,7 +115,7 @@ impl Syntax {
                     } else {
                         quoted = None;
                         if !delimited {
-                            if emit(&field)? {
+                            if emit(field)? {
                                 return Ok(true);
                             }
                             fields += 1;
@@ -141,7 +142,7 @@ impl Syntax {
             if Some(ch) == self.sep || (!delimited && ch.is_whitespace()) {
                 if delimited || started {
                     field.truncate(keep);
-                    if emit(&field)? {
+                    if emit(field)? {
                         return Ok(true);
                     }
                     fields += 1;
@@ -168,7 +169,7 @@ impl Syntax {
         }
         if started || (delimited && fields != 0) || (fields == 0 && !self.skip_blank) {
             field.truncate(keep);
-            emit(&field)?;
+            emit(field)?;
         }
         Ok(false)
     }
@@ -658,11 +659,13 @@ pub fn scan_primitive(
         |heap, interner, chars| {
             let mut column = 0;
             let mut line = 0;
+            // Reuse field storage across records as well as columns.
+            let mut field_buffer = String::new();
             while chars.peek().is_some() {
                 line += 1;
                 // Feed each field directly into its typed column. A single long
                 // line must not allocate a second vector of temporary strings.
-                let mid_line = syntax.record(chars, column, |field| {
+                let mid_line = syntax.record(chars, column, &mut field_buffer, |field| {
                     if column == 0 {
                         heap.check_allocation(
                             (row + 1).saturating_mul(width),

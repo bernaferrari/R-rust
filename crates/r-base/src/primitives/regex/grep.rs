@@ -180,6 +180,20 @@ pub fn grep_primitive(
     } else {
         None
     };
+    // A mandatory literal prefix can rule out anchored searches without
+    // expanding every ASCII subject to wide characters. Keep alternatives
+    // and potentially optional final characters with the regex engine.
+    let prefix = pattern
+        .strip_prefix('^')
+        .filter(|_| !fixed && !perl && !ignore_case && !pattern.contains('|'))
+        .and_then(|body| {
+            let end = body
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            (end != 0 && !matches!(body.as_bytes().get(end), Some(b'*' | b'?' | b'{')))
+                .then_some(&body[..end])
+        });
     let mut warnings = 0;
     let (mut matches, match_charge) = workspace_vec::<i32>(heap, subjects.len())?;
     for (i, &id) in subjects.iter().enumerate() {
@@ -215,7 +229,10 @@ pub fn grep_primitive(
             converted = position_text(heap, interner, id, use_bytes || tre_bytes)?;
             converted.0.as_str()
         };
-        let found = if fixed {
+        let found = if ascii.is_some() && prefix.is_some_and(|prefix| !haystack.starts_with(prefix))
+        {
+            false
+        } else if fixed {
             haystack.contains(&pattern)
         } else if let Some(re) = &compiled {
             re.reported(haystack, 0, i, heap, interner, caller_env)?
