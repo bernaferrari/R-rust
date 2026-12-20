@@ -72,6 +72,9 @@ glm.fit <- function(x, y, weights = rep.int(1, NROW(y)), start = NULL,
         devold <- sum(dev.resids(y, mu, weights))
         boundary <- conv <- FALSE
 
+        ## Only the built-in, pure variance can reuse the values checked
+        ## above the weighted solve. Custom families retain both callbacks.
+        reuse.variance <- identical(variance, .binomialVariance)
         for (iter in 1L:control$maxit) {
             good <- weights > 0
             varmu <- variance(mu)[good]
@@ -89,13 +92,19 @@ glm.fit <- function(x, y, weights = rep.int(1, NROW(y)), start = NULL,
                                  iter), domain = NA)
                 break
             }
-            z <- (eta - offset)[good] + (y - mu)[good]/mu.eta.val[good]
-            w <- sqrt((weights[good] * mu.eta.val[good]^2)/variance(mu)[good])
-            ## Keep the design intact when every observation contributes.
-            ## Let classed matrices handle their own row selection.
-            design <- if (!is.object(x) && length(good) == nrow(x) && isTRUE(all(good)))
-                x else x[good, , drop = FALSE]
-            fit <- .Call(C_Cdqrls, design * w, z * w,
+            working <- if (reuse.variance)
+                .Internal(rportGlmWorking(x, y, eta, offset, mu, mu.eta.val, weights, varmu, good))
+            if (!is.null(working)) {
+                w <- working[[1L]]
+                wx <- working[[2L]]
+                wz <- working[[3L]]
+            } else {
+                z <- (eta - offset)[good] + (y - mu)[good]/mu.eta.val[good]
+                w <- sqrt((weights[good] * mu.eta.val[good]^2)/variance(mu)[good])
+                wx <- x[good, , drop = FALSE] * w
+                wz <- z * w
+            }
+            fit <- .Call(C_Cdqrls, wx, wz,
                          min(1e-7, control$epsilon/1000), check=FALSE)
             if (any(!is.finite(fit$coefficients))) {
                 conv <- FALSE

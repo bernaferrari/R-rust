@@ -280,11 +280,19 @@ pub(in crate::primitives) fn cdqrls_native_adapter(
     if n == 0 {
         return Err(EvalError::TypeError("0 (non-NA) cases").into());
     }
-    let x = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    // The QR kernel owns its working copies. Borrow dense input buffers
+    // instead of cloning the entire design and response before that copy.
+    let numeric = |id| -> Result<std::borrow::Cow<'_, [f64]>, RSignal> {
+        match heap.object(id) {
+            Some(RObject::Real(v)) => Ok(std::borrow::Cow::Borrowed(v.as_slice())),
+            _ => Ok(std::borrow::Cow::Owned(reals_of_value(heap, id)?)),
+        }
+    };
+    let x = numeric(values[0])?;
     if n.checked_mul(p) != Some(x.len()) {
         return Err(EvalError::TypeError("invalid matrix dimensions").into());
     }
-    let y = reals_of_value(heap, values[1]).map_err(RSignal::from)?;
+    let y = numeric(values[1])?;
     let ny = y.len() / n;
     if n * ny != y.len() {
         return Err(EvalError::Condition(format!(

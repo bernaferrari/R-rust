@@ -304,6 +304,87 @@ pub(super) fn frame_from_columns(
     ))
 }
 
+/// One IRLS working set for a dense model. The caller has already
+/// evaluated and validated the family functions. Rows with zero weight,
+/// non-finite data and classed vectors need the full R subsetting rules.
+pub(super) fn glm_working(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let values = r_core::prim::eval_args_rooted(heap, interner, args, caller, 9, &roots)?;
+    let Some((n, p)) = matrix_rows_cols(heap, interner, values[0]) else {
+        return Ok(ValueId::NIL);
+    };
+    let Some(RObject::Real(design)) = heap.object(values[0]) else {
+        return Ok(ValueId::NIL);
+    };
+    if n == 0
+        || p == 0
+        || n.checked_mul(p) != Some(design.len())
+        || get_attrib(heap, interner, values[0], "class").is_some()
+        || !matches!(heap.object(values[8]),Some(RObject::Logical(mask)) if mask.len()==n && mask.iter().all(|&x|x==1))
+        || values[1..].iter().any(|&id| {
+            get_attrib(heap, interner, id, "class").is_some()
+                || get_attrib(heap, interner, id, "dim").is_some()
+                || heap.get(id).is_some_and(|s| s.flags.s4)
+        })
+    {
+        return Ok(ValueId::NIL);
+    }
+    let dense = |i: usize| match heap.object(values[i]) {
+        Some(RObject::Real(v)) if v.len() == n => Some(v.as_slice()),
+        _ => None,
+    };
+    let (Some(y), Some(eta), Some(offset), Some(mu), Some(slope), Some(prior), Some(var)) = (
+        dense(1),
+        dense(2),
+        dense(3),
+        dense(4),
+        dense(5),
+        dense(6),
+        dense(7),
+    ) else {
+        return Ok(ValueId::NIL);
+    };
+    heap.check_allocation(
+        design.len().saturating_add(n.saturating_mul(2)),
+        size_of::<f64>(),
+    )?;
+    let mut weights = Vec::with_capacity(n);
+    let mut response = Vec::with_capacity(n);
+    for i in 0..n {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        let z = (eta[i] - offset[i]) + (y[i] - mu[i]) / slope[i];
+        let w = (prior[i] * (slope[i] * slope[i]) / var[i]).sqrt();
+        if !w.is_finite() || !z.is_finite() {
+            return Ok(ValueId::NIL);
+        }
+        weights.push(w);
+        response.push(z * w);
+    }
+    let mut weighted = Vec::with_capacity(design.len());
+    for col in design.chunks_exact(n) {
+        heap.check_numerical_limits()?;
+        weighted.extend(col.iter().zip(&weights).map(|(x, w)| x * w));
+    }
+    let w = roots.protect(heap.alloc(RObject::Real(weights)));
+    let wx = roots.protect(heap.alloc(RObject::Real(weighted)));
+    // Matrix row selection keeps dimensions and labels, dropping the
+    // model matrix's assign and contrasts attributes before QR.
+    for key in ["dim", "dimnames"] {
+        if let Some(attr) = get_attrib(heap, interner, values[0], key) {
+            arithmetic::install_attribute_in_place(heap, interner, wx, key, attr);
+        }
+    }
+    let wz = roots.protect(heap.alloc(RObject::Real(response)));
+    Ok(heap.alloc(RObject::List(vec![w, wx, wz])))
+}
+
 pub(super) fn numeric_frame(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

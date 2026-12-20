@@ -32,26 +32,26 @@ lm.fit <- function (x, y, offset = NULL, method = "qr", tol = 1e-07,
                     fitted.values = 0 * y, rank = 0,
                     df.residual = length(y)))
     }
-    ny <- NCOL(y)
-    ## treat one-col matrix as vector
-    if(is.matrix(y) && ny == 1)
+    ## NCOL is only needed for a matrix response.
+    if(is.matrix(y) && NCOL(y) == 1)
         y <- drop(y)
     if(!is.null(offset))
         y <- y - offset
     if (NROW(y) != n)
 	stop("incompatible dimensions")
-    if(method != "qr")
+    if(!missing(method) && method != "qr")
 	warning(gettextf("method = '%s' is not supported. Using 'qr'", method),
                 domain = NA)
-    chkDots(...)
+    if (...length()) chkDots(...)
     z <- .Call(C_Cdqrls, x, y, tol, FALSE)
     if(!singular.ok && z$rank < p) stop("singular fit encountered")
     coef <- z$coefficients
     pivot <- z$pivot
     ## careful here: the rank might be 0
-    r1 <- seq_len(z$rank)
-    dn <- colnames(x) %||% paste0("x", 1L:p)
-    nmeffects <- c(dn[pivot[r1]], rep.int("", n - z$rank))
+    dn <- colnames(x)
+    if (is.null(dn)) dn <- paste0("x", 1L:p)
+    effect.labels <- if (!z$pivoted && z$rank == p) dn else dn[pivot[seq_len(z$rank)]]
+    nmeffects <- c(effect.labels, rep.int("", n - z$rank))
     if (is.matrix(y)) {
 	if (z$rank < p) coef[(z$rank+1L):p, ] <- NA
 	if(z$pivoted) coef[pivot, ] <- coef

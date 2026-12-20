@@ -50,3 +50,28 @@ check(rep(c(0,1,1,2),10), c(-0.00697369265027461,-0.189768571722437,53.387122381
         )
         .unwrap();
 }
+
+#[test]
+fn dense_binomial_fit_matches_custom_family_callbacks() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- seq_len(40)/10
+y <- as.integer(seq_len(40) %% 5L > 2L)
+family <- binomial()
+calls <- 0L
+family$variance <- function(mu) {
+    calls <<- calls + 1L
+    mu * (1-mu)
+}
+standard <- glm(y ~ x, family=binomial())
+custom <- glm(y ~ x, family=family)
+stopifnot(calls == 2L * custom$iter)
+for (key in c("coefficients","deviance","weights","residuals","effects","aic",
+              "fitted.values","linear.predictors","R","qr","rank","iter")) {
+    if (!identical(standard[[key]],custom[[key]])) stop(key)
+}
+"#,
+        )
+        .unwrap();
+}

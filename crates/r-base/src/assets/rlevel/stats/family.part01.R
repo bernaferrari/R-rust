@@ -3,6 +3,8 @@
 .binomial_dev_resids <- function(y, mu, wt)
     .Call(C_binomial_dev_resids, y, mu, wt)
 
+.binomialVariance <- function(mu) mu * (1 - mu)
+
 binomial <- function(link = "logit") {
     linktemp <- substitute(link)
     if (!is.character(linktemp))
@@ -25,7 +27,7 @@ binomial <- function(link = "logit") {
                 domain = NA)
         }
     }
-    variance <- function(mu) mu * (1 - mu)
+    variance <- .binomialVariance
     validmu <- function(mu) all(is.finite(mu)) && all(mu > 0 & mu < 1)
     dev.resids <- function(y, mu, wt) .binomial_dev_resids(y, mu, wt)
     aic <- function(y, n, mu, wt, dev) {
