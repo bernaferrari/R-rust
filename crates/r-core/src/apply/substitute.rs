@@ -4,11 +4,8 @@ use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::RObject;
 
-/// `substitute(expr, env)` — the evaluator-transparent port of the
-/// registry's matchArgs logic and tree substitution. Only the env
-/// operand evaluates; the expression itself remains unevaluated exactly
-/// as GNU. Rooted coverage protects the unevaluated actuals and the
-/// evaluated environment across that one evaluation window.
+/// Match the arguments of `substitute(expr, env)` without forcing `expr`.
+/// Keep the original call and actuals live while evaluating `env`.
 pub fn substitute_form(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -40,80 +37,45 @@ fn substitute_extent(
     caller_env: ValueId,
     frame: &crate::roots::RootFrame,
 ) -> EvalResult {
-    struct Actual {
-        car: ValueId,
-        tag: Option<String>,
-        index: usize,
-    }
-    let mut actuals = Vec::new();
-    let mut cursor = args;
-    let mut index = 0usize;
-    let mut cycle = crate::prim::CycleGuard::new(cursor);
-    while cursor != ValueId::NIL {
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        actuals.push(Actual {
-            car,
-            tag: tag_name,
-            index,
-        });
-        index += 1;
-        if next == ValueId::NIL {
-            break;
-        }
-        cursor = next;
-        if let Some(unique_len) = cycle.advance(cursor, |id| match heap.object(id) {
-            Some(RObject::Pairlist { cdr, .. }) => Some(*cdr),
-            _ => None,
-        }) {
-            actuals.truncate(unique_len);
-            break;
-        }
-    }
+    let actuals = crate::prim::collect_arg_items(heap, args);
     let formals = ["expr", "env"];
     let mut bound: [Option<ValueId>; 2] = [None, None];
     let mut exact_taken = [false; 2];
     let mut partial_taken = [false; 2];
     let mut used = vec![false; actuals.len()];
     // Pass 1: exact names.
-    for (ai, actual) in actuals.iter().enumerate() {
-        if let Some(tag) = &actual.tag
+    for (ai, &(tag, car)) in actuals.iter().enumerate() {
+        if let Some(tag) = tag.map(|sym| interner.symbol_name(sym))
             && let Some(fi) = formals.iter().position(|f| *f == tag)
         {
-            if exact_taken[fi] || partial_taken[fi] || bound[fi].is_some() {
+            if exact_taken[fi] {
                 return Err(EvalError::Condition(format!(
                     "formal argument \"{}\" matched by multiple actual arguments",
                     formals[fi]
                 ))
                 .into());
             }
-            bound[fi] = Some(actual.car);
+            bound[fi] = Some(car);
             exact_taken[fi] = true;
             used[ai] = true;
         }
     }
     // Pass 2: partial matching among non-exact-bound formals.
-    for (ai, actual) in actuals.iter().enumerate() {
+    for (ai, &(tag, car)) in actuals.iter().enumerate() {
         if used[ai] {
             continue;
         }
-        if let Some(tag) = &actual.tag {
+        if let Some(tag) = tag.map(|sym| interner.symbol_name(sym)) {
             if tag.is_empty() {
                 continue;
             }
             let matches: Vec<usize> = (0..2)
-                .filter(|&fi| !exact_taken[fi] && formals[fi].starts_with(tag.as_str()))
+                .filter(|&fi| !exact_taken[fi] && formals[fi].starts_with(tag))
                 .collect();
             if matches.len() > 1 {
                 return Err(EvalError::Condition(format!(
                     "argument {} matches multiple formal arguments",
-                    actual.index + 1
+                    ai + 1
                 ))
                 .into());
             }
@@ -126,29 +88,29 @@ fn substitute_extent(
                     ))
                     .into());
                 }
-                bound[fi] = Some(actual.car);
+                bound[fi] = Some(car);
                 partial_taken[fi] = true;
                 used[ai] = true;
             }
         }
     }
     // Pass 3: untagged actuals fill unbound formals in order.
-    for (ai, actual) in actuals.iter().enumerate() {
-        if used[ai] || actual.tag.is_some() {
+    for (ai, &(tag, car)) in actuals.iter().enumerate() {
+        if used[ai] || tag.is_some() {
             continue;
         }
         if let Some(fi) = (0..2).find(|&fi| bound[fi].is_none()) {
-            bound[fi] = Some(actual.car);
+            bound[fi] = Some(car);
             used[ai] = true;
         }
     }
     // Leftovers error with their deparsed actuals exactly as GNU.
-    for (ai, actual) in actuals.iter().enumerate() {
+    for (ai, &(tag, car)) in actuals.iter().enumerate() {
         if used[ai] {
             continue;
         }
-        let rendered = crate::print::deparse(heap, interner, actual.car);
-        let detail = match &actual.tag {
+        let rendered = crate::print::deparse(heap, interner, car);
+        let detail = match tag.map(|sym| interner.symbol_name(sym)) {
             Some(tag) => format!("{tag} = {rendered}"),
             None => rendered,
         };
@@ -160,14 +122,26 @@ fn substitute_extent(
     }
     // The environment argument evaluates exactly as any argument does.
     let env_value = match bound[1] {
+        Some(ValueId::MISSING) | None => caller_env,
         Some(env_expr) => {
             let evaluated = eval(heap, interner, env_expr, caller_env)?;
-            let forced = force_if_promise(heap, interner, evaluated)?;
-            frame.protect(forced);
-            forced
+            force_if_promise(heap, interner, evaluated)?
         }
-        None => caller_env,
     };
+    if !matches!(
+        env_value,
+        ValueId::NIL | ValueId::EMPTY_ENV | ValueId::BASE_ENV | ValueId::GLOBAL_ENV
+    ) && !matches!(
+        heap.object(env_value),
+        Some(
+            RObject::Nil
+                | RObject::List(_)
+                | RObject::Pairlist { .. }
+                | RObject::Environment { .. }
+        )
+    ) {
+        return Err(EvalError::TypeError("invalid environment specified").into());
+    }
     frame.protect(env_value);
     // GNU substitutes the expression as a one-cell list and returns
     // its CAR. Bare dots contribute the first unevaluated expression.
@@ -188,50 +162,65 @@ fn substitute_extent(
     Ok(substitute_in_tree(heap, interner, expr, env_value))
 }
 
-/// Recursive symbol substitution through a language tree — symbols named
-/// in the environment list replace with their values exactly as GNU's
-/// substitute; everything else rebuilds structurally. This is byte-exact
-/// with the registry implementation, including dots promise splicing.
-fn substitute_in_tree(
+/// The first matching name wins for both list representations. Read the
+/// source in place so looking up a symbol never clones the entire list.
+fn replacement(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    env: ValueId,
+    symbol: crate::intern::SymId,
+) -> Option<ValueId> {
+    match heap.object(env)? {
+        RObject::List(items) => {
+            let names = crate::attrib::get_attrib(heap, interner, env, "names")?;
+            let RObject::String(names) = heap.object(names)? else {
+                return None;
+            };
+            let target = interner.symbol_name(symbol);
+            names
+                .iter()
+                .zip(items)
+                .find_map(|(&name, &value)| (interner.string_text(name) == target).then_some(value))
+        }
+        RObject::Pairlist { .. } => {
+            let mut cursor = env;
+            let mut cycle = crate::prim::CycleGuard::new(cursor);
+            while let Some((value, next, tag)) = crate::prim::pairlist_parts(heap, cursor) {
+                if matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if *name == symbol)
+                {
+                    return Some(value);
+                }
+                if cycle.step_is_cycle(next) {
+                    break;
+                }
+                cursor = next;
+            }
+            None
+        }
+        // GNU leaves global variables untouched and substitutes a local
+        // promise's unevaluated expression, even if it has been forced.
+        RObject::Environment { .. } if Some(env) != heap.packages.global_env_id => {
+            let value = crate::env::lookup_in_frame(heap, env, symbol)?.value;
+            match heap.object(value) {
+                Some(RObject::Promise { expr, .. }) => {
+                    Some(crate::eval::unwrap_bytecode_expr(heap, *expr))
+                }
+                _ => (value != ValueId::UNBOUND).then_some(value),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Shared tree walk for `substitute` and methods' `substituteDirect`.
+pub fn substitute_in_tree(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     expr: ValueId,
     env: ValueId,
 ) -> ValueId {
     if let Some(RObject::Symbol { name, .. }) = heap.object(expr) {
-        let text = interner.symbol_name(*name).to_string();
-        if let Some(RObject::List(items)) = heap.object(env) {
-            let names = crate::attrib::get_attrib(heap, interner, env, "names")
-                .map(|id| crate::attrib::string_vec(heap, interner, id))
-                .unwrap_or_default();
-            for (i, item) in items.clone().iter().enumerate() {
-                if names.get(i).map(|n| n == &text).unwrap_or(false) {
-                    return *item;
-                }
-            }
-        }
-        // GNU's frame semantics (coerce.c): in R_GlobalEnv symbols are left
-        // untouched; in any other environment a promise substitutes its
-        // unevaluated expression, and any other bound value substitutes
-        // directly.
-        if matches!(heap.object(env), Some(RObject::Environment { .. }))
-            && Some(env) != heap.packages.global_env_id
-        {
-            let sym = interner.intern_symbol(&text);
-            if let Some(binding) = crate::env::lookup_in_frame(heap, env, sym) {
-                if let Some(RObject::Promise {
-                    expr: promise_expr, ..
-                }) = heap.object(binding.value)
-                {
-                    return crate::eval::unwrap_bytecode_expr(heap, *promise_expr);
-                } else if binding.value != ValueId::UNBOUND {
-                    // A missing formal binds R_MissingArg, which GNU's
-                    // substitute returns as-is: the empty symbol.
-                    return binding.value;
-                }
-            }
-        }
-        return expr;
+        return replacement(heap, interner, env, *name).unwrap_or(expr);
     }
     if let Some(RObject::Language { car, cdr, tag }) = heap.object(expr).cloned() {
         if cdr == ValueId::NIL

@@ -38,3 +38,24 @@ stopifnot(
         )
         .unwrap();
 }
+
+#[test]
+fn substitution_uses_first_named_binding_without_forcing_the_expression() {
+    Session::new()
+        .eval_script(
+            r#"
+bindings <- pairlist(x=3L, x=9L, y=4L)
+expected <- quote(3L + 4L)
+stopifnot(
+    identical(substitute(x + y, bindings), expected),
+    identical(substitute(x + y, as.list(bindings)), expected),
+    identical(methods::substituteDirect(quote(x + y), bindings), expected),
+    identical(substitute(x, NULL), quote(x)),
+    identical(tryCatch(substitute(x, 42L), error=conditionMessage), "invalid environment specified")
+)
+f <- function(x) substitute(x, { gc(); environment() })
+stopifnot(identical(f(stop("must stay lazy")), quote(stop("must stay lazy"))))
+"#,
+        )
+        .unwrap();
+}

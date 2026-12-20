@@ -598,7 +598,7 @@ pub fn eval_matched_args(
 /// cell that filled it, in original call order.
 pub type MatchedArgsIndexed = (Vec<Option<ValueId>>, Vec<Option<usize>>);
 
-fn collect_arg_items(heap: &Heap, mut cursor: ValueId) -> Vec<(Option<SymId>, ValueId)> {
+pub(crate) fn collect_arg_items(heap: &Heap, mut cursor: ValueId) -> Vec<(Option<SymId>, ValueId)> {
     let mut items = Vec::new();
     let mut cycle = CycleGuard::new(cursor);
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {

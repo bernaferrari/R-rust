@@ -49,7 +49,7 @@ pub use handlers::{
     build_restart_object, trycatch_form, with_calling_handlers_form, with_restarts_form,
 };
 pub use lapply::{ApplyElements, ApplyLoop, lapply_form, resolve_apply_function};
-pub use substitute::substitute_form;
+pub use substitute::{substitute_form, substitute_in_tree};
 
 pub(crate) use conditions::signal_eval_error;
 
