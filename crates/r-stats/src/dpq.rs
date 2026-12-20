@@ -1,7 +1,7 @@
 //! Density, distribution, quantile, and selected special-function wrappers —
 //! GNU's DPQ argument-resolution rules over the pure-Rust nmath cores.
 
-use r_core::attrib::get_attrib;
+use r_core::attrib::is_factor;
 use r_core::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
@@ -159,6 +159,23 @@ fn math_function_err() -> RSignal {
     EvalError::TypeError("Non-numeric argument to mathematical function").into()
 }
 
+fn factor_arithmetic_warning(heap: &mut Heap, interner: &SymbolInterner, op: &str, call: &str) {
+    let (open, close) = r_core::print::squote_marks(heap, interner);
+    heap.defer_warning((
+        format!("{open}{op}{close} not meaningful for factors"),
+        Some(call.into()),
+    ));
+}
+
+fn arithmetic_values(heap: &Heap, value: ValueId) -> Result<Vec<f64>, RSignal> {
+    match heap.object(value) {
+        None | Some(RObject::Nil) => Ok(Vec::new()),
+        Some(RObject::Complex(_)) => Err(math_function_err()),
+        _ => numeric(heap, value)
+            .map_err(|_| EvalError::TypeError("non-numeric argument to binary operator").into()),
+    }
+}
+
 fn rate_values(
     heap: &mut Heap,
     interner: &SymbolInterner,
@@ -167,38 +184,30 @@ fn rate_values(
     let Some(rate) = rate else {
         return Ok(vec![1.0]);
     };
-    if get_attrib(heap, interner, rate, "class").is_some_and(|class| {
-        matches!(heap.object(class), Some(RObject::String(names)) if names.iter().any(|&n| interner.string_text(n) == "factor"))
-    }) {
-        heap.defer_warning(("'/' not meaningful for factors".into(), Some("Ops.factor(1, rate)".into())));
-        return Ok(vec![f64::from_bits(NA_REAL_BITS); vector_length(heap,rate).unwrap_or(0)]);
+    if is_factor(heap, interner, rate) {
+        factor_arithmetic_warning(heap, interner, "/", "Ops.factor(1, rate)");
+        return Ok(vec![
+            f64::from_bits(NA_REAL_BITS);
+            vector_length(heap, rate).unwrap_or(0)
+        ]);
     }
-    match heap.object(rate) {
-        None | Some(RObject::Nil) => Ok(Vec::new()),
-        Some(RObject::Complex(_)) => Err(math_function_err()),
-        _ => numeric(heap, rate)
-            .map_err(|_| EvalError::TypeError("non-numeric argument to binary operator").into()),
-    }
+    arithmetic_values(heap, rate)
 }
 
-fn gamma_scale(
+/// The R wrapper checks an explicit rate/scale pair before it calls the
+/// math routine, so a conflict must not force x, shape or the flags.
+fn checked_gamma_scale(
     heap: &mut Heap,
     interner: &SymbolInterner,
-    rate: Option<ValueId>,
-    scale: Option<ValueId>,
+    rate: ValueId,
+    scale: ValueId,
 ) -> Result<Vec<f64>, RSignal> {
-    let Some(scale) = scale else {
-        let mut rates = rate_values(heap, interner, rate)?;
-        for r in &mut rates {
-            *r = 1.0 / *r;
-        }
-        return Ok(rates);
-    };
-    let Some(rate) = rate else {
-        return numeric(heap, scale);
-    };
-    let rates = rate_values(heap, interner, Some(rate))?;
-    let scales = rate_values(heap, interner, Some(scale))?;
+    if is_factor(heap, interner, rate) || is_factor(heap, interner, scale) {
+        factor_arithmetic_warning(heap, interner, "*", "Ops.factor(rate, scale)");
+        return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+    }
+    let rates = arithmetic_values(heap, rate)?;
+    let scales = arithmetic_values(heap, scale)?;
     if rates.is_empty() || scales.is_empty() {
         return Err(EvalError::TypeError("argument is of length zero").into());
     }
@@ -288,20 +297,42 @@ impl Family {
             let value = frame.protect(force_if_promise(heap, interner, value)?);
             materialize_operand(heap, value)
         };
+        let checked_scale = match (self.extra, second, extra) {
+            (Extra::GammaScale, Some(rate), Some(scale)) => {
+                let rate = force(heap, interner, rate)?;
+                let scale = force(heap, interner, scale)?;
+                Some(checked_gamma_scale(heap, interner, rate, scale)?)
+            }
+            _ => None,
+        };
         let xs = force(heap, interner, input.ok_or_else(|| missing(names[0]))?)?;
         let first = first.map(|expr| force(heap, interner, expr)).transpose()?;
         let param1s = self.first.values(heap, interner, first)?;
-        let second = second.map(|expr| force(heap, interner, expr)).transpose()?;
-        let extra = extra.map(|expr| force(heap, interner, expr)).transpose()?;
-        let param2s = match (self.extra, extra, self.second) {
-            (Extra::GammaScale, scale, _) => gamma_scale(heap, interner, second, scale)?,
-            (Extra::NegativeBinomialMean, Some(mean), _) => numeric(heap, mean)?,
-            (_, _, Some(param)) => param.values(heap, interner, second)?,
-            _ => vec![0.0],
-        };
-        let ncps = match (self.extra, extra) {
-            (Extra::Noncentrality, Some(ncp)) => numeric(heap, ncp)?,
-            _ => vec![0.0],
+        let mut ncps = vec![0.0];
+        let param2s = if let Some(scale) = checked_scale {
+            scale
+        } else {
+            let second = second.map(|expr| force(heap, interner, expr)).transpose()?;
+            let extra = extra.map(|expr| force(heap, interner, expr)).transpose()?;
+            if self.extra == Extra::Noncentrality
+                && let Some(ncp) = extra
+            {
+                ncps = numeric(heap, ncp)?;
+            }
+            match (self.extra, extra, self.second) {
+                (Extra::GammaScale | Extra::NegativeBinomialMean, Some(value), _) => {
+                    numeric(heap, value)?
+                }
+                (Extra::GammaScale, None, _) => {
+                    let mut rates = rate_values(heap, interner, second)?;
+                    for rate in &mut rates {
+                        *rate = 1.0 / *rate;
+                    }
+                    rates
+                }
+                (_, _, Some(param)) => param.values(heap, interner, second)?,
+                _ => vec![0.0],
+            }
         };
         let mut next_flag = |default| -> Result<bool, RSignal> {
             let Some(expr) = slots.next().flatten() else {

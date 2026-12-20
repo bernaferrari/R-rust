@@ -19,5 +19,6 @@ pub use format::{
     format_cat_element, format_cat_element_with_scipen, format_value,
     format_value_with_array_options,
 };
+pub use options::squote_marks;
 pub(super) use string::write_character_literal;
 pub use string::{encode_character_field, encode_string_field};

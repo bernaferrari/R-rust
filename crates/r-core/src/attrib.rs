@@ -123,3 +123,15 @@ pub fn is_posixct_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId
         })
         .unwrap_or(false)
 }
+
+pub fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    match get_attrib(heap, interner, value, "class") {
+        Some(id) => match heap.object(id) {
+            Some(RObject::String(values)) => {
+                values.iter().any(|v| interner.string_text(*v) == "factor")
+            }
+            _ => false,
+        },
+        None => false,
+    }
+}

@@ -147,6 +147,7 @@ stopifnot(
     identical(dnbinom(2,4,,bump(),TRUE), dnbinom(2,mu=2,size=4,log=TRUE)),
     n == 1L,
     identical(msg(dnbinom(1,3,.3,4)), "'prob' and 'mu' both specified"),
+    identical(msg(dgamma(bump(),bump(),rate=1,scale=3)), "specify 'rate' or 'scale' but not both"),
     identical(msg(pgamma(1,2,rate=c(1,1),scale=1)), "the condition has length > 1"),
     identical(msg(qpois(lambda=1)), 'argument "p" is missing, with no default'),
     identical(msg(pnorm(1,l=TRUE)), "argument 2 matches multiple formal arguments"),

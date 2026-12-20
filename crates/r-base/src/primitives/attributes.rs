@@ -8,12 +8,12 @@ mod resize;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use attr::squote_marks;
 pub use attr::{
     attr_assign_primitive, attr_primitive, attrib_getter, attrib_replacement,
     attributes_assign_primitive, attributes_primitive, remove_attrib, strip_attrib,
 };
 pub(super) use attr::{reorder_attributes, squote_joined};
+pub(crate) use r_core::print::squote_marks;
 
 pub use class::class_getter;
 pub(super) use class::{data_class, dot_class2_builtin};

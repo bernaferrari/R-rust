@@ -5,46 +5,7 @@ use super::class::{basic_class_assignment, validate_class_value};
 use super::dim::{assign_time_parameters, dim_assign_core, set_dimnames};
 use super::names::{names_attr_assign, raw_names, tagged_copy};
 
-/// GNU base `sQuote` for deprecation messages: the default TRUE
-/// follows the oracle's UTF-8 locale, FALSE and NULL keep ASCII apostrophes,
-/// and the TeX/UTF-8/explicit-character spellings override exactly as
-/// base/R/character.R arranges.
-pub(crate) fn squote_marks(heap: &Heap, interner: &mut SymbolInterner) -> (String, String) {
-    let mut before = "'".to_string();
-    let mut after = "'".to_string();
-    let Some(option) = lookup_option(heap, interner, "useFancyQuotes") else {
-        return (before, after);
-    };
-    match heap.object(option) {
-        Some(RObject::Logical(values))
-            if values.first() == Some(&1)
-                && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8 =>
-        {
-            before = "‘".to_string();
-            after = "’".to_string();
-        }
-        Some(RObject::String(_)) => {
-            let values = string_vec(heap, interner, option);
-            match values.first().map(String::as_str) {
-                Some("TeX") => {
-                    before = "`".to_string();
-                    after = "'".to_string();
-                }
-                Some("UTF-8") => {
-                    before = "‘".to_string();
-                    after = "’".to_string();
-                }
-                _ => {}
-            }
-            if values.len() >= 4 {
-                before = values[0].clone();
-                after = values[1].clone();
-            }
-        }
-        _ => {}
-    }
-    (before, after)
-}
+use r_core::print::squote_marks;
 
 pub(in crate::primitives) fn squote_joined(
     heap: &Heap,

@@ -121,14 +121,50 @@ pub(super) fn is_summary_default(heap: &Heap, interner: &SymbolInterner, value: 
         .unwrap_or(false)
 }
 
-pub(super) fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
-    match crate::attrib::get_attrib(heap, interner, value, "class") {
-        Some(id) => match heap.object(id) {
-            Some(RObject::String(values)) => {
-                values.iter().any(|v| interner.string_text(*v) == "factor")
+pub(super) use crate::attrib::is_factor;
+
+/// GNU base `sQuote` for deprecation messages: the default TRUE
+/// follows the oracle's UTF-8 locale, FALSE and NULL keep ASCII apostrophes,
+/// and the TeX/UTF-8/explicit-character spellings override exactly as
+/// base/R/character.R arranges.
+pub fn squote_marks(heap: &Heap, interner: &SymbolInterner) -> (String, String) {
+    let mut before = "'".to_string();
+    let mut after = "'".to_string();
+    let Some(&(_, option)) = heap
+        .eval
+        .options
+        .iter()
+        .find(|(key, _)| key == "useFancyQuotes")
+    else {
+        return (before, after);
+    };
+    match heap.object(option) {
+        Some(RObject::Logical(values))
+            if values.first() == Some(&1)
+                && heap.io.native_encoding == crate::locale::NativeEncoding::Utf8 =>
+        {
+            before = "‘".to_string();
+            after = "’".to_string();
+        }
+        Some(RObject::String(_)) => {
+            let values = crate::attrib::string_vec(heap, interner, option);
+            match values.first().map(String::as_str) {
+                Some("TeX") => {
+                    before = "`".to_string();
+                    after = "'".to_string();
+                }
+                Some("UTF-8") => {
+                    before = "‘".to_string();
+                    after = "’".to_string();
+                }
+                _ => {}
             }
-            _ => false,
-        },
-        None => false,
+            if values.len() >= 4 {
+                before = values[0].clone();
+                after = values[1].clone();
+            }
+        }
+        _ => {}
     }
+    (before, after)
 }

@@ -26,5 +26,5 @@ pub use number::{
 pub use value::{
     closure_bytecode_line, closure_environment_line, encode_character_field, encode_environment,
     encode_string_field, format_cat_element, format_cat_element_with_scipen, format_value,
-    format_value_with_array_options,
+    format_value_with_array_options, squote_marks,
 };
