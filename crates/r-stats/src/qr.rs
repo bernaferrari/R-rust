@@ -59,6 +59,16 @@ pub(crate) fn dnrm2(x: &[f64]) -> f64 {
     let tbig = 2f64.powi(486);
     let ssml = 2f64.powi(537);
     let sbig = 2f64.powi(-538);
+    // A vectorized range test avoids branching in the dependency
+    // chain of the ordinary norm. Preserve the scaled path for extremes.
+    if x.len() >= 64
+        && !x.iter().fold(false, |outside, v| {
+            let ax = v.abs();
+            outside | (ax > tbig) | ((ax < tsml) & (ax != 0.0)) | ax.is_nan()
+        })
+    {
+        return ddot(x, x).sqrt();
+    }
     let mut notbig = true;
     let mut asml = 0.0f64;
     let mut amed = 0.0f64;
@@ -179,11 +189,16 @@ pub(crate) fn dqrdc2_impl(
                     // any individual sum or changing its FMA policy.
                     let start = l + l * ldx;
                     let mut j = l + 1;
-                    while j + 4 <= p {
+                    while j + 1 < p {
                         let (head, targets) = x.split_at_mut(j * ldx);
                         let reflector = &head[start..start + n - l];
-                        let [a, b, c, d] =
-                            std::array::from_fn(|k| &targets[k * ldx + l..k * ldx + n]);
+                        // Pair or triple at the right edge still shares the
+                        // reflector. Ignore the unused lanes on writeback.
+                        let width = (p - j).min(4);
+                        let [a, b, c, d] = std::array::from_fn(|k| {
+                            let start = k.min(width - 1) * ldx;
+                            &targets[start + l..start + n]
+                        });
                         let mut sums = [0.0; 4];
                         for (r, &v) in reflector.iter().enumerate() {
                             sums[0] = blas_madd(v, a[r], sums[0]);
@@ -191,14 +206,14 @@ pub(crate) fn dqrdc2_impl(
                             sums[2] = blas_madd(v, c[r], sums[2]);
                             sums[3] = blas_madd(v, d[r], sums[3]);
                         }
-                        for (k, sum) in sums.into_iter().enumerate() {
+                        for (k, sum) in sums.into_iter().take(width).enumerate() {
                             daxpy(
                                 -sum / reflector[0],
                                 reflector,
                                 &mut targets[k * ldx + l..k * ldx + n],
                             );
                         }
-                        j += 4;
+                        j += width;
                     }
                     for col in j..p {
                         let (head, tail) = x.split_at_mut(l + col * ldx);

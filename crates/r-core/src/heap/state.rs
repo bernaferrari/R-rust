@@ -602,6 +602,10 @@ pub struct IoState {
 /// Base and global environments, package namespaces and library search paths.
 #[derive(Debug, Default)]
 pub struct PackageState {
+    /// Weak identity guards for bundled default methods with native kernels.
+    /// The method, formals, body and lexical environment must all still match.
+    /// Never root these handles or use them to resolve a method.
+    pub default_methods: std::collections::HashMap<crate::intern::SymId, [ValueId; 4]>,
     /// Library search path — GNU's .libPaths() state, scanned by
     /// find.package and system.file exactly as the loader does.
     pub lib_paths: Vec<String>,

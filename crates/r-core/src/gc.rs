@@ -39,6 +39,8 @@ pub(crate) struct PackageReachability {
     roots: Vec<ValueId>,
     base: Option<ValueId>,
     marks: Vec<u32>,
+    // Bits proven live by the same snapshot, in occupancy block order.
+    live_blocks: Vec<u64>,
     frontier: HashSet<ValueId>,
 }
 
@@ -62,6 +64,7 @@ impl PackageReachability {
         }
 
         if roots.is_empty() {
+            marks.fill(0);
             heap.arena.package_reachability = None;
             return;
         }
@@ -71,10 +74,12 @@ impl PackageReachability {
             && cache.roots == roots
         {
             marks[..cache.marks.len()].copy_from_slice(&cache.marks);
+            marks[cache.marks.len()..].fill(0);
             worklist.extend(cache.frontier.iter().copied());
             return;
         }
 
+        marks.fill(0);
         let anchors: HashSet<_> = roots.iter().copied().collect();
         let mut frontier = HashSet::new();
         let mut package_worklist = roots.clone();
@@ -124,6 +129,15 @@ impl PackageReachability {
             roots,
             base,
             marks: marks[..len].to_vec(),
+            live_blocks: marks[..len]
+                .chunks(64)
+                .map(|chunk| {
+                    chunk
+                        .iter()
+                        .enumerate()
+                        .fold(0, |mask, (bit, &mark)| mask | (u64::from(mark != 0) << bit))
+                })
+                .collect(),
             frontier,
         });
     }
@@ -202,7 +216,6 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // Keep marks contiguous. Duplicate edges can be rejected without reading
     // the much larger object slots, and the sweep can skip intact objects.
     let mut marks = std::mem::take(&mut heap.arena.marks);
-    marks.fill(0);
     PackageReachability::extend(heap, &mut marks, &mut worklist);
     let mut weak_edges = Vec::new();
     mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
@@ -324,6 +337,13 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // mark table, not a walk over 64 large SlotState values.
     for block in 0..heap.arena.marks.len().div_ceil(64) {
         let mut occupied = heap.arena.slots.occupied_block(block);
+        // Package slots cannot need sweeping until the cache is
+        // invalidated. This also skips live slots in partially full blocks.
+        if let Some(cache) = &heap.arena.package_reachability
+            && let Some(live) = cache.live_blocks.get(block)
+        {
+            occupied &= !live;
+        }
         let start = block * 64;
         if occupied == 0
             || (occupied == u64::MAX && !heap.arena.marks[start..start + 64].contains(&0))

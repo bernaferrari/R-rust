@@ -478,6 +478,16 @@ pub(in crate::primitives) fn vector_end(
     let x = roots.protect(eval(heap, interner, input, caller_env)?);
     let count = roots.protect(eval(heap, interner, count, caller_env)?);
     let side = roots.protect(eval(heap, interner, side, caller_env)?);
+    vector_end_value(heap, interner, x, count, logical_scalar(heap, side))
+}
+
+pub(in crate::primitives) fn vector_end_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    count: ValueId,
+    head: bool,
+) -> EvalResult {
     let Some(slot) = heap.get(count) else {
         return Ok(ValueId::NIL);
     };
@@ -508,7 +518,7 @@ pub(in crate::primitives) fn vector_end(
     {
         return Ok(ValueId::NIL);
     }
-    slice_end(heap, interner, x, n, logical_scalar(heap, side))
+    slice_end(heap, interner, x, n, head)
 }
 
 fn slice_end(

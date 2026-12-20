@@ -103,6 +103,42 @@ fn named_values(
     with_attributes(heap, interner, RObject::List(values), &[("names", labels)])
 }
 
+// Only plain symbols may be read directly from newdata. A column
+// literally named "log(x)" must not replace evaluation of log(x).
+fn prediction_columns(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    terms: ValueId,
+    frame: ValueId,
+) -> Option<()> {
+    plain_frame(heap, interner, frame, FrameKind::CompleteNumeric)?;
+    let attr = |id, key| get_attrib(heap, interner, id, key);
+    let RObject::String(names) = heap.object(attr(frame, "names")?)? else {
+        return None;
+    };
+    let classes = attr(terms, "dataClasses")?;
+    let RObject::String(types) = heap.object(classes)? else {
+        return None;
+    };
+    let RObject::String(keys) = heap.object(attr(classes, "names")?)? else {
+        return None;
+    };
+    let &RObject::Language { mut cdr, .. } = heap.object(attr(terms, "variables")?)? else {
+        return None;
+    };
+    for label in names {
+        let pos = keys.iter().position(|key| key == label)?;
+        let (var, next, _) = pairlist_parts(heap, cdr)?;
+        if interner.string_text(*types.get(pos)?) != "numeric"
+            || !matches!(heap.object(var),Some(RObject::Symbol {name,..}) if interner.symbol_name(*name)==interner.string_text(*label))
+        {
+            return None;
+        }
+        cdr = next;
+    }
+    (cdr == ValueId::NIL).then_some(())
+}
+
 pub(in crate::primitives) fn additive_design(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -110,7 +146,38 @@ pub(in crate::primitives) fn additive_design(
     caller: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller, 4)?;
+    build_design(
+        heap,
+        interner,
+        operands[0],
+        operands[1],
+        logical_scalar(heap, operands[2]),
+        operands[3],
+    )
+}
+
+pub(in crate::primitives) fn prediction_design(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller, 2)?;
     let (terms, frame) = (operands[0], operands[1]);
+    if prediction_columns(heap, interner, terms, frame).is_none() {
+        return Ok(ValueId::NIL);
+    }
+    build_design(heap, interner, terms, frame, true, ValueId::NIL)
+}
+
+fn build_design(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    terms: ValueId,
+    frame: ValueId,
+    matrix: bool,
+    contrasts: ValueId,
+) -> EvalResult {
     let Some((n, p, response)) = additive_columns(heap, interner, terms, frame) else {
         return Ok(ValueId::NIL);
     };
@@ -139,11 +206,11 @@ pub(in crate::primitives) fn additive_design(
         }
     }
     // .getXlevels needs the original levels, including the reference group.
-    if !logical_scalar(heap, operands[2]) {
+    if !matrix {
         return Ok(named_values(heap, interner, keys, levels));
     }
     if !keys.is_empty()
-        && !matches!(heap.object(operands[3]), Some(RObject::String(opts)) if opts.first().is_some_and(|&v| interner.string_text(v) == "contr.treatment"))
+        && !matches!(heap.object(contrasts), Some(RObject::String(opts)) if opts.first().is_some_and(|&v| interner.string_text(v) == "contr.treatment"))
     {
         return Ok(ValueId::NIL);
     }

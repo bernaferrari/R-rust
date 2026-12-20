@@ -189,8 +189,11 @@ var <- function(x, y = NULL, na.rm = FALSE, use) {
     .Call(C_cov, x, y, na.method, FALSE)
 }
 
-sd <- function(x, na.rm = FALSE)
+sd <- function(x, na.rm = FALSE) {
+    if (missing(na.rm) && is.double(x) && is.null(attributes(x)))
+        return(sqrt(.Call(C_cov, x, NULL, 4L, FALSE)))
     sqrt(var(if(is.vector(x) || is.factor(x)) x else as.double(x), na.rm = na.rm))
+}
 
 cov2cor <- function(V)
 {

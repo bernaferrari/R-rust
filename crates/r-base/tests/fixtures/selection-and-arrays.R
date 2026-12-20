@@ -169,3 +169,66 @@ v <- matrix(c(1,2,3,4,NA,6,7,8,9,10), 2)
 stopifnot(identical(colMeans(v,na.rm=TRUE),c(1.5,3.5,6,7.5,9.5)),
           identical(rowSums(v,na.rm=TRUE),c(20,30)),
           identical(colSums(v),c(3,7,NA,15,19)))
+
+# Default-method acceleration must follow current S3 lookup. Loading
+# a method after the call site is warm must affect the next invocation.
+x <- c(1,2,3)
+stopifnot(identical(mean(x),2), identical(head(x,2),c(1,2)),
+          identical(tail(x,2),c(2,3)))
+local({
+    head.numeric <- function(x, n, ...) 101
+    tail.default <- function(x, n, ...) 102
+    mean.default <- function(x, ...) 103
+    stopifnot(identical(head(x,2),101), identical(tail(x,2),102),
+              identical(mean(x),103))
+})
+hits <- 0L
+stopifnot(identical(tail(x, {hits <<- hits+1L; 1}),3),
+          identical(hits,1L), identical(mean(x, trim=.3),2),
+          identical(mean(c(x, NA_real_),na.rm=TRUE),2))
+negzero <- 1/c(Inf,-Inf,Inf)
+stopifnot(identical(1/cummin(negzero),c(Inf,-Inf,Inf)),
+          identical(1/cummax(negzero),c(Inf,-Inf,Inf)),
+          identical(1/cumsum(-negzero),rep(Inf,3)))
+a <- 1:12 / 4
+b <- sin(a)
+fit <- lm(b ~ a)
+for(nd in list(data.frame(a=c(2,3)), data.frame(a=c(2,3),row.names=c("two","three")),
+               data.frame(a=c(1,NA,3)), data.frame(a=3))) {
+    stopifnot(identical(predict(fit, nd),predict(fit, nd, na.action=na.pass)))
+}
+knots <- c(3,1,2)
+v <- c(4,2,3)
+stopifnot(identical(approx(knots,v,xout=c(1,1.5,3))$y,c(2,2.5,4)),
+          identical(approxfun(knots,v)(c(1,1.5,3)),c(2,2.5,4)),
+          identical(approx(c(1,1,2),v,xout=c(1,2),ties=min)$y,c(2,3)))
+m <- matrix(as.double(1:12),4)
+stopifnot(identical(sweep(m,2,c(1,2,3),function(x,y) y),
+                    matrix(rep(c(1,2,3),each=4),4)))
+
+# Mixed-width panels exercise the diagonal and both incomplete edges.
+for(n in c(48L,51L,55L)) {
+    v <- matrix(seq_len(33L*n)/4, 33L, n)
+    stopifnot(identical(crossprod(v), t(v) %*% v))
+    ch <- chol(crossprod(v)+diag(n))
+    stopifnot(all(ch[lower.tri(ch)] == 0))
+}
+
+# Whole low bytes of the fraction can be constant even when both signs
+# occur. Infinities must stay separate from the missing-value buckets.
+vals <- c(-Inf,-2,-.5,0,.5,2,Inf,NaN)
+idx <- rep(c(7L,4L,6L,3L,5L,8L,2L,1L), 200L)
+for (dec in c(FALSE,TRUE)) for (last in list(TRUE,FALSE,NA)) {
+    reference <- idx
+    reference[reference == 8L] <- NA_integer_
+    stopifnot(identical(order(vals[idx], decreasing=dec, na.last=last),
+                        order(reference, decreasing=dec, na.last=last)))
+}
+for (alt in c("two.sided","less","greater")) {
+    # Integer and real mu select the R and scalar implementations.
+    a <- seq_len(50)/3
+    both <- t.test(a, mu=1, alternative=alt, conf.level=.9)
+    ref <- t.test(a, mu=1L, alternative=alt, conf.level=.9)
+    storage.mode(ref$null.value) <- "double"
+    stopifnot(identical(both,ref))
+}

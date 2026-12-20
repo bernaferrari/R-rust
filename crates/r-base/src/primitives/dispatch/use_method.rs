@@ -114,6 +114,17 @@ fn usemethod_dispatch_object(
     formals: ValueId,
     supplied: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
+    // With only positional actuals, no later tag can claim the first
+    // formal. Avoid building the argument matching table.
+    if let Some((cell, rest, ValueId::NIL)) = pairlist_parts(heap, supplied)
+        && matches!(
+            pairlist_parts(heap, rest),
+            Some((_, ValueId::NIL, ValueId::NIL))
+        )
+        && cell != ValueId::MISSING
+    {
+        return force_if_promise(heap, interner, cell).map(Some);
+    }
     // With one actual every matching rule selects that same promise.
     if let Some((cell, ValueId::NIL, _)) = pairlist_parts(heap, supplied) {
         return if cell == ValueId::MISSING {
@@ -229,6 +240,64 @@ fn usemethod_dispatch_object(
 /// UseMethod(generic, object) — walk the object's class vector for
 /// `<generic>.<class>` in the method-lookup chain, fall back to `.default`,
 /// and apply with dispatch state pushed for NextMethod exactly as GNU.
+/// Inline only leaf calls to the original default methods, after S3
+/// lookup. Never force a new expression here: it could observe the method
+/// frame or change the dispatch result. Everything else uses rematching.
+fn default_kernel(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    sym: r_core::intern::SymId,
+    method: ValueId,
+    args: ValueId,
+    object: ValueId,
+) -> Option<EvalResult> {
+    let guard = heap.packages.default_methods.get(&sym)?;
+    let RObject::Closure { formals, body, env } = heap.object(method)? else {
+        return None;
+    };
+    if *guard != [method, *formals, *body, *env] || heap.eval.debugged.contains(&method) {
+        return None;
+    }
+    let (arg, rest, ValueId::NIL) = pairlist_parts(heap, args)? else {
+        return None;
+    };
+    if !matches!(heap.object(arg), Some(RObject::Promise {value,..}) if *value == object) {
+        return None;
+    }
+    let slot = heap.get(object)?;
+    if slot.attrib != ValueId::NIL || slot.flags.s4 {
+        return None;
+    }
+    match interner.symbol_name(sym) {
+        "mean.default" if rest == ValueId::NIL => {
+            let RObject::Real(xs) = &slot.body else {
+                return None;
+            };
+            let mean = arithmetic::gnu_real_mean_exact(xs);
+            Some(Ok(heap.alloc(RObject::Real(vec![mean]))))
+        }
+        name @ ("head.default" | "tail.default") => {
+            let head = name == "head.default";
+            let (n, ValueId::NIL, ValueId::NIL) = pairlist_parts(heap, rest)? else {
+                return None;
+            };
+            let RObject::Promise { expr, value, .. } = heap.object(n)? else {
+                return None;
+            };
+            let count = if *value == ValueId::UNBOUND {
+                *expr
+            } else {
+                *value
+            };
+            match vectors::vector_end_value(heap, interner, object, count, head) {
+                Ok(ValueId::NIL) => None,
+                result => Some(result),
+            }
+        }
+        _ => None,
+    }
+}
+
 pub fn usemethod_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -347,6 +416,14 @@ pub fn usemethod_primitive(
             // base::sort.list, stats::t.test) are never S3 methods (PR#18627).
             if is_package_non_s3_method(heap, interner, method, &method_name) {
                 continue;
+            }
+            if class == "default"
+                && matched[1].is_none()
+                && let Some(args) = supplied
+                && let Some(result) = default_kernel(heap, interner, sym, method, args, object)
+            {
+                heap.eval.visible = true;
+                return Err(RSignal::Return(result?, None));
             }
             let remaining: Vec<String> = if index < classes.len() {
                 classes[index + 1..].to_vec()

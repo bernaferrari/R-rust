@@ -561,16 +561,17 @@ pub(in crate::primitives) fn cumsum_builtin(
     // (value, missing) pairs or round-trip integer extrema through doubles.
     use r_core::object::{NA_INTEGER, NA_REAL_BITS, is_na_real};
     let na = f64::from_bits(NA_REAL_BITS);
-    fn scan_real(values: &[f64], combine: impl Fn(f64, f64) -> f64) -> Vec<f64> {
-        let Some((&first, rest)) = values.split_first() else {
-            return Vec::new();
-        };
+    fn scan_real(
+        values: &[f64],
+        initial: f64,
+        arithmetic: bool,
+        combine: impl Fn(f64, f64) -> f64,
+    ) -> Vec<f64> {
         let mut out = Vec::with_capacity(values.len());
-        out.push(first);
-        let mut acc = first;
+        let mut acc = initial;
         // Keep the dependency chain in input order, but amortize the
         // output capacity check over a block of consecutive values.
-        let (blocks, tail) = rest.as_chunks::<8>();
+        let (blocks, tail) = values.as_chunks::<8>();
         for block in blocks {
             let next = block.map(|x| {
                 acc = combine(acc, x);
@@ -582,10 +583,14 @@ pub(in crate::primitives) fn cumsum_builtin(
             acc = combine(acc, x);
             out.push(acc);
         }
-        // Arithmetic propagates NaN automatically. For extrema the
-        // comparisons below retain the old accumulator on unordered input.
-        if super::numeric::contains_nan(values) {
-            let i = values.iter().position(|x| x.is_nan()).unwrap();
+        // For sums and products, any input NaN reaches the final
+        // accumulator. Extrema can lose a NaN at the next comparison.
+        if (if arithmetic {
+            acc.is_nan()
+        } else {
+            super::numeric::contains_nan(values)
+        }) && let Some(i) = values.iter().position(|x| x.is_nan())
+        {
             let mut missing = values[i];
             for (slot, &v) in out[i..].iter_mut().zip(&values[i..]) {
                 if is_na_real(v) {
@@ -600,10 +605,20 @@ pub(in crate::primitives) fn cumsum_builtin(
         Some(RObject::Real(values)) => {
             heap.check_allocation(values.len(), size_of::<f64>())?;
             RObject::Real(match id {
-                CUMSUM => scan_real(values, |a, b| a + b),
-                CUMPROD => scan_real(values, |a, b| a * b),
-                CUMMIN => scan_real(values, |a, b| if b < a { b } else { a }),
-                _ => scan_real(values, |a, b| if b > a { b } else { a }),
+                CUMSUM => scan_real(values, 0.0, true, |a, b| a + b),
+                CUMPROD => scan_real(values, 1.0, true, |a, b| a * b),
+                CUMMIN => scan_real(
+                    values,
+                    f64::INFINITY,
+                    false,
+                    |a, b| if a < b { a } else { b },
+                ),
+                _ => scan_real(
+                    values,
+                    f64::NEG_INFINITY,
+                    false,
+                    |a, b| if a > b { a } else { b },
+                ),
             })
         }
         Some(RObject::Integer(values) | RObject::Logical(values)) if id == CUMPROD => {

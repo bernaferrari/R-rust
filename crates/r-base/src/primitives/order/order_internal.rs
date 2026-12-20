@@ -67,9 +67,8 @@ pub fn order_internal_primitive(
 }
 
 /// GNU's radixsort(na.last, decreasing, group, sortStr, ...) internal
-/// entry. The implementation uses stable lexicographic key ordering rather
-/// than radix passes, preserving the observable permutation and grouping
-/// contract without arithmetic reordering.
+/// entry. A single numeric key uses stable byte passes for large inputs.
+/// Other keys retain the stable lexicographic comparison path.
 pub fn radixsort_internal_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

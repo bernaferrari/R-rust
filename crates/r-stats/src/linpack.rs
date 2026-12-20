@@ -246,16 +246,13 @@ pub fn ddot_indexed(
         // exactly those of dot_kernel_asimd.c.
         let mut lanes = [[0.0f64; 2]; 8];
         let blocks = n / 32;
-        for block in 0..blocks {
-            let block_base = block * 32;
-            for half in 0..2 {
-                let base = sx + block_base + half * 16;
-                let ybase = sy + block_base + half * 16;
-                for reg in 0..8 {
-                    let off = reg * 2;
-                    lanes[reg][0] = x[base + off].mul_add(y[ybase + off], lanes[reg][0]);
-                    lanes[reg][1] = x[base + off + 1].mul_add(y[ybase + off + 1], lanes[reg][1]);
-                }
+        let xs = &x[sx..sx + blocks * 32];
+        let ys = &y[sy..sy + blocks * 32];
+        for (a, b) in xs.as_chunks::<16>().0.iter().zip(ys.as_chunks::<16>().0) {
+            for (reg, pair) in lanes.iter_mut().enumerate() {
+                let off = reg * 2;
+                pair[0] = a[off].mul_add(b[off], pair[0]);
+                pair[1] = a[off + 1].mul_add(b[off + 1], pair[1]);
             }
         }
         for lane in 0..2 {

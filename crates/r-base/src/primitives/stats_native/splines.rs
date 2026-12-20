@@ -3,6 +3,61 @@
 use super::super::*;
 use super::helpers::{invalid_state_argument, named_list_element, strict_real_vector};
 
+/// Complete, distinct, ordinary real coordinates need just one sort.
+/// Return NULL for ties (including signed zeros), missing coordinates,
+/// attributed inputs and other xy.coords forms, so the R wrapper retains
+/// its original warnings, tie callbacks and missing-value policy.
+pub(in crate::primitives) fn interpolation_knots(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let values = r_core::prim::eval_args_rooted(heap, interner, args, caller, 2, &roots)?;
+    let &[x, y] = values.as_slice() else {
+        return Ok(ValueId::NIL);
+    };
+    let plain = |id| {
+        heap.get(id).and_then(|slot| match &slot.body {
+            RObject::Real(v) if slot.attrib == ValueId::NIL && !slot.flags.s4 => Some(v.as_slice()),
+            _ => None,
+        })
+    };
+    let (Some(xs), Some(ys)) = (plain(x), plain(y)) else {
+        return Ok(ValueId::NIL);
+    };
+    if xs.len() != ys.len() || xs.iter().chain(ys).any(|v| v.is_nan()) {
+        return Ok(ValueId::NIL);
+    }
+    let (x, y) = if xs.windows(2).all(|w| w[0] < w[1]) {
+        (x, y)
+    } else {
+        heap.check_allocation(xs.len(), 4 * size_of::<f64>())?;
+        let mut pairs: Vec<_> = xs.iter().copied().zip(ys.iter().copied()).collect();
+        pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        if pairs.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Ok(ValueId::NIL);
+        }
+        let (xs, ys) = pairs.into_iter().unzip();
+        (
+            roots.protect(heap.alloc(RObject::Real(xs))),
+            roots.protect(heap.alloc(RObject::Real(ys))),
+        )
+    };
+    let kept = roots.protect(heap.alloc(RObject::Logical(vec![0])));
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("x", x),
+            ("y", y),
+            ("keptNA", kept),
+            ("notNA", ValueId::NIL),
+        ],
+    )
+}
+
 pub(in crate::primitives) fn spline_coef_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -158,12 +213,15 @@ pub(in crate::primitives) fn approx_test_native_adapter(
     if values.len() != 5 {
         return Err(EvalError::TypeError("ApproxTest expects 5 arguments").into());
     }
-    let x = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
-    let y = strict_real_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
+    let (Some(RObject::Real(x)), Some(RObject::Real(y))) =
+        (heap.object(values[0]), heap.object(values[1]))
+    else {
+        return Err(invalid_state_argument());
+    };
     let method = first_as_integer(heap, values[2]);
     let f = scalar_real_coerce(heap, values[3]);
     let na_rm = first_as_logical(heap, values[4]).is_some_and(|v| v != 0);
-    approx_test_gnu(&x, &y, method, f, na_rm)?;
+    approx_test_gnu(x, y, method, f, na_rm)?;
     Ok(ValueId::NIL)
 }
 
@@ -175,8 +233,11 @@ pub(in crate::primitives) fn approx_native_adapter(
     if values.len() != 8 {
         return Err(EvalError::TypeError("Approx expects 8 arguments").into());
     }
-    let x = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
-    let y = strict_real_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
+    let (Some(RObject::Real(x)), Some(RObject::Real(y))) =
+        (heap.object(values[0]), heap.object(values[1]))
+    else {
+        return Err(invalid_state_argument());
+    };
     let xout = reals_of_value(heap, values[2]).map_err(RSignal::from)?;
     let method = first_as_integer(heap, values[3]);
     let yleft = scalar_real_coerce(heap, values[4]);
@@ -192,7 +253,7 @@ pub(in crate::primitives) fn approx_native_adapter(
             if v.is_nan() {
                 v
             } else {
-                approx1_gnu(v, &x, &y, method, yleft, yright, f1, f2)
+                approx1_gnu(v, x, y, method, yleft, yright, f1, f2)
             }
         })
         .collect();

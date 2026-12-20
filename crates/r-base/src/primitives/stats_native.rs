@@ -7,6 +7,7 @@ mod filters_misc;
 mod helpers;
 mod rowsum_bincode;
 mod splines;
+mod t_test;
 
 pub(super) use arima::{
     arima_css_native_adapter, arima_gradtrans_native_adapter, arima_invtrans_native_adapter,
@@ -33,7 +34,8 @@ pub(super) use helpers::{
 };
 pub use rowsum_bincode::{bincode_primitive, rowsum_df_primitive, rowsum_matrix_primitive};
 pub(super) use splines::{
-    approx_native_adapter, approx_test_native_adapter, mono_fc_native_adapter,
+    approx_native_adapter, approx_test_native_adapter, interpolation_knots, mono_fc_native_adapter,
     spline_coef_native_adapter, spline_eval_native_adapter, spline_eval_primitive,
     spline_fit_primitive,
 };
+pub(super) use t_test::one_sample_t;

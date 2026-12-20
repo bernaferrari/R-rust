@@ -4,7 +4,7 @@ use super::*;
 use r_core::intern::InternedStr;
 
 mod design;
-pub(super) use design::additive_design;
+pub(super) use design::{additive_design, prediction_design};
 
 // Build attributes before publishing a fresh object. copy_with_attrib
 // would duplicate its entire payload for each dimension or label change.

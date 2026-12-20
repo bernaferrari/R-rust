@@ -491,10 +491,9 @@ pub fn ehg127(
     let mut dist = vec![0.0f64; n + 1];
     for j in 1..=dd {
         let i4 = q[j - 1];
-        for i3 in 1..=n {
-            let xv = x[(i3 - 1) + (j - 1) * n];
+        for (sum, &xv) in dist[1..].iter_mut().zip(&x[(j - 1) * n..j * n]) {
             let dx = xv - i4;
-            dist[i3] = crate::kernel_madd(dx, dx, dist[i3]);
+            *sum = crate::kernel_madd(dx, dx, *sum);
         }
     }
     ehg106(1, n, nf, &dist, psi);
@@ -519,9 +518,7 @@ pub fn ehg127(
     // squared terms of degree-2 coordinates, then cross products.
     let mut b = vec![0.0f64; nf * k.max(1)];
     let mut column = 1usize;
-    for i3 in 1..=nf {
-        b[(i3 - 1) + (column - 1) * nf] = w[i3];
-    }
+    b[..nf].copy_from_slice(&w[1..]);
     if tdeg >= 1 {
         for j in 1..=d {
             if cdeg[j - 1] >= 1 {
@@ -576,14 +573,14 @@ pub fn ehg127(
     let mut colnor = vec![0.0f64; 16];
     for j in 1..=kfit {
         let mut scal = 0.0;
-        for i3 in 1..=nf {
-            let value = b[(i3 - 1) + (j - 1) * nf];
+        let col = &mut b[(j - 1) * nf..j * nf];
+        for &value in col.iter() {
             scal = crate::kernel_madd(value, value, scal);
         }
         scal = scal.sqrt();
         if scal > 0.0 {
-            for i3 in 1..=nf {
-                b[(i3 - 1) + (j - 1) * nf] /= scal;
+            for v in col {
+                *v /= scal;
             }
             colnor[j] = scal;
         } else {

@@ -24,23 +24,30 @@ function(formula, data, weights, subset, na.action, model = FALSE,
 	 method = c("loess", "model.frame"),
 	 control = loess.control(...), ...)
 {
-    family <- match.arg(family)
-    method <- match.arg(method)
+    family <- if (missing(family)) "gaussian" else match.arg(family)
+    method <- if (missing(method)) "loess" else match.arg(method)
     mf <- match.call(expand.dots=FALSE)
-    mf$model <- mf$span <- mf$enp.target <- mf$degree <-
-	mf$parametric <- mf$drop.square <- mf$normalize <- mf$family <-
-	    mf$method <- mf$control <- mf$... <- NULL
+    ## Keep only the arguments that belong to model.frame. Replacing
+    ## absent components one at a time repeatedly copies the call.
+    keep <- match(c("formula", "data", "weights", "subset", "na.action"),
+                  names(mf), 0L)
+    mf <- mf[c(1L, keep)]
     ## need stats:: for non-standard evaluation
     mf[[1L]] <- quote(stats::model.frame)
     mf <- eval(mf, parent.frame())
-    if (match.arg(method) == "model.frame") return(mf)
+    if (method == "model.frame") return(mf)
     mt <- attr(mf, "terms")
     y <- model.response(mf, "numeric")
     w <- model.weights(mf) %||% rep_len(1, length(y))
     nmx <- as.character(attr(mt, "variables"))[-(1L:2)]
-    x <- mf[, nmx, drop=FALSE]
-    if(any(vapply(x, is.factor, NA))) stop("predictors must all be numeric")
-    x <- as.matrix(x)
+    if (length(nmx) == 1L && .row_names_info(mf, 1L) < 0L &&
+        .Internal(rportNumericFrame(mf)) && nmx %in% names(mf)) {
+        x <- matrix(mf[[nmx]], ncol=1L, dimnames=list(NULL, nmx))
+    } else {
+        x <- mf[, nmx, drop=FALSE]
+        if(any(vapply(x, is.factor, NA))) stop("predictors must all be numeric")
+        x <- as.matrix(x)
+    }
     D <- ncol(x)
     nmx <- setNames(nm = colnames(x))
     drop.square <- match(nmx, nmx[drop.square], 0L) > 0L
@@ -83,9 +90,9 @@ loess.control <-
 {
     stopifnot(length(iterations) == 1L, !is.na(iterations), as.integer(iterations) > 0L,
 	      length(iterTrace) == 1L,  !is.na(iterTrace),  as.integer(iterTrace) >= 0L)
-    list(surface = match.arg(surface),
-	 statistics = match.arg(statistics),
-	 trace.hat = match.arg(trace.hat),
+    list(surface = if (missing(surface)) "interpolate" else match.arg(surface),
+	 statistics = if (missing(statistics)) "approximate" else match.arg(statistics),
+	 trace.hat = if (missing(trace.hat)) "exact" else match.arg(trace.hat),
 	 cell=cell, iterations=iterations, iterTrace=iterTrace)
 }
 
@@ -106,10 +113,10 @@ simpleLoess <- function(y, x, weights, span = 0.75, degree = 2L,
     if (is.na(N)) stop("invalid NROW(X)")
     if(!N || !D)	stop("invalid 'x'")
     if(length(y) != N)	stop("invalid 'y'")
-    x <- as.matrix(x)
-    storage.mode(x) <- "double"
-    storage.mode(y) <- "double"
-    storage.mode(weights) <- "double"
+    if (!is.matrix(x) || is.object(x)) x <- as.matrix(x)
+    if (!is.double(x)) storage.mode(x) <- "double"
+    if (!is.double(y)) storage.mode(y) <- "double"
+    if (!is.double(weights)) storage.mode(weights) <- "double"
     max.kd <- max(N, 200L)
     robust <- rep_len(1, N)
     if(normalize && D > 1L) {
@@ -123,7 +130,7 @@ simpleLoess <- function(y, x, weights, span = 0.75, degree = 2L,
     sum.drop.sqr <- sum(drop.square)
     sum.parametric <- sum(parametric)
     nonparametric <- sum(!parametric)
-    order.parametric <- order(parametric)
+    order.parametric <- if (D == 1L && length(parametric) == 1L) 1L else order(parametric)
     x <- x[, order.parametric]
     order.drop.sqr <- (2L - drop.square)[order.parametric]
     if(degree == 1L && sum.drop.sqr)
@@ -251,9 +258,7 @@ simpleLoess <- function(y, x, weights, span = 0.75, degree = 2L,
     s <- sqrt(sum.squares/one.delta)
 
     ## return
-    structure(
-        class = "loess",
-        list(n = N, fitted = fitted, residuals = fitted.residuals,
+    result <- list(n = N, fitted = fitted, residuals = fitted.residuals,
              enp = enp, s = s, one.delta = one.delta, two.delta = two.delta,
              trace.hat = trace.hat.out, divisor = divisor, robust = robust,
              pars = list(span = span, degree = degree,
@@ -262,7 +267,9 @@ simpleLoess <- function(y, x, weights, span = 0.75, degree = 2L,
                          surface = surface, cell = cell,
                          family = if(iterations <= 1L) "gaussian" else "symmetric",
 			 trace.hat = trace.hat, iterations = iterations),
-             kd = if(surface == "interpolate") fit.kd))
+             kd = if(surface == "interpolate") fit.kd)
+    class(result) <- "loess"
+    result
 }
 
 predict.loess <-
@@ -310,7 +317,7 @@ predLoess <-
     }
     sum.drop.sqr <- sum(drop.square)
     nonparametric <- sum(!parametric)
-    order.parametric <- order(parametric)
+    order.parametric <- if (D == 1L && length(parametric) == 1L) 1L else order(parametric)
     x <- x[, order.parametric, drop=FALSE]
     x.evaluate <- newx[, order.parametric, drop=FALSE]
     order.drop.sqr <- (2L - drop.square)[order.parametric]

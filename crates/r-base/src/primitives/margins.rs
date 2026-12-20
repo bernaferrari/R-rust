@@ -107,7 +107,7 @@ fn finite_margins(
     // addition without reassociating the terms in a single column.
     let mut done = 0;
     if !by_row {
-        for sums in out.chunks_exact_mut(4) {
+        for sums in out.as_chunks_mut::<4>().0 {
             heap.check_numerical_limits()?;
             let panel = &data[done * rows..(done + 4) * rows];
             let (ab, cd) = panel.split_at(rows * 2);

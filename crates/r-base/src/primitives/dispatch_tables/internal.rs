@@ -323,6 +323,16 @@ pub(super) fn call(
                                 heap, interner, con, false,
                             )?);
                         }
+                        Some(DirectInternal::OneSampleT) => {
+                            return super::super::stats_native::one_sample_t(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
+                        Some(DirectInternal::InterpolationKnots) => {
+                            return super::super::stats_native::interpolation_knots(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
                         Some(DirectInternal::VectorEnd) => {
                             return vectors::vector_end(heap, interner, inner_args, caller_env);
                         }
@@ -479,6 +489,11 @@ pub(super) fn call(
                         }
                         Some(DirectInternal::NumericFrame) => {
                             return super::super::model::numeric_frame(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
+                        Some(DirectInternal::PredictionDesign) => {
+                            return super::super::model::prediction_design(
                                 heap, interner, inner_args, caller_env,
                             );
                         }
