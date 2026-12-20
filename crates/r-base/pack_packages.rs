@@ -2,6 +2,7 @@
 //! authoritative: the lookup key is still the original (file offset, size).
 use flate2::bufread::ZlibDecoder;
 use lzma_rust2::{XzOptions, XzWriter};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::{fs, path::Path};
 
@@ -35,7 +36,8 @@ fn number(value: usize) -> [u8; 4] {
 }
 
 fn pack(source: &[u8]) -> Vec<u8> {
-    let mut entries = Vec::new();
+    let mut entries: Vec<[usize; 6]> = Vec::new();
+    let mut seen = HashMap::<&[u8], usize>::new();
     let mut data = Vec::new();
     let mut rest = source;
     while !rest.is_empty() {
@@ -55,6 +57,17 @@ fn pack(source: &[u8]) -> Vec<u8> {
             assert_eq!(frame.len(), length);
             assert!(frame.starts_with(b"RBG1"));
             let size = 4 + decoder.total_in() as usize;
+            // Identical pinned records can occur under different names. Share
+            // only their storage, never their decoded R objects or environments.
+            let record = &rest[..size];
+            if let Some(&previous) = seen.get(record) {
+                let mut entry = entries[previous];
+                entry[0] = source.len() - rest.len();
+                entries.push(entry);
+                rest = &rest[size..];
+                continue;
+            }
+            seen.insert(record, entries.len());
             let inner = block.len();
             filter(&frame, &mut block);
             entries.push([
@@ -67,7 +80,10 @@ fn pack(source: &[u8]) -> Vec<u8> {
             ]);
             rest = &rest[size..];
         }
-        // Match the mobile decoder bound, including a single oversized frame.
+        if block.is_empty() {
+            break;
+        }
+        // Match the browser decoder bound, including a single oversized frame.
         assert!(block.len() <= 4 * 1024 * 1024);
         let mut options = XzOptions::with_preset(6);
         options.lzma_options.dict_size = BLOCK as u32;
@@ -75,7 +91,9 @@ fn pack(source: &[u8]) -> Vec<u8> {
         writer.write_all(&block).expect("encode package block");
         writer.finish().expect("finish package block");
         for entry in &mut entries[first..] {
-            entry[3] = data.len();
+            if entry[3] == 0 {
+                entry[3] = data.len();
+            }
         }
     }
     let mut file = b"RPK1".to_vec();
