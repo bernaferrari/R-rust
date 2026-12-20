@@ -14,8 +14,8 @@ pub use aggregate::{
 };
 pub use attrs::datamatrix_primitive;
 pub(super) use attrs::{
-    complete_cases_builtin, copy_df_attr, format_df_builtin, prepare_df_column, row_names_builtin,
-    row_names_set_builtin, set_row_names,
+    complete_cases_builtin, copy_df_attr, filter_rows, format_df_builtin, prepare_df_column,
+    row_names_builtin, row_names_set_builtin, set_row_names,
 };
 pub use bind::{bind_internal, bind_primitive};
 pub use coerce::{as_data_frame_primitive, coerce_column_piece, concat_columns, na_column_like};

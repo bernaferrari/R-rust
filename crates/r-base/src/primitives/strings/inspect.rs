@@ -338,7 +338,9 @@ pub fn strsplit_primitive(
         EncMark::Unknown
     };
     for (i, &original) in originals.iter().enumerate() {
-        heap.check_numerical_limits()?;
+        if i.is_multiple_of(256) {
+            heap.check_numerical_limits()?;
+        }
         let split = &splits[i % splits.len()].0;
         // A single ASCII separator cannot split a multibyte character.
         // Share the source and reserve the exact field count once.
@@ -352,15 +354,10 @@ pub fn strsplit_primitive(
                 + usize::from(!text.is_empty() && !text.ends_with(sep as char));
             let (mut ids, charge) = regex::workspace_vec(heap, count)?;
             for (index, field) in text.split_terminator(sep as char).enumerate() {
-                if index.is_multiple_of(512) {
+                if index != 0 && index.is_multiple_of(512) {
                     heap.check_numerical_limits()?;
                 }
-                ids.push(interner.intern_bytes_marked_checked(
-                    heap,
-                    field.as_bytes(),
-                    EncMark::Unknown,
-                    0,
-                )?);
+                ids.push(interner.intern_borrowed_text(heap, field)?);
             }
             drop(charge);
             heap.check_allocation(ids.len(), regex::STRING_ELEMENT_BYTES)?;

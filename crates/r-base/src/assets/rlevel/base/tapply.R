@@ -26,12 +26,17 @@ tapply <- function (X, INDEX, FUN = NULL, ..., default = NA, simplify = TRUE)
     }
     ## One factor has no interaction strides. Keep the original levels
     ## (including empty groups) and still call split and FUN normally.
-    if (identical(class(INDEX), "factor") && !is.object(X)) {
+    plain <- identical(class(INDEX), "factor") && !is.object(X)
+    if (plain) {
         if (length(INDEX) != length(X)) stop("arguments must have same length")
         namelist <- list(levels(INDEX))
         extent <- ngroup <- length(namelist[[1L]])
         if (ngroup > .Machine$integer.max) stop("total number of levels >= 2^31")
-        group <- as.integer(INDEX)
+        if (!is.null(FUN) && typeof(INDEX) == "integer") {
+            ## The split result loses its group labels immediately below.
+            ## Keep the original codes and avoid synthesizing a second factor.
+            group <- INDEX
+        } else group <- as.integer(INDEX)
     } else {
         if (!is.list(INDEX)) INDEX <- list(INDEX)
         INDEX <- lapply(INDEX, as.factor)
@@ -52,15 +57,21 @@ tapply <- function (X, INDEX, FUN = NULL, ..., default = NA, simplify = TRUE)
                group <- group + cumextent[i - 1L] * (as.integer(INDEX[[i]]) - 1L)
     }
     if (is.null(FUN)) return(group)
-    levels(group) <- as.character(seq_len(ngroup))
-    class(group) <- "factor"
+    if (!plain || !is.factor(group)) {
+        levels(group) <- as.character(seq_len(ngroup))
+        class(group) <- "factor"
+    }
     ans <- split(X, group) # use generic, e.g. for 'Date'
     names(ans) <- NULL
     index <- as.logical(lengths(ans))  # equivalently, lengths(ans) > 0L
-    ans <- lapply(X = ans[index], FUN = FUN, ...)
+    complete <- all(index)
+    if (!complete) ans <- ans[index]
+    ans <- lapply(X = ans, FUN = FUN, ...)
     ansmat <- array(
 	if (simplify && all(lengths(ans) == 1L)) {
 	    ans <- unlist(ans, recursive = FALSE, use.names = FALSE)
+	    if (plain && complete && missing(default) && is.atomic(ans) && is.null(attributes(ans)) && length(ans) == ngroup)
+	        return(array(ans, dim = extent, dimnames = namelist))
 	    if(is.na(default) && is.atomic(ans))
 		vector(typeof(ans))
 	    else default

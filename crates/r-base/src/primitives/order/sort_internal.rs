@@ -371,7 +371,7 @@ pub fn psort_internal_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let x = operands[0];
+    let x = r_core::prim::materialize_operand(heap, operands[0])?;
     if matches!(heap.object(x), Some(RObject::Raw(_))) {
         return Err(EvalError::Condition("raw vectors cannot be sorted".to_string()).into());
     }

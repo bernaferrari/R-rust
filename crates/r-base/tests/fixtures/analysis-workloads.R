@@ -74,4 +74,32 @@ stopifnot(identical(type.convert(c(NA_character_,"000","-999999999","+999999999"
                                  na.strings=character(),as.is=TRUE),
                     c(NA_integer_,0L,-999999999L,999999999L)),
           identical(read.csv(text="v\nNA\nNA")$v,c(NA,NA)))
+# Numeric partial sorting, missing values and compact inputs.
+stopifnot(identical(median(1:5),3L), identical(median(10:1),5.5),
+          identical(median(c(2,NA,6),na.rm=TRUE),4),
+          identical(median(c(6,NA,2)),NA_real_),
+          identical(median(c(1,7,1,4)),2.5))
+v <- c(1.2,3.4,5.6,7.8)
+stopifnot(identical(v[2:4],c(3.4,5.6,7.8)), identical(v[4:3],c(7.8,5.6)),
+          identical(v[4:5],c(7.8,NA_real_)))
+frame <- data.frame(id=1:4, value=v)
+mask <- c(TRUE,FALSE,FALSE,TRUE)
+selected <- frame[mask,]
+stopifnot(identical(selected$id,c(1L,4L)), identical(selected$value,c(1.2,7.8)),
+          identical(row.names(selected),c("1","4")),
+          identical(dim(frame[!rep(TRUE,4),]),c(0L,2L)),
+          identical(frame[c(TRUE,NA,FALSE,FALSE),]$id,c(1L,NA_integer_)),
+          identical(frame[c(TRUE,FALSE),]$id,c(1L,3L)),
+          identical(frame[mask,1L],c(1L,4L)))
+f <- factor(c("a","b","b","a"),levels=c("b","a"))
+stopifnot(identical(tapply(1:4,f,mean),array(c(2.5,2.5),2L,list(c("b","a")))),
+          identical(tapply(1:4,f),c(2L,1L,1L,2L)))
+s <- c("a12_b33","",NA_character_,"---","z2a")
+stopifnot(identical(gsub("[a-c0-9]+","!",s),c("!_!","",NA_character_,"---","z!")),
+          identical(sub("[0-9]+","!",s),c("a!_b33","",NA_character_,"---","z!a")),
+          identical(gsub("[a-z]",NA_character_,s),c(NA_character_,"",NA_character_,"---",NA_character_)),
+          identical(lengths(strsplit(s,"_",fixed=TRUE)),c(2L,0L,1L,1L,1L)))
+stopifnot(identical(names(read.csv(text="a,b,\n1,2,3")),c("a","b","X")),
+          identical(names(read.csv(text=" a , b\n1,2")),c("a","b")),
+          identical(read.csv(text="x,y\n1,2\n3,4")$y,c(2L,4L)))
 cat("workload checks passed\n")

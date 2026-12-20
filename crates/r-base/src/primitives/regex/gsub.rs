@@ -8,6 +8,64 @@ use super::gsub_bytes::{
 };
 use super::*;
 
+/// A single positive ASCII bracket expression needs no capture state.
+/// Restrict ranges to one alphabet or digits. Leave escapes, negation,
+/// collating elements and all other quantifiers to the regular engines.
+struct AsciiClass {
+    members: [bool; 128],
+    repeat: bool,
+}
+
+impl AsciiClass {
+    fn parse(pattern: &str) -> Option<Self> {
+        let repeat = pattern.ends_with('+');
+        let body = pattern
+            .strip_suffix('+')
+            .unwrap_or(pattern)
+            .strip_prefix('[')?
+            .strip_suffix(']')?;
+        if body.is_empty() || !body.is_ascii() {
+            return None;
+        }
+        let mut members = [false; 128];
+        let mut bytes = body.bytes().peekable();
+        while let Some(lo) = bytes.next() {
+            if !lo.is_ascii_alphanumeric() && !matches!(lo, b'_' | b' ' | b'.' | b',') {
+                return None;
+            }
+            let hi = if bytes.next_if_eq(&b'-').is_some() {
+                let hi = bytes.next()?;
+                if hi < lo
+                    || !(lo.is_ascii_digit() && hi.is_ascii_digit()
+                        || lo.is_ascii_lowercase() && hi.is_ascii_lowercase()
+                        || lo.is_ascii_uppercase() && hi.is_ascii_uppercase())
+                {
+                    return None;
+                }
+                hi
+            } else {
+                lo
+            };
+            members[lo as usize..=hi as usize].fill(true);
+        }
+        Some(Self { members, repeat })
+    }
+
+    fn find(&self, text: &str, cursor: usize) -> Option<(usize, usize)> {
+        let member = |b: &u8| self.members[*b as usize];
+        let bytes = text.as_bytes();
+        let start = cursor + bytes[cursor..].iter().position(member)?;
+        let mut end = start + 1;
+        if self.repeat {
+            end += bytes[end..]
+                .iter()
+                .position(|b| !member(b))
+                .unwrap_or(bytes.len() - end);
+        }
+        Some((start, end))
+    }
+}
+
 pub fn gsub_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -279,7 +337,12 @@ pub fn gsub_primitive(
         && (pattern_raw.contains('|') || pattern_raw.contains("[:") || class_escape || ignore_case)
         && r_core::regex::SessionPattern::supports_captures(heap, &pattern_raw)?;
     let ascii_fold = ignore_case && use_bytes;
-    let fancy = if fixed || tagged {
+    let class = if ascii && !fixed && !ignore_case && !replacement.contains('\\') {
+        AsciiClass::parse(&pattern_raw)
+    } else {
+        None
+    };
+    let fancy = if fixed || tagged || class.is_some() {
         None
     } else {
         let _pattern_fold;
@@ -294,7 +357,7 @@ pub fn gsub_primitive(
         });
         Delegate::build(heap, &source, ignore_case && !use_bytes, false)?.ok()
     };
-    let fallback = (!fixed && fancy.is_none())
+    let fallback = (!fixed && fancy.is_none() && class.is_none())
         .then(|| {
             if tagged {
                 r_core::regex::SessionPattern::captures_with_case(heap, &pattern_raw, ignore_case)
@@ -306,6 +369,7 @@ pub fn gsub_primitive(
     // When replacement text has no escapes, only the whole match is
     // needed. Avoid constructing capture locations for every occurrence.
     let literal_replacement = !replacement.contains('\\');
+    let mut result = ReplacementOutput::default();
     let mut out = Vec::with_capacity(originals.len());
     for (element, original) in originals.into_iter().enumerate() {
         encoding.validate(
@@ -345,15 +409,20 @@ pub fn gsub_primitive(
         } else {
             None
         };
-        let mut result = ReplacementOutput::default();
+        result.reset();
         let mut cursor = 0usize;
         let mut last_end = None;
         while cursor <= text.len() {
-            if cursor.is_multiple_of(4096) {
+            if (cursor != 0 || element.is_multiple_of(256)) && cursor.is_multiple_of(4096) {
                 heap.check_numerical_limits()?;
             }
             let mut captures = [None; 10];
-            let (start, end) = if let Some(re) = &fancy {
+            let (start, end) = if let Some(class) = &class {
+                let Some(span) = class.find(hay, cursor) else {
+                    break;
+                };
+                span
+            } else if let Some(re) = &fancy {
                 if literal_replacement {
                     let Some(found) = re.find_from_pos(hay, cursor).map_err(|_| {
                         EvalError::Condition("regular expression is too complex".into())

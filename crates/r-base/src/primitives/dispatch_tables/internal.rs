@@ -323,6 +323,9 @@ pub(super) fn call(
                                 heap, interner, con, false,
                             )?);
                         }
+                        Some(DirectInternal::FilterRows) => {
+                            return dataframe::filter_rows(heap, interner, inner_args, caller_env);
+                        }
                         Some(DirectInternal::CopyDfAttr) => {
                             return dataframe::copy_df_attr(heap, interner, inner_args, caller_env);
                         }

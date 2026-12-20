@@ -1,5 +1,112 @@
 use super::*;
 
+/// Select rows once for all columns of an ordinary data frame. Leave
+/// recycling, missing rows, explicit labels, subclasses and column methods
+/// to [.data.frame. This path is only for calls that keep the frame shape.
+pub(in crate::primitives) fn filter_rows(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let values = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
+    let (frame, mask) = (values[0], values[1]);
+    let (Some(RObject::List(cols)), Some(RObject::Logical(flags))) =
+        (heap.object(frame), heap.object(mask))
+    else {
+        return Ok(ValueId::NIL);
+    };
+    let n = flags.len();
+    let attr = |name| get_attrib(heap, interner, frame, name);
+    let (Some(class), Some(names), Some(rows)) = (attr("class"), attr("names"), attr("row.names"))
+    else {
+        return Ok(ValueId::NIL);
+    };
+    if n == 0
+        || n > i32::MAX as usize
+        || cols.is_empty()
+        || heap.get(frame).is_some_and(|s| s.flags.s4)
+        || heap
+            .get(mask)
+            .is_some_and(|s| s.attrib != ValueId::NIL || s.flags.s4)
+        || !matches!(heap.object(class),Some(RObject::String(v)) if v.len()==1 && interner.string_text(v[0])=="data.frame")
+        || !matches!(heap.object(names), Some(RObject::String(v)) if v.len()==cols.len())
+        || !matches!(heap.object(rows),Some(RObject::Integer(v)) if v.as_slice()==[r_core::object::NA_INTEGER,-(n as i32)])
+        || r_core::attrib::attrib_names(heap, interner, frame).len() != 3
+        || !cols.iter().all(|&id| {
+            heap.get(id).is_some_and(|s| {
+                !s.flags.s4
+                    && s.attrib == ValueId::NIL
+                    && matches!(
+                        s.body,
+                        RObject::Logical(_)
+                            | RObject::Integer(_)
+                            | RObject::Real(_)
+                            | RObject::String(_)
+                            | RObject::Raw(_)
+                            | RObject::Complex(_)
+                            | RObject::Altrep(_)
+                    )
+                    && vector_length(heap, id) == Some(n)
+            })
+        })
+    {
+        return Ok(ValueId::NIL);
+    }
+    let mut kept = 0usize;
+    for (i, &flag) in flags.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        match flag {
+            1 => kept += 1,
+            0 => (),
+            _ => return Ok(ValueId::NIL),
+        }
+    }
+    let columns = cols.clone();
+    let workspace = heap.reserve_workspace(kept.saturating_mul(size_of::<usize>()))?;
+    let mut positions = Vec::with_capacity(kept);
+    if let Some(RObject::Logical(flags)) = heap.object(mask) {
+        positions.extend(
+            flags
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &keep)| (keep == 1).then_some(i)),
+        );
+    }
+    let mut filtered = Vec::with_capacity(columns.len());
+    for col in columns {
+        heap.check_numerical_limits()?;
+        heap.check_allocation(
+            kept,
+            match heap.object(col) {
+                Some(RObject::Raw(_)) => 1,
+                Some(RObject::Integer(_) | RObject::Logical(_)) => 4,
+                Some(RObject::Complex(_)) => 16,
+                _ => 8,
+            },
+        )?;
+        filtered.push(roots.protect(extract_elements(heap, interner, col, &positions)?));
+    }
+    // Selecting all rows by logical index produces *explicit* 1:n labels.
+    heap.check_allocation(kept, size_of::<i32>())?;
+    let labels = if kept == n {
+        vec![r_core::object::NA_INTEGER, n as i32]
+    } else {
+        positions.iter().map(|&i| i as i32 + 1).collect()
+    };
+    drop(positions);
+    drop(workspace);
+    let rows = roots.protect(heap.alloc(RObject::Integer(labels)));
+    let out = roots.protect(heap.alloc(RObject::List(filtered)));
+    for (key, value) in [("names", names), ("row.names", rows), ("class", class)] {
+        arithmetic::install_attribute_in_place(heap, interner, out, key, value);
+    }
+    Ok(out)
+}
+
 /// Unlike attr<-, copyDFattr mutates its output. Clone the pairlist spine
 /// but share its values, preserving compact row names and reference objects.
 pub(in crate::primitives) fn copy_df_attr(

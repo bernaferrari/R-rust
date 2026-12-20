@@ -43,10 +43,11 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
         # whitespace-separated mode, whereas scan() matches the body parser.
         # Without quotes, escapes, comments or blank lines, only separators
         # determine the width. Append a sentinel to count trailing empty fields.
-        if (identical(sep, ",") && identical(quote, '"') &&
+        plain.csv <- identical(sep, ",") && identical(quote, '"') &&
             identical(comment.char, "") && identical(allowEscapes, FALSE) &&
             identical(strip.white, FALSE) && identical(encoding, "UTF-8") &&
-            all(nzchar(lines)) && !any(grepl('"', lines, fixed = TRUE))) {
+            all(nzchar(lines)) && !any(grepl('"', lines, fixed = TRUE))
+        if (plain.csv) {
             counts <- lengths(strsplit(paste0(lines, "."), ",", fixed = TRUE))
         } else {
             counts <- integer(nlines)
@@ -66,7 +67,7 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
             rlabp <- FALSE
             cols <- length(col.names)
         } else {
-            widths <- counts[head(records, nprobe)]
+            widths <- if (plain.csv) counts else counts[head(records, nprobe)]
             col1 <- if (missing(col.names)) widths[1L] else length(col.names)
             cols <- max(col1, widths[-1L])
             rlabp <- (cols - col1) == 1L
@@ -74,7 +75,12 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
             if (!header) rlabp <- FALSE
             if (header) {
                 start <- seq_len(records[1L])
-                first <- scan(text = lines[start], what = "", sep = sep, quote = quote,
+                # Reuse simple headers when scan would have no quoting,
+                # whitespace, encoding or trailing empty fields to process.
+                first <- if (plain.csv && !endsWith(lines[1L], ",") &&
+                             !grepl("[^A-Za-z0-9_,.]", lines[1L]))
+                    strsplit(lines[1L], ",", fixed = TRUE)[[1L]]
+                else scan(text = lines[start], what = "", sep = sep, quote = quote,
                     quiet = TRUE, strip.white = TRUE, na.strings = character(),
                     comment.char = comment.char, allowEscapes = allowEscapes,
                     encoding = encoding, skipNul = skipNul)

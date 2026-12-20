@@ -109,6 +109,26 @@ pub fn subset_primitive(
         Some(raw_index) => {
             let index = eval(heap, interner, raw_index, caller_env)?;
             let index = force_if_promise(heap, interner, index)?;
+            // A unit-stride compact subscript describes a slice directly.
+            // Avoid materializing both an integer vector and a position map.
+            if let Some(RObject::Altrep(provider)) = heap.object(index)
+                && let Some(seq) = provider.compact_integer_sequence()
+                && seq.increment() == 1
+                && let Some(first) = provider.elt_int(0)
+                && first > 0
+                && heap.get(index).is_some_and(|s| s.attrib == ValueId::NIL)
+                && heap
+                    .get(prepared_source)
+                    .is_some_and(|s| s.attrib == ValueId::NIL)
+                && let Some(RObject::Real(values)) = heap.object(prepared_source)
+                && let Some(slice) = values
+                    .get(first as usize - 1..)
+                    .and_then(|s| s.get(..provider.len()))
+            {
+                heap.check_numerical_limits()?;
+                heap.check_allocation(slice.len(), size_of::<f64>())?;
+                return Ok(heap.alloc(RObject::Real(slice.to_vec())));
+            }
             let index = materialize_operand(heap, index)?;
             if matches!(heap.object(prepared_source), Some(RObject::Altrep(_))) {
                 compact_subset(heap, prepared_source, index)?

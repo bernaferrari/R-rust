@@ -242,7 +242,25 @@ pub fn lengths_primitive(
     let too_large = |_| EvalError::TypeError("allocation is too large");
     short.try_reserve_exact(n).map_err(too_large)?;
     if list {
-        for i in 0..n {
+        // No method can run while both the container and its elements
+        // are plain. Resume normal dispatch at the first attributed item.
+        if let Some(RObject::List(items) | RObject::Expression(items)) = heap.object(x)
+            && get_attrib(heap, interner, x, "class").is_none()
+        {
+            for &item in items {
+                if !heap
+                    .get(item)
+                    .is_some_and(|s| s.attrib == ValueId::NIL && !s.flags.s4)
+                {
+                    break;
+                }
+                let Ok(len) = i32::try_from(storage_length(heap, item)?) else {
+                    break;
+                };
+                short.push(len);
+            }
+        }
+        for i in short.len()..n {
             let len = element_length(heap, interner, x, i, caller_env)?;
             let Ok(len) = i32::try_from(len) else { break };
             short.push(len);

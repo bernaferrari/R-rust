@@ -267,6 +267,19 @@ impl SymbolInterner {
         self.intern_retained_bytes(heap, text.as_bytes())
     }
 
+    /// Reuse a canonical field without revalidating UTF-8 or reserving
+    /// temporary storage for an already borrowed string.
+    pub fn intern_borrowed_text(
+        &mut self,
+        heap: &mut crate::heap::Heap,
+        text: &str,
+    ) -> Result<InternedStr, crate::eval::EvalError> {
+        if let Some(&id) = self.string_index.get(text) {
+            return Ok(id);
+        }
+        self.intern_retained_bytes(heap, text.as_bytes())
+    }
+
     /// The interner can outlive the call and even its original heap.
     /// Conditions and converted character results share backing storage,
     /// so only new content needs admission.

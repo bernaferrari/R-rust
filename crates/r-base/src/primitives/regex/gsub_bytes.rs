@@ -283,6 +283,16 @@ pub(super) struct ReplacementOutput {
 }
 
 impl ReplacementOutput {
+    /// Keep small scratch buffers charged and reuse them across subjects.
+    /// Release larger allocations before processing another subject.
+    pub(super) fn reset(&mut self) {
+        if self.bytes.capacity() > 4096 {
+            *self = Self::default();
+        } else {
+            self.bytes.clear();
+        }
+    }
+
     pub(super) fn append(&mut self, heap: &mut Heap, bytes: &[u8]) -> Result<(), EvalError> {
         let n = self.bytes.len().saturating_add(bytes.len());
         if n > self.bytes.capacity() {

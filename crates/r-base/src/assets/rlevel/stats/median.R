@@ -23,11 +23,18 @@ median.default <- function(x, na.rm = FALSE, ...)
     if(is.factor(x) || is.data.frame(x)) stop("need numeric data")
     ## all other objects only need is.na(), sort(), mean(), [() to be working
     if(length(names(x))) names(x) <- NULL # for e.g., c(x = NA_real_)
-##    if(na.rm) x <- x[!is.na(x)] else if(anyNA(x)) return(x[NA_integer_])
-    if(na.rm) x <- x[!is.na(x)] else if(any(is.na(x))) return(x[NA_integer_])
+    if(na.rm) x <- x[!is.na(x)] else if(if (is.object(x)) any(is.na(x)) else anyNA(x))
+        return(x[NA_integer_])
     n <- length(x)
     if (n == 0L) return(x[NA_integer_])
     half <- (n + 1L) %/% 2L
+    ## The input is already free of missing values. For plain numbers the
+    ## positions are valid and ordered, so no sort method or index sort is needed.
+    if (is.null(attributes(x)) && (is.double(x) || is.integer(x))) {
+        if (n %% 2L == 1L) return(.Internal(psort(x, half))[half])
+        middle <- c(half, half + 1L)
+        return(mean(.Internal(psort(x, middle))[middle]))
+    }
     if(n %% 2L == 1L) sort(x, partial = half)[half]
     else mean(sort(x, partial = half + 0L:1L)[half + 0L:1L])
 }

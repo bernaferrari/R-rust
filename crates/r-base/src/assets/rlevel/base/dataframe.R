@@ -873,6 +873,10 @@ data.matrix <- function(frame, rownames.force = NA)
     ## rewritten for R 2.5.0 to avoid duplicating x.
     xx <- x
     cols <- names(xx)  # needed for computation of 'drop' arg
+    if (!has.j && ((mdrop && length(cols) > 1L) || (!mdrop && identical(substitute(drop), FALSE)))) {
+        selected <- .Internal(rportFilterRows(xx, i))
+        if (!is.null(selected)) return(selected)
+    }
     ## make a shallow copy
     x <- vector("list", length(x))
     ## attributes(x) <- attributes(xx) expands row names
