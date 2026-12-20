@@ -8,6 +8,7 @@ fn sparse_replacement_rejects_growth_before_padding() {
     for code in [
         "x <- list(1L); x[[1000000]] <- 2L",
         "x <- NULL; x[[1000000]] <- list(2L)",
+        "x <- quote(f(a=1L)); x[[1000000]] <- 2L",
         "x <- pairlist(a=1L); x[[1000000]] <- 2L",
         "x <- 1L; x[[1000000]] <- 2L",
         "x <- c(a='x'); x[1000000] <- 'y'",
@@ -101,6 +102,46 @@ stopifnot(identical(e10, e))
 e11 <- structure(expression(a = pi, b = pi^2), foo = "bar")
 e11[["b"]] <- quote(x)
 stopifnot(is.expression(e11), identical(attr(e11, "foo"), "bar"), identical(e11[[2]], quote(x)))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn replacement_evaluates_operands_once_and_keeps_method_indices_lazy() {
+    Session::new()
+        .eval_script(
+            r#"
+log <- character()
+mark <- function(label,x) { log <<- c(log,label); x }
+invisible(`[[<-`(mark("obj",list(a=1)), mark("i","a"), value=mark("v",2)))
+stopifnot(identical(log,c("obj","i","v")))
+log <- character()
+invisible(`[<-`(mark("obj",1:3), mark("i",1L), value=mark("v",99L)))
+stopifnot(identical(log,c("obj","i","v")))
+`[[<-.ignore` <- function(x,i,value) value
+x <- structure(list(),class="ignore")
+stopifnot(identical(`[[<-`(x,stop("forced"),value=42L),42L))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn replacement_resolves_matrix_slots_and_preserves_call_tags() {
+    Session::new()
+        .eval_script(
+            r#"
+msg <- function(x) tryCatch(x,error=conditionMessage)
+x <- matrix(1:4,2,dimnames=list(c("a","b"),c("x","y")))
+stopifnot(identical(`[[<-`(x,"b","y",value=9L),`[[<-`(x,-1,2,value=9L)))
+stopifnot(identical(msg(`[[<-`(x,,1,value=1)), "missing subscript"))
+stopifnot(identical(msg(`[[<-`(x,1,3,value=1)), "[[ ]] subscript out of bounds"))
+f <- quote(f(a=1,b=2,c=3))
+stopifnot(identical(`[[<-`(f,1,value=NULL),pairlist(a=1,b=2,c=3)))
+stopifnot(identical(`[[<-`(f,"b",value=NULL),quote(f(a=1,c=3))))
+stopifnot(identical(`[[<-`(f,"d",value=quote(xx)),quote(f(a=1,b=2,c=3,d=xx))))
+stopifnot(identical(msg(`[[<-`(pairlist(a=1),"z",value=NULL)), "subscript out of bounds"))
 "#,
         )
         .unwrap();

@@ -1,13 +1,18 @@
 use super::super::coercion::copy_shallow_attributes;
 use super::super::*;
 use super::helpers::{incompatible_assignment, promoted_container};
+use super::s3_dispatch::{Replacement, dispatch_replacement};
 
 pub(super) fn missing_subscript_arg(heap: &Heap, interner: &SymbolInterner, raw: ValueId) -> bool {
     raw == ValueId::MISSING
         || matches!(heap.object(raw), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
 }
 
-fn array_dimensions(heap: &Heap, interner: &SymbolInterner, object: ValueId) -> Option<Vec<usize>> {
+pub(super) fn array_dimensions(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    object: ValueId,
+) -> Option<Vec<usize>> {
     get_attrib(heap, interner, object, "dim").and_then(|id| match heap.object(id) {
         Some(RObject::Integer(d)) if !d.is_empty() => {
             Some(d.iter().map(|v| (*v).max(0) as usize).collect())
@@ -336,16 +341,14 @@ pub fn subset_assign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's internal genericity exactly — the replacement dispatches its
-    // `[<-.class` method before the default arrangement applies.
     let raw = raw_args(heap, args);
-    if raw.len() >= 3
-        && let Some(dispatched) =
-            replace_s3_dispatch(heap, interner, args, &raw, caller_env, "[<-.")?
-    {
-        return Ok(dispatched);
+    if raw.len() < 3 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
     }
-    subset_assign_default(heap, interner, &raw, caller_env)
+    match dispatch_replacement(heap, interner, args, &raw, caller_env, "[<-.")? {
+        Replacement::Dispatched(value) => Ok(value),
+        Replacement::Default(source) => assign_evaluated(heap, interner, source, &raw, caller_env),
+    }
 }
 
 /// Execute the default replacement once the S3 method chain is exhausted.
@@ -366,6 +369,17 @@ pub(in crate::primitives) fn subset_assign_default(
 
     let object = eval(heap, interner, raw[0], caller_env)?;
     let object = force_if_promise(heap, interner, object)?;
+    assign_evaluated(heap, interner, object, raw, caller_env)
+}
+
+fn assign_evaluated(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    raw: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
     let object = materialize_operand(heap, object)?;
     roots.protect(object);
 

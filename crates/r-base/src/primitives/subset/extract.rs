@@ -618,26 +618,21 @@ fn dimnames_margin_strings(
         .unwrap_or_default()
 }
 
-struct ArrayExtractTarget<'a> {
-    subscripts: &'a [ValueId],
-    dims: &'a [usize],
-    pok: i32,
-}
-
-fn extract_array_indexed(
+/// Both [[ and [[<- resolve margins in argument order. They differ in
+/// how they report an out-of-range coordinate.
+pub(in crate::primitives) fn array_element_offset(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     source: ValueId,
-    target: &ArrayExtractTarget<'_>,
+    subscripts: &[ValueId],
+    dims: &[usize],
+    pok: i32,
     caller_env: ValueId,
-) -> EvalResult {
-    let ArrayExtractTarget {
-        subscripts,
-        dims,
-        pok,
-    } = *target;
+) -> Result<Option<usize>, RSignal> {
+    debug_assert_eq!(subscripts.len(), dims.len());
     let dimnames = get_attrib(heap, interner, source, "dimnames");
-    let mut positions = Vec::with_capacity(subscripts.len());
+    let mut stride = 1usize;
+    let mut linear = 0usize;
     for (margin, subscript) in subscripts.iter().enumerate() {
         let names = dimnames_margin_strings(heap, interner, dimnames, margin);
         let one_target = OneIndexTarget {
@@ -648,17 +643,16 @@ fn extract_array_indexed(
         };
         let offset = gnu_get1index(heap, interner, *subscript, &one_target, caller_env)?;
         if offset < 0 || offset as usize >= dims[margin] {
-            return Err(EvalError::TypeError("subscript out of bounds").into());
+            return Ok(None);
         }
-        positions.push(offset as usize);
+        let extent = stride
+            .checked_mul(dims[margin])
+            .ok_or(EvalError::TypeError("array is too large"))?;
+        // offset < dims[margin] and linear < stride.
+        linear += stride * offset as usize;
+        stride = extent;
     }
-    // Column-major linearization exactly as GNU's reverse accumulation.
-    let mut offset = 0usize;
-    for margin in (1..positions.len()).rev() {
-        offset = (offset + positions[margin]) * dims[margin - 1];
-    }
-    offset += positions[0];
-    extract_element_at(heap, source, offset)
+    Ok(Some(linear))
 }
 
 /// Both `[.factor` and `[[.factor` restore contrasts, levels and class
@@ -851,12 +845,17 @@ pub fn extract_primitive_with_dispatch(
             caller_env,
         )?
     } else {
-        let target = ArrayExtractTarget {
-            subscripts: &prepared.subscripts,
-            dims: &dims,
-            pok: prepared.pok,
-        };
-        extract_array_indexed(heap, interner, source, &target, caller_env)?
+        let offset = array_element_offset(
+            heap,
+            interner,
+            source,
+            &prepared.subscripts,
+            &dims,
+            prepared.pok,
+            caller_env,
+        )?
+        .ok_or(EvalError::TypeError("subscript out of bounds"))?;
+        extract_element_at(heap, source, offset)?
     };
     finish_factor_extraction(heap, interner, source, result)
 }

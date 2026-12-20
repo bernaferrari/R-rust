@@ -15,13 +15,37 @@ pub fn replace_s3_dispatch(
     caller_env: ValueId,
     prefix: &str,
 ) -> Result<Option<ValueId>, RSignal> {
-    let first = eval(heap, interner, raw[0], caller_env)?;
+    match dispatch_replacement(heap, interner, args, raw, caller_env, prefix)? {
+        Replacement::Dispatched(value) => Ok(Some(value)),
+        Replacement::Default(_) => Ok(None),
+    }
+}
+
+pub(super) enum Replacement {
+    Dispatched(ValueId),
+    Default(ValueId),
+}
+
+/// The default setter must reuse the object forced during method lookup.
+/// Keep the original expressions available to methods and diagnostics.
+pub(super) fn dispatch_replacement(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    raw: &[ValueId],
+    caller_env: ValueId,
+    prefix: &str,
+) -> Result<Replacement, RSignal> {
+    let &expr = raw
+        .first()
+        .ok_or(EvalError::TypeError("missing object to subset"))?;
+    let first = eval(heap, interner, expr, caller_env)?;
     let source = force_if_promise(heap, interner, first)?;
     let roots = heap.eval.eval_roots.frame();
     roots.protect(source);
     let class_attr = match get_attrib(heap, interner, source, "class") {
         Some(v) => v,
-        None => return Ok(None),
+        None => return Ok(Replacement::Default(source)),
     };
     let classes = string_vec(heap, interner, class_attr);
     for (index, cls) in classes.iter().enumerate() {
@@ -131,9 +155,11 @@ pub fn replace_s3_dispatch(
                 );
                 heap.eval.replacement_call = original;
                 heap.eval.s3_dispatch.pop();
-                return Ok(Some(force_if_promise(heap, interner, result?)?));
+                return Ok(Replacement::Dispatched(force_if_promise(
+                    heap, interner, result?,
+                )?));
             }
         }
     }
-    Ok(None)
+    Ok(Replacement::Default(source))
 }
