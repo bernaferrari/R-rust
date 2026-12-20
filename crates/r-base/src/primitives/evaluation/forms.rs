@@ -47,7 +47,8 @@ pub fn assign_form(
     // the frame-local and chain-walking forms. Binding locks fire first.
     {
         let found = if super_assign {
-            r_core::env::lookup(heap, caller_env, sym)
+            let search_start = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
+            r_core::env::lookup(heap, search_start, sym)
         } else {
             r_core::env::lookup_in_frame(heap, caller_env, sym).map(|b| (caller_env, b))
         };

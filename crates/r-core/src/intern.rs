@@ -137,6 +137,10 @@ impl SymbolInterner {
     }
 
     fn insert_text_symbol(&mut self, text: Rc<str>, print_name: Option<InternedStr>) -> SymId {
+        assert!(
+            self.symbols.len() < u32::MAX as usize,
+            "symbol table exceeded u32::MAX"
+        );
         let id = SymId(self.symbols.len() as u32);
         self.symbol_index.insert(text.clone(), id);
         self.symbols.push(SymbolEntry {
@@ -161,6 +165,10 @@ impl SymbolInterner {
                 if let Some(&id) = self.byte_symbols.get(&bytes) {
                     return id;
                 }
+                assert!(
+                    self.symbols.len() < u32::MAX as usize,
+                    "symbol table exceeded u32::MAX"
+                );
                 let id = SymId(self.symbols.len() as u32);
                 self.byte_symbols.insert(bytes, id);
                 self.symbols.push(SymbolEntry {
@@ -217,6 +225,10 @@ impl SymbolInterner {
             return *id;
         }
         let rc: Rc<str> = Rc::from(text);
+        assert!(
+            self.strings.len() < u32::MAX as usize,
+            "string table exceeded u32::MAX"
+        );
         let id = InternedStr(self.strings.len() as u32);
         self.strings.push(StoredStr::Valid(rc.clone()));
         self.string_index.insert(rc, id);
@@ -249,6 +261,10 @@ impl SymbolInterner {
 
     fn insert_invalid(&mut self, bytes: &[u8], lossy: &str) -> InternedStr {
         let rc: Rc<[u8]> = Rc::from(bytes);
+        assert!(
+            self.strings.len() < u32::MAX as usize,
+            "string table exceeded u32::MAX"
+        );
         let id = InternedStr(self.strings.len() as u32);
         self.strings
             .push(StoredStr::Invalid(rc.clone(), Rc::from(lossy)));
@@ -395,6 +411,10 @@ impl SymbolInterner {
             return *id;
         }
         let stored = self.strings[canonical.0 as usize].clone();
+        assert!(
+            self.strings.len() < u32::MAX as usize,
+            "string table exceeded u32::MAX"
+        );
         let id = InternedStr(self.strings.len() as u32);
         self.strings.push(stored);
         self.enc_marks.push(mark);

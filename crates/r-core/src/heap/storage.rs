@@ -88,8 +88,14 @@ impl Heap {
         if let Some((i, old, extra)) = self.arena.borrowed_storage
             && let SlotState::Occupied(slot) = &self.arena.slots[i]
         {
-            logical = logical - old + payload_estimate(&slot.body);
-            padding = padding - extra + spare(&slot.body);
+            debug_assert!(logical >= old);
+            debug_assert!(padding >= extra);
+            logical = logical
+                .saturating_sub(old)
+                .saturating_add(payload_estimate(&slot.body));
+            padding = padding
+                .saturating_sub(extra)
+                .saturating_add(spare(&slot.body));
         }
         (logical, padding)
     }

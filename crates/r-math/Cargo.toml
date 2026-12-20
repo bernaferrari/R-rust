@@ -5,4 +5,4 @@ edition = "2024"
 license = "GPL-2.0-or-later"
 
 [dependencies]
-libm = "0.2"
+libm = { version = "0.2.16", default-features = false, features = ["force-soft-floats"] }

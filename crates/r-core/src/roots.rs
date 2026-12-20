@@ -107,11 +107,22 @@ impl RootFrame {
 
 impl Drop for RootFrame {
     fn drop(&mut self) {
-        let mut frames = self.stack.frames.borrow_mut();
-        assert!(
-            frames.len() == self.depth,
-            "root frame closed out of LIFO order — evaluator protocol violation"
-        );
+        let mut frames = match self.stack.frames.try_borrow_mut() {
+            Ok(frames) => frames,
+            Err(_) => {
+                if !std::thread::panicking() {
+                    panic!("root frame stack already mutably borrowed during drop");
+                }
+                return;
+            }
+        };
+        if frames.len() != self.depth {
+            if std::thread::panicking() {
+                frames.truncate(self.depth.saturating_sub(1));
+                return;
+            }
+            panic!("root frame closed out of LIFO order — evaluator protocol violation");
+        }
         frames.pop();
     }
 }
@@ -186,6 +197,10 @@ impl RootTable {
                 RootToken { index, generation }
             }
             None => {
+                assert!(
+                    self.entries.len() < u32::MAX as usize,
+                    "root table exceeded u32::MAX"
+                );
                 let index = self.entries.len() as u32;
                 self.entries.push(RootEntry::Occupied { generation: 1, id });
                 RootToken {

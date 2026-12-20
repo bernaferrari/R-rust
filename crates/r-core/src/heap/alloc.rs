@@ -84,7 +84,10 @@ impl Heap {
                 ValueId::new(free_index, generation)
             }
             None => {
-                debug_assert!(self.arena.slots.len() < u32::MAX as usize);
+                assert!(
+                    self.arena.slots.len() < u32::MAX as usize,
+                    "arena slot table exceeded u32::MAX"
+                );
                 let slot_index = self.arena.slots.len() as u32;
                 let generation = 1;
                 self.arena
@@ -210,6 +213,12 @@ impl Heap {
 
     pub(crate) fn retain_sequence_sums(&mut self, mut is_live: impl FnMut(ValueId) -> bool) {
         self.arena.sequence_sums.retain(|&id, _| is_live(id));
+    }
+
+    pub(crate) fn retain_canonical_symbols(&mut self, mut is_live: impl FnMut(ValueId) -> bool) {
+        self.arena
+            .canonical_symbols
+            .retain(|_, &mut id| is_live(id));
     }
 
     /// Record the imported compiled closure's bytecode object exactly as

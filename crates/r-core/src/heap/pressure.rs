@@ -23,7 +23,11 @@ impl WorkspaceCharge {
         if bytes > self.bytes {
             heap.check_allocation(bytes - self.bytes, 1)?;
         }
-        let next = (self.owner.get() - self.bytes)
+        debug_assert!(self.owner.get() >= self.bytes);
+        let next = self
+            .owner
+            .get()
+            .saturating_sub(self.bytes)
             .checked_add(bytes)
             .ok_or(EvalError::TypeError("allocation is too large"))?;
         self.owner.set(next);
@@ -47,7 +51,8 @@ impl WorkspaceCharge {
 
 impl Drop for WorkspaceCharge {
     fn drop(&mut self) {
-        self.owner.set(self.owner.get() - self.bytes);
+        debug_assert!(self.owner.get() >= self.bytes);
+        self.owner.set(self.owner.get().saturating_sub(self.bytes));
     }
 }
 
@@ -169,11 +174,24 @@ impl Heap {
             self.arena.err_message.copy_from_slice(bytes);
             return Ok(());
         }
+        // Check net delta and allocate the replacement before dropping the
+        // old buffer so a denied or failed resize keeps the prior message intact.
         let old = self.arena.err_message.capacity();
-        self.check_allocation(bytes.len().saturating_sub(old), 1)?;
-        drop(std::mem::take(&mut self.arena.err_message));
-        self.dec_payload(old);
-        self.arena.err_message = self.copy_diagnostic(bytes)?;
+        let mut next = Vec::new();
+        if !bytes.is_empty() {
+            self.check_allocation(bytes.len().saturating_sub(old), 1)?;
+            next.try_reserve_exact(bytes.len())
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            self.check_allocation(next.capacity().saturating_sub(old), 1)?;
+            next.extend_from_slice(bytes);
+        }
+        let new_cap = next.capacity();
+        self.arena.err_message = next;
+        if new_cap >= old {
+            self.admit_payload(new_cap - old);
+        } else {
+            self.dec_payload(old - new_cap);
+        }
         Ok(())
     }
 
@@ -671,5 +689,18 @@ mod rank_cache_tests {
         // Tiny remaining headroom never pushes the threshold above the cap.
         heap.set_resident_limit(Some(surviving + 4096));
         assert_eq!(heap.gc_byte_threshold(), surviving + 4096);
+    }
+
+    #[test]
+    fn retain_error_message_preserves_prior_message_on_allocation_denial() {
+        let mut heap = Heap::new();
+        heap.retain_error_message(b"first").unwrap();
+        let cap = heap.payload_bytes() + 10;
+        heap.set_resident_limit(Some(cap));
+        let too_big = vec![b'x'; 1024];
+        assert!(heap.retain_error_message(&too_big).is_err());
+        assert_eq!(heap.error_message_bytes(), b"first");
+        heap.retain_error_message(b"ok").unwrap();
+        assert_eq!(heap.error_message_bytes(), b"ok");
     }
 }

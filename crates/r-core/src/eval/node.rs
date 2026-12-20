@@ -40,19 +40,33 @@ pub(super) fn eval_checked(
     let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect_all(&[expr, env_id]);
     let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
-    let result = match instruction {
-        Some(code) => jit::execute(code, heap, interner, env_id),
-        None => eval_node(heap, interner, expr, env_id),
-    };
-    let result = match result {
-        Err(RSignal::Error(error))
-            if !heap.conditions.error_signaled && crate::apply::has_condition_handlers(heap) =>
-        {
-            crate::apply::signal_eval_error(heap, interner, error, env_id)
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = match instruction {
+            Some(code) => jit::execute(code, heap, interner, env_id),
+            None => eval_node(heap, interner, expr, env_id),
+        };
+        match result {
+            Err(RSignal::Error(error))
+                if !heap.conditions.error_signaled
+                    && crate::apply::has_condition_handlers(heap) =>
+            {
+                crate::apply::signal_eval_error(heap, interner, error, env_id)
+            }
+            other => other,
         }
-        other => other,
-    };
-    finish_evaluation(heap, previous_signal, result)
+    }));
+    match outcome {
+        Ok(result) => finish_evaluation(heap, previous_signal, result),
+        Err(payload) => {
+            heap.conditions.error_signaled = if heap.limits.eval_depth == 1 {
+                false
+            } else {
+                previous_signal
+            };
+            heap.limits.eval_depth = heap.limits.eval_depth.saturating_sub(1);
+            std::panic::resume_unwind(payload);
+        }
+    }
 }
 
 pub(super) fn eval_node(
@@ -311,22 +325,31 @@ pub fn force_if_promise(
     }
     // GNU marks the promise before warning, but adds it to the
     // pending-promise stack only once that warning has returned.
-    if interrupted {
+    // Keep going through the shared reset path on warning error so the
+    // promise is never stranded at ValueId::FORCING.
+    let warning = if interrupted {
         heap.evaluator_warning(
             interner,
             "restarting interrupted promise evaluation",
             env_id,
             ValueId::NIL,
-        )?;
-    }
-    let result = if expr == ValueId::MISSING
-        || matches!(heap.object(expr), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
-    {
-        Err(unnamed_missing_argument(heap, interner, env_id))
-    } else if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
-        crate::eval::jit::eval_bytecode(heap, interner, expr, env_id)
+        )
     } else {
-        eval(heap, interner, expr, env_id)
+        Ok(())
+    };
+    let result = match warning {
+        Err(err) => Err(err),
+        Ok(()) => {
+            if expr == ValueId::MISSING
+                || matches!(heap.object(expr), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+            {
+                Err(unnamed_missing_argument(heap, interner, env_id))
+            } else if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
+                crate::eval::jit::eval_bytecode(heap, interner, expr, env_id)
+            } else {
+                eval(heap, interner, expr, env_id)
+            }
+        }
     };
     if let Some(slot) = heap.get_mut(value)
         && let RObject::Promise {
@@ -353,4 +376,73 @@ pub fn new_promise(heap: &mut Heap, expr: ValueId, env: ValueId) -> ValueId {
         env,
         value: ValueId::UNBOUND,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failing_warning(
+        _heap: &mut Heap,
+        _interner: &mut SymbolInterner,
+        _text: &str,
+        _env: ValueId,
+        _call: ValueId,
+    ) -> Result<(), RSignal> {
+        Err(EvalError::Condition("warning escalated to error".into()).into())
+    }
+
+    #[test]
+    fn interrupted_promise_resets_forcing_when_warning_errors() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        heap.eval.warning_dispatcher = Some(failing_warning);
+        let expr = heap.alloc(RObject::Integer(vec![1]));
+        let promise = new_promise(&mut heap, expr, ValueId::EMPTY_ENV);
+        if let Some(slot) = heap.get_mut(promise) {
+            slot.flags.promise_interrupted = true;
+        }
+        assert!(force_if_promise(&mut heap, &mut interner, promise).is_err());
+        let slot = heap.get(promise).expect("promise remains live");
+        assert!(slot.flags.promise_interrupted);
+        assert!(matches!(
+            slot.body,
+            RObject::Promise {
+                value: ValueId::UNBOUND,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn eval_depth_restores_on_panic_unwind() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let before = heap.limits.eval_depth;
+        fn panicking_warning(
+            _heap: &mut Heap,
+            _interner: &mut SymbolInterner,
+            _text: &str,
+            _env: ValueId,
+            _call: ValueId,
+        ) -> Result<(), RSignal> {
+            panic!("synthetic panic");
+        }
+        heap.eval.warning_dispatcher = Some(panicking_warning);
+        let env_id = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let sym = interner.intern_symbol("boom");
+        let expr = heap.alloc(RObject::Integer(vec![1]));
+        let promise = new_promise(&mut heap, expr, env_id);
+        if let Some(slot) = heap.get_mut(promise) {
+            slot.flags.promise_interrupted = true;
+        }
+        env::define(&mut heap, env_id, sym, promise).unwrap();
+        let sym_obj = heap.install_symbol_object(sym, ValueId::NIL, ValueId::NIL);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            eval(&mut heap, &mut interner, sym_obj, env_id)
+        }));
+        assert!(caught.is_err());
+        assert_eq!(heap.limits.eval_depth, before);
+        assert!(!heap.conditions.error_signaled);
+    }
 }

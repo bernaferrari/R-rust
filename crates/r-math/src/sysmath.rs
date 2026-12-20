@@ -17,8 +17,8 @@
 // GNU links the platform C library for everything its own mathlib does
 // not reimplement — the only unsafe in the crate lives behind these
 // thin wrappers, scoped here exactly as the linkage boundary arranges.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
-    #[cfg(not(target_arch = "wasm32"))]
     #[link_name = "lgamma"]
     fn c_lgamma(x: f64) -> f64;
     #[link_name = "tgamma"]
@@ -39,18 +39,6 @@ unsafe extern "C" {
     fn c_rint(x: f64) -> f64;
     #[link_name = "exp2"]
     fn c_exp2(x: f64) -> f64;
-    #[link_name = "expm1"]
-    fn c_expm1(x: f64) -> f64;
-    #[link_name = "log1p"]
-    fn c_log1p(x: f64) -> f64;
-    #[link_name = "log2"]
-    fn c_log2(x: f64) -> f64;
-    #[link_name = "cosh"]
-    fn c_cosh(x: f64) -> f64;
-    #[link_name = "sinh"]
-    fn c_sinh(x: f64) -> f64;
-    #[link_name = "tanh"]
-    fn c_tanh(x: f64) -> f64;
     #[link_name = "acosh"]
     fn c_acosh(x: f64) -> f64;
     #[link_name = "asinh"]
@@ -59,59 +47,71 @@ unsafe extern "C" {
     fn c_atanh(x: f64) -> f64;
 }
 
-// Bare Wasm has no host libm to supply lgamma for stirlerr.
+// Bare Wasm has no host libm; route these wrappers through pure-Rust `libm`.
 #[cfg(target_arch = "wasm32")]
-pub use libm::lgamma;
+pub use libm::{acosh, asinh, atanh, erf, erfc, exp2, j0, j1, lgamma, rint, tgamma, y0, y1};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn lgamma(x: f64) -> f64 {
     unsafe { c_lgamma(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn tgamma(x: f64) -> f64 {
     unsafe { c_tgamma(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn erf(x: f64) -> f64 {
     unsafe { c_erf(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn erfc(x: f64) -> f64 {
     unsafe { c_erfc(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn j0(x: f64) -> f64 {
     unsafe { c_j0(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn j1(x: f64) -> f64 {
     unsafe { c_j1(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn y0(x: f64) -> f64 {
     unsafe { c_y0(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn y1(x: f64) -> f64 {
     unsafe { c_y1(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn rint(x: f64) -> f64 {
     unsafe { c_rint(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn exp2(x: f64) -> f64 {
     unsafe { c_exp2(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn acosh(x: f64) -> f64 {
     unsafe { c_acosh(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn asinh(x: f64) -> f64 {
     unsafe { c_asinh(x) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn atanh(x: f64) -> f64 {
     unsafe { c_atanh(x) }

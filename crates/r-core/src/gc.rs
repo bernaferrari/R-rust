@@ -307,6 +307,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // The original graph is still available even for a dead weak key.
     heap.sweep_constants(|id| is_marked(&marks, id));
     heap.retain_sequence_sums(|id| is_marked(&marks, id));
+    heap.retain_canonical_symbols(|id| is_marked(&marks, id));
     // A dead closure releases its bytecode in the same round exactly as
     // GNU's lost body edge arranges; the association itself leaves the
     // table so a reused slot can never shadow-compile an unrelated object.
@@ -1027,5 +1028,36 @@ mod tests {
             Some(RObject::WeakRef { key, .. }) => assert_eq!(*key, ValueId::NIL),
             other => panic!("expected weakref shell for one collection, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn collect_sweeps_dead_canonical_symbol_entries() {
+        let mut heap = Heap::new();
+        let mut interner = crate::intern::SymbolInterner::new();
+        let name = interner.intern_symbol("ephemeral");
+        let dead = heap.install_symbol_object(name, ValueId::NIL, ValueId::NIL);
+        let live_name = interner.intern_symbol("retained");
+        let live = heap.install_symbol_object(live_name, ValueId::NIL, ValueId::NIL);
+        assert_eq!(heap.arena.canonical_symbols.len(), 2);
+
+        let stack = crate::roots::RootStack::new();
+        let table = crate::roots::RootTable::new();
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[live],
+            },
+        );
+        assert!(!heap.is_live(dead));
+        assert!(heap.is_live(live));
+        assert_eq!(heap.arena.canonical_symbols.len(), 1);
+        assert_eq!(
+            heap.arena
+                .canonical_symbols
+                .get(&(live_name, ValueId::NIL, ValueId::NIL)),
+            Some(&live)
+        );
     }
 }
