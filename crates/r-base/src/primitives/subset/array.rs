@@ -407,6 +407,36 @@ fn drop_array_dims(
     Ok(out)
 }
 
+// With an omitted row subscript each selected column is already a
+// contiguous slice. Copy it directly and leave dimnames and drop handling
+// to the normal array path. Missing columns and ALTREP use extract_elements.
+fn whole_columns(
+    heap: &Heap,
+    object: ValueId,
+    dims: &[usize],
+    columns: &[usize],
+    len: usize,
+) -> Option<RObject> {
+    let &[rows, width] = dims else { return None };
+    if columns.iter().any(|&i| i >= width) {
+        return None;
+    }
+    fn gather<T: Copy>(values: &[T], rows: usize, columns: &[usize], len: usize) -> Option<Vec<T>> {
+        let mut out = Vec::with_capacity(len);
+        for &col in columns {
+            let start = col.checked_mul(rows)?;
+            out.extend_from_slice(values.get(start..start.checked_add(rows)?)?);
+        }
+        Some(out)
+    }
+    Some(match heap.object(object)? {
+        RObject::Real(x) => RObject::Real(gather(x, rows, columns, len)?),
+        RObject::Integer(x) => RObject::Integer(gather(x, rows, columns, len)?),
+        RObject::Logical(x) => RObject::Logical(gather(x, rows, columns, len)?),
+        _ => return None,
+    })
+}
+
 /// N-dimensional array subsetting exactly as GNU's ArraySubset shape:
 /// per-margin integer/logical/character subscripts resolve independently,
 /// extraction walks column-major, the full selected dim array is built
@@ -431,7 +461,13 @@ fn array_subset_nd(
     let mut selections: Vec<Vec<usize>> = Vec::with_capacity(dims.len());
     for (margin, (raw, extent)) in subscripts.iter().zip(dims.iter()).enumerate() {
         let part = dimnames_parts.get(margin).copied().unwrap_or(ValueId::NIL);
-        let names = strings_of_part(heap, interner, part);
+        // A missing subscript selects the whole margin without looking up
+        // labels. In particular, don't allocate a String per matrix row.
+        let names = if *raw == ValueId::MISSING {
+            None
+        } else {
+            strings_of_part(heap, interner, part)
+        };
         let ctx = ArrayMarginContext {
             object,
             margin,
@@ -449,28 +485,35 @@ fn array_subset_nd(
         .try_fold(1usize, |acc, selection| acc.checked_mul(selection.len()))
         .ok_or(EvalError::Condition("allocation is too large".to_string()))
         .map_err(RSignal::from)?;
-    let mut positions = Vec::with_capacity(result_len);
-    for flat in 0..result_len {
-        let mut remainder = flat;
-        let mut linear = 0usize;
-        let mut stride = 1usize;
-        let mut missing = false;
-        for (margin, selection) in selections.iter().enumerate() {
-            let len = selection.len();
-            let width = len.max(1);
-            let digit = remainder % width;
-            remainder /= width;
-            let position = selection.get(digit).copied().unwrap_or(usize::MAX);
-            if position == usize::MAX || position >= dims[margin] {
-                missing = true;
-            } else {
-                linear += position * stride;
+    let extracted = if subscripts.len() == 2
+        && subscripts[0] == ValueId::MISSING
+        && let Some(values) = whole_columns(heap, object, &dims, &selections[1], result_len)
+    {
+        heap.alloc(values)
+    } else {
+        let mut positions = Vec::with_capacity(result_len);
+        for flat in 0..result_len {
+            let mut remainder = flat;
+            let mut linear = 0usize;
+            let mut stride = 1usize;
+            let mut missing = false;
+            for (margin, selection) in selections.iter().enumerate() {
+                let len = selection.len();
+                let width = len.max(1);
+                let digit = remainder % width;
+                remainder /= width;
+                let position = selection.get(digit).copied().unwrap_or(usize::MAX);
+                if position == usize::MAX || position >= dims[margin] {
+                    missing = true;
+                } else {
+                    linear += position * stride;
+                }
+                stride = stride.saturating_mul(dims[margin]);
             }
-            stride = stride.saturating_mul(dims[margin]);
+            positions.push(if missing { usize::MAX } else { linear });
         }
-        positions.push(if missing { usize::MAX } else { linear });
-    }
-    let extracted = extract_elements(heap, interner, object, &positions).map_err(RSignal::from)?;
+        extract_elements(heap, interner, object, &positions).map_err(RSignal::from)?
+    };
 
     let dim_values: Vec<i32> = selections
         .iter()

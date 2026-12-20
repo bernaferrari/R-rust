@@ -121,3 +121,27 @@ stopifnot(identical(x,c(1,1)))
         )
         .unwrap();
 }
+
+#[test]
+fn whole_columns_match_explicit_rows_including_labels_and_drop() {
+    Session::new()
+        .eval_script(
+            r#"
+labels <- list(rows = c("u","v","w"), cols = c("a","b","c"))
+for (v in list(c(1, NA_real_, NaN, -Inf, -0, Inf, 7, 8, 9),
+               c(1:8, NA_integer_), rep(c(TRUE, FALSE, NA), 3))) {
+    m <- matrix(v, 3, dimnames = labels)
+    for (p in list(c(3L,1L,3L), "b", c("c","a"), -2L, integer(), c(NA_integer_,1L))) {
+        stopifnot(identical(m[,p], m[1:3,p]),
+                  identical(m[,p,drop=FALSE], m[1:3,p,drop=FALSE]))
+    }
+    copy <- m[,c(1L,1L)]
+    copy[1,1] <- 0
+    stopifnot(identical(m, matrix(v, 3, dimnames = labels)))
+}
+empty <- matrix(numeric(), 0, 3)
+stopifnot(identical(empty[,c(2L,1L)], empty[integer(),c(2L,1L)]))
+"#,
+        )
+        .unwrap();
+}
