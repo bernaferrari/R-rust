@@ -29,7 +29,7 @@ const contracts = [
     "Embedding APIs are experimental. Native CRAN extensions are unsupported in R Workbench for Android.",
   ],
 ] as const
-export function CompatibilityPage() {
+export default function CompatibilityPage() {
   return (
     <article className="compatibility-page">
       <div className="compatibility-summary">

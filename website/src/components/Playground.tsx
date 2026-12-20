@@ -6,7 +6,6 @@ import {
   useEffectEvent,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react"
 import {
   Play,
@@ -21,6 +20,7 @@ import {
   Terminal,
   ChartNoAxesCombined,
 } from "lucide-react"
+import { Toaster } from "@/components/ui/sonner"
 import { toast } from "sonner"
 import {
   Tooltip,
@@ -56,7 +56,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-export function Playground({
+export default function Playground({
   input,
   compact = false,
   onSelect,
@@ -104,11 +104,25 @@ export function Playground({
   useEffect(() => () => clearTimeout(downloadTimer.current), [])
   useEffect(() => () => clearTimeout(shareTimer.current), [])
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const editorReady = useSyncExternalStore(
-    subscribeClient,
-    () => true,
-    () => false
-  )
+  // Visitors following the Android link should never have to download R.
+  // Keep the prerendered textarea usable until the playground comes into view.
+  const workbench = useRef<HTMLDivElement>(null)
+  const [active, setActive] = useState(false)
+  useEffect(() => {
+    if (compact || !window.IntersectionObserver || !workbench.current) {
+      setActive(true)
+      return
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setActive(true)
+        observer.disconnect()
+      }
+    })
+    observer.observe(workbench.current)
+    return () => observer.disconnect()
+  }, [compact])
+
   const runtime = useRef<RRuntime | null>(null)
   const imageUrl = useRef("")
   const runId = useRef(0)
@@ -131,7 +145,6 @@ export function Playground({
       },
     })
     runtime.current = instance
-    void instance.warmup().catch(() => {})
     return () => {
       ++generation.current
       busyRunIdRef.current = null
@@ -144,6 +157,10 @@ export function Playground({
       URL.revokeObjectURL(imageUrl.current)
     }
   }, [])
+
+  useEffect(() => {
+    if (active) void runtime.current?.warmup().catch(() => {})
+  }, [active])
 
   useEffect(() => {
     if (input.key === lastInputKey.current) return
@@ -218,10 +235,10 @@ export function Playground({
     void run()
   })
   useEffect(() => {
-    if (!automatic || !code.trim()) return
+    if (!active || !automatic || !code.trim()) return
     autoTimer.current = setTimeout(() => autoRun(), 650)
     return () => clearTimeout(autoTimer.current)
-  }, [code, automatic, input.key])
+  }, [active, code, automatic, input.key])
 
   function changeCode(next: string) {
     ++runId.current
@@ -462,11 +479,15 @@ export function Playground({
           </div>
         </div>
       </TooltipProvider>
-      <div className="workbench">
+      <div
+        className="workbench"
+        ref={workbench}
+        onFocus={() => setActive(true)}
+      >
         <div className="workbench-body">
           <div className="editor-pane">
             <div className="editor-surface">
-              {editorReady ? (
+              {active ? (
                 <Suspense
                   fallback={
                     <textarea
@@ -673,10 +694,7 @@ export function Playground({
           <Smartphone size={15} />R on Android
         </a>
       </div>
+      <Toaster />
     </section>
   )
-}
-
-function subscribeClient() {
-  return () => {}
 }

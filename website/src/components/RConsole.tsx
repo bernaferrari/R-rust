@@ -47,7 +47,7 @@ type Entry = {
   error?: string
   ms?: number
 }
-export function RConsole() {
+export default function RConsole() {
   const runtime = useRef<RRuntime | null>(null)
   const urls = useRef(new Set<string>())
   const serial = useRef(0)

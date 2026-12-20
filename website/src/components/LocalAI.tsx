@@ -16,7 +16,7 @@ import {
 
 type Props = { onUseCode: (code: string) => void }
 
-export function LocalAI({ onUseCode }: Props) {
+export default function LocalAI({ onUseCode }: Props) {
   const [prompt, setPrompt] = useState(
     "Plot a gentle sine wave with 40 points and add a smooth LOESS curve."
   )

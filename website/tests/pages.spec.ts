@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { readFile } from "node:fs/promises"
+import { readdir, readFile, stat } from "node:fs/promises"
 import AxeBuilder from "@axe-core/playwright"
 
 test("home opens the editor and links directly to the featured LOESS example", async ({
@@ -66,6 +66,56 @@ test("focused pages have footer navigation and accessible mobile layouts", async
   }
 })
 
+test("production scripts stay within Vite’s 500 kB chunk budget", async () => {
+  const scripts = (await readdir("dist/assets")).filter((file) =>
+    file.endsWith(".js")
+  )
+  expect(scripts.length).toBeGreaterThan(0)
+  for (const file of scripts) {
+    expect((await stat(`dist/assets/${file}`)).size, file).toBeLessThanOrEqual(
+      500_000
+    )
+  }
+})
+
+test("the Android guide works without downloading the web IDE", async ({
+  page,
+}) => {
+  const tools: string[] = []
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (
+      /\/(CodeEditor|RConsole|LocalAI|r-runtime-worker)[.-]|\.wasm$/.test(path)
+    )
+      tools.push(path)
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/")
+  await expect(page.locator(".workbench")).toBeAttached()
+  await page.getByRole("link", { name: "Android app", exact: true }).click()
+  await expect(page).toHaveURL(/\/android\/$/)
+  const history = page.getByRole("button", { name: "History", exact: true })
+  await history.click()
+  await expect(history).toHaveAttribute("aria-pressed", "true")
+  expect(tools).toEqual([])
+})
+
+test("the prerendered console has a readable heading without JavaScript", async ({
+  browser,
+}) => {
+  test.skip(process.env.RPORT_TEST_DIST !== "1", "Requires prerendered pages")
+  const page = await browser.newPage({ javaScriptEnabled: false })
+  try {
+    await page.goto("/console/")
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "A conversation with R."
+    )
+    await expect(page.getByRole("textbox", { name: "R command" })).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
 test("production pages contain unique metadata and content before JavaScript", async () => {
   const titles = new Set<string>()
   for (const path of [
@@ -81,6 +131,7 @@ test("production pages contain unique metadata and content before JavaScript", a
     const html = await readFile(`dist/${path}index.html`, "utf8")
     titles.add(html.match(/<title>(.*?)<\/title>/)![1])
     expect(html).toMatch(/<h1[ >]/)
+    expect(html).not.toContain('role="status">Loading…')
     expect(html).toContain('aria-label="Site map"')
     expect(html).toMatch(/name="description" content="[^"]+"/)
   }

@@ -7,8 +7,7 @@ import {
   NavigationMenuContent,
 } from "@/components/ui/navigation-menu"
 import { AndroidFeature, AndroidPage } from "@/components/Android"
-import { RConsole } from "@/components/RConsole"
-import { useState, useSyncExternalStore } from "react"
+import { lazy, Suspense, useState, useSyncExternalStore } from "react"
 import {
   ArrowUpRight,
   ArrowRight,
@@ -24,15 +23,25 @@ import {
   Sparkles,
   Terminal,
 } from "lucide-react"
-import { Toaster } from "@/components/ui/sonner"
 import { Button } from "@/components/ui/button"
-import { Playground, type PlaygroundInput } from "@/components/Playground"
-import { LocalAI } from "@/components/LocalAI"
+import type { PlaygroundInput } from "@/components/Playground"
 import { examples, categories, type Example } from "@/data/examples"
 import { toggleTheme, useDarkTheme } from "@/theme"
 import { pages, pageHref, type Page } from "@/pages"
-import { CompatibilityPage } from "@/components/CompatibilityPage"
 import { decodeSharedCode } from "@/lib/share"
+
+// Resolve every page at build time so the static HTML includes the complete
+// content, even when a visitor never runs the hydration script.
+const { Playground, RConsole, LocalAI, CompatibilityPage } = import.meta.env.SSR
+  ? await import("./components/prerender")
+  : {
+      Playground: lazy(() => import("@/components/Playground")),
+      RConsole: lazy(() => import("@/components/RConsole")),
+      LocalAI: lazy(() => import("@/components/LocalAI")),
+      CompatibilityPage: lazy(() => import("@/components/CompatibilityPage")),
+    }
+
+const loading = <p role="status">Loading…</p>
 
 function ThemeToggle() {
   const dark = useDarkTheme()
@@ -446,8 +455,16 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
           </a>
         )}
         {page === "android" && <AndroidPage />}
-        {page === "compatibility" && <CompatibilityPage />}
-        {page === "console" && <RConsole />}
+        {page === "compatibility" && (
+          <Suspense fallback={loading}>
+            <CompatibilityPage />
+          </Suspense>
+        )}
+        {page === "console" && (
+          <Suspense fallback={loading}>
+            <RConsole />
+          </Suspense>
+        )}
         {page === "editor" && (
           <h1 className="editor-page-heading">Your space for a little R.</h1>
         )}
@@ -515,18 +532,6 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
             <AndroidFeature />
           </>
         )}
-        {(home || page === "editor") && (
-          <Playground
-            input={editorInput}
-            onSelect={selectExample}
-            automatic={automatic}
-            onAutomaticChange={setAutomatic}
-            compact={!home}
-          />
-        )}
-        {(home || page === "examples") && (
-          <Gallery onSelect={selectExample} standalone={!home} />
-        )}
         {page === "ai" && (
           <section id="local-ai" className="section local-ai-section">
             <div className="section-heading">
@@ -543,32 +548,39 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
                 compute the answer.
               </p>
             </div>
-            <LocalAI
-              onUseCode={(code) => {
-                setInput({
-                  code,
-                  mode: /\b(plot|hist|barplot|boxplot|grid\.|text\(|lines\()/.test(
-                    code
-                  )
-                    ? "plot"
-                    : "console",
-                  key: Date.now(),
-                })
-                document
-                  .getElementById("playground")
-                  ?.scrollIntoView({ behavior: "smooth" })
-              }}
-            />
+            <Suspense fallback={loading}>
+              <LocalAI
+                onUseCode={(code) => {
+                  setInput({
+                    code,
+                    mode: /\b(plot|hist|barplot|boxplot|grid\.|text\(|lines\()/.test(
+                      code
+                    )
+                      ? "plot"
+                      : "console",
+                    key: Date.now(),
+                  })
+                  document
+                    .getElementById("playground")
+                    ?.scrollIntoView({ behavior: "smooth" })
+                }}
+              />
+            </Suspense>
           </section>
         )}
-        {page === "ai" && (
-          <Playground
-            input={editorInput}
-            onSelect={selectExample}
-            automatic={automatic}
-            onAutomaticChange={setAutomatic}
-            compact
-          />
+        {(home || page === "editor" || page === "ai") && (
+          <Suspense fallback={loading}>
+            <Playground
+              input={editorInput}
+              onSelect={selectExample}
+              automatic={automatic}
+              onAutomaticChange={setAutomatic}
+              compact={!home}
+            />
+          </Suspense>
+        )}
+        {(home || page === "examples") && (
+          <Gallery onSelect={selectExample} standalone={!home} />
         )}
         {(home || page === "embed") && <EmbedSection />}
         {home && (
@@ -614,7 +626,6 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
           ))}
         </nav>
       </footer>
-      <Toaster />
     </>
   )
 }
