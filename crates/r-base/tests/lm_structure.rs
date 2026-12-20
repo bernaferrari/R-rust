@@ -49,3 +49,33 @@ stopifnot(identical(mm$call[[1L]], quote(manova)), is.matrix(mm$y),
         )
         .unwrap();
 }
+
+#[test]
+fn additive_models_preserve_terms_and_reevaluate_data_and_na_actions() {
+    Session::new()
+        .eval_script(include_str!("fixtures/lm-additive.R"))
+        .unwrap();
+}
+
+#[test]
+fn numeric_design_falls_back_for_reordered_and_classed_columns() {
+    Session::new()
+        .eval_script(
+            r#"
+d <- data.frame(y=c(4,2,7,1), a=c(1,4,3,2), b=c(4,6,2,7))
+mf <- model.frame(y ~ a + b, d)
+t <- attr(mf, "terms")
+reordered <- mf[c("b","y","a")]
+attr(reordered, "terms") <- t
+stopifnot(identical(model.matrix(t, reordered), model.matrix(t, mf)),
+          identical(model.matrix(t, mf),stats:::.mm.build(t,mf)))
+f <- lm(y ~ a * b, d)
+stopifnot(identical(attr(f$terms, "term.labels"), c("a","b","a:b")))
+d$a <- factor(c("A","B","A","B"))
+stopifnot(identical(lm(y~a,d)$xlevels$a, c("A","B")))
+d$b[2] <- NaN
+stopifnot(identical(rownames(na.omit(d)), c("1","3","4")))
+"#,
+        )
+        .unwrap();
+}

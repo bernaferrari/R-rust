@@ -50,7 +50,7 @@ if (process.argv.includes("--sizes")) {
     )
   }
 }
-const setup = `
+let setup = `
   j <- as.double(seq_len(100000))
   x <- ((j * j + 31 * j) %% 65537) / 32768 - 1
   A <- matrix(x[1:36864], nrow = 192)
@@ -83,6 +83,24 @@ if (process.argv.includes("--extended")) {
     ["solve(S, b, tol = 0)", 4],
     ["eigen(S, symmetric = TRUE, only.values = TRUE)$values", 1],
     ["fitted(loess(response ~ predictor))", 1]
+  )
+}
+
+// Keep the default workload unchanged. Prepare the frame once, outside
+// the measured fits, and exercise both numeric and general formula paths.
+if (process.argv.includes("--models")) {
+  setup += `
+    x2 <- x[3001:4000]
+    x3 <- x[4001:5000]
+    df <- data.frame(response, predictor, group = factor(rep(c("a","b"), 500)))
+    "ready"
+  `
+  cases.push(
+    ["coef(lm(response ~ predictor, data = df))", 5],
+    ["coef(lm(response ~ predictor + x2 + x3))", 5],
+    ["coef(lm(response ~ group + predictor, data = df))", 3],
+    ["coef(lm(response ~ log(predictor + 2)))", 4],
+    ["coef(lm(response ~ predictor, weights = predictor + 2))", 4]
   )
 }
 

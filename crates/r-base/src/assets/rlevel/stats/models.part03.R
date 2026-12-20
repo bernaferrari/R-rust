@@ -31,6 +31,23 @@ model.response <- function(data, type = "any") {
     else return(NULL)
 }
 
+# Plain numeric predictors have no factor levels. Validate the requested
+# names before skipping data-frame subsetting so unknown columns still fail.
+.getXlevels <- function(Terms, m) {
+    vars <- attr(Terms, "variables")
+    if (length(vars) > 2L && !is.null(.Internal(rportNumericDesign(Terms, m, FALSE))))
+        return(structure(list(), names = character()))
+    xvars <- vapply(vars, deparse2, "")[-1L]
+    if ((yvar <- attr(Terms, "response")) > 0) xvars <- xvars[-yvar]
+    if (length(xvars)) {
+        xlev <- lapply(m[xvars], function(x) {
+            if (is.factor(x)) levels(x)
+            else if (is.character(x)) levels(as.factor(x))
+        })
+        xlev[!vapply(xlev, is.null, NA)]
+    }
+}
+
 # GNU's extraction generics exactly as the component lattice arranges.
 if (!exists("weights")) weights <- function(object, ...) UseMethod("weights")
 weights.default <- function(object, ...) napredict(object$na.action, object$weights)

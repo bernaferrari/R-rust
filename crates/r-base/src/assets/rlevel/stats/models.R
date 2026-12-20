@@ -39,6 +39,13 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
         (length(x) != 2L && length(x) != 3L))
         stop("argument is not a valid model")
 
+    if (!simplify && missing(keep.order) && missing(specials) && length(x) == 3L) {
+        attrs <- .Internal(rportAdditiveTerms(x))
+        if (!is.null(attrs)) {
+            attributes(x) <- attrs
+            return(x)
+        }
+    }
     sym_tilde <- as.name("~")
     sym_plus <- as.name("+")
     sym_minus <- as.name("-")

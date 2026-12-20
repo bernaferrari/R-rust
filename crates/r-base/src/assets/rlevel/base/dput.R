@@ -42,6 +42,10 @@ deparse <-
 	     control = c("keepNA", "keepInteger", "niceNames", "showAttributes"),
              nlines = -1L)
 {
+    ## With the defaults the internal renderer already supplies the same
+    ## control bits and line limit. No option matching or quote fixup is needed.
+    if (missing(control) && missing(nlines))
+        return(.Internal(deparse(expr, width.cutoff, backtick)))
     opts <- .deparseOpts(control)
     out <- .Internal(deparse(expr, width.cutoff, backtick, opts, nlines))
     ## GNU deparse.c never wraps top-level pairlists or `~` formulas in

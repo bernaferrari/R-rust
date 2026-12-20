@@ -551,7 +551,7 @@ pub(super) fn character_labels(
                 if v == r_core::object::NA_INTEGER {
                     interner.intern_string("\0NA")
                 } else {
-                    interner.intern_string(&v.to_string())
+                    interner.intern_integer(v)
                 }
             })
             .collect(),

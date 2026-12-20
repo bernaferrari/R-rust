@@ -441,6 +441,26 @@ pub(super) fn call(
                                 heap, interner, inner_args, caller_env,
                             );
                         }
+                        Some(DirectInternal::AdditiveTerms) => {
+                            return super::super::model::additive_terms(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
+                        Some(DirectInternal::FrameFromColumns) => {
+                            return super::super::model::frame_from_columns(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
+                        Some(DirectInternal::NumericFrame) => {
+                            return super::super::model::numeric_frame(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
+                        Some(DirectInternal::NumericDesign) => {
+                            return super::super::model::numeric_design(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
                         Some(DirectInternal::RportGrid) => {
                             return r_graphics::grid_device(heap, interner, inner_args, caller_env);
                         }

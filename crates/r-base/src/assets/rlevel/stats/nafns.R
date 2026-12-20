@@ -45,6 +45,7 @@ na.omit.default <- function(object, ...)
 ## names exactly as setNames arranges.
 na.omit.data.frame <- function(object, ...)
 {
+    if (.Internal(rportNumericFrame(object, TRUE))) return(object)
     ## Assuming a data.frame like object
     n <- length(object)
     omit <- logical(nrow(object))
@@ -109,6 +110,7 @@ na.exclude.default <- function(object, ...)
 
 na.exclude.data.frame <- function(object, ...)
 {
+    if (.Internal(rportNumericFrame(object, TRUE))) return(object)
     ## Assuming a data.frame like object
     n <- length(object)
     omit <- logical(nrow(object))

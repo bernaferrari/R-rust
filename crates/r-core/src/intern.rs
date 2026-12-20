@@ -111,6 +111,9 @@ pub struct SymbolInterner {
     symbol_index: HashMap<Rc<str>, SymId>,
     byte_symbols: HashMap<Rc<[u8]>, SymId>,
     strings: Vec<StoredStr>,
+    // A bounded prefix of decimal labels, indexed from one. The strings
+    // themselves already live in this session's interner.
+    row_labels: Vec<InternedStr>,
     string_index: HashMap<Rc<str>, InternedStr>,
     byte_index: HashMap<Rc<[u8]>, InternedStr>,
     enc_marks: Vec<EncMark>,
@@ -193,6 +196,20 @@ impl SymbolInterner {
 
     pub fn set_symbol_s4(&mut self, id: SymId, flag: bool) {
         self.symbols[id.0 as usize].s4 = flag;
+    }
+
+    /// Repeated conversions of automatic data-frame row names can reuse
+    /// existing handles. Only cache consecutive requests, never fill gaps.
+    pub fn intern_integer(&mut self, value: i32) -> InternedStr {
+        let index = value.wrapping_sub(1) as usize;
+        if let Some(&id) = self.row_labels.get(index) {
+            return id;
+        }
+        let id = self.intern_string(&value.to_string());
+        if index == self.row_labels.len() && index < 4096 {
+            self.row_labels.push(id);
+        }
+        id
     }
 
     pub fn intern_string(&mut self, text: &str) -> InternedStr {

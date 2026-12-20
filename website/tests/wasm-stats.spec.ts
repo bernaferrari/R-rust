@@ -66,16 +66,26 @@ test("matrix kernels handle rounding, rank deficiency and missing values", async
     new URL("./fixtures/wasm-matrix-products.R", import.meta.url),
     "utf8"
   )
+  const models = readFileSync(
+    new URL(
+      "../../crates/r-base/tests/fixtures/lm-additive.R",
+      import.meta.url
+    ),
+    "utf8"
+  )
   await page.goto("/console/")
-  const result = await page.evaluate(async (code) => {
-    const { RRuntime } = await import("/src/runtime/r-runtime.ts")
-    const runtime = new RRuntime()
-    try {
-      return await runtime.run(code, "console")
-    } finally {
-      runtime.dispose()
-    }
-  }, script)
+  const result = await page.evaluate(
+    async (code) => {
+      const { RRuntime } = await import("/src/runtime/r-runtime.ts")
+      const runtime = new RRuntime()
+      try {
+        return await runtime.run(code, "console")
+      } finally {
+        runtime.dispose()
+      }
+    },
+    script + "\n" + models
+  )
   expect(result.error).toBeUndefined()
-  expect(result.output).toBe("matrix checks passed\n")
+  expect(result.output).toBe("matrix checks passed\nmodel checks passed\n")
 })

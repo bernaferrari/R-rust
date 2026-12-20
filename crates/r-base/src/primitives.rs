@@ -34,6 +34,7 @@ mod bytecode;
 mod char_class;
 mod cholesky;
 mod latex;
+mod model;
 mod rd;
 
 mod coercion;

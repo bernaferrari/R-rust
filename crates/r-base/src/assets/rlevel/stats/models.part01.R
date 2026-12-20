@@ -373,6 +373,8 @@ model.matrix.default <- function(object, data = environment(object),
     if (is.null(attr(data, "terms")))
         data <- model.frame(object, data, xlev = xlev)
     else {
+        design <- .Internal(rportNumericDesign(t, data, TRUE))
+        if (!is.null(design) && is.null(contrasts.arg)) return(design)
         reorder <- match(vapply(as.list(attr(t, "variables")), deparse2, "")[-1L],
                          names(data))
         if (anyNA(reorder))
