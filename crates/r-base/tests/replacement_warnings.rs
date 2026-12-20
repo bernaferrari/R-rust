@@ -147,3 +147,25 @@ In ww(c(a = 3L, b = 7L)) : hello
 "##
     );
 }
+
+#[test]
+fn assignment_warnings_preserve_the_source_call() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- matrix(1:4, 2)
+seen <- list()
+record <- function(w) {
+    seen <<- c(seen, list(conditionCall(w)))
+    invokeRestart("muffleWarning")
+}
+withCallingHandlers(x[Inf, 2] <- 3L, warning=record)
+withCallingHandlers(x[1:3] <- 1:2, warning=record)
+invisible(withCallingHandlers(`[<-`(x, Inf, 2, value=3L), warning=record))
+stopifnot(identical(seen[[1]], quote(x[Inf, 2] <- 3L)),
+          identical(seen[[2]], quote(x[1:3] <- 1:2)),
+          identical(seen[[3]][[1]], quote(withCallingHandlers)))
+"#,
+        )
+        .expect("only an assignment supplies its own warning call");
+}

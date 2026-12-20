@@ -133,6 +133,11 @@ fn resolve_array_margin(
     let evaluated = eval(heap, interner, raw, caller_env)?;
     let index = force_if_promise(heap, interner, evaluated)?;
     let index = materialize_operand(heap, index)?;
+    let index = if matches!(heap.object(index), Some(RObject::Real(_))) {
+        coercion::coerce_integer(heap, interner, index, caller_env)?
+    } else {
+        index
+    };
     match heap.object(index) {
         Some(RObject::Logical(flags)) => {
             if flags.is_empty() {
@@ -149,26 +154,12 @@ fn resolve_array_margin(
                 })
                 .collect())
         }
-        Some(RObject::Integer(_)) | Some(RObject::Real(_)) => {
-            let ints: Vec<i32> = match heap.object(index) {
-                Some(RObject::Integer(v)) => v.clone(),
-                Some(RObject::Real(v)) => v
-                    .iter()
-                    .map(|x| {
-                        if x.is_nan() {
-                            r_core::object::NA_INTEGER
-                        } else {
-                            *x as i32
-                        }
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
+        Some(RObject::Integer(ints)) => {
             if ints
                 .iter()
                 .any(|v| *v < 0 && *v != r_core::object::NA_INTEGER)
             {
-                check_negative_subscripts(&ints)?;
+                check_negative_subscripts(ints)?;
                 let excluded: Vec<usize> = ints
                     .iter()
                     .filter(|v| **v < 0 && **v != r_core::object::NA_INTEGER)

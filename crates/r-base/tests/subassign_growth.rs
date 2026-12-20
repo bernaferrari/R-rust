@@ -169,3 +169,80 @@ stopifnot(identical(`[[<-`(p,TRUE,value=NULL),NULL))
         )
         .unwrap();
 }
+
+#[test]
+fn list_replacement_rebuilds_labels_only_when_resized() {
+    Session::new().eval_script(r#"
+msg <- function(x) tryCatch(x,error=conditionMessage)
+x <- structure(list(1L,2L,3L,4L),dim=c(2L,2L),dimnames=list(c("a","b"),c("c","d")),note="test")
+for (y in list(`[[<-`(x,2,value=NULL), `[[<-`(x,5,value=5L))) {
+    stopifnot(is.null(dim(y)), is.null(dimnames(y)), identical(attr(y,"note"),"test"))
+}
+stopifnot(identical(msg(`[[<-`(x,2,2,value=NULL)), "incompatible types (from list to NULL) in [[ assignment"))
+stopifnot(identical(`[[<-`(x,8,value=NULL),x))
+a <- structure(list(1L,2L),dim=2L,dimnames=list(c("a","b")))
+b <- `[[<-`(a,"b",value=5L)
+stopifnot(identical(dimnames(b),dimnames(a)), identical(b[[2]],5L), length(b)==2L)
+stopifnot(identical(`[[<-`(a,"a",value=NULL),list(b=2L)))
+stopifnot(identical(`[[<-`(a,"z",value=5L),list(a=1L,b=2L,z=5L)))
+stopifnot(identical(`[<-`(a,c("a","z"),value=NULL),list(b=2L)))
+stopifnot(identical(`[<-`(list(a=1),"z",value=NULL),list(a=1)))
+"#).unwrap();
+}
+
+#[test]
+fn missing_indices_distinguish_single_and_double_brackets() {
+    Session::new().eval_script(r#"
+msg <- function(x) tryCatch(x,error=conditionMessage)
+x <- structure(1:2,names=c("a",NA_character_))
+stopifnot(identical(`[[<-`(x,NA_character_,value=3L),structure(c(1L,3L),names=names(x))))
+y <- `[<-`(x,c(NA_character_,NA_character_),value=3L)
+stopifnot(identical(names(y),c("a",NA_character_,NA_character_,NA_character_)),length(y)==4L)
+for (i in list(NA_real_,NaN,Inf)) {
+    stopifnot(identical(`[[<-`(expression(a,b),i,value=NULL),expression(a,b)))
+    stopifnot(identical(`[[<-`(list(1L,2L),i,value=NULL),list(1L,2L)))
+    stopifnot(identical(`[<-`(1:2,i,value=3L),1:2))
+    stopifnot(identical(msg(`[<-`(1:2,i,value=1:2)), "NAs are not allowed in subscripted assignments"))
+    stopifnot(identical(`[[<-`(pairlist(a=1,b=2),i,value=3),pairlist(a=1,b=2)))
+}
+stopifnot(identical(`[[<-`(list(1,2),2.9,value=NULL),list(1)))
+stopifnot(identical(msg(`[[<-`(1:2,0L,value=NULL)), "replacement has length zero"))
+stopifnot(identical(`[[<-`(NULL,NA_real_,value=NULL),NULL))
+"#).unwrap();
+}
+
+#[test]
+fn promotion_preserves_names_precision_and_missing_payloads() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- c(a=1L,b=2L)
+stopifnot(identical(`[<-`(x,3L,value=3),structure(c(1,2,3),names=c("a","b",""))))
+x <- c(NaN,NA_real_,pi)
+stopifnot(identical(`[<-`(x,3L,value="a"),c("NaN",NA_character_,"a")))
+stopifnot(identical(`[<-`(x,integer(),value="a"),as.character(x)))
+z <- `[<-`(x,3L,value=1i)
+stopifnot(identical(Re(z),c(NaN,NA_real_,0)), identical(Im(z),c(0,0,1)))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn logical_growth_and_sparse_deletion_pad_before_writing() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- list(a=1L,b=2L)
+stopifnot(identical(`[<-`(x,c(4L,1L,1L),value=NULL),structure(list(2L,NULL), names=c("b",""))))
+stopifnot(identical(`[<-`(expression(a,b),4L,value=NULL),expression(a,b,NULL)))
+a <- structure(1:2,dim=2L,dimnames=list(c("a","b")))
+m <- c(FALSE,FALSE,FALSE)
+stopifnot(identical(`[<-`(a,m,value=3),structure(c(1,2,NA_real_),names=c("a","b",""))))
+stopifnot(identical(`[<-`(x,m,value=3),structure(list(1L,2L,NULL),names=c("a","b",""))))
+w <- matrix(1:4,2)
+stopifnot(identical(suppressWarnings(`[<-`(w,Inf,2,value=3L)),w))
+"#,
+        )
+        .unwrap();
+}

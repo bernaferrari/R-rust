@@ -37,6 +37,37 @@ pub fn subset2_assign_primitive(
         }
     }
     let value = force(heap, interner, *rhs)?;
+    if object == ValueId::NIL && value == ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
+    if matches!(
+        heap.object(object),
+        Some(
+            RObject::Logical(_)
+                | RObject::Integer(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_)
+        )
+    ) {
+        let rhs_length = if value == ValueId::NIL {
+            0
+        } else {
+            vector_length(heap, value).unwrap_or(1)
+        };
+        match rhs_length {
+            0 => return Err(EvalError::TypeError("replacement has length zero").into()),
+            1 => {}
+            _ => {
+                return Err(EvalError::TypeError(
+                    "more elements supplied than there are to replace",
+                )
+                .into());
+            }
+        }
+    }
+
     if subscripts.is_empty() || subscripts.len() != indices.len() {
         return Err(signal_missing_subscript_error(
             heap, interner, object, caller_env,
@@ -49,6 +80,19 @@ pub fn subset2_assign_primitive(
         &subscripts,
         caller_env,
     )?);
+    if subscripts.len() > 1
+        && value == ValueId::NIL
+        && matches!(
+            heap.object(object),
+            Some(RObject::List(_) | RObject::Expression(_))
+        )
+    {
+        return Err(EvalError::Condition(format!(
+            "incompatible types (from {} to NULL) in [[ assignment",
+            types::type_name(heap, object)
+        ))
+        .into());
+    }
     let idx_len = vector_length(heap, index).unwrap_or(0);
     if idx_len > 1
         && matches!(
@@ -63,29 +107,6 @@ pub fn subset2_assign_primitive(
     {
         return replace_recursive(heap, interner, object, index, value, caller_env, idx_len);
     }
-    if matches!(
-        heap.object(object),
-        Some(
-            RObject::Logical(_)
-                | RObject::Integer(_)
-                | RObject::Real(_)
-                | RObject::Complex(_)
-                | RObject::String(_)
-                | RObject::Raw(_)
-        )
-    ) {
-        match vector_length(heap, value).unwrap_or(1) {
-            0 => return Err(EvalError::TypeError("replacement has length zero").into()),
-            1 => {}
-            _ => {
-                return Err(EvalError::TypeError(
-                    "more elements supplied than there are to replace",
-                )
-                .into());
-            }
-        }
-    }
-
     match idx_len {
         0 => {
             return Err(EvalError::TypeError(
@@ -107,7 +128,7 @@ pub fn subset2_assign_primitive(
     ) {
         return write_cells(heap, interner, object, index, value);
     }
-    let Some(slot) = resolve_slot(heap, object, index, value)? else {
+    let Some(slot) = resolve_slot(heap, interner, object, index, value)? else {
         return Ok(object);
     };
     match heap.object(object) {
@@ -234,7 +255,8 @@ enum Slot {
 }
 
 fn resolve_slot(
-    heap: &Heap,
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
     object: ValueId,
     index: ValueId,
     value: ValueId,
@@ -249,6 +271,15 @@ fn resolve_slot(
                 }
                 _ => unreachable!(),
             };
+            if value == ValueId::NIL
+                && (number.is_nan() || number.trunc() > length as f64)
+                && matches!(
+                    heap.object(object),
+                    Some(RObject::List(_) | RObject::Expression(_))
+                )
+            {
+                return Ok(None);
+            }
             if number.is_nan() {
                 return Err(EvalError::TypeError("[[ ]] subscript out of bounds").into());
             }
@@ -259,9 +290,6 @@ fn resolve_slot(
             if number > (1u64 << 52) as f64
                 && !matches!(heap.object(object), Some(RObject::Environment { .. }))
             {
-                if value == ValueId::NIL && matches!(heap.object(object), Some(RObject::List(_))) {
-                    return Ok(None);
-                }
                 let offset = (number - 1.0) as i64;
                 let requested = offset.checked_add(1).ok_or(EvalError::TypeError(
                     "negative length vectors are not allowed",
@@ -292,7 +320,26 @@ fn resolve_slot(
                     - 1,
             )
         }
-        Some(RObject::String(values)) => Slot::Name(values[0]),
+        Some(RObject::String(values)) => {
+            let name = values[0];
+            if matches!(heap.object(object), Some(RObject::Environment { .. })) {
+                return Ok(Some(Slot::Name(name)));
+            }
+            // OneIndex matches existing NA names, unlike [<- which always
+            // allocates a fresh slot for a missing character subscript.
+            let names = attributes::raw_names(heap, interner, object)?;
+            let key = matching::string_match_key(interner, name, heap.io.native_encoding);
+            if let Some(RObject::String(entries)) = heap.object(names)
+                && let Some(pos) = entries.iter().position(|&n| {
+                    !interner.string_bytes(n).is_empty()
+                        && matching::string_match_key(interner, n, heap.io.native_encoding) == key
+                })
+            {
+                Slot::Num(pos)
+            } else {
+                Slot::Name(name)
+            }
+        }
         _ => return Err(EvalError::TypeError("unsupported [[<- index").into()),
     };
 
@@ -395,30 +442,28 @@ fn write_list(
         return Err(EvalError::TypeError("invalid list target").into());
     };
     let mut items = items.clone();
-    let source_names = get_attrib(heap, interner, object, "names");
-    let mut names = match source_names.and_then(|v| heap.object(v)) {
-        Some(RObject::String(names)) => Some(names.clone()),
-        _ => None,
-    };
     let pos = match slot {
         Slot::Num(pos) => pos,
-        Slot::Name(name) => {
-            let native = heap.io.native_encoding;
-            let key = matching::string_match_key(interner, name, native);
-            names
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .position(|&n| {
-                    !interner.string_bytes(n).is_empty()
-                        && matching::string_match_key(interner, n, native) == key
-                })
-                .unwrap_or(items.len())
-        }
+        Slot::Name(_) => items.len(),
     };
+    if !is_null_value && pos < items.len() {
+        items[pos] = value;
+        let result = heap.alloc(if is_expression {
+            RObject::Expression(items)
+        } else {
+            RObject::List(items)
+        });
+        copy_shallow_attributes(heap, object, result);
+        return Ok(result);
+    }
     if is_null_value && pos >= items.len() {
         return Ok(object);
     }
+    let source_names = attributes::raw_names(heap, interner, object)?;
+    let mut names = match heap.object(source_names) {
+        Some(RObject::String(names)) => Some(names.clone()),
+        _ => None,
+    };
     if is_null_value {
         items.remove(pos);
         if let Some(names) = &mut names
@@ -426,8 +471,6 @@ fn write_list(
         {
             names.remove(pos);
         }
-    } else if pos < items.len() {
-        items[pos] = value;
     } else {
         let needs_names = names.is_some() || matches!(slot, Slot::Name(_));
         let companion = if needs_names {
@@ -450,7 +493,9 @@ fn write_list(
     } else {
         RObject::List(items)
     });
-    copy_shallow_attributes(heap, object, result);
+    // Resizing invalidates the shape. One-dimensional dimnames become
+    // ordinary names, while unrelated attributes survive the resize.
+    arithmetic::copy_most_attribs(heap, interner, object, result);
     if let Some(names) = names {
         let names = heap.alloc(RObject::String(names));
         return copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from);
@@ -487,7 +532,7 @@ fn select_cells(
         Some(RObject::Real(v)) => v[0].trunc(),
         _ => return Err(EvalError::TypeError("invalid subscript in list assign").into()),
     };
-    if number.is_nan() || number == 0. {
+    if !number.is_finite() || number == 0. {
         return Ok(CellSelection::None);
     }
     if number < 0. {

@@ -38,7 +38,10 @@ pub fn subset_replace(
     }
     // Extending a vector through a linear subscript invalidates both
     // array attributes. Copy dimensions only for shape-preserving writes.
-    let same_length = vector_length(heap, out) == vector_length(heap, object);
+    // A list can grow and then shrink back to its original length when
+    // NULL removes a previously absent position. Its shape is still lost.
+    let same_length = vector_length(heap, out) == vector_length(heap, object)
+        && (value != ValueId::NIL || out == object);
     for aname in ["dim", "dimnames", "levels", "class", "names"] {
         if !same_length && matches!(aname, "dim" | "dimnames") {
             continue;
@@ -209,37 +212,11 @@ fn subset_replace_core(
         let index_ids = values.clone();
         let empty_id = interner.intern_string("");
         let native = heap.io.native_encoding;
-        let mut names: Vec<r_core::intern::InternedStr> =
-            match get_attrib(heap, interner, object, "names") {
-                Some(id) => match heap.object(id) {
-                    Some(RObject::String(entries)) => entries.clone(),
-                    _ => Vec::new(),
-                },
-                None => {
-                    // For a 1D array without `names`, GNU R resolves character
-                    // subscripts against `dimnames[[1]]` (PR#18936).
-                    let is_1d = get_attrib(heap, interner, object, "dim").is_some_and(|dim_id| {
-                        matches!(
-                            heap.object(dim_id),
-                            Some(RObject::Integer(d)) if d.len() == 1
-                        )
-                    });
-                    if is_1d {
-                        get_attrib(heap, interner, object, "dimnames")
-                            .and_then(|dn_id| match heap.object(dn_id) {
-                                Some(RObject::List(parts)) => parts.first().copied(),
-                                _ => None,
-                            })
-                            .and_then(|first| match heap.object(first) {
-                                Some(RObject::String(entries)) => Some(entries.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    }
-                }
-            };
+        let labels = attributes::raw_names(heap, interner, object)?;
+        let mut names = match heap.object(labels) {
+            Some(RObject::String(entries)) => entries.clone(),
+            _ => Vec::new(),
+        };
         let base_length = vector_length(heap, object).unwrap_or(0);
         if names.len() < base_length {
             names.resize(base_length, empty_id);
@@ -248,13 +225,12 @@ fn subset_replace_core(
         let mut cur_len = base_length;
         let mut grew = false;
         for id in &index_ids {
-            // Replacement names are not extraction subscripts: NA and the
-            // empty string are both valid new-name payloads in GNU. Empty
-            // existing names still never match (so empty appends another
-            // empty name), while NA names do match existing NA names.
+            // Neither an empty nor a missing name can match a previous
+            // slot, even one added earlier in the same [<- call.
             let wanted_key = matching::string_match_key(interner, *id, native);
             match names.iter().position(|n| {
                 !interner.string_bytes(*n).is_empty()
+                    && interner.string_bytes(*n) != b"\0NA"
                     && matching::string_match_key(interner, *n, native) == wanted_key
             }) {
                 Some(pos) => positions.push(pos as i32 + 1),
@@ -271,7 +247,7 @@ fn subset_replace_core(
         }
         let rewritten = heap.alloc(RObject::Integer(positions));
         let result = subset_replace(heap, interner, object, rewritten, value, caller_env)?;
-        if grew {
+        if grew && value != ValueId::NIL {
             let names_vec = heap.alloc(RObject::String(names));
             return copy_with_attrib(heap, interner, result, "names", names_vec)
                 .map_err(RSignal::from);
@@ -360,7 +336,10 @@ fn subset_replace_core(
             // An index beyond the integer range would grow the target past
             // what can be allocated; GNU reports the allocation failure
             // rather than saturating the subscript.
-            if let Some(huge) = values.iter().find(|v| **v >= i32::MAX as f64 + 1.0) {
+            if let Some(huge) = values
+                .iter()
+                .find(|v| v.is_finite() && **v >= i32::MAX as f64 + 1.0)
+            {
                 return Err(EvalError::Condition(format!(
                     "cannot allocate vector of length {}",
                     *huge as i64
@@ -370,7 +349,7 @@ fn subset_replace_core(
             let truncs: Vec<i32> = values
                 .iter()
                 .map(|v| {
-                    if v.is_nan() {
+                    if !v.is_finite() {
                         r_core::object::NA_INTEGER
                     } else {
                         *v as i32
@@ -386,7 +365,10 @@ fn subset_replace_core(
         _ => return Err(EvalError::TypeError("unsupported replacement index").into()),
     };
     let Positions::Replace(positions, minimum_length) = positions;
-    if positions.is_empty() && !promoted_container(heap, object, value) {
+    // A logical subscript sets the minimum length even when every
+    // element is FALSE. Let the typed path pad without recycling.
+    if positions.is_empty() && minimum_length <= length && !promoted_container(heap, object, value)
+    {
         // Empty selections skip recycling but still reach SubassignTypeFix.
         // A list coerces the RHS to a list, even when it needs no cells.
         let empty_rank = |id| match heap.object(id) {
@@ -440,31 +422,8 @@ fn subset_replace_core(
             return incompatible_assignment(heap, object, value);
         };
         if b > a {
-            let coerced = match b {
-                1 => coerce_integer(heap, interner, object, caller_env),
-                2 => coerce_real(heap, interner, object),
-                3 => {
-                    let reals = reals_of_value(heap, object).unwrap_or_default();
-                    let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
-                    let out: Vec<r_core::object::RComplex> = reals
-                        .iter()
-                        .map(|x| {
-                            if x.is_nan() {
-                                r_core::object::RComplex {
-                                    r: na_real,
-                                    i: na_real,
-                                }
-                            } else {
-                                r_core::object::RComplex { r: *x, i: 0.0 }
-                            }
-                        })
-                        .collect();
-                    Ok(heap.alloc(RObject::Complex(out)))
-                }
-                4 => coerce_character(heap, interner, object),
-                _ => Ok(object),
-            }
-            .unwrap_or(object);
+            let coerced =
+                super::replace_typed::coerce_to_rank(heap, interner, object, b, caller_env)?;
             let mut result = coerced;
             for attr_name in ["dim", "dimnames", "names"] {
                 if let Some(av) = get_attrib(heap, interner, object, attr_name) {

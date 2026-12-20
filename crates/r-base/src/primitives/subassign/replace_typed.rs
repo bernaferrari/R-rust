@@ -1,14 +1,10 @@
-use super::super::subset::language_from_subset_list;
 use super::super::*;
 use super::helpers::{
     grow_replacement, incompatible_assignment, promoted_container,
     single_bracket_replacement_element,
 };
 
-/// GNU coercion discipline: target and replacement normalize to their
-/// common numeric rank before replacement — logical < integer < real.
-/// The vector widens when the replacement ranks higher; the replacement
-/// coerces when the target ranks higher. Strings are outside the slice.
+/// Atomic assignment widens both operands to the higher storage rank.
 pub(super) fn value_rank(heap: &Heap, value: ValueId) -> Option<u32> {
     match heap.object(value) {
         Some(RObject::Logical(_)) => Some(0),
@@ -20,129 +16,22 @@ pub(super) fn value_rank(heap: &Heap, value: ValueId) -> Option<u32> {
     }
 }
 
-fn coerce_to_rank(
+pub(super) fn coerce_to_rank(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
     to: u32,
-) -> ValueId {
-    let na_int = r_core::object::NA_INTEGER;
-    let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
-    match (heap.object(value), to) {
-        (Some(RObject::Logical(v)), 1) => {
-            let out: Vec<i32> = v.clone();
-            heap.alloc(RObject::Integer(out))
-        }
-        (Some(RObject::Logical(v)), 2) => {
-            let out: Vec<f64> = v
-                .iter()
-                .map(|x| if *x == na_int { na_real } else { *x as f64 })
-                .collect();
-            heap.alloc(RObject::Real(out))
-        }
-        (Some(RObject::Integer(v)), 2) => {
-            let out: Vec<f64> = v
-                .iter()
-                .map(|x| if *x == na_int { na_real } else { *x as f64 })
-                .collect();
-            heap.alloc(RObject::Real(out))
-        }
-        (Some(RObject::Logical(v)), 3) | (Some(RObject::Integer(v)), 3) => {
-            let out: Vec<r_core::object::RComplex> = v
-                .iter()
-                .map(|x| {
-                    if *x == na_int {
-                        r_core::object::RComplex {
-                            r: na_real,
-                            i: na_real,
-                        }
-                    } else {
-                        r_core::object::RComplex {
-                            r: *x as f64,
-                            i: 0.0,
-                        }
-                    }
-                })
-                .collect();
-            heap.alloc(RObject::Complex(out))
-        }
-        (Some(RObject::Real(v)), 3) => {
-            let out: Vec<r_core::object::RComplex> = v
-                .iter()
-                .map(|x| {
-                    if x.is_nan() {
-                        r_core::object::RComplex {
-                            r: na_real,
-                            i: na_real,
-                        }
-                    } else {
-                        r_core::object::RComplex { r: *x, i: 0.0 }
-                    }
-                })
-                .collect();
-            heap.alloc(RObject::Complex(out))
-        }
-        // Character widening exactly as GNU: logicals use their
-        // TRUE/FALSE spellings rather than the integer codes, while NA
-        // of either input type reads the NA string sentinel.
-        (Some(RObject::Logical(v)), 4) => {
-            let out: Vec<r_core::intern::InternedStr> = v
-                .iter()
-                .map(|x| {
-                    if *x == na_int {
-                        interner.intern_string("\0NA")
-                    } else {
-                        interner.intern_string(if *x != 0 { "TRUE" } else { "FALSE" })
-                    }
-                })
-                .collect();
-            heap.alloc(RObject::String(out))
-        }
-        (Some(RObject::Integer(v)), 4) => {
-            let out: Vec<r_core::intern::InternedStr> = v
-                .iter()
-                .map(|x| {
-                    if *x == na_int {
-                        interner.intern_string("\0NA")
-                    } else {
-                        interner.intern_string(&x.to_string())
-                    }
-                })
-                .collect();
-            heap.alloc(RObject::String(out))
-        }
-        (Some(RObject::Real(v)), 4) => {
-            let out: Vec<r_core::intern::InternedStr> = v
-                .iter()
-                .map(|x| {
-                    if x.is_nan() {
-                        interner.intern_string("\0NA")
-                    } else {
-                        interner.intern_string(&r_core::print::format_real(*x))
-                    }
-                })
-                .collect();
-            heap.alloc(RObject::String(out))
-        }
-        (Some(RObject::Complex(v)), 4) => {
-            let out: Vec<r_core::intern::InternedStr> = v
-                .iter()
-                .map(|x| {
-                    if x.r.is_nan() {
-                        interner.intern_string("\0NA")
-                    } else {
-                        interner.intern_string(&format!(
-                            "{}{}{}i",
-                            r_core::print::format_real(x.r),
-                            if x.i >= 0.0 { "+" } else { "" },
-                            r_core::print::format_real(x.i)
-                        ))
-                    }
-                })
-                .collect();
-            heap.alloc(RObject::String(out))
-        }
-        _ => value,
+    caller_env: ValueId,
+) -> EvalResult {
+    if value_rank(heap, value) == Some(to) {
+        return Ok(value);
+    }
+    match to {
+        1 => coerce_integer(heap, interner, value, caller_env),
+        2 => coerce_real(heap, interner, value),
+        3 => coercion::coerce_complex(heap, interner, value, caller_env),
+        4 => coercion::coerce_character_storage(heap, interner, value),
+        _ => Ok(value),
     }
 }
 
@@ -171,7 +60,12 @@ pub(super) fn apply_replacement(
     // path is entered with a pre-forced promise exactly as as.vector's
     // internal generic expects; method lookup starts at the global frame
     // for the user-visible implicit-method arrangement.
-    let mut value = value;
+    let mut value = if positions.is_empty() && value == ValueId::NIL {
+        // An all-FALSE logical extension needs only the target's fill type.
+        object
+    } else {
+        value
+    };
     if value_rank(heap, object).is_some()
         && value_rank(heap, value).is_none()
         && get_attrib(heap, interner, value, "class").is_some()
@@ -198,11 +92,12 @@ pub(super) fn apply_replacement(
         (Some(a), Some(b)) => (a, b),
         _ => (0, 0),
     };
+    let source = object;
     let (object, value) = if target_rank > 0 || replacement_rank > 0 {
         let common = target_rank.max(replacement_rank);
         (
-            coerce_to_rank(heap, interner, object, common),
-            coerce_to_rank(heap, interner, value, common),
+            coerce_to_rank(heap, interner, object, common, caller_env)?,
+            coerce_to_rank(heap, interner, value, common, caller_env)?,
         )
     } else {
         (object, value)
@@ -217,11 +112,13 @@ pub(super) fn apply_replacement(
         let roots = heap.eval.eval_roots.frame();
         roots.protect(object);
         roots.protect(value);
-        signal_warning(
+        let call = super::assignment_call(heap).unwrap_or(ValueId::NIL);
+        signal_warning_with_call(
             heap,
             interner,
             "number of items to replace is not a multiple of replacement length",
             caller_env,
+            call,
         )?;
     }
 
@@ -266,16 +163,24 @@ pub(super) fn apply_replacement(
         return Ok(result);
     }
 
-    // GNU's attribute fidelity exactly: replacement preserves the
-    // object's names through the reconstruction the typed path performs.
-    let source_name_entries: Option<Vec<r_core::intern::InternedStr>> =
-        match get_attrib(heap, interner, object, "names") {
-            Some(id) => match heap.object(id) {
-                Some(RObject::String(entries)) => Some(entries.clone()),
-                _ => None,
-            },
-            None => None,
-        };
+    // Numeric promotion creates a fresh vector without attributes. Read
+    // labels from the source, using 1D dimnames only when the shape changes.
+    let length = vector_length(heap, source).unwrap_or(0);
+    let required = positions
+        .iter()
+        .max()
+        .map_or(0, |m| m + 1)
+        .max(minimum_length);
+    let resize = required > length || value == ValueId::NIL;
+    let labels = if resize {
+        attributes::raw_names(heap, interner, source)?
+    } else {
+        get_attrib(heap, interner, source, "names").unwrap_or(ValueId::NIL)
+    };
+    let source_name_entries = match heap.object(labels) {
+        Some(RObject::String(entries)) => Some(entries.clone()),
+        _ => None,
+    };
     let name_bytes = if source_name_entries.is_some() {
         size_of::<r_core::intern::InternedStr>()
     } else {
@@ -285,20 +190,11 @@ pub(super) fn apply_replacement(
         ($variant:ident, $na:expr) => {
             match (heap.object(object), heap.object(value)) {
                 (Some(RObject::$variant(target)), Some(RObject::$variant(replacements))) => {
-                    if replacements.is_empty() {
-                        if positions.is_empty() {
-                            return Ok(object);
-                        }
+                    if replacements.is_empty() && !positions.is_empty() {
                         return Err(EvalError::TypeError("replacement has length zero").into());
                     }
                     let mut out = target.clone();
                     let replacements = replacements.clone();
-                    let required = positions
-                        .iter()
-                        .max()
-                        .map(|m| m + 1)
-                        .unwrap_or(0)
-                        .max(minimum_length);
                     grow_replacement(heap, &mut out, required, $na, name_bytes)?;
                     for (n, pos) in positions.iter().enumerate() {
                         out[*pos] = replacements[n % replacements.len()];
@@ -336,331 +232,80 @@ pub(super) fn apply_replacement(
             i: f64::from_bits(r_core::object::NA_REAL_BITS)
         }
     );
-    // String replacement: the NA sentinel interned per position exactly
-    // as the object model represents NA_character_.
-    if let (Some(RObject::String(target)), Some(RObject::String(replacements))) =
-        (heap.object(object), heap.object(value))
-    {
-        if replacements.is_empty() {
-            if positions.is_empty() {
-                return Ok(object);
-            }
-            return Err(EvalError::TypeError("replacement has length zero").into());
-        }
+    replace_typed!(String, interner.intern_string("\0NA"));
+
+    // Both containers grow before deleting selected positions. Keep
+    // names aligned with the retained elements, including any new gaps.
+    if let Some(RObject::List(target) | RObject::Expression(target)) = heap.object(object) {
+        let expression = matches!(heap.object(object), Some(RObject::Expression(_)));
         let mut out = target.clone();
-        let replacements = replacements.clone();
-        let required = positions
-            .iter()
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0)
-            .max(minimum_length);
-        grow_replacement(
-            heap,
-            &mut out,
-            required,
-            interner.intern_string("\0NA"),
-            name_bytes,
-        )?;
-        for (n, pos) in positions.iter().enumerate() {
-            out[*pos] = replacements[n % replacements.len()];
-        }
-        let result = heap.alloc(RObject::String(out));
-        if let Some(entries) = &source_name_entries {
-            let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            grow_replacement(
-                heap,
-                &mut name_texts,
-                required,
-                interner.intern_string(""),
-                0,
-            )?;
-            let names_vec = heap.alloc(RObject::String(name_texts));
-            return copy_with_attrib(heap, interner, result, "names", names_vec)
-                .map_err(RSignal::from);
-        }
-        return Ok(result);
-    }
-    // Expression replacement mirrors generic-vector positional semantics
-    // while preserving EXPRSXP type. An expression replacement distributes
-    // its elements; a language object is itself one expression element.
-    if let Some(RObject::Expression(target)) = heap.object(object).cloned() {
-        if value == ValueId::NIL {
-            let mut out: Vec<ValueId> = Vec::new();
-            for (i, item) in target.iter().enumerate() {
-                if !positions.contains(&i) {
-                    out.push(*item);
-                }
-            }
-            let result = heap.alloc(RObject::Expression(out));
-            if let Some(entries) = &source_name_entries {
-                let kept: Vec<r_core::intern::InternedStr> = entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !positions.contains(i))
-                    .map(|(_, e)| *e)
-                    .collect();
-                let names_vec = heap.alloc(RObject::String(kept));
-                return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(RSignal::from);
-            }
-            return Ok(result);
-        }
-        let elements: Vec<ValueId> = match heap.object(value) {
-            Some(RObject::Expression(items)) => items.clone(),
-            Some(RObject::List(items)) => items.clone(),
-            Some(RObject::Language { .. }) => vec![value],
-            _ => {
-                let vlen = vector_length(heap, value).unwrap_or(0);
-                if vlen == 0 {
-                    Vec::new()
-                } else if vlen == 1 {
-                    vec![single_bracket_replacement_element(heap, value)]
-                } else {
-                    let mut parts = Vec::with_capacity(vlen);
-                    for i in 0..vlen {
-                        parts.push(
-                            extract_elements(heap, interner, value, &[i])
-                                .map_err(|_e| EvalError::TypeError("element extract"))?,
-                        );
-                    }
-                    parts
-                }
-            }
-        };
-        if elements.is_empty() {
-            if positions.is_empty() {
-                return Ok(object);
-            }
-            return Err(EvalError::TypeError("replacement has length zero").into());
-        }
-        let mut out = target.clone();
-        let required = positions
-            .iter()
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0)
-            .max(minimum_length);
+        let mut names = source_name_entries;
         grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
-        for (n, pos) in positions.iter().enumerate() {
-            out[*pos] = elements[n % elements.len()];
+        if let Some(names) = &mut names {
+            grow_replacement(heap, names, out.len(), interner.intern_string(""), 0)?;
         }
-        let result = heap.alloc(RObject::Expression(out));
-        if let Some(entries) = &source_name_entries {
-            let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-            grow_replacement(
-                heap,
-                &mut name_texts,
-                required,
-                interner.intern_string(""),
-                0,
-            )?;
-            let names_vec = heap.alloc(RObject::String(name_texts));
-            return copy_with_attrib(heap, interner, result, "names", names_vec)
+        if value == ValueId::NIL {
+            let mut deleted = positions;
+            deleted.sort_unstable();
+            deleted.dedup();
+            let mut removed = 0;
+            for i in 0..out.len() {
+                if deleted.get(removed) == Some(&i) {
+                    removed += 1;
+                } else if removed > 0 {
+                    out[i - removed] = out[i];
+                    if let Some(names) = &mut names {
+                        names[i - removed] = names[i];
+                    }
+                }
+            }
+            out.truncate(out.len() - removed);
+            if let Some(names) = &mut names {
+                names.truncate(out.len());
+            }
+        } else if !positions.is_empty() {
+            let elements: Vec<ValueId> = match heap.object(value) {
+                Some(RObject::Expression(items) | RObject::List(items)) => items.clone(),
+                Some(RObject::Language { .. }) if expression => vec![value],
+                _ => {
+                    let vlen = vector_length(heap, value).unwrap_or(0);
+                    if vlen == 0 {
+                        Vec::new()
+                    } else if vlen == 1 {
+                        vec![single_bracket_replacement_element(heap, value)]
+                    } else {
+                        let mut parts = Vec::with_capacity(vlen);
+                        for i in 0..vlen {
+                            parts.push(
+                                extract_elements(heap, interner, value, &[i])
+                                    .map_err(|_e| EvalError::TypeError("element extract"))?,
+                            );
+                        }
+                        parts
+                    }
+                }
+            };
+            if elements.is_empty() {
+                if expression {
+                    return Err(EvalError::TypeError("replacement has length zero").into());
+                }
+                return incompatible_assignment(heap, object, value);
+            }
+            for (n, pos) in positions.iter().enumerate() {
+                out[*pos] = elements[n % elements.len()];
+            }
+        }
+        let result = heap.alloc(if expression {
+            RObject::Expression(out)
+        } else {
+            RObject::List(out)
+        });
+        if let Some(names) = names {
+            let labels = heap.alloc(RObject::String(names));
+            return copy_with_attrib(heap, interner, result, "names", labels)
                 .map_err(RSignal::from);
         }
         return Ok(result);
-    }
-    // Language replacement exactly as GNU's pairlist writing arranges —
-    // the object decomposes, the replacement flows through the list
-    // machinery, and the result rebuilds into the call shape.
-    if matches!(heap.object(object), Some(RObject::Language { .. })) {
-        let elements = language_elements(heap, object);
-        let list_form = heap.alloc(RObject::List(elements.clone()));
-        // Calls carry argument names as pairlist tags rather than a names
-        // attribute. Expose those tags to the list replacement machinery so
-        // character indexing both finds existing entries and records newly
-        // appended argument names; then translate the resulting names back
-        // into LANGSXP node tags exactly as GNU's call rules arrange.
-        let mut tag_texts: Vec<String> = Vec::with_capacity(elements.len());
-        if let Some(RObject::Language { cdr, tag, .. }) = heap.object(object).cloned() {
-            tag_texts.push(match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-                _ => String::new(),
-            });
-            let mut cursor = cdr;
-            let mut seen = std::collections::HashSet::new();
-            while cursor != ValueId::NIL && seen.insert(cursor) {
-                match heap.object(cursor) {
-                    Some(RObject::Pairlist { tag, cdr: next, .. }) => {
-                        tag_texts.push(match heap.object(*tag) {
-                            Some(RObject::Symbol { name, .. }) => {
-                                interner.symbol_name(*name).to_string()
-                            }
-                            _ => String::new(),
-                        });
-                        cursor = *next;
-                    }
-                    _ => break,
-                }
-            }
-        }
-        if tag_texts.iter().any(|name| !name.is_empty()) {
-            let interned: Vec<_> = tag_texts
-                .iter()
-                .map(|name| interner.intern_string(name))
-                .collect();
-            let names_obj = heap.alloc(RObject::String(interned));
-            let named = copy_with_attrib(heap, interner, list_form, "names", names_obj)?;
-            let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
-            let rewritten = heap.alloc(RObject::Integer(integer_positions));
-            let replaced = subset_replace(heap, interner, named, rewritten, value, caller_env)?;
-            return language_from_subset_list(heap, interner, replaced).map_err(RSignal::from);
-        }
-        let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
-        let rewritten = heap.alloc(RObject::Integer(integer_positions));
-        let replaced = subset_replace(heap, interner, list_form, rewritten, value, caller_env)?;
-        return language_from_subset_list(heap, interner, replaced).map_err(RSignal::from);
-    }
-    // List replacement exactly as GNU: positions replace or extend
-    // elements, NULL padding the gaps, the value coercing through
-    // as.list semantics — atomic vectors distributing their elements,
-    // length-one values recycling across the positions.
-    if let Some(RObject::List(target)) = heap.object(object).cloned() {
-        // GNU's deletion rule exactly — a NULL replacement removes the
-        // positions outright, the names vector shrinking alongside.
-        if value == ValueId::NIL {
-            let mut out: Vec<ValueId> = Vec::new();
-            for (i, item) in target.iter().enumerate() {
-                if !positions.contains(&i) {
-                    out.push(*item);
-                }
-            }
-            let result = heap.alloc(RObject::List(out));
-            if let Some(entries) = &source_name_entries {
-                let kept: Vec<r_core::intern::InternedStr> = entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !positions.contains(i))
-                    .map(|(_, e)| *e)
-                    .collect();
-                let names_vec = heap.alloc(RObject::String(kept));
-                return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(RSignal::from);
-            }
-            return Ok(result);
-        }
-        let elements: Vec<ValueId> = match heap.object(value) {
-            Some(RObject::List(items) | RObject::Expression(items)) => items.clone(),
-            _ => {
-                let vlen = vector_length(heap, value).unwrap_or(0);
-                if vlen == 0 {
-                    Vec::new()
-                } else if vlen == 1 {
-                    vec![single_bracket_replacement_element(heap, value)]
-                } else {
-                    let mut parts = Vec::with_capacity(vlen);
-                    for i in 0..vlen {
-                        parts.push(
-                            extract_elements(heap, interner, value, &[i])
-                                .map_err(|_e| EvalError::TypeError("element extract"))?,
-                        );
-                    }
-                    parts
-                }
-            }
-        };
-        if !elements.is_empty() {
-            let mut out = target.clone();
-            let required = positions
-                .iter()
-                .max()
-                .map(|m| m + 1)
-                .unwrap_or(0)
-                .max(minimum_length);
-            grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
-            for (n, pos) in positions.iter().enumerate() {
-                out[*pos] = elements[n % elements.len()];
-            }
-            let result = heap.alloc(RObject::List(out));
-            if let Some(entries) = &source_name_entries {
-                let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-                grow_replacement(
-                    heap,
-                    &mut name_texts,
-                    required,
-                    interner.intern_string(""),
-                    0,
-                )?;
-                let names_vec = heap.alloc(RObject::String(name_texts));
-                return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(RSignal::from);
-            }
-            return Ok(result);
-        }
-    }
-    // Expression replacement: mirrors list replacement while preserving
-    // Expression storage (e.g. `e[2] <- expression(e)`).
-    if let Some(RObject::Expression(target)) = heap.object(object).cloned() {
-        if value == ValueId::NIL {
-            let mut out: Vec<ValueId> = Vec::new();
-            for (i, item) in target.iter().enumerate() {
-                if !positions.contains(&i) {
-                    out.push(*item);
-                }
-            }
-            let result = heap.alloc(RObject::Expression(out));
-            if let Some(entries) = &source_name_entries {
-                let kept: Vec<r_core::intern::InternedStr> = entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !positions.contains(i))
-                    .map(|(_, e)| *e)
-                    .collect();
-                let names_vec = heap.alloc(RObject::String(kept));
-                return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(RSignal::from);
-            }
-            return Ok(result);
-        }
-        let elements: Vec<ValueId> = match heap.object(value) {
-            Some(RObject::Expression(items)) | Some(RObject::List(items)) => items.clone(),
-            _ => {
-                let vlen = vector_length(heap, value).unwrap_or(0);
-                if vlen == 0 {
-                    Vec::new()
-                } else if vlen == 1 {
-                    vec![single_bracket_replacement_element(heap, value)]
-                } else {
-                    let mut parts = Vec::with_capacity(vlen);
-                    for i in 0..vlen {
-                        parts.push(
-                            extract_elements(heap, interner, value, &[i])
-                                .map_err(|_e| EvalError::TypeError("element extract"))?,
-                        );
-                    }
-                    parts
-                }
-            }
-        };
-        if !elements.is_empty() {
-            let mut out = target.clone();
-            let required = positions
-                .iter()
-                .max()
-                .map(|m| m + 1)
-                .unwrap_or(0)
-                .max(minimum_length);
-            grow_replacement(heap, &mut out, required, ValueId::NIL, name_bytes)?;
-            for (n, pos) in positions.iter().enumerate() {
-                out[*pos] = elements[n % elements.len()];
-            }
-            let result = heap.alloc(RObject::Expression(out));
-            if let Some(entries) = &source_name_entries {
-                let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-                grow_replacement(
-                    heap,
-                    &mut name_texts,
-                    required,
-                    interner.intern_string(""),
-                    0,
-                )?;
-                let names_vec = heap.alloc(RObject::String(name_texts));
-                return copy_with_attrib(heap, interner, result, "names", names_vec)
-                    .map_err(RSignal::from);
-            }
-            return Ok(result);
-        }
     }
     // Atomic vectors cannot store a NULL element. Once a genuine position
     // was selected, GNU reports the zero-length replacement rather than
