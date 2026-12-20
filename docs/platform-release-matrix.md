@@ -15,7 +15,8 @@ The automated release checks run in three workflows.
 The former `parity-gate.yml`, `android-baseline.yml`, and
 `desktop-host-smoke.yml` workflows were removed as superseded: their checks
 live in `scripts/release_gate.sh` (local signoff) and in the CI jobs above.
-The Android app build, audits, samples, and CI jobs were removed in `bf1f811ae`.
+The restored [Android workbench](../apps/workbench/README.md#build-for-android)
+has local build and device tests. Android CI jobs remain outside these workflows.
 
 ## Desktop Host
 
