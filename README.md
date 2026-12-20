@@ -2,29 +2,35 @@
 
 # Rove
 
-### R belongs everywhere.
+**Run R in your browser, on Android, or inside a Rust application.**
 
-**The joy of R. The portability of Rust.**
+[Open the editor](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore examples](https://bernaferrari.github.io/R-rust/examples/) · [Build for Android](apps/workbench/README.md#build-for-android) · [Embed R](crates/r-runtime) · [Compatibility](docs/conformance.md)
 
-Explore data, make beautiful plots, and give local AI a statistical tool—
-in a browser, a desktop application, or a mobile app.
-
-[Live Playground](https://bernaferrari.github.io/R-rust/) · [Run locally](website/README.md) · [Embed R](crates/r-runtime) · [Compatibility](docs/conformance.md) · [Contribute](#build-something-with-us)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/loess-dark.png">
-  <img src="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/loess.png" alt="A LOESS curve revealing the signal in noisy observations, rendered by Rove" width="760">
-</picture>
-
-*80 observations. One good hunch. Real R code, running on a Rust runtime.*
+<a href="https://bernaferrari.github.io/R-rust/editor/?example=loess">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rove-dark.png">
+    <img src="docs/screenshots/rove-light.png" alt="Rove in the browser with editable R code on the left and a fitted LOESS curve on the right" width="100%">
+  </picture>
+</a>
 
 </div>
 
-Rove is the showcase and embedding experience for **R-rust**, an experimental Rust port of GNU R. It implements the interpreter and numerical routines in Rust, rather than wrapping an installed R process. The default linear algebra backend uses **faer**; portable graphics use **Vello**.
+**Rove** runs on **R-rust**, an experimental Rust implementation of GNU R. The browser editor runs your code locally in a WebAssembly worker. Try changing `span` in [Find the signal](https://bernaferrari.github.io/R-rust/editor/?example=loess) to see how much of the noise the curve follows.
 
-The ambition is a faithful, pleasant R runtime you can bring into your own software. It is already useful for the supported examples and embedding contracts. **It is not yet a drop-in replacement for GNU R.**
+The interpreter, numerical routines and graphics run without a separate R installation. R-rust uses **faer** for linear algebra and **Vello** for portable graphics. Check [compatibility](docs/conformance.md) before moving an existing analysis, especially if it depends on compiled CRAN packages.
 
-## A little code. A lot of possibility.
+## R Workbench for Android
+
+Edit a script, run a selection, and inspect its results in the same native R session. On a phone, drag the divider to give code or output more room. On a tablet, keep the plot or data table in view while you work in the editor and console.
+
+<p align="center">
+  <img src="docs/screenshots/android-phone.png" alt="Android phone showing the temperature script above its line plot" width="24%">
+  <img src="docs/screenshots/android-tablet.png" alt="Android tablet showing the script and console beside the temperature plot" width="71%">
+</p>
+
+[Build for Android](apps/workbench/README.md#build-for-android) · [Phone controls and shortcuts](apps/workbench/README.md#working-on-android) · [Browser workbench](apps/workbench/README.md#browser-workbench)
+
+## Try the browser example
 
 ```r
 set.seed(42)
@@ -32,12 +38,15 @@ x <- seq(0, 10, length.out = 80)
 y <- sin(x) + rnorm(80, sd = 0.22)
 fit <- loess(y ~ x, span = 0.3)
 
-plot(x, y, pch = 16, col = "#a8b6ae",
-     xlab = "Time", ylab = "Signal", main = "A little less noise")
+plot(x, y, pch = 16, cex = 0.7,
+     col = "#a8b6ae", xlab = "Time", ylab = "Signal",
+     main = "A little less noise")
 lines(x, predict(fit), col = "#cc5636", lwd = 3)
 ```
 
-Or embed the same runtime directly in Rust via [`r-runtime`](crates/r-runtime):
+## Embed R in Rust
+
+Use [`r-runtime`](crates/r-runtime) to keep a session alive across calls and read the result as a typed value.
 
 ```rust
 use r_runtime::embed::{PureSession, RValue};
@@ -49,12 +58,14 @@ if let RValue::Real(Some(slope)) = result.typed {
 }
 ```
 
-The website has **18 editable examples**: statistics, simulations, correlation matrices, probability formulas, and everyday data work. Run them automatically as you edit, or switch to manual execution. Open the standalone editor when you want a quieter workspace.
+## More examples
+
+The [gallery](https://bernaferrari.github.io/R-rust/examples/) includes simulations, statistics, graphics and data analysis. Open an example to edit the code and download the resulting plot.
 
 <table>
 <tr>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/sunflower-dark.png"><img src="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/sunflower.png" alt="Simulated sample means approaching a bell curve"></picture><br><strong>Watch averages settle.</strong> See the central limit theorem emerge from simulation.</td>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/grid-dark.png"><img src="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/grid.png" alt="A calendar composed with R grid viewports"></picture><br><strong>Find your rhythm.</strong> Build a calendar from small moments.</td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="website/public/examples/sunflower-dark.png"><img src="website/public/examples/sunflower.png" alt="Simulated sample means approaching a bell curve"></picture><br><a href="https://bernaferrari.github.io/R-rust/editor/?example=sunflower"><strong>Watch averages settle</strong></a><br>Simulate the central limit theorem with skewed data.</td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="website/public/examples/grid-dark.png"><img src="website/public/examples/grid.png" alt="A calendar composed with R grid viewports"></picture><br><a href="https://bernaferrari.github.io/R-rust/editor/?example=grid"><strong>Find your rhythm</strong></a><br>Draw a twelve-week calendar with <code>grid</code>.</td>
 </tr>
 </table>
 
@@ -64,22 +75,19 @@ The website has **18 editable examples**: statistics, simulations, correlation m
 | --- | --- | --- |
 | **Browser** | A WebAssembly editor, local analysis and PNG plots, running in a worker | [Website setup](website/README.md) |
 | **Rust** | An embedded interpreter with owned values and session-scoped handles | [r-runtime](crates/r-runtime) |
-| **Mobile** | Kotlin and Swift integrations through UniFFI bindings | [r-uniffi](crates/r-uniffi) |
-| **Local AI** | A model drafts R; the runtime computes and plots the answer | [Runnable AI demo](website/README.md) |
+| **Android** | A native IDE with project folders, an interactive console, tables and plots | [Android guide](apps/workbench/README.md) |
+| **Mobile bindings** | Kotlin and Swift integrations through UniFFI bindings | [r-uniffi](crates/r-uniffi) |
+| **Local AI** | An Ollama model drafts R code for you to review and run locally | [Runnable AI demo](website/README.md) |
 | **Graphics** | Portable CPU rendering and optional GPU canvas/window presentation APIs | [Vello GPU](crates/r-device-vello-gpu/README.md) |
 | **Numerics** | Distribution and special-function routines without the interpreter | [Standalone r-math](crates/r-math) |
 
-The local AI page connects to Ollama on your computer. Review the generated R code before opening it in the playground; the model runs separately from the R runtime.
+### Choosing a browser runtime
 
-## How is this different from webR?
-
-**[webR](https://docs.r-wasm.org/webr/latest/)** cross-compiles upstream GNU R (C and Fortran) to WebAssembly via Emscripten and Flang, giving you full GNU R semantics and compiled CRAN packages in the browser today.
-
-**Rove (R-rust)** is a ground-up pure-Rust reimplementation of the R interpreter, generational heap/GC, parser, numerical routines, and graphics stack (using **faer** for linear algebra and **Vello** for rendering). There is no C or Fortran runtime to wrap: it embeds directly as a Rust crate (`r-runtime`) across WebAssembly, desktop, and mobile (Swift/Kotlin via UniFFI) with explicit arena, node, result-export, and timeout budgets. Use **webR** when you need full GNU R and compiled CRAN packages today; explore **Rove** when you want a Rust-native, embeddable R runtime without a C/Fortran toolchain.
+Rove uses R-rust by default. It embeds directly in Rust applications and exposes limits for memory, execution time and returned values. The [browser workbench](apps/workbench/README.md#browser-workbench) also offers [webR](https://docs.r-wasm.org/webr/latest/), which compiles GNU R to WebAssembly and supports a broader range of packages.
 
 ## Try it locally
 
-For the website, install the prerequisites listed in the [setup guide](website/README.md), then:
+Install the prerequisites in the [website setup guide](website/README.md), then start the development server.
 
 ```bash
 git clone https://github.com/bernaferrari/R-rust.git
@@ -89,15 +97,15 @@ pnpm build:runtime
 pnpm dev
 ```
 
-Open the printed local URL. `/editor/` opens just the editor; `/examples/` opens the gallery.
+Open the printed local URL. Use `/editor/` for the editor or `/examples/` for the gallery.
 
-For a native interactive R session, from the repository root:
+To start an interactive R session in your terminal, run this from the repository root.
 
 ```bash
-cargo run -p r-host-cli
+scripts/cargo_dev.sh run -p r-host-cli
 ```
 
-Rust is pinned in `rust-toolchain.toml`; dependencies are locked. The numerical backend is pure Rust/faer — there is no Fortran or system BLAS/LAPACK dependency.
+The repository pins Rust in [rust-toolchain.toml](rust-toolchain.toml) and dependencies in [Cargo.lock](Cargo.lock). The default numerical backend needs no Fortran compiler or system BLAS/LAPACK installation.
 
 ## What works—and what is still growing
 
@@ -144,7 +152,7 @@ The remaining limits are concrete and upfront:
 - **Safety:** the interpreter, heap/GC, parser, statistics, graphics, runtime, and Wasm crates (`r-core`, `r-base`, `r-stats`, `r-graphics`, `r-graphics-engine`, `r-runtime`, `r-wasm`, `r-uniffi`) contain zero `unsafe` code (`#![forbid(unsafe_code)]` across core subsystems); the only `unsafe` blocks in the workspace are thin native `libm`/`libc::getrusage` FFI wrappers unused on WebAssembly. The runtime is experimental and is not a security boundary for untrusted programs.
 - **Resource limits:** the browser has a worker timeout and a combined 1 MiB console capture limit. The browser also enforces a 64 MiB R arena budget, bounded result export, and a 256 MiB Wasm linear-memory ceiling. Browser overhead and AI model weights are separate; native hosts must configure their own limits.
 
-See the [compatibility review](docs/compatibility-review.md), [conformance dashboard](docs/conformance.md), and [graphics contracts](docs/loess-and-portable-graphics.md) for the exact scope and per-package breakdown. Android, browser and desktop support each have different host constraints; bindings alone do not establish a finished mobile integration.
+See the [compatibility review](docs/compatibility-review.md), [conformance dashboard](docs/conformance.md), and [graphics contracts](docs/loess-and-portable-graphics.md) for the exact scope and per-package breakdown. The [workbench guide](apps/workbench/README.md) covers Android device requirements and browser runtime options.
 
 ## Evidence over percentages
 

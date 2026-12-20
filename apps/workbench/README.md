@@ -1,162 +1,117 @@
-# R Workbench for Android and Web
+# R Workbench
 
-Project-first mobile R workbench built with Jetpack Compose Material 3 and the
-Rust/UniFFI R runtime.
+Write R scripts, explore data and make plots on an Android phone or tablet. The native app runs [R-rust](../../README.md) on the device. The editor, console and object browser share one session.
 
-The filename heads the editor. Tap **Run all** to evaluate the script.
-When you place the caret in the code, the same button changes to **Run line**
-or **Run block**. It evaluates the expression and steps to the next line of
-code. Highlight text to **Run selection**. To run the full script while
-editing, choose **Run entire script** from the editor menu. Ctrl+Enter runs
-the current expression or selection and Ctrl+Shift+Enter runs the script.
+[Build for Android](#build-for-android) · [Keyboard shortcuts](#keyboard-shortcuts) · [Browser workbench](#browser-workbench) · [Run the web demo](https://bernaferrari.github.io/R-rust/editor/)
 
-The lower pane shows the console and plots from the same evaluation.
-Drag the grip between panes to resize them. On a wide tablet, the editor
-and console start with 60% of the available pane space. Drag the vertical
-grip left to give plots and tables more room. With a hardware keyboard,
-focus either grip and use the arrow keys along its direction of movement.
-Screen readers can adjust each grip using its range control.
-On a phone, the chevron collapses or restores output. Tap the expand icon for
-the full console or to zoom and share a plot.
+<p align="center">
+  <img src="../../docs/screenshots/android-phone.png" width="31%" alt="Editor with syntax highlighting and a live temperature plot">
+  <img src="../../docs/screenshots/android-history.png" width="31%" alt="Console with the command history sheet open">
+  <img src="../../docs/screenshots/android-objects.png" width="31%" alt="Dark mode environment browser with vectors and a data frame">
+</p>
 
-In the console, tap the history icon beside the run arrow to recall a command.
-Commands appear newest first, with search for longer histories. Tap a command
-to edit it, then tap the arrow to run it. To return to unfinished input, choose
-**Current draft** in history. Up and Down also move through commands and back
-to the draft. **Clear** clears the transcript and keeps command history.
+## Your first session
 
-The on-screen keyboard adds a row of R keys
-including assignment, pipe, and paired delimiters. Type two or more letters
-to see completions from the help index and the active environment. Tap a name
-or press Tab. Function completions place the cursor inside the parentheses.
+1. Tap **Run all** on the starter script. Open **Plots** to see the week's temperatures.
+2. In **Console**, enter `mean(temp)`. The seven temperatures average about 22.43. Tap the history icon to bring the command back, change it to `range(temp)` and run it again.
+3. Open **Inspect → Objects** and tap `weather` to see the values as a table. On a tablet, choose **Objects** above the right pane.
+4. Try `head(mtcars)` in the console. Swipe sideways across the output to read all eleven columns.
 
-Use Ctrl+Z and Ctrl+Y for undo and redo. On touchscreens, these actions
-appear in the toolbar when space permits and in the editor menu otherwise.
-The last eight open tabs keep bounded edit histories in memory. Draft recovery
-restores the script text after the app closes.
+![Tablet in landscape showing the temperature script, the mean in the console, and the line plot side by side](../../docs/screenshots/android-tablet.png)
 
-On phones, open **Inspect → Objects** to browse the environment. On tablets,
-the toolbar beside the editor switches between Data, Plots, Objects,
-Packages, Help and Files. Long-press an icon to see its name.
-Tap an object to inspect it. A data frame opens as a table. To remove an
-object or a user-installed package, open its three-dot menu and choose
-**Remove**. Use **Files** to open a folder, import a table or return to a
-saved script. After a restart, run the script
-to recreate objects in a fresh session.
+## Working on Android
 
-The workbench contract and report renderer are shared through the KMP `shared`
-module. Android keeps the native Rust/UniFFI session; `webApp` is a Kotlin/Wasm
-browser target behind the same `RSessionBackend` boundary.
+**Edit and run.** Tap in the script to switch from **Run all** to **Run line** or **Run block**. Running an expression advances to the next line of code. Highlight text to **Run selection**. The editor menu always offers **Run entire script**.
 
-## Features Implemented
+The row above the keyboard includes assignment, pipes and paired delimiters. Type two letters to see suggestions from the environment and help index. Function completions put the cursor inside the parentheses.
 
-✅ **Script Editor** with selection/current-line/full-file execution and hardware-keyboard shortcuts
-✅ **Interactive Console** with command history, cancellation, ANSI output, and typed results
-✅ **Plot History** backed by Rust-rendered PNG plots with zoom, reset, export, and Android sharing
-✅ **Environment Browser** with search and object-to-data-viewer inspection
-✅ **Data Import** for CSV, TSV, text tables, RDS, and RData through Android's document picker
-✅ **Project Folders** through Android's Storage Access Framework with persistent access and write-back
-✅ **Recoverable Drafts** and restored project working directories after process recreation
-✅ **Package Browser** for installed pure-R packages
-✅ **Help / Documentation Viewer**
-✅ Four-destination phone navigation and an adaptive tablet IDE workspace
-✅ Full keyboard support and shortcuts
-✅ Material 3 design system
-✅ Dark/Light theme support
-✅ Touch optimized interactions
+**Recall commands.** History opens newest first and offers search for longer lists. Selecting an entry puts it in the input for editing. Choose **Current draft** to return to unfinished input. **Clear** removes the transcript and keeps your history.
 
-## Project structure
+**Arrange the panes.** Drag the grip to resize the editor and output. The phone chevron hides or restores output. On a tablet, drag the vertical grip to give plots and tables more space. Both grips support keyboard focus, arrow keys and screen reader range controls.
 
-Start UI changes in [workbenchUi/src/commonMain](workbenchUi/src/commonMain).
-This Compose Multiplatform library builds for Android and JVM. It owns the
-Material Expressive theme, pane layout, navigation, editor, console, plots,
-table, environment, files, help, and their UI models. Its editor and layout
-tests live in [commonTest](workbenchUi/src/commonTest). The UI fonts are
-Google Sans Flex, bundled with their [OFL license](workbenchUi/src/commonMain/composeResources/files/GoogleSansFlex-OFL.txt).
+**Inspect and share.** Expand a plot to zoom, pan, export or share it. With TalkBack, the image announces the zoom level and position, and offers actions for each reachable direction. **Reset plot zoom** recenters the image. Choosing another plot resets zoom to 100%.
 
-[IconWire](https://github.com/bernaferrari/iconwire) generates local Kotlin
-vectors from Material Symbols Rounded under the [Apache 2.0 license](workbenchUi/src/commonMain/composeResources/files/MaterialSymbols-Apache-2.0.txt).
-From this directory, run `iconwire import <symbol> --style rounded --dry-run`
-to preview a new icon. The [configuration](iconwire.toml) places the generated
-files in the shared UI module. Commit the vectors so builds need no icon CLI.
+**Work with files.** Open a project folder in **Files** to save edits back to the selected location. Import CSV, TSV, text tables, RDS or RData through Android's document picker. Drafts and command history survive restarts. Run the script again to recreate objects in a fresh session. Each object's menu includes **Remove**.
 
-The [Android app](app/src/main/java/com/rstudio/mobile) connects the panes to
-the native R session and Android lifecycle, document pickers, sharing, storage,
-and system bars. Its package manager and runtime dialog use UniFFI types.
-The existing [shared](shared) module stays independent of Compose so the
-browser workbench can use the same reporting and session contracts.
+### Keyboard shortcuts
 
-## Building
+| Keys | Action |
+| --- | --- |
+| Ctrl + Enter | Run the current expression or selection |
+| Ctrl + Shift + Enter | Run the entire script |
+| Tab | Accept a completion |
+| Ctrl + Z / Ctrl + Y | Undo / redo |
+| ↑ / ↓ in the console | Recall earlier commands or return to your draft |
+| Arrow keys on a focused grip or zoomed plot | Resize the pane or pan the image |
 
-For Android use JDK 17, the Android SDK with platform 35, an Android NDK,
-`cargo-ndk`, and the Rust `aarch64-linux-android` target. Set `ANDROID_HOME`
-and `ANDROID_NDK_HOME` to the SDK and NDK directories. The APK targets
-arm64-v8a devices running Android 9 or later. From the repository root,
-verify the generated Kotlin interface with
-`scripts/generate_uniffi_bindings.sh --check`. After a Rust interface change,
-run `scripts/generate_uniffi_bindings.sh --out-dir apps/workbench/app/generated`.
+Undo and redo are also in the toolbar or editor menu. The eight most recent open tabs keep bounded undo histories in memory.
+
+## Build for Android
+
+Use an **arm64-v8a device or emulator running Android 9 or later**. Install JDK 17, Android SDK platform 35, the Android NDK, Rust via rustup and `cargo-ndk`. Set `ANDROID_HOME` and `ANDROID_NDK_HOME` to the SDK and NDK directories.
+
+From the repository root, build the app and install it on a connected device.
 
 ```bash
+rustup target add aarch64-linux-android
 cd apps/workbench
-./gradlew :workbenchUi:jvmTest :app:assembleDebug :app:testDebugUnitTest
-./gradlew :app:connectedDebugAndroidTest  # with an arm64 device or emulator
-
-# Verify the shared/browser Wasm target
-../../scripts/web_toolchain_check.sh
+./gradlew :app:assembleDebug
+./gradlew :app:installDebug
 ```
 
-For a browser development server:
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk` under this directory. Gradle builds and packages the native Rust library with the generated Kotlin bindings. The Android package browser supports pure-R packages within the runtime's [compatibility limits](../../docs/conformance.md). Native CRAN extensions are unsupported.
+
+## Browser workbench
+
+For a quick experiment, open the [Rove editor](https://bernaferrari.github.io/R-rust/editor/). The separate Kotlin/Wasm workbench shown below adds script tabs, a console, an environment browser and a paged data viewer.
+
+![Browser workbench with a fuel economy script, regression coefficients in the console and a fitted line through the mtcars observations](../../docs/screenshots/workbench-web.png)
+
+### Reproduce the plot
+
+Open [fuel-economy.R](examples/fuel-economy.R) with **Open**. Choose **Run** to print the coefficients. The fitted slope is about −5.34 miles per gallon for each additional 1,000 lb of vehicle weight in this dataset. **Plot** evaluates the whole script again and adds the result to the gallery. On Android, **Run all** produces the console output and plot together.
+
+**Download** saves the latest plot as SVG. With the Rust backend, the SVG contains a PNG. **Report** downloads the active script and console transcript as HTML.
+
+Scripts and command history stay in browser storage. The default Rust interpreter runs in a worker. **Stop** resets its in-memory session. Select **Use WebR** for a separate runtime with broader package support.
+
+### Run locally
+
+Use JDK 17, Node.js and the [Rust/Wasm prerequisites](../../website/README.md) including `wasm-pack`. From `apps/workbench`, run the development server and open the URL Gradle prints.
 
 ```bash
 ./gradlew :webApp:wasmJsBrowserDevelopmentRun
 ```
 
-The release build uses the Binaryen version pinned by the Kotlin plugin. Its
-GitHub release repository is declared explicitly in `settings.gradle.kts`, and
-Gradle verifies the distribution archive against the checked-in SHA-256
-metadata. Build the optimized assets and enforce the JavaScript/Wasm budgets
-with:
+## Tests and development
+
+Run these checks from `apps/workbench`. Browser tests use headless Chrome. Set `CHROME_BIN` if Chrome is outside its usual location.
 
 ```bash
-./gradlew :webApp:checkWasmProductionBundleSize
+./gradlew :workbenchUi:jvmTest :shared:jvmTest :app:testDebugUnitTest
+./gradlew :app:lintDebug :workbenchUi:lintDebug
+./gradlew :app:connectedDebugAndroidTest  # Requires a connected arm64 device
+./gradlew :webApp:wasmJsBrowserTest :webApp:checkWasmProductionBundleSize
 ```
 
-The Kotlin browser workbench builds the WASM runtime directly.
+| Module | Responsibility |
+| --- | --- |
+| [workbenchUi/commonMain](workbenchUi/src/commonMain) | Shared Compose UI, Material 3 Expressive theme, navigation, editor and panes. [Common tests](workbenchUi/src/commonTest) cover editing and layout. |
+| [app](app/src/main/java/com/rstudio/mobile) | Android lifecycle, Rust/UniFFI session, documents, storage, sharing and system integration |
+| [shared](shared) | Compose-independent session contract and report renderer |
+| [webApp](webApp) | Kotlin/Wasm browser interface and runtime worker |
 
-## Layout Behaviour
+After a Rust interface change, regenerate and verify the bindings from the repository root.
 
-- **Phone:** Editor, Console, Inspect, and Files destinations in a bottom navigation bar
-- **Tablet** uses a resizable editor and console beside a row of six tools
-- The primary Run/Stop action remains available in the app bar
-- 48dp minimum touch targets for all interactive elements
-- Proper keyboard insets handling
-- Edge-to-edge display support
+```bash
+scripts/generate_uniffi_bindings.sh --out-dir apps/workbench/app/generated
+scripts/generate_uniffi_bindings.sh --check
+```
 
-## Navigating a zoomed plot
+The browser release uses the Kotlin plugin's pinned Binaryen distribution. Gradle verifies the archive and checks separate size budgets for the UI and Rust runtime.
 
-Choose **Zoom in on plot** until part of the image extends past the viewport.
-Drag the plot to explore it, or focus the image with Tab and use the arrow
-keys. Directions always refer to the physical axes, including in RTL layouts.
-With TalkBack, focus the image and open its actions menu to move toward
-an offscreen edge. The image reports the zoom level and the position along
-each scrollable axis. At an edge the corresponding action disappears.
-**Reset plot zoom** recenters the image. Selecting another plot starts at 100%.
+## License and assets
 
-## Current Runtime Scope
+R Workbench follows the repository's [GPL-2.0-or-later license](../../LICENSE). Google Sans Flex ships under the [SIL Open Font License](workbenchUi/src/commonMain/composeResources/files/GoogleSansFlex-OFL.txt). Material Symbols Rounded vectors use [Apache 2.0](workbenchUi/src/commonMain/composeResources/files/MaterialSymbols-Apache-2.0.txt).
 
-Gradle builds the Rust runtime through `cargo-ndk` and packages the generated
-Kotlin UniFFI binding and arm64-v8a `libr_uniffi.so`. Gradle checks that the library exists before packaging. Native CRAN extensions and arbitrary package
-installation remain outside the supported scope; the package browser describes
-the current pure-R package policy explicitly.
-
-The web target defaults to the Rust R runtime in a WebAssembly worker through the shared
-`RSessionBackend`. The workbench supports multi-document scripts, local script
-and CSV/TSV opening, browser-persisted drafts and command history, selection or
-whole-file execution, console evaluation, environment inspection, paged data
-viewing, package listing/loading/installation, topic search, SVG plot rendering,
-and HTML report/download actions. Android continues using the native
-Rust/UniFFI session.
-
-## License
-
-MIT
+[IconWire](https://github.com/bernaferrari/iconwire) generates local Kotlin vectors using [iconwire.toml](iconwire.toml). Preview a symbol with `iconwire import <symbol> --style rounded --dry-run` from this directory. Commit generated vectors so building the app requires no icon CLI.
