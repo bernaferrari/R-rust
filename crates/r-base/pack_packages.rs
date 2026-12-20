@@ -1,31 +1,57 @@
 //! Offline conversion of pinned lazy-load records. The original R index remains
 //! authoritative: the lookup key is still the original (file offset, size).
+#[path = "src/packages/compact/layout.rs"]
+mod layout;
+
 use flate2::bufread::ZlibDecoder;
+use layout::{COLUMNS, Field, Frame, MAX_BYTES};
 use lzma_rust2::{XzOptions, XzWriter};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::{fs, path::Path};
 
 const BLOCK: usize = 128 * 1024;
+type Columns = [Vec<u8>; COLUMNS];
 
-// RBG1 assigns new nodes sequential little-endian IDs. Replace each first
-// occurrence with a token so repeated object layouts compress together.
-// This is a byte filter: even a match inside a string is exactly reversible.
-fn filter(frame: &[u8], out: &mut Vec<u8>) {
-    let mut next = 2u32;
-    let mut rest = frame;
-    while let Some((&byte, tail)) = rest.split_first() {
-        if rest.starts_with(&next.to_le_bytes()) {
-            out.push(254);
-            next += 1;
-            rest = &rest[4..];
-        } else {
-            if matches!(byte, 253 | 254) {
-                out.push(253);
+struct Encoder<'a> {
+    input: &'a [u8],
+    columns: Columns,
+    next: u32,
+}
+
+impl Frame for Encoder<'_> {
+    fn tag(&mut self) -> Option<u8> {
+        let tag = self.input.split_off_first()?;
+        self.columns[Field::Tag as usize].push(*tag);
+        Some(*tag)
+    }
+
+    fn raw(&mut self, len: usize) -> Option<()> {
+        self.columns[Field::Raw as usize].extend_from_slice(self.input.split_off(..len)?);
+        Some(())
+    }
+
+    fn word(&mut self, field: Field) -> Option<u32> {
+        let word = u32::from_le_bytes(self.input.split_off(..4)?.try_into().ok()?);
+        // Zero is nil. First references appear in order, so one token
+        // represents a new node. Repeated references keep their identity.
+        let mut value = if matches!(field, Field::Reference) && word != 0 {
+            if word == self.next {
+                self.next += 1;
+                1
+            } else {
+                word.checked_add(1)?
             }
-            out.push(byte);
-            rest = tail;
+        } else {
+            word
+        };
+        let column = &mut self.columns[field as usize];
+        while value >= 128 {
+            column.push(value as u8 | 128);
+            value >>= 7;
         }
+        column.push(value as u8);
+        Some(word)
     }
 }
 
@@ -35,71 +61,118 @@ fn number(value: usize) -> [u8; 4] {
         .to_le_bytes()
 }
 
+// Put similar fields from adjacent frames together for XZ. The directory
+// contains one row of absolute column starts per frame plus a final end row.
+// A single lookup never has to traverse the other frames in its block.
+fn write_block(frames: &[Columns], data: &mut Vec<u8>) {
+    let mut block = vec![0; (frames.len() + 1) * COLUMNS * 4];
+    for col in 0..COLUMNS {
+        for row in 0..=frames.len() {
+            let at = (row * COLUMNS + col) * 4;
+            let offset = number(block.len());
+            block[at..at + 4].copy_from_slice(&offset);
+            if let Some(frame) = frames.get(row) {
+                block.extend_from_slice(&frame[col]);
+            }
+        }
+    }
+    assert!(block.len() <= MAX_BYTES);
+    let mut options = XzOptions::with_preset(6);
+    options.lzma_options.dict_size = BLOCK as u32;
+    // Variable-length integers have no fixed byte alignment.
+    options.lzma_options.pb = 0;
+    let mut writer = XzWriter::new(data, options).expect("create package encoder");
+    writer.write_all(&block).expect("encode package block");
+    writer.finish().expect("finish package block");
+}
+
+#[derive(Default)]
+struct Block {
+    frames: Vec<Columns>,
+    used: usize,
+    ranges: Vec<[usize; 2]>,
+}
+
+impl Block {
+    fn flush(&mut self, data: &mut Vec<u8>) {
+        if self.frames.is_empty() {
+            return;
+        }
+        let start = data.len();
+        write_block(&self.frames, data);
+        self.ranges.push([start, data.len()]);
+        self.frames.clear();
+        self.used = 0;
+    }
+}
+
 fn pack(source: &[u8]) -> Vec<u8> {
     let mut entries: Vec<[usize; 6]> = Vec::new();
     let mut seen = HashMap::<&[u8], usize>::new();
     let mut data = Vec::new();
     let mut rest = source;
+    let mut groups = [Block::default(), Block::default()];
     while !rest.is_empty() {
-        let mut block = Vec::new();
-        let start = data.len();
-        let first = entries.len();
-        while !rest.is_empty() {
-            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
-            if !block.is_empty() && block.len() + length > BLOCK {
-                break;
-            }
-            let mut decoder = ZlibDecoder::new(&rest[4..]);
-            let mut frame = Vec::new();
-            decoder
-                .read_to_end(&mut frame)
-                .expect("package zlib record");
-            assert_eq!(frame.len(), length);
-            assert!(frame.starts_with(b"RBG1"));
-            let size = 4 + decoder.total_in() as usize;
-            // Identical pinned records can occur under different names. Share
-            // only their storage, never their decoded R objects or environments.
-            let record = &rest[..size];
-            if let Some(&previous) = seen.get(record) {
-                let mut entry = entries[previous];
-                entry[0] = source.len() - rest.len();
-                entries.push(entry);
-                rest = &rest[size..];
-                continue;
-            }
-            seen.insert(record, entries.len());
-            let inner = block.len();
-            filter(&frame, &mut block);
-            entries.push([
-                source.len() - rest.len(),
-                size,
-                start,
-                0,
-                inner,
-                block.len(),
-            ]);
-            rest = &rest[size..];
+        let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let mut decoder = ZlibDecoder::new(&rest[4..]);
+        let mut frame = Vec::new();
+        decoder
+            .read_to_end(&mut frame)
+            .expect("package zlib record");
+        assert_eq!(frame.len(), length);
+        assert!((30..=MAX_BYTES).contains(&length) && frame.starts_with(b"RBG1") && frame[8] == 0);
+        let size = 4 + decoder.total_in() as usize;
+        let offset = source.len() - rest.len();
+        let record = &rest[..size];
+        rest = &rest[size..];
+        if let Some(&previous) = seen.get(record) {
+            let mut entry = entries[previous];
+            entry[0] = offset;
+            entries.push(entry);
+            continue;
         }
-        if block.is_empty() {
-            break;
+        seen.insert(record, entries.len());
+        let mut encoder = Encoder {
+            input: &frame,
+            columns: Columns::default(),
+            next: 2,
+        };
+        encoder.transfer().expect("unsupported pinned RBG1 frame");
+        assert!(encoder.input.is_empty());
+        // Namespace setup loads persistent references (50) and their short
+        // vector records (9). Keep them out of the larger function blocks so
+        // starting a session need not repeatedly inflate unrelated bytecode.
+        let metadata = matches!(frame[29], 50 | 9) && length <= 8192;
+        let group = usize::from(metadata);
+        let block = &mut groups[group];
+        let limit = if metadata { 16 * 1024 } else { BLOCK };
+        let bytes = encoder.columns.iter().map(Vec::len).sum::<usize>() + COLUMNS * 4;
+        if block.used + bytes > limit {
+            block.flush(&mut data);
         }
-        // Match the browser decoder bound, including a single oversized frame.
-        assert!(block.len() <= 4 * 1024 * 1024);
-        let mut options = XzOptions::with_preset(6);
-        options.lzma_options.dict_size = BLOCK as u32;
-        let mut writer = XzWriter::new(&mut data, options).expect("create package encoder");
-        writer.write_all(&block).expect("encode package block");
-        writer.finish().expect("finish package block");
-        for entry in &mut entries[first..] {
-            if entry[3] == 0 {
-                entry[3] = data.len();
-            }
-        }
+        entries.push([
+            offset,
+            size,
+            group,
+            block.ranges.len(),
+            block.frames.len(),
+            length,
+        ]);
+        block.frames.push(encoder.columns);
+        block.used += bytes;
     }
-    let mut file = b"RPK1".to_vec();
+    for block in &mut groups {
+        block.flush(&mut data);
+    }
+    let mut file = b"RPK2".to_vec();
     file.extend(number(entries.len()));
-    for entry in entries {
-        file.extend(entry.into_iter().flat_map(number));
+    for [offset, size, group, block, row, length] in entries {
+        let [start, end] = groups[group].ranges[block];
+        file.extend(
+            [offset, size, start, end, row, length]
+                .into_iter()
+                .flat_map(number),
+        );
     }
     file.extend(data);
     file

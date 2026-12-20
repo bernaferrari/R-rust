@@ -122,7 +122,7 @@ pub fn inflate_outer_gzip(bytes: &[u8]) -> Option<Vec<u8>> {
 /// stream exactly as GNU's file offsets arrange.
 pub fn inflate_package_record(database: &[u8], offset: u32, size: u32) -> Option<Vec<u8>> {
     #[cfg(feature = "compact-packages")]
-    if database.starts_with(b"RPK1") {
+    if database.starts_with(b"RPK2") {
         return super::compact::record(database, offset, size);
     }
     let start = usize::try_from(offset).ok()?;

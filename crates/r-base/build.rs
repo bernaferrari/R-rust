@@ -116,6 +116,7 @@ fn main() {
     #[cfg(feature = "compact-packages")]
     {
         println!("cargo:rerun-if-changed=pack_packages.rs");
+        println!("cargo:rerun-if-changed=src/packages/compact/layout.rs");
         pack_packages::build(
             &output_dir,
             wasm && cfg!(feature = "browser-analysis-tools"),
