@@ -75,3 +75,58 @@ for (v in list(m, m[1,,drop=FALSE], replace(m, c(2L,3L,31L),NA_real_))) {
 a <- matrix(as.double(1:153),17)
 b <- matrix(as.double(1:63),9)
 stopifnot(identical(a %*% b, t(crossprod(b, t(a)))))
+
+# Binding respects column-major strides, recycling, promotion and missing cells.
+m <- matrix(1:6, 2L)
+stopifnot(identical(unname(rbind(m, 1.5, m)), matrix(c(1,2,1.5,1,2,3,4,1.5,3,4,5,6,1.5,5,6), 5L)),
+          identical(unname(cbind(m, NA, 2.5)), matrix(c(1:6,NA,NA,2.5,2.5), 2L)),
+          identical(as.vector(rbind(as.raw(c(0,2)), TRUE)), c(FALSE,TRUE,TRUE,TRUE)),
+          identical(as.vector(cbind(c(NA_integer_,2L), 1+2i)), c(complex(real=NA_real_,imaginary=0),2+0i,1+2i,1+2i)))
+# Exclusions form a set. Out-of-range, repeated and zero indices have no effect.
+idx <- c(-4L,-2L,0L,-2L,-20L)
+z <- c(a=1,b=2,c=3,d=4,e=5)
+stopifnot(identical(z[idx], c(a=1,c=3,e=5)),
+          identical(unname(z)[idx], c(1,3,5)),
+          identical((1:5)[idx], c(1L,3L,5L)),
+          identical(unname(z)[-(1:5)], numeric()),
+          identical(head(z,-2), c(a=1,b=2,c=3)),
+          identical(tail(z,2), c(d=4,e=5)),
+          identical(abs(c(a=-2L,b=NA_integer_)),c(a=2L,b=NA_integer_)),
+          identical(abs(c(FALSE,TRUE,NA)),c(0L,1L,NA_integer_)))
+for (f in list(cummin,cummax,cumprod,cumsum))
+    stopifnot(identical(f(c(3,NaN,2,NA,1)), c(3,NaN,NaN,NA,NA)))
+stopifnot(identical(cummax(c(a=3L,b=2L,c=NA_integer_,d=5L)), c(a=3L,b=3L,c=NA_integer_,d=NA_integer_)),
+          identical(cumprod(c(2L,3L,NA_integer_,5L)), c(2,6,NA,NA)))
+# Negative and missing keys, holes, and ranges too wide for dense lookup.
+g <- c(-3L,0L,NA_integer_,-3L,2L,0L,0L)
+stopifnot(identical(as.vector(table(g)),c(2L,3L,1L)),
+          identical(names(table(g)),c("-3","0","2")),
+          identical(as.vector(table(g,useNA="always")),c(2L,3L,1L,1L)),
+          identical(as.vector(table(g,exclude=c(0L,NA_integer_),useNA="no")),c(2L,1L)),
+          identical(as.vector(table(c(NA_integer_,NA_integer_))),integer()),
+          identical(as.integer(factor(c(-2147483647L,NA_integer_,2147483647L))),c(1L,NA_integer_,2L)))
+keys <- rep(c(-3L,-2L,1L,2L,NA_integer_),5)
+stopifnot(identical(match(keys,-2:1,nomatch=0L),rep(c(0L,1L,4L,0L,0L),5)),
+          identical(match(keys,c(-2L,-2L,1L),nomatch=0L),rep(c(0L,1L,3L,0L,0L),5)))
+
+# A miss must not prevent a method defined later from taking effect.
+probe <- function(x, ...) UseMethod("probe")
+probe.default <- function(x, ...) "default"
+obj <- structure(1, class="late_method")
+stopifnot(identical(probe(obj),"default"))
+probe.late_method <- function(x, ...) "new"
+stopifnot(identical(probe(obj),"new"))
+head.late_method <- function(x, ...) "custom"
+stopifnot(identical(head(obj), "custom"))
+# Scalar defaults have the same results as explicit options.
+a <- c(2,4,7,5,8,9)
+b <- c(5,1,3,6,7,2)
+stopifnot(identical(var(a), var(a,use="everything")),
+          identical(var(c(a,NA)), NA_real_),
+          identical(t.test(a), t.test(a,alternative="two.sided")),
+          identical(t.test(c(a,NA))$statistic, t.test(a)$statistic),
+          identical(t.test(a,b,paired=TRUE)$statistic, t.test(a-b)$statistic),
+          identical(t.test(a,alternative="g")$alternative, "greater"))
+fit <- lm(b ~ a)
+nd <- data.frame(a=c(2,6,8))
+stopifnot(identical(predict(fit,nd),predict(fit,nd,type="response",interval="none",rankdeficient="warnif")))

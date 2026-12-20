@@ -23,7 +23,7 @@ function(x, y = NULL, alternative = c("two.sided", "less", "greater"),
          mu = 0, paired = FALSE, var.equal = FALSE, conf.level = 0.95,
          ...)
 {
-    alternative <- match.arg(alternative)
+    alternative <- if (missing(alternative)) "two.sided" else match.arg(alternative)
 
     if(!missing(mu) && (length(mu) != 1 || is.na(mu)))
         stop("'mu' must be a single number")
@@ -41,14 +41,16 @@ function(x, y = NULL, alternative = c("two.sided", "less", "greater"),
 	    xok <- !is.na(x)
 	}
 	y <- y[yok]
+	x <- x[xok]
     }
     else {
 	dname <- deparse1(substitute(x))
 	if (paired) stop("'y' is missing for paired test")
-	xok <- !is.na(x)
-	yok <- NULL
+        ## Subsetting can drop dimensions and dispatch methods. Skip it
+        ## only for complete unclassed numeric vectors without attributes.
+        if (!is.numeric(x) || !is.null(attributes(x)) || anyNA(x))
+            x <- x[!is.na(x)]
     }
-    x <- x[xok]
     if (paired) {
 	x <- x-y
 	y <- NULL

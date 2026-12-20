@@ -173,6 +173,11 @@ cov <- function(x, y = NULL, use = "everything",
 }
 
 var <- function(x, y = NULL, na.rm = FALSE, use) {
+    ## "everything" is method 4. With default arguments a plain numeric
+    ## vector needs neither partial matching nor data-frame conversion.
+    if (missing(y) && missing(na.rm) && missing(use) &&
+        is.numeric(x) && !is.object(x))
+        return(.Call(C_cov, x, NULL, 4L, FALSE))
     if(missing(use))
 	use <- if(na.rm) "na.or.complete" else "everything"
     na.method <-

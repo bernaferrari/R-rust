@@ -1,6 +1,112 @@
 use super::bind::{bind_language_cell, bind_operand_length};
 use super::*;
 
+use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+
+/// One operand occupies a contiguous run of columns or a stripe of rows.
+/// Select the conversion once per operand, including when recycling a vector.
+struct BindBlock {
+    by_column: bool,
+    rows: usize,
+    offset: usize,
+    extent: usize,
+}
+
+impl BindBlock {
+    fn write<S: Copy, T: Copy>(&self, out: &mut [T], src: &[S], mut convert: impl FnMut(S) -> T) {
+        if out.is_empty() || self.extent == 0 || src.is_empty() {
+            return;
+        }
+        if self.by_column {
+            let start = self.offset * self.rows;
+            let end = start + self.extent * self.rows;
+            for chunk in out[start..end].chunks_mut(src.len()) {
+                for (dest, &value) in chunk.iter_mut().zip(src) {
+                    *dest = convert(value);
+                }
+            }
+        } else if self.extent == 1 && src.len() == out.len() / self.rows {
+            for (dest, &value) in out[self.offset..].iter_mut().step_by(self.rows).zip(src) {
+                *dest = convert(value);
+            }
+        } else {
+            let mut values = src.iter().cycle();
+            for column in out.chunks_exact_mut(self.rows) {
+                let stripe = &mut column[self.offset..self.offset + self.extent];
+                for (dest, &value) in stripe.iter_mut().zip(&mut values) {
+                    *dest = convert(value);
+                }
+            }
+        }
+    }
+
+    fn fill(
+        &self,
+        out: &mut RObject,
+        src: &RObject,
+        interner: &mut SymbolInterner,
+    ) -> Result<(), EvalError> {
+        use RObject::{Complex, Integer, Logical, Raw, Real, String};
+        let real = |x: i32| {
+            if x == NA_INTEGER {
+                f64::from_bits(NA_REAL_BITS)
+            } else {
+                f64::from(x)
+            }
+        };
+        // GNU promotes even NA and NaN real parts with a zero imaginary part.
+        let complex = |r| RComplex { r, i: 0.0 };
+        match (out, src) {
+            (Raw(d), Raw(s)) => self.write(d, s, |x| x),
+            (Logical(d), Raw(s)) => self.write(d, s, |x| i32::from(x != 0)),
+            (Integer(d), Raw(s)) => self.write(d, s, i32::from),
+            (Logical(d) | Integer(d), Logical(s) | Integer(s)) => self.write(d, s, |x| x),
+            (Real(d), Raw(s)) => self.write(d, s, f64::from),
+            (Real(d), Logical(s) | Integer(s)) => self.write(d, s, real),
+            (Real(d), Real(s)) => self.write(d, s, |x| x),
+            (Complex(d), Raw(s)) => self.write(d, s, |x| complex(f64::from(x))),
+            (Complex(d), Logical(s) | Integer(s)) => self.write(d, s, |x| complex(real(x))),
+            (Complex(d), Real(s)) => self.write(d, s, complex),
+            (Complex(d), Complex(s)) => self.write(d, s, |x| x),
+            // Copy string handles directly to preserve encodings and arbitrary bytes.
+            (String(d), String(s)) => self.write(d, s, |x| x),
+            (String(d), Raw(s)) => {
+                self.write(d, s, |x| interner.intern_string(&format!("{x:02x}")))
+            }
+            (String(d), Logical(s)) => self.write(d, s, |x| {
+                interner.intern_string(match x {
+                    NA_INTEGER => "\0NA",
+                    0 => "FALSE",
+                    _ => "TRUE",
+                })
+            }),
+            (String(d), Integer(s)) => self.write(d, s, |x| {
+                if x == NA_INTEGER {
+                    interner.intern_string("\0NA")
+                } else {
+                    interner.intern_string(&x.to_string())
+                }
+            }),
+            (String(d), Real(s)) => self.write(d, s, |x| {
+                if x.to_bits() == NA_REAL_BITS {
+                    interner.intern_string("\0NA")
+                } else {
+                    interner.intern_string(&r_core::print::format_real(x))
+                }
+            }),
+            (String(d), Complex(s)) => self.write(d, s, |z| {
+                if z.r.to_bits() == NA_REAL_BITS || z.i.to_bits() == NA_REAL_BITS {
+                    interner.intern_string("\0NA")
+                } else {
+                    interner.intern_string(&r_core::print::format_complex(z))
+                }
+            }),
+            _ => return Err(EvalError::TypeError("invalid matrix operand")),
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn bind_matrix(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -154,221 +260,40 @@ pub(super) fn bind_matrix(
     // A zero extent on one axis does not limit the other. Admit both
     // the axis map and the temporary cell storage before allocating.
     let axis_bytes = size_of::<(usize, usize)>() + size_of::<r_core::intern::InternedStr>();
-    let cell_bytes = size_of::<u8>()
-        + 2 * size_of::<i32>()
-        + size_of::<f64>()
-        + size_of::<r_core::object::RComplex>()
-        + size_of::<String>()
-        + size_of::<(ValueId, usize)>();
+    let cell_bytes = match rank {
+        1 => size_of::<u8>(),
+        2 | 3 => size_of::<i32>(),
+        4 => size_of::<f64>(),
+        5 => size_of::<RComplex>(),
+        6 => size_of::<r_core::intern::InternedStr>(),
+        // Include space for boxed scalar cells when promoting to a list.
+        _ => size_of::<ValueId>() + size_of::<RObject>(),
+    };
     heap.check_allocation(bound, axis_bytes)?;
     heap.check_allocation(total, cell_bytes)?;
     let limit = heap.limits.memory_cap_bytes.unwrap_or(1 << 30);
     if bound > limit / axis_bytes || total > (limit - bound * axis_bytes) / cell_bytes {
         return Err(EvalError::TypeError("allocation is too large").into());
     }
-    // The column map for cbind exactly — output column j reads operand k's
-    // local column m through the accumulated map.
-    let mut col_map: Vec<(usize, usize)> = Vec::new();
-    if op == CBIND {
-        for (k, (_, c)) in shapes.iter().enumerate() {
-            for m in 0..*c {
-                col_map.push((k, m));
-            }
-        }
+    let by_column = op == CBIND;
+    let mut bind_map = Vec::with_capacity(bound);
+    for (k, &(r, c)) in shapes.iter().enumerate() {
+        let extent = if by_column { c } else { r };
+        bind_map.extend((0..extent).map(|m| (k, m)));
     }
-    // rbind's mirrored arrangement exactly — output row i reads operand
-    // k's local row m through the accumulated map.
-    let mut row_map: Vec<(usize, usize)> = Vec::new();
-    if op != CBIND {
-        for (k, (r, _)) in shapes.iter().enumerate() {
-            for m in 0..*r {
-                row_map.push((k, m));
-            }
-        }
-    }
-    // Element extraction with recycling — column-major output arranged by
-    // orientation exactly as GNU's recycling fill. Every extraction keeps
-    // the source value in each atomic lane so the result mode can coerce
-    // exactly once after the result type has been decided.
-    let cell = |heap: &Heap,
-                operand: ValueId,
-                row: usize|
-     -> (i32, f64, r_core::object::RComplex, u8, String) {
-        let len = bind_operand_length(heap, operand);
-        let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
-        let nan_complex = r_core::object::RComplex {
-            r: f64::NAN,
-            i: f64::NAN,
-        };
-        if len == 0 {
-            // Zero-extent matrices never touch their elements — the total
-            // element count is zero — so this path is unreachable in exact
-            // GNU shape; the guard documents the invariant.
-            return (
-                r_core::object::NA_INTEGER,
-                na_real,
-                r_core::object::RComplex { r: na_real, i: 0.0 },
-                0,
-                "NA".to_string(),
-            );
-        }
-        let idx = row % len;
-        match heap.object(operand) {
-            Some(RObject::Integer(vals)) => {
-                let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
-                let missing = v == r_core::object::NA_INTEGER;
-                let r = if missing { na_real } else { v as f64 };
-                (
-                    v,
-                    r,
-                    // GNU's ComplexFromInteger/Logical: an NA source has
-                    // the NA payload in the real part and a zero imaginary
-                    // part; NA_TO_COMPLEX_NA is not defined in GNU's build.
-                    r_core::object::RComplex { r, i: 0.0 },
-                    v.max(0).min(u8::MAX as i32) as u8,
-                    if missing {
-                        "\0NA".to_string()
-                    } else {
-                        v.to_string()
-                    },
-                )
-            }
-            Some(RObject::Logical(vals)) => {
-                let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
-                let missing = v == r_core::object::NA_INTEGER;
-                let r = if missing { na_real } else { v as f64 };
-                (
-                    v,
-                    r,
-                    r_core::object::RComplex { r, i: 0.0 },
-                    v.max(0).min(u8::MAX as i32) as u8,
-                    if missing {
-                        "\0NA".to_string()
-                    } else if v != 0 {
-                        "TRUE".to_string()
-                    } else {
-                        "FALSE".to_string()
-                    },
-                )
-            }
-            Some(RObject::Real(vals)) => {
-                let v = vals.get(idx).copied().unwrap_or(f64::NAN);
-                let s = if v.to_bits() == r_core::object::NA_REAL_BITS {
-                    "\0NA".to_string()
-                } else {
-                    r_core::print::format_real(v)
-                };
-                (
-                    0,
-                    v,
-                    // GNU's ComplexFromReal preserves NaN in the real part
-                    // as NaN+0i and NA as NA+0i exactly.
-                    r_core::object::RComplex { r: v, i: 0.0 },
-                    if v.is_finite() { v as u8 } else { 0 },
-                    s,
-                )
-            }
-            Some(RObject::Complex(vals)) => {
-                let z = vals.get(idx).copied().unwrap_or(nan_complex);
-                let s = if z.r.to_bits() == r_core::object::NA_REAL_BITS
-                    || z.i.to_bits() == r_core::object::NA_REAL_BITS
-                {
-                    "\0NA".to_string()
-                } else {
-                    r_core::print::format_complex(z)
-                };
-                (0, z.r, z, 0, s)
-            }
-            Some(RObject::Raw(vals)) => {
-                let v = vals.get(idx).copied().unwrap_or(0);
-                (
-                    v as i32,
-                    v as f64,
-                    r_core::object::RComplex {
-                        r: v as f64,
-                        i: 0.0,
-                    },
-                    v,
-                    format!("{v:02x}"),
-                )
-            }
-            _ => (0, f64::NAN, nan_complex, 0, String::new()),
-        }
-    };
-    // Column-major positions: cbind column j is operand j recycled down the
-    // rows; rbind row i is operand i with elements running across columns.
-    let mut raws = Vec::with_capacity(total);
-    let mut logicals = Vec::with_capacity(total);
-    let mut ints = Vec::with_capacity(total);
-    let mut reals = Vec::with_capacity(total);
-    let mut complexes = Vec::with_capacity(total);
-    let mut texts = Vec::with_capacity(if rank == 6 { total } else { 0 });
-    let mut cell_refs: Vec<(ValueId, usize)> = Vec::with_capacity(total);
-    for flat in 0..total {
-        let row = flat % nrow;
-        let col = flat / nrow;
-        let (operand, element_row) = if op == CBIND {
-            let (k, local_col) = col_map
-                .get(col)
-                .copied()
-                .unwrap_or((col.min(operands.len().saturating_sub(1)), 0));
-            let (rows_i, _) = shapes.get(k).copied().unwrap_or((1, 1));
-            (operands[k], row + local_col * rows_i.max(1))
-        } else {
-            let (k, local_row) = row_map
-                .get(row)
-                .copied()
-                .unwrap_or((row.min(operands.len().saturating_sub(1)), 0));
-            let (rows_i, _) = shapes.get(k).copied().unwrap_or((1, 1));
-            // within the operand the column-major flat index reads local
-            // row plus the column stride exactly as the matrix layout
-            // arranges; cell's modulo recycles vectors correctly
-            (operands[k], local_row + col * rows_i.max(1))
-        };
-        if rank == 7 {
-            cell_refs.push((operand, element_row));
-            continue;
-        }
-        // As in GNU's xcopyStringWithRecycle, keep each original string
-        // entry. Decoding a bytes-marked cell can lose both the encoding
-        // and any octets that are not valid UTF-8.
-        if rank == 6
-            && let Some(RObject::String(values)) = heap.object(operand)
-        {
-            let index = element_row % values.len().max(1);
-            texts.push(
-                values
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| interner.intern_string("\0NA")),
-            );
-            continue;
-        }
-        let (iv, rv, zv, bv, tv) = cell(heap, operand, element_row);
-        if rank == 6 {
-            texts.push(interner.intern_string(&tv));
-            continue;
-        }
-        ints.push(iv);
-        reals.push(rv);
-        complexes.push(zv);
-        raws.push(bv);
-        // GNU's raw-to-logical coercion answers nonzero as TRUE; logical
-        // and integer sources already carry their exact NA/0/1 encoding in
-        // the integer lane.
-        logicals.push(if iv == r_core::object::NA_INTEGER {
-            r_core::object::NA_INTEGER
-        } else {
-            i32::from(iv != 0)
-        });
-    }
+    let roots = heap.eval.eval_roots.frame();
     let matrix = if rank == 7 {
-        // GNU's VECSXP bind lane: list operands contribute their cells
-        // directly while atomic operands are first coerced to lists of
-        // scalar cells. The extraction index is modulo the source length
-        // exactly as xcopy*WithRecycle arranges.
         let mut items = Vec::with_capacity(total);
-        for &(operand, element_row) in &cell_refs {
+        for flat in 0..total {
+            let row = flat % nrow;
+            let col = flat / nrow;
+            let (k, local) = bind_map[if by_column { col } else { row }];
+            let operand = operands[k];
+            let element_row = if by_column {
+                row + local * shapes[k].0
+            } else {
+                local + col * shapes[k].0
+            };
             let len = bind_operand_length(heap, operand).max(1);
             let idx = element_row % len;
             let item = match heap.object(operand) {
@@ -417,18 +342,39 @@ pub(super) fn bind_matrix(
         }
         heap.alloc(RObject::List(items))
     } else {
-        match rank {
-            6 => heap.alloc(RObject::String(texts)),
-            5 => heap.alloc(RObject::Complex(complexes)),
-            4 => heap.alloc(RObject::Real(reals)),
-            3 => heap.alloc(RObject::Integer(ints)),
-            2 => heap.alloc(RObject::Logical(logicals)),
-            1 => heap.alloc(RObject::Raw(raws)),
-            _ => heap.alloc(RObject::Logical(logicals)),
+        let mut output = match rank {
+            1 => RObject::Raw(vec![0; total]),
+            3 => RObject::Integer(vec![0; total]),
+            4 => RObject::Real(vec![0.0; total]),
+            5 => RObject::Complex(vec![RComplex { r: 0.0, i: 0.0 }; total]),
+            6 => RObject::String(vec![interner.intern_string(""); total]),
+            _ => RObject::Logical(vec![0; total]),
+        };
+        let mut offset = 0;
+        for (&operand, &(r, c)) in operands.iter().zip(&shapes) {
+            heap.check_numerical_limits()?;
+            let extent = if by_column { c } else { r };
+            if total > 0
+                && extent > 0
+                && let Some(src) = heap.object(operand)
+            {
+                BindBlock {
+                    by_column,
+                    rows: nrow,
+                    offset,
+                    extent,
+                }
+                .fill(&mut output, src, interner)?;
+            }
+            offset += extent;
         }
+        heap.alloc(output)
     };
+    // The result is fresh. Copying it to add each attribute duplicates the
+    // entire matrix, even when only the axis labels change.
+    roots.protect(matrix);
     let dim = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
-    let matrix = copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from)?;
+    arithmetic::install_attribute_in_place(heap, interner, matrix, "dim", dim);
     // GNU treats only rank-two objects as matrices. A one-dimensional
     // table contributes its first dimnames component as vector names.
     // Keep the interned entries throughout so NA and "NA" stay distinct.
@@ -454,7 +400,6 @@ pub(super) fn bind_matrix(
         matches!(heap.object(value),Some(RObject::String(entries)) if entries.len()==margin_extent)
             .then_some(value)
     });
-    let bind_map = if op == CBIND { &col_map } else { &row_map };
     let bind_axes: Vec<_> = operands
         .iter()
         .map(|&operand| axis_names(operand, 1 - margin_axis))
@@ -462,7 +407,7 @@ pub(super) fn bind_matrix(
     let empty = interner.intern_string("");
     let mut any_bind_names = false;
     let mut bind_names = Vec::with_capacity(bind_map.len());
-    for &(k, m) in bind_map {
+    for &(k, m) in &bind_map {
         let label = if is_matrix_operand[k] {
             bind_axes[k].and_then(|id| match heap.object(id) {
                 Some(RObject::String(entries)) => entries.get(m).copied(),
@@ -491,8 +436,7 @@ pub(super) fn bind_matrix(
             (tag_vec, margin_vec)
         };
         let dn = heap.alloc(RObject::List(vec![first, second]));
-        copy_with_attrib(heap, interner, matrix, "dimnames", dn).map_err(RSignal::from)
-    } else {
-        Ok(matrix)
+        arithmetic::install_attribute_in_place(heap, interner, matrix, "dimnames", dn);
     }
+    Ok(matrix)
 }

@@ -114,6 +114,14 @@ fn usemethod_dispatch_object(
     formals: ValueId,
     supplied: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
+    // With one actual every matching rule selects that same promise.
+    if let Some((cell, ValueId::NIL, _)) = pairlist_parts(heap, supplied) {
+        return if cell == ValueId::MISSING {
+            Ok(Some(cell))
+        } else {
+            force_if_promise(heap, interner, cell).map(Some)
+        };
+    }
     let mut supplied_cells = Vec::new();
     let mut cursor = supplied;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -227,9 +235,15 @@ pub fn usemethod_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let matched = {
+    let matched = if let Some((name, ValueId::NIL, ValueId::NIL)) = pairlist_parts(heap, args)
+        && matches!(heap.object(name), Some(RObject::String(_)))
+    {
+        // The common UseMethod("generic") form has no expressions to force.
+        [Some(name), None]
+    } else {
         let _matching = heap.enter_opaque_primitive();
-        eval_matched_args(heap, interner, args, caller_env, &["generic", "object"])?
+        let values = eval_matched_args(heap, interner, args, caller_env, &["generic", "object"])?;
+        [values[0], values[1]]
     };
     let generic = match matched[0] {
         Some(v) => string_operand(heap, interner, v).unwrap_or_default(),
@@ -289,36 +303,28 @@ pub fn usemethod_primitive(
     roots.protect(object);
     let selection = heap.enter_opaque_primitive();
     let classes = dispatch_classes(heap, interner, object)?;
-    let mut candidates: Vec<String> = classes.clone();
-    candidates.push("default".to_string());
+    let candidates = classes.iter().map(String::as_str).chain(["default"]);
     // UseMethod executes inside the generic's freshly created frame. Method
     // lookup nevertheless starts in the environment that invoked the
     // generic — the ContextFrame callenv — which is what makes a method
     // defined inside local({ ... }) visible exactly as GNU arranges. The
     // generic frame itself is only the fallback lexical chain.
-    let invocation_env = heap
-        .eval
-        .contexts
-        .iter()
-        .rev()
-        .find(|ctx| ctx.frame == caller_env)
-        .map(|ctx| ctx.callenv)
-        .unwrap_or(caller_env);
+    let invocation_env = generic_context.map_or(caller_env, |(_, callenv, _)| callenv);
     let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
-    let method_table = heap
-        .eval
-        .contexts
-        .iter()
-        .rev()
-        .find(|c| c.frame == caller_env)
-        .and_then(|ctx| heap.object(ctx.closure))
+    let method_table = generic_context
+        .and_then(|(closure, _, _)| heap.object(closure))
         .and_then(|obj| match obj {
             RObject::Closure { env, .. } => r_core::env::lookup(heap, *env, table_sym),
             _ => None,
         })
         .map(|(_, binding)| binding.value);
-    for (index, class) in candidates.iter().enumerate() {
-        let sym = interner.intern_symbol(&format!("{generic}.{class}"));
+    for (index, class) in candidates.enumerate() {
+        let method_name = format!("{generic}.{class}");
+        // Every binding, including a registered method, has an interned key.
+        // Check again on each dispatch so later definitions are immediately visible.
+        let Some(sym) = interner.find_symbol(&method_name) else {
+            continue;
+        };
         let mut found = lookup_method_function_in_chain(heap, interner, invocation_env, sym)?;
         if found.is_none()
             && let Some(genv) = heap.packages.global_env_id
@@ -339,7 +345,6 @@ pub fn usemethod_primitive(
             // GNU objects.c / tools::nonS3methods(): standalone package
             // functions whose names happen to contain a dot (e.g.
             // base::sort.list, stats::t.test) are never S3 methods (PR#18627).
-            let method_name = format!("{generic}.{class}");
             if is_package_non_s3_method(heap, interner, method, &method_name) {
                 continue;
             }

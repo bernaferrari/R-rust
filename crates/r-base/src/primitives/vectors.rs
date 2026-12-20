@@ -24,4 +24,4 @@ pub use unlist::{islistfactor_primitive, unlist_internal_primitive, unlist_primi
 pub(super) use constructors::{gl_builtin, list_builtin, vector_builtin};
 pub(super) use length::storage_length;
 pub(super) use seq::seq_colon;
-pub(super) use shape::{drop_builtin, head_builtin};
+pub(super) use shape::{drop_builtin, head_builtin, vector_end};

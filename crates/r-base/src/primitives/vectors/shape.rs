@@ -458,42 +458,98 @@ pub(in crate::primitives) fn head_builtin(
         });
         return call_primitive(heap, interner, SUBSET, sub_args, caller_env);
     }
+    slice_end(heap, interner, x, n, id == HEAD_FN)
+}
+
+/// Called inside the default methods, after S3 dispatch. Return NULL to
+/// let R handle arrays, objects, unusual counts and their diagnostics.
+pub(in crate::primitives) fn vector_end(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    // Do not materialize compact sequences to inspect their storage type.
+    let args = r_core::prim::raw_args(heap, args);
+    let &[input, count, side] = args.as_slice() else {
+        return Err(EvalError::TypeError("invalid vector slice").into());
+    };
+    let x = roots.protect(eval(heap, interner, input, caller_env)?);
+    let count = roots.protect(eval(heap, interner, count, caller_env)?);
+    let side = roots.protect(eval(heap, interner, side, caller_env)?);
+    let Some(slot) = heap.get(count) else {
+        return Ok(ValueId::NIL);
+    };
+    if slot.attrib != ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
+    let n = match &slot.body {
+        RObject::Integer(v) if v.len() == 1 && v[0] != r_core::object::NA_INTEGER => {
+            i64::from(v[0])
+        }
+        RObject::Real(v) if v.len() == 1 && v[0].fract() == 0.0 => v[0] as i64,
+        _ => return Ok(ValueId::NIL),
+    };
+    if !matches!(
+        heap.object(x),
+        Some(
+            RObject::Real(_)
+                | RObject::Integer(_)
+                | RObject::Logical(_)
+                | RObject::Raw(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::List(_)
+        )
+    ) || get_attrib(heap, interner, x, "dim").is_some()
+        || get_attrib(heap, interner, x, "class").is_some()
+        || get_attrib(heap, interner, x, "srcref").is_some()
+    {
+        return Ok(ValueId::NIL);
+    }
+    slice_end(heap, interner, x, n, logical_scalar(heap, side))
+}
+
+fn slice_end(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    n: i64,
+    head: bool,
+) -> EvalResult {
     let len = vector_length(heap, x).unwrap_or(0) as i64;
     let count = if n < 0 {
         (len + n).max(0)
     } else {
         n.min(len).max(0)
     } as usize;
-    let positions: Vec<usize> = if id == HEAD_FN {
-        (0..count).collect()
-    } else {
-        ((len as usize).saturating_sub(count)..(len as usize)).collect()
-    };
-    let names: Vec<String> = match get_attrib(heap, interner, x, "names") {
-        Some(idv) => string_vec(heap, interner, idv),
-        None => Vec::new(),
-    };
-    let out = match heap.object(x).cloned() {
-        Some(RObject::List(items)) => {
-            let picked: Vec<ValueId> = positions
-                .iter()
-                .filter_map(|i| items.get(*i).copied())
-                .collect();
-            heap.alloc(RObject::List(picked))
+    let start = if head { 0 } else { len as usize - count };
+    let range = start..start + count;
+    // Slice directly. Cloning the input here made even head(x, 1) linear
+    // in the size of x. Keep names as interned strings, including NA.
+    let roots = heap.eval.eval_roots.frame();
+    let result = match heap.object(x) {
+        Some(RObject::List(v)) => RObject::List(v[range.clone()].to_vec()),
+        Some(RObject::Raw(v)) => RObject::Raw(v[range.clone()].to_vec()),
+        Some(RObject::Logical(v)) => RObject::Logical(v[range.clone()].to_vec()),
+        Some(RObject::Integer(v)) => RObject::Integer(v[range.clone()].to_vec()),
+        Some(RObject::Real(v)) => RObject::Real(v[range.clone()].to_vec()),
+        Some(RObject::Complex(v)) => RObject::Complex(v[range.clone()].to_vec()),
+        Some(RObject::String(v)) => RObject::String(v[range.clone()].to_vec()),
+        _ => {
+            let x = materialize_operand(heap, x)?;
+            return extract_positions(heap, interner, x, &range.collect::<Vec<_>>());
         }
-        _ => extract_positions(heap, interner, x, &positions)?,
     };
-    if !names.is_empty() {
-        let sliced: Vec<_> = positions
-            .iter()
-            .filter_map(|i| names.get(*i))
-            .map(|s| interner.intern_string(s))
-            .collect();
-        if sliced.len() == positions.len() {
-            let names_obj = heap.alloc(RObject::String(sliced));
-            return copy_with_attrib(heap, interner, out, "names", names_obj)
-                .map_err(RSignal::from);
-        }
+    let out = roots.protect(heap.alloc(result));
+    if let Some(names) = get_attrib(heap, interner, x, "names")
+        && let Some(RObject::String(names)) = heap.object(names)
+        && !names.is_empty()
+        && let Some(slice) = names.get(range)
+    {
+        let names_obj = heap.alloc(RObject::String(slice.to_vec()));
+        arithmetic::install_attribute_in_place(heap, interner, out, "names", names_obj);
     }
     Ok(out)
 }

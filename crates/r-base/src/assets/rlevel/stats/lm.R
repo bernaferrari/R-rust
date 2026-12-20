@@ -15,9 +15,9 @@ predict.lm <-
     tt <- terms(object)
     if(!inherits(object, "lm"))
 	warning("calling predict.lm(<fake-lm-object>) ...")
-    type <- match.arg(type)
+    type <- if (missing(type)) "response" else match.arg(type)
     missRdef <- missing(rankdeficient)
-    rankdeficient <- match.arg(rankdeficient)
+    rankdeficient <- if (missRdef) "warnif" else match.arg(rankdeficient)
     noData <- (missing(newdata) || is.null(newdata))
     if(noData) {
 	mm <- X <- model.matrix(object)
@@ -100,7 +100,7 @@ predict.lm <-
         else if(rankdeficient == "non-estim" || (hasNonest && length(nonest)))
             attr(predictor, "non-estim") <- nonest
     }
-    interval <- match.arg(interval)
+    interval <- if (missing(interval)) "none" else match.arg(interval)
     if (interval == "prediction") {
         if (missing(newdata))
             warning("predictions on current data refer to _future_ responses\n")

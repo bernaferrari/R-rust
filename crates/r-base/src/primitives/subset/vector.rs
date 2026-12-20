@@ -630,9 +630,55 @@ pub fn subset_impl(
             .into_iter()
             .filter(|p| *p != usize::MAX - 1) // drop zero-index markers
             .collect(),
-        Selection::Excluding(excluded) => (0..source_length)
-            .filter(|i| !excluded.contains(i))
-            .collect(),
+        Selection::Excluding(mut excluded) => {
+            // Visit each retained run once, even with duplicate, unordered
+            // or out-of-bounds exclusions. Named vectors still need positions.
+            excluded.retain(|&i| i < source_length);
+            if !excluded.is_sorted() {
+                excluded.sort_unstable();
+            }
+            excluded.dedup();
+            let len = source_length - excluded.len();
+            let runs = excluded
+                .iter()
+                .copied()
+                .chain([source_length])
+                .scan(0, |start, end| {
+                    let range = *start..end;
+                    *start = end + 1;
+                    Some(range)
+                });
+            if let Some(slot) = heap.get(source)
+                && slot.attrib == ValueId::NIL
+            {
+                fn gather<T: Copy>(
+                    values: &[T],
+                    len: usize,
+                    runs: impl Iterator<Item = std::ops::Range<usize>>,
+                ) -> Vec<T> {
+                    let mut out = Vec::with_capacity(len);
+                    for run in runs {
+                        out.extend_from_slice(&values[run]);
+                    }
+                    out
+                }
+                match &slot.body {
+                    RObject::Real(values) => {
+                        heap.check_allocation(len, size_of::<f64>())?;
+                        return Ok(heap.alloc(RObject::Real(gather(values, len, runs))));
+                    }
+                    RObject::Integer(values) => {
+                        heap.check_allocation(len, size_of::<i32>())?;
+                        return Ok(heap.alloc(RObject::Integer(gather(values, len, runs))));
+                    }
+                    _ => {}
+                }
+            }
+            heap.check_allocation(len, size_of::<usize>())?;
+            let mut positions = Vec::with_capacity(len);
+            positions.extend(runs.flatten());
+            positions
+        }
     };
 
     let mut extracted =

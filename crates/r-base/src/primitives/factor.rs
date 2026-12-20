@@ -13,6 +13,63 @@ fn gnu_collate_cmp_text(heap: &Heap, left: &str, right: &str) -> std::cmp::Order
     gnu_collate_cmp_bytes(heap, left.as_bytes(), right.as_bytes())
 }
 
+/// Dense integer groups need only one slot per possible level. Limit the
+/// scratch space by both input length and a fixed cap for sparse keys.
+fn integer_factor(values: &[i32]) -> (Vec<i32>, Vec<i32>) {
+    use r_core::object::NA_INTEGER;
+    let (min, max) = values
+        .iter()
+        .copied()
+        .filter(|&x| x != NA_INTEGER)
+        .fold((i32::MAX, i32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    if min > max {
+        return (vec![NA_INTEGER; values.len()], Vec::new());
+    }
+    let width = (i64::from(max) - i64::from(min) + 1) as usize;
+    if width <= values.len().min(65536) {
+        let mut index = vec![0; width];
+        for &x in values {
+            if x != NA_INTEGER {
+                index[(x - min) as usize] = 1;
+            }
+        }
+        let mut levels = Vec::new();
+        for (i, code) in index.iter_mut().enumerate() {
+            if *code != 0 {
+                levels.push(min + i as i32);
+                *code = levels.len() as i32;
+            }
+        }
+        let codes = values
+            .iter()
+            .map(|&x| {
+                if x == NA_INTEGER {
+                    NA_INTEGER
+                } else {
+                    index[(x - min) as usize]
+                }
+            })
+            .collect();
+        return (codes, levels);
+    }
+    let mut levels: Vec<_> = values
+        .iter()
+        .copied()
+        .filter(|&value| value != r_core::object::NA_INTEGER)
+        .collect();
+    levels.sort_unstable();
+    levels.dedup();
+    let codes = values
+        .iter()
+        .map(|value| {
+            levels
+                .binary_search(value)
+                .map_or(r_core::object::NA_INTEGER, |index| index as i32 + 1)
+        })
+        .collect();
+    (codes, levels)
+}
+
 /// `factor(x)`: character input recodes to integer positions into the
 /// sorted unique levels — GNU's integer-codes-plus-labels object shape with
 /// class and levels attributes exactly.
@@ -63,21 +120,8 @@ pub fn factor_primitive(
         && slot.attrib == ValueId::NIL
         && let RObject::Integer(values) = &slot.body
     {
-        let mut levels: Vec<_> = values
-            .iter()
-            .copied()
-            .filter(|&value| value != r_core::object::NA_INTEGER)
-            .collect();
-        levels.sort_unstable();
-        levels.dedup();
-        let codes = values
-            .iter()
-            .map(|value| {
-                levels
-                    .binary_search(value)
-                    .map_or(r_core::object::NA_INTEGER, |index| index as i32 + 1)
-            })
-            .collect();
+        heap.check_allocation(values.len(), size_of::<i32>())?;
+        let (codes, levels) = integer_factor(values);
         let labels = levels
             .into_iter()
             .map(|value| interner.intern_string(&value.to_string()))

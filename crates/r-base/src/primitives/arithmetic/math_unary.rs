@@ -148,7 +148,6 @@ fn math_unary_inner(
     // complex plane — exp(z) = e^re·(cos im + i·sin im), log the
     // principal logarithm, sqrt the principal root.
     if let Some(RObject::Complex(vals)) = heap.object(input) {
-        let vals = vals.clone();
         let na = f64::from_bits(r_core::object::NA_REAL_BITS);
         let is_na = |z: &r_core::object::RComplex| {
             z.r.to_bits() == r_core::object::NA_REAL_BITS
@@ -214,6 +213,22 @@ fn math_unary_inner(
         return Err(RSignal::Error(EvalError::TypeError(
             "non-numeric argument to mathematical function",
         )));
+    }
+    if op == ABS {
+        match heap.object(input) {
+            Some(RObject::Real(values)) => {
+                heap.check_allocation(values.len(), size_of::<f64>())?;
+                let out = values.iter().map(|x| x.abs()).collect();
+                return Ok(heap.alloc(RObject::Real(out)));
+            }
+            Some(RObject::Integer(values) | RObject::Logical(values)) => {
+                heap.check_allocation(values.len(), size_of::<i32>())?;
+                // NA_INTEGER is i32::MIN, which wrapping_abs preserves.
+                let out = values.iter().map(|x| x.wrapping_abs()).collect();
+                return Ok(heap.alloc(RObject::Integer(out)));
+            }
+            _ => unreachable!(),
+        }
     }
     let values = reals_of_value(heap, input).map_err(RSignal::from)?;
     let out: Vec<f64> = values
@@ -282,26 +297,6 @@ fn math_unary_inner(
             _ => "abs",
         };
         signal_nans_produced(heap, interner, fname, args, caller_env)?;
-    }
-    // GNU type fidelity: abs of an integer vector stays integer; the
-    // transcendental functions always produce real.
-    if op == ABS
-        && matches!(
-            heap.object(input),
-            Some(RObject::Integer(_)) | Some(RObject::Logical(_))
-        )
-    {
-        let ints: Vec<i32> = out
-            .iter()
-            .map(|v| {
-                if v.is_nan() {
-                    r_core::object::NA_INTEGER
-                } else {
-                    *v as i32
-                }
-            })
-            .collect();
-        return Ok(heap.alloc(RObject::Integer(ints)));
     }
     Ok(heap.alloc(RObject::Real(out)))
 }

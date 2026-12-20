@@ -9,7 +9,7 @@ use super::super::strings::gnu_boolean_scalar;
 use super::super::{
     allnames, bits, bytecode, call_primitive, cholesky, coercion, conditions, connections,
     dataframe, environment, evaluation, packages, printing, registry, s4, sampling, serialization,
-    splice_internal_dots, strtrim, system,
+    splice_internal_dots, strtrim, system, vectors,
 };
 use super::internal_ops;
 use r_core::eval::{EvalError, EvalResult, eval};
@@ -322,6 +322,9 @@ pub(super) fn call(
                             return Ok(connections::text_connection_value(
                                 heap, interner, con, false,
                             )?);
+                        }
+                        Some(DirectInternal::VectorEnd) => {
+                            return vectors::vector_end(heap, interner, inner_args, caller_env);
                         }
                         Some(DirectInternal::FilterRows) => {
                             return dataframe::filter_rows(heap, interner, inner_args, caller_env);

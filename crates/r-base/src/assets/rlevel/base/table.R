@@ -59,6 +59,11 @@ table <- function (..., exclude = if (useNA=="no") c(NA, NaN),
     }
     if (!length(args))
 	stop("nothing to tabulate")
+    ## With default exclusions, plain integers use the same sorted levels
+    ## as factor(x). Avoid coercing every observation to character.
+    if (miss.exc && !doNA && length(args) == 1L &&
+        typeof(args[[1L]]) == "integer" && is.null(attributes(args[[1L]])))
+        args[[1L]] <- factor(args[[1L]])
     ## For one ordinary factor the codes already are one-based bins.
     ## tabulate ignores NA codes and retains every unused level.
     if (miss.exc && !doNA && length(args) == 1L &&
