@@ -383,32 +383,36 @@ so the timings include more than the underlying numerical routines.
 
 ## Native GNU R and OpenBLAS
 
-The native release build based on `29089fb7c` ran against GNU R 4.6.2 with
+The native release build based on `5816ae07a` ran against GNU R 4.6.2 with
 OpenBLAS 0.3.34 on an Apple M2 Max. All 83 cases passed the output checks
 in three runs. The comparison excludes startup, package installation and
 browser overhead. For each expression, divide its three-run median in R.rs
 by its three-run median in GNU R. A ratio below 1 means R.rs was faster.
 
-| Native suite | Previous build (`45d9ff666`) | Current build (`29089fb7c`) |
+| Native suite | Previous build (`29089fb7c`) | Current build (`5816ae07a`) |
 | --- | ---: | ---: |
-| Faster than GNU R | 26 | 44 |
-| Over 30% slower | 41 | 21 |
-| Median ratio | 1.23× | 0.98× |
-| Largest ratio | 2.68× | 1.73× |
-| Extra time across slower cases | 7.40 ms | 3.05 ms |
+| Faster than GNU R | 44 | 51 |
+| Over 30% slower | 21 | 6 |
+| Median ratio | 0.98× | 0.92× |
+| Largest ratio | 1.73× | 1.44× |
+| Extra time across slower cases | 3.05 ms | 1.50 ms |
 
-Counting each expression once, the current medians sum to 28.29 ms for R.rs
-and 59.88 ms for GNU R. R.rs saved 34.63 ms across the faster cases. A few
+Counting each expression once, the medians sum to 27.18 ms for R.rs and
+62.23 ms for GNU R. R.rs saved 36.55 ms across the faster cases. A few
 large wins heavily influence that sum. The median ratio gives each
 expression equal weight.
 
-The largest relative gap was a linear model with a factor and a numeric
-predictor. Computing symmetric eigenvalues added the most time per call
-(0.334 ms). Its ratio was 1.30005×, just above the cutoff. Counts use
+The largest relative gap was `as.numeric(determinant(S)$modulus)`.
+The largest time difference in GNU R's favor was 0.300 ms per call
+for `eigen(S, symmetric = TRUE, only.values = TRUE)$values`. Counts use
 the medians in the CSV before rounding ratios for display.
 
+Individual runs varied. R.rs won 50, 51 and 51 cases. The simple
+`lm(response ~ predictor)` benchmark ranged from 0.214 to 0.585 ms in
+R.rs. Its three-run median was 0.250 ms.
+
 The speed-optimized slim Wasm module built alongside this run measured
-8,733,765 bytes after Brotli compression. The browser timings above
+8,742,261 bytes after Brotli compression. The browser timings above
 are from the builds identified in their respective sections.
 
 The native run and slim build included a local change to the `is.object`,
@@ -416,35 +420,42 @@ The native run and slim build included a local change to the `is.object`,
 optimization commits.
 
 [Download all 83 native timings and individual runs](native-benchmarks.csv).
-The table includes the largest gap and selected comparisons. Ratios divide
+The first six rows show every case above 1.30×. Ratios divide
 the R.rs median by the GNU R median.
 
 | R expression | R.rs (ms) | GNU R (ms) | Ratio |
 | --- | ---: | ---: | ---: |
-| `coef(lm(response ~ group + predictor, data = df))` | 0.5292 | 0.3059 | 1.73× |
-| `coef(lm(response ~ predictor, weights = predictor + 2))` | 0.3534 | 0.2073 | 1.70× |
-| `coef(lm(response ~ log(predictor + 2)))` | 0.3011 | 0.1832 | 1.64× |
-| `tapply(predictor, groups, mean)` | 0.0841 | 0.0652 | 1.29× |
-| `unname(t.test(predictor)$statistic)` | 0.0296 | 0.0297 | 0.997× |
-| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.1063 | 0.0962 | 1.10× |
-| `apply(U, 2, mean)` | 0.1410 | 0.1334 | 1.06× |
-| `coef(lm(response ~ predictor))` | 0.2656 | 0.1733 | 1.53× |
-| `as.numeric(determinant(S)$modulus)` | 0.2942 | 0.1928 | 1.53× |
-| `crossprod(A)` | 0.2555 | 0.1923 | 1.33× |
-| `chol(S)` | 0.1905 | 0.1462 | 1.303× |
-| `eigen(S, symmetric = TRUE, only.values = TRUE)$values` | 1.4467 | 1.1128 | 1.30005× |
-| `A %*% B` | 0.3799 | 0.3474 | 1.09× |
-| `as.integer(cut(x[1:10000], breaks = 20))` | 0.1639 | 0.3090 | 0.53× |
-| `fitted(loess(response ~ predictor))` | 1.5612 | 2.5310 | 0.62× |
-| `rank(x)` | 1.9351 | 11.4909 | 0.17× |
+| `as.numeric(determinant(S)$modulus)` | 0.2845 | 0.1972 | 1.443× |
+| `fitted(loess(response ~ predictor, control = loess.control(statistics = 'none')))` | 0.5668 | 0.3985 | 1.422× |
+| `qr(U)$qr` | 0.1314 | 0.0978 | 1.344× |
+| `crossprod(A)` | 0.2661 | 0.1992 | 1.336× |
+| `solve(S, b)` | 0.4419 | 0.3309 | 1.335× |
+| `Mod(fft(x[1:8192]))` | 0.1282 | 0.0983 | 1.304× |
+| `eigen(S, symmetric = TRUE, only.values = TRUE)$values` | 1.4477 | 1.1480 | 1.261× |
+| `merge(records, lookup, by = 'key')$weight` | 0.0548 | 0.4712 | 0.116× |
+| `table(groups)` | 0.0199 | 0.0250 | 0.796× |
+| `read.csv(text = csv)$key` | 0.2520 | 0.2450 | 1.029× |
+| `lm.fit(X, response)$coefficients` | 0.0347 | 0.0363 | 0.956× |
+| `coef(lm(response ~ group + predictor, data = df))` | 0.3495 | 0.3366 | 1.038× |
+| `coef(lm(response ~ predictor, weights = predictor + 2))` | 0.2816 | 0.2504 | 1.125× |
+| `coef(lm(response ~ log(predictor + 2)))` | 0.2638 | 0.2133 | 1.237× |
+| `coef(lm(response ~ predictor))` | 0.2503 | 0.2066 | 1.212× |
+| `aperm(array(x, c(100, 50, 20)), c(3, 1, 2))` | 0.1865 | 0.3285 | 0.568× |
+| `cummin(x)` | 0.0817 | 0.1253 | 0.652× |
+| `chol(S)` | 0.1901 | 0.1489 | 1.277× |
+| `A %*% B` | 0.3940 | 0.3529 | 1.116× |
+| `rank(x)` | 2.0502 | 12.1242 | 0.169× |
 
-The collector skips slots it already knows are reachable from unchanged
-packages. The evaluator checks for user-defined S3 methods before using
-the built-in kernels for plain `mean()`, `head()` and `tail()` calls.
-Matrix factorization now updates several columns at once while retaining
-the arithmetic order within each result. The [regression cases](../crates/r-base/tests/fixtures/selection-and-arrays.R)
-cover dispatch, signed zeros, missing values, interval boundaries and
-matrix sizes that leave partial blocks.
+Numeric joins now index the right table once and compare numeric keys
+directly. The merge benchmark checks the weight column. Separate tests
+with duplicate keys found the same rows and multiplicities as GNU R,
+with some differences in the order of ties and unsorted results.
+
+Linear models use the same code to label the response and design
+matrix and assemble full-rank fits in Rust. QR and LU process several columns
+together while preserving the order of each sum. The [array tests](../crates/r-base/tests/fixtures/selection-and-arrays.R)
+cover missing values, signed zeros and partial blocks. The [CSV tests](../crates/r-base/tests/scan_read_table_quotes.rs)
+check quotes, empty fields, partial reads and changes of type late in a file.
 
 The native tests caught a `cut()` boundary difference. GNU R on arm64
 fuses the multiply and add in `seq.int()` interpolation. R.rs now matches
