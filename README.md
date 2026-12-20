@@ -30,13 +30,21 @@ Run a selection, recall a command or inspect a variable in the same R session. D
 
 [Build for Android](apps/workbench/README.md#build-for-android) · [Controls and shortcuts](apps/workbench/README.md#working-on-android) · [Browser workbench](apps/workbench/README.md#browser-workbench)
 
+## Why R on a phone?
+
+I don’t think JavaScript should be the only language an AI assistant can run on a phone. As local models improve, I want to ask “How does a car’s weight relate to fuel economy?” and get a [short R script](apps/workbench/examples/fuel-economy.R) I can check and rerun.
+
+R makes it easy to ask a follow-up. Does the relationship hold after accounting for horsepower? Change `mpg ~ wt` to `mpg ~ wt + hp`. In `mtcars`, the estimated drop per extra 1,000 lb goes from 5.34 to 3.88 mpg.
+
+**Pure Rust makes R easy to embed on Android.** The Kotlin app calls the runtime through UniFFI, so you can run that analysis offline today without a WebView or a separate R installation. Rust [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) handle the linear algebra. [Vello CPU](docs/loess-and-portable-graphics.md) renders PNG plots without a GPU.
+
 ## Rove and webR
 
-The [browser workbench](apps/workbench/README.md#browser-workbench) lets you switch from Rove’s default Rust runtime to [webR](https://docs.r-wasm.org/webr/latest/), which runs GNU R in WebAssembly and supports more packages.
+**Rove led on size and speed in our browser tests.** With Brotli compression, Rove slim’s Wasm core was **26% smaller** than the webR 0.6.1 core. Slim ran more than 5% faster on **53 of 57** [benchmarks](docs/performance.md#everyday-workloads) and full Rove did so on **52 of 57**. All remaining medians were within 5%.
 
-Rove’s slim Wasm module was **26% smaller** than webR 0.6.1 with the same Brotli settings. Sizes cover core modules only. Slim uses the [faster build setting](docs/performance.md#rove-and-webr-in-chromium). Timings are medians after warmup in Chromium on an Apple M2 Max.
+**webR has broader package support.** Rove includes standard R packages and supports some pure-R packages, but it can’t load native CRAN extensions. Choose **Use WebR for more packages** in the [browser workbench](apps/workbench/README.md#browser-workbench) to run GNU R in WebAssembly and [install packages built for webR](https://docs.r-wasm.org/webr/latest/packages.html), including `Matrix`.
 
-| Measure | Rove | Slim | webR |
+| Measure | Rove full | Rove slim | webR |
 | --- | ---: | ---: | ---: |
 | Wasm (MB) | 10.60 | 8.69 | 11.73 |
 | Vector (ms) | 0.45 | 0.45 | 0.49 |
@@ -45,9 +53,7 @@ Rove’s slim Wasm module was **26% smaller** than webR 0.6.1 with the same Brot
 | `crossprod` (ms) | 0.82 | 0.80 | 2.37 |
 | `solve` (ms) | 1.27 | 1.25 | 1.27 |
 
-Across [57 benchmarks](docs/performance.md#everyday-workloads), full Rove was more than 5% faster than webR in **52** cases and slim in **53**. The remaining medians were within 5%. Both builds led on all [seven linear fits](docs/performance.md#linear-models). [Download the timings](docs/webr-benchmarks.csv).
-
-Rove ships its [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) in Rust, so you don’t need a system BLAS or a Fortran compiler.
+Sizes cover the core Wasm modules with identical Brotli settings. Timings are medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both Rove builds led on all [seven linear fits](docs/performance.md#linear-models). [Download the timings](docs/webr-benchmarks.csv).
 
 [Run the benchmark](docs/performance.md#rove-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
 
