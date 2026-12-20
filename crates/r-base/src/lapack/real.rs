@@ -169,6 +169,36 @@ pub(crate) fn dlantr(
     value
 }
 
+// Reducing magnitudes in independent lanes shortens the comparison
+// chain. Only search for the first occurrence when a row swap is needed.
+// Like idamax, keep an initial NaN and ignore later NaNs.
+fn pivot_offset(column: &[f64]) -> usize {
+    let first = column[0].abs();
+    if first.is_nan() {
+        return 0;
+    }
+    let (blocks, tail) = column.as_chunks::<8>();
+    let mut maxima = [first; 8];
+    for block in blocks {
+        for (max, v) in maxima.iter_mut().zip(block) {
+            if v.abs() > *max {
+                *max = v.abs();
+            }
+        }
+    }
+    let best = maxima
+        .into_iter()
+        .chain(tail.iter().map(|v| v.abs()))
+        .fold(first, f64::max);
+    if best == first {
+        return 0;
+    }
+    column
+        .iter()
+        .position(|v| v.abs() == best)
+        .expect("maximum came from the column")
+}
+
 /// dgetrf in panels with the arithmetic order of unblocked LU — partial
 /// pivoting on the maximum magnitude at or below the diagonal, the pivot row
 /// interchanged across the full width, the sub-diagonal scaled, the trailing
@@ -189,23 +219,17 @@ pub(crate) fn dgetrf<E>(
     let k = m.min(n);
     let mut pivots = vec![0usize; k];
     let mut info = 0i32;
-    // Factor four columns at a time. Row swaps still span the entire
+    // Factor eight columns at a time. Row swaps still span the entire
     // matrix, so the deferred updates use the final permutation of L.
-    for start in (0..k).step_by(4) {
-        let end = (start + 4).min(k);
-        let limit = if end - start == 4 { end } else { n };
+    const PANEL: usize = 8;
+    for start in (0..k).step_by(PANEL) {
+        let end = (start + PANEL).min(k);
+        let limit = if end - start == PANEL { end } else { n };
         for j in start..end {
             check()?;
             // Pivot search exactly as idamax over the column tail.
-            let mut jp = j;
-            let mut best = a[idx(j, j, lda)].abs();
-            for i in (j + 1)..m {
-                let mag = a[idx(i, j, lda)].abs();
-                if mag > best {
-                    best = mag;
-                    jp = i;
-                }
-            }
+            let column = &a[j * lda + j..j * lda + m];
+            let jp = j + pivot_offset(column);
             pivots[j] = jp;
             if a[idx(jp, j, lda)] != 0.0 {
                 if jp != j {
@@ -242,26 +266,27 @@ pub(crate) fn dgetrf<E>(
             }
         }
         if limit < n {
-            // Solve the unit triangular panel and apply its four rank-one
+            // Solve the unit triangular panel and apply the rank-one
             // updates in pivot order, with one load/store per trailing entry.
             let (leading, trailing) = a.split_at_mut(end * lda);
-            let col = |j: usize| &leading[j * lda..j * lda + m];
-            let (l0, l1, l2, l3) = (col(start), col(start + 1), col(start + 2), col(start + 3));
+            let lower: [&[f64]; PANEL] = std::array::from_fn(|j| {
+                let base = (start + j) * lda;
+                &leading[base..base + m]
+            });
             for column in trailing.chunks_mut(lda).take(n - end) {
-                let u0 = column[start];
-                let u1 = column[start + 1] - l0[start + 1] * u0;
-                let u2 = column[start + 2] - l0[start + 2] * u0 - l1[start + 2] * u1;
-                let u3 = column[start + 3]
-                    - l0[start + 3] * u0
-                    - l1[start + 3] * u1
-                    - l2[start + 3] * u2;
-                column[start + 1..end].copy_from_slice(&[u1, u2, u3]);
-                let dst = &mut column[..m];
-                for i in end..m {
-                    dst[i] -= l0[i] * u0;
-                    dst[i] -= l1[i] * u1;
-                    dst[i] -= l2[i] * u2;
-                    dst[i] -= l3[i] * u3;
+                let mut upper = [0.; PANEL];
+                upper.copy_from_slice(&column[start..end]);
+                for j in 0..PANEL {
+                    let scale = upper[j];
+                    for i in j + 1..PANEL {
+                        upper[i] -= lower[j][start + i] * scale;
+                    }
+                }
+                column[start..end].copy_from_slice(&upper);
+                for (i, entry) in column[..m].iter_mut().enumerate().skip(end) {
+                    for j in 0..PANEL {
+                        *entry -= lower[j][i] * upper[j];
+                    }
                 }
             }
         }
@@ -1033,7 +1058,19 @@ pub(crate) fn dtrcon(
 
 #[cfg(test)]
 mod tests {
-    use super::dgetrf;
+    use super::{dgetrf, pivot_offset};
+
+    #[test]
+    fn pivot_selection_keeps_first_tie_and_ignores_later_nans() {
+        let mut column = [0.; 20];
+        column[2] = f64::NAN;
+        column[7] = -8.;
+        column[8] = 8.;
+        column[19] = 8.;
+        assert_eq!(pivot_offset(&column), 7);
+        column[0] = f64::NAN;
+        assert_eq!(pivot_offset(&column), 0);
+    }
 
     #[test]
     fn panel_lu_matches_scalar_elimination_with_row_swaps_and_padding() {
