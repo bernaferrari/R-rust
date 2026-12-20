@@ -23,7 +23,7 @@ inferring one.
 
 ## GNU R derivation chain
 
-R-rust is a source-anchored Rust transliteration and behavioral port of
+R.rs is a source-anchored Rust transliteration and behavioral port of
 selected GNU R runtime, evaluator, math, statistics, and graphics behavior. It
 is not a wrapper around an installed GNU R process. The repository does not
 document a specification-only clean-room process; it documents direct upstream

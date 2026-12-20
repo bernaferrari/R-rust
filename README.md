@@ -46,22 +46,24 @@ R makes it easy to ask a follow-up. Does the relationship hold after accounting 
 
 ## R.rs and webR
 
-**R.rs led on size and speed in our browser tests.** With Brotli compression, the slim R.rs module was **26% smaller** than the webR 0.6.1 core. Slim ran more than 5% faster on **53 of 57** [benchmarks](docs/performance.md#everyday-workloads) and the full build did so on **52 of 57**. All remaining medians were within 5%.
+**R.rs led on size and speed in our browser tests.** With Brotli compression, the slim R.rs module was **26% smaller** than the webR 0.6.1 core. Slim ran more than 5% faster on **55 of 57** [benchmarks](docs/performance.md#everyday-workloads) and the full build did so on **54 of 57**. All remaining medians were within 5%.
 
 **webR has broader package support.** R.rs includes standard R packages and supports some pure-R packages, but it can’t load native CRAN extensions. Choose **Use WebR for more packages** in the [browser workbench](apps/workbench/README.md#browser-workbench) to run GNU R in WebAssembly and [install packages built for webR](https://docs.r-wasm.org/webr/latest/packages.html), including `Matrix`.
 
 | Measure | R.rs full | R.rs slim | webR |
 | --- | ---: | ---: | ---: |
-| Wasm (MB) | 10.60 | 8.69 | 11.73 |
-| Vector (ms) | 0.45 | 0.45 | 0.49 |
-| `lm` (ms) | 0.88 | 0.84 | 1.24 |
-| `%*%` (ms) | 1.52 | 1.55 | 2.97 |
-| `crossprod` (ms) | 0.82 | 0.80 | 2.37 |
-| `solve` (ms) | 1.27 | 1.25 | 1.27 |
+| Wasm (MB) | 10.61 | 8.69 | 11.73 |
+| Vector (ms) | 0.43 | 0.41 | 0.45 |
+| `lm` (ms) | 0.86 | 0.82 | 1.20 |
+| `%*%` (ms) | 1.43 | 1.40 | 2.75 |
+| `crossprod` (ms) | 0.73 | 0.73 | 2.25 |
+| `solve` (ms) | 1.10 | 1.03 | 1.25 |
+| Eigenvalues (ms) | 3.00 | 2.90 | 3.20 |
+| `loess` (ms) | 6.10 | 6.00 | 8.10 |
 
-Sizes cover the core Wasm modules with identical Brotli settings. Timings are medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both R.rs builds led on all [seven linear fits](docs/performance.md#linear-models). [Download the timings](docs/webr-benchmarks.csv).
+Sizes cover the core Wasm modules with identical Brotli settings. Timings are three-run medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both R.rs builds led on all [seven linear fits](docs/performance.md#linear-models). In [additional tests](docs/performance.md#before-and-after), webR led on a short prediction and LOESS with statistics disabled.
 
-[Run the benchmark](docs/performance.md#rrs-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
+[Download CSV](docs/webr-benchmarks.csv) · [Run the benchmark](docs/performance.md#rrs-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
 
 ## Open a plot in the editor
 
