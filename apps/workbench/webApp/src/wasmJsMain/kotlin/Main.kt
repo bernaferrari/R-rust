@@ -20,7 +20,21 @@ import org.w3c.dom.HTMLTextAreaElement
 
 private fun postMessageWebROptions(): JsAny = js("({ channelType: 3 })")
 
-private fun rustRequest(operation: String, code: String): Promise<JsString> = js("globalThis.rportRust.request(operation, code)")
+private external interface WorkerReply : JsAny {
+    val value: JsString?
+    val error: JsString?
+}
+
+// Preserve the runtime's R diagnostic before a rejected promise becomes an opaque JsException.
+private fun workerRequest(operation: String, code: String): Promise<WorkerReply> =
+    js("globalThis.rportRust.request(operation, code).then(value => ({value}), e => ({error: String(e.message ?? e)}))")
+
+private suspend fun rustRequest(operation: String, code: String): String {
+    val reply = workerRequest(operation, code).await<WorkerReply>()
+    reply.error?.let { error(it.toString().removePrefix("Error: ")) }
+    return reply.value?.toString().orEmpty()
+}
+
 private fun rustCancel() { js("globalThis.rportRust.cancel()") }
 
 private class BrowserSessionBackend : RSessionBackend {
@@ -36,8 +50,8 @@ private class BrowserSessionBackend : RSessionBackend {
     )
 
     override suspend fun evaluate(code: String): EvaluationResult = if (useRust) {
-        try { EvaluationResult(output = rustRequest("eval", code).await<JsString>().toString()) }
-        catch (error: Throwable) { EvaluationResult(error = error.toString()) }
+        try { EvaluationResult(output = rustRequest("eval", code)) }
+        catch (error: Throwable) { EvaluationResult(error = error.message ?: error.toString()) }
     } else runR(
         "paste(capture.output(eval(parse(text = ${quoteR(code)}))), collapse = \"\\n\")"
     )
@@ -79,7 +93,7 @@ private class BrowserSessionBackend : RSessionBackend {
         webR.installPackages(names.joinToString(",")).await<JsAny>()
         EvaluationResult(output = "Installed: ${names.joinToString(", ")}")
     } catch (error: Throwable) {
-        EvaluationResult(error = error.toString())
+        EvaluationResult(error = error.message ?: error.toString())
     }
 
     override suspend fun loadPackage(name: String): EvaluationResult = runR(
@@ -107,8 +121,8 @@ private class BrowserSessionBackend : RSessionBackend {
     }
 
     override suspend fun renderPlot(code: String): EvaluationResult = if (useRust) {
-        try { EvaluationResult(plotSvg = rustRequest("plot", code).await<JsString>().toString()) }
-        catch (error: Throwable) { EvaluationResult(error = error.toString()) }
+        try { EvaluationResult(plotSvg = rustRequest("plot", code)) }
+        catch (error: Throwable) { EvaluationResult(error = error.message ?: error.toString()) }
     } else runR(
         "svg(filename = \"/tmp/rport-plot.svg\", width = 8, height = 6); ${code}; dev.off(); paste(readLines(\"/tmp/rport-plot.svg\"), collapse = \"\\n\")",
         asPlot = true,
@@ -122,11 +136,11 @@ private class BrowserSessionBackend : RSessionBackend {
         val value = evalString(expression)
         if (asPlot) EvaluationResult(plotSvg = value) else EvaluationResult(output = value)
     } catch (error: Throwable) {
-        EvaluationResult(error = error.toString())
+        EvaluationResult(error = error.message ?: error.toString())
     }
 
     private suspend fun evalString(expression: String): String {
-        if (useRust) return rustRequest("string", expression).await<JsString>().toString()
+        if (useRust) return rustRequest("string", expression)
         ensureInitialized()
         return webR.evalRString(expression).await<JsString>().toString()
     }
@@ -159,7 +173,14 @@ private fun escapeHtml(value: String): String = value
     .replace("\"", "&quot;")
     .replace("'", "&#39;")
 
-private fun readFileText(file: JsAny): Promise<JsString> = js("file.text()")
+internal fun tableImport(name: String, text: String): String {
+    val stem = name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_]"), "_").ifBlank { "data" }
+    val variable = if (stem.first().isLetter()) stem else "data_$stem"
+    val separator = if (name.endsWith(".tsv", ignoreCase = true)) "\t" else ","
+    return "`$variable` <- read.csv(text = ${quoteR(text)}, stringsAsFactors = FALSE, sep = ${quoteR(separator)})\n`$variable`"
+}
+
+private fun readFileText(file: org.w3c.files.File): Promise<JsString> = js("file.text()")
 
 private fun downloadText(name: String, content: String, mime: String) {
     js("""(() => { const blob = new Blob([content], {type: mime}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url); })()""")
@@ -197,6 +218,7 @@ fun main() {
     var activeDocumentId = documents.first().id
     var consoleHistory = window.localStorage.getItem("r-workbench-history")?.split('\u0001').orEmpty().toMutableList()
     var historyCursor = consoleHistory.size
+    var consoleDraft = ""
     var lastPlotSvg: String? = null
 
     val root = document.getElementById("root") ?: document.body
@@ -206,7 +228,9 @@ fun main() {
             <div class="brand"><strong>R Workbench</strong><span class="runtime">${backend.capabilities.runtimeLabel}</span></div>
             <div class="toolbar"><button id="new-document">New</button><button id="open-document">Open</button><button id="open-project">Open folder</button><button id="save-document">Save</button><button id="run" class="primary">Run</button><button id="stop" disabled>Stop</button></div>
           </header>
-          <section class="notice"><strong>${backend.capabilities.runtimeLabel}.</strong> Evaluation runs in a dedicated worker. <a href="?runtime=webr">Use WebR for broader package compatibility</a> · <a href="?">Use Rust</a>. Stopping Rust resets its in-memory session. Scripts, history, and project metadata persist in this browser.</section>
+          <section class="notice">Scripts and history stay in this browser.
+            ${if (backend.capabilities.canInstallPackages) """<a href="?">Switch to Rust</a>""" else """Stopping Rust resets the session. <a href="?runtime=webr">Use WebR for more packages</a>"""}
+          </section>
           <input id="file-input" type="file" accept=".R,.r,.Rmd,.txt,.csv,.tsv,.json" hidden>
           <input id="project-input" type="file" multiple hidden>
           <section class="workspace-grid">
@@ -280,6 +304,7 @@ fun main() {
         val existing = console.textContent.orEmpty()
         console.textContent = (if (existing.isBlank()) text else "$existing\n$text").takeLast(20000)
         console.scrollTop = console.scrollHeight.toDouble()
+        console.scrollLeft = 0.0
     }
     fun setBusy(busy: Boolean, message: String) {
         run.disabled = busy
@@ -384,10 +409,9 @@ fun main() {
         val file = fileInput.files?.item(0) ?: return@addEventListener
         scope.launch {
             val name = file.name
-            val text = readFileText(file as JsAny).await<JsString>().toString()
+            val text = readFileText(file).await<JsString>().toString()
             if (name.substringAfterLast('.', "").lowercase() in setOf("csv", "tsv")) {
-                val variable = name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_]"), "_").ifBlank { "data" }
-                runCode("$variable <- read.csv(text = ${quoteR(text)}, stringsAsFactors = FALSE, sep = ${quoteR(if (name.endsWith(".tsv", true)) "\\t" else ",")})\n$variable", "Importing $name…")
+                runCode(tableImport(name, text), "Importing $name…")
             } else {
                 syncActiveDocument()
                 val id = newDocumentId()
@@ -408,10 +432,9 @@ fun main() {
                 val file = files.item(index) ?: continue
                 val extension = file.name.substringAfterLast('.', "").lowercase()
                 if (extension !in setOf("r", "rmd", "txt", "csv", "tsv")) continue
-                val text = readFileText(file as JsAny).await<JsString>().toString()
+                val text = readFileText(file).await<JsString>().toString()
                 if (extension in setOf("csv", "tsv")) {
-                    val variable = file.name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_]"), "_").ifBlank { "data$opened" }
-                    runCode("$variable <- read.csv(text = ${quoteR(text)}, stringsAsFactors = FALSE, sep = ${quoteR(if (extension == "tsv") "\\t" else ",")})\n$variable", "Importing ${file.name}…")
+                    runCode(tableImport(file.name, text), "Importing ${file.name}…")
                 } else {
                     documents += BrowserDocument(newDocumentId(), file.name, text)
                 }
@@ -437,6 +460,7 @@ fun main() {
         if (value.isNotEmpty()) {
             consoleHistory = (consoleHistory + value).takeLast(100).toMutableList()
             historyCursor = consoleHistory.size
+            consoleDraft = ""
             window.localStorage.setItem("r-workbench-history", consoleHistory.joinToString("\u0001"))
             command.value = ""
             runCode(value, "Running console command…")
@@ -445,9 +469,20 @@ fun main() {
     document.getElementById("console-run")?.addEventListener("click", { submitConsoleCommand() })
     command.addEventListener("keydown", { event ->
         val key = (event as org.w3c.dom.events.KeyboardEvent).key
-        if (key == "Enter") submitConsoleCommand()
-        if (key == "ArrowUp" && historyCursor > 0) { historyCursor -= 1; command.value = consoleHistory[historyCursor] }
-        if (key == "ArrowDown" && historyCursor < consoleHistory.size - 1) { historyCursor += 1; command.value = consoleHistory[historyCursor] }
+        when {
+            key == "Enter" -> submitConsoleCommand()
+            key == "ArrowUp" && historyCursor > 0 -> {
+                event.preventDefault()
+                if (historyCursor == consoleHistory.size) consoleDraft = command.value
+                historyCursor -= 1
+                command.value = consoleHistory[historyCursor]
+            }
+            key == "ArrowDown" && historyCursor < consoleHistory.size -> {
+                event.preventDefault()
+                historyCursor += 1
+                command.value = consoleHistory.getOrElse(historyCursor) { consoleDraft }
+            }
+        }
     })
     document.getElementById("clear-console")?.addEventListener("click", { console.textContent = "" })
     document.getElementById("inspect")?.addEventListener("click", {
@@ -471,7 +506,7 @@ fun main() {
                 showPanel("plots")
             }
             if (result.error != null) appendConsole("Error: ${result.error}")
-            setBusy(false, "Ready")
+            setBusy(false, if (result.error == null) "Ready" else "Error")
         }
     })
     document.getElementById("download-plot")?.addEventListener("click", { lastPlotSvg?.let { downloadText("Rplot.svg", it, "image/svg+xml") } })

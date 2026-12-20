@@ -12,8 +12,11 @@ kotlin {
             commonWebpackConfig {
                 outputFileName = "r-workbench.js"
             }
+            // Panel navigation exercises the real DOM and browser focus.
+            testTask {
+                useKarma { useChromeHeadless() }
+            }
         }
-        nodejs()
         binaries.executable()
     }
 
@@ -92,7 +95,7 @@ tasks.register("checkWasmProductionBundleSize") {
 
 // Ship the Rust interpreter beside the Kotlin UI, with its own asset budget.
 val rustRuntimeResources = layout.buildDirectory.dir("generated/rustRuntimeResources")
-val buildRustRuntime by tasks.registering(Exec::class) {
+val buildRustRuntime = tasks.register<Exec>("buildRustRuntime") {
     val repository = rootProject.projectDir.parentFile.parentFile
     workingDir(repository)
     inputs.files(
