@@ -8,7 +8,8 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
     flush = FALSE, stringsAsFactors = FALSE, fileEncoding = "",
     encoding = "unknown", text, skipNul = FALSE)
 {
-    if (missing(file) && !missing(text)) {
+    from.text <- missing(file) && !missing(text)
+    if (from.text) {
         file <- textConnection(text, encoding = "UTF-8")
         encoding <- "UTF-8"
         on.exit(close(file))
@@ -97,6 +98,12 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
         col.names <- make.names(col.names, unique = TRUE)
     if (rlabp)
         col.names <- c("row.names", col.names)
+    ## Only an in-memory source can be retried without moving an external
+    ## connection. Keep header inference, name repair and row names in R.
+    data <- NULL
+    if (from.text && nlines && plain.csv && !rlabp && missing(colClasses) &&
+        missing(na.strings) && missing(nrows) && missing(skip) && identical(dec, "."))
+        data <- .Internal(rportDecimalRecords(text, col.names, header))
     if (missing(colClasses)) {
         colClasses <- rep_len(NA, cols)
         what <- rep.int(list(""), cols)
@@ -127,13 +134,15 @@ read.table <- function (file, header = FALSE, sep = "", quote = "\"'", dec = "."
         what[colClasses %in% "NULL"] <- list(NULL)
         keep <- !vapply(what, is.null, NA)
     }
-    if (length(lines)) pushBack(lines, file)
-    data <- scan(file = file, what = what, sep = sep, quote = quote,
-        dec = dec, nmax = nrows, skip = 0, na.strings = na.strings,
-        quiet = TRUE, fill = fill, strip.white = strip.white,
-        blank.lines.skip = blank.lines.skip, multi.line = FALSE,
-        comment.char = comment.char, allowEscapes = allowEscapes,
-        flush = flush, encoding = encoding, skipNul = skipNul)
+    if (is.null(data)) {
+        if (length(lines)) pushBack(lines, file)
+        data <- scan(file = file, what = what, sep = sep, quote = quote,
+            dec = dec, nmax = nrows, skip = 0, na.strings = na.strings,
+            quiet = TRUE, fill = fill, strip.white = strip.white,
+            blank.lines.skip = blank.lines.skip, multi.line = FALSE,
+            comment.char = comment.char, allowEscapes = allowEscapes,
+            flush = flush, encoding = encoding, skipNul = skipNul)
+    } else known <- keep
     nlines <- length(data[[which.max(keep)]])
     if (cols != length(data)) {
         warning("cols = ", cols, " != length(data) = ", length(data),

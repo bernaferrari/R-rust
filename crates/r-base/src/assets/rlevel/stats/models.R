@@ -35,17 +35,16 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
     if (!is.null(data) && !is.environment(data) && !is.data.frame(data))
         data <- as.data.frame(data, optional = TRUE)
 
+    ## The additive parser checks the two-sided tilde call and attaches
+    ## the complete terms attributes to a fresh copy in one pass.
+    if (!simplify && missing(keep.order) && missing(specials) &&
+        identical(class(x), "formula")) {
+        ans <- .Internal(rportAdditiveTerms(x))
+        if (!is.null(ans)) return(ans)
+    }
     if (!is.call(x) || !identical(x[[1L]], as.name("~")) ||
         (length(x) != 2L && length(x) != 3L))
         stop("argument is not a valid model")
-
-    if (!simplify && missing(keep.order) && missing(specials) && length(x) == 3L) {
-        attrs <- .Internal(rportAdditiveTerms(x))
-        if (!is.null(attrs)) {
-            attributes(x) <- attrs
-            return(x)
-        }
-    }
     sym_tilde <- as.name("~")
     sym_plus <- as.name("+")
     sym_minus <- as.name("-")

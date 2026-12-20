@@ -804,6 +804,13 @@ data.matrix <- function(frame, rownames.force = NA)
     function(x, i, j, drop = if(missing(i)) TRUE else length(cols) == 1)
 {
     mdrop <- missing(drop)
+    ## Row-only calls with a literal drop=FALSE need neither column
+    ## selection nor argument-name repair. Check names before forcing i.
+    if (!mdrop && missing(j) && !missing(i) && identical(substitute(drop), FALSE) &&
+        identical(names(sys.call()), c("", "", "", "", "drop"))) {
+        selected <- .Internal(rportFilterRows(x, i))
+        if (!is.null(selected)) return(selected)
+    }
     Narg <- nargs() - !mdrop  # number of arg from x,i,j that were specified
     has.j <- !missing(j)
     if(!all(names(sys.call()) %in% c("", "drop"))
@@ -873,7 +880,7 @@ data.matrix <- function(frame, rownames.force = NA)
     ## rewritten for R 2.5.0 to avoid duplicating x.
     xx <- x
     cols <- names(xx)  # needed for computation of 'drop' arg
-    if (!has.j && ((mdrop && length(cols) > 1L) || (!mdrop && identical(substitute(drop), FALSE)))) {
+    if (!has.j && mdrop && length(cols) > 1L) {
         selected <- .Internal(rportFilterRows(xx, i))
         if (!is.null(selected)) return(selected)
     }

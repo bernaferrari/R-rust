@@ -268,18 +268,8 @@ fn build_design(
         labels.push(names[j]);
         assign.push((j + 1 - response) as i32);
     }
-    let Some(row_names) = get_attrib(heap, interner, frame, "row.names") else {
+    let Some(rows) = row_labels(heap, interner, frame, n) else {
         return Ok(ValueId::NIL);
-    };
-    let rows = match heap.object(row_names) {
-        Some(RObject::String(_)) => row_names,
-        Some(RObject::Integer(ids)) if ids.first() != Some(&r_core::object::NA_INTEGER) => heap
-            .alloc(RObject::String(
-                ids.iter().map(|&i| interner.intern_integer(i)).collect(),
-            )),
-        _ => heap.alloc(RObject::String(
-            (1..=n).map(|i| interner.intern_integer(i as i32)).collect(),
-        )),
     };
     let labels = heap.alloc(RObject::String(labels));
     let dims = heap.alloc(RObject::Integer(vec![n as i32, width as i32]));
@@ -299,4 +289,59 @@ fn build_design(
         RObject::Real(values),
         &attrs,
     ))
+}
+
+// Convert automatic row names directly to character labels. Both the
+// response and the design use this exact order, including after subset.
+fn row_labels(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    frame: ValueId,
+    n: usize,
+) -> Option<ValueId> {
+    let rows = get_attrib(heap, interner, frame, "row.names")?;
+    match heap.object(rows)? {
+        RObject::String(v) if v.len() == n => Some(rows),
+        RObject::Integer(ids) if matches!(ids.as_slice(), [r_core::object::NA_INTEGER, count] if count.unsigned_abs() as usize == n) => {
+            Some(heap.alloc(RObject::String(
+                (1..=n).map(|i| interner.intern_integer(i as i32)).collect(),
+            )))
+        }
+        RObject::Integer(ids) if ids.len() == n && ids.iter().all(|&i| i > 0) => Some(heap.alloc(
+            RObject::String(ids.iter().map(|&i| interner.intern_integer(i)).collect()),
+        )),
+        _ => None,
+    }
+}
+
+// Called after data[[1L]] has dispatched. Leave classed responses, matrix
+// dimnames, conversion warnings and nonstandard row labels to model.response.
+pub(in crate::primitives) fn numeric_response(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let values = r_core::prim::eval_args_rooted(heap, interner, args, caller, 2, &roots)?;
+    let (frame, y) = (values[0], values[1]);
+    let Some(slot) = heap.get(y) else {
+        return Ok(ValueId::NIL);
+    };
+    if slot.flags.s4 || slot.attrib != ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
+    let RObject::Real(v) = &slot.body else {
+        return Ok(ValueId::NIL);
+    };
+    let n = v.len();
+    if n == 0 || n > i32::MAX as usize {
+        return Ok(ValueId::NIL);
+    }
+    heap.check_allocation(n, size_of::<f64>() + size_of::<InternedStr>())?;
+    let body = RObject::Real(v.clone());
+    let Some(rows) = row_labels(heap, interner, frame, n) else {
+        return Ok(ValueId::NIL);
+    };
+    Ok(with_attributes(heap, interner, body, &[("names", rows)]))
 }

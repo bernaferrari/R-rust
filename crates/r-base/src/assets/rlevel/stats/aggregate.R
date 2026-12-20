@@ -92,9 +92,14 @@ aggregate.data.frame <- function(x, by, FUN, ..., simplify = TRUE, drop = TRUE)
         stop("arguments must have same length")
 
     y <- as.data.frame(by, stringsAsFactors = FALSE)
+    ## Plain, complete numeric columns need no row filtering. Classed
+    ## columns must still get their subsetting methods even for all TRUE.
     keep <- complete.cases(by)
-    y <- y[keep, , drop = FALSE]
-    x <- x[keep, , drop = FALSE]
+    complete <- all(keep) && .Internal(rportNumericFrame(y)) && .Internal(rportNumericFrame(x))
+    if (!complete) {
+        y <- y[keep, , drop = FALSE]
+        x <- x[keep, , drop = FALSE]
+    }
     nrx <- NROW(x)
 
     ## Generate a group identifier vector with integers and dots.
@@ -108,8 +113,8 @@ aggregate.data.frame <- function(x, by, FUN, ..., simplify = TRUE, drop = TRUE)
     }
     ## A single complete numeric key already has the desired sort order.
     ## Use integer codes for grouping without formatting padded labels.
-    single <- missing(drop) && ncol(y) == 1L && .Internal(rportNumericFrame(y)) &&
-        .Internal(rportNumericFrame(x))
+    single <- missing(drop) && ncol(y) == 1L && (complete ||
+        (.Internal(rportNumericFrame(y)) && .Internal(rportNumericFrame(x))))
     if (single) {
         ## Complete numeric values produce dense factor codes in key order.
         ## Reuse the same factor for every column instead of refactoring it.

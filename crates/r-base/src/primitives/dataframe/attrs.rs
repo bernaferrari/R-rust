@@ -114,12 +114,7 @@ pub(in crate::primitives) fn filter_rows(
         else {
             return Ok(ValueId::NIL);
         };
-        let Some(RObject::Closure { formals, body, env }) = heap.object(method) else {
-            return Ok(ValueId::NIL);
-        };
-        if heap.packages.default_methods.get(&sym) != Some(&[method, *formals, *body, *env])
-            || heap.eval.debugged.contains(&method)
-        {
+        if !dispatch::original_method(heap, sym, method) {
             return Ok(ValueId::NIL);
         }
     }

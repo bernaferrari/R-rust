@@ -5,7 +5,7 @@ use r_core::intern::InternedStr;
 
 mod design;
 mod fit;
-pub(super) use design::{additive_design, prediction_design};
+pub(super) use design::{additive_design, numeric_response, prediction_design};
 pub(super) use fit::lm_result;
 
 // Build attributes before publishing a fresh object. copy_with_attrib
@@ -187,10 +187,14 @@ pub(super) fn additive_terms(
         interner.intern_string("terms"),
         interner.intern_string("formula"),
     ]));
-    named_list(
+    let Some(body @ RObject::Language { .. }) = heap.object(x).cloned() else {
+        return Ok(ValueId::NIL);
+    };
+    Ok(with_attributes(
         heap,
         interner,
-        vec![
+        body,
+        &[
             ("variables", vars),
             ("factors", factors),
             ("term.labels", labels),
@@ -200,7 +204,7 @@ pub(super) fn additive_terms(
             ("class", class),
             (".Environment", env),
         ],
-    )
+    ))
 }
 
 // na.omit and na.exclude also subset classed columns when no rows are

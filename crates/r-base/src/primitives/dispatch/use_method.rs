@@ -251,11 +251,7 @@ fn default_kernel(
     args: ValueId,
     object: ValueId,
 ) -> Option<EvalResult> {
-    let guard = heap.packages.default_methods.get(&sym)?;
-    let RObject::Closure { formals, body, env } = heap.object(method)? else {
-        return None;
-    };
-    if *guard != [method, *formals, *body, *env] || heap.eval.debugged.contains(&method) {
+    if !super::original_method(heap, sym, method) {
         return None;
     }
     let (arg, rest, ValueId::NIL) = pairlist_parts(heap, args)? else {

@@ -295,6 +295,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     for (pkg, name) in [
         ("base", "mean.default"),
         ("base", "[.factor"),
+        ("utils", "type.convert.default"),
         ("utils", "head.default"),
         ("utils", "tail.default"),
     ] {

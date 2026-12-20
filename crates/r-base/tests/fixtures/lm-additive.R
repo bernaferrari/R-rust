@@ -91,3 +91,12 @@ for (res in list(lm.fit(design,response),lm.wfit(design,response,1:6))) {
               identical(names(res$qr),c("qr","qraux","pivot","tol","rank")),
               identical(class(res$qr),"qr"),identical(res$df.residual,4L))
 }
+
+# A complete numeric frame may skip filtering. Missing keys and classed
+# grouping columns must still be handled before the group summaries.
+data <- data.frame(v=c(2,6,1,3), k=c(2,1,2,1))
+stopifnot(identical(aggregate(v~k,data,mean)$v,c(4.5,1.5)))
+data$k[3] <- NA
+stopifnot(identical(aggregate(data["v"],data["k"],mean)$v,c(4.5,2)))
+data$k <- factor(data$k,levels=c(2,1))
+stopifnot(identical(aggregate(v~k,data,mean)$v,c(2,4.5)))
