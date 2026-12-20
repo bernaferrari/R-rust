@@ -4,7 +4,14 @@ use super::{Heap, SlotState, payload_estimate};
 use crate::{eval::EvalError, id::ValueId, object::RObject};
 
 const PAGE: usize = 512;
-type Page = Vec<SlotState>;
+// After a burst of allocations most slots on a page can be free for
+// thousands of collections. Keep one bit per slot in the page directory
+// (charged by size_of::<Page>), so a sweep need not read those slots.
+#[derive(Debug)]
+struct Page {
+    slots: Vec<SlotState>,
+    occupied: [u64; PAGE / 64],
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Slots {
@@ -18,32 +25,52 @@ impl Slots {
         self.len
     }
     pub(super) fn get(&self, i: usize) -> Option<&SlotState> {
-        self.pages.get(i / PAGE)?.get(i % PAGE)
+        self.pages.get(i / PAGE)?.slots.get(i % PAGE)
     }
     pub(super) fn get_mut(&mut self, i: usize) -> Option<&mut SlotState> {
-        self.pages.get_mut(i / PAGE)?.get_mut(i % PAGE)
+        self.pages.get_mut(i / PAGE)?.slots.get_mut(i % PAGE)
     }
     pub(super) fn iter(&self) -> impl Iterator<Item = &SlotState> {
-        self.pages.iter().flatten()
+        self.pages.iter().flat_map(|page| &page.slots)
     }
     pub(super) fn get_disjoint_mut(&mut self, [i, j]: [usize; 2]) -> Option<[&mut SlotState; 2]> {
         if i / PAGE == j / PAGE {
             self.pages
                 .get_mut(i / PAGE)?
+                .slots
                 .get_disjoint_mut([i % PAGE, j % PAGE])
                 .ok()
         } else {
             let [a, b] = self.pages.get_disjoint_mut([i / PAGE, j / PAGE]).ok()?;
-            Some([a.get_mut(i % PAGE)?, b.get_mut(j % PAGE)?])
+            Some([a.slots.get_mut(i % PAGE)?, b.slots.get_mut(j % PAGE)?])
         }
     }
+    pub(crate) fn occupied_block(&self, block: usize) -> u64 {
+        self.pages[block / (PAGE / 64)].occupied[block % (PAGE / 64)]
+    }
+
+    pub(crate) fn set_occupied(&mut self, index: usize, occupied: bool) {
+        let bits = &mut self.pages[index / PAGE].occupied[(index % PAGE) / 64];
+        let bit = 1 << (index % 64);
+        debug_assert_ne!(*bits & bit != 0, occupied);
+        if occupied {
+            *bits |= bit;
+        } else {
+            *bits &= !bit;
+        }
+    }
+
     pub(super) fn push(&mut self, slot: SlotState) {
         if self.len / PAGE == self.pages.len() {
             let page = Vec::with_capacity(PAGE);
             self.bytes += page.capacity() * size_of::<SlotState>();
-            self.pages.push(page);
+            self.pages.push(Page {
+                slots: page,
+                occupied: [0; PAGE / 64],
+            });
         }
-        self.pages[self.len / PAGE].push(slot);
+        self.pages[self.len / PAGE].slots.push(slot);
+        self.set_occupied(self.len, true);
         self.len += 1;
     }
 }
@@ -51,12 +78,12 @@ impl Slots {
 impl std::ops::Index<usize> for Slots {
     type Output = SlotState;
     fn index(&self, index: usize) -> &Self::Output {
-        &self.pages[index / PAGE][index % PAGE]
+        &self.pages[index / PAGE].slots[index % PAGE]
     }
 }
 impl std::ops::IndexMut<usize> for Slots {
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        &mut self.pages[index / PAGE][index % PAGE]
+        &mut self.pages[index / PAGE].slots[index % PAGE]
     }
 }
 

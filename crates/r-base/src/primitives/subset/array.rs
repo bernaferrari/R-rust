@@ -515,6 +515,17 @@ fn array_subset_nd(
         extract_elements(heap, interner, object, &positions).map_err(RSignal::from)?
     };
 
+    // Ordinary row and column slices already have their final vector
+    // storage. With no labels to carry, attaching dimensions and immediately
+    // removing them in DropDims would copy the payload several times.
+    if drop
+        && source_dimnames == ValueId::NIL
+        && selections.len() == 2
+        && selections.iter().any(|margin| margin.len() == 1)
+    {
+        return Ok(extracted);
+    }
+
     let dim_values: Vec<i32> = selections
         .iter()
         .map(|selection| selection.len() as i32)

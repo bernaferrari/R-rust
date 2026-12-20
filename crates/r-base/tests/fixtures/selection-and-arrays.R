@@ -130,3 +130,26 @@ stopifnot(identical(var(a), var(a,use="everything")),
 fit <- lm(b ~ a)
 nd <- data.frame(a=c(2,6,8))
 stopifnot(identical(predict(fit,nd),predict(fit,nd,type="response",interval="none",rankdeficient="warnif")))
+
+# Simple column slices drop singleton dimensions, leaving named matrices
+# and other margins to the general path. FUN may inspect or modify a slice.
+m <- matrix(1:12, 4L)
+original <- m
+calls <- 0L
+inspect <- function(z, extra) {
+    calls <<- calls + 1L
+    stopifnot(is.null(dim(z)), identical(z, original[,calls]))
+    z[1L] <- extra
+    sum(z)
+}
+stopifnot(identical(apply(m,2,inspect,extra=0L),c(9L,21L,33L)),
+          identical(calls,3L), identical(m,original),
+          identical(apply(m,1L,sum),c(15L,18L,21L,24L)),
+          identical(apply(m,2L,mean,simplify=FALSE),list(2.5,6.5,10.5)),
+          identical(m[,2,drop=FALSE],matrix(5:8,4L)),
+          identical(m[2,,drop=FALSE],matrix(c(2L,6L,10L),1L)),
+          identical(m[FALSE,2],integer()),
+          identical(m[,NA_integer_],rep(NA_integer_,4L)))
+dimnames(m) <- list(letters[1:4],LETTERS[1:3])
+stopifnot(identical(m[,2],c(a=5L,b=6L,c=7L,d=8L)),
+          identical(apply(m,2,mean),c(A=2.5,B=6.5,C=10.5)))
