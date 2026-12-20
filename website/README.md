@@ -74,7 +74,7 @@ After setup, run `pnpm bench:webr` for the five core timings. Add `--models`
 for [six linear fits](../docs/performance.md#linear-models), `--extended` for
 more numerical routines, `--workloads` for [37 everyday operations](../docs/performance.md#everyday-workloads),
 or `--sizes` for Brotli sizes. The published comparison uses
-`CARGO_PROFILE_RELEASE_OPT_LEVEL=s pnpm build:runtime:slim`. The default
+`CARGO_PROFILE_RELEASE_OPT_LEVEL=2 pnpm build:runtime:slim`. The default
 slim build uses `z` to minimize size.
 
 ## Checks and production build

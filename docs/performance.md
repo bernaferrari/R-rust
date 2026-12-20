@@ -13,11 +13,11 @@ cd website
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium
 pnpm build:runtime
-CARGO_PROFILE_RELEASE_OPT_LEVEL=s pnpm build:runtime:slim
+CARGO_PROFILE_RELEASE_OPT_LEVEL=2 pnpm build:runtime:slim
 pnpm bench:webr --extended --models --workloads
 ```
 
-The one-command override builds slim with Rust’s `s` optimization level.
+The one-command override builds slim with Rust’s `2` optimization level.
 It trades some compressed size for speed. Plain `pnpm build:runtime:slim`
 still defaults to `z`. Neither command changes your local Cargo settings.
 
@@ -31,16 +31,16 @@ See the [build requirements](../website/README.md#checks-and-production-build).
 
 The [benchmark](../website/scripts/benchmark-webr.mjs) ran locally on an Apple
 M2 Max with Chromium 161.0.8219.4, Node 24.22.3 and the Rove runtime at
-`8ba66f0ff`. Each engine used a separate worker. All three loaded local
+`f1867dbef`. Each engine used a separate worker. All three loaded local
 assets, initialized their sessions and created the same inputs before timing.
 
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
-| `x * x + 2 * x + 1` | 0.45 | 0.41 | 0.44 |
-| `coef(lm(response ~ predictor))` | 0.98 | 1.12 | 1.30 |
-| `A %*% B` | 1.50 | 1.63 | 2.95 |
-| `crossprod(A)` | 0.83 | 0.88 | 2.40 |
-| `solve(S, b)` | 1.28 | 1.43 | 1.35 |
+| `x * x + 2 * x + 1` | 0.45 | 0.45 | 0.49 |
+| `coef(lm(response ~ predictor))` | 0.88 | 0.84 | 1.24 |
+| `A %*% B` | 1.52 | 1.55 | 2.97 |
+| `crossprod(A)` | 0.82 | 0.80 | 2.37 |
+| `solve(S, b)` | 1.27 | 1.25 | 1.27 |
 
 The vector has 100,000 doubles. The linear fit uses 1,000 observations
 and one predictor. Both matrices are 192 × 192 doubles. The solve uses
@@ -63,19 +63,19 @@ are a sanity check. See [conformance](conformance.md) for numerical tests.
 
 Run `pnpm bench:webr --models` for the first six `coef(lm(...))` calls
 on 1,000 observations. Add `--workloads` for the row subset. Times are
-milliseconds per fit. The earlier results are from `4ba12fd06` with slim
+milliseconds per fit. The earlier results are from `8ba66f0ff` with slim
 at `s`. The data frame and factor are created before timing. Each call
 constructs a fresh model.
 
 | Predictors or options | Previous full | Full | Previous slim | Slim | webR |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| One numeric predictor | 1.04 | 0.98 | 1.22 | 1.12 | 1.30 |
-| Same predictor from a data frame | 0.88 | 0.82 | 1.06 | 0.98 | 1.22 |
-| Three numeric predictors | 0.90 | 0.88 | 1.08 | 0.98 | 1.52 |
-| Factor and numeric predictor | 1.43 | 1.40 | 1.67 | 1.63 | 1.97 |
-| Log-transformed predictor | 0.93 | 0.88 | 1.10 | 1.00 | 1.23 |
-| One predictor with weights | 1.00 | 1.00 | 1.18 | 1.15 | 1.33 |
-| Subset where predictor > 0 | 2.10 | 1.10 | 2.60 | 1.25 | 1.50 |
+| One numeric predictor | 0.98 | 0.88 | 1.12 | 0.84 | 1.24 |
+| Same predictor from a data frame | 0.82 | 0.68 | 0.98 | 0.68 | 1.06 |
+| Three numeric predictors | 0.88 | 0.74 | 0.98 | 0.70 | 1.38 |
+| Factor and numeric predictor | 1.40 | 1.23 | 1.63 | 1.17 | 1.83 |
+| Log-transformed predictor | 0.88 | 0.75 | 1.00 | 0.75 | 1.13 |
+| One predictor with weights | 1.00 | 0.88 | 1.15 | 0.83 | 1.23 |
+| Subset where predictor > 0 | 1.10 | 1.05 | 1.25 | 1.00 | 1.30 |
 
 Rove now builds additive terms, numeric columns and ordinary treatment
 contrasts in Rust. R still evaluates transformations and custom methods on each
@@ -92,16 +92,16 @@ build at `1f973026c`. The other three use the same versions as the [core timings
 
 | Operation | Previous full | Full | Slim | webR |
 | --- | ---: | ---: | ---: | ---: |
-| `unique(x)` | 1664.00 | 1.40 | 1.50 | 3.00 |
-| `order(x)` | 45.20 | 2.27 | 2.67 | 2.70 |
-| `sort(x)` | 45.33 | 2.70 | 3.17 | 3.87 |
-| `quantile(x)` | 45.90 | 2.53 | 2.73 | 2.70 |
-| `lm.fit(X, response)` coefficients | 0.38 | 0.22 | 0.26 | 0.24 |
-| `qr(U)` factors | 3.50 | 0.47 | 0.50 | 0.57 |
-| `dist(U)` | 96.10 | 5.80 | 6.40 | 18.70 |
-| `solve(S, b, tol = 0)` | 1.77 | 1.10 | 1.23 | 1.20 |
-| Symmetric eigenvalues of `S` | 62.10 | 3.60 | 4.00 | 3.50 |
-| `loess(response ~ predictor)` fitted values | 648.90 | 9.10 | 9.60 | 8.80 |
+| `unique(x)` | 1664.00 | 1.20 | 1.20 | 2.80 |
+| `order(x)` | 45.20 | 2.17 | 2.17 | 2.60 |
+| `sort(x)` | 45.33 | 2.57 | 2.53 | 3.73 |
+| `quantile(x)` | 45.90 | 2.40 | 2.40 | 2.60 |
+| `lm.fit(X, response)` coefficients | 0.38 | 0.18 | 0.20 | 0.22 |
+| `qr(U)` factors | 3.50 | 0.40 | 0.40 | 0.50 |
+| `dist(U)` | 96.10 | 5.60 | 5.70 | 18.80 |
+| `solve(S, b, tol = 0)` | 1.77 | 1.05 | 1.05 | 1.13 |
+| Symmetric eigenvalues of `S` | 62.10 | 3.40 | 3.40 | 3.30 |
+| `loess(response ~ predictor)` fitted values | 648.90 | 8.70 | 8.50 | 8.30 |
 
 The vector contains 100,000 values with repeated keys. `unique()` now uses a
 position index that also serves `match()`, `duplicated()` and integer
@@ -125,15 +125,47 @@ spot. This threshold is descriptive. No significance test was performed.
 
 | Across 57 operations | Faster than webR | Within 5% | Slower than webR |
 | --- | ---: | ---: | ---: |
-| Full | 43 | 7 | 7 |
-| Slim (`s`) | 33 | 6 | 18 |
+| Full | 52 | 5 | 0 |
+| Slim (`2`) | 53 | 4 | 0 |
 
-In the [previous run at `4ba12fd06`](https://github.com/bernaferrari/R-rust/blob/e99279f4998803c8412fde3c1020820d39b237f9/docs/webr-benchmarks.csv),
-full Rove trailed by more than 5% on 28 operations. Of those, **17** now
-lead by more than 5%, **4** are within 5% and **7** still trail.
-The largest gap was fixed string splitting at 0.70 ms versus 0.40 ms.
-The other six gaps were 0.10 ms or less per call. Each comparison uses the
-new webR timings. Small gaps can change direction between runs.
+These counts use the three-run medians. Results can cross the 5% threshold
+in individual runs. For example, in a separate check with 60 `lm.fit()`
+calls per batch, slim took 0.14, 0.12 and 0.12 ms per call. The corresponding
+webR times were 0.13, 0.13 and 0.12 ms. With eight binomial fits per batch,
+the three-run medians were 3.56 ms for full Rove, 3.44 ms for slim and
+3.47 ms for webR. These longer batches are outside the 57-case table.
+
+The [previous comparison](https://github.com/bernaferrari/R-rust/blob/19a7815a026a85144b042a0bef058fe562c3584a/docs/webr-benchmarks.csv)
+found seven operations more than 5% slower in full Rove. Both builds now
+lead by more than 5% on all seven in the main suite. Times are in
+milliseconds per call.
+
+| Operation | Previous full | Full | Slim | webR |
+| --- | ---: | ---: | ---: | ---: |
+| `median(numbers)` | 0.40 | 0.22 | 0.22 | 0.33 |
+| `tapply(predictor, groups, mean)` | 0.75 | 0.65 | 0.65 | 0.70 |
+| `records[records$key < 5, ]$value` | 0.30 | 0.15 | 0.15 | 0.25 |
+| `read.csv(text = csv)$key` | 1.60 | 1.30 | 1.20 | 1.40 |
+| `nchar(gsub('[0-9]+', 'X', text))` | 0.85 | 0.30 | 0.35 | 0.70 |
+| `lengths(strsplit(text, '_', fixed = TRUE))` | 0.70 | 0.20 | 0.20 | 0.40 |
+| `Mod(fft(x[1:8192]))` | 0.43 | 0.30 | 0.30 | 0.37 |
+
+Plain numeric medians go directly to partial sorting. Data frames with
+automatic row names and plain columns can share one set of row positions
+across columns. The QR solver borrows dense inputs until it needs a
+working copy. Binomial fits with every row contributing can build the
+weighted design and response in one pass. [Model tests](../crates/r-base/tests/glm_structure.rs)
+check zero weights and compare the fitted objects with a custom family.
+The FFT completes each radix-four stride in one loop with the same
+arithmetic order.
+
+Fixed ASCII splits reuse interned fields. When `lengths()` only needs the
+counts from a direct call to base `strsplit()`, Rove can count fields
+without materializing a list. The [allocation test](../crates/r-base/tests/regex_split_workspace.rs)
+also checks that user functions and expressions with side effects still run.
+Simple ASCII bracket expressions can skip capture processing in substitutions.
+Slim moved from optimization level `s` to `2`, so its timings include both
+code and compiler changes.
 
 These 37 additional tests use the same vector `x` and 1,000-row model inputs
 as the core tests. `numbers` takes the first 10,000 values of `x`. The data
@@ -151,18 +183,18 @@ empty levels, missing groups, quoted fields and mixed numeric formats.
 
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
-| `sum(x)` | 0.27 | 0.28 | 1.64 |
-| `mean(x)` | 0.30 | 0.31 | 4.39 |
-| `sd(x)` | 1.32 | 1.60 | 10.63 |
-| `median(numbers)` | 0.40 | 0.45 | 0.38 |
-| `cor(U)` | 2.57 | 2.43 | 10.33 |
-| `cumsum(x)` | 0.33 | 0.38 | 2.15 |
-| `sqrt(abs(x))` | 0.52 | 0.53 | 0.97 |
-| `log1p(abs(x))` | 1.20 | 1.20 | 1.32 |
-| `ifelse(numbers > 0, numbers, 0)` | 0.33 | 0.40 | 0.47 |
-| `numbers[numbers > 0]` | 0.12 | 0.14 | 0.16 |
-| `match(numbers, numbers)` | 0.30 | 0.35 | 0.55 |
-| `duplicated(numbers)` | 0.20 | 0.23 | 0.33 |
+| `sum(x)` | 0.27 | 0.26 | 1.63 |
+| `mean(x)` | 0.28 | 0.28 | 4.33 |
+| `sd(x)` | 1.27 | 1.16 | 10.54 |
+| `median(numbers)` | 0.22 | 0.22 | 0.33 |
+| `cor(U)` | 2.53 | 2.17 | 10.30 |
+| `cumsum(x)` | 0.32 | 0.32 | 2.17 |
+| `sqrt(abs(x))` | 0.52 | 0.55 | 0.95 |
+| `log1p(abs(x))` | 1.18 | 1.23 | 1.33 |
+| `ifelse(numbers > 0, numbers, 0)` | 0.37 | 0.33 | 0.43 |
+| `numbers[numbers > 0]` | 0.14 | 0.14 | 0.16 |
+| `match(numbers, numbers)` | 0.30 | 0.30 | 0.55 |
+| `duplicated(numbers)` | 0.23 | 0.20 | 0.30 |
 
 </details>
 
@@ -171,17 +203,17 @@ empty levels, missing groups, quoted fields and mixed numeric formats.
 
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
-| `table(groups)` | 0.30 | 0.40 | 0.33 |
-| `tapply(predictor, groups, mean)` | 0.75 | 0.85 | 0.70 |
-| `rowsum(predictor, key)` | 0.23 | 0.23 | 0.30 |
-| `records[records$key < 5, ]$value` | 0.30 | 0.35 | 0.25 |
-| `aggregate(value ~ key, records, mean)$value` | 2.70 | 3.30 | 2.60 |
-| `merge(records, lookup, by = 'key')$weight` | 1.50 | 1.70 | 2.00 |
-| `read.csv(text = csv)$key` | 1.60 | 1.90 | 1.50 |
-| `grepl('^sample_1[0-9]_', text)` | 0.33 | 0.40 | 0.37 |
-| `nchar(gsub('[0-9]+', 'X', text))` | 0.85 | 1.00 | 0.75 |
-| `lengths(strsplit(text, '_', fixed = TRUE))` | 0.70 | 0.85 | 0.40 |
-| `as.integer(factor(text))` | 0.65 | 0.75 | 0.70 |
+| `table(groups)` | 0.27 | 0.27 | 0.30 |
+| `tapply(predictor, groups, mean)` | 0.65 | 0.65 | 0.70 |
+| `rowsum(predictor, key)` | 0.23 | 0.23 | 0.27 |
+| `records[records$key < 5, ]$value` | 0.15 | 0.15 | 0.25 |
+| `aggregate(value ~ key, records, mean)$value` | 2.20 | 2.20 | 2.50 |
+| `merge(records, lookup, by = 'key')$weight` | 1.40 | 1.40 | 2.00 |
+| `read.csv(text = csv)$key` | 1.30 | 1.20 | 1.40 |
+| `grepl('^sample_1[0-9]_', text)` | 0.23 | 0.23 | 0.37 |
+| `nchar(gsub('[0-9]+', 'X', text))` | 0.30 | 0.35 | 0.70 |
+| `lengths(strsplit(text, '_', fixed = TRUE))` | 0.20 | 0.20 | 0.40 |
+| `as.integer(factor(text))` | 0.60 | 0.60 | 0.65 |
 
 </details>
 
@@ -191,13 +223,13 @@ empty levels, missing groups, quoted fields and mixed numeric formats.
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
 | `baseLoop(predictor)` | 0.30 | 0.30 | 0.40 |
-| `vapply(abs(predictor), sqrt, 0.0)` | 0.40 | 0.45 | 0.45 |
-| `apply(U, 2, mean)` | 1.60 | 1.75 | 1.65 |
-| `colMeans(U)` | 0.18 | 0.22 | 0.38 |
-| `rowSums(U)` | 0.20 | 0.22 | 0.42 |
-| `chol(S)` | 1.00 | 1.15 | 1.15 |
-| `svd(U, nu = 0, nv = 0)$d` | 0.90 | 1.00 | 1.00 |
-| `Mod(fft(x[1:8192]))` | 0.43 | 0.43 | 0.40 |
+| `vapply(abs(predictor), sqrt, 0.0)` | 0.35 | 0.40 | 0.40 |
+| `apply(U, 2, mean)` | 1.40 | 1.10 | 1.50 |
+| `colMeans(U)` | 0.17 | 0.15 | 0.37 |
+| `rowSums(U)` | 0.17 | 0.17 | 0.42 |
+| `chol(S)` | 0.95 | 1.00 | 1.15 |
+| `svd(U, nu = 0, nv = 0)$d` | 0.80 | 0.80 | 0.90 |
+| `Mod(fft(x[1:8192]))` | 0.30 | 0.30 | 0.37 |
 
 </details>
 
@@ -206,12 +238,12 @@ empty levels, missing groups, quoted fields and mixed numeric formats.
 
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
-| `predict(model, newdata = recordsNew)` | 0.83 | 0.97 | 0.83 |
-| `coef(glm(flags ~ predictor, family = binomial()))` | 4.50 | 5.10 | 4.40 |
-| `coef(lm(response ~ predictor, subset = predictor > 0))` | 1.10 | 1.25 | 1.50 |
+| `predict(model, newdata = recordsNew)` | 0.77 | 0.73 | 0.77 |
+| `coef(glm(flags ~ predictor, family = binomial()))` | 4.00 | 3.90 | 4.20 |
+| `coef(lm(response ~ predictor, subset = predictor > 0))` | 1.05 | 1.00 | 1.30 |
 | `dnorm(numbers)` | 0.30 | 0.30 | 0.37 |
-| `pnorm(numbers)` | 0.33 | 0.37 | 0.43 |
-| `unname(t.test(predictor)$statistic)` | 0.45 | 0.50 | 0.60 |
+| `pnorm(numbers)` | 0.33 | 0.33 | 0.47 |
+| `unname(t.test(predictor)$statistic)` | 0.45 | 0.45 | 0.55 |
 
 </details>
 
@@ -242,13 +274,13 @@ their previous rounding and reduction order.
 
 | File | Raw bytes | Brotli bytes |
 | --- | ---: | ---: |
-| Rove full Wasm | 20,026,560 | 10,593,380 |
-| Rove slim Wasm | 17,594,054 | 8,578,726 |
+| Rove full Wasm | 20,078,471 | 10,599,057 |
+| Rove slim Wasm | 17,172,305 | 8,693,727 |
 | webR `R.wasm` | 18,653,928 | 11,733,949 |
 | webR `libRblas.so` | 384,530 | 55,226 |
 | webR `libRlapack.so` | 1,895,617 | 505,099 |
 
-The slim loader adds 22,036 bytes. Chromium fetched **8,600,762 bytes** for the
+The slim loader adds 22,036 bytes. Chromium fetched **8,715,763 bytes** for the
 compressed module and uncompressed loader in the slim smoke test.
 
 The README compares only the first three files using Brotli quality 11

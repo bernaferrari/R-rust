@@ -34,18 +34,18 @@ Run a selection, recall a command or inspect a variable in the same R session. D
 
 The [browser workbench](apps/workbench/README.md#browser-workbench) lets you switch from Rove’s default Rust runtime to [webR](https://docs.r-wasm.org/webr/latest/), which runs GNU R in WebAssembly and supports more packages.
 
-Rove’s slim Wasm module was **27% smaller** than webR 0.6.1 with the same Brotli settings. Sizes cover core modules only. Slim uses the [faster build setting](docs/performance.md#rove-and-webr-in-chromium). Timings are medians after warmup in Chromium on an Apple M2 Max.
+Rove’s slim Wasm module was **26% smaller** than webR 0.6.1 with the same Brotli settings. Sizes cover core modules only. Slim uses the [faster build setting](docs/performance.md#rove-and-webr-in-chromium). Timings are medians after warmup in Chromium on an Apple M2 Max.
 
 | Measure | Rove | Slim | webR |
 | --- | ---: | ---: | ---: |
-| Wasm (MB) | 10.59 | 8.58 | 11.73 |
-| Vector (ms) | 0.45 | 0.41 | 0.44 |
-| `lm` (ms) | 0.98 | 1.12 | 1.30 |
-| `%*%` (ms) | 1.50 | 1.63 | 2.95 |
-| `crossprod` (ms) | 0.83 | 0.88 | 2.40 |
-| `solve` (ms) | 1.28 | 1.43 | 1.35 |
+| Wasm (MB) | 10.60 | 8.69 | 11.73 |
+| Vector (ms) | 0.45 | 0.45 | 0.49 |
+| `lm` (ms) | 0.88 | 0.84 | 1.24 |
+| `%*%` (ms) | 1.52 | 1.55 | 2.97 |
+| `crossprod` (ms) | 0.82 | 0.80 | 2.37 |
+| `solve` (ms) | 1.27 | 1.25 | 1.27 |
 
-Both builds ran all [seven linear fits](docs/performance.md#linear-models) faster than webR. Across [57 benchmarks](docs/performance.md#everyday-workloads), full Rove led by more than 5% in **43**, came within 5% in **7** and trailed by more than 5% in **7**. [Download the timings](docs/webr-benchmarks.csv).
+Across [57 benchmarks](docs/performance.md#everyday-workloads), full Rove was more than 5% faster than webR in **52** cases and slim in **53**. The remaining medians were within 5%. Both builds led on all [seven linear fits](docs/performance.md#linear-models). [Download the timings](docs/webr-benchmarks.csv).
 
 Rove ships its [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) in Rust, so you don’t need a system BLAS or a Fortran compiler.
 
