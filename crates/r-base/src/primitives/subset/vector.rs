@@ -238,6 +238,32 @@ pub fn subset_impl(
         return Ok(ValueId::NIL);
     }
 
+    // Equal lengths need neither recycling nor a position map. Classed
+    // or named vectors still go through attribute-aware extraction.
+    if let Some(RObject::Logical(mask)) = heap.object(index)
+        && let Some(RObject::Real(v)) = heap.object(source)
+        && mask.len() == v.len()
+        && heap
+            .get(source)
+            .is_some_and(|s| !s.flags.s4 && s.attrib == ValueId::NIL)
+        && heap.get(index).is_some_and(|s| s.attrib == ValueId::NIL)
+    {
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let values = super::compact_mask(
+            heap,
+            mask,
+            |flag| flag != 0,
+            |i, flag| {
+                if flag == r_core::object::NA_INTEGER {
+                    na
+                } else {
+                    v[i]
+                }
+            },
+        )?;
+        return Ok(heap.alloc(RObject::Real(values)));
+    }
+
     // A complete logical selection preserves the values and names.
     // Skip the position map and the second gather for a names vector.
     if let Some(RObject::Logical(mask)) = heap.object(index)

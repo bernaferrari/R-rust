@@ -232,3 +232,25 @@ for (alt in c("two.sided","less","greater")) {
     storage.mode(ref$null.value) <- "double"
     stopifnot(identical(both,ref))
 }
+
+# Exercise both sides of a compaction block boundary, including missing
+# flags, which disappear in which() but become missing values in a subset.
+mask <- rep(c(TRUE, NA, FALSE, TRUE), 33)
+v <- as.double(seq_along(mask))
+stopifnot(identical(which(mask), sort(c(seq.int(1L,132L,4L),seq.int(4L,132L,4L)))),
+          identical(v[mask], as.vector(rbind(seq(1,132,4),NA_real_,seq(4,132,4)))+0))
+zeros <- rep(c(0,-0,-0,0,-0), 4)
+for (op in list(cummin,cummax)) {
+    stopifnot(identical(1/op(zeros),1/zeros))
+    zeros[8] <- NaN
+    zeros[10] <- NA_real_
+    stopifnot(identical(which(is.nan(op(zeros))),8:9),all(is.na(op(zeros)[10:20])))
+    zeros <- rep(c(0,-0,-0,0,-0), 4)
+}
+
+g <- factor(c("b","a","b","a"), levels=c("a","b","c"))
+d <- data.frame(v=1:4, g=g)
+stopifnot(identical(d[2:4,]$g,g[2:4]),
+          identical(d[rep(FALSE,4),]$g,g[FALSE]),
+          identical(table(g),table(g,dnn="g")),
+          identical(names(dimnames(table(named=g))),"named"))

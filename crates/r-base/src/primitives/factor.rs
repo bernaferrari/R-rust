@@ -982,14 +982,19 @@ pub fn aperm_impl(
         }
         here
     });
+    // A cyclic permutation swaps two groups of contiguous axes. Treat
+    // each group as one dimension and transpose the resulting matrix.
+    let split = perm[0] - 1;
+    let rotation = perm.iter().copied().eq((split + 1..=n).chain(1..=split));
     macro_rules! permute {
         ($v:expr, $variant:ident) => {{
             let out = if $v.len() == total && perm.iter().copied().eq(1..=n) {
                 $v.clone()
-            } else if $v.len() == total && perm == [2, 1] && total > 0 {
+            } else if $v.len() == total && rotation && total > 0 {
+                let rows = strides[split];
                 let mut transposed = Vec::with_capacity(total);
-                for row in 0..dims[0] {
-                    transposed.extend($v[row..].iter().step_by(dims[0]).copied());
+                for row in 0..rows {
+                    transposed.extend($v[row..].iter().step_by(rows).copied());
                 }
                 transposed
             } else {

@@ -573,10 +573,23 @@ pub(in crate::primitives) fn cumsum_builtin(
         // output capacity check over a block of consecutive values.
         let (blocks, tail) = values.as_chunks::<8>();
         for block in blocks {
-            let next = block.map(|x| {
-                acc = combine(acc, x);
-                acc
-            });
+            // For extrema each pair can be reduced independently, halving
+            // the loop-carried dependency. Keep the rightmost equal value
+            // (including signed zero). The missing suffix is repaired below.
+            let mut next = [0.; 8];
+            if arithmetic {
+                next = block.map(|x| {
+                    acc = combine(acc, x);
+                    acc
+                });
+            } else {
+                for i in (0..8).step_by(2) {
+                    let pair = combine(block[i], block[i + 1]);
+                    next[i] = combine(acc, block[i]);
+                    acc = combine(acc, pair);
+                    next[i + 1] = acc;
+                }
+            }
             out.extend_from_slice(&next);
         }
         for &x in tail {

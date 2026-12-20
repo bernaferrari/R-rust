@@ -14,11 +14,7 @@ pub fn which_primitive(
     let Some(RObject::Logical(values)) = heap.object(value) else {
         return Err(EvalError::Condition("argument to 'which' is not logical".to_string()).into());
     };
-    let positions: Vec<i32> = values
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &v)| (v == 1).then_some((i + 1) as i32))
-        .collect();
+    let positions = subset::compact_mask(heap, values, |v| v == 1, |i, _| (i + 1) as i32)?;
     let names = match get_attrib(heap, interner, value, "names") {
         Some(id) => match heap.object(id) {
             Some(RObject::String(names)) => Some(

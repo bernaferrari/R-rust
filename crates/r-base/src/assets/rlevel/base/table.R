@@ -20,6 +20,22 @@ table <- function (..., exclude = if (useNA=="no") c(NA, NaN),
                    useNA = c("no", "ifany", "always"),
 		   dnn = list.names(...), deparse.level = 1)
 {
+    ## With a single unnamed symbol the default dimension name is the
+    ## symbol itself. Avoid list conversion, rematching and deparsing.
+    if (missing(exclude) && missing(useNA) && missing(dnn) &&
+        missing(deparse.level) && ...length() == 1L && is.null(...names())) {
+        expr <- substitute(list(...))[[2L]]
+        if (is.symbol(expr) && typeof(..1) == "integer" && identical(class(..1), "factor")) {
+            ll <- levels(..1)
+            if (is.character(ll) && length(ll) <= .Machine$integer.max) {
+                dn <- list(ll)
+                names(dn) <- as.character(expr)
+                y <- .Internal(tabulate(..1, length(ll)))
+                attributes(y) <- list(dim = length(ll), dimnames = dn, class = "table")
+                return(y)
+            }
+        }
+    }
     list.names <- function(...) {
 	l <- as.list(substitute(list(...)))[-1L]
 	if (length(l) == 1L && is.list(..1) && !is.null(nm <- names(..1)))
