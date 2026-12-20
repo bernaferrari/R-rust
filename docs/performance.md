@@ -1,4 +1,102 @@
-# Performance And Memory Report
+# Performance and memory
+
+## Rove and webR in Chromium
+
+To compare the Wasm builds, run these commands from the repository root.
+The benchmark installs [webR 0.6.1](https://www.npmjs.com/package/webr/v/0.6.1)
+under `target/` so it stays out of the website bundle. This pins the comparison
+independently of the [Kotlin workbench](../apps/workbench/README.md#browser-workbench).
+
+```sh
+npm install --prefix target/bench-webr --ignore-scripts --no-save webr@0.6.1
+cd website
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium
+pnpm build:runtime
+pnpm build:runtime:slim
+pnpm bench:webr
+```
+
+Once built, rerun just `pnpm bench:webr` from `website/`. Add `--sizes` to
+compress the binaries and reproduce the size comparison. This takes longer
+than the timing run. See the [build requirements](../website/README.md#checks-and-production-build).
+
+### What ran
+
+The [benchmark](../website/scripts/benchmark-webr.mjs) ran locally on an Apple
+M2 Max with Chromium 161.0.8219.4, Node 24.22.3 and the Rove runtime at
+`1e62d9f6a`. Each engine used a separate worker. All three loaded local
+assets, initialized their sessions and created the same inputs before timing.
+
+| R expression | Full (ms) | Slim (ms) | webR (ms) |
+| --- | ---: | ---: | ---: |
+| `x * x + 2 * x + 1` | 0.42 | 0.48 | 0.46 |
+| `coef(lm(response ~ predictor))` | 5.96 | 8.64 | 1.12 |
+| `A %*% B` | 76.65 | 74.90 | 2.80 |
+| `crossprod(A)` | 39.67 | 38.82 | 2.28 |
+| `solve(S, b)` | 1.97 | 2.33 | 1.22 |
+
+The vector has 100,000 doubles. The linear fit uses 1,000 observations
+and one predictor. Both matrices are 192 × 192 doubles. The solve uses
+`S <- crossprod(A) + diag(192)` and a single right-hand side.
+
+Each row reports the median time per operation over nine measured batches
+after three warmups. The order rotates each round. Each batch runs the R
+expression several times, then returns one checksum. Timing includes parsing,
+evaluation, the checksum and one worker round trip per batch. The harness
+compares sums after every batch and checks final lengths and sums of squares.
+It accepts differences up to `1e-8 * max(1, abs(reference))`. Matching summaries
+are a sanity check. See [conformance](conformance.md) for numerical tests.
+
+### What the modules contain
+
+| File | Raw bytes | Brotli bytes |
+| --- | ---: | ---: |
+| Rove full Wasm | 20,232,398 | 10,599,116 |
+| Rove slim Wasm | 16,999,072 | 8,332,379 |
+| webR `R.wasm` | 18,653,928 | 11,733,949 |
+| webR `libRblas.so` | 384,530 | 55,226 |
+| webR `libRlapack.so` | 1,895,617 | 505,099 |
+
+The README compares only the first three files using Brotli quality 11
+and a 4 MiB window. The two webR libraries are separate downloads. JavaScript,
+the rest of the virtual filesystem and the page UI are outside this comparison.
+The [slim build](../website/README.md#smaller-analysis-build) omits the full
+base manual and six package maintenance functions. The default build keeps them.
+
+BLAS supplies operations such as matrix multiplication. LAPACK uses these
+operations to solve linear systems and factor matrices. Rove implements
+[dense products](../crates/r-base/src/primitives/matrix/algebra.rs) and
+[real linear solves](../crates/r-base/src/primitives/linalg.rs) in Rust.
+It uses [faer](../crates/r-stats/src/qr.rs) for other operations including
+singular value decomposition. The browser tests measure complete R calls,
+so the timings include more than the underlying numerical routines.
+
+## Native GNU R and OpenBLAS
+
+This earlier Apple Silicon run compared the native Rust CLI at `a4e4cd0e9`
+with Homebrew GNU R 4.6.2 linked against OpenBLAS. Each value is the median
+of seven runs timed with `Sys.time()`. The outputs matched on all ten workloads.
+These numbers describe native executables. For Wasm, use the Chromium results above.
+
+| Workload | GNU R 4.6.2 | Rust | Rust / GNU |
+| --- | ---: | ---: | ---: |
+| `scalar_loop_50000` | 9.516 ms | **0.776 ms** | **0.08×** |
+| `sum_dense_250000_x16` | 8.841 ms | **0.081 ms** | **0.01×** |
+| `sum_seq_250000_x100` | 9.107 ms | **0.204 ms** | **0.02×** |
+| `sum_colon_250000_x100` | 9.335 ms | **0.225 ms** | **0.02×** |
+| `unlist_15000` | 0.639 ms | **0.255 ms** | **0.40×** |
+| `vec_arith_250000` | 2.590 ms | **1.325 ms** | **0.51×** |
+| `crossprod_150` | 0.526 ms | **0.309 ms** | **0.59×** |
+| `lapply_closure_15000` | 16.336 ms | **14.925 ms** | **0.91×** |
+| `lapply_unlist_15000` | 17.027 ms | **16.613 ms** | **0.98×** |
+| `grouped_agg_20000` (cold 1st call) | 5.532 ms | 12.487 ms | 2.26× |
+
+With `stats::model.frame` loaded, grouped aggregation took about 7 ms in Rust
+and 5.5 ms in GNU R. The sequence reductions benefit from closed-form sums
+and lazy ALTREP ranges.
+
+## Local performance reports
 
 The current performance report compares R scripts with GNU R and measures
 the Android shared library. The earlier embedding probe covered:

@@ -67,6 +67,12 @@ The normal website build and npm package keep the manual and all functions.
 To preview the slim build, run `RPORT_WASM_PKG=../target/website-runtime-slim pnpm dev`.
 Run `RPORT_WASM_PKG=../target/website-runtime pnpm dev` to switch back.
 
+## Browser benchmarks
+
+[Compare Rove with webR in Chromium](../docs/performance.md#rove-and-webr-in-chromium).
+After the one-time setup, run `pnpm bench:webr` for timings or
+`pnpm bench:webr --sizes` to include Brotli sizes.
+
 ## Checks and production build
 
 ```bash
