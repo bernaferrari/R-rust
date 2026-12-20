@@ -8,6 +8,7 @@
     "predev": "node scripts/prepare-runtime.mjs",
     "pack:runtime": "node scripts/package-runtime.mjs",
     "build:runtime": "node scripts/build-runtime.mjs",
+    "build:runtime:slim": "node scripts/build-runtime.mjs --slim",
     "build": "tsc -b && vite build && vite build --ssr src/entry-server.tsx --outDir dist-server && node scripts/prerender.mjs",
     "prebuild": "node scripts/prepare-runtime.mjs",
     "lint": "oxlint .",
@@ -18,6 +19,7 @@
     "pretypecheck": "node scripts/prepare-runtime.mjs",
     "preview": "vite preview",
     "test:e2e": "playwright test",
+    "test:runtime:slim": "node scripts/check-slim-runtime.mjs && node ../tests/browser/browser-analysis-tools.mjs ../target/website-runtime-slim",
     "test:unit": "vitest run --config vitest.config.ts && node --test scripts/wasm-memory-limit.test.mjs"
   },
   "dependencies": {
