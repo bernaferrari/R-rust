@@ -340,6 +340,33 @@ pub fn strsplit_primitive(
     for (i, &original) in originals.iter().enumerate() {
         heap.check_numerical_limits()?;
         let split = &splits[i % splits.len()].0;
+        // A single ASCII separator cannot split a multibyte character.
+        // Share the source and reserve the exact field count once.
+        if fixed
+            && split.len() == 1
+            && let Some(text) = interner.shared_ascii(original)
+            && text.as_ref() != "\0NA"
+        {
+            let sep = split.as_bytes()[0];
+            let count = text.bytes().filter(|&b| b == sep).count()
+                + usize::from(!text.is_empty() && !text.ends_with(sep as char));
+            let (mut ids, charge) = regex::workspace_vec(heap, count)?;
+            for (index, field) in text.split_terminator(sep as char).enumerate() {
+                if index.is_multiple_of(512) {
+                    heap.check_numerical_limits()?;
+                }
+                ids.push(interner.intern_bytes_marked_checked(
+                    heap,
+                    field.as_bytes(),
+                    EncMark::Unknown,
+                    0,
+                )?);
+            }
+            drop(charge);
+            heap.check_allocation(ids.len(), regex::STRING_ELEMENT_BYTES)?;
+            elements.push(roots.protect(heap.alloc(RObject::String(ids))));
+            continue;
+        }
         let (text, _text_charge) = regex::position_text(heap, interner, original, use_bytes)?;
         if text == "\0NA" || split == "\0NA" {
             elements.push(roots.protect(heap.alloc(RObject::String(vec![originals[i]]))));

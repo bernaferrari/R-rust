@@ -415,7 +415,7 @@ pub fn ehg127(
         for i3 in 1..=n {
             let xv = x[(i3 - 1) + (j - 1) * n];
             let dx = xv - i4;
-            dist[i3] = dx.mul_add(dx, dist[i3]);
+            dist[i3] = crate::kernel_madd(dx, dx, dist[i3]);
         }
     }
     ehg106(1, n, nf, &dist, psi);
@@ -431,7 +431,7 @@ pub fn ehg127(
         // the subtraction, then evaluates the integer outer cube as the
         // left-associated multiplication chain.
         let w2 = w[i3] * w[i3];
-        let tri = (-w2).mul_add(w[i3], 1.0);
+        let tri = crate::kernel_madd(-w2, w[i3], 1.0);
         let tri3 = (tri * tri) * tri;
         w[i3] = (rw[psi[i3]] * tri3).sqrt();
     }
@@ -499,7 +499,7 @@ pub fn ehg127(
         let mut scal = 0.0;
         for i3 in 1..=nf {
             let value = b[(i3 - 1) + (j - 1) * nf];
-            scal = value.mul_add(value, scal);
+            scal = crate::kernel_madd(value, value, scal);
         }
         scal = scal.sqrt();
         if scal > 0.0 {

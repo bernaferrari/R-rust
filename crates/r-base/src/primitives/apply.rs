@@ -1553,7 +1553,17 @@ pub(super) fn vapply_builtin(
         None
     };
     driver.bind_vapply_index(heap, &roots)?;
-    for pos in 0..count {
+    let mut pos = 0;
+    while pos < count {
+        if template_len == 1
+            && let RObject::Real(values) = &mut output
+        {
+            driver.append_reals(heap, values)?;
+            pos = values.len();
+            if pos == count {
+                break;
+            }
+        }
         let result = driver.apply(heap, interner, pos)?;
         // Atomic values are copied before the next callback. Keep list
         // elements and names alive while later callbacks can collect.
@@ -1586,6 +1596,7 @@ pub(super) fn vapply_builtin(
         if pos == 0 && use_names && rows.is_none() {
             rows = get_attrib(heap, interner, value, rows_attr).map(|id| roots.protect(id));
         }
+        pos += 1;
     }
     let cols = if use_names {
         get_attrib(heap, interner, x, "names")

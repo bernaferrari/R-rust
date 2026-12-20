@@ -234,6 +234,11 @@ pub fn ddot_indexed(
     sy: usize,
     incy: usize,
 ) -> f64 {
+    // The Wasm reflector already uses a sequential, non-fused dot.
+    // Use the same order when constructing LOESS's local QR factors.
+    if cfg!(target_arch = "wasm32") && n > 0 && incx == 1 && incy == 1 {
+        return ddot(&x[sx..sx + n], &y[sy..sy + n]);
+    }
     if incx == 1 && incy == 1 && n >= 32 {
         // VORTEX/NEOVERSEN1 OpenBLAS dot.c: thirty-two contiguous entries
         // per block in eight two-lane vector accumulators, with fused
@@ -292,6 +297,9 @@ pub fn daxpy_indexed(
     sy: usize,
     incy: usize,
 ) {
+    if cfg!(target_arch = "wasm32") && n > 0 && incx == 1 && incy == 1 {
+        return daxpy(a, &x[sx..sx + n], &mut y[sy..sy + n]);
+    }
     let mut ix = sx;
     let mut iy = sy;
     for _ in 0..n {
@@ -327,7 +335,7 @@ pub fn dnrm2_indexed(n: usize, x: &[f64], sx: usize, incx: usize) -> f64 {
                 scale = av;
             } else {
                 let t = av / scale;
-                ssq = t.mul_add(t, ssq);
+                ssq = crate::kernel_madd(t, t, ssq);
             }
         }
         ix += incx;

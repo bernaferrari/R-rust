@@ -303,6 +303,9 @@ pub fn gsub_primitive(
             }
         })
         .transpose()?;
+    // When replacement text has no escapes, only the whole match is
+    // needed. Avoid constructing capture locations for every occurrence.
+    let literal_replacement = !replacement.contains('\\');
     let mut out = Vec::with_capacity(originals.len());
     for (element, original) in originals.into_iter().enumerate() {
         encoding.validate(
@@ -312,7 +315,14 @@ pub fn gsub_primitive(
             SubstitutionInput::Subject(element),
             caller_env,
         )?;
-        let (text, _text_charge) = position_text(heap, interner, original, use_bytes)?;
+        let converted;
+        let ascii = interner.shared_ascii(original);
+        let text = if let Some(text) = &ascii {
+            text.as_ref()
+        } else {
+            converted = position_text(heap, interner, original, use_bytes)?;
+            converted.0.as_str()
+        };
         if text == "\0NA" {
             out.push(original);
             continue;
@@ -324,10 +334,10 @@ pub fn gsub_primitive(
             folded = text.to_ascii_lowercase();
             folded.as_str()
         } else {
-            text.as_str()
+            text
         };
         let mapped = if fallback.is_some() {
-            let (chars, chars_charge) = wide_chars(heap, &text)?;
+            let (chars, chars_charge) = wide_chars(heap, text)?;
             let (mut offsets, offset_charge) = workspace_vec(heap, chars.len().saturating_add(1))?;
             offsets.extend(text.char_indices().map(|(i, _)| i));
             offsets.push(text.len());
@@ -344,19 +354,29 @@ pub fn gsub_primitive(
             }
             let mut captures = [None; 10];
             let (start, end) = if let Some(re) = &fancy {
-                let Some(found) = re.captures_from_pos(hay, cursor).map_err(|_| {
-                    EvalError::Condition("regular expression is too complex".into())
-                })?
-                else {
-                    break;
-                };
-                for (i, slot) in captures.iter_mut().enumerate().take(found.len()) {
-                    *slot = found.get(i).map(|m| (m.start(), m.end()));
+                if literal_replacement {
+                    let Some(found) = re.find_from_pos(hay, cursor).map_err(|_| {
+                        EvalError::Condition("regular expression is too complex".into())
+                    })?
+                    else {
+                        break;
+                    };
+                    (found.start(), found.end())
+                } else {
+                    let Some(found) = re.captures_from_pos(hay, cursor).map_err(|_| {
+                        EvalError::Condition("regular expression is too complex".into())
+                    })?
+                    else {
+                        break;
+                    };
+                    for (i, slot) in captures.iter_mut().enumerate().take(found.len()) {
+                        *slot = found.get(i).map(|m| (m.start(), m.end()));
+                    }
+                    let Some(bounds) = captures[0] else {
+                        break;
+                    };
+                    bounds
                 }
-                let Some(bounds) = captures[0] else {
-                    break;
-                };
-                bounds
             } else if let (Some(re), Some((chars, offsets, _, _))) = (&fallback, &mapped) {
                 let from = offsets.partition_point(|&x| x < cursor);
                 let (start, end) = if tagged {
@@ -390,7 +410,7 @@ pub fn gsub_primitive(
                 if replacement_is_na {
                     break;
                 }
-                if fixed {
+                if fixed || literal_replacement {
                     result.append(heap, replacement.as_bytes())?;
                 } else {
                     expand_tre_replacement_bytes(

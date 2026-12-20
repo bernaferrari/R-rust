@@ -329,13 +329,13 @@ fn match_transform(
 // Real keys follow duplicated() so NA, NaN and the two zeros match R.
 // Keep one-based positions only. The source vector already owns the keys.
 // Limit probing so crafted collisions cannot turn a scan into quadratic work.
-struct PositionIndex {
+pub(super) struct PositionIndex {
     slots: Vec<usize>,
     overflow: std::collections::HashMap<u64, usize>,
 }
 
 impl PositionIndex {
-    fn new(heap: &Heap, len: usize) -> Result<Self, EvalError> {
+    pub(super) fn new(heap: &Heap, len: usize) -> Result<Self, EvalError> {
         let capacity = len
             .saturating_mul(2)
             .max(2)
@@ -350,7 +350,12 @@ impl PositionIndex {
 
     // A zero position requests a lookup without insertion.
     #[inline]
-    fn first(&mut self, key: u64, position: usize, key_at: impl Fn(usize) -> u64) -> usize {
+    pub(super) fn first(
+        &mut self,
+        key: u64,
+        position: usize,
+        key_at: impl Fn(usize) -> u64,
+    ) -> usize {
         let mask = self.slots.len() - 1;
         let mixed = (key ^ (key >> 33)).wrapping_mul(0xff51afd7ed558ccd);
         let mut slot = (mixed >> (64 - self.slots.len().trailing_zeros())) as usize;
@@ -481,6 +486,15 @@ fn match_operands(
     });
     if incomparable.is_none() && output_len >= 16 {
         match (heap.object(operands[0]), heap.object(operands[1])) {
+            // ASCII strings have a single interned ID regardless of mark.
+            // Non-ASCII input still needs the encoding-aware match keys.
+            (Some(RObject::String(x)), Some(RObject::String(table)))
+                if x.iter()
+                    .chain(table)
+                    .all(|&id| interner.string_bytes(id).is_ascii()) =>
+            {
+                return indexed_positions(heap, x, table, |v| u64::from(v.0), nomatch);
+            }
             (Some(RObject::Real(x)), Some(RObject::Real(table))) => {
                 return indexed_positions(heap, x, table, real_duplicate_key, nomatch);
             }
@@ -1285,7 +1299,7 @@ fn real_duplicate_key(x: f64) -> u64 {
     }
 }
 
-fn numeric_duplicates(
+fn indexed_duplicates(
     heap: &Heap,
     n: usize,
     from_last: bool,
@@ -1453,11 +1467,21 @@ pub(super) fn duplicated_builtin(
                 false
             })
         }
+        Some(RObject::String(values))
+            if exclusions.is_none()
+                && values
+                    .iter()
+                    .all(|&id| interner.string_bytes(id).is_ascii()) =>
+        {
+            indexed_duplicates(heap, values.len(), from_last, any, |i| {
+                u64::from(values[i].0)
+            })?
+        }
         Some(RObject::Integer(values) | RObject::Logical(values)) if exclusions.is_none() => {
-            numeric_duplicates(heap, values.len(), from_last, any, |i| values[i] as u64)?
+            indexed_duplicates(heap, values.len(), from_last, any, |i| values[i] as u64)?
         }
         Some(RObject::Real(values)) if exclusions.is_none() => {
-            numeric_duplicates(heap, values.len(), from_last, any, |i| {
+            indexed_duplicates(heap, values.len(), from_last, any, |i| {
                 real_duplicate_key(values[i])
             })?
         }

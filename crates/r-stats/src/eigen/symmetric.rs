@@ -88,9 +88,9 @@ fn reduce<E>(
                 let c = t * x[j];
                 let mut sum = 0.0;
                 y[j] = matrix_madd(c, col[j], y[j]);
-                for i in j + 1..x.len() {
-                    y[i] = matrix_madd(c, col[i], y[i]);
-                    sum = matrix_madd(col[i], x[i], sum);
+                for ((&a, &xi), yi) in col[j + 1..].iter().zip(&x[j + 1..]).zip(&mut y[j + 1..]) {
+                    *yi = matrix_madd(c, a, *yi);
+                    sum = matrix_madd(a, xi, sum);
                 }
                 y[j] = matrix_madd(t, sum, y[j]);
             }
@@ -100,8 +100,8 @@ fn reduce<E>(
             }
             for j in 0..x.len() {
                 let col = &mut rest[j * n + first..(j + 1) * n];
-                for i in j..x.len() {
-                    col[i] = matrix_madd(-y[i], x[j], matrix_madd(-x[i], y[j], col[i]));
+                for ((a, &xi), &yi) in col[j..].iter_mut().zip(&x[j..]).zip(&y[j..]) {
+                    *a = matrix_madd(-yi, x[j], matrix_madd(-xi, y[j], *a));
                 }
             }
         }

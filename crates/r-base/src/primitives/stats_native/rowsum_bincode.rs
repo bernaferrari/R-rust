@@ -55,29 +55,49 @@ fn rowsum_group_equal(
     }
 }
 
-/// Map every row's group to its 1-based unique-group position. uniqueg is
-/// already in the order GNU's closure computed, so a linear scan preserves
-/// factor, NA, NaN, character, and zero-length behavior without introducing
-/// a second ordering rule.
-#[allow(clippy::needless_range_loop)] // row indexes group and output in lockstep
+/// The lookup stores positions, preserving the unique-group order chosen
+/// by the R wrapper. Mixed storage modes still use scalar coercion rules.
 fn rowsum_group_matches(
     heap: &Heap,
     interner: &SymbolInterner,
     group: ValueId,
     uniqueg: ValueId,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, EvalError> {
     let n = vector_length(heap, group).unwrap_or(0);
     let ng = vector_length(heap, uniqueg).unwrap_or(0);
-    let mut out = vec![0usize; n];
-    for row in 0..n {
-        for unique in 0..ng {
-            if rowsum_group_equal(heap, interner, uniqueg, unique, group, row) {
-                out[row] = unique + 1;
-                break;
+    heap.check_allocation(n, size_of::<usize>())?;
+    let mut out = Vec::with_capacity(n);
+    match (heap.object(group), heap.object(uniqueg)) {
+        (Some(RObject::Integer(x)), Some(RObject::Integer(groups)))
+        | (Some(RObject::Logical(x)), Some(RObject::Logical(groups))) => {
+            let mut index = matching::PositionIndex::new(heap, ng)?;
+            let key = |i: usize| groups[i] as u64;
+            for i in 0..ng {
+                if i.is_multiple_of(4096) {
+                    heap.check_numerical_limits()?;
+                }
+                index.first(key(i), i + 1, key);
+            }
+            for (i, &value) in x.iter().enumerate() {
+                if i.is_multiple_of(4096) {
+                    heap.check_numerical_limits()?;
+                }
+                out.push(index.first(value as u64, 0, key));
+            }
+        }
+        _ => {
+            for row in 0..n {
+                if row.is_multiple_of(4096) {
+                    heap.check_numerical_limits()?;
+                }
+                let pos = (0..ng).find(|&unique| {
+                    rowsum_group_equal(heap, interner, uniqueg, unique, group, row)
+                });
+                out.push(pos.map_or(0, |i| i + 1));
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn rowsum_na_rm(heap: &Heap, value: ValueId) -> Result<bool, EvalError> {
@@ -226,13 +246,13 @@ pub fn rowsum_matrix_primitive(
         .filter(|d| d.len() == 2)
         .map(|d| d[1])
         .unwrap_or(1);
-    let matches = rowsum_group_matches(heap, interner, group, uniqueg);
-    let mut result = match heap.object(x).cloned() {
+    let matches = rowsum_group_matches(heap, interner, group, uniqueg)?;
+    let mut result = match heap.object(x) {
         Some(RObject::Real(values)) => heap.alloc(RObject::Real(rowsum_accumulate_real(
-            &values, &matches, ng, p, n, na_rm,
+            values, &matches, ng, p, n, na_rm,
         ))),
         Some(RObject::Integer(values)) => heap.alloc(RObject::Integer(rowsum_accumulate_int(
-            &values, &matches, ng, p, n, na_rm,
+            values, &matches, ng, p, n, na_rm,
         ))),
         _ => {
             return Err(EvalError::Condition(
@@ -271,7 +291,7 @@ pub fn rowsum_df_primitive(
         Some(RObject::List(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let matches = rowsum_group_matches(heap, interner, group, uniqueg);
+    let matches = rowsum_group_matches(heap, interner, group, uniqueg)?;
     let mut output_columns = Vec::with_capacity(columns.len());
     for column in columns {
         let out_col = match heap.object(column).cloned() {

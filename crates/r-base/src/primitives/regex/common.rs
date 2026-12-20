@@ -4,7 +4,7 @@ use super::*;
 // heap::payload_estimate counts R string elements as eight bytes, even
 // when their temporary InternedStr IDs occupy four. Admission must cover
 // the published payload before crossing the allocation boundary.
-pub(super) const STRING_ELEMENT_BYTES: usize = 8;
+pub(in crate::primitives) const STRING_ELEMENT_BYTES: usize = 8;
 
 /// The owner stays live across nested calls and GC. At publication the
 /// caller drops the ticket immediately before transferring the Vec to R.

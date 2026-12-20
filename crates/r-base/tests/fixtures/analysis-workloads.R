@@ -10,6 +10,11 @@ stopifnot(identical(d$id,ids),identical(d$key,ids %% 20L))
 stopifnot(identical(read.csv(text="a,b\n001,-2\n2,+3")$b,c(-2L,3L)),
           identical(read.csv(text="a\n3\nNA")$a,c(3L,NA_integer_)))
 stopifnot(identical(read.csv(text="v\n.5\nNA\n1e-2\n-1")$v, c(.5,NA_real_,.01,-1)))
+# Integer grouping must preserve encounter order and the missing group.
+g <- rowsum(c(1,2,NA_real_,4,5), c(13L,-7L,13L,2L,-7L), reorder=FALSE, na.rm=TRUE)
+stopifnot(identical(rownames(g),c("13","-7","2")), identical(as.numeric(g),c(1,7,4)))
+g <- suppressWarnings(rowsum(c(3,5,4), c(NA_integer_,2L,NA_integer_), reorder=FALSE))
+stopifnot(identical(unname(g[,1]),c(7,5)))
 dev <- binomial()$dev.resids
 stopifnot(max(abs(dev(c(0,1),.25,1)-c(-2*log(.75),-2*log(.25)))) < 1e-12,
           inherits(tryCatch(dev(0:1, 1:3, 1), error=identity),"error"))
@@ -40,4 +45,16 @@ for (n in c(35,64,8192)) {
     z <- sin(seq_len(n) / 7)
     stopifnot(max(Mod(fft(fft(z), inverse=TRUE)/n - z)) < 1e-10)
 }
+stopifnot(identical(quantile(c(1,4,3,2),names=FALSE),c(1,1.75,2.5,3.25,4)),
+          identical(quantile(c(1,4,3,2),c(0.5,NA),names=FALSE),c(2.5,NA_real_)))
+stopifnot(identical(read.csv(text="a,b,c\n1,2,\n3,4,5")$c,c(NA_integer_,5L)),
+          identical(read.csv(text='id,v\n1,"a,b"\n2,c')$v,c("a,b","c")))
+words <- c("a1", "a2", "a1", NA_character_, "b")
+stopifnot(identical(match(rep(words,4),words),rep(c(1L,2L,1L,4L,5L),4)),
+          identical(unique(words),words[c(1,2,4,5)]),
+          identical(gsub("([0-9]+)","X",words),c("aX","aX","aX",NA_character_,"b")),
+          identical(strsplit(c("_a__b_", "", "_"), "_", fixed=TRUE),
+                    list(c("","a","","b"),character(),"")))
+mag <- Mod(complex(real=c(3,3e200,3e-200,Inf), imaginary=c(4,4e200,4e-200,1)))
+stopifnot(max(abs(mag[1:3]/c(5,5e200,5e-200)-1)) < 1e-14, is.infinite(mag[4]))
 cat("workload checks passed\n")

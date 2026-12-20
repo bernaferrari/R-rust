@@ -406,6 +406,15 @@ impl SymbolInterner {
         }
     }
 
+    /// Keep the backing string alive while interning slices of it. A lossy
+    /// projection must never be used for splitting invalid byte strings.
+    pub fn shared_ascii(&self, id: InternedStr) -> Option<Rc<str>> {
+        match &self.strings[id.0 as usize] {
+            StoredStr::Valid(text) if text.is_ascii() => Some(text.clone()),
+            _ => None,
+        }
+    }
+
     pub fn string_text(&self, id: InternedStr) -> &str {
         match &self.strings[id.0 as usize] {
             StoredStr::Valid(text) => text,

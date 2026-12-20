@@ -98,6 +98,16 @@ impl NumericCallback {
         source: ValueId,
         index: usize,
     ) -> Option<ValueId> {
+        let result = self.evaluate_at(heap, source, index)?;
+        heap.eval.visible = true;
+        Some(result.allocate(heap))
+    }
+
+    pub(crate) fn real_at(&self, heap: &mut Heap, source: ValueId, index: usize) -> Option<f64> {
+        self.evaluate_at(heap, source, index).map(Number::real)
+    }
+
+    fn evaluate_at(&self, heap: &mut Heap, source: ValueId, index: usize) -> Option<Number> {
         // Let the ordinary activation report resource failures in its context.
         if heap.limits.eval_depth + self.depth > super::super::eval_depth_ceiling(heap) {
             return None;
@@ -114,9 +124,7 @@ impl NumericCallback {
             }
             _ => return None,
         };
-        let result = self.expression.evaluate(input)?;
-        heap.eval.visible = true;
-        Some(result.allocate(heap))
+        self.expression.evaluate(input)
     }
 }
 

@@ -609,6 +609,27 @@ impl ApplyLoop {
                 || matches!(heap.object(binding.value), Some(RObject::Promise { value, .. }) if *value == self.source))
     }
 
+    /// Once the ordinary calls have established a pure numeric callback,
+    /// write scalar results directly to vapply's double buffer. Leave the
+    /// first exceptional input to apply() for warnings and dispatch.
+    pub fn append_reals(&self, heap: &mut Heap, out: &mut Vec<f64>) -> Result<(), RSignal> {
+        let Some(callback) = &self.numeric else {
+            return Ok(());
+        };
+        for i in out.len()..self.count {
+            heap.check_numerical_limits()?;
+            let Some(value) = callback.real_at(heap, self.source, i) else {
+                break;
+            };
+            out.push(value);
+            heap.eval.visible = true;
+            if i + 1 == self.count {
+                self.advance(heap, i)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply(
         &mut self,
         heap: &mut Heap,

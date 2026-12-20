@@ -72,6 +72,17 @@ pub fn blas_madd(x: f64, y: f64, sum: f64) -> f64 {
     }
 }
 
+// Strict Wasm emulates fused operations in software. Use the two
+// instructions of a non-contracting C build there, retaining native FMA.
+#[inline]
+pub(crate) fn kernel_madd(x: f64, y: f64, sum: f64) -> f64 {
+    if cfg!(target_arch = "wasm32") {
+        x * y + sum
+    } else {
+        x.mul_add(y, sum)
+    }
+}
+
 /// Matrix products, QR, symmetric reduction and Euclidean distances use
 /// separate product and addition rounding on Wasm.
 /// Strict Wasm has no fused instruction and would emulate each FMA in software.

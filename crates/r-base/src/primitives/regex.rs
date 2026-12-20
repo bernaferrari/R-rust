@@ -18,7 +18,9 @@ use r_core::heap::WorkspaceCharge;
 use r_core::intern::InternedStr;
 
 pub(super) use agrep::agrep_builtin;
-pub(super) use common::{subject_snapshot, validate_tre_pattern, wide_chars, workspace_vec};
+pub(super) use common::{
+    STRING_ELEMENT_BYTES, subject_snapshot, validate_tre_pattern, wide_chars, workspace_vec,
+};
 pub(super) use grep::fixed_flags;
 pub use grep::grep_primitive;
 pub use gsub::gsub_primitive;

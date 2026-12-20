@@ -20,16 +20,7 @@
 
 use std::f64::consts::FRAC_PI_4;
 
-// Strict Wasm emulates fused operations in software. Use the two
-// instructions of a non-contracting C build there, retaining native FMA.
-#[inline]
-fn fft_madd(x: f64, y: f64, sum: f64) -> f64 {
-    if cfg!(target_arch = "wasm32") {
-        x * y + sum
-    } else {
-        x.mul_add(y, sum)
-    }
-}
+use crate::kernel_madd as fft_madd;
 
 /// Why a transform did not run.
 #[derive(Debug, PartialEq, Eq)]

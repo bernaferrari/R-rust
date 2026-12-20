@@ -298,12 +298,18 @@ pub fn initial_collate_locale() -> String {
 /// True when the named collate locale is the POSIX/C locale — GNU's strcoll
 /// there is plain unsigned byte order exactly.
 fn collate_locale_is_c(locale: &str) -> bool {
-    let normalized = locale
-        .chars()
-        .map(|ch| ch.to_ascii_lowercase())
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .collect::<String>();
-    matches!(normalized.as_str(), "" | "c" | "posix")
+    // This runs inside sort comparisons. Most locales are ruled out by
+    // the first alphanumeric byte, without allocating a normalized name.
+    let mut bytes = locale
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|b| b.to_ascii_lowercase());
+    match bytes.next() {
+        None => true,
+        Some(b'c') => bytes.next().is_none(),
+        Some(b'p') => bytes.eq(*b"osix"),
+        _ => false,
+    }
 }
 
 /// GNU's alphabetic collation approximation for UTF-8 locale families:

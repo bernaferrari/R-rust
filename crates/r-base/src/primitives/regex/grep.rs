@@ -206,20 +206,27 @@ pub fn grep_primitive(
             matches.push(i32::from(invert));
             continue;
         }
-        let (haystack, _haystack_charge) =
-            position_text(heap, interner, id, use_bytes || tre_bytes)?;
+        // ASCII is identical in byte, native and wide modes.
+        let converted;
+        let ascii = interner.shared_ascii(id);
+        let haystack = if let Some(text) = &ascii {
+            text.as_ref()
+        } else {
+            converted = position_text(heap, interner, id, use_bytes || tre_bytes)?;
+            converted.0.as_str()
+        };
         let found = if fixed {
             haystack.contains(&pattern)
         } else if let Some(re) = &compiled {
-            re.reported(&haystack, 0, i, heap, interner, caller_env)?
+            re.reported(haystack, 0, i, heap, interner, caller_env)?
                 .is_some()
         } else if let Some(re) = &mut backrefs {
-            let (chars, _chars) = wide_chars(heap, &haystack)?;
+            let (chars, _chars) = wide_chars(heap, haystack)?;
             re.find(heap, &chars, 0)?.is_some()
         } else if let Some(re) = &extended {
-            re.find(&haystack).ok().flatten().is_some()
+            re.find(haystack).ok().flatten().is_some()
         } else {
-            let (chars, _chars) = wide_chars(heap, &haystack)?;
+            let (chars, _chars) = wide_chars(heap, haystack)?;
             posix
                 .as_ref()
                 .is_some_and(|re| re.find(&chars, 0).is_some())

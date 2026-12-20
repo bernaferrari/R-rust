@@ -575,13 +575,29 @@ pub(in crate::primitives) fn re_c_builtin(
         heap.object(operand),
         Some(RObject::Logical(_) | RObject::Integer(_) | RObject::Real(_))
     );
-    let vals = as_complex_vec(heap, interner, operand).map_err(RSignal::from)?;
+    let converted;
+    let vals = if let Some(RObject::Complex(z)) = heap.object(operand) {
+        z.as_slice()
+    } else {
+        converted = as_complex_vec(heap, interner, operand).map_err(RSignal::from)?;
+        converted.as_slice()
+    };
     let out: Vec<f64> = vals
         .iter()
         .map(|z| match id {
             RE_C => z.r,
             IM_C if real_input => 0.0,
             IM_C => z.i,
+            // Stay far from underflow and overflow for both squares.
+            // Preserve hypot's scaling and exceptional-value rules outside
+            // that range. Strict Wasm has sqrt but no hardware hypot.
+            MOD_C
+                if cfg!(target_arch = "wasm32")
+                    && (1e-150..=1e150).contains(&z.r.abs())
+                    && (1e-150..=1e150).contains(&z.i.abs()) =>
+            {
+                (z.r * z.r + z.i * z.i).sqrt()
+            }
             MOD_C => z.r.hypot(z.i),
             _ => z.i.atan2(z.r),
         })

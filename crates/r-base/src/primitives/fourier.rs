@@ -70,20 +70,27 @@ fn transform(
         .object(source)
         .ok_or(EvalError::TypeError("non-numeric argument"))?;
     let im = imaginary.and_then(|id| heap.object(id));
-    for i in 0..len {
-        if i.is_multiple_of(16384) {
+    if let (RObject::Real(values), None) = (obj, im) {
+        for chunk in values.chunks(16384) {
             heap.check_numerical_limits()?;
+            data.extend(chunk.iter().flat_map(|&v| [v, 0.]));
         }
-        if let RObject::Complex(z) = obj {
-            data.extend([z[i].r, z[i].i]);
-        } else {
-            data.extend([
-                component(obj, i)?,
-                match im {
-                    Some(v) => component(v, i)?,
-                    None => 0.,
-                },
-            ]);
+    } else {
+        for i in 0..len {
+            if i.is_multiple_of(16384) {
+                heap.check_numerical_limits()?;
+            }
+            if let RObject::Complex(z) = obj {
+                data.extend([z[i].r, z[i].i]);
+            } else {
+                data.extend([
+                    component(obj, i)?,
+                    match im {
+                        Some(v) => component(v, i)?,
+                        None => 0.,
+                    },
+                ]);
+            }
         }
     }
     {
