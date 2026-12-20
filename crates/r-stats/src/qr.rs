@@ -59,6 +59,11 @@ pub(crate) fn dnrm2(x: &[f64]) -> f64 {
     let tbig = 2f64.powi(486);
     let ssml = 2f64.powi(537);
     let sbig = 2f64.powi(-538);
+    // A vectorized range test avoids branching in the dependency
+    // chain of the ordinary norm. Preserve the scaled path for extremes.
+    if x.len() >= 64 && ordinary_norm_range(x) {
+        return ddot(x, x).sqrt();
+    }
     let mut notbig = true;
     let mut asml = 0.0f64;
     let mut amed = 0.0f64;
@@ -100,6 +105,47 @@ pub(crate) fn dnrm2(x: &[f64]) -> f64 {
     scale * sumsq.sqrt()
 }
 
+fn ordinary_norm_range(x: &[f64]) -> bool {
+    // Positive IEEE magnitudes sort in bit order. One unsigned range
+    // check covers both scaling thresholds, infinities and NaNs.
+    const LOW: u64 = (1023 - 511) << 52;
+    const HIGH: u64 = (1023 + 486) << 52;
+    !x.iter().fold(false, |outside, v| {
+        let magnitude = v.abs().to_bits();
+        outside | ((magnitude != 0) & (magnitude.wrapping_sub(LOW) > HIGH - LOW))
+    })
+}
+
+// Adjacent columns are independent. Interleave their sums in the same
+// order as four ddot calls, retaining safe scaling for extreme magnitudes.
+fn column_norms(x: &[f64], stride: usize, n: usize, norms: &mut [f64]) {
+    let mut j = 0;
+    if n >= 64 {
+        while j + 4 <= norms.len() {
+            let cols: [&[f64]; 4] = std::array::from_fn(|k| {
+                let start = (j + k) * stride;
+                &x[start..start + n]
+            });
+            if cols.iter().all(|v| ordinary_norm_range(v)) {
+                let mut sums = [0.; 4];
+                let [a, b, c, d] = cols;
+                for (((&x, &y), &z), &w) in a.iter().zip(b).zip(c).zip(d) {
+                    for (sum, v) in sums.iter_mut().zip([x, y, z, w]) {
+                        *sum = blas_madd(v, v, *sum);
+                    }
+                }
+                norms[j..j + 4].copy_from_slice(&sums.map(f64::sqrt));
+            } else {
+                norms[j..j + 4].copy_from_slice(&cols.map(dnrm2));
+            }
+            j += 4;
+        }
+    }
+    for (k, norm) in norms.iter_mut().enumerate().skip(j) {
+        *norm = dnrm2(&x[k * stride..k * stride + n]);
+    }
+}
+
 // --- dqrdc2: LINPACK QR with limited column pivoting ---
 
 #[allow(clippy::too_many_arguments)] // parameter list mirrors LINPACK dqrdc2 signature
@@ -115,9 +161,9 @@ pub(crate) fn dqrdc2_impl(
     work: &mut [f64],
 ) {
     if n > 0 {
+        column_norms(x, ldx, n, &mut qraux[..p]);
         for j in 0..p {
-            let norm = dnrm2(&x[j * ldx..j * ldx + n]);
-            qraux[j] = norm;
+            let norm = qraux[j];
             work[j] = norm;
             work[p + j] = norm;
             if work[p + j] == 0.0 {
@@ -160,7 +206,13 @@ pub(crate) fn dqrdc2_impl(
         }
 
         if l + 1 != n {
-            let nrmxl = dnrm2(&x[l + l * ldx..l + l * ldx + (n - l)]);
+            // At step zero the entire column is unchanged, and its norm
+            // has moved with it through any pivot rotations above.
+            let nrmxl = if l == 0 {
+                qraux[0]
+            } else {
+                dnrm2(&x[l + l * ldx..l * ldx + n])
+            };
             if nrmxl != 0.0 {
                 let signed_norm = if x[l + l * ldx] != 0.0 {
                     nrmxl.copysign(x[l + l * ldx])
@@ -179,11 +231,16 @@ pub(crate) fn dqrdc2_impl(
                     // any individual sum or changing its FMA policy.
                     let start = l + l * ldx;
                     let mut j = l + 1;
-                    while j + 4 <= p {
+                    while j + 1 < p {
                         let (head, targets) = x.split_at_mut(j * ldx);
                         let reflector = &head[start..start + n - l];
-                        let [a, b, c, d] =
-                            std::array::from_fn(|k| &targets[k * ldx + l..k * ldx + n]);
+                        // Pair or triple at the right edge still shares the
+                        // reflector. Ignore the unused lanes on writeback.
+                        let width = (p - j).min(4);
+                        let [a, b, c, d] = std::array::from_fn(|k| {
+                            let start = k.min(width - 1) * ldx;
+                            &targets[start + l..start + n]
+                        });
                         let mut sums = [0.0; 4];
                         for (r, &v) in reflector.iter().enumerate() {
                             sums[0] = blas_madd(v, a[r], sums[0]);
@@ -191,14 +248,14 @@ pub(crate) fn dqrdc2_impl(
                             sums[2] = blas_madd(v, c[r], sums[2]);
                             sums[3] = blas_madd(v, d[r], sums[3]);
                         }
-                        for (k, sum) in sums.into_iter().enumerate() {
+                        for (k, sum) in sums.into_iter().take(width).enumerate() {
                             daxpy(
                                 -sum / reflector[0],
                                 reflector,
                                 &mut targets[k * ldx + l..k * ldx + n],
                             );
                         }
-                        j += 4;
+                        j += width;
                     }
                     for col in j..p {
                         let (head, tail) = x.split_at_mut(l + col * ldx);
@@ -518,7 +575,7 @@ pub fn qr_factor_primitive(
             }
             _ => return Err(matrix_arg_err()),
         };
-        if data.iter().any(|v| !v.is_finite()) {
+        if data.iter().fold(false, |bad, v| bad | !v.is_finite()) {
             return Err(finite_err(1));
         }
         if !lapack && !tol.is_finite() {
@@ -539,8 +596,23 @@ pub fn qr_factor_primitive(
             }
             rank
         };
+        // This packed matrix has no aliases. Install its dimensions
+        // directly so setting the attribute does not copy the entire QR.
+        let dim = heap.alloc(RObject::Integer(vec![n as i32, p as i32]));
+        let tag = heap.install_symbol_object(
+            interner.intern_symbol("dim"),
+            ValueId::UNBOUND,
+            ValueId::UNBOUND,
+        );
+        let attrib = heap.alloc(RObject::Pairlist {
+            car: dim,
+            cdr: ValueId::NIL,
+            tag,
+        });
         let qr_id = heap.alloc(RObject::Real(data));
-        let qr_id = stamp_dim(heap, interner, qr_id, n, p)?;
+        if let Some(slot) = heap.get_mut(qr_id) {
+            slot.attrib = attrib;
+        }
         let rank_id = heap.alloc(RObject::Integer(vec![rank]));
         let aux_id = heap.alloc(RObject::Real(qraux));
         let pivot_id = heap.alloc(RObject::Integer(jpvt));

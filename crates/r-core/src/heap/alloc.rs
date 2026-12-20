@@ -78,6 +78,7 @@ impl Heap {
                 // slot are invalidated.
                 let generation = generation.wrapping_add(1).max(1);
                 *slot_entry = SlotState::Occupied(make_slot(generation));
+                self.arena.slots.set_occupied(free_index as usize, true);
                 self.arena.atomic_leaf_generations[free_index as usize] =
                     if atomic_leaf { generation } else { 0 };
                 self.arena.free_head = next_free;

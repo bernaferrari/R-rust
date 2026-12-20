@@ -45,9 +45,9 @@ export default function CompatibilityPage() {
       <section className="compatibility-summary">
         <h2>R on Android</h2>
         <p>
-          The native app runs R.rs on your device through Kotlin bindings.
-          Open scripts and project folders, import local tables and inspect
-          objects in the same session. Run your script again after restarting to
+          The native app runs R.rs on your device through Kotlin bindings. Open
+          scripts and project folders, import local tables and inspect objects
+          in the same session. Run your script again after restarting to
           recreate its objects.
         </p>
         <a className="text-link" href={pageHref("android")}>
@@ -70,8 +70,8 @@ export default function CompatibilityPage() {
         <p>
           <strong>R.rs</strong> runs natively on Android and compiles to
           WebAssembly for the browser. Rove uses the same Rust code for
-          statistics and linear algebra on both platforms and renders plots
-          with Vello CPU.
+          statistics and linear algebra on both platforms and renders plots with
+          Vello CPU.
         </p>
         <p>
           <strong>webR</strong> runs GNU R in WebAssembly. It has broader

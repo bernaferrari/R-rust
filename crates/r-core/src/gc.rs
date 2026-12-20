@@ -39,6 +39,8 @@ pub(crate) struct PackageReachability {
     roots: Vec<ValueId>,
     base: Option<ValueId>,
     marks: Vec<u32>,
+    // Bits proven live by the same snapshot, in occupancy block order.
+    live_blocks: Vec<u64>,
     frontier: HashSet<ValueId>,
 }
 
@@ -62,6 +64,7 @@ impl PackageReachability {
         }
 
         if roots.is_empty() {
+            marks.fill(0);
             heap.arena.package_reachability = None;
             return;
         }
@@ -71,10 +74,12 @@ impl PackageReachability {
             && cache.roots == roots
         {
             marks[..cache.marks.len()].copy_from_slice(&cache.marks);
+            marks[cache.marks.len()..].fill(0);
             worklist.extend(cache.frontier.iter().copied());
             return;
         }
 
+        marks.fill(0);
         let anchors: HashSet<_> = roots.iter().copied().collect();
         let mut frontier = HashSet::new();
         let mut package_worklist = roots.clone();
@@ -124,6 +129,15 @@ impl PackageReachability {
             roots,
             base,
             marks: marks[..len].to_vec(),
+            live_blocks: marks[..len]
+                .chunks(64)
+                .map(|chunk| {
+                    chunk
+                        .iter()
+                        .enumerate()
+                        .fold(0, |mask, (bit, &mark)| mask | (u64::from(mark != 0) << bit))
+                })
+                .collect(),
             frontier,
         });
     }
@@ -199,7 +213,6 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // Keep marks contiguous. Duplicate edges can be rejected without reading
     // the much larger object slots, and the sweep can skip intact objects.
     let mut marks = std::mem::take(&mut heap.arena.marks);
-    marks.fill(0);
     PackageReachability::extend(heap, &mut marks, &mut worklist);
     let mut weak_edges = Vec::new();
     mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
@@ -323,13 +336,34 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     let mut swept_weakrefs = Vec::new();
     heap.arena.marks = marks;
     heap.settle_storage();
-    for index in 0..heap.arena.marks.len() {
-        let generation = heap.arena.marks[index];
-        if generation != 0 {
+    // Keep ascending sweep order (and hence the same free list). Empty
+    // blocks cost one bitmap read. Fully live blocks need only the compact
+    // mark table, not a walk over 64 large SlotState values.
+    for block in 0..heap.arena.marks.len().div_ceil(64) {
+        let mut occupied = heap.arena.slots.occupied_block(block);
+        // Package slots cannot need sweeping until the cache is
+        // invalidated. This also skips live slots in partially full blocks.
+        if let Some(cache) = &heap.arena.package_reachability
+            && let Some(live) = cache.live_blocks.get(block)
+        {
+            occupied &= !live;
+        }
+        let start = block * 64;
+        if occupied == 0
+            || (occupied == u64::MAX && !heap.arena.marks[start..start + 64].contains(&0))
+        {
             continue;
         }
-        let state = &mut heap.arena.slots[index];
-        if let SlotState::Occupied(slot) = state {
+        while occupied != 0 {
+            let index = start + occupied.trailing_zeros() as usize;
+            occupied &= occupied - 1;
+            if heap.arena.marks[index] != 0 {
+                continue;
+            }
+            let state = &mut heap.arena.slots[index];
+            let SlotState::Occupied(slot) = state else {
+                unreachable!("occupied slot points at free list");
+            };
             let generation = slot.generation;
             if matches!(slot.body, RObject::WeakRef { .. }) {
                 swept_weakrefs.push(ValueId::new(index as u32, generation));
@@ -340,6 +374,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
                 generation,
                 next_free: heap.arena.free_head,
             };
+            heap.arena.slots.set_occupied(index, false);
             heap.arena.atomic_leaf_generations[index] = 0;
             heap.arena.free_head = Some(index as u32);
             heap.dec_live();
@@ -544,6 +579,50 @@ mod tests {
         assert!(heap.is_live(rooted));
         assert!(!heap.is_live(garbage));
         drop(frame);
+    }
+
+    #[test]
+    fn sparse_sweeps_preserve_live_slots_and_revisit_reused_ones() {
+        let mut heap = Heap::new();
+        let (stack, table, _) = fixture(&heap);
+        let ids: Vec<_> = (0..1_031)
+            .map(|i| heap.alloc(RObject::Integer(vec![i])))
+            .collect();
+        // Include full and partial blocks, an empty page and boundaries.
+        let keep: Vec<_> = (0..128).chain([511, 1024, 1030]).map(|i| ids[i]).collect();
+        let roots = RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &keep,
+        };
+        let freed = ids.len() - keep.len();
+        assert_eq!(collect(&mut heap, &roots).collected, freed);
+        assert_eq!(collect(&mut heap, &roots).collected, 0);
+        let reused: Vec<_> = (0..freed)
+            .map(|_| heap.alloc(RObject::Real(vec![1.0])))
+            .collect();
+        assert!(
+            reused
+                .windows(2)
+                .all(|v| v[0].slot_index() > v[1].slot_index())
+        );
+        assert!(ids.iter().all(|id| heap.is_live(*id) == keep.contains(id)));
+        let survivors: Vec<_> = reused.iter().step_by(63).copied().collect();
+        let roots = RootSet {
+            extra: &survivors,
+            ..roots
+        };
+        assert_eq!(
+            collect(&mut heap, &roots).collected,
+            ids.len() - survivors.len()
+        );
+        assert!(keep.iter().all(|&id| !heap.is_live(id)));
+        assert!(
+            reused
+                .iter()
+                .all(|id| heap.is_live(*id) == survivors.contains(id))
+        );
+        assert_eq!(collect(&mut heap, &roots).collected, 0);
     }
 
     #[test]

@@ -271,11 +271,17 @@ pub(super) fn fold_real_arithmetic(
     }
 }
 
+/// A full reduction allows the compiler to test several lanes at once.
+/// Early exit inhibits vectorization on the common, all-numeric path.
+pub(super) fn contains_nan(values: &[f64]) -> bool {
+    values.iter().fold(false, |seen, x| seen | x.is_nan())
+}
+
 /// Compute simple IEEE arithmetic without per-element NaN branches so LLVM can
 /// vectorize the hot pass, then restore GNU NaN payloads only if any NaN appears.
 fn fold_real_fast(a: &[f64], b: &[f64], mut f: impl FnMut(f64, f64) -> f64) -> Vec<f64> {
     let mut out = fold_recycled(a, b, &mut f);
-    if out.iter().any(|v| v.is_nan()) {
+    if contains_nan(&out) {
         fixup_real_nans(a, b, &mut out);
     }
     out

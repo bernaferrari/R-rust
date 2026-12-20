@@ -104,6 +104,9 @@ pub struct OrderedBindings {
     entries: Vec<(SymId, Binding)>,
     // Keep the table header out of small activation frames.
     positions: Option<Box<BindingIndex>>,
+    // A missing bit rules out a linear search in a small activation.
+    // Collisions and removed bindings only cause extra searches.
+    present: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -202,7 +205,15 @@ impl OrderedBindings {
         &self.entries
     }
 
+    fn bit(sym: SymId) -> u64 {
+        1u64.wrapping_shl(sym.0)
+    }
+
+    #[inline]
     fn position(&self, sym: SymId) -> Option<usize> {
+        if self.present & Self::bit(sym) == 0 {
+            return None;
+        }
         match &self.positions {
             Some(positions) => positions.get(sym),
             None => self.entries.iter().position(|(key, _)| *key == sym),
@@ -216,6 +227,7 @@ impl OrderedBindings {
         }
 
         let position = self.entries.len();
+        self.present |= Self::bit(sym);
         self.entries.push((sym, binding));
         if let Some(positions) = &mut self.positions {
             positions.append(sym, position, &self.entries);
@@ -545,6 +557,7 @@ impl EnvFrame {
             EnvFrame::Single((name, current)) if *name == sym => *current = binding,
             EnvFrame::Single(entry) => {
                 *self = EnvFrame::List(Box::new(OrderedBindings {
+                    present: OrderedBindings::bit(entry.0) | OrderedBindings::bit(sym),
                     entries: vec![*entry, (sym, binding)],
                     positions: None,
                 }));

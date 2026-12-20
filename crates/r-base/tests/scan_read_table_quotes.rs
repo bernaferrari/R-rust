@@ -254,3 +254,61 @@ fn read_table_handles_escaped_and_doubled_quotes_in_probe_lines() {
         )
         .expect("PR#7789 read.table escaped and doubled quotes");
 }
+
+#[test]
+fn plain_records_preserve_empty_fields_and_partial_reads() {
+    Session::new()
+        .eval_script(
+            r#"
+csv <- 'a,b,c\n1,2,3\n4,"x,y",6\n7,"x\ny",9\n10,,12\n13,14,\n15,16,17\n18,19,20'
+d <- read.csv(text=csv)
+stopifnot(identical(d$a,c(1L,4L,7L,10L,13L,15L,18L)),
+          identical(d$b,c("2","x,y","x\ny","","14","16","19")), is.na(d$c[5]))
+con <- textConnection(c("ab,cd,,ef","gh,ij,kl,mn"))
+first <- scan(con,"",sep=",",nmax=2,quiet=TRUE)
+rest <- scan(con,"",sep=",",quiet=TRUE)
+close(con)
+stopifnot(identical(first,c("ab","cd")),identical(rest,c("","ef","gh","ij","kl","mn")))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn decimal_records_retry_on_late_exceptions_and_respect_options() {
+    Session::new()
+        .eval_script(
+            r#"
+plain <- "a,b\n1,2\n-2,+3\n4,5\n6,7\n8,9\n10,11"
+for (txt in list(plain, paste0(plain,"\n12,NA"), paste0(plain,"\n13,2.5"),
+                 paste0(plain,'\n14,"1,2"'),paste0(plain,"\n15,"),paste0(plain,"\n16,1234567890"),
+                 paste0(plain,"\n"),paste0(plain,"\n17,000003"))) {
+    expected <- read.csv(text=txt,skip=0L)
+    stopifnot(identical(read.csv(text=txt), expected))
+}
+stopifnot(identical(read.csv(text=plain)$a,c(1L,-2L,4L,6L,8L,10L)),
+          is.na(read.csv(text=plain, na.strings="5")$b[3]),
+          identical(read.csv(text=plain, nrows=1L)$a,1L),
+          identical(read.csv(text=plain, colClasses="character")$b[2],"+3"),
+          identical(read.csv(text="1,2\n3,4",header=FALSE)$V1,c(1L,3L)))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn integer_text_still_dispatches_custom_character_conversion() {
+    Session::new()
+        .eval_script(
+            r#"
+calls <- 0L
+type.convert.character <- function(x,...) {
+    calls <<- calls + 1L
+    rep(42L, length(x))
+}
+v <- read.csv(text="i,j\n1,2\n3,4\n5,6")
+stopifnot(calls == 2L, identical(v$i,rep(42L,3L)),identical(v$i,v$j))
+"#,
+        )
+        .unwrap();
+}

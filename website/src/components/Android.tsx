@@ -162,8 +162,8 @@ export function AndroidPage() {
               your <code>.R</code> file.
             </li>
             <li>
-              On Android, go to <strong>Files → Open file</strong> in Rove
-              and select the saved script.
+              On Android, go to <strong>Files → Open file</strong> in Rove and
+              select the saved script.
             </li>
             <li>
               Tap <strong>Run all</strong> to see the fitted line and

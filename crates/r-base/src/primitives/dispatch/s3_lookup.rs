@@ -26,6 +26,18 @@ pub(in crate::primitives) fn resolve_s3_method(
     )
 }
 
+/// Check closure identity after method resolution. A replacement, edited
+/// body or debugging hook needs the R method frame.
+pub(in crate::primitives) fn original_method(
+    heap: &Heap,
+    sym: r_core::intern::SymId,
+    method: ValueId,
+) -> bool {
+    matches!(heap.object(method), Some(RObject::Closure { formals, body, env })
+        if heap.packages.default_methods.get(&sym) == Some(&[method, *formals, *body, *env])
+            && !heap.eval.debugged.contains(&method))
+}
+
 /// A native S3 implementation has no closure frame to supply the call
 /// for a condition. Use the selected class and the original arguments,
 /// preserving lazy subscripts and any call already set by nested code.

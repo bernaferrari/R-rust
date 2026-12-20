@@ -19,6 +19,16 @@ sweep <- function(x, MARGIN, STATS, FUN = "-", check.margin = TRUE, ...)
         dimmargin <- dims[MARGIN]
         dimstats <- dim(STATS)
         lstats <- length(STATS)
+        ## An exact vector margin on a matrix needs neither recycling
+        ## checks nor a permutation. Still pass an array to the user's FUN.
+        if (length(dims) == 2L && length(MARGIN) == 1L &&
+            is.null(dimstats) && lstats > 0L && identical(lstats, dimmargin) &&
+            is.null(attributes(STATS)) && is.double(STATS) &&
+            (identical(MARGIN, 2L) || identical(MARGIN, 2))) {
+            expanded <- rep(STATS, each = dims[1L])
+            dim(expanded) <- dims
+            return(FUN(x, expanded, ...))
+        }
         if (lstats > prod(dimmargin)) {
             warning("STATS is longer than the extent of 'dim(x)[MARGIN]'")
         } else if (is.null(dimstats)) { # STATS is a vector

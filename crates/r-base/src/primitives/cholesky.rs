@@ -332,43 +332,30 @@ fn factor(heap: &Heap, a: &mut [f64], n: usize, start: usize, end: usize) -> Res
     }
     let mid = start + (end - start) / 2;
     factor(heap, a, n, start, mid)?;
-    // Solve independent right-hand sides together on arm64. Interleave
-    // the column reductions without changing the subtraction order.
-    #[cfg(target_arch = "aarch64")]
-    let tail = {
-        let mut j = mid;
-        while j + 4 <= end {
-            heap.check_numerical_limits()?;
-            for i in start..mid {
-                let col = j * n;
-                let mut v = [
-                    a[col + i],
-                    a[col + n + i],
-                    a[col + 2 * n + i],
-                    a[col + 3 * n + i],
-                ];
-                let (b, c, d, e) = (
-                    &a[col + start..col + i],
-                    &a[col + n + start..col + n + i],
-                    &a[col + 2 * n + start..col + 2 * n + i],
-                    &a[col + 3 * n + start..col + 3 * n + i],
-                );
-                for (k, &u) in a[i * n + start..i * n + i].iter().enumerate() {
-                    v[0] -= u * b[k];
-                    v[1] -= u * c[k];
-                    v[2] -= u * d[k];
-                    v[3] -= u * e[k];
-                }
-                for (lane, x) in v.into_iter().enumerate() {
-                    a[(j + lane) * n + i] = x / a[i * n + i];
+    // Use the unused lower triangle as a transposed workspace. Eight
+    // independent right-hand sides now share each load from U11, while
+    // each lane still performs the scalar solve in its original order.
+    let mut tail = mid;
+    while tail + 8 <= end {
+        heap.check_numerical_limits()?;
+        for i in start..mid {
+            let mut v: [f64; 8] = std::array::from_fn(|lane| a[(tail + lane) * n + i]);
+            for k in start..i {
+                let u = a[i * n + k];
+                let x = &a[k * n + tail..][..8];
+                for lane in 0..8 {
+                    v[lane] -= u * x[lane];
                 }
             }
-            j += 4;
+            let diagonal = a[i * n + i];
+            let solved = v.map(|x| x / diagonal);
+            a[i * n + tail..][..8].copy_from_slice(&solved);
+            for (lane, x) in solved.into_iter().enumerate() {
+                a[(tail + lane) * n + i] = x;
+            }
         }
-        j
-    };
-    #[cfg(not(target_arch = "aarch64"))]
-    let tail = mid;
+        tail += 8;
+    }
     for j in tail..end {
         heap.check_numerical_limits()?;
         for i in start..mid {
@@ -382,40 +369,39 @@ fn factor(heap: &Heap, a: &mut [f64], n: usize, start: usize, end: usize) -> Res
             a[i + j * n] = x / a[i + i * n];
         }
     }
-    for j in mid..end {
+    // Compute complete 8-by-4 rectangles above the diagonal, leaving
+    // the diagonal and partial columns for the scalar loop.
+    for j in (mid..end).step_by(4) {
         heap.check_numerical_limits()?;
-        // Four adjacent entries in the upper triangle share column j.
-        #[cfg(target_arch = "aarch64")]
-        let tail = {
-            let mut i = mid;
-            while i + 4 <= j + 1 {
-                let [b, c, d, e] = std::array::from_fn(|lane| {
-                    let col = (i + lane) * n;
-                    &a[col + start..col + mid]
-                });
-                let mut dots = [-0.0; 4];
-                for (k, &v) in a[j * n + start..j * n + mid].iter().enumerate() {
-                    dots[0] += b[k] * v;
-                    dots[1] += c[k] * v;
-                    dots[2] += d[k] * v;
-                    dots[3] += e[k] * v;
+        let mut i = mid;
+        while j + 4 <= end && i + 8 <= j {
+            let mut sums = [[-0.0; 8]; 4];
+            for k in start..mid {
+                let x = &a[k * n + i..][..8];
+                for (dc, col) in sums.iter_mut().enumerate() {
+                    let y = a[(j + dc) * n + k];
+                    for lane in 0..8 {
+                        col[lane] += x[lane] * y;
+                    }
                 }
-                for (value, dot) in a[j * n + i..][..4].iter_mut().zip(dots) {
-                    *value -= dot;
-                }
-                i += 4;
             }
-            i
-        };
-        #[cfg(not(target_arch = "aarch64"))]
-        let tail = mid;
-        for i in tail..=j {
-            let dot = a[i * n + start..i * n + mid]
-                .iter()
-                .zip(&a[j * n + start..j * n + mid])
-                .map(|(&u, &v)| u * v)
-                .sum::<f64>();
-            a[i + j * n] -= dot;
+            for (dc, col) in sums.iter().enumerate() {
+                for (v, dot) in a[(j + dc) * n + i..][..8].iter_mut().zip(col) {
+                    *v -= dot;
+                }
+            }
+            i += 8;
+        }
+        let tail = i;
+        for j in j..end.min(j + 4) {
+            for i in tail..=j {
+                let dot = a[i * n + start..i * n + mid]
+                    .iter()
+                    .zip(&a[j * n + start..j * n + mid])
+                    .map(|(&u, &v)| u * v)
+                    .sum::<f64>();
+                a[i + j * n] -= dot;
+            }
         }
     }
     factor(heap, a, n, mid, end)
@@ -528,9 +514,6 @@ fn chol(
     if n == 0 {
         return Err(EvalError::Condition("'a' must have dims > 0".into()).into());
     }
-    for col in 0..n {
-        data[col * n + col + 1..(col + 1) * n].fill(0.0);
-    }
     // Build metadata separately so adding each attribute does not clone
     // the entire factor. List-to-real coercion drops the input attributes.
     let mut attrs = heap.alloc(RObject::Real(Vec::new()));
@@ -540,8 +523,16 @@ fn chol(
     let roots = heap.eval.eval_roots.frame();
     roots.protect(attrs);
     match integer(heap, interner, caller, pivot)? {
-        0 => factor(heap, &mut data, n, 0, n)?,
+        0 => {
+            factor(heap, &mut data, n, 0, n)?;
+            for col in 0..n {
+                data[col * n + col + 1..(col + 1) * n].fill(0.0);
+            }
+        }
         1 => {
+            for col in 0..n {
+                data[col * n + col + 1..(col + 1) * n].fill(0.0);
+            }
             let mut coercion = Coercion::default();
             let tol = coercion.read(heap, interner, tol, 0);
             coercion.warn(heap, interner, caller)?;

@@ -38,7 +38,8 @@ pub(super) fn eval_checked(
     // root stack, so safe Rust can keep it open across the mutable heap
     // reborrow below; it closes on normal, error, and panic unwinding.
     let eval_frame = heap.eval.eval_roots.frame();
-    eval_frame.protect_all(&[expr, env_id]);
+    eval_frame.protect(expr);
+    eval_frame.protect(env_id);
     let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let result = match instruction {

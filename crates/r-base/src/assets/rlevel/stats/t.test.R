@@ -23,7 +23,7 @@ function(x, y = NULL, alternative = c("two.sided", "less", "greater"),
          mu = 0, paired = FALSE, var.equal = FALSE, conf.level = 0.95,
          ...)
 {
-    alternative <- match.arg(alternative)
+    alternative <- if (missing(alternative)) "two.sided" else match.arg(alternative)
 
     if(!missing(mu) && (length(mu) != 1 || is.na(mu)))
         stop("'mu' must be a single number")
@@ -41,14 +41,17 @@ function(x, y = NULL, alternative = c("two.sided", "less", "greater"),
 	    xok <- !is.na(x)
 	}
 	y <- y[yok]
+	x <- x[xok]
     }
     else {
-	dname <- deparse1(substitute(x))
+	expr <- substitute(x)
+        dname <- if (is.symbol(expr)) as.character(expr) else deparse1(expr)
 	if (paired) stop("'y' is missing for paired test")
-	xok <- !is.na(x)
-	yok <- NULL
+        ## Subsetting can drop dimensions and dispatch methods. Skip it
+        ## only for complete unclassed numeric vectors without attributes.
+        if (!is.numeric(x) || !is.null(attributes(x)) || anyNA(x))
+            x <- x[!is.na(x)]
     }
-    x <- x[xok]
     if (paired) {
 	x <- x-y
 	y <- NULL
@@ -58,14 +61,17 @@ function(x, y = NULL, alternative = c("two.sided", "less", "greater"),
     vx <- var(x)
     if(is.null(y)) {
         if(nx < 2) stop("not enough 'x' observations")
+        result <- .Internal(rportOneSampleT(nx, mx, vx, mu, conf.level,
+                                            alternative, paired, dname))
+        if (!is.null(result)) return(result)
 	df <- nx-1
 	stderr <- sqrt(vx/nx)
         if(!is.na(stderr) && stderr < 10 *.Machine$double.eps * abs(mx))
             stop("data are essentially constant")
 	tstat <- (mx-mu)/stderr
 	method <- if(paired) "Paired t-test" else "One Sample t-test"
-	estimate <-
-	    setNames(mx, if(paired)"mean difference" else "mean of x")
+        estimate <- mx
+        names(estimate) <- if(paired) "mean difference" else "mean of x"
     } else {
 	ny <- length(y)
         if(nx < 1 || (!var.equal && nx < 2))

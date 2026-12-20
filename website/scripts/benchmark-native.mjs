@@ -83,6 +83,9 @@ const rust = run(process.env.R_HOST_CLI || cli)
 console.log("| R expression | R.rs (ms) | GNU R (ms) | R.rs / GNU R |")
 console.log("| --- | ---: | ---: | ---: |")
 const ratios = []
+let saved = 0
+let extra = 0
+let slowest
 for (const [i, [expr]] of cases.entries()) {
   const ref = gnu[i].check
   const result = rust[i].check
@@ -109,14 +112,27 @@ for (const [i, [expr]] of cases.entries()) {
     ({ times }) => times.sort((x, y) => x - y)[3]
   )
   ratios.push(a / b)
+  if (a < b) saved += b - a
+  else extra += a - b
+  if (!slowest || a / b > slowest.ratio) slowest = { expr, ratio: a / b }
   console.log(
     `| \`${expr}\` | ${a.toFixed(4)} | ${b.toFixed(4)} | ${(a / b).toFixed(2)}× |`
   )
 }
 
-const below = (limit) => ratios.filter((ratio) => ratio < limit).length
-console.log(
-  `\n${ratios.length}/${cases.length} results checked. ` +
-    `${below(1)} faster than GNU R, ${below(3)} below 3×, ` +
-    `${ratios.length - below(5)} at or above 5×.`
-)
+if (slowest) {
+  ratios.sort((a, b) => a - b)
+  const mid = Math.floor(ratios.length / 2)
+  const median = (ratios[mid] + ratios[ratios.length - 1 - mid]) / 2
+  const faster = ratios.filter((ratio) => ratio < 1).length
+  const over = ratios.filter((ratio) => ratio > 1.3).length
+  console.log(
+    `\n${ratios.length}/${cases.length} results checked. ` +
+      `${faster} faster than GNU R, ${over} over 1.30×. ` +
+      `Median ratio ${median.toFixed(2)}×, highest ${slowest.ratio.toFixed(2)}× for \`${slowest.expr}\`.`
+  )
+  console.log(
+    `Counting each checked expression once, R.rs saved ${saved.toFixed(3)} ms ` +
+      `on faster cases and spent ${extra.toFixed(3)} ms extra on slower cases.`
+  )
+}

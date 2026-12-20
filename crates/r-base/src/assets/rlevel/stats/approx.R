@@ -4,11 +4,12 @@
 approx <- function(x, y = NULL, xout, method = "linear", n = 50,
                    yleft, yright, rule = 1, f = 0, ties = mean, na.rm = TRUE)
 {
-    method <- pmatch(method, c("linear", "constant"))
+    method <- if (missing(method)) 1L else pmatch(method, c("linear", "constant"))
     if (is.na(method)) stop("invalid interpolation method")
     stopifnot(is.numeric(rule), (lenR <- length(rule)) >= 1L, lenR <= 2L)
     if(lenR == 1) rule <- rule[c(1,1)]
-    r <- regularize.values(x, y, ties, missing(ties), na.rm=na.rm)
+    r <- if (missing(ties)) .Internal(rportInterpolationKnots(x, y))
+    if (is.null(r)) r <- regularize.values(x, y, ties, missing(ties), na.rm=na.rm)
     y <- r$y
     x <- r$x
     noNA <- na.rm || !r$keptNA
@@ -47,11 +48,12 @@ approx <- function(x, y = NULL, xout, method = "linear", n = 50,
 approxfun <- function(x, y = NULL, method = "linear",
                    yleft, yright, rule = 1, f = 0, ties = mean, na.rm = TRUE)
 {
-    method <- pmatch(method, c("linear", "constant"))
+    method <- if (missing(method)) 1L else pmatch(method, c("linear", "constant"))
     if (is.na(method)) stop("invalid interpolation method")
     stopifnot(is.numeric(rule), (lenR <- length(rule)) >= 1L, lenR <= 2L)
     if(lenR == 1) rule <- rule[c(1,1)]
-    x <- regularize.values(x, y, ties, missing(ties), na.rm=na.rm)
+    knots <- if (missing(ties)) .Internal(rportInterpolationKnots(x, y))
+    x <- if (is.null(knots)) regularize.values(x, y, ties, missing(ties), na.rm=na.rm) else knots
     nx <- if(na.rm || !x$keptNA)
               length(x$x)
           else

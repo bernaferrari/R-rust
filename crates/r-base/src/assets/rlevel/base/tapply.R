@@ -67,11 +67,17 @@ tapply <- function (X, INDEX, FUN = NULL, ..., default = NA, simplify = TRUE)
     complete <- all(index)
     if (!complete) ans <- ans[index]
     ans <- lapply(X = ans, FUN = FUN, ...)
+    scalar <- simplify && all(lengths(ans) == 1L)
+    if (scalar) {
+        ans <- unlist(ans, recursive = FALSE, use.names = FALSE)
+        if (plain && complete && missing(default) && is.atomic(ans) &&
+            is.null(attributes(ans)) && length(ans) == ngroup && ngroup > 0L) {
+            attributes(ans) <- list(dim = extent, dimnames = namelist)
+            return(ans)
+        }
+    }
     ansmat <- array(
-	if (simplify && all(lengths(ans) == 1L)) {
-	    ans <- unlist(ans, recursive = FALSE, use.names = FALSE)
-	    if (plain && complete && missing(default) && is.atomic(ans) && is.null(attributes(ans)) && length(ans) == ngroup)
-	        return(array(ans, dim = extent, dimnames = namelist))
+	if (scalar) {
 	    if(is.na(default) && is.atomic(ans))
 		vector(typeof(ans))
 	    else default

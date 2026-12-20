@@ -293,6 +293,70 @@ impl MergeFrame {
     }
 }
 
+type RowPair = (Option<usize>, Option<usize>);
+
+// Index the right side once. Append each bucket in input order so duplicate
+// expansion and sort=FALSE retain their original order, even for outer joins.
+fn match_rows<K: Eq + std::hash::Hash>(
+    heap: &Heap,
+    left: &[K],
+    right: &[K],
+    excluded: &std::collections::HashSet<K>,
+    all_x: bool,
+    all_y: bool,
+) -> Result<Vec<RowPair>, EvalError> {
+    let mut index = std::collections::HashMap::<&K, Vec<usize>>::new();
+    for (i, key) in right.iter().enumerate() {
+        if !excluded.contains(key) {
+            index.entry(key).or_default().push(i);
+        }
+    }
+    let mut pairs = Vec::new();
+    let mut seen = vec![false; if all_y { right.len() } else { 0 }];
+    for (i, key) in left.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        if let Some(rows) = index.get(key) {
+            heap.check_allocation(pairs.len().saturating_add(rows.len()), size_of::<RowPair>())?;
+            for &j in rows {
+                pairs.push((Some(i), Some(j)));
+                if all_y {
+                    seen[j] = true;
+                }
+            }
+        } else if all_x {
+            pairs.push((Some(i), None));
+        }
+    }
+    for (j, matched) in seen.into_iter().enumerate() {
+        if !matched {
+            pairs.push((None, Some(j)));
+        }
+    }
+    Ok(pairs)
+}
+
+// Numeric equality is exact. Converting to display strings for matching
+// would collapse adjacent doubles. Normalize signed zeros before hashing.
+fn numeric_keys(heap: &Heap, id: ValueId, rows: usize) -> Option<Vec<u64>> {
+    let slot = heap.get(id)?;
+    if slot.attrib != ValueId::NIL || slot.flags.s4() {
+        return None;
+    }
+    match &slot.body {
+        RObject::Real(v) if v.len() == rows && !v.iter().any(|x| x.is_nan()) => Some(
+            v.iter()
+                .map(|&x| if x == 0. { 0 } else { x.to_bits() })
+                .collect(),
+        ),
+        RObject::Integer(v) if v.len() == rows && !v.contains(&r_core::object::NA_INTEGER) => {
+            Some(v.iter().map(|&x| f64::from(x).to_bits()).collect())
+        }
+        _ => None,
+    }
+}
+
 /// merge(x, y, by, all.x, all.y, sort) — GNU's equi-join exactly:
 /// common columns form the natural join, by overrides, matches expand
 /// cartesian on duplicate keys, outer joins pad with NA, sort=TRUE
@@ -425,48 +489,55 @@ pub fn merge_primitive(
         .filter(|values| !values.is_empty())
         .unwrap_or_else(|| vec![".x".to_string(), ".y".to_string()]);
     let no_dups = truth_of(heap, positional[10]).unwrap_or(true);
-    let key_of = |columns: &[ValueId], indices: &[usize], row: usize| -> String {
-        indices
-            .iter()
-            .map(|&index| merge_key_encode(heap, interner, columns[index], row))
-            .collect::<Vec<_>>()
-            .join("\u{1}")
+    let numeric = if by_x.len() == 1 && incomparables.is_empty() {
+        numeric_keys(heap, x_columns[by_x[0]], x_nrow).zip(numeric_keys(
+            heap,
+            y_columns[by_y[0]],
+            y_nrow,
+        ))
+    } else {
+        None
     };
-    let x_keys: Vec<String> = (0..x_nrow).map(|r| key_of(&x_columns, &by_x, r)).collect();
-    let y_keys: Vec<String> = (0..y_nrow).map(|r| key_of(&y_columns, &by_y, r)).collect();
-    // Pairing: cartesian expansion on duplicate keys exactly as GNU,
-    // x-row-major within each x row's matches.
-    let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-    if by_x.is_empty() {
+    let numeric_join = numeric.is_some();
+    let mut pairs = if by_x.is_empty() {
         // expand.grid(seq_len(nx), seq_len(ny)) varies the x index fastest.
+        heap.check_allocation(x_nrow.saturating_mul(y_nrow), size_of::<RowPair>())?;
+        let mut pairs = Vec::with_capacity(x_nrow * y_nrow);
         for yi in 0..y_nrow {
             for xi in 0..x_nrow {
                 pairs.push((Some(xi), Some(yi)));
             }
         }
+        pairs
+    } else if let Some((left, right)) = numeric {
+        let mut pairs = match_rows(heap, &left, &right, &Default::default(), all_x, all_y)?;
+        if sort_flag {
+            let key = |pair: &RowPair| {
+                f64::from_bits(match *pair {
+                    (Some(i), _) => left[i],
+                    (_, Some(j)) => right[j],
+                    _ => unreachable!("join rows have at least one source"),
+                })
+            };
+            pairs.sort_by(|a, b| key(a).total_cmp(&key(b)));
+        }
+        pairs
     } else {
-        for (xi, xk) in x_keys.iter().enumerate() {
-            let mut matched = false;
-            if !incomparables.contains(xk) {
-                for (yi, yk) in y_keys.iter().enumerate() {
-                    if xk == yk {
-                        pairs.push((Some(xi), Some(yi)));
-                        matched = true;
-                    }
-                }
-            }
-            if !matched && all_x {
-                pairs.push((Some(xi), None));
-            }
-        }
-    }
-    if all_y && !by_x.is_empty() {
-        for (yi, yk) in y_keys.iter().enumerate() {
-            if incomparables.contains(yk) || !x_keys.iter().any(|k| k == yk) {
-                pairs.push((None, Some(yi)));
-            }
-        }
-    }
+        let keys = |columns: &[ValueId], indices: &[usize], rows| {
+            (0..rows)
+                .map(|row| {
+                    indices
+                        .iter()
+                        .map(|&index| merge_key_encode(heap, interner, columns[index], row))
+                        .collect::<Vec<_>>()
+                        .join("\u{1}")
+                })
+                .collect::<Vec<_>>()
+        };
+        let left = keys(&x_columns, &by_x, x_nrow);
+        let right = keys(&y_columns, &by_y, y_nrow);
+        match_rows(heap, &left, &right, &incomparables, all_x, all_y)?
+    };
     // Pre-compute merged factor levels for factor join columns in GNU's
     // rbind order (x levels first, then any unmatched y levels in order
     // of appearance). Both outer-join sorting (do.call("order", x[, by]))
@@ -497,7 +568,7 @@ pub fn merge_primitive(
     // do.call("order", x[, seq_len(l.b)]), where factor keys order by
     // their merged factor level code; inner joins follow sort.list(bx[m$xi]),
     // where factor keys compare by their character labels.
-    if sort_flag && !by_x.is_empty() {
+    if sort_flag && !by_x.is_empty() && !numeric_join {
         let use_factor_codes = all_x || all_y;
         let pair_col_keys: Vec<Vec<String>> = pairs
             .iter()
@@ -715,7 +786,10 @@ pub fn merge_primitive(
     // outer rows exactly as GNU's key carrying.
     for (k, (&xi, &yi)) in by_x.iter().zip(&by_y).enumerate() {
         let template = x_columns[xi];
-        let column = if let Some(ref lvls) = merged_factor_levels[k] {
+        let column = if numeric_join && !all_y {
+            let positions: Vec<_> = pairs.iter().filter_map(|pair| pair.0).collect();
+            extract_elements(heap, interner, template, &positions)?
+        } else if let Some(ref lvls) = merged_factor_levels[k] {
             let mut codes: Vec<i32> = Vec::with_capacity(pairs.len());
             for pair in &pairs {
                 let code = match pair.0 {

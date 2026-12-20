@@ -52,4 +52,5 @@ pub use rounding::round_half_even;
 pub use seq::{concat_vectors, droplevels_impl, seq_int_primitive};
 pub(super) use seq::{cumsum_builtin, diff_builtin};
 
+pub(super) use summary::gnu_real_mean_exact;
 pub use summary::{reduction, stat_primitive};

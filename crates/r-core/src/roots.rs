@@ -14,7 +14,13 @@ use smallvec::SmallVec;
 /// bug. This replaces the manual `PROTECT`/`UNPROTECT` protocol.
 #[derive(Debug, Default, Clone)]
 pub struct RootStack {
-    frames: std::rc::Rc<std::cell::RefCell<Vec<SmallVec<[ValueId; 8]>>>>,
+    frames: std::rc::Rc<std::cell::RefCell<Frames>>,
+}
+
+#[derive(Debug, Default)]
+struct Frames {
+    slots: Vec<SmallVec<[ValueId; 8]>>,
+    depth: usize,
 }
 
 impl RootStack {
@@ -26,12 +32,18 @@ impl RootStack {
     /// The guard owns a clone of the stack handle rather than borrowing it:
     /// evaluation can keep the frame open across `&mut Heap` reborrows, which
     /// is exactly the shape mid-evaluation collection needs under safe Rust.
+    #[inline]
     pub fn frame(&self) -> RootFrame {
         let mut frames = self.frames.borrow_mut();
-        frames.push(SmallVec::new());
+        // Reuse storage at each nesting depth. An evaluation typically
+        // protects just an expression and its environment.
+        if frames.depth == frames.slots.len() {
+            frames.slots.push(SmallVec::new());
+        }
+        frames.depth += 1;
         RootFrame {
             stack: self.clone(),
-            depth: frames.len(),
+            depth: frames.depth,
         }
     }
 
@@ -46,16 +58,16 @@ impl RootStack {
     }
 
     pub(crate) fn extend_roots(&self, out: &mut Vec<ValueId>) {
+        let frames = self.frames.borrow();
         out.extend(
-            self.frames
-                .borrow()
+            frames.slots[..frames.depth]
                 .iter()
                 .flat_map(|frame| frame.iter().copied()),
         );
     }
 
     pub fn frame_depth(&self) -> usize {
-        self.frames.borrow().len()
+        self.frames.borrow().depth
     }
 }
 
@@ -76,8 +88,9 @@ impl RootFrame {
     /// rooted "through" the wrong frame dies when that inner frame closes,
     /// exactly the use-after-close hole the frame discipline exists to
     /// prevent.
+    #[inline]
     pub fn protect(&self, id: ValueId) -> ValueId {
-        self.protect_all(&[id]);
+        self.stack.frames.borrow_mut().slots[self.depth - 1].push(id);
         id
     }
 
@@ -85,27 +98,29 @@ impl RootFrame {
     /// frames or changing the indices of the remaining entries.
     pub fn retire(&self, index: usize, expected: ValueId) {
         let mut frames = self.stack.frames.borrow_mut();
-        let entry = &mut frames[self.depth - 1][index];
+        let entry = &mut frames.slots[self.depth - 1][index];
         assert_eq!(*entry, expected, "unexpected evaluation root");
         *entry = ValueId::NIL;
     }
 
+    #[inline]
     pub(crate) fn protect_all(&self, ids: &[ValueId]) {
         let mut frames = self.stack.frames.borrow_mut();
-        assert!(frames.len() >= self.depth, "frame guard outlives its frame");
-        frames[self.depth - 1].extend_from_slice(ids);
+        assert!(frames.depth >= self.depth, "frame guard outlives its frame");
+        frames.slots[self.depth - 1].extend_from_slice(ids);
     }
 
     pub(crate) fn replace_all(&self, ids: &[ValueId]) {
         let mut frames = self.stack.frames.borrow_mut();
-        assert!(frames.len() >= self.depth, "frame guard outlives its frame");
-        let frame = &mut frames[self.depth - 1];
+        assert!(frames.depth >= self.depth, "frame guard outlives its frame");
+        let frame = &mut frames.slots[self.depth - 1];
         frame.clear();
         frame.extend_from_slice(ids);
     }
 }
 
 impl Drop for RootFrame {
+    #[inline]
     fn drop(&mut self) {
         let Ok(mut frames) = self.stack.frames.try_borrow_mut() else {
             assert!(
@@ -114,17 +129,25 @@ impl Drop for RootFrame {
             );
             return;
         };
-        if frames.len() != self.depth {
+        if frames.depth != self.depth {
             if std::thread::panicking() {
-                frames.truncate(self.depth.saturating_sub(1));
+                frames.depth = frames.depth.min(self.depth.saturating_sub(1));
+                let depth = frames.depth;
+                frames.slots.truncate(depth);
                 return;
             }
             assert!(
-                frames.len() == self.depth,
+                frames.depth == self.depth,
                 "root frame closed out of LIFO order — evaluator protocol violation"
             );
         }
-        frames.pop();
+        frames.depth -= 1;
+        let slot = &mut frames.slots[self.depth - 1];
+        if slot.spilled() {
+            *slot = SmallVec::new();
+        } else {
+            slot.clear();
+        }
     }
 }
 

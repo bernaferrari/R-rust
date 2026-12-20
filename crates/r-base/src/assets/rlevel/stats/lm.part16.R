@@ -45,7 +45,15 @@ lm.fit <- function (x, y, offset = NULL, method = "qr", tol = 1e-07,
     if (...length()) chkDots(...)
     z <- .Call(C_Cdqrls, x, y, tol, FALSE)
     if(!singular.ok && z$rank < p) stop("singular fit encountered")
+    ## Keep arithmetic in R so names, offsets and response methods are preserved.
+    if (!z$pivoted && z$rank == p && !is.matrix(y) && !is.object(x)) {
+        residuals <- z$residuals
+        fitted <- y - residuals
+        if (!is.null(offset)) fitted <- fitted + offset
+        return(.Internal(rportLmResult(z, x, residuals, fitted, NULL)))
+    }
     coef <- z$coefficients
+    effects <- z$effects
     pivot <- z$pivot
     ## careful here: the rank might be 0
     dn <- colnames(x)
@@ -56,20 +64,20 @@ lm.fit <- function (x, y, offset = NULL, method = "qr", tol = 1e-07,
 	if (z$rank < p) coef[(z$rank+1L):p, ] <- NA
 	if(z$pivoted) coef[pivot, ] <- coef
 	dimnames(coef) <- list(dn, colnames(y))
-	dimnames(z$effects) <- list(nmeffects, colnames(y))
+	dimnames(effects) <- list(nmeffects, colnames(y))
     } else {
 	if (z$rank < p) coef[(z$rank+1L):p] <- NA
         ## avoid copy
 	if(z$pivoted) coef[pivot] <- coef
 	names(coef) <- dn
-	names(z$effects) <- nmeffects
+	names(effects) <- nmeffects
     }
     fitted <- y - z$residuals
     if (!is.null(offset)) fitted <- fitted + offset
     if (z$pivoted) colnames(z$qr) <- colnames(x)[z$pivot]
     qr <- list(qr=z$qr, qraux=z$qraux, pivot=pivot, tol=z$tol, rank=z$rank)
     class(qr) <- "qr"
-    list(coefficients=coef, residuals=z$residuals, effects=z$effects,
+    list(coefficients=coef, residuals=z$residuals, effects=effects,
          rank=z$rank, fitted.values=fitted, assign=attr(x, "assign"),
          qr=qr, df.residual=n - z$rank)
 }
@@ -124,6 +132,12 @@ lm.wfit <- function (x, y, w, offset = NULL, method = "qr", tol = 1e-7,
     wts <- sqrt(w)
     z <- .Call(C_Cdqrls, x * wts, y * wts, tol, FALSE)
     if(!singular.ok && z$rank < p) stop("singular fit encountered")
+    if (!zero.weights && !z$pivoted && z$rank == p && !is.matrix(y) && !is.object(x)) {
+        residuals <- z$residuals / wts
+        fitted <- y - residuals
+        if (!is.null(offset)) fitted <- fitted + offset
+        return(.Internal(rportLmResult(z, x, residuals, fitted, w)))
+    }
     coef <- z$coefficients
     pivot <- z$pivot
     r1 <- seq_len(z$rank)

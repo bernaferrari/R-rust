@@ -499,6 +499,23 @@ fn match_operands(
                 return indexed_positions(heap, x, table, real_duplicate_key, nomatch);
             }
             (Some(RObject::Integer(x)), Some(RObject::Integer(table))) => {
+                // A consecutive integer key already encodes its position.
+                // Unsigned distance rejects values below the first key too.
+                if let Some(&first) = table.first()
+                    && table.windows(2).all(|w| w[0].checked_add(1) == Some(w[1]))
+                {
+                    return Ok(x
+                        .iter()
+                        .map(|&v| {
+                            let offset = v.wrapping_sub(first) as u32 as usize;
+                            if offset < table.len() {
+                                offset as i32 + 1
+                            } else {
+                                nomatch
+                            }
+                        })
+                        .collect());
+                }
                 return indexed_positions(heap, x, table, |v| v as u64, nomatch);
             }
             _ => {}

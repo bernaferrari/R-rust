@@ -48,17 +48,21 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
             predvars[[i + 1L]] <- makepredictcall(variables[[i]], vars[[i + 1L]])
         attr(formula, "predvars") <- predvars
     }
-    extras.call <- substitute(list(...))
-    extranames <- names(extras.call[-1L])
-    extras <- eval(extras.call, data, env)
-    if (length(extras)) {
-        if (!is.null(extranames)) {
-            fixed <- extranames
-            nonempty <- nzchar(fixed)
-            fixed[nonempty] <- paste0("(", fixed[nonempty], ")")
-            names(extras) <- fixed
+    ## A model without weights or offsets has no extra expressions to
+    ## substitute, name or evaluate in the data environment.
+    if (...length()) {
+        extras.call <- substitute(list(...))
+        extranames <- names(extras.call[-1L])
+        extras <- eval(extras.call, data, env)
+        if (length(extras)) {
+            if (!is.null(extranames)) {
+                fixed <- extranames
+                nonempty <- nzchar(fixed)
+                fixed[nonempty] <- paste0("(", fixed[nonempty], ")")
+                names(extras) <- fixed
+            }
+            variables <- c(variables, extras)
         }
-        variables <- c(variables, extras)
     }
     d <- NULL
     if (!is.data.frame(data) || .row_names_info(data, 1L) <= 0L)

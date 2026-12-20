@@ -601,7 +601,7 @@ pub(super) fn preserve_range_attributes(
 /// GNU real_mean exactly on platforms where long double is double (the
 /// reference macOS/Linux aarch64 platform): first-pass mean, overflow
 /// rescaling, then the mean-centered correction pass.
-fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
+pub(in crate::primitives) fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
     if USE_EXTENDED && let Some(mean) = Extended::corrected_mean(xs) {
         return mean;
     }
@@ -612,16 +612,17 @@ fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
     // earlier ordinary NaN remains ordinary even when a later element is
     // NA. Preserve that ordered payload rule explicitly instead of
     // relying on hardware NaN propagation through Rust's `+` lowering.
-    if let Some(missing) = xs.iter().copied().find(|value| value.is_nan()) {
-        return missing;
-    }
     let n = xs.len() as f64;
     let mut total = 0.0f64;
     for x in xs {
         total += *x;
     }
     if total.is_nan() {
-        return total;
+        return xs
+            .iter()
+            .copied()
+            .find(|value| value.is_nan())
+            .unwrap_or(total);
     }
     let finite_total = total.is_finite();
     let mut mean = if finite_total {

@@ -575,11 +575,10 @@ pub fn tabulate_primitive(
     // tabulate.R performs numeric/factor validation and integer coercion,
     // while the internal accepts only an integer bin vector plus nbin.
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let values = match heap.object(operands[0]) {
-        Some(RObject::Integer(values)) => values.clone(),
-        _ => return Err(EvalError::TypeError("invalid input").into()),
-    };
     let nbins_value = force_if_promise(heap, interner, operands[1])?;
+    let Some(RObject::Integer(values)) = heap.object(operands[0]) else {
+        return Err(EvalError::TypeError("invalid input").into());
+    };
     let nbins = match heap.object(nbins_value) {
         Some(RObject::Integer(values)) => values
             .first()
@@ -605,8 +604,9 @@ pub fn tabulate_primitive(
         return Err(EvalError::Condition("invalid 'nbin' argument".to_string()).into());
     }
     let nbins = nbins as usize;
+    heap.check_allocation(nbins, size_of::<i32>())?;
     let mut counts = vec![0i32; nbins];
-    for value in values {
+    for &value in values {
         if value != r_core::object::NA_INTEGER && value > 0 && value as usize <= nbins {
             counts[(value - 1) as usize] += 1;
         }

@@ -298,6 +298,24 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     order.retain(|name| heap.packages.package_registry.contains_key(name));
     heap.packages.loaded_namespace_order = order;
     crate::packages::seal_namespace_environments(heap, base);
+    // Register only the original package closures. Dispatch still does a
+    // fresh lookup, including the caller chain and registered S3 methods.
+    for (pkg, name) in [
+        ("base", "mean.default"),
+        ("base", "[.factor"),
+        ("utils", "type.convert.default"),
+        ("utils", "head.default"),
+        ("utils", "tail.default"),
+    ] {
+        let sym = interner.intern_symbol(name);
+        if let Some(&ns) = heap.packages.package_registry.get(pkg)
+            && let Some(binding) = env::lookup_in_frame(heap, ns, sym)
+            && let Some(RObject::Closure { formals, body, env }) = heap.object(binding.value)
+        {
+            let key = [binding.value, *formals, *body, *env];
+            heap.packages.default_methods.insert(sym, key);
+        }
+    }
     r_graphics::sync_device_bindings(heap, interner);
     user
 }

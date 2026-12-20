@@ -1,3 +1,27 @@
+// Compact in small blocks so the inner loop can advance the write
+// position without branching on each flag. The caller decides whether
+// missing flags disappear (which) or produce a missing element ([).
+pub(super) fn compact_mask<T: Copy + Default>(
+    heap: &r_core::heap::Heap,
+    mask: &[i32],
+    keep: impl Fn(i32) -> bool,
+    select: impl Fn(usize, i32) -> T,
+) -> Result<Vec<T>, r_core::eval::EvalError> {
+    let count = mask.iter().map(|&flag| usize::from(keep(flag))).sum();
+    heap.check_allocation(count, size_of::<T>())?;
+    let mut out = Vec::with_capacity(count);
+    let mut block = [T::default(); 64];
+    for (i, flags) in mask.chunks(64).enumerate() {
+        let mut used = 0;
+        for (j, &flag) in flags.iter().enumerate() {
+            block[used] = select(i * 64 + j, flag);
+            used += usize::from(keep(flag));
+        }
+        out.extend_from_slice(&block[..used]);
+    }
+    Ok(out)
+}
+
 mod array;
 mod call;
 mod dataframe;

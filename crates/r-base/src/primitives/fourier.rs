@@ -65,7 +65,7 @@ fn transform(
     let plan = Plan::new(layout, len).map_err(failure)?;
     // Reject an impossible peak before converting even a compact input.
     heap.check_allocation(bytes.max(plan.workspace_bytes().map_err(failure)?), 1)?;
-    let mut data = buffer::<f64>(2 * len)?;
+    let mut data = buffer::<[f64; 2]>(len)?;
     let obj = heap
         .object(source)
         .ok_or(EvalError::TypeError("non-numeric argument"))?;
@@ -73,7 +73,7 @@ fn transform(
     if let (RObject::Real(values), None) = (obj, im) {
         for chunk in values.chunks(16384) {
             heap.check_numerical_limits()?;
-            data.extend(chunk.iter().flat_map(|&v| [v, 0.]));
+            data.extend(chunk.iter().map(|&v| [v, 0.]));
         }
     } else {
         for i in 0..len {
@@ -81,9 +81,9 @@ fn transform(
                 heap.check_numerical_limits()?;
             }
             if let RObject::Complex(z) = obj {
-                data.extend([z[i].r, z[i].i]);
+                data.push([z[i].r, z[i].i]);
             } else {
-                data.extend([
+                data.push([
                     component(obj, i)?,
                     match im {
                         Some(v) => component(v, i)?,
@@ -93,6 +93,7 @@ fn transform(
             }
         }
     }
+    let mut data = data.into_flattened();
     {
         let _scratch = heap.reserve_workspace(plan.workspace_bytes().map_err(failure)?)?;
         if let Err(error) =
@@ -104,11 +105,9 @@ fn transform(
     }
     let output_charge = heap.reserve_workspace(bytes)?;
     let mut values = buffer(len)?;
-    for (i, z) in data.as_chunks::<2>().0.iter().enumerate() {
-        if i.is_multiple_of(16384) {
-            heap.check_numerical_limits()?;
-        }
-        values.push(RComplex { r: z[0], i: z[1] });
+    for chunk in data.as_chunks::<2>().0.chunks(16384) {
+        heap.check_numerical_limits()?;
+        values.extend(chunk.iter().map(|z| RComplex { r: z[0], i: z[1] }));
     }
     drop(data);
     drop(data_charge);

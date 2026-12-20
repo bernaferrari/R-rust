@@ -17,7 +17,8 @@ pub use probe::{dispatch_or_eval_probe, try_method_dispatch, try_method_dispatch
 pub(super) use probe::{probe_internal_methods, probe_primitive_methods};
 pub(super) use s3_lookup::{
     apply_primitive_method, attribute_native_method_error, dispatch_classes,
-    lookup_method_function_in_chain, resolve_s3_method, s3_apply_args, s3_apply_args_named,
+    lookup_method_function_in_chain, original_method, resolve_s3_method, s3_apply_args,
+    s3_apply_args_named,
 };
 pub use s3_lookup::{class_vector, first_frame_value, implicit_class_vector, s3_apply};
 pub use use_method::usemethod_primitive;

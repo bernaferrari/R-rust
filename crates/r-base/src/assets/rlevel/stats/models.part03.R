@@ -5,11 +5,16 @@ model.response <- function(data, type = "any") {
     if (attr(attr(data, "terms"), "response")) {
         if (is.list(data) || is.data.frame(data)) {
             v <- data[[1L]]
+            if (identical(type, "numeric")) {
+                response <- .Internal(rportNumericResponse(data, v))
+                if (!is.null(response)) return(response)
+            }
             if (type == "numeric" && is.factor(v)) {
                 warning("using type = \"numeric\" with a factor response will be ignored")
             }
-            else if (type == "numeric" || type == "double")
-                storage.mode(v) <- "double"
+            else if (type == "numeric" || type == "double") {
+                if (!is.double(v) || is.object(v)) storage.mode(v) <- "double"
+            }
             else if (type != "any")
                 stop("invalid response type")
             if (is.matrix(v) && ncol(v) == 1L)

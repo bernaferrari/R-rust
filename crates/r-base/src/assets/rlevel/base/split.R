@@ -26,7 +26,7 @@ split.default <- function(x, f, drop = FALSE, sep = ".", lex.order = FALSE, ...)
 	f <- interaction(f, drop = drop, sep = sep, lex.order = lex.order)
     else if (!is.factor(f)) f <- as.factor(f) # docs say as.factor
     else if (drop) f <- factor(f) # drop extraneous levels
-    storage.mode(f) <- "integer"  # some factors have had double in the past
+    if (typeof(f) != "integer") storage.mode(f) <- "integer"  # some factors have had double in the past
     if (is.null(attr(x, "class")))
 	return(.Internal(split(x, f)))
     ## else

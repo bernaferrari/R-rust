@@ -18,6 +18,8 @@ head <- function(x, ...) UseMethod("head")
 
 head.default <- function(x, n = 6L, ...)
 {
+    slice <- .Internal(rportVectorEnd(x, n, TRUE))
+    if (!is.null(slice)) return(slice)
     .checkHT(n, dx <- dim(x))
     if (!is.null(dx))
         head.array(x, n, ...)
@@ -62,6 +64,8 @@ tail <- function(x, ...) UseMethod("tail")
 
 tail.default <- function(x, n = 6L, keepnums = FALSE, addrownums, ...)
 {
+    slice <- .Internal(rportVectorEnd(x, n, FALSE))
+    if (!is.null(slice)) return(slice)
     .checkHT(n, dx <- dim(x))
     if (!is.null(dx))
         tail.array(x, n = n, keepnums = keepnums, addrownums = addrownums, ...)

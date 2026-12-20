@@ -219,9 +219,7 @@ test("Android tour works on a phone and saves the edited example for Rove", asyn
   await page.goto("/")
   await page.getByRole("link", { name: "Android app", exact: true }).click()
   await expect(page).toHaveURL(/\/android\/$/)
-  await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Rove"
-  )
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Rove")
   for (const [label, alt] of [
     ["History", /command history/i],
     ["Objects", /environment in dark mode/i],

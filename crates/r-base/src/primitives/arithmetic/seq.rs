@@ -557,140 +557,138 @@ pub(in crate::primitives) fn cumsum_builtin(
     } else {
         coercion::coerce_double(heap, interner, source, Some(caller_env))?
     };
-    // GNU's integer accumulation exactly — cumsum accumulates in the
-    // integer domain with the checked arithmetic yielding NA on
-    // overflow exactly as the integer arithmetic arrangement, the
-    // missing values poisoning forward.
-    if int_input && id == CUMSUM {
-        let ints_in: Vec<i32> = match heap.object(operands[0]) {
-            Some(RObject::Integer(iv)) => iv.clone(),
-            Some(RObject::Logical(lv)) => lv.clone(),
-            _ => Vec::new(),
-        };
-        let mut outi: Vec<i32> = Vec::with_capacity(ints_in.len());
-        let mut acci: i32 = 0;
-        let mut poisoned = false;
-        for v in &ints_in {
-            if *v == r_core::object::NA_INTEGER {
-                poisoned = true;
-            }
-            if poisoned {
-                outi.push(r_core::object::NA_INTEGER);
-                continue;
-            }
-            acci = match acci.checked_add(*v) {
-                Some(total) if total != r_core::object::NA_INTEGER => total,
-                _ => {
-                    signal_warning(
-                        heap,
-                        interner,
-                        "integer overflow in 'cumsum'; use 'cumsum(as.numeric(.))'",
-                        caller_env,
-                    )?;
-                    poisoned = true;
-                    r_core::object::NA_INTEGER
-                }
-            };
-            outi.push(acci);
-        }
-        let result = heap.alloc(RObject::Integer(outi));
-        return if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
-            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
-        } else {
-            Ok(result)
-        };
-    }
-    // Scan dense doubles directly. A missing input poisons the remaining
-    // entries. Keep NaN produced by arithmetic distinct from missing input.
-    if id == CUMSUM
-        && let Some(RObject::Real(values)) = heap.object(input)
-    {
-        heap.check_allocation(values.len(), size_of::<f64>())?;
+    // Choose the operation before scanning. Do not build a vector of
+    // (value, missing) pairs or round-trip integer extrema through doubles.
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS, is_na_real};
+    let na = f64::from_bits(NA_REAL_BITS);
+    fn scan_real(
+        values: &[f64],
+        initial: f64,
+        arithmetic: bool,
+        combine: impl Fn(f64, f64) -> f64,
+    ) -> Vec<f64> {
         let mut out = Vec::with_capacity(values.len());
-        let mut sum = 0.0;
-        for (i, &value) in values.iter().enumerate() {
-            if value.is_nan() {
-                out.resize(values.len(), f64::from_bits(r_core::object::NA_REAL_BITS));
-                break;
+        let mut acc = initial;
+        // Keep the dependency chain in input order, but amortize the
+        // output capacity check over a block of consecutive values.
+        let (blocks, tail) = values.as_chunks::<8>();
+        for block in blocks {
+            // For extrema each pair can be reduced independently, halving
+            // the loop-carried dependency. Keep the rightmost equal value
+            // (including signed zero). The missing suffix is repaired below.
+            let mut next = [0.; 8];
+            if arithmetic {
+                next = block.map(|x| {
+                    acc = combine(acc, x);
+                    acc
+                });
+            } else {
+                for i in (0..8).step_by(2) {
+                    let pair = combine(block[i], block[i + 1]);
+                    next[i] = combine(acc, block[i]);
+                    acc = combine(acc, pair);
+                    next[i + 1] = acc;
+                }
             }
-            sum = if i == 0 { value } else { sum + value };
-            out.push(sum);
+            out.extend_from_slice(&next);
         }
-        let result = heap.alloc(RObject::Real(out));
-        return if let Some(names) = get_attrib(heap, interner, source, "names") {
-            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
+        for &x in tail {
+            acc = combine(acc, x);
+            out.push(acc);
+        }
+        // For sums and products, any input NaN reaches the final
+        // accumulator. Extrema can lose a NaN at the next comparison.
+        if (if arithmetic {
+            acc.is_nan()
         } else {
-            Ok(result)
-        };
-    }
-    let raw: Vec<(f64, bool)> = match heap.object(input) {
-        Some(RObject::Integer(_v)) | Some(RObject::Logical(_v)) => {
-            let v = match heap.object(operands[0]) {
-                Some(RObject::Integer(iv)) => iv.clone(),
-                Some(RObject::Logical(lv)) => lv.clone(),
-                _ => Vec::new(),
-            };
-            v.iter()
-                .map(|x| {
-                    if *x == r_core::object::NA_INTEGER {
-                        (0.0, true)
-                    } else {
-                        (*x as f64, false)
-                    }
-                })
-                .collect()
+            super::numeric::contains_nan(values)
+        }) && let Some(i) = values.iter().position(|x| x.is_nan())
+        {
+            let mut missing = values[i];
+            for (slot, &v) in out[i..].iter_mut().zip(&values[i..]) {
+                if is_na_real(v) {
+                    missing = f64::from_bits(NA_REAL_BITS);
+                }
+                *slot = missing;
+            }
         }
-        Some(RObject::Real(v)) => v.iter().map(|x| (*x, x.is_nan())).collect(),
+        out
+    }
+    let output = match heap.object(input) {
+        Some(RObject::Real(values)) => {
+            heap.check_allocation(values.len(), size_of::<f64>())?;
+            RObject::Real(match id {
+                CUMSUM => scan_real(values, 0.0, true, |a, b| a + b),
+                CUMPROD => scan_real(values, 1.0, true, |a, b| a * b),
+                CUMMIN => scan_real(
+                    values,
+                    f64::INFINITY,
+                    false,
+                    |a, b| if a < b { a } else { b },
+                ),
+                _ => scan_real(
+                    values,
+                    f64::NEG_INFINITY,
+                    false,
+                    |a, b| if a > b { a } else { b },
+                ),
+            })
+        }
+        Some(RObject::Integer(values) | RObject::Logical(values)) if id == CUMPROD => {
+            heap.check_allocation(values.len(), size_of::<f64>())?;
+            let mut product = 1.0;
+            let mut out = Vec::with_capacity(values.len());
+            for &x in values {
+                if x == NA_INTEGER {
+                    out.resize(values.len(), na);
+                    break;
+                }
+                product *= f64::from(x);
+                out.push(product);
+            }
+            RObject::Real(out)
+        }
+        Some(RObject::Integer(values) | RObject::Logical(values)) => {
+            heap.check_allocation(values.len(), size_of::<i32>())?;
+            let mut out = Vec::with_capacity(values.len());
+            let mut acc: i32 = 0;
+            let mut overflow = false;
+            for (i, &x) in values.iter().enumerate() {
+                if x == NA_INTEGER {
+                    break;
+                }
+                acc = match id {
+                    CUMSUM => {
+                        let Some(sum) = acc.checked_add(x).filter(|&v| v != NA_INTEGER) else {
+                            overflow = true;
+                            break;
+                        };
+                        sum
+                    }
+                    _ if i == 0 => x,
+                    CUMMIN => acc.min(x),
+                    _ => acc.max(x),
+                };
+                out.push(acc);
+            }
+            out.resize(values.len(), NA_INTEGER);
+            if overflow {
+                signal_warning(
+                    heap,
+                    interner,
+                    "integer overflow in 'cumsum'; use 'cumsum(as.numeric(.))'",
+                    caller_env,
+                )?;
+            }
+            RObject::Integer(out)
+        }
         _ => return Err(EvalError::TypeError("cumulative requires numeric").into()),
     };
-    let mut out: Vec<f64> = Vec::with_capacity(raw.len());
-    let mut acc: Option<f64> = None;
-    let mut poisoned = false;
-    for (v, is_na) in &raw {
-        if *is_na {
-            poisoned = true;
-        }
-        if poisoned {
-            out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
-            continue;
-        }
-        acc = Some(match (acc, id) {
-            (None, _) => *v,
-            (Some(a), CUMSUM) => a + v,
-            (Some(a), CUMPROD) => a * v,
-            (Some(a), CUMMIN) => a.min(*v),
-            (Some(a), _) => a.max(*v),
-        });
-        out.push(acc.unwrap_or(*v));
+    let result = roots.protect(heap.alloc(output));
+    if let Some(names) = get_attrib(heap, interner, source, "names") {
+        arithmetic::install_attribute_in_place(heap, interner, result, "names", names);
     }
-    // Type fidelity exactly as GNU: cummin/cummax keep integer for
-    // integer/logical input; cumsum integer stays integer; cumprod
-    // is always double.
-    let keep_int = int_input && id != CUMPROD;
-    if keep_int {
-        let ints: Vec<i32> = out
-            .iter()
-            .map(|v| {
-                if v.is_nan() {
-                    r_core::object::NA_INTEGER
-                } else {
-                    *v as i32
-                }
-            })
-            .collect();
-        let result = heap.alloc(RObject::Integer(ints));
-        return if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
-            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
-        } else {
-            Ok(result)
-        };
-    }
-    let result = heap.alloc(RObject::Real(out));
-    if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
-        Ok(copy_with_attrib(heap, interner, result, "names", names)?)
-    } else {
-        Ok(result)
-    }
+    Ok(result)
 }
 
 pub(in crate::primitives) fn diff_builtin(

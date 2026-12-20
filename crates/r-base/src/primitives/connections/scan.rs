@@ -28,28 +28,121 @@ pub(in crate::primitives) fn decimal_integers(
             values.push(NA_INTEGER);
             continue;
         }
-        let (sign, digits) = match raw {
-            [b'-', rest @ ..] => (-1, rest),
-            [b'+', rest @ ..] => (1, rest),
-            _ => (1, raw),
-        };
-        if !(1..=9).contains(&digits.len()) {
+        let Some(value) = decimal(raw) else {
             return Ok(ValueId::NIL);
-        }
-        let mut value = 0;
-        for &digit in digits {
-            if !digit.is_ascii_digit() {
-                return Ok(ValueId::NIL);
-            }
-            value = 10 * value + i32::from(digit - b'0');
-        }
+        };
         present = true;
-        values.push(sign * value);
+        values.push(value);
     }
     if !present {
         return Ok(ValueId::NIL);
     }
     Ok(heap.alloc(RObject::Integer(values)))
+}
+
+// Nine digits fit a signed integer. Longer or non-decimal fields need
+// the full precision and type inference rules of type.convert.
+fn decimal(raw: &[u8]) -> Option<i32> {
+    let (sign, digits) = match raw {
+        [b'-', rest @ ..] => (-1, rest),
+        [b'+', rest @ ..] => (1, rest),
+        _ => (1, raw),
+    };
+    if !(1..=9).contains(&digits.len()) {
+        return None;
+    }
+    let mut value = 0;
+    for &digit in digits {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        value = 10 * value + i32::from(digit - b'0');
+    }
+    Some(sign * value)
+}
+
+// Fuse scanning and conversion for rectangular, unquoted integer text.
+// No input cursor is advanced, so a late exception anywhere in the file
+// can fall back to the ordinary scan and type.convert methods.
+pub(in crate::primitives) fn decimal_records(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let values = r_core::prim::eval_args_rooted(heap, interner, args, caller, 3, &roots)?;
+    let (text, names, header) = (values[0], values[1], values[2]);
+    let Some(RObject::String(v)) = heap.object(text) else {
+        return Ok(ValueId::NIL);
+    };
+    let &[source] = v.as_slice() else {
+        return Ok(ValueId::NIL);
+    };
+    if heap
+        .get(text)
+        .is_none_or(|s| s.attrib != ValueId::NIL || s.flags.s4())
+    {
+        return Ok(ValueId::NIL);
+    }
+    let Some(RObject::String(labels)) = heap.object(names) else {
+        return Ok(ValueId::NIL);
+    };
+    let width = labels.len();
+    let Some(skip) = logical_or_na(heap, header) else {
+        return Ok(ValueId::NIL);
+    };
+    if width == 0 || !interner.string_text(source).is_ascii() {
+        return Ok(ValueId::NIL);
+    }
+    // A registered character method must still receive the original text.
+    let sym = interner.intern_symbol("type.convert.character");
+    if dispatch::resolve_s3_method(heap, interner, caller, sym)?.is_some() {
+        return Ok(ValueId::NIL);
+    }
+    let default = interner.intern_symbol("type.convert.default");
+    if !dispatch::resolve_s3_method(heap, interner, caller, default)?
+        .is_some_and(|(method, _)| dispatch::original_method(heap, default, method))
+    {
+        return Ok(ValueId::NIL);
+    }
+    let input = interner.string_text(source);
+    let mut lines = input.lines();
+    if skip
+        && lines
+            .next()
+            .is_none_or(|line| line.is_empty() || line.contains(['"', '\r', '\0']))
+    {
+        return Ok(ValueId::NIL);
+    }
+    heap.check_allocation(width, size_of::<Vec<i32>>())?;
+    let mut columns = vec![Vec::new(); width];
+    for (i, line) in lines.enumerate() {
+        if i.is_multiple_of(1024) {
+            heap.check_numerical_limits()?;
+        }
+        heap.check_allocation((i + 1).saturating_mul(width), size_of::<RComplex>())?;
+        let mut fields = line.as_bytes().split(|&b| b == b',');
+        for column in &mut columns {
+            let Some(value) = fields.next().and_then(decimal) else {
+                return Ok(ValueId::NIL);
+            };
+            column.push(value);
+        }
+        if fields.next().is_some() {
+            return Ok(ValueId::NIL);
+        }
+    }
+    if columns[0].is_empty() {
+        return Ok(ValueId::NIL);
+    }
+    let cols = columns
+        .into_iter()
+        .map(|v| roots.protect(heap.alloc(RObject::Integer(v))))
+        .collect();
+    let result = heap.alloc(RObject::List(cols));
+    arithmetic::install_attribute_in_place(heap, interner, result, "names", names);
+    Ok(result)
 }
 
 struct Syntax {
@@ -88,6 +181,23 @@ fn escaped(chars: &mut Input<'_>) -> char {
 }
 
 impl Syntax {
+    fn plain_line<'a>(&self, bytes: &'a [u8]) -> Option<&'a str> {
+        bytes.first()?;
+        let end = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(bytes.len());
+        let line = &bytes[..end];
+        if !line.is_ascii()
+            || line.contains(&0)
+            || line.contains(&b'\r')
+            || self.quotes.bytes().any(|q| line.contains(&q))
+        {
+            return None;
+        }
+        std::str::from_utf8(line).ok()
+    }
+
     // A newline ends a record except inside quotes. In whitespace mode a
     // closing quote also finishes the field immediately.
     fn record(
@@ -97,6 +207,35 @@ impl Syntax {
         field: &mut String,
         mut emit: impl FnMut(&str) -> Result<bool, EvalError>,
     ) -> Result<bool, EvalError> {
+        // Borrow ordinary delimited fields straight from the connection.
+        // Validate the whole line before emitting anything: quoted records
+        // can span lines and must go through the state machine unchanged.
+        if let Some(sep) = self.sep
+            && sep.is_ascii()
+            && sep != '\n'
+            && self.comment.is_none()
+            && !self.escapes
+            && self.strip == [false]
+            && chars.pushed.is_empty()
+            && chars.pending.len() == 0
+            && let Some(line) = self.plain_line(chars.bytes)
+        {
+            if line.is_empty() && self.skip_blank {
+                chars.bytes = &chars.bytes[1..];
+                return Ok(false);
+            }
+            let mut start = 0;
+            for (end, _) in line.match_indices(sep) {
+                chars.bytes = &chars.bytes[end + 1 - start..];
+                if emit(&line[start..end])? {
+                    return Ok(true);
+                }
+                start = end + 1;
+            }
+            chars.bytes = &chars.bytes[(line.len() + 1 - start).min(chars.bytes.len())..];
+            emit(&line[start..])?;
+            return Ok(false);
+        }
         let mut fields = 0;
         field.clear();
         let mut quoted = None;
@@ -314,6 +453,12 @@ struct Input<'a> {
 
 impl Input<'_> {
     fn peek(&self) -> Option<char> {
+        if self.pushed.is_empty() && self.pending.len() == 0 {
+            let &b = self.bytes.first()?;
+            if b.is_ascii() && b != 0 && b != b'\r' {
+                return Some(char::from(b));
+            }
+        }
         self.clone().next()
     }
 

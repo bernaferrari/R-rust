@@ -31,6 +31,7 @@ pub(in crate::primitives) fn filter_rows(
         return Ok(ValueId::NIL);
     }
     let n = (-count) as usize;
+    let mut has_factor = false;
     if cols.is_empty()
         || heap.get(frame).is_some_and(|s| s.flags.s4())
         || heap
@@ -42,7 +43,10 @@ pub(in crate::primitives) fn filter_rows(
         || !cols.iter().all(|&id| {
             heap.get(id).is_some_and(|s| {
                 !s.flags.s4()
-                    && s.attrib == ValueId::NIL
+                    && (s.attrib == ValueId::NIL || {
+                        has_factor = true;
+                        model::factor_levels(heap, interner, id).is_some()
+                    })
                     && matches!(
                         s.body,
                         RObject::Logical(_)
@@ -102,6 +106,18 @@ pub(in crate::primitives) fn filter_rows(
         _ => return Ok(ValueId::NIL),
     };
     let columns = cols.clone();
+    // Only plain factors with the original [ method can be sliced by
+    // selecting codes and reattaching their levels and class.
+    if has_factor {
+        let sym = interner.intern_symbol("[.factor");
+        let Some((method, _)) = dispatch::resolve_s3_method(heap, interner, caller_env, sym)?
+        else {
+            return Ok(ValueId::NIL);
+        };
+        if !dispatch::original_method(heap, sym, method) {
+            return Ok(ValueId::NIL);
+        }
+    }
     let workspace = heap.reserve_workspace(kept.saturating_mul(size_of::<usize>()))?;
     let mut positions = Vec::with_capacity(kept);
     match heap.object(mask) {
@@ -135,7 +151,11 @@ pub(in crate::primitives) fn filter_rows(
                 _ => 8,
             },
         )?;
-        filtered.push(roots.protect(extract_elements(heap, interner, col, &positions)?));
+        let selected = roots.protect(extract_elements(heap, interner, col, &positions)?);
+        if has_factor && heap.get(col).is_some_and(|s| s.attrib != ValueId::NIL) {
+            copy_shallow_attributes(heap, col, selected);
+        }
+        filtered.push(selected);
     }
     // As in attr(x, "row.names") <- rows, compact explicit 1:k labels
     // only for k > 2. Increasing positions make the last item sufficient.

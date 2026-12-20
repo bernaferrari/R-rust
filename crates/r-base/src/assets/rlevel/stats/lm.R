@@ -15,9 +15,9 @@ predict.lm <-
     tt <- terms(object)
     if(!inherits(object, "lm"))
 	warning("calling predict.lm(<fake-lm-object>) ...")
-    type <- match.arg(type)
+    type <- if (missing(type)) "response" else match.arg(type)
     missRdef <- missing(rankdeficient)
-    rankdeficient <- match.arg(rankdeficient)
+    rankdeficient <- if (missRdef) "warnif" else match.arg(rankdeficient)
     noData <- (missing(newdata) || is.null(newdata))
     if(noData) {
 	mm <- X <- model.matrix(object)
@@ -26,17 +26,27 @@ predict.lm <-
     }
     else {
         Terms <- delete.response(tt)
-        m <- model.frame(Terms, newdata, na.action = na.action,
-                         xlev = object$xlevels)
-        if(!is.null(cl <- attr(Terms, "dataClasses"))) .checkMFClasses(cl, m)
-        X <- model.matrix(Terms, m, contrasts.arg = object$contrasts)
-        if(is.data.frame(newdata) && nrow(newdata) != nrow(m))
-            warning(gettextf("'newdata' had %d %s but variables found have %d %s",
-                             nrow(newdata), ngettext(nrow(newdata), "row", "rows"),
-                             nrow(m), ngettext(nrow(m), "row", "rows")),
-                    call. = FALSE, domain = NA)
+        ## An ordinary numeric frame in formula order already contains
+        ## the model columns. Leave transformations, mismatches, factors
+        ## and user-supplied NA policies to model.frame.
+        X <- if (missing(na.action) && !length(object$xlevels) &&
+                 is.null(object$contrasts) && is.null(attr(Terms, "offset")) &&
+                 identical(attr(Terms, "variables"), attr(Terms, "predvars")))
+            .Internal(rportPredictionDesign(Terms, newdata))
+        direct <- !is.null(X)
+        if (!direct) {
+            m <- model.frame(Terms, newdata, na.action = na.action,
+                             xlev = object$xlevels)
+            if(!is.null(cl <- attr(Terms, "dataClasses"))) .checkMFClasses(cl, m)
+            X <- model.matrix(Terms, m, contrasts.arg = object$contrasts)
+            if(is.data.frame(newdata) && nrow(newdata) != nrow(m))
+                warning(gettextf("'newdata' had %d %s but variables found have %d %s",
+                                 nrow(newdata), ngettext(nrow(newdata), "row", "rows"),
+                                 nrow(m), ngettext(nrow(m), "row", "rows")),
+                        call. = FALSE, domain = NA)
+        }
         if(type != "terms") {
-           offset <- model.offset(m)
+           offset <- if (!direct) model.offset(m)
            if(!is.null(addO <- object$call$offset)) {
                addO <- eval(addO, newdata, environment(tt))
                offset <- if(length(offset)) offset + addO else addO
@@ -89,7 +99,9 @@ predict.lm <-
 
     beta <- object$coefficients
     if(type != "terms") { # type == "terms" re-computes {predictor, ip}
-        predictor <- drop(X[, piv, drop = FALSE] %*% beta[piv])
+        predictor <- if (p == ncol(X) && identical(piv, p1) && length(beta) == p)
+            drop(X %*% beta)
+        else drop(X[, piv, drop = FALSE] %*% beta[piv])
         if (!is.null(offset))
             predictor <- predictor + offset
         if(startsWith(rankdeficient, "NA") && length(nonest)) {
@@ -100,7 +112,7 @@ predict.lm <-
         else if(rankdeficient == "non-estim" || (hasNonest && length(nonest)))
             attr(predictor, "non-estim") <- nonest
     }
-    interval <- match.arg(interval)
+    interval <- if (missing(interval)) "none" else match.arg(interval)
     if (interval == "prediction") {
         if (missing(newdata))
             warning("predictions on current data refer to _future_ responses\n")

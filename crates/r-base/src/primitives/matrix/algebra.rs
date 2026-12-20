@@ -315,7 +315,7 @@ fn matrix_product(
         out.resize(count, 0.0);
         let symmetric =
             pair[0] == pair[1] && rows == columns && matches!(op, CROSSPROD | TCROSSPROD);
-        let use_symmetry = symmetric && !av.iter().any(|x| x.is_nan());
+        let use_symmetry = symmetric && !av.iter().fold(false, |seen, x| seen | x.is_nan());
         matrix_product_real(
             heap,
             op,
@@ -391,6 +391,33 @@ fn matrix_product_real(
     }
     let rows4 = (rows / 4) * 4;
     let cols4 = (columns / 4) * 4;
+
+    // On arm64 reuse the wide matrix kernel for larger symmetric
+    // products. Bound the optional transpose and use the direct path
+    // under a memory cap. All dot products retain the same k order.
+    let transpose;
+    let (op, a) = if cfg!(target_arch = "aarch64")
+        && symmetric
+        && op == CROSSPROD
+        && rows >= 48
+        && inner >= 32
+        && a.len() <= 512 * 1024
+        && heap.limits.memory_cap_bytes.is_none()
+    {
+        let mut data = vec![0.0; a.len()];
+        for row in (0..rows).step_by(16) {
+            heap.check_numerical_limits()?;
+            for k in 0..inner {
+                for r in row..(row + 16).min(rows) {
+                    data[k * rows + r] = a[r * inner + k];
+                }
+            }
+        }
+        transpose = data;
+        (MATRIX_MULT, transpose.as_slice())
+    } else {
+        (op, a)
+    };
 
     if op == CROSSPROD {
         // Both operands are contiguous along `inner`. Use 4x4 register tiles
@@ -538,10 +565,11 @@ fn matrix_product_real(
             let b2 = &b[(jj + 2) * inner..][..inner];
             let b3 = &b[(jj + 3) * inner..][..inner];
             let mut ii = 0;
+            let limit = if symmetric { jj + 4 } else { rows4 };
             // Use the wider register file on arm64 for eight rows at a
             // time. Each lane still visits the inner dimension in order.
             #[cfg(target_arch = "aarch64")]
-            while ii + 8 <= rows4 {
+            while ii + 8 <= limit {
                 let mut tile = [[0.0; 8]; 4];
                 for k0 in (0..inner).step_by(k_block) {
                     heap.check_numerical_limits()?;
@@ -560,7 +588,7 @@ fn matrix_product_real(
                 }
                 ii += 8;
             }
-            while ii < rows4 {
+            while ii < limit {
                 let (mut c00, mut c10, mut c20, mut c30) = (0.0, 0.0, 0.0, 0.0);
                 let (mut c01, mut c11, mut c21, mut c31) = (0.0, 0.0, 0.0, 0.0);
                 let (mut c02, mut c12, mut c22, mut c32) = (0.0, 0.0, 0.0, 0.0);
@@ -607,6 +635,15 @@ fn matrix_product_real(
                     .copy_from_slice(&[c03, c13, c23, c33]);
                 ii += 4;
             }
+            if symmetric {
+                for dc in 0..4 {
+                    for r in 0..jj {
+                        out[r * rows + jj + dc] = out[(jj + dc) * rows + r];
+                    }
+                }
+                jj += 4;
+                continue;
+            }
             for row in rows4..rows {
                 let [mut c0, mut c1, mut c2, mut c3] = [0.0; 4];
                 let mut k0 = 0;
@@ -643,6 +680,9 @@ fn matrix_product_real(
                     k0 = k1;
                 }
                 out[col * rows + row] = sum;
+                if symmetric && row < cols4 {
+                    out[row * rows + col] = sum;
+                }
             }
         }
         return Ok(());

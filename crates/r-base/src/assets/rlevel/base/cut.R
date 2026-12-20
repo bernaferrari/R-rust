@@ -39,7 +39,8 @@ cut.default <-
     } else nb <- length(breaks <- sort.int(as.double(breaks)))
     if (anyDuplicated(breaks)) stop("'breaks' are not unique")
     codes.only <- FALSE
-    if (is.null(labels)) {#- try to construct nice ones ..
+    generated <- is.null(labels)
+    if (generated) {#- try to construct nice ones ..
 	for(dig in dig.lab:max(12L, dig.lab)) {
             ## 0+ avoids printing signed zeros as "-0"
 	    ch.br <- formatC(0+breaks, digits = dig, width = 1L)
@@ -63,7 +64,15 @@ cut.default <-
         stop("number of intervals and length of 'labels' differ")
     code <- .bincode(x, breaks, right, include.lowest)
     if(codes.only) code
-    else factor(code, seq_along(labels), labels, ordered = ordered_result)
+    ## .bincode already returned consecutive integer level indices.
+    ## Supplied labels may merge intervals and still need factor().
+    else if (generated && !anyDuplicated(labels) &&
+             is.logical(ordered_result) && length(ordered_result) == 1L &&
+             !is.na(ordered_result)) {
+        attributes(code) <- list(levels = labels,
+            class = if (ordered_result) c("ordered", "factor") else "factor")
+        code
+    } else factor(code, seq_along(labels), labels, ordered = ordered_result)
 }
 
 ## called from image.default and for use in packages.

@@ -4,7 +4,9 @@ use super::*;
 use r_core::intern::InternedStr;
 
 mod design;
-pub(super) use design::additive_design;
+mod fit;
+pub(super) use design::{additive_design, numeric_response, prediction_design};
+pub(super) use fit::lm_result;
 
 // Build attributes before publishing a fresh object. copy_with_attrib
 // would duplicate its entire payload for each dimension or label change.
@@ -185,10 +187,14 @@ pub(super) fn additive_terms(
         interner.intern_string("terms"),
         interner.intern_string("formula"),
     ]));
-    named_list(
+    let Some(body @ RObject::Language { .. }) = heap.object(x).cloned() else {
+        return Ok(ValueId::NIL);
+    };
+    Ok(with_attributes(
         heap,
         interner,
-        vec![
+        body,
+        &[
             ("variables", vars),
             ("factors", factors),
             ("term.labels", labels),
@@ -198,7 +204,7 @@ pub(super) fn additive_terms(
             ("class", class),
             (".Environment", env),
         ],
-    )
+    ))
 }
 
 // na.omit and na.exclude also subset classed columns when no rows are
@@ -480,7 +486,11 @@ pub(super) fn frame_classes(
 
 // A bare factor may carry levels and the factor class only. Subclasses,
 // contrast attributes and nonstandard encodings retain R method dispatch.
-fn factor_levels(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> Option<ValueId> {
+pub(super) fn factor_levels(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    id: ValueId,
+) -> Option<ValueId> {
     let RObject::Integer(codes) = heap.object(id)? else {
         return None;
     };

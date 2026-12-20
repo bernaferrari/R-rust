@@ -238,6 +238,32 @@ pub fn subset_impl(
         return Ok(ValueId::NIL);
     }
 
+    // Equal lengths need neither recycling nor a position map. Classed
+    // or named vectors still go through attribute-aware extraction.
+    if let Some(RObject::Logical(mask)) = heap.object(index)
+        && let Some(RObject::Real(v)) = heap.object(source)
+        && mask.len() == v.len()
+        && heap
+            .get(source)
+            .is_some_and(|s| !s.flags.s4() && s.attrib == ValueId::NIL)
+        && heap.get(index).is_some_and(|s| s.attrib == ValueId::NIL)
+    {
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let values = super::compact_mask(
+            heap,
+            mask,
+            |flag| flag != 0,
+            |i, flag| {
+                if flag == r_core::object::NA_INTEGER {
+                    na
+                } else {
+                    v[i]
+                }
+            },
+        )?;
+        return Ok(heap.alloc(RObject::Real(values)));
+    }
+
     // A complete logical selection preserves the values and names.
     // Skip the position map and the second gather for a names vector.
     if let Some(RObject::Logical(mask)) = heap.object(index)
@@ -630,9 +656,55 @@ pub fn subset_impl(
             .into_iter()
             .filter(|p| *p != usize::MAX - 1) // drop zero-index markers
             .collect(),
-        Selection::Excluding(excluded) => (0..source_length)
-            .filter(|i| !excluded.contains(i))
-            .collect(),
+        Selection::Excluding(mut excluded) => {
+            // Visit each retained run once, even with duplicate, unordered
+            // or out-of-bounds exclusions. Named vectors still need positions.
+            excluded.retain(|&i| i < source_length);
+            if !excluded.is_sorted() {
+                excluded.sort_unstable();
+            }
+            excluded.dedup();
+            let len = source_length - excluded.len();
+            let runs = excluded
+                .iter()
+                .copied()
+                .chain([source_length])
+                .scan(0, |start, end| {
+                    let range = *start..end;
+                    *start = end + 1;
+                    Some(range)
+                });
+            if let Some(slot) = heap.get(source)
+                && slot.attrib == ValueId::NIL
+            {
+                fn gather<T: Copy>(
+                    values: &[T],
+                    len: usize,
+                    runs: impl Iterator<Item = std::ops::Range<usize>>,
+                ) -> Vec<T> {
+                    let mut out = Vec::with_capacity(len);
+                    for run in runs {
+                        out.extend_from_slice(&values[run]);
+                    }
+                    out
+                }
+                match &slot.body {
+                    RObject::Real(values) => {
+                        heap.check_allocation(len, size_of::<f64>())?;
+                        return Ok(heap.alloc(RObject::Real(gather(values, len, runs))));
+                    }
+                    RObject::Integer(values) => {
+                        heap.check_allocation(len, size_of::<i32>())?;
+                        return Ok(heap.alloc(RObject::Integer(gather(values, len, runs))));
+                    }
+                    _ => {}
+                }
+            }
+            heap.check_allocation(len, size_of::<usize>())?;
+            let mut positions = Vec::with_capacity(len);
+            positions.extend(runs.flatten());
+            positions
+        }
     };
 
     let mut extracted =

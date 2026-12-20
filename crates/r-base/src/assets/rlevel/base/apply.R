@@ -67,8 +67,15 @@ apply <- function(X, MARGIN, FUN, ..., simplify = TRUE)
                else array(ans, d.ans, dn.ans))
     }
     ## else
-    newX <- aperm(X, c(s.call, s.ans))
-    dim(newX) <- c(prod(d.call), d2)
+    ## The columns of a plain, unlabelled matrix are already in order.
+    ## Preserve the usual forceAndCall loop, including user-defined FUN.
+    if (dl == 2L && identical(s.call, 1L) && identical(s.ans, 2L) &&
+        is.null(dn) && length(attributes(X)) == 1L && !is.object(X)) {
+        newX <- X
+    } else {
+        newX <- aperm(X, c(s.call, s.ans))
+        dim(newX) <- c(prod(d.call), d2)
+    }
     ans <- vector("list", d2)
     if(length(d.call) < 2L) {# vector
         if (length(dn.call)) dimnames(newX) <- c(dn.call, list(NULL))

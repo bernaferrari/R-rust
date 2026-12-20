@@ -180,6 +180,11 @@ impl SymbolInterner {
         SymbolInterner::default()
     }
 
+    /// Look up a text symbol without installing a name that may never be bound.
+    pub fn find_symbol(&self, name: &str) -> Option<SymId> {
+        self.symbol_index.get(name).copied()
+    }
+
     pub fn intern_symbol(&mut self, name: &str) -> SymId {
         if let Some(Some(id)) = self.common.get(name) {
             return id;

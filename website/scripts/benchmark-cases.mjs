@@ -148,4 +148,26 @@ if (flags.includes("--data")) {
   )
 }
 
+// Include both contiguous and strided matrix writes, integer grouping,
+// short slices of a large vector, and full-length numeric scans.
+if (flags.includes("--vectors")) {
+  setup += `
+    codes <- as.integer((x + 1) * 49) + 1L
+    "ready"
+  `
+  cases.push(
+    ["cbind(x, x)", 2],
+    ["rbind(x, x)", 2],
+    ["as.numeric(table(codes))", 2],
+    ["match(codes, 1:100)", 4],
+    ["x[-(1:100)]", 5],
+    ["head(x, 100)", 50],
+    ["tail(x, 100)", 50],
+    ["abs(x)", 6],
+    ["cummin(x)", 4],
+    ["cummax(x)", 4],
+    ["cumprod(1 + 0.00001 * x)", 4]
+  )
+}
+
 export { cases, setup }

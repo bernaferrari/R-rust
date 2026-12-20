@@ -243,7 +243,20 @@ pub(super) fn numeric_order(
 ) -> Option<Vec<usize>> {
     let missing = if na_last == Some(false) { 0 } else { u64::MAX };
     let direction = if decreasing { u64::MAX } else { 0 };
-    let keys: Vec<u64> = match heap.object(x)? {
+    let object = heap.object(x)?;
+    // For doubles with a shared power-of-two grid, low fraction bytes
+    // carry no ordering information. The sign transform turns zero into
+    // 0xff for negatives, but sign and higher bytes already distinguish
+    // those keys. Keep at least the top 16 bits so even infinities remain
+    // distinct from both missing buckets. No rounding of inputs.
+    let skip = match object {
+        RObject::Real(values) if values.len() >= 1024 => {
+            let bits = values.iter().fold(0u64, |bits, x| bits | x.to_bits());
+            (bits.trailing_zeros() as usize / 8).min(6)
+        }
+        _ => 0,
+    };
+    let keys: Vec<u64> = match object {
         RObject::Real(values) => values
             .iter()
             .map(|&v| {
@@ -285,7 +298,7 @@ pub(super) fn numeric_order(
         }
     }
     let mut scratch = vec![0; indices.len()];
-    for (pass, offsets) in histograms.iter_mut().enumerate() {
+    for (pass, offsets) in histograms.iter_mut().enumerate().skip(skip) {
         let bucket = |i: usize| ((keys[i] >> (8 * pass)) & 255) as usize;
         if offsets[bucket(indices[0])] == indices.len() {
             continue;
