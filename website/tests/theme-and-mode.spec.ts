@@ -109,10 +109,9 @@ test("editor scrolls the final line into view and download feedback resets", asy
   await page.setViewportSize({ width: 690, height: 1050 })
   await page.goto("/editor/?example=sunflower")
   const scroller = page.locator(".cm-scroller")
-  await scroller.waitFor()
-  await scroller.evaluate((node) => {
-    node.scrollTop = node.scrollHeight
-  })
+  await expect(page.locator(".cm-content")).toContainText(
+    "central limit theorem"
+  )
   await expect
     .poll(() =>
       page.evaluate(() => {
@@ -125,16 +124,16 @@ test("editor scrolls the final line into view and download feedback resets", asy
       })
     )
     .toBeLessThan(1)
+  // CodeMirror virtualizes lines and can remeasure wrapped text after scrolling.
   await expect
     .poll(() =>
-      page.evaluate(() => {
-        const last = document
-          .querySelector(".cm-line:last-child")!
-          .getBoundingClientRect()
-        return (
-          last.bottom <=
-          document.querySelector(".cm-scroller")!.getBoundingClientRect().bottom
-        )
+      scroller.evaluate((node) => {
+        node.scrollTop = node.scrollHeight
+        const line = node.querySelector(".cm-content > .cm-line:last-child")
+        if (!line?.textContent?.includes("n = 30")) return false
+        const last = line.getBoundingClientRect()
+        const viewport = node.getBoundingClientRect()
+        return last.top >= viewport.top && last.bottom <= viewport.bottom
       })
     )
     .toBeTruthy()

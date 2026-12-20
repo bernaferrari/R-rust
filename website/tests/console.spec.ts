@@ -38,6 +38,12 @@ test("console preserves variables, recovers from errors, renders plots and reset
 test("console mobile layout and multiline input", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/console/")
+  await expect(
+    page.getByRole("button", { name: /Let chance speak/ })
+  ).toBeInViewport({ ratio: 1 })
+  await expect(
+    page.getByRole("button", { name: "Run command", exact: true })
+  ).toBeInViewport({ ratio: 1 })
   await page.getByRole("button", { name: /A week in numbers/ }).click()
   await waitForConsoleExecution(page)
   const command = page.getByRole("textbox", { name: "R command", exact: true })

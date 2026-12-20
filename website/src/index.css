@@ -2543,17 +2543,17 @@ footer { flex-wrap: wrap; }
 .r-chat {
   max-width: 980px;
   margin: 0 auto;
-  padding: 32px 44px 56px;
+  padding: 0 44px 36px;
 }
 .r-chat-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  margin-bottom: 28px;
+  margin-bottom: 12px;
 }
 .r-chat-heading h1 {
-  font-size: clamp(32px, 5vw, 48px);
+  font-size: clamp(32px, 4vw, 42px);
   line-height: 1.1;
   letter-spacing: -0.04em;
   margin: 12px 0;
@@ -2605,21 +2605,14 @@ footer { flex-wrap: wrap; }
   justify-content: center;
   text-align: center;
 }
-.r-chat-mark {
-  font:
-    italic 44px "Instrument Serif",
-    serif;
-  color: var(--primary);
-}
 .r-chat-welcome h2 {
   font-size: 24px;
   letter-spacing: -0.035em;
   margin: 12px 0;
 }
 .r-chat-starters {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-top: 24px;
 }
@@ -2689,9 +2682,6 @@ footer { flex-wrap: wrap; }
   text-underline-offset: 3px;
 }
 @media (max-width: 600px) {
-  .r-chat {
-    padding-top: 12px;
-  }
   .r-chat-heading {
     align-items: flex-start;
     flex-direction: column;
@@ -2712,20 +2702,23 @@ footer { flex-wrap: wrap; }
   .r-chat-compose-actions > span {
     display: none;
   }
-  .r-chat-starters {
-    flex-direction: column;
-  }
 }
 .r-chat-history {
   padding: 0;
   height: clamp(320px, 42dvh, 540px);
+}
+@media (min-width: 601px) and (max-height: 900px) {
+  .page-console { padding-top: 24px; }
+  .r-chat-heading .eyebrow, .r-chat-heading p { display: none; }
+  .r-chat-heading h1 { margin-block: 0; }
+  .r-chat-history { height: clamp(294px, 100dvh - 450px, 420px); }
 }
 .r-chat-history [data-slot="message-scroller-content"] {
   padding: 28px;
 }
 .r-chat-welcome {
   flex: 1;
-  min-height: 300px;
+  min-height: 0;
 }
 @media (max-width: 600px) {
   .r-chat-history [data-slot="message-scroller-content"] {
@@ -2753,8 +2746,25 @@ footer { flex-wrap: wrap; }
 .r-chat-starters > button { height: auto; max-width: 240px; padding: 14px; text-align: left; white-space: normal; align-items: flex-start; }
 .r-chat-starters strong { display: block; font-size: 13px; font-weight: 550; }
 .r-chat-starters small { display: block; margin-top: 5px; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
+.r-chat-example-picker > button, .r-chat-files summary, .r-chat-compose-actions > button { min-height: 44px; }
+.r-chat-compose-actions > button { min-width: 44px; }
 .r-chat-example-picker { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
-@media (max-width: 600px) { .r-chat-example-picker { flex-wrap: wrap; gap: 6px; } }
+@media (max-width: 820px) {
+  .r-chat-starters { grid-template-columns: 1fr; width: min(100%, 340px); margin-top: 16px; }
+  .r-chat-starters > button { padding: 10px 14px; min-height: 46px; max-width: none; align-items: center; justify-content: space-between; }
+  .r-chat-starters small { display: none; }
+  .r-chat-welcome h2 { font-size: 22px; margin: 0 0 6px; }
+  .r-chat-welcome p { max-width: 32ch; font-size: 13px; }
+}
+@media (max-width: 600px) {
+  .r-chat-example-picker { flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+  .r-chat-example-picker > button { flex: 1; }
+  .page-console .r-chat { padding-bottom: 16px; }
+  .r-chat-heading { margin-bottom: 10px; }
+  .r-chat-heading h1 { margin: 0; font-size: clamp(27px, 8vw, 34px); }
+  .r-chat-heading p, .r-chat-heading .eyebrow { display: none; }
+  .r-chat-history:has(.r-chat-welcome) { height: 298px; }
+}
 .site-header { height: 56px; gap: 16px; }
 /* Navigation uses links and a menu, rather than a form-style page selector. */
 .site-header .site-navigation { display: flex; align-items: center; gap: 4px; margin-right: auto; }
@@ -2801,7 +2811,11 @@ footer { flex-wrap: wrap; }
 .r-chat-composer textarea:focus-visible { outline: none; box-shadow: none; }
 .r-chat-compose-actions { margin-top: 8px; }
 .r-chat-compose-actions > button[aria-label="Run command"] { border-radius: 50%; }
-@media (max-width: 600px) { .r-chat-composer { margin: 12px; } }
+@media (max-width: 600px) {
+  .r-chat-composer { margin: 12px; }
+  .r-chat-composer textarea { min-height: 58px; }
+  .r-chat .r-chat-files { margin-bottom: 8px; }
+}
 .editor-footer { gap: 8px; flex-wrap: wrap; min-height: 56px; }
 .editor-footer .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .editor-footer .execution-select { min-height: 36px; font-size: 12px; }

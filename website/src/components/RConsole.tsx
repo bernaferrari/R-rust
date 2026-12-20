@@ -221,10 +221,7 @@ export function RConsole() {
           <h1>
             A conversation <em>with R.</em>
           </h1>
-          <p>
-            A command, a discovery, another question. Pick up where you left
-            off.
-          </p>
+          <p>Run commands and keep your variables between steps.</p>
         </div>
       </div>
       {entries.length > 0 && (
@@ -240,7 +237,7 @@ export function RConsole() {
             }}
           >
             <SelectTrigger aria-label="Open an example conversation">
-              <SelectValue placeholder="Open an example conversation" />
+              <SelectValue placeholder="Examples" />
             </SelectTrigger>
             <SelectContent>
               {consoleExamples.map((example) => (
@@ -297,13 +294,8 @@ export function RConsole() {
                       messageId="welcome"
                       className="r-chat-welcome"
                     >
-                      <span className="r-chat-mark">R</span>
-                      <h2>What are you curious about?</h2>
-                      <p>
-                        Write R below, or open a conversation already in motion.
-                        <br />
-                        Examples run real R, then leave the next move to you.
-                      </p>
+                      <h2>Try an example</h2>
+                      <p>Run a few lines of R, then edit the next command.</p>
                       <div className="r-chat-starters">
                         {consoleExamples.map((example) => (
                           <Button
@@ -418,7 +410,7 @@ export function RConsole() {
                   )}
                 </MessageScrollerContent>
               </MessageScrollerViewport>
-              <MessageScrollerButton />
+              {entries.length > 0 && <MessageScrollerButton />}
             </MessageScroller>
           </MessageScrollerProvider>
         </div>
