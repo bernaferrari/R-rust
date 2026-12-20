@@ -25,8 +25,9 @@ still defaults to `z`. Neither command changes your local Cargo settings.
 
 Run `pnpm bench:webr` for the five core timings. Add `--models` for five more
 [linear models](#linear-models), `--extended` for ten numerical tests,
-`--workloads` for 37 [everyday operations](#everyday-workloads) or
-`--data` for 15 [data analysis cases](#data-analysis).
+`--workloads` for 37 [everyday operations](#everyday-workloads),
+`--data` for 15 [data analysis cases](#data-analysis) or `--vectors` for
+11 [vector and matrix operations](#vector-and-matrix-operations).
 Use `--sizes` to recompress the binaries and reproduce the size comparison.
 See the [build requirements](../website/README.md#checks-and-production-build).
 
@@ -382,33 +383,36 @@ so the timings include more than the underlying numerical routines.
 
 ## Native GNU R and OpenBLAS
 
-The native release build at `55dd0ff25` ran against GNU R 4.6.2 with
-OpenBLAS 0.3.34 on an Apple M2 Max. All 72 cases passed the output checks
-in three runs. R.rs was faster in 19 cases and took less than three times
-as long in 69. The median ratio was 1.53×, giving every expression equal
+The native release build based on `f874d9551` ran against GNU R 4.6.2 with
+OpenBLAS 0.3.34 on an Apple M2 Max. All 83 cases passed the output checks
+in three runs. R.rs was faster in 22 cases and took less than three times
+as long in 80. The median ratio was 1.51×, giving every expression equal
 weight. This measures time per call on this machine. It excludes startup,
 package installation and browser overhead.
 
-[Download all 72 native timings and individual runs](native-benchmarks.csv).
+The native and browser reruns included a local change to the `is.object`,
+`is.complex` and `is.raw` metadata checks in `objects_s4.rs` alongside the
+optimization commit.
+
+[Download all 83 native timings and individual runs](native-benchmarks.csv).
 The table includes every case at or above 3× and selected comparisons
 below that threshold. Ratios divide the R.rs median by the GNU R median.
 
 | R expression | R.rs (ms) | GNU R (ms) | Ratio |
 | --- | ---: | ---: | ---: |
-| `unname(t.test(predictor)$statistic)` | 0.0954 | 0.0279 | 3.42× |
-| `tapply(predictor, groups, mean)` | 0.2023 | 0.0606 | 3.34× |
-| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.2915 | 0.0946 | 3.08× |
-| `predict(model, newdata = recordsNew)` | 0.2405 | 0.0916 | 2.63× |
-| `chol(S)` | 0.3459 | 0.1408 | 2.46× |
-| `qr(U)$qr` | 0.2135 | 0.0921 | 2.32× |
-| `coef(lm(response ~ predictor))` | 0.3255 | 0.1655 | 1.97× |
-| `rowSums(U)` | 0.0149 | 0.0077 | 1.94× |
-| `cumsum(x)` | 0.1712 | 0.0886 | 1.93× |
-| `colMeans(U)` | 0.0252 | 0.0152 | 1.66× |
-| `scale(U)` | 0.5190 | 0.3203 | 1.62× |
-| `A %*% B` | 0.3757 | 0.3348 | 1.12× |
-| `cor(U)` | 0.1720 | 0.1900 | 0.91× |
-| `rank(x)` | 2.8162 | 11.0846 | 0.25× |
+| `abs(x)` | 0.1290 | 0.0329 | 3.92× |
+| `cbind(x, x)` | 0.2321 | 0.0760 | 3.05× |
+| `apply(U, 2, mean)` | 0.4033 | 0.1327 | 3.04× |
+| `tapply(predictor, groups, mean)` | 0.1792 | 0.0661 | 2.71× |
+| `unname(t.test(predictor)$statistic)` | 0.0767 | 0.0291 | 2.64× |
+| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.2512 | 0.1031 | 2.44× |
+| `coef(lm(response ~ predictor))` | 0.3367 | 0.1886 | 1.79× |
+| `rbind(x, x)` | 0.2999 | 0.2429 | 1.23× |
+| `A %*% B` | 0.4143 | 0.3458 | 1.20× |
+| `x[-(1:100)]` | 0.1196 | 0.1760 | 0.68× |
+| `match(codes, 1:100)` | 0.1281 | 0.2589 | 0.49× |
+| `rank(x)` | 3.0665 | 11.8560 | 0.26× |
+| `as.numeric(table(codes))` | 0.5046 | 2.0690 | 0.24× |
 
 The native tests caught a `cut()` boundary difference. GNU R on arm64
 fuses the multiply and add in `seq.int()` interpolation. R.rs now matches
@@ -418,13 +422,13 @@ R.rs build covered QR factors, ranks, scaling, matrix products and reductions.
 The largest absolute difference from local GNU R in the tested correlation
 and covariance matrices was about `1.1e-16`.
 
-Build the native release CLI from the repository root and run the same
-[72 expressions](../website/scripts/benchmark-cases.mjs) used in Chromium.
+Build the native release CLI from the repository root. Both runners share
+the [same 83 expressions](../website/scripts/benchmark-cases.mjs).
 
 ```sh
 scripts/cargo_dev.sh build --release -p r-host-cli
 cd website
-pnpm bench:native --extended --models --workloads --data
+pnpm bench:native --extended --models --workloads --data --vectors
 ```
 
 Set `RSCRIPT` to the GNU Rscript executable if it is outside your PATH.
@@ -437,6 +441,60 @@ as the browser harness to reduce timer overhead. It discards three warmup
 batches and keeps the median of seven. Result checks run outside the timer.
 A missing measurement or mismatch in the length, sum, sum of squares,
 position-weighted sum or sampled values fails the run.
+
+### Vector and matrix operations
+
+The `--vectors` option adds 11 operations on 100,000 values to the five core
+benchmarks. Run `pnpm bench:native --vectors` or `pnpm bench:webr --vectors`
+from `website/`. Each number below is the median of [three runs](vector-benchmarks.csv)
+with just that option. The [full native CSV](native-benchmarks.csv) measures these
+calls at the end of a longer session. For example, `cbind()` took 0.2321 ms
+in the longer session and 0.1064 ms here. These timings alone cannot
+separate allocator costs from garbage collection or other effects.
+
+**Native time per call, in milliseconds**
+
+| Expression | Before (`b37634ab8`) | After (`f874d9551`) | GNU R | R.rs speedup |
+| --- | ---: | ---: | ---: | ---: |
+| `cbind(x, x)` | 28.6615 | 0.1064 | 0.1052 | 269.4× |
+| `rbind(x, x)` | 28.6801 | 0.1862 | 0.2601 | 154.0× |
+| `as.numeric(table(codes))` | 23.2935 | 0.4056 | 2.0357 | 57.4× |
+| `match(codes, 1:100)` | 1.1068 | 0.0753 | 0.2677 | 14.7× |
+| `x[-(1:100)]` | 1.1405 | 0.0500 | 0.1803 | 22.8× |
+| `head(x, 100)` | 0.0167 | 0.0047 | 0.0022 | 3.6× |
+| `tail(x, 100)` | 0.0180 | 0.0049 | 0.0026 | 3.7× |
+| `abs(x)` | 0.2872 | 0.0642 | 0.0341 | 4.5× |
+| `cummin(x)` | 0.5006 | 0.2049 | 0.1277 | 2.4× |
+| `cummax(x)` | 0.4974 | 0.2095 | 0.1261 | 2.4× |
+| `cumprod(1 + 0.00001 * x)` | 0.7846 | 0.3630 | 0.1989 | 2.2× |
+
+The speedup compares the two R.rs builds. Matrix binding now writes into
+one output buffer and formats numbers only for character results. Dense
+integer groups use a bounded lookup table. Negative indexing copies runs
+of retained elements instead of searching the exclusions for every row.
+The [regression cases](../crates/r-base/tests/fixtures/selection-and-arrays.R)
+cover recycling, missing values, sparse keys and S3 methods.
+
+**Chromium time per call, in milliseconds**
+
+The browser runs used the same inputs, the full and speed-optimized slim
+builds of R.rs at `f874d9551`, and webR 0.6.1. The browser timer includes
+worker communication, so short calls are sensitive to timer resolution.
+The slim module was 8,703,620 bytes after Brotli compression.
+
+| Expression | Full | Slim | webR |
+| --- | ---: | ---: | ---: |
+| `cbind(x, x)` | 0.60 | 0.65 | 2.10 |
+| `rbind(x, x)` | 0.70 | 0.65 | 2.25 |
+| `as.numeric(table(codes))` | 0.85 | 0.85 | 4.65 |
+| `match(codes, 1:100)` | 0.22 | 0.22 | 0.80 |
+| `x[-(1:100)]` | 0.22 | 0.20 | 0.90 |
+| `head(x, 100)` | 0.02 | 0.02 | 0.03 |
+| `tail(x, 100)` | 0.02 | 0.02 | 0.03 |
+| `abs(x)` | 0.17 | 0.17 | 0.42 |
+| `cummin(x)` | 0.52 | 0.52 | 0.68 |
+| `cummax(x)` | 0.52 | 0.52 | 1.00 |
+| `cumprod(1 + 0.00001 * x)` | 0.55 | 0.55 | 3.85 |
 
 ### Earlier native comparison
 
