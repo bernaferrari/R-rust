@@ -24,7 +24,7 @@ const server = http.createServer(async (req, res) => {
     page.on('pageerror', e => errors.push(String(e)));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForSelector('#console-command');
-    assert.match(await page.locator('.runtime').innerText(), /Rport Rust runtime/);
+    assert.match(await page.locator('.runtime').innerText(), /R\.rs · experimental/);
     const request = (operation, code) => page.evaluate(({operation,code}) => rportRust.request(operation,code), {operation,code});
     assert.equal(await request('eval','x <- 41; x + 1'), '[1] 42\n');
     for (const [code, expected] of [

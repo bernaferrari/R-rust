@@ -400,7 +400,7 @@ export default function Playground({
                       saveFile(code, "text/plain;charset=utf-8", name)
                       toast.success(`Downloading ${name}`, {
                         description:
-                          "In R Workbench for Android, choose Files → Open file.",
+                          "In Rove for Android, choose Files → Open file.",
                       })
                     }}
                   >

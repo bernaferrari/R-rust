@@ -232,7 +232,7 @@ function EmbedSection() {
           </a>
           <a href={pageHref("android")}>
             <Smartphone />
-            R Workbench for Android <ArrowUpRight size={14} />
+            Rove for Android <ArrowUpRight size={14} />
           </a>
         </div>
         <a className="text-link" href={`${github}/tree/main/crates/r-runtime`}>

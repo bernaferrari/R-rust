@@ -53,7 +53,7 @@ export function AndroidFeature() {
     <a className="android-feature" href={pageHref("android")}>
       <div>
         <h2>
-          R Workbench <em>for Android.</em>
+          Rove <em>for Android.</em>
         </h2>
         <p>
           Write scripts, inspect data and plot locally on your phone or tablet.
@@ -94,7 +94,7 @@ export function AndroidPage() {
             <Smartphone size={16} /> Native Android app
           </span>
           <h1>
-            R Workbench
+            Rove
             <br />
             <em>for Android.</em>
           </h1>
@@ -146,7 +146,7 @@ export function AndroidPage() {
           width="1680"
           height="1260"
           loading="lazy"
-          alt="R Workbench on a tablet showing a script and console beside the plot"
+          alt="Rove on a tablet showing a script and console beside the plot"
         />
         <div>
           <h2>
@@ -162,8 +162,8 @@ export function AndroidPage() {
               your <code>.R</code> file.
             </li>
             <li>
-              On Android, go to <strong>Files → Open file</strong> in R
-              Workbench and select the saved script.
+              On Android, go to <strong>Files → Open file</strong> in Rove
+              and select the saved script.
             </li>
             <li>
               Tap <strong>Run all</strong> to see the fitted line and
@@ -180,7 +180,7 @@ export function AndroidPage() {
       <section id="build" className="android-build">
         <div>
           <h2>
-            Build <em>R Workbench.</em>
+            Build <em>Rove.</em>
           </h2>
           <p>
             The app is available from source for 64-bit ARM phones and tablets
@@ -207,7 +207,7 @@ cd apps/workbench
 ./gradlew :app:installDebug`}</code>
           </pre>
           <p>
-            R Workbench uses the experimental R-rust runtime. Check{" "}
+            Rove uses the experimental R.rs runtime. Check{" "}
             <a href={pageHref("compatibility")}>package support and limits</a>{" "}
             before moving an analysis.
           </p>

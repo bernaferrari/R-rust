@@ -11,7 +11,7 @@ const manifest = await readFile(new URL("package.json", webR), "utf8").catch(
   (error) => {
     if (error.code !== "ENOENT") throw error
     throw new Error(
-      "Install the benchmark dependency first. See docs/performance.md#rove-and-webr-in-chromium."
+      "Install the benchmark dependency first. See docs/performance.md#rrs-and-webr-in-chromium."
     )
   }
 )

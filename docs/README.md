@@ -22,7 +22,7 @@ reviews remain available in Git history.
 - [Adversarial tests](adversarial-testing.md)
 - [Environment and process access](runtime-hardening.md#environment-and-process-access)
 - [Runtime memory accounting](runtime-memory-accounting.md)
-- [Rove and webR in Chromium](performance.md#rove-and-webr-in-chromium)
+- [R.rs and webR in Chromium](performance.md#rrs-and-webr-in-chromium)
 - [Native R and OpenBLAS](performance.md#native-gnu-r-and-openblas)
 
 ## Maintain and release

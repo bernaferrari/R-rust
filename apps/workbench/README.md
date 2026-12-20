@@ -1,6 +1,6 @@
-# R Workbench
+# Rove
 
-Write R scripts, explore data and make plots on an Android phone or tablet. The native app runs [R-rust](../../README.md) on the device. The editor, console and object browser share one session.
+Write R scripts, explore data and make plots on an Android phone or tablet. The native app runs [R.rs](../../README.md) on the device. The editor, console and object browser share one session.
 
 [Build for Android](#build-for-android) · [Keyboard shortcuts](#keyboard-shortcuts) · [Browser workbench](#browser-workbench) · [Run the web demo](https://bernaferrari.github.io/R-rust/editor/)
 
@@ -112,6 +112,6 @@ The browser release uses the Kotlin plugin's pinned Binaryen distribution. Gradl
 
 ## License and assets
 
-R Workbench follows the repository's [GPL-2.0-or-later license](../../LICENSE). Google Sans Flex ships under the [SIL Open Font License](workbenchUi/src/commonMain/composeResources/files/GoogleSansFlex-OFL.txt). Material Symbols Rounded vectors use [Apache 2.0](workbenchUi/src/commonMain/composeResources/files/MaterialSymbols-Apache-2.0.txt).
+Rove follows the repository's [GPL-2.0-or-later license](../../LICENSE). Google Sans Flex ships under the [SIL Open Font License](workbenchUi/src/commonMain/composeResources/files/GoogleSansFlex-OFL.txt). Material Symbols Rounded vectors use [Apache 2.0](workbenchUi/src/commonMain/composeResources/files/MaterialSymbols-Apache-2.0.txt).
 
 [IconWire](https://github.com/bernaferrari/iconwire) generates local Kotlin vectors using [iconwire.toml](iconwire.toml). Preview a symbol with `iconwire import <symbol> --style rounded --dry-run` from this directory. Commit generated vectors so building the app requires no icon CLI.

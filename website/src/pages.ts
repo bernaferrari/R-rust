@@ -6,7 +6,7 @@ export const pages = {
     label: "Home",
     title: "Rove — R belongs everywhere.",
     description:
-      "Run R in your browser or on Android. Explore editable examples, fit models and make plots locally with Rove and R Workbench.",
+      "Run R in your browser or on Android. Explore editable examples, fit models and make plots locally with Rove.",
   },
   console: {
     path: "console/",
@@ -33,9 +33,9 @@ export const pages = {
   android: {
     path: "android/",
     label: "Android",
-    title: "R Workbench for Android — R on phones and tablets | Rove",
+    title: "Rove for Android — R on phones and tablets",
     description:
-      "Explore R Workbench, a native Android app for writing R scripts, running a local console, inspecting data frames and plotting on phones and tablets.",
+      "Explore Rove, a native Android app for writing R scripts, running a local console, inspecting data frames and plotting on phones and tablets.",
     image: tablet,
   },
   ai: {
@@ -50,7 +50,7 @@ export const pages = {
     label: "For builders",
     title: "Embed R in Rust, web and mobile apps | Rove",
     description:
-      "Explore Rove's Rust embedding API, WebAssembly worker runtime, Kotlin and Swift bindings, and portable Vello graphics.",
+      "Explore the R.rs embedding API, WebAssembly worker runtime, Kotlin and Swift bindings, and portable Vello graphics.",
   },
   compatibility: {
     path: "compatibility/",

@@ -46,7 +46,7 @@ private class BrowserSessionBackend : RSessionBackend {
         canExecuteR = true,
         canPersistFiles = true,
         canInstallPackages = !useRust,
-        runtimeLabel = if (useRust) "Rport Rust runtime · experimental" else "WebR WASM R runtime",
+        runtimeLabel = if (useRust) "R.rs · experimental" else "webR · GNU R",
     )
 
     override suspend fun evaluate(code: String): EvaluationResult = if (useRust) {
@@ -190,7 +190,7 @@ private fun newDocumentId(): String = js("'doc-' + Date.now().toString() + '-' +
 
 private fun restoredDocuments(): MutableList<BrowserDocument> {
     val index = window.localStorage.getItem("r-workbench-doc-index")
-    if (index.isNullOrBlank()) return mutableListOf(BrowserDocument("untitled", "untitled.R", "# R Workbench\n"))
+    if (index.isNullOrBlank()) return mutableListOf(BrowserDocument("untitled", "untitled.R", "# Rove\n"))
     val restored = index.split('\u0001').mapNotNull { item ->
         val fields = item.split('\u0002', limit = 2)
         if (fields.size != 2) return@mapNotNull null
@@ -200,7 +200,7 @@ private fun restoredDocuments(): MutableList<BrowserDocument> {
             code = window.localStorage.getItem("r-workbench-doc-${fields[0]}") ?: "",
         )
     }.toMutableList()
-    return restored.ifEmpty { mutableListOf(BrowserDocument("untitled", "untitled.R", "# R Workbench\n")) }
+    return restored.ifEmpty { mutableListOf(BrowserDocument("untitled", "untitled.R", "# Rove\n")) }
 }
 
 private fun persistDocuments(documents: List<BrowserDocument>) {
@@ -225,7 +225,7 @@ fun main() {
     root?.innerHTML = """
         <main class="shell">
           <header class="topbar">
-            <div class="brand"><strong>R Workbench</strong><span class="runtime">${backend.capabilities.runtimeLabel}</span></div>
+            <div class="brand"><strong>Rove</strong><span class="runtime">${backend.capabilities.runtimeLabel}</span></div>
             <div class="toolbar"><button id="new-document">New</button><button id="open-document">Open</button><button id="open-project">Open folder</button><button id="save-document">Save</button><button id="run" class="primary">Run</button><button id="stop" disabled>Stop</button></div>
           </header>
           <section class="notice">Scripts and history stay in this browser.
@@ -381,7 +381,7 @@ fun main() {
 
     editor.value = activeDocument().code
     renderTabs()
-    console.textContent = "R Workbench\n"
+    console.textContent = "Rove\n"
     refreshEnvironment()
     refreshPackages()
 

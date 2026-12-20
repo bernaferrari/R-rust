@@ -1,6 +1,8 @@
 # Performance and memory
 
-## Rove and webR in Chromium
+<a id="rove-and-webr-in-chromium"></a>
+
+## R.rs and webR in Chromium
 
 To compare the Wasm builds, run these commands from the repository root.
 The benchmark installs [webR 0.6.1](https://www.npmjs.com/package/webr/v/0.6.1)
@@ -30,7 +32,7 @@ See the [build requirements](../website/README.md#checks-and-production-build).
 ### What ran
 
 The [benchmark](../website/scripts/benchmark-webr.mjs) ran locally on an Apple
-M2 Max with Chromium 161.0.8219.4, Node 24.22.3 and the Rove runtime at
+M2 Max with Chromium 161.0.8219.4, Node 24.22.3 and the R.rs runtime at
 `f1867dbef`. Each engine used a separate worker. All three loaded local
 assets, initialized their sessions and created the same inputs before timing.
 
@@ -77,7 +79,7 @@ constructs a fresh model.
 | One predictor with weights | 1.00 | 0.88 | 1.15 | 0.83 | 1.23 |
 | Subset where predictor > 0 | 1.10 | 1.05 | 1.25 | 1.00 | 1.30 |
 
-Rove now builds additive terms, numeric columns and ordinary treatment
+R.rs now builds additive terms, numeric columns and ordinary treatment
 contrasts in Rust. R still evaluates transformations and custom methods on each
 call. The [regression tests](../crates/r-base/tests/fixtures/lm-additive.R)
 check reference levels, contrasts, transformed variables, weights, offsets,
@@ -132,11 +134,11 @@ These counts use the three-run medians. Results can cross the 5% threshold
 in individual runs. For example, in a separate check with 60 `lm.fit()`
 calls per batch, slim took 0.14, 0.12 and 0.12 ms per call. The corresponding
 webR times were 0.13, 0.13 and 0.12 ms. With eight binomial fits per batch,
-the three-run medians were 3.56 ms for full Rove, 3.44 ms for slim and
+the three-run medians were 3.56 ms for full R.rs, 3.44 ms for slim and
 3.47 ms for webR. These longer batches are outside the 57-case table.
 
 The [previous comparison](https://github.com/bernaferrari/R-rust/blob/19a7815a026a85144b042a0bef058fe562c3584a/docs/webr-benchmarks.csv)
-found seven operations more than 5% slower in full Rove. Both builds now
+found seven operations more than 5% slower in full R.rs. Both builds now
 lead by more than 5% on all seven in the main suite. Times are in
 milliseconds per call.
 
@@ -160,7 +162,7 @@ The FFT completes each radix-four stride in one loop with the same
 arithmetic order.
 
 Fixed ASCII splits reuse interned fields. When `lengths()` only needs the
-counts from a direct call to base `strsplit()`, Rove can count fields
+counts from a direct call to base `strsplit()`, R.rs can count fields
 without materializing a list. The [allocation test](../crates/r-base/tests/regex_split_workspace.rs)
 also checks that user functions and expressions with side effects still run.
 Simple ASCII bracket expressions can skip capture processing in substitutions.
@@ -274,8 +276,8 @@ their previous rounding and reduction order.
 
 | File | Raw bytes | Brotli bytes |
 | --- | ---: | ---: |
-| Rove full Wasm | 20,078,471 | 10,599,057 |
-| Rove slim Wasm | 17,172,305 | 8,693,727 |
+| R.rs full Wasm | 20,078,471 | 10,599,057 |
+| R.rs slim Wasm | 17,172,305 | 8,693,727 |
 | webR `R.wasm` | 18,653,928 | 11,733,949 |
 | webR `libRblas.so` | 384,530 | 55,226 |
 | webR `libRlapack.so` | 1,895,617 | 505,099 |
@@ -290,7 +292,7 @@ The [slim build](../website/README.md#smaller-analysis-build) omits the full
 base manual and six package maintenance functions. The default build keeps them.
 
 BLAS supplies operations such as matrix multiplication. LAPACK uses these
-operations to solve linear systems and factor matrices. Rove implements
+operations to solve linear systems and factor matrices. R.rs implements
 [dense products](../crates/r-base/src/primitives/matrix/algebra.rs) and
 [real linear solves](../crates/r-base/src/primitives/linalg.rs) in Rust.
 It uses [faer](../crates/r-stats/src/qr.rs) for other operations including
@@ -384,7 +386,7 @@ embedding work but not a replacement for lower-level profiler runs.
 ## Grouped aggregation at `496560cf0`
 
 The 20,000-row, 20-group `aggregate(value ~ group, d, sum)` workload
-matched pinned GNU R on native ARM and production Wasm. Rove now assigns each
+matched pinned GNU R on native ARM and production Wasm. R.rs now assigns each
 row to its group in one pass and reuses typed factor codes and interned ASCII
 labels. The ordinary path still handles classed values, arbitrary encodings,
 and method dispatch.
@@ -418,7 +420,7 @@ before timing. Each value is the median of three runs of 36 paired
 production-Wasm CPU samples.
 
 GNU R's `do_unlist` selects the result type and fills a typed vector.
-Rove already copied plain scalar values directly, but its bounded sessions
+R.rs already copied plain scalar values directly, but its bounded sessions
 traced each retained boxed result at the statement boundary. Collection
 and edge tracing were 1,562 of 2,316 samples in the pre-change Wasm profile.
 The collector now marks plain atomic list children from generation metadata
@@ -448,7 +450,7 @@ The baseline is `6619f653`. All timed output matched GNU R.
 Each median uses 24 samples on an Apple M2 Max. The Wasm timings include
 the host's per-request processing, which matters for a single `unlist()`.
 
-GNU R's `do_lapply` reuses its callback call structure. Rove starts with an
+GNU R's `do_lapply` reuses its callback call structure. R.rs starts with an
 ordinary callback activation, then verifies the operators and captured numeric
 values used by a bounded scalar expression. Successful iterations allocate only
 the result. An exceptional operand or resource limit resumes the ordinary
@@ -479,14 +481,14 @@ These are paired median CPU times on an Apple M2 Max against
 The dense-vector case materializes the sequence before timing.
 
 GNU R's `compact_intseq_Sum` and `compact_realseq_Sum` use the sequence
-endpoints in `altclasses.c` at `bac583951b72`. Rove now retains
+endpoints in `altclasses.c` at `bac583951b72`. R.rs now retains
 the same closed-form summary when it creates a verified dense integer
 sequence or widens it to real. Mutable heap access invalidates that
 summary. Ordinary real sums run in order and inspect the missing-value
 payload when needed. Integer sums promote to real when the result
 exceeds the nonmissing integer range.
 
-GNU R's `do_lapply` reuses its callback call structure. Rove shares
+GNU R's `do_lapply` reuses its callback call structure. R.rs shares
 the forwarded argument cells and stores one-binding frames inline.
 Passing the callback identity through `lapply()` lets the evaluator reuse
 its compiled body and report the function through `sys.function()`.

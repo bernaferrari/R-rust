@@ -1,10 +1,12 @@
 <div align="center">
 
-# Rove
+# R.rs
 
-**Run R locally in your browser, on Android or inside a Rust app.**
+**R, reimplemented in pure Rust.**
 
-[Open the editor](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore 18 examples](https://bernaferrari.github.io/R-rust/examples/) · [Android](#r-workbench-for-android) · [Benchmarks](#rove-and-webr) · [Docs](docs/README.md)
+Run R locally in your browser, on Android or inside a Rust app. No separate R installation required.
+
+[Try Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore 18 examples](https://bernaferrari.github.io/R-rust/examples/) · [Android](#rove-for-android) · [Benchmarks](#rrs-and-webr) · [Docs](docs/README.md)
 
 <a href="https://bernaferrari.github.io/R-rust/editor/?example=loess">
   <picture>
@@ -15,11 +17,13 @@
 
 </div>
 
-Fit models, inspect data frames and export plots without installing R. Rove uses **R-rust**, an experimental Rust implementation of R. In the browser, your script runs locally in a WebAssembly worker.
+**Rove** is the web and Android IDE powered by **R.rs**, an experimental R runtime. Fit models, inspect data frames and export plots on your device. In the browser, R.rs runs in a WebAssembly worker.
 
 [Try the curve above](https://bernaferrari.github.io/R-rust/editor/?example=loess). Change `span` from `0.3` to `0.8` and watch the fitted line smooth out.
 
-## R Workbench for Android
+<a id="r-workbench-for-android"></a>
+
+## Rove for Android
 
 Run a selection, recall a command or inspect a variable in the same R session. Drag the divider on a phone or keep the plot beside your script on a tablet.
 
@@ -38,13 +42,15 @@ R makes it easy to ask a follow-up. Does the relationship hold after accounting 
 
 **Pure Rust makes R easy to embed on Android.** The Kotlin app calls the runtime through UniFFI, so you can run that analysis offline today without a WebView or a separate R installation. Rust [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) handle the linear algebra. [Vello CPU](docs/loess-and-portable-graphics.md) renders PNG plots without a GPU.
 
-## Rove and webR
+<a id="rove-and-webr"></a>
 
-**Rove led on size and speed in our browser tests.** With Brotli compression, Rove slim’s Wasm core was **26% smaller** than the webR 0.6.1 core. Slim ran more than 5% faster on **53 of 57** [benchmarks](docs/performance.md#everyday-workloads) and full Rove did so on **52 of 57**. All remaining medians were within 5%.
+## R.rs and webR
 
-**webR has broader package support.** Rove includes standard R packages and supports some pure-R packages, but it can’t load native CRAN extensions. Choose **Use WebR for more packages** in the [browser workbench](apps/workbench/README.md#browser-workbench) to run GNU R in WebAssembly and [install packages built for webR](https://docs.r-wasm.org/webr/latest/packages.html), including `Matrix`.
+**R.rs led on size and speed in our browser tests.** With Brotli compression, the slim R.rs module was **26% smaller** than the webR 0.6.1 core. Slim ran more than 5% faster on **53 of 57** [benchmarks](docs/performance.md#everyday-workloads) and the full build did so on **52 of 57**. All remaining medians were within 5%.
 
-| Measure | Rove full | Rove slim | webR |
+**webR has broader package support.** R.rs includes standard R packages and supports some pure-R packages, but it can’t load native CRAN extensions. Choose **Use WebR for more packages** in the [browser workbench](apps/workbench/README.md#browser-workbench) to run GNU R in WebAssembly and [install packages built for webR](https://docs.r-wasm.org/webr/latest/packages.html), including `Matrix`.
+
+| Measure | R.rs full | R.rs slim | webR |
 | --- | ---: | ---: | ---: |
 | Wasm (MB) | 10.60 | 8.69 | 11.73 |
 | Vector (ms) | 0.45 | 0.45 | 0.49 |
@@ -53,9 +59,9 @@ R makes it easy to ask a follow-up. Does the relationship hold after accounting 
 | `crossprod` (ms) | 0.82 | 0.80 | 2.37 |
 | `solve` (ms) | 1.27 | 1.25 | 1.27 |
 
-Sizes cover the core Wasm modules with identical Brotli settings. Timings are medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both Rove builds led on all [seven linear fits](docs/performance.md#linear-models). [Download the timings](docs/webr-benchmarks.csv).
+Sizes cover the core Wasm modules with identical Brotli settings. Timings are medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both R.rs builds led on all [seven linear fits](docs/performance.md#linear-models). [Download the timings](docs/webr-benchmarks.csv).
 
-[Run the benchmark](docs/performance.md#rove-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
+[Run the benchmark](docs/performance.md#rrs-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
 
 ## Open a plot in the editor
 
@@ -116,7 +122,7 @@ pnpm dev
 For the terminal, run `scripts/cargo_dev.sh run -p r-host-cli` from the repository root.
 
 <details>
-<summary><strong>Embed R in Rust</strong></summary>
+<summary><strong>Embed R.rs in a Rust app</strong></summary>
 
 Use [`r-runtime`](crates/r-runtime) to keep a session alive between calls and read a typed result.
 
@@ -134,10 +140,10 @@ if let RValue::Real(Some(slope)) = result.typed {
 
 ## Compatibility
 
-R-rust passed [1,309 curated comparisons with GNU R](docs/conformance.md). Coverage varies by package. Portable builds cannot load arbitrary compiled CRAN binaries. Verify important results against GNU R and only run code you trust.
+R.rs passed [1,309 curated comparisons with GNU R](docs/conformance.md). Coverage varies by package. Portable builds cannot load arbitrary compiled CRAN binaries. Verify important results against GNU R and only run code you trust.
 
 [Package coverage](docs/compatibility-review.md) · [Graphics](docs/loess-and-portable-graphics.md) · [Contributing](docs/README.md#contributing) · [Source map](docs/upstream-port-map.md)
 
 ## License and origins
 
-[GPL-2.0-or-later](LICENSE). Rove builds on the work of the R Core Team, the R Foundation and R contributors. See [upstream sources and licenses](docs/license-provenance.md).
+[GPL-2.0-or-later](LICENSE). R.rs builds on the work of the R Core Team, the R Foundation and R contributors. See [upstream sources and licenses](docs/license-provenance.md).

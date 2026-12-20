@@ -81,10 +81,10 @@ data class WorkbenchDocument(
 
 data class WorkbenchState(
     val documents: List<WorkbenchDocument> = listOf(
-        WorkbenchDocument("untitled.R", "untitled.R", "# R Workbench\n")
+        WorkbenchDocument("untitled.R", "untitled.R", "# Rove\n")
     ),
     val activeDocumentId: String = "untitled.R",
-    val console: String = "R Workbench\n",
+    val console: String = "Rove\n",
     val status: String = "Ready",
     val isRunning: Boolean = false,
     val errorMessage: String? = null,

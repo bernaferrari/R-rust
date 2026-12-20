@@ -137,7 +137,7 @@ test("production pages contain unique metadata and content before JavaScript", a
   }
   expect(titles.size).toBe(8)
   const android = await readFile("dist/android/index.html", "utf8")
-  expect(android).toContain("R Workbench")
+  expect(android).toContain("Rove")
   expect(android).toMatch(
     /property="og:image" content="[^"]*android-tablet[^"]*\.png"/
   )
@@ -212,7 +212,7 @@ test("switching examples resets session variables cleanly without leaking state"
   })
 })
 
-test("Android tour works on a phone and saves the edited example for Workbench", async ({
+test("Android tour works on a phone and saves the edited example for Rove", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 800 })
@@ -220,7 +220,7 @@ test("Android tour works on a phone and saves the edited example for Workbench",
   await page.getByRole("link", { name: "Android app", exact: true }).click()
   await expect(page).toHaveURL(/\/android\/$/)
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "R Workbench"
+    "Rove"
   )
   for (const [label, alt] of [
     ["History", /command history/i],

@@ -26,7 +26,7 @@ const contracts = [
   [
     "Embedding",
     "Owned Rust values, session handles, Wasm workers, and Swift/Kotlin bindings.",
-    "Embedding APIs are experimental. Native CRAN extensions are unsupported in R Workbench for Android.",
+    "Embedding APIs are experimental. Native CRAN extensions are unsupported in Rove for Android.",
   ],
 ] as const
 export default function CompatibilityPage() {
@@ -35,7 +35,7 @@ export default function CompatibilityPage() {
       <div className="compatibility-summary">
         <h2>What you can run in Rove</h2>
         <p>
-          Rove is an experimental Rust port of R. Start with the examples or
+          Rove uses R.rs, an experimental R runtime. Start with the examples or
           check the workflow evidence before moving an analysis from GNU R.
         </p>
         <a className="text-link" href={pageHref("examples")}>
@@ -45,13 +45,13 @@ export default function CompatibilityPage() {
       <section className="compatibility-summary">
         <h2>R on Android</h2>
         <p>
-          The native app runs R-rust on your device through Kotlin bindings.
+          The native app runs R.rs on your device through Kotlin bindings.
           Open scripts and project folders, import local tables and inspect
           objects in the same session. Run your script again after restarting to
           recreate its objects.
         </p>
         <a className="text-link" href={pageHref("android")}>
-          Explore R Workbench for Android <ArrowUpRight size={16} />
+          Explore Rove for Android <ArrowUpRight size={16} />
         </a>
       </section>
       <div className="contract-list">
@@ -66,21 +66,20 @@ export default function CompatibilityPage() {
         ))}
       </div>
       <section className="compatibility-summary">
-        <h2>How Rove compares to webR</h2>
+        <h2>How R.rs compares to webR</h2>
         <p>
-          <strong>webR</strong> cross-compiles upstream GNU R (C and Fortran) to
-          WebAssembly via Emscripten and Flang, giving you full GNU R semantics
-          and compiled CRAN packages in the browser today.
+          <strong>R.rs</strong> runs natively on Android and compiles to
+          WebAssembly for the browser. Rove uses the same Rust code for
+          statistics and linear algebra on both platforms and renders plots
+          with Vello CPU.
         </p>
         <p>
-          <strong>Rove (R-rust)</strong> is a ground-up pure-Rust
-          reimplementation of the interpreter, generational heap/GC, parser,
-          statistics, and graphics engine (with <code>faer</code> linear algebra
-          and <code>Vello</code> rendering). It compiles directly as a Rust
-          crate for WebAssembly, desktop, and mobile (Swift/Kotlin via UniFFI)
-          with zero C/Fortran toolchain and explicit memory, node, export, and
-          timeout budgets—trading full CRAN parity today for embeddability and
-          Rust-native portability.
+          <strong>webR</strong> runs GNU R in WebAssembly. It has broader
+          package support, including{" "}
+          <a href="https://docs.r-wasm.org/webr/latest/packages.html">
+            packages compiled for webR
+          </a>
+          . Check package availability before choosing a runtime.
         </p>
       </section>
       <section className="compatibility-summary">

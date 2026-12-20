@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">R Workbench</string>
+    <string name="app_name">Rove</string>
     <string name="packages_title">Packages</string>
     <string name="packages_subtitle">Pure-R packages supported</string>
     <string name="packages_install_zip">Install ZIP</string>

@@ -1,6 +1,6 @@
 # Rove website
 
-The site is a Vite React app with the R runtime running in a Web Worker through WebAssembly. The 18 gallery examples and their previews use the same runtime as the playground.
+Rove is a React app built with Vite. It runs [R.rs](../README.md) in a WebAssembly worker. The 18 gallery examples and their previews use the same runtime as the playground.
 
 Examples run automatically after a 650 ms typing pause. Choose **Run manually** to make edits without executing them; **Run code** (or Cmd/Ctrl+Enter) then runs the current code. Stop terminates the worker and stays stopped until another edit or explicit run. Theme follows the system on first visit and remembers an explicit light/dark choice.
 
@@ -69,7 +69,7 @@ Run `RPORT_WASM_PKG=../target/website-runtime pnpm dev` to switch back.
 
 ## Browser benchmarks
 
-[Compare Rove with webR in Chromium](../docs/performance.md#rove-and-webr-in-chromium).
+[Compare R.rs with webR in Chromium](../docs/performance.md#rrs-and-webr-in-chromium).
 After setup, run `pnpm bench:webr` for the five core timings. Add `--models`
 for [six linear fits](../docs/performance.md#linear-models), `--extended` for
 more numerical routines, `--workloads` for [37 everyday operations](../docs/performance.md#everyday-workloads),
@@ -125,7 +125,7 @@ in that editor. No account or shared-script service is involved.
 The Android tour uses the [native screenshots](../docs/screenshots) and opens
 [the workbench example](../apps/workbench/examples/fuel-economy.R) in the
 editor. **Save script** downloads the current editor text as a UTF-8 `.R` file.
-In R Workbench, use **Files → Open file** to open it and run the script.
+In Rove, use **Files → Open file** to open it and run the script.
 The transfer is manual. Session objects stay in their original runtime.
 Keep the app revision in [Android.tsx](src/components/Android.tsx) aligned
 with a tested source build when updating the tour.

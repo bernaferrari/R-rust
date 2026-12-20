@@ -58,7 +58,7 @@ class WorkbenchTopBarAccessibilityTest {
                 {}, {}, {}, { calls += "save" }, {}, onRuntimeInfo = { calls += "info" },
                 onOpenProject = { calls += "open" }, onStop = { calls += "stop" })
         } }
-        compose.onNodeWithText("R Workbench").assertDoesNotExist()
+        compose.onNodeWithText("Rove").assertDoesNotExist()
         compose.onNodeWithText("Run line").assertDoesNotExist()
         compose.onNodeWithText("analysis.R •").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unsaved changes"))
