@@ -359,9 +359,12 @@ pub fn dpq_primitive(
     let x_value = lookup("x", 0)
         .or_else(|| lookup("q", 0))
         .or_else(|| lookup("p", 0))
-        .ok_or(RSignal::Error(EvalError::TypeError(Box::leak(
-            format!("argument \"{}\" is missing, with no default", x_name).into_boxed_str(),
-        ))))?;
+        .ok_or_else(|| {
+            RSignal::Error(EvalError::Condition(format!(
+                "argument \"{}\" is missing, with no default",
+                x_name
+            )))
+        })?;
     let (p1n, p1d, p2n, p2d): (&str, f64, &str, f64) = match which {
         DNORM | PNORM | QNORM => ("mean", 0.0, "sd", 1.0),
         DPOIS | PPOIS => ("lambda", f64::NAN, "", 0.0),
@@ -390,13 +393,15 @@ pub fn dpq_primitive(
     let mu_supplied =
         matches!(which, DNBINOM | PNBINOM | QNBINOM) && named.iter().any(|(n, _)| n == "mu");
     if !p1n.is_empty() && p1d.is_nan() && lookup(p1n, 1).is_none() {
-        return Err(RSignal::Error(EvalError::TypeError(Box::leak(
-            format!("argument \"{}\" is missing, with no default", p1n).into_boxed_str(),
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "argument \"{}\" is missing, with no default",
+            p1n
         ))));
     }
     if !p2n.is_empty() && p2d.is_nan() && lookup(p2n, 2).is_none() && !mu_supplied {
-        return Err(RSignal::Error(EvalError::TypeError(Box::leak(
-            format!("argument \"{}\" is missing, with no default", p2n).into_boxed_str(),
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "argument \"{}\" is missing, with no default",
+            p2n
         ))));
     }
     // Wrapper warnings queue exactly as the deferred-warning discipline

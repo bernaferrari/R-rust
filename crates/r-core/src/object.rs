@@ -37,78 +37,6 @@ pub struct RComplex {
     pub i: f64,
 }
 
-impl Clone for RObject {
-    /// Object duplication for copy-on-write attribute discipline. Opaque
-    /// reference payloads share their underlying resource exactly as GNU's
-    /// object duplication does; vector payloads still duplicate by value.
-    fn clone(&self) -> RObject {
-        match self {
-            RObject::Nil => RObject::Nil,
-            RObject::Symbol {
-                name,
-                value,
-                internal,
-            } => RObject::Symbol {
-                name: *name,
-                value: *value,
-                internal: *internal,
-            },
-            RObject::Pairlist { car, cdr, tag } => RObject::Pairlist {
-                car: *car,
-                cdr: *cdr,
-                tag: *tag,
-            },
-            RObject::Language { car, cdr, tag } => RObject::Language {
-                car: *car,
-                cdr: *cdr,
-                tag: *tag,
-            },
-            RObject::Closure { formals, body, env } => RObject::Closure {
-                formals: *formals,
-                body: *body,
-                env: *env,
-            },
-            RObject::Environment { frame, enclos } => RObject::Environment {
-                frame: frame.clone(),
-                enclos: *enclos,
-            },
-            RObject::Promise { expr, env, value } => RObject::Promise {
-                expr: *expr,
-                env: *env,
-                value: *value,
-            },
-            RObject::Primitive(id) => RObject::Primitive(*id),
-            RObject::Logical(v) => RObject::Logical(v.clone()),
-            RObject::Integer(v) => RObject::Integer(v.clone()),
-            RObject::Real(v) => RObject::Real(v.clone()),
-            RObject::Complex(v) => RObject::Complex(v.clone()),
-            RObject::String(v) => RObject::String(v.clone()),
-            RObject::Raw(v) => RObject::Raw(v.clone()),
-            RObject::List(v) => RObject::List(v.clone()),
-            RObject::Expression(v) => RObject::Expression(v.clone()),
-            RObject::Bytecode(chunk) => RObject::Bytecode(chunk.clone()),
-            // ALTREP providers are reference objects — the Rc shares the
-            // provider exactly as bytecode chunks share one compilation.
-            RObject::Altrep(provider) => RObject::Altrep(provider.clone()),
-            // External payloads are reference objects — the Rc shares the
-            // underlying resource exactly as GNU's connection duplication.
-            RObject::External(cell) => RObject::External(cell.clone()),
-            RObject::WeakRef {
-                key,
-                value,
-                finalizer,
-                on_exit,
-            } => RObject::WeakRef {
-                key: *key,
-                value: *value,
-                finalizer: *finalizer,
-                on_exit: *on_exit,
-            },
-            RObject::S4Object => RObject::S4Object,
-        }
-    }
-}
-
 pub use crate::primitive_ids::PrimitiveId;
 
 /// GNU bytecode shared by closures and serialized promises. The decoder
@@ -501,8 +429,8 @@ pub enum EnvFrame {
     #[default]
     Empty,
     Single((SymId, Binding)),
-    List(OrderedBindings),
-    Hash(GnuHashFrame),
+    List(Box<OrderedBindings>),
+    Hash(Box<GnuHashFrame>),
 }
 
 impl EnvFrame {
@@ -573,10 +501,10 @@ impl EnvFrame {
             EnvFrame::Empty => *self = EnvFrame::Single((sym, binding)),
             EnvFrame::Single((name, current)) if *name == sym => *current = binding,
             EnvFrame::Single(entry) => {
-                *self = EnvFrame::List(OrderedBindings {
+                *self = EnvFrame::List(Box::new(OrderedBindings {
                     entries: vec![*entry, (sym, binding)],
                     positions: None,
-                });
+                }));
             }
             EnvFrame::List(bindings) => bindings.insert(sym, binding),
             EnvFrame::Hash(map) => {
@@ -720,7 +648,7 @@ pub trait AltrepProvider: std::fmt::Debug {
 
 /// Typed object payload — the pure-Rust replacement for the union inside
 /// `SEXPREC`. Every variant is plain safe Rust data.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum RObject {
     Nil,
     Symbol {
@@ -1026,5 +954,37 @@ mod tests {
             }
             other => panic!("expected altrep copy, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn core_value_and_slot_sizes_stay_compact() {
+        eprintln!(
+            "ValueId={} Binding={} EnvFrame={} RObject={} ObjectFlags={} Slot={} EvalError={} RSignal={} EvalResult={}",
+            std::mem::size_of::<ValueId>(),
+            std::mem::size_of::<Binding>(),
+            std::mem::size_of::<EnvFrame>(),
+            std::mem::size_of::<RObject>(),
+            std::mem::size_of::<ObjectFlags>(),
+            std::mem::size_of::<Slot>(),
+            std::mem::size_of::<crate::eval::EvalError>(),
+            std::mem::size_of::<crate::eval::RSignal>(),
+            std::mem::size_of::<crate::eval::EvalResult>(),
+        );
+        assert_eq!(std::mem::size_of::<ValueId>(), 8);
+        assert!(
+            std::mem::size_of::<EnvFrame>() <= 24,
+            "EnvFrame={}",
+            std::mem::size_of::<EnvFrame>()
+        );
+        assert!(
+            std::mem::size_of::<RObject>() <= 32,
+            "RObject={}",
+            std::mem::size_of::<RObject>()
+        );
+        assert!(
+            std::mem::size_of::<Slot>() <= 56,
+            "Slot={}",
+            std::mem::size_of::<Slot>()
+        );
     }
 }

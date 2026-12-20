@@ -321,7 +321,7 @@ pub fn new_environment(heap: &mut Heap, enclos: ValueId) -> ValueId {
 /// contract whose bucket enumeration order is observable through env2list.
 pub fn new_hashed_environment(heap: &mut Heap, enclos: ValueId, size: usize) -> ValueId {
     heap.alloc(RObject::Environment {
-        frame: EnvFrame::Hash(crate::object::GnuHashFrame::new(size)),
+        frame: EnvFrame::Hash(Box::new(crate::object::GnuHashFrame::new(size))),
         enclos,
     })
 }

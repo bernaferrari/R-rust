@@ -384,8 +384,19 @@ fn bind_closure_arguments(
     }
     // Collect formal parameters: (name, default-expr) pairs in order.
     let formal_list = collect_formals(heap, formals);
-    // Collect supplied arguments: (optional name, expr) in order.
-    let arg_list = collect_args(heap, args);
+    // Walk supplied arguments once; reuse the raw cells when building the
+    // S3-forwarded pairlist below.
+    let cells = collect_pairlist(heap, args);
+    let arg_list: Vec<(Option<SymId>, ValueId)> = cells
+        .iter()
+        .map(|&(expr, tag)| {
+            let name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(*name),
+                _ => None,
+            };
+            (name, expr)
+        })
+        .collect();
 
     let match_call::ArgumentMatches {
         matched,
@@ -436,20 +447,16 @@ fn bind_closure_arguments(
     // exactly as GNU — forwarding and introspection both read this.
     if dots_position.is_some() {
         let mut dots = ValueId::NIL;
-        let cells: Vec<(usize, Option<SymId>, ValueId)> = arg_list
+        let dot_cells: Vec<(usize, Option<SymId>, ValueId)> = arg_list
             .iter()
             .enumerate()
             .filter(|(index, _)| used_args[*index] == 0)
             .map(|(index, (name, expr))| (index, *name, *expr))
             .collect();
-        for (index, name, _) in cells.iter().rev() {
+        for (index, name, _) in dot_cells.iter().rev() {
             let promise = promises[*index];
             let tag = match name {
-                Some(sym) => heap.alloc(RObject::Symbol {
-                    name: *sym,
-                    value: ValueId::NIL,
-                    internal: ValueId::NIL,
-                }),
+                Some(sym) => heap.install_symbol_object(*sym, ValueId::NIL, ValueId::NIL),
                 None => ValueId::NIL,
             };
             dots = heap.alloc(RObject::Pairlist {
@@ -471,7 +478,6 @@ fn bind_closure_arguments(
     // original tags and caller order over the invocation's own promises,
     // UseMethod forwarding these rather than the generic's frame.
     let mut supplied = ValueId::NIL;
-    let cells = collect_pairlist(heap, args);
     if !cells.is_empty() {
         for ((_, tag), promise) in cells.iter().zip(promises.iter()).rev() {
             supplied = heap.alloc(RObject::Pairlist {

@@ -168,6 +168,32 @@ pub enum RSignal {
 /// The single evaluation result type.
 pub type EvalResult = Result<ValueId, RSignal>;
 
+impl std::fmt::Display for EvalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnboundVariable(name) => write!(f, "object '{name}' not found"),
+            Self::UnboundFunction(name) => write!(f, "could not find function \"{name}\""),
+            Self::NotCallable => f.write_str("attempt to apply non-function"),
+            Self::MissingArgument(name) | Self::GetMissingArgument(name) => {
+                write!(f, "argument \"{name}\" is missing, with no default")
+            }
+            Self::RecursiveForcing => {
+                f.write_str("promise already under evaluation: recursive default argument reference or earlier problems?")
+            }
+            Self::NodeStackOverflow => f.write_str("node stack overflow"),
+            Self::ExpressionStackOverflow => f.write_str(
+                "evaluation nested too deeply: infinite recursion / options(expressions=)?",
+            ),
+            Self::UnsupportedForm(form) => write!(f, "unsupported form: {form}"),
+            Self::TypeError(message) => f.write_str(message),
+            Self::Condition(message) => f.write_str(message),
+            Self::ByteCondition(bytes) => f.write_str(&String::from_utf8_lossy(bytes)),
+        }
+    }
+}
+
+impl std::error::Error for EvalError {}
+
 impl From<EvalError> for RSignal {
     fn from(error: EvalError) -> RSignal {
         RSignal::Error(error)
