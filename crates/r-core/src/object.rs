@@ -246,13 +246,20 @@ enum HashEvent {
 }
 
 /// A GNU-style hashed environment frame. Lookup uses the map, while the
-/// insertion/removal history preserves the information required to replay
-/// envir.c's separate-chaining table order exactly at enumeration time.
+/// bucket table mirrors envir.c's separate-chaining order incrementally so
+/// repeated `env.profile()` and enumeration calls do not replay full history.
+#[derive(Debug, Clone)]
+struct GnuHashState {
+    buckets: Vec<Vec<SymId>>,
+    primary: usize,
+    pending: Vec<HashEvent>,
+}
+
 #[derive(Debug, Clone)]
 pub struct GnuHashFrame {
     map: HashMap<SymId, Binding>,
     initial_size: usize,
-    history: Vec<HashEvent>,
+    state: std::cell::RefCell<GnuHashState>,
 }
 
 impl GnuHashFrame {
@@ -266,7 +273,11 @@ impl GnuHashFrame {
             } else {
                 size.max(5)
             },
-            history: Vec::new(),
+            state: std::cell::RefCell::new(GnuHashState {
+                buckets: Vec::new(),
+                primary: 0,
+                pending: Vec::new(),
+            }),
         }
     }
 
@@ -317,52 +328,68 @@ impl GnuHashFrame {
         }
     }
 
-    fn gnu_buckets(&self, interner: &crate::intern::SymbolInterner) -> Vec<Vec<SymId>> {
-        let mut buckets = vec![Vec::new(); self.initial_size];
-        let mut primary = 0usize;
-        for event in &self.history {
-            match *event {
-                HashEvent::Insert(sym) => {
-                    let index =
-                        (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
-                    if !buckets[index].contains(&sym) {
-                        // envir.c's R_HashSet increments HASHPRI for every
-                        // distinct newly inserted symbol, including collision
-                        // chain entries: its chain cursor is NULL after the
-                        // unsuccessful search, so the intended "primary slot"
-                        // test fires for collisions too. Resize rehashing uses
-                        // the corrected empty-bucket test. This asymmetry is
-                        // observable and therefore part of the oracle behavior.
-                        primary += 1;
-                        buckets[index].insert(0, sym);
-                    }
-                    if (primary as f64) > buckets.len() as f64 * 0.85 {
-                        Self::resize_simulated(&mut buckets, &mut primary, interner);
-                    }
-                }
-                HashEvent::Remove(sym) => {
-                    let index =
-                        (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
-                    if let Some(position) = buckets[index].iter().position(|entry| *entry == sym) {
-                        buckets[index].remove(position);
-                        if buckets[index].is_empty() {
-                            primary = primary.saturating_sub(1);
+    fn flush_pending(
+        &self,
+        interner: &crate::intern::SymbolInterner,
+    ) -> std::cell::Ref<'_, GnuHashState> {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.buckets.is_empty() {
+                state.buckets = vec![Vec::new(); self.initial_size];
+            }
+            if !state.pending.is_empty() {
+                let GnuHashState {
+                    buckets,
+                    primary,
+                    pending,
+                } = &mut *state;
+                for event in pending.drain(..) {
+                    match event {
+                        HashEvent::Insert(sym) => {
+                            let index = (Self::hash_name(interner.symbol_name(sym)) as usize)
+                                % buckets.len();
+                            if !buckets[index].contains(&sym) {
+                                // envir.c's R_HashSet increments HASHPRI for every
+                                // distinct newly inserted symbol, including collision
+                                // chain entries: its chain cursor is NULL after the
+                                // unsuccessful search, so the intended "primary slot"
+                                // test fires for collisions too. Resize rehashing uses
+                                // the corrected empty-bucket test. This asymmetry is
+                                // observable and therefore part of the oracle behavior.
+                                *primary += 1;
+                                buckets[index].insert(0, sym);
+                            }
+                            if (*primary as f64) > buckets.len() as f64 * 0.85 {
+                                Self::resize_simulated(buckets, primary, interner);
+                            }
+                        }
+                        HashEvent::Remove(sym) => {
+                            let index = (Self::hash_name(interner.symbol_name(sym)) as usize)
+                                % buckets.len();
+                            if let Some(position) =
+                                buckets[index].iter().position(|entry| *entry == sym)
+                            {
+                                buckets[index].remove(position);
+                                if buckets[index].is_empty() {
+                                    *primary = primary.saturating_sub(1);
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        buckets
+        self.state.borrow()
     }
 
-    /// Replay GNU's hash-table mutation history and return `(size, nchains, counts)`
-    /// exactly as `base::env.profile()` (`do_envprofile` in `envir.c`).
+    /// Flush pending mutations into GNU's hash-table bucket chains and return
+    /// `(size, nchains, counts)` matching `base::env.profile()`.
     pub fn gnu_profile(&self, interner: &crate::intern::SymbolInterner) -> (i32, i32, Vec<i32>) {
-        let buckets = self.gnu_buckets(interner);
-        let size = buckets.len() as i32;
+        let state = self.flush_pending(interner);
+        let size = state.buckets.len() as i32;
         let mut nchains = 0i32;
-        let mut counts = Vec::with_capacity(buckets.len());
-        for chain in &buckets {
+        let mut counts = Vec::with_capacity(state.buckets.len());
+        for chain in &state.buckets {
             let len = chain.len() as i32;
             if len > 0 {
                 nchains += 1;
@@ -372,11 +399,12 @@ impl GnuHashFrame {
         (size, nchains, counts)
     }
 
-    /// Replay GNU's hash-table mutation history and enumerate the surviving
-    /// bindings in bucket order exactly as HashTableNames/Values arranges.
+    /// Flush pending mutations and enumerate surviving bindings in GNU bucket
+    /// order matching HashTableNames/Values.
     pub fn gnu_entries(&self, interner: &crate::intern::SymbolInterner) -> Vec<(SymId, Binding)> {
-        let buckets = self.gnu_buckets(interner);
-        buckets
+        let state = self.flush_pending(interner);
+        state
+            .buckets
             .iter()
             .flat_map(|chain| chain.iter().copied())
             .filter_map(|sym| self.map.get(&sym).map(|binding| (sym, *binding)))
@@ -395,16 +423,31 @@ impl GnuHashFrame {
         let existed = self.map.contains_key(&sym);
         self.map.insert(sym, binding);
         if !existed {
-            self.history.push(HashEvent::Insert(sym));
+            self.state.get_mut().pending.push(HashEvent::Insert(sym));
         }
     }
 
     pub fn remove(&mut self, sym: SymId) -> Option<Binding> {
         let removed = self.map.remove(&sym);
         if removed.is_some() {
-            self.history.push(HashEvent::Remove(sym));
+            self.state.get_mut().pending.push(HashEvent::Remove(sym));
         }
         removed
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        let state = self.state.borrow();
+        let map_bytes = self.map.capacity() * size_of::<(SymId, Binding)>();
+        let pending_bytes = state.pending.capacity() * size_of::<HashEvent>();
+        let bucket_bytes = state.buckets.capacity() * size_of::<Vec<SymId>>()
+            + state
+                .buckets
+                .iter()
+                .map(|chain| chain.capacity() * size_of::<SymId>())
+                .sum::<usize>();
+        map_bytes
+            .saturating_add(pending_bytes)
+            .saturating_add(bucket_bytes)
     }
 
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Binding> {
@@ -541,6 +584,25 @@ impl EnvFrame {
             }
             Self::Single(entry) => out.extend(include(*entry)),
             Self::Empty => {}
+        }
+    }
+
+    /// Estimate heap storage owned outside the `Slot` array itself.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        match self {
+            EnvFrame::Empty | EnvFrame::Single(_) => 0,
+            EnvFrame::List(bindings) => {
+                let entries = bindings.entries.capacity() * size_of::<(SymId, Binding)>();
+                let index = match bindings.positions.as_deref() {
+                    Some(BindingIndex::Dense(v)) => v.capacity() * size_of::<usize>(),
+                    Some(BindingIndex::Sparse(m)) => m.capacity() * size_of::<(SymId, usize)>(),
+                    None => 0,
+                };
+                size_of::<OrderedBindings>()
+                    .saturating_add(entries)
+                    .saturating_add(index)
+            }
+            EnvFrame::Hash(map) => size_of::<GnuHashFrame>().saturating_add(map.estimated_bytes()),
         }
     }
 

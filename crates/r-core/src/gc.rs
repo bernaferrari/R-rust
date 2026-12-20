@@ -6,7 +6,7 @@
 //! references are resolved in a fixpoint pass after the strong mark; dead
 //! keys queue their finalizers for the runtime to invoke after collection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::heap::{Heap, SlotState};
 use crate::id::ValueId;
@@ -145,48 +145,45 @@ pub(crate) fn detached_except(
     result: ValueId,
     except: Option<(ValueId, crate::intern::SymId)>,
 ) -> bool {
-    let count = heap.arena.slots.len();
-    if heap.check_allocation(count, size_of::<u32>()).is_err() {
-        return false;
-    }
-    let mut marks = Vec::new();
-    if marks.try_reserve_exact(count).is_err() {
-        return false;
-    }
-    marks.resize(count, 0);
-    let mut worklist = vec![result];
-    heap.extend_intrinsic_roots(&mut worklist);
-    PackageReachability::extend(heap, &mut marks, &mut worklist);
-    if let Some((env, sym)) = except {
-        let Some(slot) = heap.get(env) else {
-            return false;
-        };
-        let RObject::Environment { frame, enclos } = &slot.body else {
-            return false;
-        };
-        let Some(index) = env.slot_index() else {
-            return false;
-        };
-        if Some(env) != heap.packages.global_env_id || marks[index] != 0 {
-            return false;
+    let mut marks = std::mem::take(&mut heap.arena.marks);
+    marks.fill(0);
+    let detached = (|| {
+        let mut worklist = vec![result];
+        heap.extend_intrinsic_roots(&mut worklist);
+        PackageReachability::extend(heap, &mut marks, &mut worklist);
+        if let Some((env, sym)) = except {
+            let Some(slot) = heap.get(env) else {
+                return false;
+            };
+            let RObject::Environment { frame, enclos } = &slot.body else {
+                return false;
+            };
+            let Some(index) = env.slot_index() else {
+                return false;
+            };
+            if Some(env) != heap.packages.global_env_id || marks[index] != 0 {
+                return false;
+            }
+            marks[index] = env.generation();
+            frame.trace_except(sym, &mut worklist);
+            worklist.extend([*enclos, slot.attrib]);
         }
-        marks[index] = env.generation();
-        frame.trace_except(sym, &mut worklist);
-        worklist.extend([*enclos, slot.attrib]);
-    }
-    let mut weak_edges = Vec::new();
-    mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
-        false
-    });
-    // Conservatively retain both sides of weak references, even when
-    // their keys might otherwise be collected in the next GC cycle.
-    while let Some((key, value)) = weak_edges.pop() {
-        worklist.extend([key, value]);
+        let mut weak_edges = Vec::new();
         mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
             false
         });
-    }
-    !is_marked(&marks, old)
+        // Conservatively retain both sides of weak references, even when
+        // their keys might otherwise be collected in the next GC cycle.
+        while let Some((key, value)) = weak_edges.pop() {
+            worklist.extend([key, value]);
+            mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
+                false
+            });
+        }
+        !is_marked(&marks, old)
+    })();
+    heap.arena.marks = marks;
+    detached
 }
 
 /// Run a full mark-and-sweep collection.
@@ -209,25 +206,31 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         false
     });
 
-    // ---------- weak-reference fixpoint ----------
+    // ---------- weak-reference fixpoint (linear in V + E + W) ----------
     // A weakref's value becomes strongly reachable when its key is reachable.
-    // Only reachable weakrefs participate. Tracing a value can discover
-    // further weakrefs or keep their keys alive, so repeat to a fixpoint.
-    loop {
-        let mut progress = false;
-        for index in 0..weak_edges.len() {
-            let (key, value) = weak_edges[index];
-            let key_live = key.is_sentinel() || is_marked(&marks, key);
-            if key_live && !is_marked(&marks, value) && heap.get(value).is_some() {
-                worklist.push(value);
-                mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
-                    false
-                });
-                progress = true;
+    // Only reachable weakrefs participate. Defer edges whose keys are not yet
+    // marked and wake them once their key becomes marked so each edge is
+    // inspected at most once instead of rescanning all weakrefs per round.
+    if !weak_edges.is_empty() {
+        let mut waiting: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+        while !weak_edges.is_empty() || !worklist.is_empty() {
+            for (key, value) in weak_edges.drain(..) {
+                let key_live = key.is_sentinel() || is_marked(&marks, key);
+                if key_live {
+                    if !is_marked(&marks, value) && heap.get(value).is_some() {
+                        worklist.push(value);
+                    }
+                } else if !is_marked(&marks, value) && heap.get(value).is_some() {
+                    waiting.entry(key).or_default().push(value);
+                }
             }
-        }
-        if !progress {
-            break;
+            mark_reachable_waking(
+                heap,
+                &mut marks,
+                &mut worklist,
+                &mut weak_edges,
+                &mut waiting,
+            );
         }
     }
 
@@ -370,6 +373,75 @@ fn is_marked(marks: &[u32], id: ValueId) -> bool {
             .slot_index()
             .and_then(|index| marks.get(index))
             .is_some_and(|&generation| generation == id.generation())
+}
+
+fn mark_reachable_waking(
+    heap: &Heap,
+    marks: &mut [u32],
+    worklist: &mut Vec<ValueId>,
+    weak_edges: &mut Vec<(ValueId, ValueId)>,
+    waiting: &mut HashMap<ValueId, Vec<ValueId>>,
+) {
+    let mut newly_marked = Vec::new();
+    while let Some(id) = worklist.pop() {
+        let Some(mark) = id.slot_index().and_then(|index| marks.get_mut(index)) else {
+            continue;
+        };
+        if *mark != 0 {
+            continue;
+        }
+        let Some(slot) = heap.get(id) else {
+            continue;
+        };
+        *mark = id.generation();
+        if let Some(woken) = waiting.remove(&id) {
+            worklist.extend(woken);
+        }
+        if slot.attrib != ValueId::NIL {
+            worklist.push(slot.attrib);
+        }
+        if let RObject::WeakRef { key, value, .. } = &slot.body {
+            weak_edges.push((*key, *value));
+        }
+        match &slot.body {
+            RObject::Environment { frame, enclos } if Some(id) == heap.packages.base_env_id => {
+                if let Some((base, sym)) = heap.arena.last_value_binding
+                    && base == id
+                {
+                    frame.trace_except(sym, worklist);
+                    worklist.push(*enclos);
+                } else {
+                    slot.body.trace_edges(worklist);
+                }
+            }
+            RObject::Closure { .. } => {
+                slot.body.trace_edges(worklist);
+                if let Some(code) = heap.compiled_body(id) {
+                    worklist.push(code);
+                }
+            }
+            RObject::List(items) | RObject::Expression(items) => {
+                for &child in items {
+                    if let Some(index) = child.slot_index()
+                        && heap.arena.atomic_leaf_generations[index] == child.generation()
+                        && child.generation() != 0
+                        && marks[index] == 0
+                    {
+                        marks[index] = child.generation();
+                        newly_marked.push(child);
+                    } else {
+                        worklist.push(child);
+                    }
+                }
+                for child in newly_marked.drain(..) {
+                    if let Some(woken) = waiting.remove(&child) {
+                        worklist.extend(woken);
+                    }
+                }
+            }
+            _ => slot.body.trace_edges(worklist),
+        }
+    }
 }
 
 /// Drain strong edges with generation-checked access. Save weak edges at
@@ -1059,5 +1131,40 @@ mod tests {
                 .get(&(live_name, ValueId::NIL, ValueId::NIL)),
             Some(&live)
         );
+    }
+
+    #[test]
+    fn weak_reference_chain_wakes_linearly_to_fixpoint() {
+        let mut heap = Heap::new();
+        let keys: Vec<ValueId> = (0..500)
+            .map(|i| heap.alloc(RObject::Integer(vec![i])))
+            .collect();
+        let mut weakrefs = Vec::new();
+        for pair in keys.windows(2) {
+            let wr = heap.alloc(RObject::WeakRef {
+                key: pair[0],
+                value: pair[1],
+                finalizer: ValueId::NIL,
+                on_exit: false,
+            });
+            weakrefs.push(wr);
+        }
+        // Reverse registration/discovery order forces worst-case cascading
+        // wakeups: only keys[0] and the weakref vector are strongly rooted.
+        weakrefs.reverse();
+        let holder = heap.alloc(RObject::List(weakrefs));
+        let stack = crate::roots::RootStack::new();
+        let table = crate::roots::RootTable::new();
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[holder, keys[0]],
+            },
+        );
+        for &key in &keys {
+            assert!(heap.is_live(key), "key {key:?} must stay live via chain");
+        }
     }
 }

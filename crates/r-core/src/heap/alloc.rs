@@ -287,6 +287,7 @@ pub fn payload_estimate(body: &RObject) -> usize {
         RObject::Raw(v) => v.len(),
         RObject::String(v) => v.len() * 8,
         RObject::List(v) | RObject::Expression(v) => v.len() * 8,
+        RObject::Environment { frame, .. } => frame.estimated_bytes(),
         RObject::Bytecode(chunk) => chunk.code.capacity().saturating_add(
             chunk
                 .constants
