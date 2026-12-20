@@ -1695,6 +1695,72 @@ pub fn segments_primitive(
     Ok(ValueId::NIL)
 }
 
+// Dispatch the stats generic on the already evaluated model, including
+// user-defined coef methods. A forced promise avoids re-evaluating calls.
+fn model_component(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    model: ValueId,
+    generic: &str,
+) -> EvalResult {
+    let symbol = interner.intern_symbol(generic);
+    let binding = heap
+        .packages
+        .package_registry
+        .get("stats")
+        .and_then(|ns| r_core::env::lookup_in_frame(heap, *ns, symbol))
+        .ok_or_else(|| EvalError::Condition(format!("stats::{generic} is unavailable")))?;
+    let function = r_core::eval::force_if_promise(heap, interner, binding.value)?;
+    let argument = heap.alloc(RObject::Promise {
+        expr: model,
+        env: ValueId::NIL,
+        value: model,
+    });
+    let args = crate::par::graphics_call_args(heap, interner, &[argument], &[]);
+    let call = heap.alloc(RObject::Language {
+        car: function,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    r_core::eval::eval(heap, interner, call, caller_env)
+}
+
+fn regression_line(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    model: ValueId,
+    classes: &[String],
+) -> Result<(f64, f64), RSignal> {
+    let coef = model_component(heap, interner, caller_env, model, "coef")?;
+    let coefficients = reals_of_value(heap, coef)?;
+    if coefficients.len() > 2 {
+        crate::par_specify::warn(
+            heap,
+            format!(
+                "only using the first two of {} regression coefficients",
+                coefficients.len()
+            ),
+        );
+    }
+    // A one-coefficient lm can be either horizontal or through the origin.
+    // For other models GNU R infers the latter from the coefficient count.
+    let no_intercept = if classes.iter().any(|class| class == "lm") {
+        let terms = model_component(heap, interner, caller_env, model, "terms")?;
+        r_core::attrib::get_attrib(heap, interner, terms, "intercept")
+            .is_some_and(|v| r_core::prim::numeric_vector(heap, v).first() == Some(&0.0))
+    } else {
+        coefficients.len() == 1
+    };
+    let first = coefficients.first().copied().unwrap_or(f64::NAN);
+    Ok(if no_intercept {
+        (0.0, first)
+    } else {
+        (first, coefficients.get(1).copied().unwrap_or(0.0))
+    })
+}
+
 /// abline(a, b, h, v) — GNU's reference lines spanning the plot
 /// region exactly: intercept/slope pairs, horizontal levels, or
 /// vertical positions clipped to the usr window.
@@ -1710,7 +1776,9 @@ pub fn abline_primitive(
         interner,
         args,
         caller_env,
-        &["a", "b", "h", "v", "col", "lty", "lwd"],
+        &[
+            "a", "b", "h", "v", "reg", "coef", "untf", "col", "lty", "lwd",
+        ],
     )?;
     // graphics.c checks the device after evaluating the call but
     // before validating the intercept and slope, even for empty lines.
@@ -1722,19 +1790,48 @@ pub fn abline_primitive(
         _ => vec![0.0, 1.0, 0.0, 1.0],
     };
     let mut spans: Vec<(f64, f64, f64, f64)> = Vec::new();
-    let styles = LineStyles::new(heap, interner, slots[5], slots[6])?;
-    if let Some(a) = slots[0].filter(|&v| v != ValueId::NIL) {
-        let aa = reals_of_value(heap, a)?;
-        let (intercept, slope) = if let Some(b) = slots[1].filter(|&v| v != ValueId::NIL) {
-            let bb = reals_of_value(heap, b)?;
+    let roots = heap.eval.eval_roots.frame();
+    for &value in slots.iter().flatten() {
+        roots.protect(value);
+    }
+    let styles = LineStyles::new(heap, interner, slots[8], slots[9])?;
+    let supplied = |index: usize| slots[index].filter(|&v| v != ValueId::NIL);
+    let mut a = supplied(0);
+    if let Some(reg) = supplied(4) {
+        if a.is_some() {
+            crate::par_specify::warn(heap, "'a' is overridden by 'reg'".into());
+        }
+        a = Some(reg);
+    }
+    let coef = supplied(5);
+    if let Some(value) = coef.or(a) {
+        let classes = r_core::attrib::get_attrib(heap, interner, value, "class")
+            .map(|id| r_core::attrib::string_vec(heap, interner, id))
+            .unwrap_or_default();
+        let (intercept, slope) = if coef.is_some() {
+            if a.is_some() {
+                crate::par_specify::warn(heap, "'a' and 'b' are overridden by 'coef'".into());
+            }
+            let values = reals_of_value(heap, value)?;
             (
-                aa.first().copied().unwrap_or(f64::NAN),
-                bb.first().copied().unwrap_or(f64::NAN),
+                values.first().copied().unwrap_or(f64::NAN),
+                values.get(1).copied().unwrap_or(f64::NAN),
             )
-        } else if let [a, b] = aa.as_slice() {
-            (*a, *b)
+        } else if !classes.is_empty() || matches!(heap.object(value), Some(RObject::List(_))) {
+            regression_line(heap, interner, caller_env, value, &classes)?
         } else {
-            return Err(EvalError::Condition("invalid a=, b= specification".into()).into());
+            let aa = reals_of_value(heap, value)?;
+            if let Some(b) = supplied(1) {
+                let bb = reals_of_value(heap, b)?;
+                (
+                    aa.first().copied().unwrap_or(f64::NAN),
+                    bb.first().copied().unwrap_or(f64::NAN),
+                )
+            } else if let [a, b] = aa.as_slice() {
+                (*a, *b)
+            } else {
+                return Err(EvalError::Condition("invalid a=, b= specification".into()).into());
+            }
         };
         if !intercept.is_finite() || !slope.is_finite() {
             return Err(EvalError::Condition("'a' and 'b' must be finite".into()).into());
@@ -1754,7 +1851,7 @@ pub fn abline_primitive(
         spans.extend(vs.into_iter().map(|v| (v, usr[2], v, usr[3])));
     }
     // C_abline enters GMode even for empty, non-NULL h or v.
-    if [slots[0], slots[2], slots[3]]
+    if [coef.or(a), slots[2], slots[3]]
         .into_iter()
         .flatten()
         .any(|v| v != ValueId::NIL)
@@ -1769,7 +1866,7 @@ pub fn abline_primitive(
         {
             continue;
         }
-        let col = line_color(heap, interner, slots[4], i);
+        let col = line_color(heap, interner, slots[7], i);
         let stroke = styles.stroke(heap, col, i)?;
         if stroke.color.a == 0 {
             continue;

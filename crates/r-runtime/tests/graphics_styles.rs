@@ -151,3 +151,34 @@ recover|ok
 "#
     );
 }
+
+#[test]
+fn abline_dispatches_regression_models_and_respects_intercept_terms() {
+    for (setup, model, reference) in [
+        ("fit <- lm(mpg ~ wt, data=mtcars)", "fit", "coef(fit)"),
+        ("fit <- lm(mpg ~ wt, data=mtcars)", "reg=fit", "coef(fit)"),
+        (
+            "fit <- lm(mpg ~ wt, data=mtcars)",
+            "coef=coef(fit)",
+            "coef(fit)",
+        ),
+        (
+            "fit <- lm(mpg ~ wt - 1, data=mtcars)",
+            "fit",
+            "0,coef(fit)[1]",
+        ),
+        ("fit <- lm(mpg ~ 1, data=mtcars)", "fit", "coef(fit)[1],0"),
+        (
+            "coef.demo <- function(object, ...) c(1,2); fit <- structure(list(),class='demo')",
+            "fit",
+            "1,2",
+        ),
+    ] {
+        let actual = paths(&format!("{setup}; abline({model},col='red',lwd=3)"));
+        let expected = paths(&format!("{setup}; abline({reference})"));
+        assert_eq!(actual.len(), 1, "{setup}");
+        assert_eq!(actual[0].commands, expected[0].commands, "{setup}: {model}");
+        assert_eq!(actual[0].stroke.color, Color::RED);
+        assert_eq!(actual[0].stroke.width, 3.);
+    }
+}
