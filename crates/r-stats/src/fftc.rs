@@ -20,6 +20,17 @@
 
 use std::f64::consts::FRAC_PI_4;
 
+// Strict Wasm emulates fused operations in software. Use the two
+// instructions of a non-contracting C build there, retaining native FMA.
+#[inline]
+fn fft_madd(x: f64, y: f64, sum: f64) -> f64 {
+    if cfg!(target_arch = "wasm32") {
+        x * y + sum
+    } else {
+        x.mul_add(y, sum)
+    }
+}
+
 /// Why a transform did not run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FftError {
@@ -511,8 +522,8 @@ fn butterflies(
                 step = Step::L80;
             }
             Step::L70 => {
-                ak = c1 - cd.mul_add(c1, sd * s1);
-                s1 = sd.mul_add(c1, -(cd * s1)) + s1;
+                ak = c1 - fft_madd(cd, c1, sd * s1);
+                s1 = fft_madd(sd, c1, -(cd * s1)) + s1;
                 c1 = ak;
                 step = Step::L80;
             }
@@ -524,8 +535,8 @@ fn butterflies(
                     bk = b!(kk) - b!(k2);
                     a!(kk) += a!(k2);
                     b!(kk) += b!(k2);
-                    a!(k2) = c1.mul_add(ak, -(bk * s1));
-                    b!(k2) = s1.mul_add(ak, bk * c1);
+                    a!(k2) = fft_madd(c1, ak, -(bk * s1));
+                    b!(k2) = fft_madd(s1, ak, bk * c1);
                     kk = k2 + kspan;
                     if kk >= nt {
                         break;
@@ -567,8 +578,8 @@ fn butterflies(
                 bj = b!(k1) + b!(k2);
                 a!(kk) = ak + aj;
                 b!(kk) = bk + bj;
-                ak = (-0.5f64).mul_add(aj, ak);
-                bk = (-0.5f64).mul_add(bj, bk);
+                ak = fft_madd(-0.5, aj, ak);
+                bk = fft_madd(-0.5, bj, bk);
                 aj = (a!(k1) - a!(k2)) * s120;
                 bj = (b!(k1) - b!(k2)) * s120;
                 a!(k1) = ak - bj;
@@ -602,16 +613,16 @@ fn butterflies(
                 step = Step::L150;
             }
             Step::L130 => {
-                c2 = c1 - cd.mul_add(c1, sd * s1);
-                s1 = sd.mul_add(c1, -(cd * s1)) + s1;
+                c2 = c1 - fft_madd(cd, c1, sd * s1);
+                s1 = fft_madd(sd, c1, -(cd * s1)) + s1;
                 c1 = c2;
                 step = Step::L140;
             }
             Step::L140 => {
-                c2 = c1.mul_add(c1, -(s1 * s1));
+                c2 = fft_madd(c1, c1, -(s1 * s1));
                 s2 = c1 * s1 * 2.0;
-                c3 = c2.mul_add(c1, -(s2 * s1));
-                s3 = c2.mul_add(s1, s2 * c1);
+                c3 = fft_madd(c2, c1, -(s2 * s1));
+                s3 = fft_madd(c2, s1, s2 * c1);
                 step = Step::L150;
             }
             Step::L150 => {
@@ -645,12 +656,12 @@ fn butterflies(
                 }
             }
             Step::L160 => {
-                a!(k1) = akp.mul_add(c1, -(bkp * s1));
-                b!(k1) = akp.mul_add(s1, bkp * c1);
-                a!(k2) = ajp.mul_add(c2, -(bjp * s2));
-                b!(k2) = ajp.mul_add(s2, bjp * c2);
-                a!(k3) = akm.mul_add(c3, -(bkm * s3));
-                b!(k3) = akm.mul_add(s3, bkm * c3);
+                a!(k1) = fft_madd(akp, c1, -(bkp * s1));
+                b!(k1) = fft_madd(akp, s1, bkp * c1);
+                a!(k2) = fft_madd(ajp, c2, -(bjp * s2));
+                b!(k2) = fft_madd(ajp, s2, bjp * c2);
+                a!(k3) = fft_madd(akm, c3, -(bkm * s3));
+                b!(k3) = fft_madd(akm, s3, bkm * c3);
                 kk = k3 + kspan;
                 if kk <= nt {
                     step = Step::L150;
@@ -712,7 +723,7 @@ fn butterflies(
                 step = Step::L140;
             }
             Step::Five => {
-                c2 = c72.mul_add(c72, -(s72 * s72));
+                c2 = fft_madd(c72, c72, -(s72 * s72));
                 s2 = (2.0f64 * c72) * s72;
                 step = Step::L220;
             }
@@ -733,18 +744,18 @@ fn butterflies(
                 bb = b!(kk);
                 a!(kk) = aa + akp + ajp;
                 b!(kk) = bb + bkp + bjp;
-                ak = akp.mul_add(c72, ajp * c2) + aa;
-                bk = bkp.mul_add(c72, bjp * c2) + bb;
-                aj = akm.mul_add(s72, ajm * s2);
-                bj = bkm.mul_add(s72, bjm * s2);
+                ak = fft_madd(akp, c72, ajp * c2) + aa;
+                bk = fft_madd(bkp, c72, bjp * c2) + bb;
+                aj = fft_madd(akm, s72, ajm * s2);
+                bj = fft_madd(bkm, s72, bjm * s2);
                 a!(k1) = ak - bj;
                 a!(k4) = ak + bj;
                 b!(k1) = bk + aj;
                 b!(k4) = bk - aj;
-                ak = akp.mul_add(c2, ajp * c72) + aa;
-                bk = bkp.mul_add(c2, bjp * c72) + bb;
-                aj = akm.mul_add(s2, -(ajm * s72));
-                bj = bkm.mul_add(s2, -(bjm * s72));
+                ak = fft_madd(akp, c2, ajp * c72) + aa;
+                bk = fft_madd(bkp, c2, bjp * c72) + bb;
+                aj = fft_madd(akm, s2, -(ajm * s72));
+                bj = fft_madd(bkm, s2, -(bjm * s72));
                 a!(k2) = ak - bj;
                 a!(k3) = ak + bj;
                 b!(k2) = bk + aj;
@@ -784,8 +795,8 @@ fn butterflies(
                 j = 1;
                 while j < k {
                     checkpoint!();
-                    ck!(j) = ck!(k).mul_add(c1, sk!(k) * s1);
-                    sk!(j) = ck!(k).mul_add(s1, -(sk!(k) * c1));
+                    ck!(j) = fft_madd(ck!(k), c1, sk!(k) * s1);
+                    sk!(j) = fft_madd(ck!(k), s1, -(sk!(k) * c1));
                     k -= 1;
                     ck!(k) = ck!(j);
                     sk!(k) = -sk!(j);
@@ -835,11 +846,11 @@ fn butterflies(
                     k = 2;
                     while k < jf {
                         checkpoint!();
-                        ak = at!(k).mul_add(ck!(jj), ak);
-                        bk = bt!(k).mul_add(ck!(jj), bk);
+                        ak = fft_madd(at!(k), ck!(jj), ak);
+                        bk = fft_madd(bt!(k), ck!(jj), bk);
                         k += 1;
-                        aj = at!(k).mul_add(sk!(jj), aj);
-                        bj = bt!(k).mul_add(sk!(jj), bj);
+                        aj = fft_madd(at!(k), sk!(jj), aj);
+                        bj = fft_madd(bt!(k), sk!(jj), bj);
                         jj += j;
                         if jj > jf {
                             jj -= jf;
@@ -889,16 +900,16 @@ fn butterflies(
                         loop {
                             checkpoint!();
                             ak = a!(kk);
-                            a!(kk) = c2.mul_add(ak, -(b!(kk) * s2));
-                            b!(kk) = s2.mul_add(ak, b!(kk) * c2);
+                            a!(kk) = fft_madd(c2, ak, -(b!(kk) * s2));
+                            b!(kk) = fft_madd(s2, ak, b!(kk) * c2);
                             kk += kspnn;
                             if kk > nt {
                                 break;
                             }
                         }
                         ak = s1 * s2;
-                        s2 = s1.mul_add(c2, c1 * s2);
-                        c2 = c1.mul_add(c2, -ak);
+                        s2 = fft_madd(s1, c2, c1 * s2);
+                        c2 = fft_madd(c1, c2, -ak);
                         kk += -nt + kspan;
                         if kk > kspnn {
                             break;
@@ -906,8 +917,8 @@ fn butterflies(
                     }
                     kk += -kspnn + jc;
                     if kk <= mm {
-                        c2 = c1 - cd.mul_add(c1, sd * s1);
-                        s1 += sd.mul_add(c1, -(cd * s1));
+                        c2 = c1 - fft_madd(cd, c1, sd * s1);
+                        s1 += fft_madd(sd, c1, -(cd * s1));
                         continue;
                     }
                     if kk >= kspan {

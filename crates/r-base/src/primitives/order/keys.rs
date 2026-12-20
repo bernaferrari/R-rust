@@ -276,18 +276,22 @@ fn numeric_order(
     }
     // Stable least-significant-byte passes keep the original order of ties,
     // including mixed NA/NaN. Skip uniform bytes (common for integers).
-    let mut scratch = vec![0; indices.len()];
-    for shift in (0..64).step_by(8) {
-        let bucket = |i: usize| ((keys[i] >> shift) & 255) as usize;
-        let mut offsets = [0usize; 256];
-        for &i in &indices {
-            offsets[bucket(i)] += 1;
+    // Every pass has the same multiset of keys. Build all histograms
+    // before permuting the indices to avoid repeated random gathers.
+    let mut histograms = [[0usize; 256]; 8];
+    for &i in &indices {
+        for (counts, byte) in histograms.iter_mut().zip(keys[i].to_le_bytes()) {
+            counts[byte as usize] += 1;
         }
+    }
+    let mut scratch = vec![0; indices.len()];
+    for (pass, offsets) in histograms.iter_mut().enumerate() {
+        let bucket = |i: usize| ((keys[i] >> (8 * pass)) & 255) as usize;
         if offsets[bucket(indices[0])] == indices.len() {
             continue;
         }
         let mut start = 0;
-        for offset in &mut offsets {
+        for offset in offsets.iter_mut() {
             let count = *offset;
             *offset = start;
             start += count;

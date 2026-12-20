@@ -323,10 +323,15 @@ pub(super) fn run_for(
     let seq = factor_as_character(heap, interner, seq);
     enum IterationValues {
         Integers(Vec<i32>),
+        Reals(Vec<f64>),
         Compact { first: i32, increment: i32 },
         References(Vec<ValueId>),
     }
     let (elements, len, _reference_roots) = match heap.object(seq) {
+        Some(RObject::Real(values)) => {
+            heap.check_allocation(values.len(), size_of::<f64>())?;
+            (IterationValues::Reals(values.clone()), values.len(), None)
+        }
         Some(RObject::Integer(values)) => (
             IterationValues::Integers(values.clone()),
             values.len(),
@@ -376,17 +381,23 @@ pub(super) fn run_for(
         None
     };
     let code = imported.or(compiled.as_deref());
-    let mut progress = if let (Some(code), IterationValues::Integers(values)) = (code, &elements) {
-        let progress = jit::run_integer_loop(code, heap, interner, caller_env, sym, values);
+    let numeric = match &elements {
+        IterationValues::Integers(v) => Some(jit::LoopValues::Integers(v)),
+        IterationValues::Reals(v) => Some(jit::LoopValues::Reals(v)),
+        _ => None,
+    };
+    let mut progress = if let (Some(code), Some(values)) = (code, numeric) {
+        let progress = jit::run_numeric_loop(code, heap, interner, caller_env, sym, values);
         if progress.completed != 0 {
             maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
         }
         progress
     } else {
-        jit::IntegerLoopProgress::default()
+        jit::LoopProgress::default()
     };
     for index in progress.completed..len {
         let element = match &elements {
+            IterationValues::Reals(values) => heap.alloc(RObject::Real(vec![values[index]])),
             IterationValues::Integers(values) => heap.alloc(RObject::Integer(vec![values[index]])),
             IterationValues::Compact {
                 first, increment, ..

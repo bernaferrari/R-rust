@@ -336,8 +336,11 @@ fn factor(heap: &Heap, a: &mut [f64], n: usize, start: usize, end: usize) -> Res
         heap.check_numerical_limits()?;
         for i in start..mid {
             let mut x = a[i + j * n];
-            for k in start..i {
-                x -= a[k + i * n] * a[k + j * n];
+            for (&u, &v) in a[i * n + start..i * n + i]
+                .iter()
+                .zip(&a[j * n + start..j * n + i])
+            {
+                x -= u * v;
             }
             a[i + j * n] = x / a[i + i * n];
         }
@@ -345,8 +348,10 @@ fn factor(heap: &Heap, a: &mut [f64], n: usize, start: usize, end: usize) -> Res
     for j in mid..end {
         heap.check_numerical_limits()?;
         for i in mid..=j {
-            let dot = (start..mid)
-                .map(|k| a[k + i * n] * a[k + j * n])
+            let dot = a[i * n + start..i * n + mid]
+                .iter()
+                .zip(&a[j * n + start..j * n + mid])
+                .map(|(&u, &v)| u * v)
                 .sum::<f64>();
             a[i + j * n] -= dot;
         }

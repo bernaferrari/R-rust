@@ -338,19 +338,24 @@ pub(super) enum Trigger {
 }
 
 #[derive(Default)]
-pub(super) struct IntegerLoopProgress {
+pub(super) struct LoopProgress {
     pub(super) completed: usize,
     pub(super) interrupt: Option<super::RSignal>,
 }
 
-pub(super) fn run_integer_loop(
+pub(super) enum LoopValues<'a> {
+    Integers(&'a [i32]),
+    Reals(&'a [f64]),
+}
+
+pub(super) fn run_numeric_loop(
     instruction: &Instruction,
     heap: &mut Heap,
     names: &mut SymbolInterner,
     env: ValueId,
     counter: SymId,
-    values: &[i32],
-) -> IntegerLoopProgress {
+    values: LoopValues<'_>,
+) -> LoopProgress {
     let (instruction, brace) = match &instruction.op {
         Op::Call {
             name,
@@ -358,7 +363,7 @@ pub(super) fn run_integer_loop(
             ..
         } => {
             let [step] = steps.as_ref() else {
-                return IntegerLoopProgress::default();
+                return LoopProgress::default();
             };
             (step, Some(*name))
         }
@@ -373,8 +378,13 @@ pub(super) fn run_integer_loop(
         Op::Call {
             action: Action::Dispatch,
             ..
-        } => scalar::replacement::run(instruction, heap, names, env, brace, counter, values),
-        _ => IntegerLoopProgress::default(),
+        } => match values {
+            LoopValues::Integers(v) => {
+                scalar::replacement::run(instruction, heap, names, env, brace, counter, v)
+            }
+            LoopValues::Reals(_) => LoopProgress::default(),
+        },
+        _ => LoopProgress::default(),
     }
 }
 
@@ -781,7 +791,14 @@ mod tests {
 
         let counter = names.intern_symbol("i");
         let values = [29, 30, crate::object::NA_INTEGER, 31];
-        let progress = run_integer_loop(&code, &mut heap, &mut names, frame, counter, &values);
+        let progress = run_numeric_loop(
+            &code,
+            &mut heap,
+            &mut names,
+            frame,
+            counter,
+            super::LoopValues::Integers(&values),
+        );
         assert_eq!(progress.completed, 2);
         assert!(progress.interrupt.is_none());
         let counter_value = env::lookup_in_frame(&heap, frame, counter).unwrap().value;
@@ -791,13 +808,28 @@ mod tests {
 
         heap.limits.node_cap = Some(heap.live_count() + 2);
         assert_eq!(
-            run_integer_loop(&code, &mut heap, &mut names, frame, counter, &values).completed,
+            run_numeric_loop(
+                &code,
+                &mut heap,
+                &mut names,
+                frame,
+                counter,
+                super::LoopValues::Integers(&values)
+            )
+            .completed,
             0
         );
         heap.limits.node_cap = None;
         let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         heap.limits.cancellation = Some(cancellation.clone());
-        let progress = run_integer_loop(&code, &mut heap, &mut names, frame, counter, &values);
+        let progress = run_numeric_loop(
+            &code,
+            &mut heap,
+            &mut names,
+            frame,
+            counter,
+            super::LoopValues::Integers(&values),
+        );
         cancellation.store(false, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(progress.completed, 0);
         assert!(matches!(

@@ -13,4 +13,31 @@ stopifnot(identical(read.csv(text="v\n.5\nNA\n1e-2\n-1")$v, c(.5,NA_real_,.01,-1
 dev <- binomial()$dev.resids
 stopifnot(max(abs(dev(c(0,1),.25,1)-c(-2*log(.75),-2*log(.25)))) < 1e-12,
           inherits(tryCatch(dev(0:1, 1:3, 1), error=identity),"error"))
+stopifnot(identical(duplicated(keys, fromLast=TRUE), c(rep(TRUE,72),c(FALSE,FALSE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE))),
+          identical(match(keys, keys), rep(c(1L,2L,3L,3L,5L,6L,7L,8L),10)))
+v <- rep(c(2,NA_real_,NaN,-1,0,-0,1), 400)
+stopifnot(identical(order(v, na.last=NA), c(which(v == -1),which(v == 0),which(v == 1),which(v == 2))))
+p <- c(11,1,9,1,3,5,7,2,1,-1,0,4,Inf)
+k <- c(1L,5L,8L,13L)
+stopifnot(identical(sort(p,partial=k)[k],sort(p)[k]))
+loop <- function(x) {
+    s <- 0
+    for (i in x) s <- s + i*i
+    c(s, i)
+}
+stopifnot(identical(loop(c(.5,-2,3)), c(13.25,3)),
+          identical(loop(c(2,NA_real_,3)), c(NA_real_,3)),
+          identical(loop(c(2,Inf,-.5)), c(Inf,-.5)))
+xs <- c(a=1,b=4,c=9,d=16)
+stopifnot(identical(vapply(xs,sqrt,0.0),sqrt(xs)),
+          identical(vapply(xs,function(z) z+1,0.0),xs+1),
+          identical(suppressWarnings(vapply(c(1,4,-1,9),sqrt,0.0)),c(1,2,NaN,3)))
+mat <- matrix(c(0,3,0,0,4,4),3)
+stopifnot(identical(as.numeric(dist(mat)),c(5,4,3)))
+mat[1,1] <- NA_real_
+stopifnot(max(abs(as.numeric(dist(mat))-c(sqrt(32),sqrt(32),3)))<1e-12)
+for (n in c(35,64,8192)) {
+    z <- sin(seq_len(n) / 7)
+    stopifnot(max(Mod(fft(fft(z), inverse=TRUE)/n - z)) < 1e-10)
+}
 cat("workload checks passed\n")

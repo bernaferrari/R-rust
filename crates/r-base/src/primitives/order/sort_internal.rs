@@ -294,11 +294,13 @@ pub fn qsort_internal_primitive(
     copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
 }
 
-fn compare_psort_values(collate: &str, a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
-    compare_sort_scalars(collate, a, b)
-}
-
-fn psort_range(collate: &str, values: &mut [SortScalar], lo: isize, hi: isize, k: isize) {
+fn psort_range<T: Clone>(
+    less: &impl Fn(&T, &T) -> bool,
+    values: &mut [T],
+    lo: isize,
+    hi: isize,
+    k: isize,
+) {
     // GNU's psort_body exactly. The partition cursors are signed because
     // an ordered pivot at the first position leaves j == -1; truncating that
     // sentinel to usize turns the final-order-statistic request into an
@@ -310,14 +312,10 @@ fn psort_range(collate: &str, values: &mut [SortScalar], lo: isize, hi: isize, k
         let mut i = left;
         let mut j = right;
         while i <= j {
-            while compare_psort_values(collate, &values[i as usize], &pivot)
-                == std::cmp::Ordering::Less
-            {
+            while less(&values[i as usize], &pivot) {
                 i += 1;
             }
-            while compare_psort_values(collate, &pivot, &values[j as usize])
-                == std::cmp::Ordering::Less
-            {
+            while less(&pivot, &values[j as usize]) {
                 j -= 1;
             }
             if i <= j {
@@ -335,14 +333,20 @@ fn psort_range(collate: &str, values: &mut [SortScalar], lo: isize, hi: isize, k
     }
 }
 
-fn psort_indices(collate: &str, values: &mut [SortScalar], lo: isize, hi: isize, ind: &[usize]) {
+fn psort_indices<T: Clone>(
+    less: &impl Fn(&T, &T) -> bool,
+    values: &mut [T],
+    lo: isize,
+    hi: isize,
+    ind: &[usize],
+) {
     // GNU's Psort0 exactly: signed hi - lo < 1 is the recursion guard, so
     // z - 1 may legitimately become -1 at the lower endpoint.
     if ind.is_empty() || hi - lo < 1 {
         return;
     }
     if ind.len() == 1 {
-        psort_range(collate, values, lo, hi, ind[0] as isize - 1);
+        psort_range(less, values, lo, hi, ind[0] as isize - 1);
         return;
     }
     let mid = (lo + hi) / 2;
@@ -353,9 +357,9 @@ fn psort_indices(collate: &str, values: &mut [SortScalar], lo: isize, hi: isize,
         }
     }
     let z = ind[this] as isize - 1;
-    psort_range(collate, values, lo, hi, z);
-    psort_indices(collate, values, lo, z - 1, &ind[..this]);
-    psort_indices(collate, values, z + 1, hi, &ind[this + 1..]);
+    psort_range(less, values, lo, hi, z);
+    psort_indices(less, values, lo, z - 1, &ind[..this]);
+    psort_indices(less, values, z + 1, hi, &ind[this + 1..]);
 }
 
 /// GNU's psort(x, partial) internal entry — the quickselect path whose
@@ -371,10 +375,11 @@ pub fn psort_internal_primitive(
     if matches!(heap.object(x), Some(RObject::Raw(_))) {
         return Err(EvalError::Condition("raw vectors cannot be sorted".to_string()).into());
     }
-    let Some(mut values) = sort_scalars(heap, interner, x) else {
-        return Err(EvalError::Condition("only atomic vectors can be sorted".to_string()).into());
-    };
-    let n = values.len();
+    let invalid = || EvalError::Condition("only atomic vectors can be sorted".to_string());
+    if !sortable(heap, x) {
+        return Err(invalid().into());
+    }
+    let n = vector_length(heap, x).ok_or_else(invalid)?;
     let mut ind: Vec<usize> = Vec::new();
     match heap.object(operands[1]) {
         Some(RObject::Integer(vals)) => {
@@ -409,14 +414,24 @@ pub fn psort_internal_primitive(
         _ => return Err(EvalError::Condition("NA index".to_string()).into()),
     }
     ind.sort_unstable();
-    if n > 0 {
-        psort_indices(
-            &heap.io.locale_collate.clone(),
-            &mut values,
-            0,
-            n as isize - 1,
-            &ind,
-        );
+    let hi = n as isize - 1;
+    // Preserve GNU's partition order, including the unspecified positions.
+    // For plain doubles, partition the output buffer itself.
+    if let Some(RObject::Real(v)) = heap.object(x)
+        && !v.iter().any(|x| x.is_nan())
+    {
+        heap.check_allocation(n, size_of::<f64>())?;
+        let mut values = v.clone();
+        psort_indices(&|a, b| a < b, &mut values, 0, hi, &ind);
+        return Ok(heap.alloc(RObject::Real(values)));
     }
+    let mut values = sort_scalars(heap, interner, x).ok_or_else(invalid)?;
+    psort_indices(
+        &|a, b| compare_sort_scalars(&heap.io.locale_collate, a, b).is_lt(),
+        &mut values,
+        0,
+        hi,
+        &ind,
+    );
     rebuild_sort_value(heap, interner, x, &values).map_err(RSignal::from)
 }

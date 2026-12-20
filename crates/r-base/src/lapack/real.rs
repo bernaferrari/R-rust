@@ -226,10 +226,12 @@ pub(crate) fn dgetrf<E>(
         // multiplier participates: skipping it would erase a NaN or NA
         // below the pivot and turn an unknown determinant into a finite one.
         if j + 1 < m && j + 1 < n {
-            for col in (j + 1)..n {
-                let temp = a[idx(j, col, lda)];
-                for i in (j + 1)..m {
-                    a[idx(i, col, lda)] -= a[idx(i, j, lda)] * temp;
+            let (leading, trailing) = a.split_at_mut((j + 1) * lda);
+            let pivot = &leading[j * lda + j + 1..j * lda + m];
+            for column in trailing.chunks_mut(lda).take(n - j - 1) {
+                let scale = column[j];
+                for (entry, &factor) in column[j + 1..m].iter_mut().zip(pivot) {
+                    *entry -= factor * scale;
                 }
             }
         }

@@ -2,7 +2,7 @@
 //! The destination is always a new private Vec until the completed prefix commits.
 use super::{has_primitive, operands};
 use crate::env;
-use crate::eval::jit::{Instruction, IntegerLoopProgress, Op};
+use crate::eval::jit::{Instruction, LoopProgress, Op};
 use crate::eval::{eval_depth_ceiling, eval_stack_guard};
 use crate::heap::Heap;
 use crate::id::ValueId;
@@ -231,8 +231,8 @@ pub(in crate::eval::jit) fn run(
     brace: Option<SymId>,
     counter: SymId,
     values: &[i32],
-) -> IntegerLoopProgress {
-    let mut progress = IntegerLoopProgress::default();
+) -> LoopProgress {
+    let mut progress = LoopProgress::default();
     if values.len() < 2
         || !heap.eval.jit.uses_base_dispatch(heap)
         || heap.arena.gctorture_gap > 0
@@ -286,7 +286,7 @@ pub(in crate::eval::jit) fn run(
         let last = heap.alloc(RObject::Integer(vec![values[progress.completed - 1]]));
         let result = heap.alloc(RObject::Integer(updated));
         let Some(RObject::Environment { frame, .. }) = heap.object_mut(frame) else {
-            return IntegerLoopProgress::default();
+            return LoopProgress::default();
         };
         frame.insert(counter, last);
         frame.insert(plan.target, result);
@@ -297,7 +297,7 @@ pub(in crate::eval::jit) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::jit::{compile, install_base_dispatch, run_integer_loop};
+    use crate::eval::jit::{compile, install_base_dispatch, run_numeric_loop};
     use crate::eval::{EvalError, RSignal};
     use crate::parser::parse_native_expressions;
     use std::sync::{Arc, atomic::AtomicBool};
@@ -324,8 +324,16 @@ mod tests {
         let expr = parse_native_expressions("x[i] <- i", &mut heap, &mut names).unwrap()[0];
         let code = compile(&heap, &names, expr, false);
         let indices: Vec<i32> = (1..=1001).collect();
-        let mut run =
-            |heap: &mut Heap| run_integer_loop(&code, heap, &mut names, frame, counter, &indices);
+        let mut run = |heap: &mut Heap| {
+            run_numeric_loop(
+                &code,
+                heap,
+                &mut names,
+                frame,
+                counter,
+                crate::eval::jit::LoopValues::Integers(&indices),
+            )
+        };
 
         heap.limits.cancellation = Some(Arc::new(AtomicBool::new(true)));
         let cancelled = run(&mut heap);

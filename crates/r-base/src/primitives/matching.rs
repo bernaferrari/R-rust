@@ -327,6 +327,52 @@ fn match_transform(
 
 // For repeated numeric lookups, index the first occurrence of each key.
 // Real keys follow duplicated() so NA, NaN and the two zeros match R.
+// Keep one-based positions only. The source vector already owns the keys.
+// Limit probing so crafted collisions cannot turn a scan into quadratic work.
+struct PositionIndex {
+    slots: Vec<usize>,
+    overflow: std::collections::HashMap<u64, usize>,
+}
+
+impl PositionIndex {
+    fn new(heap: &Heap, len: usize) -> Result<Self, EvalError> {
+        let capacity = len
+            .saturating_mul(2)
+            .max(2)
+            .checked_next_power_of_two()
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        heap.check_allocation(capacity, size_of::<usize>())?;
+        Ok(Self {
+            slots: vec![0; capacity],
+            overflow: Default::default(),
+        })
+    }
+
+    // A zero position requests a lookup without insertion.
+    #[inline]
+    fn first(&mut self, key: u64, position: usize, key_at: impl Fn(usize) -> u64) -> usize {
+        let mask = self.slots.len() - 1;
+        let mixed = (key ^ (key >> 33)).wrapping_mul(0xff51afd7ed558ccd);
+        let mut slot = (mixed >> (64 - self.slots.len().trailing_zeros())) as usize;
+        for _ in 0..16 {
+            let entry = &mut self.slots[slot];
+            if *entry == 0 {
+                *entry = position;
+                return position;
+            }
+            if key_at(*entry - 1) == key {
+                return *entry;
+            }
+            slot = (slot + 1) & mask;
+        }
+        if position == 0 {
+            self.overflow.get(&key).copied().unwrap_or(0)
+        } else {
+            *self.overflow.entry(key).or_insert(position)
+        }
+    }
+}
+
 fn indexed_positions<T: Copy>(
     heap: &Heap,
     needles: &[T],
@@ -334,24 +380,27 @@ fn indexed_positions<T: Copy>(
     key: impl Fn(T) -> u64,
     nomatch: i32,
 ) -> Result<Vec<i32>, RSignal> {
-    let bytes = table
-        .len()
-        .saturating_mul(2 * size_of::<(u64, i32)>())
-        .saturating_add(needles.len().saturating_mul(size_of::<i32>()));
-    heap.check_allocation(bytes, 1)?;
-    let mut first = std::collections::HashMap::with_capacity(table.len());
+    let mut first = PositionIndex::new(heap, table.len())?;
+    let key_at = |i| key(table[i]);
+    let same = std::ptr::eq(needles, table);
+    let mut out = Vec::with_capacity(needles.len());
     for (i, &v) in table.iter().enumerate() {
         if i.is_multiple_of(4096) {
             heap.check_numerical_limits()?;
         }
-        first.entry(key(v)).or_insert((i + 1) as i32);
-    }
-    let mut out = Vec::with_capacity(needles.len());
-    for (i, &v) in needles.iter().enumerate() {
-        if i.is_multiple_of(4096) {
-            heap.check_numerical_limits()?;
+        let pos = first.first(key(v), i + 1, key_at);
+        if same {
+            out.push(pos as i32);
         }
-        out.push(first.get(&key(v)).copied().unwrap_or(nomatch));
+    }
+    if !same {
+        for (i, &v) in needles.iter().enumerate() {
+            if i.is_multiple_of(4096) {
+                heap.check_numerical_limits()?;
+            }
+            let pos = first.first(key(v), 0, key_at);
+            out.push(if pos == 0 { nomatch } else { pos as i32 });
+        }
     }
     Ok(out)
 }
@@ -1236,6 +1285,32 @@ fn real_duplicate_key(x: f64) -> u64 {
     }
 }
 
+fn numeric_duplicates(
+    heap: &Heap,
+    n: usize,
+    from_last: bool,
+    any: bool,
+    key: impl Fn(usize) -> u64,
+) -> Result<Vec<i32>, EvalError> {
+    // Preserve early exit without reserving a full table for anyDuplicated.
+    if any {
+        let mut seen = std::collections::HashSet::new();
+        return Ok(scan_duplicates(n, from_last, true, |i| {
+            !seen.insert(key(i))
+        }));
+    }
+    let mut index = PositionIndex::new(heap, n)?;
+    let mut flags = vec![0; n];
+    for offset in 0..n {
+        if offset.is_multiple_of(4096) {
+            heap.check_numerical_limits()?;
+        }
+        let i = if from_last { n - 1 - offset } else { offset };
+        flags[i] = i32::from(index.first(key(i), i + 1, &key) != i + 1);
+    }
+    Ok(flags)
+}
+
 // anyDuplicated can stop at the first hit without allocating a mask.
 fn scan_duplicates(
     n: usize,
@@ -1379,14 +1454,12 @@ pub(super) fn duplicated_builtin(
             })
         }
         Some(RObject::Integer(values) | RObject::Logical(values)) if exclusions.is_none() => {
-            let mut seen = std::collections::HashSet::with_capacity(values.len().min(4096));
-            scan_duplicates(values.len(), from_last, any, |i| !seen.insert(values[i]))
+            numeric_duplicates(heap, values.len(), from_last, any, |i| values[i] as u64)?
         }
         Some(RObject::Real(values)) if exclusions.is_none() => {
-            let mut seen = std::collections::HashSet::with_capacity(values.len().min(4096));
-            scan_duplicates(values.len(), from_last, any, |i| {
-                !seen.insert(real_duplicate_key(values[i]))
-            })
+            numeric_duplicates(heap, values.len(), from_last, any, |i| {
+                real_duplicate_key(values[i])
+            })?
         }
         _ => {
             let keys = match_keys(heap, interner, value);

@@ -13,7 +13,7 @@ pub(super) mod replacement;
 
 const MAX_DEPTH: usize = 4;
 
-/// A scalar closure whose successful execution cannot run user code. The
+/// A scalar callback whose successful execution cannot run user code. The
 /// operands and operators stay valid across GC, which only queues finalizers.
 pub(crate) struct NumericCallback {
     expression: CallbackExpression,
@@ -22,6 +22,7 @@ pub(crate) struct NumericCallback {
 
 enum CallbackExpression {
     Input,
+    Sqrt,
     Literal(Number),
     Binary(PrimitiveId, Box<[Self; 2]>),
 }
@@ -48,6 +49,15 @@ impl NumericCallback {
         let jit = &heap.eval.jit;
         if jit.disable_bytecode || (jit.level < 2 && !jit.explicit.contains_key(&fun)) {
             return None;
+        }
+        // ApplyLoop has already resolved FUN and verified a direct,
+        // unclassed atomic source. Only shortcut the actual primitive.
+        if extra_args == ValueId::NIL && matches!(heap.object(fun)?, RObject::Primitive(ids::SQRT))
+        {
+            return Some(Self {
+                expression: CallbackExpression::Sqrt,
+                depth: 1,
+            });
         }
         let &RObject::Closure { formals, body, env } = heap.object(fun)? else {
             return None;
@@ -114,6 +124,8 @@ impl CallbackExpression {
     fn evaluate(&self, input: Number) -> Option<Number> {
         match self {
             Self::Input => Some(input),
+            // Negative inputs need the normal warning and handler context.
+            Self::Sqrt => (input.real() >= 0.0).then(|| Number::Real(input.real().sqrt())),
             Self::Literal(value) => Some(*value),
             Self::Binary(op, args) => args[0]
                 .evaluate(input)?

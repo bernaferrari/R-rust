@@ -112,6 +112,32 @@ impl Metric {
     }
 }
 
+// Read each column contiguously while accumulating the same sequence of
+// squared differences for each pair. Missing coordinates need Metric::pair's
+// per-pair scaling, so only use this loop for complete finite matrices.
+fn finite_euclidean(heap: &Heap, x: &[f64], rows: usize, out: &mut [f64]) -> Result<(), EvalError> {
+    let mut offset = 0;
+    for j in 0..rows - 1 {
+        let end = offset + rows - j - 1;
+        let sums = &mut out[offset..end];
+        for (k, col) in x.chunks_exact(rows).enumerate() {
+            if k.is_multiple_of(256) {
+                heap.check_numerical_limits()?;
+            }
+            let origin = col[j];
+            for (sum, &value) in sums.iter_mut().zip(&col[j + 1..]) {
+                let d = value - origin;
+                *sum = r_stats::matrix_madd(d, d, *sum);
+            }
+        }
+        for sum in sums {
+            *sum = sum.sqrt();
+        }
+        offset = end;
+    }
+    Ok(())
+}
+
 fn with_attributes(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -223,26 +249,36 @@ pub(in crate::primitives) fn cdist(
     let mut out = Vec::new();
     out.try_reserve_exact(cells)
         .map_err(|_| EvalError::TypeError("cannot allocate distance vector"))?;
-    for j in 0..rows {
-        heap.check_numerical_limits()?;
-        for i in j + 1..rows {
-            if i.is_multiple_of(1024) {
-                heap.check_numerical_limits()?;
+    if matches!(metric, Metric::Euclidean)
+        && rows > 1
+        && plane > 0
+        && let Some(RObject::Real(v)) = heap.object(data)
+        && v[..plane].iter().all(|x| x.is_finite())
+    {
+        out.resize(cells, 0.0);
+        finite_euclidean(heap, &v[..plane], rows, &mut out)?;
+    } else {
+        for j in 0..rows {
+            heap.check_numerical_limits()?;
+            for i in j + 1..rows {
+                if i.is_multiple_of(1024) {
+                    heap.check_numerical_limits()?;
+                }
+                let Some(RObject::Real(x)) = heap.object(data) else {
+                    return Err(invalid().into());
+                };
+                let matrix = x.get(..plane).ok_or_else(invalid)?;
+                let (value, warnings) = metric.pair(heap, matrix, rows, i, j)?;
+                for _ in 0..warnings {
+                    signal_warning(
+                        heap,
+                        interner,
+                        "treating non-finite values as NA",
+                        caller_env,
+                    )?;
+                }
+                out.push(value);
             }
-            let Some(RObject::Real(x)) = heap.object(data) else {
-                return Err(invalid().into());
-            };
-            let matrix = x.get(..plane).ok_or_else(invalid)?;
-            let (value, warnings) = metric.pair(heap, matrix, rows, i, j)?;
-            for _ in 0..warnings {
-                signal_warning(
-                    heap,
-                    interner,
-                    "treating non-finite values as NA",
-                    caller_env,
-                )?;
-            }
-            out.push(value);
         }
     }
     let result = roots.protect(heap.alloc(RObject::Real(out)));
