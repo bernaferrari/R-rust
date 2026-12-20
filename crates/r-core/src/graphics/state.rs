@@ -321,10 +321,7 @@ pub struct SuspendedFileDevice {
 impl SuspendedFileDevice {
     /// The output path passed to the file-device primitive.
     pub fn file(&self) -> &str {
-        self.state
-            .device_file
-            .as_deref()
-            .expect("suspended file device always carries its output path")
+        self.state.device_file.as_deref().unwrap_or("")
     }
 
     /// The serialization format selected by the device primitive.

@@ -247,18 +247,16 @@ fn trycatch_extent(
     let result = eval(heap, interner, expr, caller_env);
     heap.conditions.calling_handlers.truncate(depth);
     let mut outcome = match result {
-        Err(RSignal::RestartInvoke { id, args })
-            if handlers.iter().any(|entry| entry.exit == Some(id)) =>
-        {
-            heap.conditions.error_call = ValueId::NIL;
-            heap.conditions.error_traceback = Default::default();
-            heap.conditions.error_before_entry = false;
-            let handler = handlers
-                .iter()
-                .find(|entry| entry.exit == Some(id))
-                .unwrap()
-                .handler;
-            invoke_handler(heap, interner, handler, args[0].0, caller_env)
+        Err(RSignal::RestartInvoke { id, args }) => {
+            if let Some(entry) = handlers.iter().find(|entry| entry.exit == Some(id)) {
+                heap.conditions.error_call = ValueId::NIL;
+                heap.conditions.error_traceback = Default::default();
+                heap.conditions.error_before_entry = false;
+                let handler = entry.handler;
+                invoke_handler(heap, interner, handler, args[0].0, caller_env)
+            } else {
+                Err(RSignal::RestartInvoke { id, args })
+            }
         }
         other => other,
     };
@@ -430,11 +428,9 @@ fn with_restarts_extent(
     // are still in scope if an earlier handler invokes another restart.
     // Do not propagate errors until all entries and metadata are removed.
     while heap.conditions.restart_stack.len() > depth_before {
-        let entry = heap
-            .conditions
-            .restart_stack
-            .pop()
-            .expect("non-empty restart stack");
+        let Some(entry) = heap.conditions.restart_stack.pop() else {
+            break;
+        };
         if let Err(RSignal::RestartInvoke { id, args }) = &result
             && *id == entry.id
         {

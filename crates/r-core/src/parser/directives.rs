@@ -77,10 +77,9 @@ impl Parser<'_, '_> {
         }
         // Construct aliases on demand: parse(n=...) stops at its last
         // consumed terminator even if the lexer already read later lines.
-        let bytes = self.directives[index]
-            .name
-            .as_deref()
-            .expect("filename directive");
+        let Some(bytes) = self.directives[index].name.as_deref() else {
+            return Ok(self.srcfile);
+        };
         let key = self.interner.intern_symbol("filename");
         if self.directives[..index]
             .last()

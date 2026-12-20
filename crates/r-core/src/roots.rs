@@ -107,21 +107,22 @@ impl RootFrame {
 
 impl Drop for RootFrame {
     fn drop(&mut self) {
-        let mut frames = match self.stack.frames.try_borrow_mut() {
-            Ok(frames) => frames,
-            Err(_) => {
-                if !std::thread::panicking() {
-                    panic!("root frame stack already mutably borrowed during drop");
-                }
-                return;
-            }
+        let Ok(mut frames) = self.stack.frames.try_borrow_mut() else {
+            assert!(
+                std::thread::panicking(),
+                "root frame stack already mutably borrowed during drop"
+            );
+            return;
         };
         if frames.len() != self.depth {
             if std::thread::panicking() {
                 frames.truncate(self.depth.saturating_sub(1));
                 return;
             }
-            panic!("root frame closed out of LIFO order — evaluator protocol violation");
+            assert!(
+                frames.len() == self.depth,
+                "root frame closed out of LIFO order — evaluator protocol violation"
+            );
         }
         frames.pop();
     }

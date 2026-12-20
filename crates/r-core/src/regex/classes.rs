@@ -16,12 +16,12 @@ const _: () = assert!(CLASSES.len() <= u16::BITS as usize);
 
 impl Classes {
     pub(crate) fn single(name: &str) -> Self {
-        let i = CLASSES
+        let names = CLASSES
             .iter()
             .position(|&(class, _)| class == name)
-            .expect("built-in class");
+            .map_or(0, |i| 1 << i);
         Self {
-            names: 1 << i,
+            names,
             ..Self::default()
         }
     }

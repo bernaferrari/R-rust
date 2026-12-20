@@ -458,7 +458,10 @@ impl ApproxPattern {
         };
         let limits = Limits {
             costs,
-            max_cost: limit(bounds[0], f64::from(*costs.iter().max().unwrap())),
+            max_cost: limit(
+                bounds[0],
+                f64::from(costs.iter().copied().max().unwrap_or(0)),
+            ),
             // amatch_regaparams assigns the first component after cost to
             // TRE's max_del, and the second to max_ins.
             counts: [
@@ -513,7 +516,9 @@ impl ApproxPattern {
             while let Some(id) = self.current.pending.pop_front() {
                 self.current.queued[id] = false;
                 budget = budget.checked_sub(1).ok_or(TOO_LARGE)?;
-                let score = self.current.best[id].expect("a queued state has a score");
+                let Some(score) = self.current.best[id] else {
+                    continue;
+                };
                 match &self.program.states[id] {
                     State::Accept => return Ok(true),
                     State::Open(..) | State::Close(..) | State::Backref(..) => {

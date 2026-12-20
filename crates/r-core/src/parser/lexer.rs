@@ -522,9 +522,13 @@ impl Lexer {
             }
             if matches!(self.peek_char(), Some('p') | Some('P')) {
                 has_e = true;
-                s.push(self.advance().unwrap());
-                if matches!(self.peek_char(), Some('+') | Some('-')) {
-                    s.push(self.advance().unwrap());
+                if let Some(ch) = self.advance() {
+                    s.push(ch);
+                }
+                if matches!(self.peek_char(), Some('+') | Some('-'))
+                    && let Some(ch) = self.advance()
+                {
+                    s.push(ch);
                 }
                 let mut ed = 0usize;
                 loop {
@@ -708,7 +712,10 @@ impl Lexer {
             match self.peek_char() {
                 Some(c) if c.is_ascii_hexdigit() => {
                     self.advance();
-                    val = val * 16 + c.to_digit(16).unwrap();
+                    let Some(digit) = c.to_digit(16) else {
+                        break;
+                    };
+                    val = val * 16 + digit;
                     n += 1;
                 }
                 _ => break,

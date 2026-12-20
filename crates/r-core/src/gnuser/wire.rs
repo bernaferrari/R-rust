@@ -29,10 +29,10 @@ pub fn format_g16(d: f64) -> String {
     // The probe already carries the rounded digits, so a carry into the
     // next decade selects the same branch as %g.
     let probe = format!("{:.15e}", d);
-    let epos = probe.rfind('e').expect("scientific rendering carries e");
-    let exp: i32 = probe[epos + 1..]
-        .parse()
-        .expect("rust scientific exponent parses");
+    let Some((mantissa_part, exp_part)) = probe.rsplit_once('e') else {
+        return probe;
+    };
+    let exp: i32 = exp_part.parse().unwrap_or(0);
     if (-4..16).contains(&exp) {
         // f style with precision P - 1 - X, trailing zeros stripped.
         let precision = (15 - exp) as usize;
@@ -41,7 +41,7 @@ pub fn format_g16(d: f64) -> String {
     } else {
         // e style with precision P - 1, trailing zeros stripped in the
         // mantissa, exponent reformatted to C's signed padded form.
-        let mantissa = strip_decimal_zeros(probe[..epos].to_string());
+        let mantissa = strip_decimal_zeros(mantissa_part.to_string());
         let sign = if exp < 0 { '-' } else { '+' };
         format!("{mantissa}e{sign}{:02}", exp.abs())
     }
@@ -108,7 +108,9 @@ pub fn format_hex_float(d: f64) -> String {
     } else {
         let mut hexits = String::new();
         for nibble in &digits {
-            hexits.push(char::from_digit(*nibble, 16).expect("hex digit"));
+            if let Some(ch) = char::from_digit(*nibble, 16) {
+                hexits.push(ch);
+            }
         }
         format!("{sign}0x1.{hexits}p{exponent:+}")
     }

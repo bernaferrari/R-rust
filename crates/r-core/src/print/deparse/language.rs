@@ -307,7 +307,7 @@ pub(super) fn deparse_language(
             })
             .collect::<Vec<String>>()
     };
-    if op_text.is_none() {
+    let Some(op_text) = op_text else {
         let head = deparse_at_depth(ctx, heap, interner, car, depth + 1);
         let arguments = render_call_items(&items, &item_tags).join(", ");
         return if parenthesize_caller(heap, interner, car) {
@@ -315,8 +315,7 @@ pub(super) fn deparse_language(
         } else {
             format!("{head}({arguments})")
         };
-    }
-    let op_text = op_text.expect("symbol-headed language object");
+    };
     if matches!(op_text.as_str(), "break" | "next") {
         return op_text;
     }

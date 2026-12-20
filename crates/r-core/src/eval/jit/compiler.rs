@@ -1489,7 +1489,10 @@ impl Code {
                     break_patches: Vec::new(),
                 });
                 self.operand(heap, names, &plan.args[2], false)?;
-                let patch = self.loops.pop().unwrap();
+                let patch = self.loops.pop().unwrap_or(LoopPatch {
+                    next_patches: Vec::new(),
+                    break_patches: Vec::new(),
+                });
                 self.emit(loc, &[4]);
                 let step_pc = self.words.len() as i32;
                 self.words[body - 1] = step_pc;
@@ -1514,7 +1517,10 @@ impl Code {
                     break_patches: Vec::new(),
                 });
                 self.operand(heap, names, &plan.args[1], false)?;
-                let patch = self.loops.pop().unwrap();
+                let patch = self.loops.pop().unwrap_or(LoopPatch {
+                    next_patches: Vec::new(),
+                    break_patches: Vec::new(),
+                });
                 self.emit(loc, &[4, 2, test as i32]); // POP, GOTO
                 let exit_pc = self.words.len() as i32;
                 self.words[exit] = exit_pc;
@@ -1535,7 +1541,10 @@ impl Code {
                     break_patches: Vec::new(),
                 });
                 self.operand(heap, names, &plan.args[0], false)?;
-                let patch = self.loops.pop().unwrap();
+                let patch = self.loops.pop().unwrap_or(LoopPatch {
+                    next_patches: Vec::new(),
+                    break_patches: Vec::new(),
+                });
                 self.emit(loc, &[4, 2, start as i32]); // POP, GOTO start
                 let exit_pc = self.words.len() as i32;
                 for idx in patch.next_patches {

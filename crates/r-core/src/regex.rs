@@ -142,8 +142,10 @@ fn parse_alternation(chars: &[char], pos: &mut usize, state: &mut ParseState, de
         *pos += 1;
         branches.push(parse_concat(chars, pos, state, depth));
     }
-    if branches.len() == 1 {
-        branches.pop().unwrap()
+    if branches.len() == 1
+        && let Some(only) = branches.pop()
+    {
+        only
     } else {
         Node::Alt(branches)
     }
@@ -154,8 +156,10 @@ fn parse_concat(chars: &[char], pos: &mut usize, state: &mut ParseState, depth: 
     while *pos < chars.len() && chars[*pos] != '|' && chars[*pos] != ')' {
         nodes.push(parse_quantified(chars, pos, state, depth));
     }
-    if nodes.len() == 1 {
-        nodes.pop().unwrap()
+    if nodes.len() == 1
+        && let Some(only) = nodes.pop()
+    {
+        only
     } else {
         Node::Concat(nodes)
     }
@@ -520,7 +524,16 @@ impl PosixPattern {
         self.tnfa
             .get_or_init(|| {
                 crate::regex_tnfa::fits_workspace(&self.node)
-                    .then(|| crate::regex_tnfa::TaggedNfa::compile(&self.node, self.group_count))
+                    .then(|| {
+                        crate::regex_tnfa::TaggedNfa::compile_reserved(
+                            &self.node,
+                            self.group_count,
+                            |_| Ok(()),
+                        )
+                        .ok()
+                        .map(|(nfa, _)| nfa)
+                    })
+                    .flatten()
             })
             .as_ref()
             .ok_or(CaptureSearchOverflow)
@@ -892,10 +905,6 @@ struct TreSyntaxParser<'a> {
 }
 
 impl TreSyntaxParser<'_> {
-    fn at_end(&self) -> bool {
-        self.pos >= self.chars.len()
-    }
-
     fn peek(&self, ahead: usize) -> Option<char> {
         self.chars.get(self.pos + ahead).copied()
     }
@@ -904,8 +913,8 @@ impl TreSyntaxParser<'_> {
     /// the innermost open group. TRE deliberately treats a top-level `)`
     /// as a literal; only a positive parenthesis depth terminates a RE.
     fn parse_re(&mut self) -> Result<(), PosixRegexError> {
-        while !self.at_end() {
-            match self.peek(0).unwrap() {
+        while let Some(ch) = self.peek(0) {
+            match ch {
                 '|' => self.pos += 1,
                 ')' if self.depth > 0 => {
                     self.pos += 1;
@@ -1040,10 +1049,10 @@ impl TreSyntaxParser<'_> {
             // two ranges cannot share an endpoint exactly as tre-parse.c.
             if self.pos + 2 < self.chars.len()
                 && self.peek(1) == Some('-')
-                && self.peek(2) != Some(']')
+                && let Some(max) = self.peek(2)
+                && max != ']'
             {
                 let min = c;
-                let max = self.peek(2).unwrap();
                 self.pos += 3;
                 if min > max {
                     return Err(PosixRegexError::Range);
@@ -1191,8 +1200,10 @@ impl TreSyntaxParser<'_> {
         loop {
             let start = self.pos;
             if !counts_set {
-                while self.pos + 1 < self.chars.len() {
-                    match self.peek(0).unwrap() {
+                while self.pos + 1 < self.chars.len()
+                    && let Some(ch) = self.peek(0)
+                {
+                    match ch {
                         '+' | '-' | '#' | '~' => {
                             self.pos += 1;
                             let _ = self.parse_int();
@@ -1206,8 +1217,10 @@ impl TreSyntaxParser<'_> {
                 }
             }
             if !costs_set {
-                while self.pos + 1 < self.chars.len() {
-                    match self.peek(0).unwrap() {
+                while self.pos + 1 < self.chars.len()
+                    && let Some(ch) = self.peek(0)
+                {
+                    match ch {
                         '+' | ' ' => self.pos += 1,
                         '<' => {
                             self.pos += 1;

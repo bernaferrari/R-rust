@@ -631,9 +631,10 @@ pub fn compile_function_with_options(
     let roots = heap.eval.eval_roots.frame();
     roots.protect(f);
     let copy = roots.protect(heap.alloc(RObject::Closure { formals, body, env }));
-    let slot = heap.get_mut(copy).expect("freshly allocated closure");
-    slot.attrib = attrib;
-    slot.flags.s4 = s4;
+    if let Some(slot) = heap.get_mut(copy) {
+        slot.attrib = attrib;
+        slot.flags.s4 = s4;
+    }
     let srcref = compiler::source_reference(heap, names, f);
     if let Some(bytecode) = compile_with_srcref(heap, names, body, env, formals, optimize, srcref)?
     {

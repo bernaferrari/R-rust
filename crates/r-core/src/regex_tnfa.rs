@@ -534,14 +534,14 @@ impl TreeBuilder {
                         Some(left) => self.push(TaggedKind::Concat(left, right)),
                     });
                 }
-                acc.expect("nonempty concatenation")
+                acc.unwrap_or_else(|| self.push(TaggedKind::Literal(TaggedLiteral::Empty)))
             }
             Node::Alt(branches) => {
-                if branches.is_empty() {
-                    return self.push(TaggedKind::Literal(TaggedLiteral::Empty));
-                }
                 let mut branches = branches.iter();
-                let mut acc = self.build(branches.next().unwrap());
+                let Some(first) = branches.next() else {
+                    return self.push(TaggedKind::Literal(TaggedLiteral::Empty));
+                };
+                let mut acc = self.build(first);
                 for branch in branches {
                     let right = self.build(branch);
                     acc = self.push(TaggedKind::Union(acc, right));
@@ -1096,15 +1096,13 @@ fn expand_visit(
                             directions,
                             context,
                         );
-                        optional_sequence = Some(match optional_sequence {
+                        let merged = match optional_sequence {
                             None => copy,
                             Some(previous) => push_node(nodes, TaggedKind::Concat(copy, previous)),
-                        });
+                        };
                         let empty = push_node(nodes, TaggedKind::Literal(TaggedLiteral::Empty));
-                        optional_sequence = Some(push_node(
-                            nodes,
-                            TaggedKind::Union(empty, optional_sequence.unwrap()),
-                        ));
+                        optional_sequence =
+                            Some(push_node(nodes, TaggedKind::Union(empty, merged)));
                     }
                 }
 
@@ -1337,6 +1335,7 @@ fn tag_order(directions: &[TagDirection], candidate: &[isize], incumbent: &[isiz
 }
 
 impl TaggedNfa {
+    #[cfg(test)]
     pub(crate) fn compile(pattern: &Node, group_count: usize) -> Self {
         Self::compile_reserved(pattern, group_count, |_| Ok(()))
             .expect("unmetered compile")

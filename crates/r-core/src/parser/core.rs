@@ -983,8 +983,8 @@ impl<'h, 'i> Parser<'h, 'i> {
         if exprs.is_empty() {
             return Ok(ValueId::NIL);
         }
-        if exprs.len() == 1 {
-            return Ok(exprs.into_iter().next().expect("one parsed expression"));
+        if let [single] = exprs.as_slice() {
+            return Ok(*single);
         }
 
         let brace_sym = self.install_symbol("{");

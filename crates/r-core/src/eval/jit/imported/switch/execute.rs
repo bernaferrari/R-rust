@@ -246,14 +246,19 @@ impl Block {
                     let seq = crate::eval::factor_as_character(heap, names, seq);
                     let elements = match heap.object(seq) {
                         Some(RObject::Integer(values)) => ForElements::Integers(values.clone()),
-                        Some(RObject::Altrep(provider))
-                            if provider.compact_integer_sequence().is_some() =>
-                        {
-                            let compact = provider.compact_integer_sequence().unwrap();
-                            ForElements::Compact {
-                                first: compact.first(),
-                                increment: compact.increment(),
-                                len: compact.length(),
+                        Some(RObject::Altrep(provider)) => {
+                            if let Some(compact) = provider.compact_integer_sequence() {
+                                ForElements::Compact {
+                                    first: compact.first(),
+                                    increment: compact.increment(),
+                                    len: compact.length(),
+                                }
+                            } else {
+                                let values = crate::eval::sequence_elements(heap, seq)
+                                    .inspect_err(|_| {
+                                        crate::eval::set_error_call(heap, names, source);
+                                    })?;
+                                ForElements::References(values)
                             }
                         }
                         _ => {

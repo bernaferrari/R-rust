@@ -134,11 +134,13 @@ pub fn checked_escape_diagnostic_bytes(
 fn write_escaped(bytes: &[u8], out: &mut String) {
     let mut pos = 0;
     while pos < bytes.len() {
-        if let Some((scalar, len)) = decode_utf8_unit_strict(bytes, pos) {
-            out.push(char::from_u32(scalar).expect("validated UTF-8 scalar"));
+        if let Some((scalar, len)) = decode_utf8_unit_strict(bytes, pos)
+            && let Some(ch) = char::from_u32(scalar)
+        {
+            out.push(ch);
             pos += len;
         } else {
-            write!(out, "\\x{:02x}", bytes[pos]).expect("write to string");
+            let _ = write!(out, "\\x{:02x}", bytes[pos]);
             pos += 1;
         }
     }
@@ -220,10 +222,11 @@ pub fn gnu_diagnostic_width(bytes: &[u8]) -> i64 {
         let Some((scalar, len)) = decode_utf8_unit_strict(bytes, pos) else {
             return -1;
         };
+        let Some(ch) = char::from_u32(scalar) else {
+            return -1;
+        };
         count += 1;
-        match crate::unicode_width::print_columns(
-            char::from_u32(scalar).expect("validated UTF-8 scalar"),
-        ) {
+        match crate::unicode_width::print_columns(ch) {
             Some(w) => width += w as i64,
             None => unprintable = true,
         }

@@ -26,24 +26,24 @@ fn escape_character_text(text: &str, quote: Option<char>) -> String {
 }
 
 fn push_escaped_character(body: &mut impl std::fmt::Write, ch: char, quote: Option<char>) {
-    match ch {
-        '\\' => body.write_str("\\\\").unwrap(),
-        '\n' => body.write_str("\\n").unwrap(),
-        '\t' => body.write_str("\\t").unwrap(),
-        '\r' => body.write_str("\\r").unwrap(),
-        '\0' => body.write_str("\\0").unwrap(),
-        '\x07' => body.write_str("\\a").unwrap(),
-        '\x08' => body.write_str("\\b").unwrap(),
-        '\x0b' => body.write_str("\\v").unwrap(),
-        '\x0c' => body.write_str("\\f").unwrap(),
-        c if c.is_ascii_control() => write!(body, "\\{:03o}", c as u32).unwrap(),
+    let _ = match ch {
+        '\\' => body.write_str("\\\\"),
+        '\n' => body.write_str("\\n"),
+        '\t' => body.write_str("\\t"),
+        '\r' => body.write_str("\\r"),
+        '\0' => body.write_str("\\0"),
+        '\x07' => body.write_str("\\a"),
+        '\x08' => body.write_str("\\b"),
+        '\x0b' => body.write_str("\\v"),
+        '\x0c' => body.write_str("\\f"),
+        c if c.is_ascii_control() => write!(body, "\\{:03o}", c as u32),
         c => {
             if Some(c) == quote {
-                body.write_char('\\').unwrap();
+                let _ = body.write_char('\\');
             }
-            body.write_char(c).unwrap();
+            body.write_char(c)
         }
-    }
+    };
 }
 
 /// Strict UTF-8 unit decode for the byte-wise print path — the same
@@ -84,11 +84,11 @@ fn unicode_scalar_prints(scalar: u32) -> bool {
 }
 
 fn push_unicode_escape(body: &mut impl std::fmt::Write, scalar: u32) {
-    if scalar > 0xffff {
-        write!(body, "\\U{{{:06x}}}", scalar).unwrap();
+    let _ = if scalar > 0xffff {
+        write!(body, "\\U{{{:06x}}}", scalar)
     } else {
-        write!(body, "\\u{:04x}", scalar).unwrap();
-    }
+        write!(body, "\\u{:04x}", scalar)
+    };
 }
 
 fn push_native_singlebyte_character(
@@ -104,9 +104,9 @@ fn push_native_singlebyte_character(
         // text internally; keeping the scalar here preserves the character
         // for embedders even though a byte-faithful latin1 terminal lane is
         // outside the current print substrate.
-        body.write_char(char::from(byte)).unwrap();
+        let _ = body.write_char(char::from(byte));
     } else {
-        write!(body, "\\{byte:03o}").unwrap();
+        let _ = write!(body, "\\{byte:03o}");
     }
 }
 
@@ -146,15 +146,17 @@ pub(super) fn write_native_print_bytes(
                 if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
                     if scalar < 0x80 {
                         push_escaped_character(body, char::from(scalar as u8), quote);
-                    } else if !escape_wide && unicode_scalar_prints(scalar) {
-                        let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
-                        body.write_char(ch).unwrap();
+                    } else if !escape_wide
+                        && unicode_scalar_prints(scalar)
+                        && let Some(ch) = char::from_u32(scalar)
+                    {
+                        let _ = body.write_char(ch);
                     } else {
                         push_unicode_escape(body, scalar);
                     }
                     pos += len;
                 } else {
-                    write!(body, "\\x{:02x}", bytes[pos]).unwrap();
+                    let _ = write!(body, "\\x{:02x}", bytes[pos]);
                     pos += 1;
                 }
             }
@@ -178,7 +180,7 @@ pub(in crate::print) fn write_character_literal(
 ) {
     let bytes = interner.string_bytes(id);
     let mark = interner.enc_mark(id);
-    body.write_char('"').unwrap();
+    let _ = body.write_char('"');
     if mark == EncMark::Bytes {
         // EncodeString projects high bytes and controls through \xhh first,
         // then escapes the introduced backslashes. Its quoted byte count
@@ -189,20 +191,27 @@ pub(in crate::print) fn write_character_literal(
                 push_escaped_character(body, char::from(byte), Some('"'));
                 extra += usize::from(byte == b'"');
             } else {
-                write!(body, "\\\\x{byte:02x}").unwrap();
+                let _ = write!(body, "\\\\x{byte:02x}");
             }
         }
         for _ in 0..extra {
-            body.write_str("\\0").unwrap();
+            let _ = body.write_str("\\0");
         }
-    } else {
-        crate::locale::visit_native_bytes(bytes, mark, native, |piece| {
-            write_native_print_bytes(body, piece, native, Some('"'), false);
-            true
-        })
-        .expect("byte-marked input was handled separately");
+    } else if crate::locale::visit_native_bytes(bytes, mark, native, |piece| {
+        write_native_print_bytes(body, piece, native, Some('"'), false);
+        true
+    })
+    .is_err()
+    {
+        for &byte in bytes {
+            if (0x20..0x80).contains(&byte) {
+                push_escaped_character(body, char::from(byte), Some('"'));
+            } else {
+                let _ = write!(body, "\\\\x{byte:02x}");
+            }
+        }
     }
-    body.write_char('"').unwrap();
+    let _ = body.write_char('"');
 }
 
 /// Encode a character field and measure it in display columns. This is the
@@ -313,8 +322,9 @@ fn marked_utf8_width(
     let mut width = usize::from(quote.is_some()) * 2;
     let mut unit = String::new();
     while let Some(&byte) = bytes.get(pos) {
-        if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
-            let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
+        if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos)
+            && let Some(ch) = char::from_u32(scalar)
+        {
             // glibc's C locale treats non-ASCII wide characters as
             // unprintable. Rstrlen measures their Unicode escape before
             // translateChar emits its longer native substitution.

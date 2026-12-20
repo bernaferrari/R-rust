@@ -337,26 +337,32 @@ pub(super) fn run_for(
             values.len(),
             None,
         ),
-        Some(RObject::Altrep(provider)) if provider.compact_integer_sequence().is_some() => {
-            let compact = provider.compact_integer_sequence().unwrap();
-            let len = compact.length();
-            if compact.fits_dense() && heap.check_allocation(len, size_of::<i32>()).is_ok() {
-                (
-                    IterationValues::Integers(compact.integer_values()),
-                    len,
-                    None,
-                )
-            } else {
-                (
-                    IterationValues::Compact {
-                        first: compact.first(),
-                        increment: compact.increment(),
-                    },
-                    len,
-                    None,
-                )
+        Some(RObject::Altrep(provider)) => match provider.compact_integer_sequence() {
+            Some(compact) => {
+                let len = compact.length();
+                if compact.fits_dense() && heap.check_allocation(len, size_of::<i32>()).is_ok() {
+                    (
+                        IterationValues::Integers(compact.integer_values()),
+                        len,
+                        None,
+                    )
+                } else {
+                    (
+                        IterationValues::Compact {
+                            first: compact.first(),
+                            increment: compact.increment(),
+                        },
+                        len,
+                        None,
+                    )
+                }
             }
-        }
+            None => {
+                let values = sequence_elements(heap, seq)?;
+                let len = values.len();
+                (IterationValues::References(values), len, None)
+            }
+        },
         _ => {
             let elements = sequence_elements(heap, seq).inspect_err(|_| {
                 // STARTFOR carries the actual loop call in its constant pool.

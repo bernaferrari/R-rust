@@ -36,7 +36,9 @@ pub(super) fn is_syntactic_name(text: &str) -> bool {
         return false;
     }
     let mut chars = text.chars();
-    let first = chars.next().unwrap();
+    let Some(first) = chars.next() else {
+        return false;
+    };
     // GNU's iswalpha first-character rule exactly as gram.y's isValidName
     // in a multibyte locale: alphabetic covers every Unicode letter, never
     // merely the ASCII ones.

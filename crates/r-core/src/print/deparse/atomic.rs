@@ -77,7 +77,9 @@ fn format_hex_float(v: f64) -> String {
     let mut digits = String::new();
     for shift in (0..13).rev() {
         let nibble = (fraction >> (shift * 4)) & 0xf;
-        digits.push(char::from_digit(nibble as u32, 16).unwrap());
+        if let Some(ch) = char::from_digit(nibble as u32, 16) {
+            digits.push(ch);
+        }
     }
     let trimmed = digits.trim_end_matches('0');
     let frac_part = if trimmed.is_empty() {
@@ -98,13 +100,15 @@ fn format_g17(v: f64) -> String {
         let sci = format!("{:.*e}", 16, v);
         // Rust renders 1.0000000000000000e0 — trim trailing zeros in the
         // mantissa exactly as %g arranges, and shape the exponent as e+00.
-        let (mantissa, exponent) = sci.split_once('e').unwrap();
+        let Some((mantissa, exponent)) = sci.split_once('e') else {
+            return sci;
+        };
         let mantissa = if mantissa.contains('.') {
             mantissa.trim_end_matches('0').trim_end_matches('.')
         } else {
             mantissa
         };
-        let exp_value: i64 = exponent.parse().unwrap();
+        let exp_value: i64 = exponent.parse().unwrap_or(0);
         format!(
             "{}e{}{:02}",
             mantissa,

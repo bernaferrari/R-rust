@@ -30,13 +30,14 @@ fn list_matrix_string(
     if mark == EncMark::Bytes {
         // Keep the non-fallible formatter's byte projection bounded too.
         prefix = bytes_print_projection(&bytes[..bytes.len().min(LIMIT)]);
-    } else {
-        crate::locale::visit_native_bytes(bytes, mark, native, |chunk| {
-            let take = chunk.len().min(LIMIT - prefix.len());
-            prefix.extend_from_slice(&chunk[..take]);
-            prefix.len() < LIMIT
-        })
-        .expect("byte-marked input was handled separately");
+    } else if crate::locale::visit_native_bytes(bytes, mark, native, |chunk| {
+        let take = chunk.len().min(LIMIT - prefix.len());
+        prefix.extend_from_slice(&chunk[..take]);
+        prefix.len() < LIMIT
+    })
+    .is_err()
+    {
+        prefix = bytes_print_projection(&bytes[..bytes.len().min(LIMIT)]);
     }
     let truncated = prefix.len() >= LIMIT;
     if truncated {
