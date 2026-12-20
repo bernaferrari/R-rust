@@ -376,9 +376,13 @@ pub fn coerce_character(
     }
     // Symbols coerce to their print name exactly as as.character of a
     // name object does in GNU.
-    if let Some(RObject::Symbol { name, .. }) = heap.object(value) {
+    let symbol_label = match heap.object(value) {
+        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_print_name(*name)),
+        None if value == ValueId::MISSING => Some(interner.intern_string("")),
+        _ => None,
+    };
+    if let Some(label) = symbol_label {
         heap.check_allocation(1, 8)?;
-        let label = interner.symbol_print_name(*name);
         return Ok(heap.alloc(RObject::String(vec![label])));
     }
     // POSIXct-classed input renders the datetime exactly as

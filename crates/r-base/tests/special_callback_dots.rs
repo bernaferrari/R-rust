@@ -59,3 +59,43 @@ stopifnot(identical(f(stop("must stay lazy")), quote(stop("must stay lazy"))))
         )
         .unwrap();
 }
+
+#[test]
+fn substitution_reads_active_bindings_in_order_and_roots_results() {
+    Session::new()
+        .eval_script(
+            r#"
+e <- new.env()
+n <- 0L
+makeActiveBinding("x", function() { gc(); n <<- n + 1L; n }, e)
+makeActiveBinding("err", function() stop("read error"), e)
+msg <- function(x) tryCatch(x, error=conditionMessage)
+stopifnot(identical(substitute(f(x, g(x), x), e), quote(f(1L, g(2L), 3L))),
+          identical(methods::substituteDirect(quote(h(x,x)), e), quote(h(4L,5L))),
+          identical(msg(substitute(err,e)), "read error"),
+          identical(msg(methods::substituteDirect(quote(err),e)), "read error"))
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn substitution_splices_only_local_dots_and_preserves_unforced_expressions() {
+    Session::new()
+        .eval_script(r#"
+msg <- function(x) tryCatch(x,error=conditionMessage)
+outer <- function(...) (function() substitute(list(...)))()
+capture <- function(...) substitute(f(..., ...))
+stopifnot(
+    identical(outer(1,2),quote(list(...))),
+    identical(capture(a=stop()), quote(f(a=stop(),a=stop()))),
+    identical(substitute(f(...,x),pairlist(...=NULL,x=1)),quote(f(1))),
+    identical(msg(substitute(list(...),list(...=1))),"'...' used in an incorrect context"),
+    identical(msg(substitute(...,list(...=1))),"'...' used in an incorrect context"),
+    identical(substitute(),quote(expr=)),
+    identical(as.character(substitute()),""),
+    identical(msg(substitute(x, list(x=1), a=stop(), b=2)), "unused arguments (a = stop(), b = 2)"),
+    identical(msg(substitute(ex=x, e=list(x=2))), 'formal argument "expr" matched by multiple actual arguments')
+)
+"#).unwrap();
+}

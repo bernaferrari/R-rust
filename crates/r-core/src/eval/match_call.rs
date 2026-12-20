@@ -182,7 +182,7 @@ pub fn match_fixed_arguments<const N: usize>(
     }))
 }
 
-fn expression(heap: &Heap, mut value: ValueId) -> ValueId {
+pub(crate) fn expression(heap: &Heap, mut value: ValueId) -> ValueId {
     while let Some(RObject::Promise { expr, .. }) = heap.object(value) {
         value = crate::eval::unwrap_bytecode_expr(heap, *expr);
     }

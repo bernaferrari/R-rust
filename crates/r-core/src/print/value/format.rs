@@ -146,6 +146,10 @@ pub(super) fn format_value_in_context(
     if value == ValueId::EMPTY_ENV {
         return "<environment: R_EmptyEnv>".to_string();
     }
+    // R_MissingArg is the symbol with the empty print name.
+    if value == ValueId::MISSING {
+        return String::new();
+    }
     let Some(raw_object) = heap.object(value) else {
         return "NULL".to_string();
     };

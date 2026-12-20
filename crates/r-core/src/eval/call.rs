@@ -5,7 +5,7 @@ use super::*;
 
 /// GNU evaluates an active binding as a zero-argument call in the global
 /// environment, for both symbol values and function-position lookup.
-pub(super) fn read_active_binding(
+pub(crate) fn read_active_binding(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     fun: ValueId,

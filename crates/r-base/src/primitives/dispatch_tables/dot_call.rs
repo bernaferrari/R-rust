@@ -356,7 +356,7 @@ pub(super) fn call(
                         | Some(RObject::Pairlist { .. })
                         | Some(RObject::Environment { .. })
                 ) {
-                    Ok(substitute_in_tree(heap, interner, values[0], values[1]))
+                    substitute_in_tree(heap, interner, values[0], values[1])
                 } else {
                     Err(EvalError::Condition("invalid list for substitution".to_string()).into())
                 }
