@@ -169,7 +169,7 @@ pub(crate) fn dlantr(
     value
 }
 
-/// dgetf2/dgetrf exactly as the reference unblocked factorization — partial
+/// dgetrf in panels with the arithmetic order of unblocked LU — partial
 /// pivoting on the maximum magnitude at or below the diagonal, the pivot row
 /// interchanged across the full width, the sub-diagonal scaled, the trailing
 /// block rank-one updated in dger's column order. Rectangular exactly as the
@@ -189,66 +189,79 @@ pub(crate) fn dgetrf<E>(
     let k = m.min(n);
     let mut pivots = vec![0usize; k];
     let mut info = 0i32;
-    for j in 0..k {
-        check()?;
-        // Pivot search exactly as idamax over the column tail.
-        let mut jp = j;
-        let mut best = a[idx(j, j, lda)].abs();
-        for i in (j + 1)..m {
-            let mag = a[idx(i, j, lda)].abs();
-            if mag > best {
-                best = mag;
-                jp = i;
+    // Factor four columns at a time. Row swaps still span the entire
+    // matrix, so the deferred updates use the final permutation of L.
+    for start in (0..k).step_by(4) {
+        let end = (start + 4).min(k);
+        let limit = if end - start == 4 { end } else { n };
+        for j in start..end {
+            check()?;
+            // Pivot search exactly as idamax over the column tail.
+            let mut jp = j;
+            let mut best = a[idx(j, j, lda)].abs();
+            for i in (j + 1)..m {
+                let mag = a[idx(i, j, lda)].abs();
+                if mag > best {
+                    best = mag;
+                    jp = i;
+                }
+            }
+            pivots[j] = jp;
+            if a[idx(jp, j, lda)] != 0.0 {
+                if jp != j {
+                    for col in 0..n {
+                        a.swap(idx(j, col, lda), idx(jp, col, lda));
+                    }
+                }
+                if j + 1 < m {
+                    // Scale below the diagonal — the reference divides when
+                    // the column tail is long enough, multiplies by the
+                    // reciprocal otherwise; the threshold never alters the
+                    // bits of the outcome class conformance exercises, and
+                    // the divide form is the reference's small-case order.
+                    let ajj = a[idx(j, j, lda)];
+                    for i in (j + 1)..m {
+                        a[idx(i, j, lda)] /= ajj;
+                    }
+                }
+            } else if info == 0 {
+                info = (j + 1) as i32;
+            }
+            // DGETRF2 updates the trailing block with DGEMM. Even a zero
+            // multiplier participates: skipping it would erase a NaN or NA
+            // below the pivot and turn an unknown determinant into a finite one.
+            if j + 1 < m && j + 1 < limit {
+                let (leading, trailing) = a.split_at_mut((j + 1) * lda);
+                let pivot = &leading[j * lda + j + 1..j * lda + m];
+                for column in trailing.chunks_mut(lda).take(limit - j - 1) {
+                    let scale = column[j];
+                    for (entry, &factor) in column[j + 1..m].iter_mut().zip(pivot) {
+                        *entry -= factor * scale;
+                    }
+                }
             }
         }
-        pivots[j] = jp;
-        if a[idx(jp, j, lda)] != 0.0 {
-            if jp != j {
-                for col in 0..n {
-                    a.swap(idx(j, col, lda), idx(jp, col, lda));
-                }
-            }
-            if j + 1 < m {
-                // Scale below the diagonal — the reference divides when
-                // the column tail is long enough, multiplies by the
-                // reciprocal otherwise; the threshold never alters the
-                // bits of the outcome class conformance exercises, and
-                // the divide form is the reference's small-case order.
-                let ajj = a[idx(j, j, lda)];
-                for i in (j + 1)..m {
-                    a[idx(i, j, lda)] /= ajj;
-                }
-            }
-        } else if info == 0 {
-            info = (j + 1) as i32;
-        }
-        // DGETRF2 updates the trailing block with DGEMM. Even a zero
-        // multiplier participates: skipping it would erase a NaN or NA
-        // below the pivot and turn an unknown determinant into a finite one.
-        if j + 1 < m && j + 1 < n {
-            let (leading, trailing) = a.split_at_mut((j + 1) * lda);
-            let pivot = &leading[j * lda + j + 1..j * lda + m];
-            // Share each pivot load across two independent columns. An
-            // odd last column may also omit the leading-dimension padding.
-            let width = n - j - 1;
-            let paired = (width / 2).min(trailing.len() / (2 * lda)) * 2;
-            let (pairs, tail) = trailing.split_at_mut(paired * lda);
-            for pair in pairs.chunks_exact_mut(2 * lda) {
-                let (left, right) = pair.split_at_mut(lda);
-                let (a, b) = (left[j], right[j]);
-                for ((l, r), &factor) in left[j + 1..m]
-                    .iter_mut()
-                    .zip(&mut right[j + 1..m])
-                    .zip(pivot)
-                {
-                    *l -= factor * a;
-                    *r -= factor * b;
-                }
-            }
-            for column in tail.chunks_mut(lda).take(width - paired) {
-                let scale = column[j];
-                for (entry, &factor) in column[j + 1..m].iter_mut().zip(pivot) {
-                    *entry -= factor * scale;
+        if limit < n {
+            // Solve the unit triangular panel and apply its four rank-one
+            // updates in pivot order, with one load/store per trailing entry.
+            let (leading, trailing) = a.split_at_mut(end * lda);
+            let col = |j: usize| &leading[j * lda..j * lda + m];
+            let (l0, l1, l2, l3) = (col(start), col(start + 1), col(start + 2), col(start + 3));
+            for column in trailing.chunks_mut(lda).take(n - end) {
+                let u0 = column[start];
+                let u1 = column[start + 1] - l0[start + 1] * u0;
+                let u2 = column[start + 2] - l0[start + 2] * u0 - l1[start + 2] * u1;
+                let u3 = column[start + 3]
+                    - l0[start + 3] * u0
+                    - l1[start + 3] * u1
+                    - l2[start + 3] * u2;
+                column[start + 1..end].copy_from_slice(&[u1, u2, u3]);
+                let dst = &mut column[..m];
+                for i in end..m {
+                    dst[i] -= l0[i] * u0;
+                    dst[i] -= l1[i] * u1;
+                    dst[i] -= l2[i] * u2;
+                    dst[i] -= l3[i] * u3;
                 }
             }
         }
@@ -1023,7 +1036,40 @@ mod tests {
     use super::dgetrf;
 
     #[test]
-    fn lu_updates_paired_columns_and_unpadded_tail_after_pivoting() {
+    fn panel_lu_matches_scalar_elimination_with_row_swaps_and_padding() {
+        for (m, n) in [(4, 9), (7, 5), (9, 11), (11, 9)] {
+            let lda = m + 2;
+            let mut a = (0..(n - 1) * lda + m)
+                .map(|i| ((i * i + 13) as f64).sin())
+                .collect::<Vec<_>>();
+            let mut expected = a.clone();
+            let mut pivots = Vec::new();
+            for j in 0..m.min(n) {
+                let mut pivot = j;
+                for i in j + 1..m {
+                    if expected[j * lda + i].abs() > expected[j * lda + pivot].abs() {
+                        pivot = i;
+                    }
+                }
+                pivots.push(pivot);
+                for col in expected.chunks_mut(lda) {
+                    col.swap(j, pivot);
+                }
+                for i in j + 1..m {
+                    expected[j * lda + i] /= expected[j * lda + j];
+                    for col in j + 1..n {
+                        expected[col * lda + i] -= expected[j * lda + i] * expected[col * lda + j];
+                    }
+                }
+            }
+            let result = dgetrf(m, n, &mut a, lda, || Ok::<_, ()>(())).unwrap();
+            assert_eq!(result, (0, pivots));
+            assert_eq!(a, expected);
+        }
+    }
+
+    #[test]
+    fn lu_updates_short_panels_and_unpadded_tail_after_pivoting() {
         // P A = L U with exactly representable entries, two row swaps and
         // an unused row between columns. The last column needs no padding.
         let columns = [

@@ -153,3 +153,19 @@ stopifnot(identical(apply(m,2,inspect,extra=0L),c(9L,21L,33L)),
 dimnames(m) <- list(letters[1:4],LETTERS[1:3])
 stopifnot(identical(m[,2],c(a=5L,b=6L,c=7L,d=8L)),
           identical(apply(m,2,mean),c(A=2.5,B=6.5,C=10.5)))
+
+# Endpoints, repeated breaks, and an irregular grid must agree with the
+# half-open interval rules even when the preliminary bin estimate misses.
+z <- c(NA, -1, 0, .25, .5, .75, 1, Inf)
+br <- c(0, .25, .25, .75, 1)
+stopifnot(identical(.bincode(z, br, TRUE, TRUE),
+                    c(NA, NA, 1L, 1L, 3L, 3L, 4L, NA)),
+          identical(.bincode(z, br, FALSE, TRUE),
+                    c(NA, NA, 1L, 3L, 3L, 4L, 4L, NA)),
+          identical(cut(z, c(0,.5,1), ordered_result=TRUE),
+                    ordered(c(NA,NA,NA,1L,1L,2L,2L,NA), labels=c("(0,0.5]","(0.5,1]"))),
+          identical(levels(cut(z, c(0,.5,1), labels=c("a","a"))), "a"))
+v <- matrix(c(1,2,3,4,NA,6,7,8,9,10), 2)
+stopifnot(identical(colMeans(v,na.rm=TRUE),c(1.5,3.5,6,7.5,9.5)),
+          identical(rowSums(v,na.rm=TRUE),c(20,30)),
+          identical(colSums(v),c(3,7,NA,15,19)))

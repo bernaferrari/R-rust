@@ -103,7 +103,33 @@ fn finite_margins(
     let len = if by_row { rows } else { cols };
     heap.check_allocation(len, size_of::<f64>())?;
     let mut out = vec![0.0; len];
-    for (j, column) in data.chunks_exact(rows).enumerate() {
+    // Interleave independent column totals to hide the latency of each
+    // addition without reassociating the terms in a single column.
+    let mut done = 0;
+    if !by_row {
+        for sums in out.chunks_exact_mut(4) {
+            heap.check_numerical_limits()?;
+            let panel = &data[done * rows..(done + 4) * rows];
+            let (ab, cd) = panel.split_at(rows * 2);
+            let (a, b) = ab.split_at(rows);
+            let (c, d) = cd.split_at(rows);
+            let mut acc = [0.; 4];
+            for first in (0..rows).step_by(4096) {
+                if first != 0 {
+                    heap.check_numerical_limits()?;
+                }
+                for i in first..rows.min(first + 4096) {
+                    acc[0] += a[i];
+                    acc[1] += b[i];
+                    acc[2] += c[i];
+                    acc[3] += d[i];
+                }
+            }
+            sums.copy_from_slice(&acc);
+            done += 4;
+        }
+    }
+    for (j, column) in data.chunks_exact(rows).enumerate().skip(done) {
         for (block, values) in column.chunks(4096).enumerate() {
             if block != 0 || j.is_multiple_of(4096) {
                 heap.check_numerical_limits()?;
@@ -196,9 +222,13 @@ pub(super) fn colsums_builtin(
         && shape.0 > 0
         && shape.1 > 0
         && let data = &items[..shape.0 * shape.1]
-        && data.iter().all(|v| v.is_finite())
+        // A nonfinite input always propagates to a nonfinite sum. Check
+        // the smaller result, then redo exceptional reductions below for
+        // na.rm, overflow and the exact NA vs NaN payload rules.
+        && let sums = finite_margins(heap, id, shape, data)?
+        && sums.iter().all(|v| v.is_finite())
     {
-        RObject::Real(finite_margins(heap, id, shape, data)?)
+        RObject::Real(sums)
     } else if let RObject::Complex(items) = object {
         RObject::Complex(reduce(
             heap,

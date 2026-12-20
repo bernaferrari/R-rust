@@ -61,20 +61,20 @@ table <- function (..., exclude = if (useNA=="no") c(NA, NaN),
 	stop("nothing to tabulate")
     ## With default exclusions, plain integers use the same sorted levels
     ## as factor(x). Avoid coercing every observation to character.
-    if (miss.exc && !doNA && length(args) == 1L &&
-        typeof(args[[1L]]) == "integer" && is.null(attributes(args[[1L]])))
-        args[[1L]] <- factor(args[[1L]])
-    ## For one ordinary factor the codes already are one-based bins.
-    ## tabulate ignores NA codes and retains every unused level.
-    if (miss.exc && !doNA && length(args) == 1L &&
-        identical(class(args[[1L]]), "factor") && typeof(args[[1L]]) == "integer") {
-        ll <- levels(args[[1L]])
-        if (is.character(ll) && length(ll) <= .Machine$integer.max) {
-            dn <- list(ll)
-            names(dn) <- dnn
-            y <- array(tabulate(args[[1L]], length(ll)), length(ll), dimnames = dn)
-            class(y) <- "table"
-            return(y)
+    if (miss.exc && !doNA && length(args) == 1L && typeof(args[[1L]]) == "integer") {
+        item <- args[[1L]]
+        if (is.null(attributes(item))) item <- args[[1L]] <- factor(item)
+        ## For one ordinary factor the codes already are one-based bins.
+        ## tabulate ignores NA codes and retains every unused level.
+        if (identical(class(item), "factor")) {
+            ll <- levels(item)
+            if (is.character(ll) && length(ll) <= .Machine$integer.max) {
+                dn <- list(ll)
+                names(dn) <- dnn
+                y <- .Internal(tabulate(item, length(ll)))
+                attributes(y) <- list(dim = length(ll), dimnames = dn, class = "table")
+                return(y)
+            }
         }
     }
     # 0L, 1L, etc: keep 'bin' and 'pd' integer - as long as tabulate() requires it

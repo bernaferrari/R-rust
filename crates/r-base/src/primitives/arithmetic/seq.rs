@@ -562,23 +562,37 @@ pub(in crate::primitives) fn cumsum_builtin(
     use r_core::object::{NA_INTEGER, NA_REAL_BITS, is_na_real};
     let na = f64::from_bits(NA_REAL_BITS);
     fn scan_real(values: &[f64], combine: impl Fn(f64, f64) -> f64) -> Vec<f64> {
+        let Some((&first, rest)) = values.split_first() else {
+            return Vec::new();
+        };
         let mut out = Vec::with_capacity(values.len());
-        let mut acc = 0.0;
-        for (i, &x) in values.iter().enumerate() {
-            if x.is_nan() {
-                // NaN propagates until a true NA takes precedence, even in
-                // cummin and cummax where f64::min/max would ignore it.
-                let mut missing = x;
-                for &v in &values[i..] {
-                    if is_na_real(v) {
-                        missing = f64::from_bits(NA_REAL_BITS);
-                    }
-                    out.push(missing);
-                }
-                break;
-            }
-            acc = if i == 0 { x } else { combine(acc, x) };
+        out.push(first);
+        let mut acc = first;
+        // Keep the dependency chain in input order, but amortize the
+        // output capacity check over a block of consecutive values.
+        let (blocks, tail) = rest.as_chunks::<8>();
+        for block in blocks {
+            let next = block.map(|x| {
+                acc = combine(acc, x);
+                acc
+            });
+            out.extend_from_slice(&next);
+        }
+        for &x in tail {
+            acc = combine(acc, x);
             out.push(acc);
+        }
+        // Arithmetic propagates NaN automatically. For extrema the
+        // comparisons below retain the old accumulator on unordered input.
+        if super::numeric::contains_nan(values) {
+            let i = values.iter().position(|x| x.is_nan()).unwrap();
+            let mut missing = values[i];
+            for (slot, &v) in out[i..].iter_mut().zip(&values[i..]) {
+                if is_na_real(v) {
+                    missing = f64::from_bits(NA_REAL_BITS);
+                }
+                *slot = missing;
+            }
         }
         out
     }
@@ -588,8 +602,8 @@ pub(in crate::primitives) fn cumsum_builtin(
             RObject::Real(match id {
                 CUMSUM => scan_real(values, |a, b| a + b),
                 CUMPROD => scan_real(values, |a, b| a * b),
-                CUMMIN => scan_real(values, f64::min),
-                _ => scan_real(values, f64::max),
+                CUMMIN => scan_real(values, |a, b| if b < a { b } else { a }),
+                _ => scan_real(values, |a, b| if b > a { b } else { a }),
             })
         }
         Some(RObject::Integer(values) | RObject::Logical(values)) if id == CUMPROD => {

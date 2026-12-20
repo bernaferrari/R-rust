@@ -352,12 +352,12 @@ pub fn bincode_primitive(
     let x_obj = coerce_real(heap, interner, operands[0])?;
     let breaks_obj = coerce_real(heap, interner, operands[1])?;
     let xs = match heap.object(x_obj) {
-        Some(RObject::Real(vals)) => vals.clone(),
-        _ => Vec::new(),
+        Some(RObject::Real(vals)) => vals.as_slice(),
+        _ => &[],
     };
     let breaks = match heap.object(breaks_obj) {
-        Some(RObject::Real(vals)) => vals.clone(),
-        _ => Vec::new(),
+        Some(RObject::Real(vals)) => vals.as_slice(),
+        _ => &[],
     };
     if breaks.len() < 2 {
         return Err(EvalError::Condition("invalid 'breaks' argument".to_string()).into());
@@ -397,6 +397,10 @@ pub fn bincode_primitive(
     }
     let nb1 = breaks.len() - 1;
     let lft = !right;
+    // Estimate a bin on regular grids, including the slightly extended
+    // outer intervals of cut(). The actual breaks decide membership.
+    let scale = nb1 as f64 / (breaks[nb1] - breaks[0]);
+    let estimate = scale.is_finite() && scale > 0.0 && !breaks.iter().any(|b| b.is_nan());
     let mut codes = vec![r_core::object::NA_INTEGER; xs.len()];
     for (i, x) in xs.iter().enumerate() {
         if x.is_nan() {
@@ -409,6 +413,18 @@ pub fn bincode_primitive(
             || ((*x == breaks[if lft { hi } else { lo }]) && !include_lowest);
         if outside {
             continue;
+        }
+        if estimate {
+            let k = (((*x - breaks[0]) * scale) as usize).min(nb1 - 1);
+            let inside = if right {
+                *x > breaks[k] && *x <= breaks[k + 1]
+            } else {
+                *x >= breaks[k] && *x < breaks[k + 1]
+            };
+            if inside {
+                codes[i] = k as i32 + 1;
+                continue;
+            }
         }
         while hi - lo >= 2 {
             let new = (hi + lo) / 2;
