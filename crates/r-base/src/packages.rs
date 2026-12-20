@@ -15,6 +15,8 @@ use r_core::intern::SymbolInterner;
 use r_core::object::{RObject, TaggedResource};
 
 mod bundled;
+#[cfg(feature = "compact-packages")]
+mod compact;
 mod container;
 mod lazy;
 pub(crate) mod lookup;

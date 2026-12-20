@@ -103,12 +103,23 @@ fn pack_source(output: &Path, name: &str) {
     .expect("write compressed R source");
 }
 
+#[cfg(feature = "compact-packages")]
+mod pack_packages;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let output_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
     let wasm = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
     if wasm && env::var_os("CARGO_FEATURE_BROWSER_ANALYSIS_TOOLS").is_some() {
         pack_analysis_tools(&output_dir);
+    }
+    #[cfg(feature = "compact-packages")]
+    {
+        println!("cargo:rerun-if-changed=pack_packages.rs");
+        pack_packages::build(
+            &output_dir,
+            wasm && cfg!(feature = "browser-analysis-tools"),
+        );
     }
     let rlevel = Path::new("src/assets/rlevel");
     for (package, output_name) in [

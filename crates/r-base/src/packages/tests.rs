@@ -177,16 +177,36 @@ fn every_baked_inventory_offsets_inside_database() {
             decode_index_inventory(&mut heap, &mut interner, asset.index, ValueId::NIL)
                 .unwrap_or_else(|| panic!("{} index decodes", asset.name));
         assert!(!variables.is_empty(), "{} variables", asset.name);
+        #[cfg(feature = "compact-packages")]
+        let original = {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/assets");
+            let name = asset.name;
+            let path = if name == "methods" {
+                dir.join("methods/methods.rdb")
+            } else {
+                dir.join(format!("packages/{name}/{name}.rdb"))
+            };
+            std::fs::read(path).unwrap()
+        };
         for (kind, inventory) in [("variable", &variables), ("reference", &references)] {
             for (name, (offset, size)) in inventory {
-                let end = (*offset as usize).checked_add(*size as usize);
-                assert!(
-                    end.is_some_and(|end| end <= asset.database.len()),
-                    "{} {} {name} offset {offset} size {size} beyond {}",
-                    asset.name,
-                    kind,
-                    asset.database.len()
-                );
+                #[cfg(feature = "compact-packages")]
+                {
+                    let frame = inflate_package_record(asset.database, *offset, *size).unwrap();
+                    let expected = inflate_package_record(&original, *offset, *size).unwrap();
+                    assert!(frame == expected, "{} {kind} {name}", asset.name);
+                }
+                #[cfg(not(feature = "compact-packages"))]
+                {
+                    let end = (*offset as usize).checked_add(*size as usize);
+                    assert!(
+                        end.is_some_and(|end| end <= asset.database.len()),
+                        "{} {} {name} offset {offset} size {size} beyond {}",
+                        asset.name,
+                        kind,
+                        asset.database.len()
+                    );
+                }
             }
         }
     }

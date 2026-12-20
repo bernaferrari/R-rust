@@ -22,6 +22,7 @@ const OMIT: [&str; 6] = [
 ];
 
 fn main() {
+    let database = include_bytes!("../src/assets/packages/tools/tools.rdb");
     let tools = asset_for_package("tools").unwrap();
     let mut session = Session::new();
     let function = session
@@ -48,11 +49,11 @@ fn main() {
     let mut cursor = 0;
     let mut spans = String::new();
     for (offset, size) in ranges {
-        packed.extend_from_slice(&tools.database[cursor..offset as usize]);
+        packed.extend_from_slice(&database[cursor..offset as usize]);
         cursor = (offset + size) as usize;
         writeln!(spans, "{offset} {cursor}").unwrap();
     }
-    packed.extend_from_slice(&tools.database[cursor..]);
+    packed.extend_from_slice(&database[cursor..]);
     let stub_offset = packed.len();
     packed.extend_from_slice(&stub);
 
@@ -101,7 +102,7 @@ fn main() {
             let expected = if OMIT.contains(&name.as_str()) {
                 &stub[..]
             } else {
-                &tools.database[start as usize..(start + size) as usize]
+                &database[start as usize..(start + size) as usize]
             };
             assert_eq!(
                 &packed[offset as usize..(offset + len) as usize],
@@ -115,7 +116,7 @@ fn main() {
     fs::create_dir_all(&dir).unwrap();
     let hash = Sha256::new()
         .chain_update(tools.index)
-        .chain_update(tools.database)
+        .chain_update(database)
         .chain_update(&index)
         .chain_update(&packed)
         .finalize();
@@ -129,6 +130,6 @@ fn main() {
     println!(
         "Verified {} retained records and six refusals, saved {} bytes",
         variables.len() + references.len() - 6,
-        tools.database.len() - packed.len()
+        database.len() - packed.len()
     );
 }

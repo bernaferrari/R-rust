@@ -41,6 +41,9 @@ while (($# > 0)); do
     esac
 done
 if [[ "$OPTIMIZE" == 1 ]]; then
+    # Store the same package records in independently decodable blocks.
+    # Leave quick development and profiling builds on the pinned databases.
+    RPORT_WASM_FEATURES="compact-packages${RPORT_WASM_FEATURES:+,$RPORT_WASM_FEATURES}"
     # Level 2 keeps the distributed Wasm within the size and browser time
     # budgets while preserving the caller's explicit profile override.
     export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-2}"

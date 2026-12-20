@@ -15,6 +15,21 @@ pub struct PackageAsset {
     pub s3methods: &'static [u8],
 }
 
+// Keep the original index on every target. Compact builds replace only
+// the record storage, including the optional browser tools overlay.
+macro_rules! database {
+    ($name:literal, $original:expr) => {{
+        #[cfg(feature = "compact-packages")]
+        {
+            include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".rpk"))
+        }
+        #[cfg(not(feature = "compact-packages"))]
+        {
+            include_bytes!($original)
+        }
+    }};
+}
+
 /// The package set whose lazy databases ship in the pinned conversion.
 /// stats4 and tools are registered exactly as the existing export-manifest
 /// arrangement does, even though they are not default search-path packages.
@@ -22,7 +37,7 @@ pub static PACKAGE_ASSETS: &[PackageAsset] = &[
     PackageAsset {
         name: "stats",
         index: include_bytes!("../assets/packages/stats/index.rds"),
-        database: include_bytes!("../assets/packages/stats/stats.rdb"),
+        database: database!("stats", "../assets/packages/stats/stats.rdb"),
         exports: include_bytes!("../assets/packages/stats/exports.rds"),
         imports: Some(include_bytes!("../assets/packages/stats/imports.rds")),
         s3methods: include_bytes!("../assets/packages/stats/S3methods.rds"),
@@ -30,7 +45,7 @@ pub static PACKAGE_ASSETS: &[PackageAsset] = &[
     PackageAsset {
         name: "utils",
         index: include_bytes!("../assets/packages/utils/index.rds"),
-        database: include_bytes!("../assets/packages/utils/utils.rdb"),
+        database: database!("utils", "../assets/packages/utils/utils.rdb"),
         exports: include_bytes!("../assets/packages/utils/exports.rds"),
         imports: None,
         s3methods: include_bytes!("../assets/packages/utils/S3methods.rds"),
@@ -38,7 +53,7 @@ pub static PACKAGE_ASSETS: &[PackageAsset] = &[
     PackageAsset {
         name: "graphics",
         index: include_bytes!("../assets/packages/graphics/index.rds"),
-        database: include_bytes!("../assets/packages/graphics/graphics.rdb"),
+        database: database!("graphics", "../assets/packages/graphics/graphics.rdb"),
         exports: include_bytes!("../assets/packages/graphics/exports.rds"),
         imports: Some(include_bytes!("../assets/packages/graphics/imports.rds")),
         s3methods: include_bytes!("../assets/packages/graphics/S3methods.rds"),
@@ -46,7 +61,7 @@ pub static PACKAGE_ASSETS: &[PackageAsset] = &[
     PackageAsset {
         name: "grDevices",
         index: include_bytes!("../assets/packages/grDevices/index.rds"),
-        database: include_bytes!("../assets/packages/grDevices/grDevices.rdb"),
+        database: database!("grDevices", "../assets/packages/grDevices/grDevices.rdb"),
         exports: include_bytes!("../assets/packages/grDevices/exports.rds"),
         imports: None,
         s3methods: include_bytes!("../assets/packages/grDevices/S3methods.rds"),
@@ -54,7 +69,7 @@ pub static PACKAGE_ASSETS: &[PackageAsset] = &[
     PackageAsset {
         name: "methods",
         index: include_bytes!("../assets/methods/index.rds"),
-        database: include_bytes!("../assets/methods/methods.rdb"),
+        database: database!("methods", "../assets/methods/methods.rdb"),
         exports: include_bytes!("../assets/methods/exports.rds"),
         imports: None,
         s3methods: include_bytes!("../assets/methods/S3methods.rds"),
@@ -62,7 +77,7 @@ pub static PACKAGE_ASSETS: &[PackageAsset] = &[
     PackageAsset {
         name: "stats4",
         index: include_bytes!("../assets/packages/stats4/index.rds"),
-        database: include_bytes!("../assets/packages/stats4/stats4.rdb"),
+        database: database!("stats4", "../assets/packages/stats4/stats4.rdb"),
         exports: include_bytes!("../assets/packages/stats4/exports.rds"),
         imports: Some(include_bytes!("../assets/packages/stats4/imports.rds")),
         s3methods: include_bytes!("../assets/packages/stats4/S3methods.rds"),
@@ -72,11 +87,11 @@ pub static PACKAGE_ASSETS: &[PackageAsset] = &[
         #[cfg(all(target_arch = "wasm32", feature = "browser-analysis-tools"))]
         index: include_bytes!("../assets/packages/tools/browser-analysis/index.rds"),
         #[cfg(all(target_arch = "wasm32", feature = "browser-analysis-tools"))]
-        database: include_bytes!(concat!(env!("OUT_DIR"), "/tools-analysis.rdb")),
+        database: database!("tools", concat!(env!("OUT_DIR"), "/tools-analysis.rdb")),
         #[cfg(not(all(target_arch = "wasm32", feature = "browser-analysis-tools")))]
         index: include_bytes!("../assets/packages/tools/index.rds"),
         #[cfg(not(all(target_arch = "wasm32", feature = "browser-analysis-tools")))]
-        database: include_bytes!("../assets/packages/tools/tools.rdb"),
+        database: database!("tools", "../assets/packages/tools/tools.rdb"),
         exports: include_bytes!("../assets/packages/tools/exports.rds"),
         imports: None,
         s3methods: include_bytes!("../assets/packages/tools/S3methods.rds"),
@@ -106,6 +121,10 @@ pub fn inflate_outer_gzip(bytes: &[u8]) -> Option<Vec<u8>> {
 /// the index includes the four-byte length prefix and the compressed zlib
 /// stream exactly as GNU's file offsets arrange.
 pub fn inflate_package_record(database: &[u8], offset: u32, size: u32) -> Option<Vec<u8>> {
+    #[cfg(feature = "compact-packages")]
+    if database.starts_with(b"RPK1") {
+        return super::compact::record(database, offset, size);
+    }
     let start = usize::try_from(offset).ok()?;
     let len = usize::try_from(size).ok()?;
     let end = start.checked_add(len)?;

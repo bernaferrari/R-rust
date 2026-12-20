@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 name = "r_runtime"
 
 [features]
+compact-packages = ["r-base/compact-packages"]
 browser-analysis-tools = ["r-base/browser-analysis-tools"]
 default = []
 # Enable RenderPlot-backed GE device for high-quality skia output inside real R graphics (plot, grid, etc.)
