@@ -482,6 +482,11 @@ pub(super) fn call(
                                 heap, interner, inner_args, caller_env,
                             );
                         }
+                        Some(DirectInternal::LmResult) => {
+                            return super::super::model::lm_result(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
                         Some(DirectInternal::GlmWorking) => {
                             return super::super::model::glm_working(
                                 heap, interner, inner_args, caller_env,

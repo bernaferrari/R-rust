@@ -61,12 +61,7 @@ pub(crate) fn dnrm2(x: &[f64]) -> f64 {
     let sbig = 2f64.powi(-538);
     // A vectorized range test avoids branching in the dependency
     // chain of the ordinary norm. Preserve the scaled path for extremes.
-    if x.len() >= 64
-        && !x.iter().fold(false, |outside, v| {
-            let ax = v.abs();
-            outside | (ax > tbig) | ((ax < tsml) & (ax != 0.0)) | ax.is_nan()
-        })
-    {
+    if x.len() >= 64 && ordinary_norm_range(x) {
         return ddot(x, x).sqrt();
     }
     let mut notbig = true;
@@ -110,6 +105,43 @@ pub(crate) fn dnrm2(x: &[f64]) -> f64 {
     scale * sumsq.sqrt()
 }
 
+fn ordinary_norm_range(x: &[f64]) -> bool {
+    !x.iter().fold(false, |outside, v| {
+        let ax = v.abs();
+        outside | (ax > 2f64.powi(486)) | ((ax < 2f64.powi(-511)) & (ax != 0.0)) | ax.is_nan()
+    })
+}
+
+// Adjacent columns are independent. Interleave their sums in the same
+// order as four ddot calls, retaining safe scaling for extreme magnitudes.
+fn column_norms(x: &[f64], stride: usize, n: usize, norms: &mut [f64]) {
+    let mut j = 0;
+    if n >= 64 {
+        while j + 4 <= norms.len() {
+            let cols: [&[f64]; 4] = std::array::from_fn(|k| {
+                let start = (j + k) * stride;
+                &x[start..start + n]
+            });
+            if cols.iter().all(|v| ordinary_norm_range(v)) {
+                let mut sums = [0.; 4];
+                let [a, b, c, d] = cols;
+                for (((&x, &y), &z), &w) in a.iter().zip(b).zip(c).zip(d) {
+                    for (sum, v) in sums.iter_mut().zip([x, y, z, w]) {
+                        *sum = blas_madd(v, v, *sum);
+                    }
+                }
+                norms[j..j + 4].copy_from_slice(&sums.map(f64::sqrt));
+            } else {
+                norms[j..j + 4].copy_from_slice(&cols.map(dnrm2));
+            }
+            j += 4;
+        }
+    }
+    for (k, norm) in norms.iter_mut().enumerate().skip(j) {
+        *norm = dnrm2(&x[k * stride..k * stride + n]);
+    }
+}
+
 // --- dqrdc2: LINPACK QR with limited column pivoting ---
 
 #[allow(clippy::too_many_arguments)] // parameter list mirrors LINPACK dqrdc2 signature
@@ -125,9 +157,9 @@ pub(crate) fn dqrdc2_impl(
     work: &mut [f64],
 ) {
     if n > 0 {
+        column_norms(x, ldx, n, &mut qraux[..p]);
         for j in 0..p {
-            let norm = dnrm2(&x[j * ldx..j * ldx + n]);
-            qraux[j] = norm;
+            let norm = qraux[j];
             work[j] = norm;
             work[p + j] = norm;
             if work[p + j] == 0.0 {
@@ -170,7 +202,13 @@ pub(crate) fn dqrdc2_impl(
         }
 
         if l + 1 != n {
-            let nrmxl = dnrm2(&x[l + l * ldx..l + l * ldx + (n - l)]);
+            // At step zero the entire column is unchanged, and its norm
+            // has moved with it through any pivot rotations above.
+            let nrmxl = if l == 0 {
+                qraux[0]
+            } else {
+                dnrm2(&x[l + l * ldx..l * ldx + n])
+            };
             if nrmxl != 0.0 {
                 let signed_norm = if x[l + l * ldx] != 0.0 {
                     nrmxl.copysign(x[l + l * ldx])

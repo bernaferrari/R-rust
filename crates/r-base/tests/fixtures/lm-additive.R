@@ -80,3 +80,14 @@ s <- lm(y~g,x=TRUE)
 options(opt)
 stopifnot(identical(s$x,other$x))
 cat("contrasts and transformations passed\n")
+
+# Both fit wrappers label their effects from the design, not the response.
+design <- cbind(1,1:6)
+response <- setNames(c(1,2,5,9,3,0),letters[1:6])
+for (res in list(lm.fit(design,response),lm.wfit(design,response,1:6))) {
+    stopifnot(identical(names(res$coefficients), c("x1","x2")),
+              identical(names(res$effects),c("x1","x2","","","","")),
+              identical(names(res$fitted.values),names(response)),
+              identical(names(res$qr),c("qr","qraux","pivot","tol","rank")),
+              identical(class(res$qr),"qr"),identical(res$df.residual,4L))
+}

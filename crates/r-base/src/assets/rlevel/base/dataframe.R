@@ -959,6 +959,10 @@ data.matrix <- function(frame, rownames.force = NA)
 
 `[[.data.frame` <- function(x, ..., exact = TRUE)
 {
+    ## A single unnamed index needs no argument rematching. Keep matrix
+    ## indexing and the warning for named arguments on the general path.
+    if (missing(exact) && ...length() == 1L && is.null(names(sys.call())) &&
+        !is.matrix(..1)) return(.subset2(x, ..1))
     na <- nargs() - !missing(exact)
     if (!all(names(sys.call()) %in% c("", "exact")))
         warning("named arguments other than 'exact' are discouraged")

@@ -294,6 +294,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // fresh lookup, including the caller chain and registered S3 methods.
     for (pkg, name) in [
         ("base", "mean.default"),
+        ("base", "[.factor"),
         ("utils", "head.default"),
         ("utils", "tail.default"),
     ] {

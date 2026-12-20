@@ -195,10 +195,18 @@ pub const DEFAULT_EVAL_DEPTH: usize = 5000;
 /// state cannot lower the safety ceiling silently: it reads as the default
 /// until the options primitive validates and stores a supported integer.
 fn expressions_option_ceiling(heap: &Heap) -> usize {
-    heap.eval
-        .options
-        .iter()
-        .find(|(name, _)| name == "expressions")
+    // Only remember the slot. Re-read the value at every entry and check
+    // the key because options can be removed or reordered during evaluation.
+    let options = &heap.eval.options;
+    let index = &heap.eval.expressions_index;
+    options
+        .get(index.get())
+        .filter(|(name, _)| name == "expressions")
+        .or_else(|| {
+            let pos = options.iter().position(|(name, _)| name == "expressions")?;
+            index.set(pos);
+            options.get(pos)
+        })
         .and_then(|(_, value)| match heap.object(*value) {
             Some(RObject::Integer(values)) => values.first().copied(),
             _ => None,

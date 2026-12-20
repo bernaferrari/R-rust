@@ -45,6 +45,13 @@ lm.fit <- function (x, y, offset = NULL, method = "qr", tol = 1e-07,
     if (...length()) chkDots(...)
     z <- .Call(C_Cdqrls, x, y, tol, FALSE)
     if(!singular.ok && z$rank < p) stop("singular fit encountered")
+    ## Keep arithmetic in R so names, offsets and response methods are preserved.
+    if (!z$pivoted && z$rank == p && !is.matrix(y) && !is.object(x)) {
+        residuals <- z$residuals
+        fitted <- y - residuals
+        if (!is.null(offset)) fitted <- fitted + offset
+        return(.Internal(rportLmResult(z, x, residuals, fitted, NULL)))
+    }
     coef <- z$coefficients
     effects <- z$effects
     pivot <- z$pivot
@@ -125,6 +132,12 @@ lm.wfit <- function (x, y, w, offset = NULL, method = "qr", tol = 1e-7,
     wts <- sqrt(w)
     z <- .Call(C_Cdqrls, x * wts, y * wts, tol, FALSE)
     if(!singular.ok && z$rank < p) stop("singular fit encountered")
+    if (!zero.weights && !z$pivoted && z$rank == p && !is.matrix(y) && !is.object(x)) {
+        residuals <- z$residuals / wts
+        fitted <- y - residuals
+        if (!is.null(offset)) fitted <- fitted + offset
+        return(.Internal(rportLmResult(z, x, residuals, fitted, w)))
+    }
     coef <- z$coefficients
     pivot <- z$pivot
     r1 <- seq_len(z$rank)

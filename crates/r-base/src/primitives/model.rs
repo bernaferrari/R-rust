@@ -4,7 +4,9 @@ use super::*;
 use r_core::intern::InternedStr;
 
 mod design;
+mod fit;
 pub(super) use design::{additive_design, prediction_design};
+pub(super) use fit::lm_result;
 
 // Build attributes before publishing a fresh object. copy_with_attrib
 // would duplicate its entire payload for each dimension or label change.
@@ -480,7 +482,11 @@ pub(super) fn frame_classes(
 
 // A bare factor may carry levels and the factor class only. Subclasses,
 // contrast attributes and nonstandard encodings retain R method dispatch.
-fn factor_levels(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> Option<ValueId> {
+pub(super) fn factor_levels(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    id: ValueId,
+) -> Option<ValueId> {
     let RObject::Integer(codes) = heap.object(id)? else {
         return None;
     };
