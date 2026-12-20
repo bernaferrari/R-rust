@@ -9,7 +9,10 @@ import { chromium } from "@playwright/test"
 const root = new URL("../../target/website-runtime-slim/", import.meta.url)
 const glue = await readFile(new URL("r_wasm.js", root))
 const packed = await readFile(new URL("r_wasm_bg.wasm.br", root))
-assert.ok(packed.length < 10_000_000, `Slim Wasm exceeded 10 MB: ${packed.length} bytes`)
+// Count the loader at its full size even when a CDN might compress it.
+const budget = 9_000_000
+const total = glue.length + packed.length
+assert.ok(total < budget, `Slim Wasm and JS must stay below 9 MB, got ${total} bytes`)
 
 const server = createServer((req, res) => {
   switch (req.url) {
@@ -45,18 +48,24 @@ try {
       session.eval_checked("x <- 1:5; y <- 2 * x + 1")
       const output = session.eval_checked("cat(round(coef(lm(y ~ x))))")
       const png = session.render_png("plot(x, y)", 600, 440)
-      const resource = performance.getEntriesByType("resource").find(
-        (entry) => entry.name.endsWith("/r_wasm_bg.wasm")
-      )
-      return { output, header: Array.from(png.slice(0, 8)), bytes: resource.encodedBodySize }
+      const resources = performance
+        .getEntriesByType("resource")
+        .filter((entry) => new URL(entry.name).pathname !== "/favicon.ico")
+        .map((entry) => [new URL(entry.name).pathname, entry.encodedBodySize])
+      return { output, header: Array.from(png.slice(0, 8)), resources }
     } finally {
       session.free()
     }
   })
   assert.equal(result.output, "1 2")
   assert.deepEqual(result.header, [137, 80, 78, 71, 13, 10, 26, 10])
-  assert.equal(result.bytes, packed.length)
-  console.log(`Chromium fetched ${packed.length} bytes and ran lm() and plot().`)
+  assert.deepEqual(result.resources, [
+    ["/r_wasm.js", glue.length],
+    ["/r_wasm_bg.wasm", packed.length],
+  ])
+  console.log(
+    `Chromium fetched ${total} bytes (${packed.length} Wasm + ${glue.length} JS) and ran lm() and plot().`
+  )
 } finally {
   await browser?.close()
   server.close()

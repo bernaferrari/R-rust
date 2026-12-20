@@ -293,6 +293,33 @@ assets. Older checkpoints record the 25 MiB budget in use at the time.
 
 ### Browser download sizes
 
+The RPK2 package layout at `1e62d9f6a` produced these sizes in bytes.
+Both builds used Brotli quality 11 and a 4 MiB window. The last column
+includes the uncompressed JavaScript loader.
+
+| Build | Raw Wasm | Brotli Wasm | Brotli Wasm + JS |
+| --- | ---: | ---: | ---: |
+| Full | 20,232,398 | 10,599,116 | 10,621,152 |
+| Slim | 16,999,072 | 8,332,379 | 8,354,415 |
+
+The [slim build](../website/README.md#smaller-analysis-build) must stay
+below 9,000,000 bytes for the pair. The Chromium test checks both response
+body sizes and verifies that fitting a model and rendering a plot require
+no additional runtime assets. This budget excludes the website UI.
+
+Both builds group similar R object fields into columns inside each
+compressed block. A directory locates the fields for one record. Small
+vectors and persistent references use separate 16 KiB blocks so opening
+a namespace skips most function data. Replaying the 42 package lookups
+from a native session startup reduced the bytes inflated from 4,225,253
+to 467,500 compared with a uniform 128 KiB layout.
+
+The full package archives now total 4,449,376 bytes, down from 5,106,440
+with RPK1. The slim archives total 4,067,816 bytes. Package tests verify
+byte-for-byte recovery of the original RBG1 records.
+
+#### Previous RPK1 checkpoint
+
 At `6a828053a`, the website builds produced these sizes for
 `r_wasm_bg.wasm` alone. The JavaScript loader is separate.
 

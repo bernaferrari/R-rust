@@ -50,8 +50,9 @@ and does not publish. See the [worker example](../crates/r-wasm/README.md).
 
 Run `pnpm build:runtime:slim`, then `pnpm test:runtime:slim` with Playwright
 Chromium installed. The test loads the Brotli response in Chromium, checks
-that the Wasm transfer stays below 10,000,000 bytes, fits a linear model
-and draws a plot. Node checks the restricted functions and PNG and PDF export.
+that the compressed Wasm and uncompressed JavaScript loader together stay
+below 9,000,000 bytes, fits a linear model and draws a plot. Node checks
+the restricted functions and PNG and PDF export.
 
 The separate `target/website-runtime-slim` directory contains the JS bindings,
 raw Wasm, and `r_wasm_bg.wasm.br`. For browsers that accept Brotli, serve the
