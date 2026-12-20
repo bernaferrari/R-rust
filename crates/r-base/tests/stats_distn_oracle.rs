@@ -132,3 +132,29 @@ for (k in c(2,3,4,5)) {
         )
         .expect("birthday probabilities and quantiles honor coincidence count");
 }
+
+#[test]
+fn distribution_formals_distinguish_alternatives_from_flags() {
+    Session::new()
+        .eval_script(r#"
+msg <- function(x) tryCatch(x, error=conditionMessage)
+n <- 0L
+bump <- function() { n <<- n + 1L; 2 }
+stopifnot(
+    identical(dnorm(0,,2), dnorm(0,sd=2)),
+    identical(pnorm(0,sd=2,1,FALSE,TRUE), pnorm(0,1,2,lower.tail=FALSE,log.p=TRUE)),
+    identical(qgamma(.5,2,,.5,TRUE,FALSE), qgamma(.5,shape=2,scale=.5)),
+    identical(dnbinom(2,4,,bump(),TRUE), dnbinom(2,mu=2,size=4,log=TRUE)),
+    n == 1L,
+    identical(msg(dnbinom(1,3,.3,4)), "'prob' and 'mu' both specified"),
+    identical(msg(pgamma(1,2,rate=c(1,1),scale=1)), "the condition has length > 1"),
+    identical(msg(qpois(lambda=1)), 'argument "p" is missing, with no default'),
+    identical(msg(pnorm(1,l=TRUE)), "argument 2 matches multiple formal arguments"),
+    identical(msg(dnorm(0,mean=1,mean=2)), 'formal argument "mean" matched by multiple actual arguments'),
+    identical(msg(dnorm(0,w=bump())), "unused argument (w = bump())"),
+    n == 1L,
+    identical(is.nan(pchisq(c(NA_real_,NaN),2,1)), c(FALSE,TRUE))
+)
+"#)
+        .unwrap();
+}

@@ -792,7 +792,26 @@ pub fn eval_matched_args_rooted(
     names: &[&str],
     frame: &crate::roots::RootFrame,
 ) -> Result<Vec<Option<ValueId>>, RSignal> {
-    let (mut slots, partials) = match_raw_args_inner(heap, interner, args, names)?;
+    let mut slots = match_raw_args_with_warnings(heap, interner, args, caller_env, names)?;
+    for slot in slots.iter_mut().flatten() {
+        let evaluated = eval(heap, interner, *slot, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        frame.protect(forced);
+        *slot = materialize_operand(heap, forced)?;
+    }
+    Ok(slots)
+}
+
+/// Match a wrapper's arguments without forcing them. Wrappers with defaults
+/// must be able to inspect missing slots before choosing what to evaluate.
+pub fn match_raw_args_with_warnings(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    names: &[&str],
+) -> Result<Vec<Option<ValueId>>, RSignal> {
+    let (slots, partials) = match_raw_args_inner(heap, interner, args, names)?;
     let fixed_names = names.strip_suffix(&["..."]).unwrap_or(names);
     for (tag_id, slot_idx) in partials {
         let prefix = interner.symbol_name(tag_id).to_owned();
@@ -803,12 +822,6 @@ pub fn eval_matched_args_rooted(
             caller_env,
             heap.eval.primitive_call,
         )?;
-    }
-    for slot in slots.iter_mut().flatten() {
-        let evaluated = eval(heap, interner, *slot, caller_env)?;
-        let forced = force_if_promise(heap, interner, evaluated)?;
-        frame.protect(forced);
-        *slot = materialize_operand(heap, forced)?;
     }
     Ok(slots)
 }
@@ -866,7 +879,22 @@ fn match_raw_args_inner(
         let Some(tag_id) = *tag else {
             continue;
         };
-        if let Some(slot) = find_unique_partial_slot(&slots, names, interner.symbol_name(tag_id)) {
+        let prefix = interner.symbol_name(tag_id);
+        if prefix.is_empty() {
+            continue;
+        }
+        let mut candidates = names
+            .iter()
+            .enumerate()
+            .filter(|(slot, name)| slots[*slot].is_none() && name.starts_with(prefix));
+        if let Some((slot, _)) = candidates.next() {
+            if candidates.next().is_some() {
+                return Err(EvalError::Condition(format!(
+                    "argument {} matches multiple formal arguments",
+                    i + 1
+                ))
+                .into());
+            }
             slots[slot] = Some(*car);
             partials.push((tag_id, slot));
             used[i] = true;
